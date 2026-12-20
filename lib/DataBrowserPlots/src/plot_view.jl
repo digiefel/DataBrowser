@@ -239,9 +239,10 @@ function plot_windows end
 
 What a [`MakieView`](@ref) or a [`GraficoView`](@ref) draws for the items `ids` with the plot
 `chosen`: the label of a plot that [`item_plots`](@ref) gives, or a plot made by `@plot`. The
-workspace lists the computed and the failed items among `ids`, as for every view that lists items,
-with a filter on the table `states` (see `page`): `fitting` computes no item and loads no data. It
-holds `ids` and `chosen`, and:
+workspace gives the `readiness` and the type of each item from the version that it published last,
+in memory: `fitting` computes no item, loads no data and runs no query, so it takes a few
+nanoseconds for each item, and a view that waits for many items reads again at each revision
+without cost. It holds `ids` and `chosen`, and:
 
 - `plot`, the plot that draws the items, or `nothing` when none does. When `chosen` is a plot made
   by `@plot`, it draws the items of every type. Otherwise `plot` is an [`ItemPlot`](@ref) that
@@ -262,11 +263,17 @@ its plot once it is computed.
 TODO: a selection of groups alone is computed even when no plot draws groups.
 """
 function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union{AbstractString,Graphic})
-    computed, errored = Set(in_state(workspace, ids, "computed")), Set(in_state(workspace, ids, "errored"))
-    drawn, failed = String[x for x in ids if x in computed], String[x for x in ids if x in errored]
-    waiting = String[x for x in ids if !(x in computed || x in errored)]
     version = Workspace.published(workspace)
-    types = Set{Type}(version.columns.type[n] for x in drawn for n in (Workspace.idkey(version, x),) if !Workspace.isnone(n))
+    drawn, failed, waiting, types = String[], String[], String[], Set{Type}()
+    for x in ids
+        readiness = Workspace.readiness(version, x)
+        if readiness == Workspace.CURRENT
+            push!(drawn, x)
+            push!(types, Workspace.cell(version, x, :type, Any))
+        else
+            push!(readiness == Workspace.FAILED ? failed : waiting, x)
+        end
+    end
     chosen isa Graphic && return (; ids, chosen, plot=chosen, labels=nothing, drawn, failed, waiting)
     plots = common_plots(workspace.project, types)
     at = findfirst(plot -> isempty(chosen) || plot.label == chosen, plots)
@@ -285,13 +292,4 @@ function common_plots(project, types)::Vector{ItemPlot}
         plots = i == 1 ? sort(found; by=plot -> plot.label) : filter(in(found), plots)
     end
     return plots
-end
-
-# The items of `ids` whose latest version is in `state` of the table `states`, such as `computed`
-# or `errored`, as the view that `output` computes lists them, with a list for each state.
-function in_state(workspace, ids::AbstractVector{<:AbstractString}, state::String)::Vector{String}
-    isempty(ids) && return String[]
-    found = Workspace.page(workspace; given=collect(String, ids), shelf="all", groupby=nothing,
-        filter="id IN (SELECT id FROM states WHERE state = '$state')", id="$(Workspace.READ_VIEW[])/$state")
-    return found.id[found.passes]
 end

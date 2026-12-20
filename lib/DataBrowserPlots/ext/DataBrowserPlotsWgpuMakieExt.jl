@@ -25,7 +25,6 @@
 module DataBrowserPlotsWgpuMakieExt
 
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
-using Base.ScopedValues: with
 using DataBrowserCore: subscribe, write!
 using DataBrowserCore: Workspace
 using DataBrowserCore.CodeRevisions: code_revision
@@ -236,6 +235,7 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
     ## the functions it calls, so a new method elsewhere, such as in the plot editor, changes nothing.
     output = "view/$view/output"
     read_at = nothing
+    owning = ReentrantLock()
     plot = nothing
     ## The text of the file stands for its revision, which follows a write only once the folder
     ## monitor has seen it.
@@ -256,7 +256,7 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         followed, following = file, isempty(file) ? nothing : subscribe(_ -> notify(window.wake), workspace, "file/$file")
     end
     function draw()
-        if stamp() == read_at
+        if @lock(owning, stamp() == read_at)
             if window.screen !== nothing && window.size != shown
                 shown = window.size
                 @lock WgpuMakie.FIGURE_LOCK WgpuMakie.Makie.resize!(window.screen.scene, shown...)
@@ -270,7 +270,7 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         ## `view/<id>/output`: that output is one figure for every reader, and kept unchanged.
         found = try
             current = @lock workspace.views.lock Workspace.current_view(workspace.views, view)
-            @lock WgpuMakie.FIGURE_LOCK with(() -> DataBrowserAPI.output(workspace, current), Workspace.READ_VIEW => view)
+            @lock WgpuMakie.FIGURE_LOCK DataBrowserAPI.output(workspace, current)
         catch error
             @error "Failed to draw the view '$view' in the plot window '$id'" exception = (error, catch_backtrace())
             read_at = at
@@ -362,12 +362,16 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         status!("drawn"; found.failed)
     end
     ## Make a change to the view or to the file of its plot, which the figure shows already, so
-    ## that the window does not read the view again for it.
+    ## that the window does not read the view again for it. An edit in the plot editor makes its
+    ## change on another task than the one that draws, so `owning` keeps `draw` from comparing the
+    ## stamps between the change and the new `read_at`.
     ## TODO: a change from elsewhere at the same moment waits for the next one.
     function own!(change)
-        before = stamp()
-        change()
-        read_at == before && (read_at = stamp())
+        @lock owning begin
+            before = stamp()
+            change()
+            read_at == before && (read_at = stamp())
+        end
     end
 
     ## The task draws on a default thread, so that the code of the plot does not hold up the
