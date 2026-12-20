@@ -271,7 +271,7 @@ tables run a short closure via `onbookkeeper`.
 `start_workers!` spawns the bookkeeper on Julia's `:interactive` thread pool when Julia has one
 (such as `--threads=auto,1`), leaving worker tasks on `:default` threads so long project calls keep
 bookkeeping and client subscriptions responsive. It spawns `max(1, nthreads(:default) - !interactive)`
-workers on `:default` threads; between jobs, each worker yields at least every 10 ms so plot tasks
+workers on `:default` threads; between jobs, each worker yields often so plot tasks
 and filter tasks on `:default` threads continue running.
 
 Each worker communicates with the bookkeeper through three single-producer, single-consumer `Ring`
@@ -477,7 +477,7 @@ without that method stay, and so do those in a durable store. When memory is sho
 that stayed are the last values that the workspace drops from the cache.
 
 The bookkeeper shares the interactive thread with the tasks that answer windows, so `watch!` gives
-it a large batch in slices of at most `SLICE_NS` (1 ms), and windows get answers between them. Also,
+it a large batch in short slices, and windows get answers between them. Also,
 the list of source items of the whole source is built again only when a source item left the source
 or is new to it, since comparing a million ids takes a large part of a second.
 
@@ -639,9 +639,9 @@ computation reaches gives that computation a new code revision. Any other packag
 reaches enters the hash through its `Manifest.toml` entry and those of its dependencies, and `Base`
 and the standard library through the Julia `VERSION`.
 
-While a workspace is open, `watch_code` (`Operations.jl`) checks `Revise.revision_queue` 50 times a
-second (`0.02` s) and calls `Revise.revise()` even while the REPL is idle. It runs `check_code!`
-right after any Revise load that advances Julia's world counter and every `0.5` s otherwise (catching
+While a workspace is open, `watch_code` (`Operations.jl`) checks `Revise.revision_queue` many times a
+second and calls `Revise.revise()` even while the REPL is idle. It runs `check_code!`
+right after any Revise load that advances Julia's world counter and at a short interval otherwise (catching
 methods defined at the REPL), and `evaluate` and `wait_processed` also call `check_code!` before
 waiting. When a signature's code hash changes, `check_code!` clears `catalog.codes`, refreshes
 `ProcessMethods` (adding or deleting pipeline calls whose method applicability changed), and calls
@@ -784,8 +784,8 @@ cache_memory_limit = "2 GB"
 ```
 
 Three more settings say when a `DuckDBStore` writes the values that wait in memory to its file:
-`store_write_interval` after its last write (`"0.5 s"`), or as soon as `store_write_item_limit`
-items (`10000`) wait, or `store_write_memory_limit` (`"64 MB"`) of data, or of metadata. While the
+`store_write_interval` after its last write, or as soon as `store_write_item_limit`
+items wait, or `store_write_memory_limit` of data, or of metadata. While the
 items or the memory are at their limit, `process` waits for the write, so the values that wait to be written
 take bounded memory, however fast the workers are.
 
@@ -830,9 +830,9 @@ chain of computations whose functions change what they take and what they return
   or into `stored_values` as a `Serialization` blob alongside the item's `id`; non-reconstructible
   items (such as `SourceGroup`, keeping their `id`) and non-item values (with `id` set to
   `missing`) go whole into `stored_values`. One `Writer` task per DuckDB file flushes queued table
-  mutations when one of its `WriteLimits` is reached: `store_write_interval` since the last write
-  (0.5 s), `store_write_item_limit` items waiting in one queue (10,000), or `store_write_memory_limit`
-  bytes waiting in one queue (64 MB), three settings of the project config. Each queue is checked on
+  mutations when one of its `WriteLimits` is reached: `store_write_interval` since the last write,
+  `store_write_item_limit` items waiting in one queue, or `store_write_memory_limit`
+  bytes waiting in one queue, three settings of the project config. Each queue is checked on
   its own, since every worker writes the counters of the queues at once. While a queue is at a limit, a task that adds a change to it waits for the write. It executes queries and commits on
   DuckDB's own threads (`gc_safe=true`) so Julia threads stay free. Each read takes a connection of its own from a pool
   of the file, which it gives back after, so reads on several threads run at once. If a disk flush throws, the
