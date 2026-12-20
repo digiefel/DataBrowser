@@ -3,11 +3,30 @@ The types of the values of a registered project: its items and its groups.
 
 The kind of a registration is a type parameter of its items, `K` in `RegisteredDataItem{K}`. So each
 `process` method selects the callbacks of its registration by dispatch, and Julia compiles the call
-for the types of one registration. `RegisteredDataItem{:trace,:processed,1,DataFrame}` is a concrete
-type, as the item type of a project written with its own types is. Two more parameters say how far a
-value got, so that each `process` method takes it once: `S` is `:read` for what `read` gives and
-`:processed` for what `process` gives, and the stage `N` counts the `process` calls that led to it.
+for the types of one registration. `RegisteredDataItem{:trace,Processed{1},DataFrame}` is a concrete
+type, as the item type of a project written with its own types is. A second parameter, the stage,
+says how far a value got, so that each `process` method takes it once.
 """
+
+"""
+How far a value of a registered project got: the second type parameter of
+[`RegisteredDataItem`](@ref) and of [`NamedCollection`](@ref). Each `process` method takes a value
+of one stage and gives a value of the stage after it, [`next_stage`](@ref).
+"""
+abstract type Stage end
+
+"""The stage of what `read` gives."""
+struct Read <: Stage end
+
+"""The stage of a collection whose level no collection registration names."""
+struct Unregistered <: Stage end
+
+"""The stage of a value after `N` calls of `process`."""
+struct Processed{N} <: Stage end
+
+"""The stage of what `process` gives for a value of stage `S`."""
+next_stage(::Type{<:Union{Read,Unregistered}}) = Processed{1}
+next_stage(::Type{Processed{N}}) where {N} = Processed{N + 1}
 
 """
 The item type of a registered project: one item of a registration, made by its callbacks.
@@ -15,22 +34,22 @@ The item type of a registered project: one item of a registration, made by its c
 It holds the id, the data and the metadata. `K` is the kind of the registration, such as `:trace`.
 The label of the item comes from the `label` callback of the registration, or is its id without
 one. Its collection is the lowest collection that the `collection` callback names, and its id is
-the metadata `collection` of the item. `S` and `N` say how far the item got:
+the metadata `collection` of the item. The [`Stage`](@ref) `S` says how far the item got:
 
-- `RegisteredDataItem{K,:read,0}` is the item that `read` and `expand` give.
-- `RegisteredDataItem{K,:processed,1}` is the item after the `process` and `analyze` callbacks of its
+- `RegisteredDataItem{K,Read}` is the item that `read` and `expand` give.
+- `RegisteredDataItem{K,Processed{1}}` is the item after the `process` and `analyze` callbacks of its
   registration, when it has any.
 - One stage more is the item with the new data and metadata that its collection gives it. The member
   `process` of a collection takes the item after the callbacks of its registration.
 """
-struct RegisteredDataItem{K,S,N,D} <: AbstractDataItem
+struct RegisteredDataItem{K,S<:Stage,D} <: AbstractDataItem
     id::String
     data::D
     metadata::Dict{Symbol,Any}
 end
 
-RegisteredDataItem{K,S,N}(id::AbstractString, data::D, metadata::Dict{Symbol,Any}) where {K,S,N,D} =
-    RegisteredDataItem{K,S,N,D}(String(id), data, metadata)
+RegisteredDataItem{K,S}(id::AbstractString, data::D, metadata::Dict{Symbol,Any}) where {K,S,D} =
+    RegisteredDataItem{K,S,D}(String(id), data, metadata)
 
 id(item::RegisteredDataItem)::String = item.id
 label(::Type{<:RegisteredDataItem{K}}) where {K} = K
@@ -41,10 +60,10 @@ groups(item::RegisteredDataItem) = haskey(item.metadata, :collection) ? (string(
 
 """
 Rebuild a value of a registered project from the data and the metadata kept in the cache. The kind
-of the registration, `S` and `N` are parameters of the type, so the cache keeps them with the type.
+of the registration and the stage are parameters of the type, so the cache keeps them with the type.
 """
-reconstruct(::Type{<:RegisteredDataItem{K,S,N}}, id::AbstractString, data, metadata::Dict) where {K,S,N} =
-    RegisteredDataItem{K,S,N}(String(id), data, metadata_dict(metadata))
+reconstruct(::Type{<:RegisteredDataItem{K,S}}, id::AbstractString, data, metadata::Dict) where {K,S} =
+    RegisteredDataItem{K,S}(String(id), data, metadata_dict(metadata))
 
 """
 One collection that a `collection` callback names, as a group. `Level` is the name the callback
@@ -61,14 +80,14 @@ value for an item, the one above wins. The data of the collection holds both, as
 `(data = ..., member_metadata = ...)`, or is `nothing` while both are empty. The collection has no
 metadata of its own.
 
-`S` and `N` say how far the collection got, as for [`RegisteredDataItem`](@ref):
-`NamedCollection{Level,:read,0}` is the collection that `read` gives,
-`NamedCollection{Level,:processed,1}` the collection after its group `process` ran the callbacks of
+The [`Stage`](@ref) `S` says how far the collection got, as for [`RegisteredDataItem`](@ref):
+`NamedCollection{Level,Read}` is the collection that `read` gives,
+`NamedCollection{Level,Processed{1}}` the collection after its group `process` ran the callbacks of
 its level, when it has any, and one stage more the collection with the values of the collection
 above it. `read` gives a collection of a level that no collection registration names as
-`NamedCollection{Level,:unregistered,0}`, which only takes the values of the collection above it.
+`NamedCollection{Level,Unregistered}`, which only takes the values of the collection above it.
 """
-struct NamedCollection{Level,S,N} <: AbstractGroup
+struct NamedCollection{Level,S<:Stage} <: AbstractGroup
     id::String
     name::String
     group::String
@@ -76,8 +95,8 @@ struct NamedCollection{Level,S,N} <: AbstractGroup
     member_metadata::Dict{String,Dict{Symbol,Any}}
 end
 
-NamedCollection{Level,S,N}(id::AbstractString, name::AbstractString, group::AbstractString) where {Level,S,N} =
-    NamedCollection{Level,S,N}(String(id), String(name), String(group), Dict{String,Any}(), Dict{String,Dict{Symbol,Any}}())
+NamedCollection{Level,S}(id::AbstractString, name::AbstractString, group::AbstractString) where {Level,S} =
+    NamedCollection{Level,S}(String(id), String(name), String(group), Dict{String,Any}(), Dict{String,Dict{Symbol,Any}}())
 
 id(collection::NamedCollection)::String = collection.id
 label(collection::NamedCollection)::String = collection.name
@@ -93,9 +112,9 @@ Rebuild a collection from its id and its data. Its name is the value of the last
 the source for a collection at the top level. So a store keeps only the results of the callbacks of
 a collection, and nothing for a collection without any.
 """
-function reconstruct(::Type{NamedCollection{L,S,N}}, id::AbstractString, data, ::Dict) where {L,S,N}
+function reconstruct(::Type{NamedCollection{L,S}}, id::AbstractString, data, ::Dict) where {L,S}
     at = findlast("/$L:", id)
     name, group = id[nextind(id, last(at)):end], id[1:prevind(id, first(at))]
-    data === nothing && return NamedCollection{L,S,N}(id, name, group)
-    return NamedCollection{L,S,N}(String(id), String(name), group, data.data, data.member_metadata)
+    data === nothing && return NamedCollection{L,S}(id, name, group)
+    return NamedCollection{L,S}(String(id), String(name), group, data.data, data.member_metadata)
 end
