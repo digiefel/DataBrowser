@@ -183,11 +183,11 @@ never the user's full data on all threads.
 
 ## Performance
 
-**`bench/status.txt` is how we track optimizations.** Its history shows how each one changed
-performance. For every optimization, run the benchmark and include the updated file in the same
-commit, even if a budget check fails. Numbers in a commit message do not replace it. Use scratch
-scripts only to break down where the time goes. Skip the benchmark only if the change has no effect
-or the benchmark does not measure it. If it takes too long to run for each commit, make it smaller.
+**The benchmark on GitHub is how we track optimizations.** The workflow benchmarks each push and
+saves its `status.txt` as a git note on the commit, and https://digiefel.github.io/DataBrowser/
+shows every run, so each optimization shows its effect once it is pushed. Run
+`bench/run.jl` locally only to check a change before pushing, and use scratch scripts only to break
+down where the time goes. If the benchmark takes too long to run for each push, make it smaller.
 
 **Gains must carry over to real projects.** Check them on a real project as well as in the
 benchmark. Ask the user which project to use, unless they already said so for this task. Run the

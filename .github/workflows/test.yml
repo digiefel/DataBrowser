@@ -1,8 +1,8 @@
 # Run the tests of the packages that a push changed, and the engine benchmark, on GitHub's Linux
 # machines, in parallel jobs:
 #
-#     packages ──▶ one job per package to test, all at once
-#     benchmark  ──▶ bench/status.txt of the commit, as a file of the run
+#     packages  ──▶ one job per package to test, all at once
+#     benchmark ──▶ status.txt of the commit as a git note ──▶ page: every run, on GitHub Pages
 #
 # The job `packages` lists the packages that the push changed, and the packages that load them:
 # `scripts/packages_to_test.jl` explains which. Each test job runs `Pkg.test` for one package.
@@ -20,6 +20,13 @@ env:
   # `Pkg.instantiate` would otherwise precompile with other options than `Pkg.test`, which then
   # compiles everything again.
   JULIA_PKG_PRECOMPILE_AUTO: "0"
+  # What the benchmark job keeps in the Actions cache: the installed packages and their compiled code.
+  DEPOT: |
+    ~/.julia/artifacts
+    ~/.julia/packages
+    ~/.julia/registries
+    ~/.julia/compiled
+    ~/.julia/scratchspaces
 
 jobs:
   packages:
@@ -62,26 +69,75 @@ jobs:
       - uses: julia-actions/cache@v2
       - run: julia --startup-file=no --project=lib/${{ matrix.package }} -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
 
-  # The engine benchmark of each commit. The run keeps `status.txt` and `timeline.toml` as the file
-  # `benchmark` of its page on GitHub. The job fails when a measurement is above its limit, after it
-  # wrote them.
+  # The engine benchmark of each commit. The job saves the `status.txt` and `timeline.toml` of the
+  # run as git notes on the commit, under `refs/notes/benchmarks` and `refs/notes/timelines`, also
+  # when a measurement is above its limit, and then fails.
   benchmark:
     runs-on: ubuntu-24.04
+    permissions:
+      # The job pushes the notes.
+      contents: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          # bench/timeline.jl reads the status.txt of earlier commits.
-          fetch-depth: 0
       - uses: julia-actions/setup-julia@v2
         with:
           version: ${{ env.JULIA_VERSION }}
-      - uses: julia-actions/cache@v2
-      - run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
-      - run: julia --startup-file=no --project=bench bench/run.jl
-      - uses: actions/upload-artifact@v4
-        if: always()
+      # `julia-actions/cache` saves the cache only when the job succeeds, and this job fails while a
+      # measurement is above its limit: so the job saves its cache itself, after the precompilation.
+      - uses: actions/cache/restore@v4
         with:
-          name: benchmark
-          path: |
-            bench/status.txt
-            bench/timeline.toml
+          path: ${{ env.DEPOT }}
+          key: benchmark-${{ github.run_id }}
+          restore-keys: benchmark-
+      - run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+      - uses: actions/cache/save@v4
+        with:
+          path: ${{ env.DEPOT }}
+          key: benchmark-${{ github.run_id }}
+      - run: julia --startup-file=no --project=bench bench/run.jl
+      - name: Save the results as git notes
+        # The benchmark writes status.txt only when it ran to the end. When another run pushes notes
+        # at the same time, the push fails, and the job fetches the notes and tries again.
+        if: ${{ !cancelled() && hashFiles('bench/status.txt') != '' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git fetch --force origin 'refs/notes/*:refs/notes/*' || true
+            git notes --ref=benchmarks add --force --file=bench/status.txt HEAD
+            git notes --ref=timelines add --force --file=bench/timeline.toml HEAD
+            git push origin refs/notes/benchmarks refs/notes/timelines && exit 0
+            sleep $((attempt * 5))
+          done
+          exit 1
+
+  # The page of every run: `bench/timeline.jl` builds it from the notes of all commits, and the job
+  # publishes it with GitHub Pages at https://digiefel.github.io/DataBrowser/.
+  page:
+    needs: benchmark
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The page lists the commits of every branch.
+          fetch-depth: 0
+      - run: git fetch origin 'refs/notes/*:refs/notes/*'
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - run: |
+          julia --startup-file=no bench/timeline.jl
+          mkdir -p site
+          cp bench/results/timeline.html site/index.html
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

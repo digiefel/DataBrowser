@@ -38,7 +38,7 @@ function measure_benchmark(julia::Cmd)
         result["peak_memory_mib"] = peak
         # The timeline of the run, which `bench/timeline.jl` shows: the spans that the worker saved,
         # and the loading of the worker until its first span. Like `status.txt`, each run overwrites
-        # the file, and git keeps the timeline of each committed run.
+        # the file, and the workflow on GitHub keeps it as a git note on the commit.
         spans = TOML.parsefile(output * ".timeline")["spans"]
         push!(spans, Dict("row" => "run", "name" => "load", "start" => started, "stop" => minimum(p -> p["start"], spans)),
             Dict("row" => "benchmark", "name" => "benchmark", "start" => started, "stop" => started + result["benchmark_s"]))

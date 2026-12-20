@@ -1,16 +1,15 @@
 # Tests and performance
 
 Run commands from the repository root. The repository is a Julia *workspace*, a set of projects
-that share one `Manifest.toml`: the root `Project.toml` lists the packages under `lib/`, their test
-folders and `bench`, and the root `Manifest.toml` pins the dependency versions of all of them. Pkg
-gives each package test process only that package's dependencies and the packages of its test
-folder. The workspace takes WgpuMakie from the release that the root `Project.toml` names. Before
+that share one `Manifest.toml`: the root `Project.toml` lists the packages under `lib/` and
+`bench`, and the root `Manifest.toml` pins the dependency versions of all of them. Pkg gives each
+package test process only that package's dependencies and the test dependencies that its
+`Project.toml` lists under `[extras]`. The workspace takes WgpuMakie from the release that the root `Project.toml` names. Before
 the first run, set up the checkout as [the development setup](../docs/development.md) shows.
 
 ## Design constraints
 
-- Each package owns its tests and fixtures, using only its declared dependencies and the packages of
-  its test folder.
+- Each package owns its tests and fixtures, using only its dependencies and its test dependencies.
 - Tests check public behavior and fundamental invariants. Missing interfaces belong in concise TODOs,
   not test-only workarounds. On the other hand, benchmarks may read internal counters for measurements.
 - Exercise user operations and check returned values or saved files. Do not construct scheduler jobs
@@ -39,10 +38,10 @@ Each package tests the standard way:
 julia --project=lib/DataBrowserCore --threads=auto -e 'using Pkg; Pkg.test()'
 ```
 
-The tests of DataBrowserCore take most of the time. They are *test items* of
-[ReTestItems](https://github.com/JuliaTesting/ReTestItems.jl): each file named `*_tests.jl` holds
-one `@testsetup` module with the projects and functions that its tests share, and one `@testitem`
-for each test, which runs on its own.
+The tests are *test items* of [ReTestItems](https://github.com/JuliaTesting/ReTestItems.jl): each
+file named `*_tests.jl` holds one `@testsetup` module with the projects and functions that its tests
+share, and one `@testitem` for each test, which runs in a module of its own. The tests of
+DataBrowserCore take most of the time.
 
 ## Running tests again while editing
 
@@ -56,18 +55,18 @@ using ReTestItems, DataBrowserCore
 ReTestItems.runtests("lib/DataBrowserCore/test/tree_tests.jl")
 ```
 
-Run the same line again after each edit. The tests of the other packages are plain files that
-`include` runs again: `include("lib/DataBrowserCache/test/test_native_storage.jl")`.
+Run the same line again after each edit. To run one test, give its name:
+`ReTestItems.runtests("lib/DataBrowserCore/test/tree_tests.jl"; name="the tree shows the same items after a reopen")`.
 
 | Package | Test files and behavior |
 | --- | --- |
-| `Annotations` | `test_annotations.jl`: tag/note files, persistence and inheritance. |
-| `Sources` | `test_directory.jl`: discovery, exclusions, recursion and change fingerprints. |
-| `Recipes` | `test_recipes.jl`: registration as methods of `read` and `process`, CSV loading, and collection callbacks that give the items of a workspace new data and metadata. |
-| `Cache` | `test_native_storage.jl`: the store in memory, which saves an item under its type and key, the order in which it drops values, and the DuckDB store, which keeps tables and other values after closing. |
+| `Annotations` | `annotations_tests.jl`: tag/note files, persistence and inheritance. |
+| `Sources` | `directory_tests.jl`: discovery, exclusions, recursion and change fingerprints. |
+| `Recipes` | `recipes_tests.jl`: registration as methods of `read` and `process`, CSV loading, and collection callbacks that give the items of a workspace new data and metadata. |
+| `Cache` | `native_storage_tests.jl`: the store in memory, which saves an item under its type and key, the order in which it drops values, and the DuckDB store, which keeps tables and other values after closing. |
 | `Core` | `computations_tests.jl`: input traversal, native-value evaluation, per-item storage policy, computation caching, complete native fields, strict store types, a store that refuses a result until the next opening, copied cache results and uncached materialization across reopening, and execution information for successful and failed calls, pipeline calls reused as computation inputs, and a store that saves slowly, which holds back the reads. `workspace_tests.jl`: reconstruction, reopening, code changes, an edited or failing `label` method, metadata of two types under one name, failure recovery, a value whose source item neither its store nor its source can give again, tags and status during on-demand processing. `groups_tests.jl`: groups read from source items with members, the group of the source, group and member `process` results that follow file changes, a failing member and its repair, a file that gives one id twice, two calls that give versions of one item at one depth, one read that gives the data of all the items of a group, a group process that takes the results of its member processes, reopening without running, and a code change that makes group results stale. `cache_tests.jl`: data without a store, which stays in the cache until the `process` that takes it ran or the view that shows it closed; and the setting `cache_memory_limit` of the project config, which the cache follows at once and `databrowser.toml` keeps. It also checks that a script does not wait for background calls, and that dropped data is made again once for several scripts. `selection_tests.jl`: `workspace[ids]`, which gives the items with their own types, and `query`, which finds items by metadata and tags and shows the tags written just before. `source_updates_tests.jl`: actual directory-file edits, removal/recreation, recovery from reader/processor failures, and two files that give the same id, which both show the conflict. `views_tests.jl`: views that follow a selection, a link or a computation, with their subscriptions, reads and writes; the files of the project and the code view; the labels of views, also a label that reads the workspace; the work by type and the errors; the views and their values after a reopen. `tree_tests.jl`: the lines, counts and selection of the tree, the groups that its state `groupby` chooses, the same items after a reopen, source items that come late, the inbox, the failed reads and the place of an item. `memberships_tests.jl`: groups whose members come from reads on both sides, values with one id that conflict, a mark without members, the process of a group with its members, and a reopen without calls. `values_tests.jl`: scans of a part of a data frame, a 3-D array, a text, a struct with an array field, an image-like matrix, a dictionary and a function, alone and as the data of items; the time of a scan of a part of a huge value. |
-| `Plots` | `test_declaration.jl`, `test_fitting.jl`, `test_legend.jl`: ordinary plot declarations, plotted values, grouped fits and legend content. `test_secondary_axis.jl`: second y axes, their scales and the settings they share with the first. `test_registered_plot.jl`: a plot of `register_plot!` drawn with the data and the metadata of its items. `test_plot_editor.jl`: a new plot in a plot window, built with commands of the plot editor, which lists the paths of the items and writes each edit to the file of the plot; a change of that file draws the plot again, and the view draws it again after the workspace opens again; a closed workspace takes the plots of its files out of memory. |
-| `Profiling` | `test_timings.jl`: concurrent instrumentation, snapshots and lifecycle. |
+| `Plots` | `declaration_tests.jl`, `fitting_tests.jl`, `legend_tests.jl`: ordinary plot declarations, plotted values, grouped fits and legend content. `secondary_axis_tests.jl`: second y axes, their scales and the settings they share with the first. `registered_plot_tests.jl`: a plot of `register_plot!` drawn with the data and the metadata of its items. `plot_editor_tests.jl`: a new plot in a plot window, built with commands of the plot editor, which lists the paths of the items and writes each edit to the file of the plot; a change of that file draws the plot again, and the view draws it again after the workspace opens again; a closed workspace takes the plots of its files out of memory. |
+| `Profiling` | `timings_tests.jl`: concurrent instrumentation, snapshots and lifecycle. |
 
 `Core revise_tests.jl` checks a saved process-helper edit through `register_item!`: the processed
 data and analysis metadata update without a REPL command or an explicit call to Revise.
@@ -87,8 +86,9 @@ data and analysis metadata update without a REPL command or an explicit call to 
 
 On every push, the workflow `.github/workflows/test.yml` runs on GitHub's Linux machines. It tests
 each package that the push changed and each package that loads one of them, in a job of its own,
-and runs the engine benchmark in another job. The run takes as long as its slowest job. The page of
-the run keeps the benchmark's `status.txt` and `timeline.toml` as its file `benchmark`.
+and runs the engine benchmark in another job. The run takes as long as its slowest job. The
+benchmark saves its results as git notes and publishes the page of every run, as the section
+below explains.
 
 ## Measurements
 
@@ -99,18 +99,21 @@ measures:
 julia --project=bench --threads=auto bench/run.jl
 ```
 
-`bench/status.txt` is the record of the measurements: each run of the engine benchmark writes the
-file when it ends, also when a check fails. It shows the commit and the date of the run, the limit
-of each measurement that has one, and marks the measurements above their limit as `FAILED`. Each
-change that affects performance commits the file from a benchmark run on
-that change, so `git log -p bench/status.txt` shows the effect of each change. Compare timings on the
-same machine, Julia version, thread count and workload. Each run also writes `bench/timeline.toml`,
-the *timeline* of the run: when each of its workloads started and stopped. It is committed with
-`bench/status.txt`.
+Each run writes two files, also when a check fails. `bench/status.txt` holds the measurements, with
+the commit and the date of the run, the limit of each measurement that has one, and the mark
+`FAILED` on each measurement above its limit. `bench/timeline.toml` holds the *timeline* of the run:
+when each of its workloads started and stopped.
 
-To see those runs, open `bench/results/timeline.html`, which each run of the engine benchmark
-rebuilds; `julia bench/timeline.jl` rebuilds it alone, in about 5 s. The page
-lists the commits of all local branches with their runs. It compares each measurement of one run, the
+On GitHub, the workflow benchmarks each push and saves both files as git notes on the commit it
+measured: notes that git keeps beside the commit without changing it, under
+`refs/notes/benchmarks` and `refs/notes/timelines`. `git fetch origin 'refs/notes/*:refs/notes/*'`
+brings them, and `git notes --ref=benchmarks show <commit>` prints the `status.txt` of a commit.
+Compare timings of the same machine, Julia version, thread count and workload.
+
+The page of every run is at https://digiefel.github.io/DataBrowser/: the workflow builds it with
+`bench/timeline.jl` after each benchmark. Locally, each run of the engine benchmark builds
+`bench/results/timeline.html`; `julia bench/timeline.jl` builds it alone, in about 5 s. The page
+lists the commits of all branches with their runs. It compares each measurement of one run, the
 *head*, with another run, the *base*, next to a chart of its last 20 runs. At first the head is the
 newest run and the base the run before it: click a run to make it the base, and click it again to
 make it the head. A change is marked as worse or better only when it is larger than three times the
