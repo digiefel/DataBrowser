@@ -58,6 +58,19 @@ end
     @test Dict(values) == Dict(k => (iseven(k) ? -k : 32) for k in 1:20_000)
 end
 
+@testset "a new key written during a move has one entry" begin
+    values = KeyedValues{Int,Int}(4096)
+    old = @atomic values.table
+    next_table!(values, old)
+    # A key whose slot is past the first part of the move, which the write itself moves.
+    k = findfirst(k -> DataBrowserCache.slot(hash(k), old) > 2MOVE_SLOTS, 1:10_000)
+    values[k] = 1
+    # The write goes to the next table and closes the free slot of the key here, so that a task
+    # that saw no next table and comes late cannot make a second entry of the key in it.
+    @test (@atomic old.slots[DataBrowserCache.slot(hash(k), old)]) === DataBrowserCache.CLOSED
+    @test get(values, k, nothing) == 1 && length(values) == 1
+end
+
 @testset "a write of keyed values makes no object besides the entry that stays" begin
     values = KeyedValues{Int,String}(1_000)
     text, other = "a", "b"

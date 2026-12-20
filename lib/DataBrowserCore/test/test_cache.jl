@@ -81,6 +81,10 @@ end
                 foreach(result -> evaluate(workspace, result), results)
                 @test held() == 20
                 @test_throws ArgumentError workspace.config.cache_memory_limit = "a lot"
+                # A size of zero would drop every value, also the ones still needed.
+                @test_throws ArgumentError workspace.config.cache_memory_limit = "0 MB"
+                @test_throws ArgumentError workspace.config.store_write_memory_limit = "0.0001 KB"
+                @test workspace.config.cache_memory_limit == "1 GB"
                 @test_throws ArgumentError workspace.config.cache_limit = "800 KB"
                 workspace.config.cache_memory_limit = "800 KB"
                 @test timedwait(() -> held() <= 10, 10) === :ok
