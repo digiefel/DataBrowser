@@ -152,7 +152,8 @@ julia scripts/dev_setup.jl
 ```
 
 **Builds go stale without a warning.** WgpuMakie loads the viewers built in `lib/WgpuMakie`, and
-the released ones if that folder holds no build. Neither one has to match the Rust code next to it.
+DataBrowser the build in `lib/DataBrowserLive/build`; each falls back to the released build if there
+is none. Neither one has to match the code next to it.
 So in a new worktree, and after each change to the Rust code of WgpuMakie or to DataBrowserLive,
 run `scripts/dev_setup.jl`. Otherwise plots quietly draw with the older code, or fail on a function
 that only the new code has. [docs/development.md](docs/development.md) explains the setup.

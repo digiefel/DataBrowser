@@ -30,27 +30,19 @@ cd DataBrowser
 julia scripts/dev_setup.jl
 ```
 
-The script does four things:
+The script does three things:
 
 1. It checks out the git submodule `lib/WgpuMakie`, the WgpuMakie repository at the commit that
    this commit of DataBrowser uses, unless the submodule is already checked out.
 2. It updates `bench/Manifest.toml` for the dependencies of the WgpuMakie in the submodule. Then
    it builds the viewer library with `cargo build --release` in `lib/WgpuMakie/crates`, and the web
-   viewer into `lib/WgpuMakie/web` with `web/build.sh`. WgpuMakie loads the viewers built in its own
-   folder before the released ones, so each checkout uses its own builds.
+   viewer into `lib/WgpuMakie/web` with `web/build.sh`.
 3. It builds DataBrowserLive into `lib/DataBrowserLive/build`, as its release workflow does. The
    web client gets the web viewer compiled from the submodule.
-4. It points the artifact `databrowser_live` at that build, with an entry in `Overrides.toml` in the
-   `artifacts` folder of the first Julia depot, usually `~/.julia/artifacts/Overrides.toml`:
 
-   ```toml
-   [a11ddd67-7e33-4db9-a4a8-4453f6eb9e68]          # DataBrowser
-   databrowser_live = "/path/to/DataBrowser/lib/DataBrowserLive/build"
-   ```
-
-   Pkg then uses that folder in place of the released build, in every environment of that depot.
-   So if several checkouts of DataBrowser share a depot, the entry serves only the checkout that
-   ran the script last. To go back to the released build, delete the entry.
+WgpuMakie loads the viewers built in its own folder before the released ones, and DataBrowser does
+the same with the build of DataBrowserLive. So each checkout uses its own builds, and a fresh clone
+without builds uses the released ones.
 
 Run the script again after you change the Rust code of WgpuMakie or the code of DataBrowserLive,
 or after you check out a commit that changed them. If you don't, Julia loads the older builds

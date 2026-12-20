@@ -1,14 +1,26 @@
-# The web client of DataBrowserLive, which shows a workspace in a window of the desktop app DataBrowserLive.
-# Pkg installs the web client and the desktop app as an artifact, which the workflow `build` of the
-# repository builds for each version:
+# The desktop app DataBrowserLive and its web client, which shows a workspace in a window of the app.
+# They come from the first of two places that has them:
+#
+#     built in this checkout (developers)            released build (users)
+#     ─────────────────────────────────────────────  ─────────────────────────────
+#     lib/DataBrowserLive/build, after               artifact `databrowser_live`
+#     `julia scripts/dev_setup.jl`
+#
+# A copy that Pkg installs never holds a build, so users always get the released one. The workflow
+# `build` of the repository builds the released one for each version:
 #
 #     version in Project.toml ── GitHub Actions ──▶ release v<version> ──▶ Artifacts.toml ──▶ Pkg
 #
-# To try a web client or a desktop app built from this repository, point the artifact `databrowser_live`
-# at the folder of that build in the `Overrides.toml` of a Julia depot, as for any artifact.
+# If the code of DataBrowserLive differs from its last build, or from the release when this checkout
+# holds no build, DataBrowser still loads that older build without a warning.
+function live_folder()::String
+    built = joinpath(pkgdir(@__MODULE__), "lib", "DataBrowserLive", "build")
+    isdir(built) && return built
+    return artifact"databrowser_live"
+end
 
 # The folder of the web client, which each window loads: `index.html` and the files that it loads.
-web_client()::String = joinpath(artifact"databrowser_live", "page")
+web_client()::String = joinpath(live_folder(), "page")
 
 # The folder where the terminals of a project keep their snapshots, in the first Julia depot, so that
 # nothing appears in the folder of the project. Its name is a hash of the folder of the project and
@@ -22,12 +34,12 @@ end
 
 # The command of the desktop app DataBrowserLive, which holds the windows of this Julia process and
 # their terminals.
-desktop_command()::Cmd = `$(joinpath(artifact"databrowser_live", "bin", Sys.iswindows() ? "databrowser-live.exe" : "databrowser-live"))`
+desktop_command()::Cmd = `$(joinpath(live_folder(), "bin", Sys.iswindows() ? "databrowser-live.exe" : "databrowser-live"))`
 
 # The depot that the bundle of the desktop app holds, with the libraries it loads, such as
 # libghostty-vt. The app gets it as its only depot: a JULIA_DEPOT_PATH of this Julia process without
 # a trailing separator would otherwise leave it out, and the app would fail to start.
-desktop_depot()::String = joinpath(artifact"databrowser_live", "share", "julia")
+desktop_depot()::String = joinpath(live_folder(), "share", "julia")
 
 """
     DesktopApp
@@ -243,8 +255,9 @@ this Julia process closes, the desktop app ends, and the processes of its termin
 output of each terminal stays in a folder of the first Julia depot, `databrowser/terminals`, and the
 views stay in the workspace, so the next `open_browser` shows them as they were.
 
-Pkg installs the desktop app and its web client with DataBrowser, as the artifact `databrowser_live`
-(`lib/DataBrowserLive/README.md` says how to point it at a local build).
+Pkg installs the desktop app and its web client with DataBrowser, as the artifact `databrowser_live`.
+A checkout of DataBrowser uses its own build first (`lib/DataBrowserLive/README.md` says how to make
+one).
 """
 function open_browser(workspace)::Browser
     if isempty(read(workspace, "views").table.id)
