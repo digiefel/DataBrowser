@@ -2,7 +2,7 @@
 
 julia_version = "1.13.4"
 manifest_format = "2.1"
-project_hash = "554ba44d7de8e2b7c4899429eb4e6b016926e3fb"
+project_hash = "69148bbbf04e0df58a453f642bf6005a530fc969"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -508,7 +508,7 @@ version = "1.16.0"
 deps = ["Arrow", "Artifacts", "CSV", "DataBrowserAPI", "DataBrowserAnnotations", "DataBrowserCache", "DataBrowserCore", "DataBrowserPlots", "DataBrowserRecipes", "DataBrowserSources", "DataFrames", "Grafico", "HTTP", "JSON", "Logging", "MsgPack", "PrecompileTools", "REPL", "RuntimeTransport", "SHA", "WgpuMakie"]
 path = "."
 uuid = "a11ddd67-7e33-4db9-a4a8-4453f6eb9e68"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 
 [[deps.DataBrowserAPI]]
 deps = ["CancellationTokens", "Dates"]
@@ -1111,8 +1111,8 @@ version = "2.90.1+0"
 
 [[deps.Grafico]]
 deps = ["Accessors", "Colors", "DataAPI", "Dates", "Dictionaries", "FileIO", "ForwardDiff", "GLM", "GeoInterface", "GeometryBasics", "GridLayoutBase", "Isoband", "KernelDensity", "LinearAlgebra", "Loess", "Makie", "Measurements", "NaturalSort", "NonlinearSolve", "PlotUtils", "PolygonOps", "PooledArrays", "PrecompileTools", "Statistics", "StatsBase", "StructArrays", "Tables"]
-git-tree-sha1 = "dd8e9d9d9e9c200f8d401e166296e44c8315742d"
-repo-rev = "main"
+git-tree-sha1 = "15ba2f4113a3d783221b5d31125b90d86f3fa7d0"
+repo-rev = "78a8a84229727eff553a51694943569c30731cef"
 repo-url = "https://github.com/digiefel/Grafico"
 uuid = "8a9b0c1d-2e3f-4a5b-8c9d-0e1f2a3b4c5d"
 version = "0.1.0"
