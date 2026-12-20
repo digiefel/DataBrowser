@@ -45,12 +45,14 @@ function editor_messages(windows)
     return [MsgPack.unpack(message[5:end]) for message in reply.messages]
 end
 
-# The values of `set_editor_visible` that the window `w` sent for its new figure. The window sends
-# them after the messages of the figure, so this waits for them.
-function visibility(windows)
+# Whether the last value of `set_editor_visible` that the window `w` sent becomes `visible`. The
+# window sends one after the messages of each new figure; a new figure first gets the value of the
+# screen that it starts with, then the one of the window.
+function editor_visible_becomes(windows, visible::Bool)
     found = Bool[]
-    timedwait(() -> (append!(found, [m["visible"] for m in editor_messages(windows) if get(m, "op", "") == "set_editor_visible"]); !isempty(found)), 30)
-    return found
+    timedwait(() -> (append!(found, [m["visible"] for m in editor_messages(windows) if get(m, "op", "") == "set_editor_visible"]);
+        !isempty(found) && last(found) == visible), 30)
+    return !isempty(found) && last(found) == visible
 end
 
 # A command of the plot editor, as the viewer sends it when the user changes the plot.
@@ -95,13 +97,13 @@ const windows_under_test = Ref{Any}()
         sleep(1)
         workspace["shown"] = Selection(["b"])
         @test timedwait(() -> figure() != drawn && state() == "drawn", 60) === :ok
-        @test visibility(windows) == [false]
+        @test editor_visible_becomes(windows, false)
         DataBrowserCore.write!(windows, "plot/w/input", MsgPack.pack(Dict("op" => "editor_visibility_changed", "visible" => true)))
         sleep(1)
         drawn = figure()
         workspace["shown"] = Selection(["a", "b"])
         @test timedwait(() -> figure() != drawn && state() == "drawn", 60) === :ok
-        @test visibility(windows) == [true]
+        @test editor_visible_becomes(windows, true)
 
         ## Each edit draws in the same figure, and the file keeps the code of the edited plot.
         drawn = figure()
