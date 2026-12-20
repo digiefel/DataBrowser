@@ -20,5 +20,7 @@ desktop application DataBrowserLive shows them in windows.
 - [Architecture](ARCHITECTURE.md) describes how the packages work together.
 - [Code map](codemap.md) shows the types of every package, made from the code.
 - [API](api.md) describes the public functions and types.
+- [Development setup](development.md) builds the parts of DataBrowser that are not Julia code from
+  a checkout of the repository, and makes Julia use them.
 - The remaining pages show the Julia files of the repository, one file per page: its comments as
   text, and its code.

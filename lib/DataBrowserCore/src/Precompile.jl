@@ -70,19 +70,19 @@ function precompile_engine()::Nothing
                 ## first, as before the workspace closed.
                 workspace = open_workspace(project)
                 foreach(address -> read(workspace, address), ("layout", "views", "status", "grouptypes", "tags", "metadata"))
-                read(workspace, "view/tree/content"; count=100)
+                read(workspace, "view/tree/output"; count=100)
                 foreach(("first", "expanded", "failed", "collapsed", "sort", "groupby", "filter")) do state
                     read(workspace, "view/tree/state/$state")
                 end
-                read(workspace, "view/tree/output/selection")
-                read(workspace, "view/metadata/content"; count=50, sort="label DESC")
+                read(workspace, "view/tree/selection")
+                read(workspace, "view/metadata/output"; count=50, sort="label DESC")
                 read(workspace, "inbox"; count=100)
                 wait_workspace_idle!(workspace)
                 ## A read after a change of one item moves this item in the order of the tree.
                 changed = Workspace.idkey(Workspace.published(workspace), ids[1])
                 Workspace.post!(() -> (push!(workspace.changed, changed); nothing), workspace)
                 wait_workspace_idle!(workspace)
-                read(workspace, "view/tree/content"; count=100)
+                read(workspace, "view/tree/output"; count=100)
                 Workspace.materialize_items(workspace, sort!(Workspace.items(workspace)))
                 close_workspace!(workspace)
             end

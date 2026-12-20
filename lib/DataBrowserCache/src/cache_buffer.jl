@@ -537,20 +537,36 @@ function _saved_sql(saved)::Union{Nothing,String}
 end
 
 """
-The saved form as DuckDB text that a cast to its column type reads, for a column that holds a
-`STRUCT` or a `MAP`, which the appender cannot write.
+Write the saved form as DuckDB text that a cast to its column type reads, for a column that holds
+a list, a `STRUCT` or a `MAP`, which the appender cannot write.
 """
-function _saved_text(saved)::String
-    (saved === missing || saved === nothing) && return "NULL"
-    saved isa Bool && return saved ? "true" : "false"
-    saved isa Integer && return string(saved)
-    saved isa AbstractFloat && return isnan(saved) ? "nan" : isinf(saved) ? (saved > 0 ? "inf" : "-inf") : repr(Float64(saved))
-    saved isa Union{AbstractString,Date,DateTime} &&
-        return "'" * replace(string(saved), "\\" => "\\\\", "'" => "\\'") * "'"
-    saved isa AbstractVector && return "[" * join(_saved_text.(saved), ", ") * "]"
-    saved isa AbstractDict &&
-        return "{" * join(["$(_saved_text(key))=$(_saved_text(element))" for (key, element) in saved], ", ") * "}"
-    return "{" * join(["$(_quote_identifier(String(name))): $(_saved_text(field))" for (name, field) in pairs(saved)], ", ") * "}"
+function _saved_text(io::IO, saved)::Nothing
+    if saved === missing || saved === nothing
+        print(io, "NULL")
+    elseif saved isa Union{Bool,Integer}
+        print(io, saved)
+    elseif saved isa AbstractFloat
+        print(io, isnan(saved) ? "nan" : isinf(saved) ? (saved > 0 ? "inf" : "-inf") : Float64(saved))
+    elseif saved isa Union{AbstractString,Date,DateTime}
+        print(io, '\'')
+        foreach(c -> (c in ('\\', '\'') && print(io, '\\'); print(io, c)), string(saved))
+        print(io, '\'')
+    else
+        dict = saved isa AbstractVector ? nothing : saved isa AbstractDict ? saved : pairs(saved)
+        print(io, dict === nothing ? '[' : '{')
+        for (i, element) in enumerate(something(dict, saved))
+            i == 1 || print(io, ", ")
+            if dict === nothing
+                _saved_text(io, element)
+            elseif saved isa AbstractDict
+                _saved_text(io, first(element)); print(io, '='); _saved_text(io, last(element))
+            else
+                print(io, _quote_identifier(String(first(element))), ": "); _saved_text(io, last(element))
+            end
+        end
+        print(io, dict === nothing ? ']' : '}')
+    end
+    return nothing
 end
 
 """
@@ -732,12 +748,17 @@ end
 
 # Append to `appender` the cell of each metadata column of `known` for the metadata `dict`: its
 # value under the metadata name of the column, when it has the type of the column, else `NULL`.
-function _append_cells!(appender, known::Columns, dict::AbstractDict{Symbol})::Nothing
+function _append_cells!(appender, known::Columns, dict::AbstractDict{Symbol}, text::IOBuffer)::Nothing
     for name in known.order
         column = known.columns[name]
         value = get(dict, column.metadata, missing)
         saved = typeof(value) === column.type ? _saved(value) : missing
-        DuckDB.append(appender, saved !== missing && _nested_sql(column.sql) ? _saved_text(saved) : saved)
+        if saved !== missing && _nested_sql(column.sql)
+            _saved_text(text, saved)
+            DuckDB.append(appender, String(take!(text)))
+        else
+            DuckDB.append(appender, saved)
+        end
     end
     return nothing
 end
@@ -925,10 +946,11 @@ function _flush!(store::WideRowStore{K}, taken::Queue)::Nothing where {K}
             K[key for (key, mutation) in batch if mutation.kind !== BUFFER_APPEND])
         all(mutation -> mutation.kind === BUFFER_DELETE, values(batch)) && return
         _stage!(connection, staging, store.table_name, store.key_columns, known) do appender
+            text = IOBuffer()
             for (key, mutation) in batch
                 mutation.kind === BUFFER_DELETE && continue
                 foreach(value -> DuckDB.append(appender, value), key)
-                _append_cells!(appender, known, something(mutation.row))
+                _append_cells!(appender, known, something(mutation.row), text)
                 DuckDB.end_row(appender)
             end
         end
