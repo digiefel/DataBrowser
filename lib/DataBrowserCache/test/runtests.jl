@@ -1,8 +1,5 @@
-using Test
+# ReTestItems runs the test items of every file named `*_tests.jl` in this folder. To run the items of
+# one file, call `ReTestItems.runtests("lib/DataBrowserCache/test/keyed_values_tests.jl")`.
+using ReTestItems, DataBrowserCache
 
-files = isempty(ARGS) ? sort(filter(name -> startswith(name, "test_") && endswith(name, ".jl"), readdir(@__DIR__))) : ARGS
-@testset "DataBrowserCache" begin
-    for file in files
-        include(joinpath(@__DIR__, file))
-    end
-end
+runtests(DataBrowserCache)

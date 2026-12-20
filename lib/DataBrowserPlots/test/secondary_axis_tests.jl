@@ -1,6 +1,12 @@
+@testsetup module SecondaryAxisTests
+
 using Test, DataBrowserPlots, Grafico, Makie
 
-@testset "y2 scale controls its axis, with shared x" begin
+export @invisible, @plot, Axis, Legend, Lines, Scatter, content, data, figure, left, legend, mapping, plots, right, scale, scales, visual, widths, xlims!, dims
+
+end
+
+@testitem "y2 scale controls its axis, with shared x" setup=[SecondaryAxisTests] begin
     p = @plot data((t=[0.,1.,2.], V=[0.,5.,0.], I=[0.,1e-6,0.])) * mapping(; x=:t, y=:V, y2=:I, color=ydims()) begin
         visual(Lines)
         scales(x=(;label="Time (s)"), y=(;label="Voltage (V)"), y2=(;position=:right, label="Current (A)"))
@@ -25,7 +31,7 @@ using Test, DataBrowserPlots, Grafico, Makie
     @test sort([entry.label[] for (_, entries) in legend.entrygroups[] for entry in entries]) == ["I", "V"]
 end
 
-@testset "every defined yN inherits unspecified y settings" begin
+@testitem "every defined yN inherits unspecified y settings" setup=[SecondaryAxisTests] begin
     p = @plot data((x=[1.,2.,3.], v=[1.,2.,3.], i=[10.,100.,1000.])) * mapping(; x=:x, y=:v, y7=:i) begin
         visual(Lines)
         scales(y=(;label="Inherited", scale=log10, reversed=true), y7=(;position=:right, limits=(10.,1000.)))
@@ -40,7 +46,7 @@ end
     @test right.targetlimits[].origin[2] + right.targetlimits[].widths[2] ≈ 1000.
 end
 
-@testset "yN defaults to the same scale as y" begin
+@testitem "yN defaults to the same scale as y" setup=[SecondaryAxisTests] begin
     p = @plot data((x=[1.,2.], a=[1.,10.], b=[10.,100.])) * mapping(; x=:x, y=:a, y3=:b) begin
         visual(Scatter)
         scales(y=(;scale=log10, label="Shared"))
@@ -52,7 +58,7 @@ end
     @test sort(last.(only(only(axes).scene.plots)[1][])) == [1.,10.,10.,100.]
 end
 
-@testset "separate layers can map y2, and hidden layers do not create axes" begin
+@testitem "separate layers can map y2, and hidden layers do not create axes" setup=[SecondaryAxisTests] begin
     p = @plot data((x=[0.,1.], y=[0.,1e-6])) * mapping(:x,:y) begin
         visual(Lines)
         @invisible mapping(; y2=:y) * visual(Scatter)
@@ -70,7 +76,7 @@ end
     @test right.targetlimits[].widths[1] < 2
 end
 
-@testset "color guides can be hidden with independent y scales" begin
+@testitem "color guides can be hidden with independent y scales" setup=[SecondaryAxisTests] begin
     hidden = @plot data((x=[1.,2.], a=[1.,2.], b=[3.,4.])) * mapping(;x=:x,y=:a,y2=:b,color=ydims()) begin
         visual(Lines)
         scales(y2=(;position=:right),color=(;legend=false))

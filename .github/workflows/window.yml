@@ -99,8 +99,7 @@ jobs:
           version: "1.13"
       - name: Test RuntimeTransport
         run: |
-          julia --startup-file=no --project=lib/RuntimeTransport/test -e 'using Pkg; Pkg.instantiate()'
-          julia --startup-file=no --project=lib/RuntimeTransport/test lib/RuntimeTransport/test/runtests.jl
+          julia --startup-file=no --project=lib/RuntimeTransport -e 'using Pkg; Pkg.test()'
       - name: Test TerminalServer
         run: |
           julia --startup-file=no --project=lib/DataBrowserLive/TerminalServer -e 'using Pkg; Pkg.instantiate()'

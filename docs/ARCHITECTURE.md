@@ -787,7 +787,7 @@ gives it out. `safe_copy` gives the value itself when its type holds nothing tha
 as undefined behavior. Otherwise it copies the value by following the types of its fields, with code
 compiled once for each type: arrays element by element, a `Dict` value by value, and a struct field
 by field. A type whose values refer to themselves defines its own method of `safe_copy`. So no computation, and no script, can change a value that another one
-receives. `test_native_storage.jl` checks this for both stores, and `test_computations.jl` for a
+receives. `native_storage_tests.jl` checks this for both stores, and `computations_tests.jl` for a
 chain of computations whose functions change what they take and what they return.
 
 - **`MemoryCache` (`MemoryCache.jl`).** Wraps `KeyedValues{Tuple{Type,UInt64},Any}`, a hash table

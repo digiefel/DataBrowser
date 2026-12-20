@@ -62,11 +62,4 @@ projects = [
     "lib/DataBrowserRecipes",
     "lib/DataBrowserSources",
     "lib/RuntimeTransport",
-    "lib/DataBrowserAnnotations/test",
-    "lib/DataBrowserCache/test",
-    "lib/DataBrowserPlots/test",
-    "lib/DataBrowserProfiling/test",
-    "lib/DataBrowserRecipes/test",
-    "lib/DataBrowserSources/test",
-    "lib/RuntimeTransport/test",
 ]

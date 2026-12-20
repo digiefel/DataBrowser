@@ -1,8 +1,14 @@
+@testsetup module DeclarationTests
+
 using Test, DataBrowserPlots, Grafico, Makie
 
 plotted(drawn, type) = [p for p in only(filter(c -> c isa Axis, drawn.content)).scene.plots if p isa type]
 
-@testset "a line's positions replace the header's, and nothing removes a role of the header" begin
+export @invisible, @manipulate, @plot, Axis, ComposedFigure, Figure, Hist, LineSegments, Lines, Makie, Menu, Observable, Scatter, Slider, Theme, Toggle, apply, binned, content, coord, data, figure, legend, mapping, plot, plotted, scale, scales, series, spec, visual, dims
+
+end
+
+@testitem "a line's positions replace the header's, and nothing removes a role of the header" setup=[DeclarationTests] begin
     rows = [(V=v, I=c == "a" ? v : 2v, I2=-v, Chip=c) for c in ("a", "b") for v in (0.0, 1.0)]
     plot = @plot data(rows) * mapping(:V, :I; color=binned(:Chip)) begin
         visual(Lines)
@@ -13,7 +19,7 @@ plotted(drawn, type) = [p for p in only(filter(c -> c isa Axis, drawn.content)).
     @test last.(only(plotted(drawn, Scatter))[1][]) == [0.0, -1.0, 0.0, -1.0]
 end
 
-@testset "item paths draw each trace and one peak per item" begin
+@testitem "item paths draw each trace and one peak per item" setup=[DeclarationTests] begin
     items = (device=["D1", "D2"], data=(V=[[0.0, 1.0], [0.0, 2.0]], I=[[0.0, 1.0], [0.0, 3.0]]))
     curves = @plot mapping(:data.V, :data.I; color=binned(:device)) * visual(Lines)
     @test [Tuple.(p[1][]) for p in plotted(figure(curves, items), Lines)] ==
@@ -29,7 +35,7 @@ end
     @test sort(last.(reduce(vcat, [p[1][] for p in plotted(figure(series, items), Scatter)]))) == [-3.0, -1.0, 1.0, 3.0]
 end
 
-@testset "@invisible keeps a line without drawing it" begin
+@testitem "@invisible keeps a line without drawing it" setup=[DeclarationTests] begin
     rows = [(V=v, I=v) for v in (0.0, 1.0)]
     plot = @plot data(rows) * mapping(:V, :I) begin
         visual(Lines)
@@ -40,7 +46,7 @@ end
     @test isempty(plotted(drawn, Scatter))
 end
 
-@testset "a line leaves out a role of the header that its plot type cannot show" begin
+@testitem "a line leaves out a role of the header that its plot type cannot show" setup=[DeclarationTests] begin
     rows = (V=Float64[1:4;], I=[1.0, 3, 2, 4], P=Float64[1:4;])
     plot = @plot data(rows) * mapping(:V, :I; markersize=:P) begin
         visual(Scatter)
@@ -55,7 +61,7 @@ end
     end)
 end
 
-@testset "scale limits filter the values before analyses and coordinate limits change the display" begin
+@testitem "scale limits filter the values before analyses and coordinate limits change the display" setup=[DeclarationTests] begin
     rows = (x=[1.0, 1, 2, 2], y=[1.0, 10, 2, 20])
     # The positions by name, as the plot builder writes them.
     plot = @plot data(rows) * mapping(; x=:x, y=:y) begin
@@ -88,7 +94,7 @@ end
     @test !only(filter(c -> c isa Axis, themed.content)).xgridvisible[]
 end
 
-@testset "spec and Observable inputs update the figure in place" begin
+@testitem "spec and Observable inputs update the figure in place" setup=[DeclarationTests] begin
     items_obs = Observable((device=["D1"], data=(V=[[0.0, 1.0]], I=[[0.0, 2.0]])))
     curves = @plot mapping(:data.V, :data.I; color=binned(:device)) * visual(Lines)
     @test spec(curves, items_obs[]) isa Makie.GridLayoutSpec
@@ -98,7 +104,7 @@ end
     @test length(plotted(drawn, Lines)) == 2
 end
 
-@testset "non-macro syntax, figure composition, and @manipulate" begin
+@testitem "non-macro syntax, figure composition, and @manipulate" setup=[DeclarationTests] begin
     rows = [(V=v, I=c == "a" ? v : 2v, Chip=c) for c in ("a", "b") for v in (1.0, 2.0)]
 
     # Non-macro algebraic composition with scales, coord, legend and a theme
