@@ -1,0 +1,63 @@
+# Temporary probe: can a window of the desktop app on a Windows runner draw with WebGPU, and can a
+# test drive it through the DevTools protocol? Deleted once answered.
+name: probe-webview2
+
+on:
+  push:
+    paths: [".github/workflows/probe-webview2.yml"]
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        args: ["", "--enable-unsafe-webgpu", "--enable-unsafe-webgpu --use-webgpu-adapter=swiftshader", "--enable-unsafe-webgpu --enable-features=Vulkan --use-angle=swiftshader"]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: "1.13"
+      - name: Install NativeWebViews
+        run: julia --startup-file=no --project=lib/DataBrowserLive/NativeWebViews -e 'using Pkg; Pkg.instantiate()'
+      - name: Probe
+        shell: bash
+        env:
+          WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222 ${{ matrix.args }}"
+        run: |
+          mkdir page
+          cat > page/index.html <<'EOF'
+          <!DOCTYPE html><canvas id="c" width="64" height="64"></canvas><script type="module">
+          const say = text => window.nativeWebViews.postMessage(text)
+          try {
+            say('ua ' + navigator.userAgent)
+            if (!navigator.gpu) { say('gpu none') } else {
+              const adapter = await navigator.gpu.requestAdapter()
+              if (!adapter) { say('gpu no-adapter') } else {
+                const i = adapter.info ?? {}
+                say('gpu adapter ' + JSON.stringify({ vendor: i.vendor, architecture: i.architecture, description: i.description, fallback: i.isFallbackAdapter }))
+                const device = await adapter.requestDevice()
+                const context = document.getElementById('c').getContext('webgpu')
+                const format = navigator.gpu.getPreferredCanvasFormat()
+                context.configure({ device, format })
+                const encoder = device.createCommandEncoder()
+                encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), clearValue: [1, 0, 0, 1], loadOp: 'clear', storeOp: 'store' }] }).end()
+                device.queue.submit([encoder.finish()])
+                await device.queue.onSubmittedWorkDone()
+                await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+                const copy = new OffscreenCanvas(64, 64).getContext('2d')
+                copy.drawImage(document.getElementById('c'), 0, 0)
+                say('pixel ' + Array.from(copy.getImageData(32, 32, 1, 1).data).join(','))
+              }
+            }
+          } catch (e) { say('error ' + e) }
+          setTimeout(() => say('quit'), 15000)
+          </script>
+          EOF
+          julia --startup-file=no --project=lib/DataBrowserLive/NativeWebViews -m NativeWebViews --folder page --title Probe > out.txt 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -s http://127.0.0.1:9222/json/version > cdp.txt; then echo "DevTools reachable after ${i}s"; cat cdp.txt; break; fi
+            sleep 1
+          done
+          wait
+          cat out.txt
