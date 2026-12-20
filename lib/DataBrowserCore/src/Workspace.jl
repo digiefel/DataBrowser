@@ -574,91 +574,141 @@ OpenSource(source::AbstractDataSource, idkey::IdKey) =
         which(read, Tuple{AbstractDataSource,Vector{String}}))
 
 """
-One open project and all package-managed state belonging to it.
+    EngineState
+
+Internal. Everything of an open workspace that a rebuild makes anew: the sources, the catalog, the
+engine, the stores, the table `items`, the orders of the views, the config and the timeline.
+[`modify_workspace!`](@ref) builds a new one and puts it in place of the old one in a single atomic
+write, so a task that reads the workspace finds either the old state whole or the new one whole.
+A [`Workspace`](@ref) gives the fields of its engine state as its own, as in `workspace.catalog`.
 
 The bookkeeper alone writes `catalog`; other tasks change it by giving the bookkeeper a function to
 run, with `post!` or `onbookkeeper` (see [`Engine.jl`](Workspace/Engine.md)).
 """
-mutable struct Workspace
-    project::AbstractProject
-    sources::Vector{OpenSource}
+Base.@kwdef mutable struct EngineState
+    const project::AbstractProject
+    const sources::Vector{OpenSource} = OpenSource[]
     ## The folder of the project, which holds its saved data, such as `tags.txt` and
     ## `databrowser.toml`; and the file whose lock says that the project is open (see
     ## `lock_project`).
-    folder::String
-    locked::IOStream
-    catalog::Catalog
+    const folder::String
+    const locked::IOStream
+    const catalog::Catalog
     ## The workers and the bookkeeper task; whether it sleeps, and the event that wakes it; the
     ## functions that other tasks give it to run, under `inbox_lock`; whether it stops; and, once it
     ## stopped, the error that a function given to it then throws.
-    workers::Vector{Worker}
-    bookkeeper::Union{Nothing,Task}
+    const workers::Vector{Worker} = Worker[]
+    bookkeeper::Union{Nothing,Task} = nothing
     @atomic sleeping::Bool
-    wake::Base.Event
-    inbox::Vector{Any}
-    inbox_lock::Threads.SpinLock
+    const wake::Base.Event = Base.Event(true)
+    const inbox::Vector{Any} = Any[]
+    const inbox_lock::Threads.SpinLock = Threads.SpinLock()
     @atomic stopping::Bool
-    failure::Union{Nothing,Exception}
+    failure::Union{Nothing,Exception} = nothing
     ## The jobs that wait for a worker outside the queue, by their priorities: those that the
     ## bookkeeper took back from a worker, and those that make a result again.
-    prepared::Vector{Job}
+    const prepared::Vector{Job} = Job[]
     ## The results that are made again now, by their computations and revisions. Only the bookkeeper
     ## uses it.
-    remaking::Dict{Tuple{ComputationKey,UInt64},Remake}
+    const remaking::Dict{Tuple{ComputationKey,UInt64},Remake} = Dict{Tuple{ComputationKey,UInt64},Remake}()
     ## The id keys of the items whose cells changed since the last publish.
-    changed::Vector{IdKey}
+    changed::Vector{IdKey} = IdKey[]
     ## Jobs that run now, and jobs that ended since the workspace opened; and as `work_counts` gives
     ## them, written by the bookkeeper.
-    running::Int
-    completed::Int
+    running::Int = 0
+    completed::Int = 0
     @atomic work::NTuple{3,Int}
     ## The values to delete from their stores, as (store, type, revision), which the bookkeeper
     ## hands to a task that deletes them; and whether such a task runs.
-    forgotten::Vector{Tuple{AbstractStore,Type,UInt64}}
+    const forgotten::Vector{Tuple{AbstractStore,Type,UInt64}} = Tuple{AbstractStore,Type,UInt64}[]
     @atomic deleting::Int
     ## The seconds of the jobs that gave values of each type, and their number, which say how long a
     ## value of the type takes to compute again (see `relieve_memory!`).
-    computed::IdDict{Type,Tuple{Float64,Int}}
+    const computed::IdDict{Type,Tuple{Float64,Int}} = IdDict{Type,Tuple{Float64,Int}}()
     ## The settings of the project; the bytes that the cache may hold, its `cache_memory_limit`; and
     ## whether a task drops values.
-    config::ProjectConfig
+    const config::ProjectConfig
     @atomic cache_limit::Int
     @atomic dropping::Bool
     ## The store that the project chooses for each result type, and the cache of the types without one.
-    stores::Stores
-    items::Items
-    ## The shared state, and the lock that its writers take; see `share!`.
-    @atomic shared::Shared
-    shared_lock::ReentrantLock
-    views::Views
+    const stores::Stores
+    const items::Items
     ## What the tree views keep, under its lock.
-    trees::Base.Lockable{Trees,ReentrantLock}
-    cache::WorkspaceCache
+    const trees::Base.Lockable{Trees,ReentrantLock} = Base.Lockable(Trees())
+    const cache::WorkspaceCache
     ## The open file `catalog.lmdb`, which saves `catalog` while the workspace runs with a cache.
     catalog_file::Union{Nothing,CatalogFile}
     ## Requested disk cache. Kept even when a schema error falls back to a memory cache, so a
     ## rebuild can open a real disk cache again.
-    disk_cache::Bool
+    const disk_cache::Bool
     ## The tasks that `stop!` waits for; see `track_task!`.
-    background_tasks::Base.Lockable{Vector{Task},ReentrantLock}
-    ## Held for the whole of `modify_workspace!` and `close_workspace!`, so that one waits for the
-    ## other.
-    lifecycle_lock::ReentrantLock
-    ## Increased on every change: each publish of the items or of the shared state takes the next
-    ## number as its generation.
-    generation::Base.Threads.Atomic{Int}
+    const background_tasks::Base.Lockable{Vector{Task},ReentrantLock} = Base.Lockable(Task[])
     ## The last computed status with the generation it reflects, replaced as one value so that
     ## concurrent callers of `workspace_status` never pair a status with the wrong generation.
     @atomic status::Pair{Int,WorkspaceStatus}
-    cancel_source::CancellationTokenSource
-    closed::Bool
+    const cancel_source::CancellationTokenSource = CancellationTokenSource()
+    closed::Bool = false
     ## What the engine did in each second; see `Timeline.jl`.
-    timeline::Timeline
+    const timeline::Timeline = Timeline()
     ## The sources of the project until the bookkeeper finishes opening, `nothing` after; and the
     ## event that windows and scripts wait for before they read the items (see `finish_opening!`).
     pending_sources::Union{Nothing,Vector{AbstractDataSource}}
-    opened::Base.Event
+    const opened::Base.Event = Base.Event()
 end
+
+"""
+One open project and all package-managed state belonging to it.
+
+A workspace has two parts. Its own fields are what a client keeps of the workspace while it runs,
+and what a rebuild keeps: its views, its shared state with the tags, the generation of its
+changes, and the lock that `modify_workspace!` and `close_workspace!` hold. Its `engine` is an
+[`EngineState`](@ref), which a rebuild replaces whole. `workspace.catalog`, and so on for every
+field of `EngineState`, reads the field of the current engine state:
+
+```text
+    Workspace ── views, shared, generation, lifecycle_lock: kept by a rebuild
+        │
+        └─ engine::EngineState ── catalog, workers, stores, items, trees, config, …
+                                  modify_workspace! puts a new one in place
+```
+"""
+mutable struct Workspace
+    ## Held for the whole of `modify_workspace!` and `close_workspace!`, so that one waits for the
+    ## other.
+    const lifecycle_lock::ReentrantLock
+    ## The shared state, and the lock that its writers take; see `share!`.
+    @atomic shared::Shared
+    const shared_lock::ReentrantLock
+    const views::Views
+    ## Increased on every change: each publish of the items or of the shared state takes the next
+    ## number as its generation.
+    const generation::Base.Threads.Atomic{Int}
+    @atomic engine::EngineState
+end
+
+# The fields of `Workspace` itself; every other property is a field of its `engine`.
+own_field(name::Symbol)::Bool =
+    name === :lifecycle_lock || name === :shared || name === :shared_lock || name === :views || name === :generation || name === :engine
+
+@inline Base.getproperty(workspace::Workspace, name::Symbol) =
+    own_field(name) ? getfield(workspace, name) : getfield(getfield(workspace, :engine, :acquire), name)
+@inline Base.getproperty(workspace::Workspace, name::Symbol, order::Symbol) =
+    own_field(name) ? getfield(workspace, name, order) : getfield(getfield(workspace, :engine, :acquire), name, order)
+@inline function Base.setproperty!(workspace::Workspace, name::Symbol, x)
+    own_field(name) && return setfield!(workspace, name, convert(fieldtype(Workspace, name), x))
+    return setfield!(getfield(workspace, :engine, :acquire), name, convert(fieldtype(EngineState, name), x))
+end
+@inline function Base.setproperty!(workspace::Workspace, name::Symbol, x, order::Symbol)
+    own_field(name) && return setfield!(workspace, name, convert(fieldtype(Workspace, name), x), order)
+    return setfield!(getfield(workspace, :engine, :acquire), name, convert(fieldtype(EngineState, name), x), order)
+end
+@inline function Base.swapproperty!(workspace::Workspace, name::Symbol, x, order::Symbol)
+    own_field(name) && return swapfield!(workspace, name, convert(fieldtype(Workspace, name), x), order)
+    return swapfield!(getfield(workspace, :engine, :acquire), name, convert(fieldtype(EngineState, name), x), order)
+end
+Base.propertynames(::Workspace, private::Bool=false) =
+    (filter(own_field, fieldnames(Workspace))..., fieldnames(EngineState)...)
+
 # A function of a project may capture its workspace, as one that calls `evaluate` does. The code
 # revision of the function then counts the workspace by its type: its contents change at each step of
 # the engine, and hashing them would read every table of the catalog.
@@ -677,37 +727,46 @@ function Workspace(
     rebuild::Bool=false,
     cache::Bool=true,
 )::Workspace
+    workspace = Workspace(ReentrantLock(), (; tags(project, folder)..., generation=0), ReentrantLock(), Views(project, folder),
+        Base.Threads.Atomic{Int}(0), EngineState(project, opened, folder, locked; rebuild, cache))
+    setfield!(workspace.config, :changed, () -> apply_config!(workspace))
+    return workspace
+end
+
+"""
+    EngineState(project, opened, folder, locked; rebuild=false, cache=true)
+
+Internal. The engine state of a workspace of `project` with its sources `opened`, with the
+computations that the cache saved in `folder`, as `Workspace` and `modify_workspace!` build it.
+"""
+function EngineState(
+    project::AbstractProject,
+    opened::Vector{AbstractDataSource},
+    folder::String,
+    locked::IOStream;
+    rebuild::Bool=false,
+    cache::Bool=true,
+)::EngineState
     ## A rebuild empties the tables that `catalog.lmdb` saved for this project.
     catalog_file = cache ? open_catalog_file(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
     catalog = catalog_file === nothing ? fresh_catalog(project) : load_catalog(catalog_file, project)
     cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
-    views, config = Views(project, folder), ProjectConfig(project, folder)
+    config = ProjectConfig(project, folder)
     ## The milliseconds since 1970: a session takes fewer generations than it lasts milliseconds.
     base = max(round(Int, 1000time()), catalog_file === nothing ? 0 : (@atomic catalog_file.generation) + 1)
-    workspace = Workspace(
-        project, OpenSource[], folder, locked, catalog,
-        Worker[], nothing, false, Base.Event(true), Any[], Threads.SpinLock(), false, nothing, Job[],
-        Dict{Tuple{ComputationKey,UInt64},Remake}(), IdKey[], 0, 0, (0, 0, 0),
-        Tuple{AbstractStore,Type,UInt64}[], 0, IdDict{Type,Tuple{Float64,Int}}(), config, byte_count(config.cache_memory_limit), false,
-        Stores(project, cache_state, config),
+    ## `@kwdef` gives no defaults to atomic fields.
+    return EngineState(;
+        project, folder, locked, catalog, config,
+        sleeping=false, stopping=false, work=(0, 0, 0), deleting=0, dropping=false, status=-1 => WorkspaceStatus(),
+        cache_limit=byte_count(config.cache_memory_limit),
+        stores=Stores(project, cache_state, config),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
-        Items(catalog, Threads.@spawn(item_table(folder, project, catalog_file, base)), base,
+        items=Items(catalog, Threads.@spawn(item_table(folder, project, catalog_file, base)), base,
             catalog_file === nothing ? -1 : (@atomic catalog_file.generation),
             byte_count(config.store_write_memory_limit, Val(:store_write_memory_limit))),
-        (; tags(project, folder)..., generation=0),
-        ReentrantLock(),
-        views,
-        Base.Lockable(Trees()),
-        cache_state, catalog_file,
-        cache,
-        Base.Lockable(Task[]), ReentrantLock(),
-        Base.Threads.Atomic{Int}(0), -1 => WorkspaceStatus(),
-        CancellationTokenSource(), false,
-        Timeline(),
-        opened, Base.Event(),
+        cache=cache_state, catalog_file, disk_cache=cache,
+        pending_sources=opened,
     )
-    setfield!(config, :changed, () -> apply_config!(workspace))
-    return workspace
 end
 
 """
