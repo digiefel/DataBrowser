@@ -455,33 +455,34 @@ end
 
 Buffers{K,R}() where {K,R} = Buffers{K,R}(Queue{K,R}(), nothing, 0)
 
+"""
+A table of a database file whose rows a `RowStore` or a `WideRowStore` keeps: its name, and the
+columns that hold the key of each row, with both names also quoted for SQL.
+"""
+struct KeyedTable
+    name::String
+    quoted::String
+    key_columns::Tuple{Vararg{Symbol}}
+    quoted_key_columns::Vector{String}
+end
+
+function KeyedTable(name::AbstractString, key_columns::Tuple{Vararg{AbstractString}})::KeyedTable
+    isempty(key_columns) && throw(ArgumentError("a table of rows needs at least one key column"))
+    return KeyedTable(String(name), _quote_identifier(name), Tuple(Symbol(String(column)) for column in key_columns),
+        String[_quote_identifier(String(column)) for column in key_columns])
+end
+
+"""
+A table of a database file with one row of the struct type `R` for each key of type `K`.
+"""
 mutable struct RowStore{K,R} <: AbstractDatabaseStore{K,R}
     const writer::Writer
-    const table_name::String
-    const quoted_table::String
-    const key_columns::Tuple{Vararg{Symbol}}
-    const quoted_key_columns::Vector{String}
+    const table::KeyedTable
     @atomic buffers::Buffers{K,R}
 end
 
-function RowStore{K,R}(
-    writer::Writer,
-    table::AbstractString,
-    key_columns::Tuple{Vararg{AbstractString}},
-) where {K,R}
-    isempty(key_columns) &&
-        throw(ArgumentError("cache buffer requires at least one key column"))
-    key_symbols = Tuple(Symbol(String(column)) for column in key_columns)
-    quoted_table = _quote_identifier(table)
-    quoted_key_columns = String[_quote_identifier(String(column)) for column in key_symbols]
-    store = RowStore{K,R}(
-        writer,
-        String(table),
-        quoted_table,
-        key_symbols,
-        quoted_key_columns,
-        Buffers{K,R}(),
-    )
+function RowStore{K,R}(writer::Writer, table::AbstractString, key_columns::Tuple{Vararg{AbstractString}}) where {K,R}
+    store = RowStore{K,R}(writer, KeyedTable(table, key_columns), Buffers{K,R}())
     _register!(writer, store)
     return store
 end
@@ -800,10 +801,7 @@ written.
 """
 mutable struct WideRowStore{K} <: AbstractDatabaseStore{K,Dict{Symbol,Any}}
     const writer::Writer
-    const table_name::String
-    const quoted_table::String
-    const key_columns::Tuple{Vararg{Symbol}}
-    const quoted_key_columns::Vector{String}
+    const table::KeyedTable
     @atomic buffers::Buffers{K,Dict{Symbol,Any}}
     @atomic columns::Columns
 end
@@ -811,8 +809,7 @@ end
 function WideRowStore{K}(writer::Writer, table::AbstractString, key_columns::Tuple{Vararg{AbstractString}}) where {K<:Tuple}
     read_connection = _take!(writer.readers)
     columns = try _read_columns(read_connection, "main", table) finally _give_back!(writer.readers, read_connection) end
-    store = WideRowStore{K}(writer, String(table), _quote_identifier(table), Tuple(Symbol(String(column)) for column in key_columns),
-        String[_quote_identifier(String(column)) for column in key_columns], Buffers{K,Dict{Symbol,Any}}(), columns)
+    store = WideRowStore{K}(writer, KeyedTable(table, key_columns), Buffers{K,Dict{Symbol,Any}}(), columns)
     _register!(writer, store)
     return store
 end
@@ -886,11 +883,7 @@ function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}}; fresh=()
         for (key, row) in rows
             writing = get(buffers.writing, key, nothing)
             _queued!(store, queue, key) do previous
-                ## A fresh key that a running flush deletes is still in the table until then.
-                kind = previous === nothing ?
-                    (key in fresh && (writing === nothing || writing.kind === BUFFER_DELETE) ? BUFFER_APPEND : BUFFER_EDIT) :
-                    previous.kind === BUFFER_APPEND ? BUFFER_APPEND : BUFFER_EDIT
-                BufferMutation{Dict{Symbol,Any}}(kind, row)
+                BufferMutation{Dict{Symbol,Any}}(_replacing(previous, writing, key in fresh), row)
             end
         end
     end
@@ -910,27 +903,14 @@ end
 # The rows of the table, or with `condition`, a SQL `WHERE` clause with the `parameters` it takes,
 # only the rows that it selects; `wanted` then selects the same keys among the rows not written yet.
 function Base.read(store::WideRowStore{K}, condition::String="", parameters=(); wanted=Returns(true))::Dict{K,Dict{Symbol,Any}} where {K}
-    while true
-        _require_open(store)
-        before, known = (@atomic store.buffers), (@atomic store.columns)
+    return _read_consistent(store, wanted) do connection
+        known = @atomic store.columns
         ## Columns not written yet are only in `queued` and `writing`.
         stored = Columns(known.columns, known.typed, setdiff(known.order, known.pending), Symbol[])
-        rows = Dict{K,Dict{Symbol,Any}}()
-        _with_reader(store.writer) do connection
-            ## The file may have closed since the read started.
-            _require_open(store)
-            table = Tables.columntable(_execute_on_duckdb_threads(
-                connection, "SELECT * FROM $(store.quoted_table) $condition", parameters))
-            keys = [convert(K, key) for key in zip((getproperty(table, column) for column in store.key_columns)...)]
-            isempty(keys) || merge!(rows, Dict(zip(keys, _metadata(table, stored))))
-        end
-        _require_open(store)
-        after = @atomic store.buffers
-        if after.flushes == before.flushes
-            _overlay!(rows, after.writing, wanted)
-            _overlay!(rows, after.queued, wanted)
-            return rows
-        end
+        table = Tables.columntable(_execute_on_duckdb_threads(
+            connection, "SELECT * FROM $(store.table.quoted) $condition", parameters))
+        keys = [convert(K, key) for key in zip((getproperty(table, column) for column in store.table.key_columns)...)]
+        return Dict{K,Dict{Symbol,Any}}(zip(keys, isempty(keys) ? Dict{Symbol,Any}[] : _metadata(table, stored)))
     end
 end
 
@@ -939,13 +919,14 @@ end
 function _flush!(store::WideRowStore{K}, taken::Queue)::Nothing where {K}
     known, batch = (@atomic store.columns), Dict(taken)
     connection = store.writer.connection
-    staging = store.table_name * "_staging"
+    table = store.table
+    staging = table.name * "_staging"
     _transaction(connection) do
-        _add_columns!(connection, store.table_name, known)
-        _delete_keys!(connection, store.quoted_table, store.quoted_key_columns,
+        _add_columns!(connection, table.name, known)
+        _delete_keys!(connection, table.quoted, table.quoted_key_columns,
             K[key for (key, mutation) in batch if mutation.kind !== BUFFER_APPEND])
         all(mutation -> mutation.kind === BUFFER_DELETE, values(batch)) && return
-        _stage!(connection, staging, store.table_name, store.key_columns, known) do appender
+        _stage!(connection, staging, table.name, table.key_columns, known) do appender
             text = IOBuffer()
             for (key, mutation) in batch
                 mutation.kind === BUFFER_DELETE && continue
@@ -954,7 +935,7 @@ function _flush!(store::WideRowStore{K}, taken::Queue)::Nothing where {K}
                 DuckDB.end_row(appender)
             end
         end
-        _run(connection, _staged_sql(store.table_name, staging, store.key_columns, known))
+        _run(connection, _staged_sql(table.name, staging, table.key_columns, known))
     end
     found = @atomic store.columns
     while true
@@ -1494,6 +1475,15 @@ function _wait_for_room(store::AbstractDatabaseStore, _=nothing)::Bool
     return _writable(store)
 end
 
+# The kind of a change that gives a key a new row, where `previous` is the change queued for the key
+# and `writing` the one that the writer writes now, or `nothing`. A key that the table lacks gets an
+# append, which the writer adds without deleting the key first: a key `new` to the file, or one that
+# a running flush deletes. A key queued for an append stays one, and any other gets an edit.
+function _replacing(previous::Union{Nothing,BufferMutation}, writing::Union{Nothing,BufferMutation}, new::Bool)::BufferMutationKind
+    previous === nothing || return previous.kind === BUFFER_APPEND ? BUFFER_APPEND : BUFFER_EDIT
+    return new && (writing === nothing || writing.kind === BUFFER_DELETE) ? BUFFER_APPEND : BUFFER_EDIT
+end
+
 function Base.append!(
     store::AbstractDatabaseStore{K,R},
     key::K,
@@ -1502,12 +1492,7 @@ function Base.append!(
     _wait_for_room(store, key) || return false
     _change!(store) do queue, buffers
         writing = get(buffers.writing, key, nothing)
-        _queued!(store, queue, key) do previous
-            kind = previous === nothing ?
-                (writing === nothing || writing.kind === BUFFER_DELETE ? BUFFER_APPEND : BUFFER_EDIT) :
-                previous.kind === BUFFER_APPEND ? BUFFER_APPEND : BUFFER_EDIT
-            BufferMutation{R}(kind, row)
-        end
+        _queued!(previous -> BufferMutation{R}(_replacing(previous, writing, true), row), store, queue, key)
     end
     return true
 end
@@ -1518,11 +1503,9 @@ function edit!(
     row::R,
 )::Bool where {K,R}
     _wait_for_room(store, key) || return false
-    _change!(store) do queue, _
-        _queued!(store, queue, key) do previous
-            kind = previous !== nothing && previous.kind === BUFFER_APPEND ? BUFFER_APPEND : BUFFER_EDIT
-            BufferMutation{R}(kind, row)
-        end
+    _change!(store) do queue, buffers
+        writing = get(buffers.writing, key, nothing)
+        _queued!(previous -> BufferMutation{R}(_replacing(previous, writing, false), row), store, queue, key)
     end
     return true
 end
@@ -1718,6 +1701,13 @@ end
 
 _read_mutation(::Nothing, key)::Tuple{Bool,Nothing} = (false, nothing)
 
+# Whether a change of `key` waits in `buffers`, and its row: `nothing` for a deletion. The change
+# that waits in `queued` came after the one in `writing`.
+function _pending_row(buffers::Buffers{K}, key::K)::Tuple{Bool,Any} where {K}
+    waiting, row = _read_mutation(buffers.queued, key)
+    return waiting ? (waiting, row) : _read_mutation(buffers.writing, key)
+end
+
 function _read_mutation(
     queue::Queue{K,R},
     key::K,
@@ -1762,16 +1752,26 @@ end
 # The rows of the table, or with `condition`, a SQL `WHERE` clause with the `parameters` it takes,
 # only the rows that it selects; `wanted` then selects the same keys among the rows not written yet.
 function Base.read(store::RowStore{K,R}, condition::String="", parameters=(); wanted=Returns(true))::Dict{K,R} where {K,R}
+    return _read_consistent(store, wanted) do connection
+        table = Tables.columntable(_execute_on_duckdb_threads(
+            connection, "SELECT * FROM $(store.table.quoted) $condition", parameters))
+        rows = Dict{K,R}()
+        _rows!(rows, table, store.table.key_columns)
+        return rows
+    end
+end
+
+# The rows that `read_file(connection)` gives from the file of `store`, with the changes that wait
+# in its queues on top, for the keys that `wanted` selects. A flush moves changes from the queues to
+# the file: when one ran during the read, the read starts again, so that it misses no change.
+function _read_consistent(read_file, store::AbstractDatabaseStore, wanted)
     while true
         _require_open(store)
         before = @atomic store.buffers
-        rows = Dict{K,R}()
-        _with_reader(store.writer) do connection
+        rows = _with_reader(store.writer) do connection
             ## The file may have closed since the read started.
             _require_open(store)
-            table = Tables.columntable(_execute_on_duckdb_threads(
-                connection, "SELECT * FROM $(store.quoted_table) $condition", parameters))
-            _rows!(rows, table, store.key_columns)
+            read_file(connection)
         end
         _require_open(store)
         after = @atomic store.buffers
@@ -1783,17 +1783,11 @@ function Base.read(store::RowStore{K,R}, condition::String="", parameters=(); wa
     end
 end
 
-function _pending_tabular_body(
-    buffers::Buffers,
-    location::Tuple{UInt16,UInt32},
-)::Tuple{Bool,Any}
-    queued = _read_mutation(buffers.queued, location)
-    ## A payload that waits to be written is handed out as a copy, as one read from the database is new.
-    queued[1] && return (true, queued[2] === nothing ? nothing : safe_copy(queued[2].body))
-    writing = _read_mutation(buffers.writing, location)
-    return writing[1] ?
-        (true, writing[2] === nothing ? nothing : safe_copy(writing[2].body)) :
-        (false, nothing)
+# Whether the payload at `location` waits in `buffers`, and a copy of its body, as one read from the
+# database is new: `nothing` for a deletion.
+function _pending_tabular_body(buffers::Buffers, location::Tuple{UInt16,UInt32})::Tuple{Bool,Any}
+    waiting, batch = _pending_row(buffers, location)
+    return waiting, batch === nothing ? nothing : safe_copy(batch.body)
 end
 
 # The most values that one query of a read returns, about 20 MiB of numbers, which the reader holds
@@ -2101,13 +2095,8 @@ function _flush_to_db!(
 )::Nothing where {K,R}
     deleted_keys = K[key for (key, mutation) in batch if mutation.kind !== BUFFER_APPEND]
     _transaction(store.writer.connection) do
-        _delete_keys!(
-            store.writer.connection,
-            store.quoted_table,
-            store.quoted_key_columns,
-            deleted_keys,
-        )
-        all(mutation -> mutation.kind === BUFFER_DELETE, values(batch)) || _append_table!(store.writer.connection, store.table_name) do appender
+        _delete_keys!(store.writer.connection, store.table.quoted, store.table.quoted_key_columns, deleted_keys)
+        all(mutation -> mutation.kind === BUFFER_DELETE, values(batch)) || _append_table!(store.writer.connection, store.table.name) do appender
             for mutation in values(batch)
                 mutation.kind === BUFFER_DELETE && continue
                 row = something(mutation.row)

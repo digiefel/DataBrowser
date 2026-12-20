@@ -654,8 +654,7 @@ function _read_serialized(store::DuckDBStore, keys::Vector{StoredKey}, ::Dict{St
     found = Dict{StoredKey,Any}()
     buffers, bytes, written = (@atomic store.serialized_rows.buffers), Dict{StoredKey,Vector{UInt8}}(), StoredKey[]
     for key in keys
-        waiting, row = _read_mutation(buffers.queued, key)
-        waiting || ((waiting, row) = _read_mutation(buffers.writing, key))
+        waiting, row = _pending_row(buffers, key)
         waiting ? (row === nothing || (bytes[key] = row.value)) : push!(written, key)
     end
     _with_reader(store.writer) do connection
