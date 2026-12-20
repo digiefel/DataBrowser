@@ -167,16 +167,15 @@ end
 @testitem "a script does not wait for background calls" setup=[CacheTests] begin
     workspace = W.open_workspace(LongProject(); cache=false)
     try
-        background = count(worker -> worker.lowest < W.INTERACTIVE && !worker.spare, workspace.workers)
-        # The long calls fill every other worker.
+        background = count(worker -> worker.lowest < W.INTERACTIVE, workspace.workers)
+        # The long calls fill every background worker.
         running_at_least(min(24, background))
         before = LONG_DONE[]
         @test [evaluate(workspace, Computation(+, n, 1)) for n in 1:5] == 2:6
-        @test LONG_DONE[] < 24
+        @test LONG_DONE[] - before <= background && LONG_DONE[] < 24
         W.wait_workspace_idle!(workspace)
         @test LONG_DONE[] == 24
-        # The long calls wait, so spare workers run some of them too.
-        @test LONG_MOST[] <= count(worker -> worker.lowest < W.INTERACTIVE, workspace.workers)
+        @test LONG_MOST[] <= background
     finally
         W.close_workspace!(workspace)
     end

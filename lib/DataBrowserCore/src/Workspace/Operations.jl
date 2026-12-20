@@ -146,11 +146,12 @@ end
 # call the subscribers of the views and that write the views to their file, the bookkeeper and the workers, the task that records the timeline,
 # and the watchers of the sources and of the code.
 #
-# The workers run the code of the project on the default threads, and a job does not stop for
-# another task. So the tasks that a client waits for, `tell!` and the bookkeeper, run on the
-# interactive thread, where no job runs: with one default thread, a client still gets its revisions
-# while a job runs. Without an interactive thread, as with `--threads=4,0`, Julia runs them on the
-# default threads.
+# The background workers run the code of the project on the default threads, and a job does not
+# stop for another task. So the tasks that a client waits for, `tell!` and the bookkeeper, run on the
+# interactive thread, with the worker of what a person selects: with one default thread, a client
+# still gets its revisions while a background job runs, and waits only while a job that a person
+# asked for runs. With two interactive threads, as with `--threads=auto,2`, it never waits. Without
+# an interactive thread, as with `--threads=4,0`, Julia runs them on the default threads.
 function start!(workspace::Workspace)::Nothing
     start_workers!(workspace)
     return nothing

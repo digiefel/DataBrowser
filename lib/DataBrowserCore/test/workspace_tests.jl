@@ -363,7 +363,7 @@ end
 LongCallsProject() = LongCallsProject(Base.Lockable(Tuple{UInt64,UInt64}[]))
 DataBrowserAPI.project_name(::LongCallsProject) = "long calls"
 DataBrowserAPI.sources(::LongCallsProject) = [EngineSource("engine", 1, false)]
-DataBrowserAPI.read(::LongCallsProject, ::EngineSource, ::EngineSourceItem) = [EngineItem("long-$n", (x=[n],), Dict()) for n in 1:9]
+DataBrowserAPI.read(::LongCallsProject, ::EngineSource, ::EngineSourceItem) = [EngineItem("long-$n", (x=[n],), Dict()) for n in 1:12]
 DataBrowserAPI.eager(::LongCallsProject, ::EngineItem) = true
 function DataBrowserAPI.process(project::LongCallsProject, item::EngineItem{:read})
     started = time_ns()
@@ -531,16 +531,18 @@ end
             W.close_workspace!(ws)
             ws = W.open_workspace(HeldRowsProject(); rebuild=true)
             try
-                ## Each write of `catalog.duckdb` gives the generation that it wrote.
+                ## Each write of `catalog.duckdb` gives the generation that it wrote. The watcher
+                ## runs on the interactive thread, as the background calls may hold every other.
                 written, done = Set{Int}(), Threads.Atomic{Bool}(false)
-                watcher = Threads.@spawn while !done[]
+                watcher = Threads.@spawn :interactive while !done[]
                     push!(written, @atomic ws.items.saved)
                     sleep(0.001)
                 end
                 settled(ws)
                 done[] = true
                 wait(watcher)
-                @test length(written) > 5
+                ## Without the limit, the writer writes once, after the workspace has opened.
+                @test length(written) > 1
                 @test W.metadata(ws, "300")[:n] == 300 && length(W.query(ws, "SELECT id FROM items WHERE n > 0").id) == 300
             finally
                 W.close_workspace!(ws)
@@ -1198,8 +1200,8 @@ end
     ws = W.open_workspace(project; cache=false)
     try
         settled(ws)
-        # The first of two or more workers runs only what a person asks for.
-        workers = count(worker -> worker.lowest < W.INTERACTIVE && !worker.spare, ws.workers)
+        # The calls compute without waiting, so as many run at once as there are threads for them.
+        workers = Threads.nthreads(:default)
         calls = @lock project.calls copy(project.calls[])
         # The time of the calls over the time that the workers had for them, from the first call to
         # the last: 1 when no worker waited while a call waited.
