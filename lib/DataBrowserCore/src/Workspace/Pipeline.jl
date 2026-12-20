@@ -1046,9 +1046,8 @@ function name_conflict(catalog::Catalog, v::ItemKey)::Union{Nothing,String}
     for (name, T) in signatures[s]
         types = catalog.name_types[name]
         length(types) > 1 || continue
-        count(U) = sum(catalog.signature_counts[t] for t in eachindex(signatures) if (name => U) in signatures[t])
-        others = join(("$(U) in $(count(U)) $(count(U) == 1 ? "value" : "values")" for U in keys(types) if U !== T), ", ")
-        return "the metadata `$(name)` of \"$(catalog.ids[catalog.idkey[v]])\" is a $(T), and a $(others): give it one type"
+        others = join((string(U) for U in keys(types) if U !== T), ", ")
+        return "the metadata `$(name)` is a $(T) here and a $(others) in other items: give it one type"
     end
     return nothing
 end

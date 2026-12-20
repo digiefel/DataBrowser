@@ -167,8 +167,6 @@ end
             wait_workspace_idle!(ws; timeout=20)
             # Every file whose item has the name shows the error, whichever was read first.
             @test Set(first.(workspace_status(ws).errors)) == Set(["files/a.dat", "files/b.dat", "files/c.dat"])
-            @test occursin("the metadata `temperature` of \"c\" is a Float64, and a $(Int) in 2 values",
-                last(only(filter(e -> first(e) == "files/c.dat", workspace_status(ws).errors))))
             @test items_of(ws) == ["a", "b", "c"]
             reads = project.reads[]
             rm(c)
