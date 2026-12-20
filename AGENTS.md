@@ -147,7 +147,15 @@ The skill `docs-fresh-review` holds a copy of this section, so change both toget
 ```bash
 # Generate public docs
 julia --project=docs docs/make.jl
+# Build the Rust code of WgpuMakie and DataBrowserLive in this checkout
+julia scripts/dev_setup.jl
 ```
+
+**Builds go stale without a warning.** WgpuMakie loads the viewers built in `lib/WgpuMakie`, and
+the released ones if that folder holds no build. Neither one has to match the Rust code next to it.
+So in a new worktree, and after each change to the Rust code of WgpuMakie or to DataBrowserLive,
+run `scripts/dev_setup.jl`. Otherwise plots quietly draw with the older code, or fail on a function
+that only the new code has. [docs/development.md](docs/development.md) explains the setup.
 
 ## Architecture
 Project scripts describe how to read source items, such as files, into items, how to process them,

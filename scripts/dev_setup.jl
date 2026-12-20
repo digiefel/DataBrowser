@@ -1,5 +1,6 @@
 # Set up this checkout for development: build the parts of DataBrowser that are not Julia code, and
-# make Julia use those builds instead of the released ones. Run it from anywhere, again after each
+# make Julia use those builds instead of the released ones. WgpuMakie finds the viewers built in the
+# submodule by itself; DataBrowserLive needs an entry in Overrides.toml. Run it from anywhere, again after each
 # change to the Rust or TypeScript code:
 #
 #     julia scripts/dev_setup.jl
@@ -41,18 +42,13 @@ in_folder(`$JULIA --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- --out
     --trim=safe --experimental --jl-option threads=2 --bundle build .`, LIVE)
 cp(joinpath(web, "dist"), joinpath(LIVE, "build", "page"); force = true)
 
-# Point each artifact at its build. An entry names the package by its UUID, then the artifact.
-uuid(package) = TOML.parsefile(joinpath(package, "Project.toml"))["uuid"]
-builds = [
-    (uuid(WGPU_MAKIE), "wgpu_makie_viewer", joinpath(WGPU_MAKIE, "crates", "target", "release")),
-    (uuid(WGPU_MAKIE), "wgpu_makie_web", joinpath(WGPU_MAKIE, "web")),
-    (uuid(ROOT), "databrowser_live", joinpath(LIVE, "build")),
-]
+# Point the artifact `databrowser_live` of DataBrowser, found by its UUID, at the build. The entry
+# holds for every environment of the depot, so it serves only the checkout that ran this script last.
+# TODO: let DataBrowser load the build in lib/DataBrowserLive/build by itself, as WgpuMakie does
+# with its viewers, and drop this entry.
 file = joinpath(first(DEPOT_PATH), "artifacts", "Overrides.toml")
 overrides = isfile(file) ? TOML.parsefile(file) : Dict{String, Any}()
-for (package, artifact, folder) in builds
-    get!(overrides, package, Dict{String, Any}())[artifact] = folder
-end
+get!(overrides, TOML.parsefile(joinpath(ROOT, "Project.toml"))["uuid"], Dict{String, Any}())["databrowser_live"] = joinpath(LIVE, "build")
 mkpath(dirname(file))
 open(io -> TOML.print(io, overrides; sorted = true), file, "w")
-println("Julia now uses the builds of this checkout, through $file")
+println("Julia now uses the build of DataBrowserLive of this checkout, through $file")
