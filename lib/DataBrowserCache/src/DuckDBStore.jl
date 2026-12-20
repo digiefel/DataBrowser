@@ -139,27 +139,26 @@ function _parts!(rows::Vector{Dict{Symbol,Any}}, store::WideRowStore, value, par
         row[:value] = value
         return nothing
     end
-    T = typeof(value)
-    row[:type] = _type_name(T)
+    row[:type] = _type_name(typeof(value))
     part = length(rows)
-    if value isa Union{AbstractVector,AbstractDict}
-        for (k, element) in pairs(value)
-            _parts!(rows, store, element, part, k)
-        end
-    elseif value isa AbstractArray
-        error("an array of $(ndims(value)) dimensions cannot be saved in parts")
-    elseif Tables.istable(T)
-        columns = Tables.columns(value)
-        for name in Tables.columnnames(columns)
-            _parts!(rows, store, Tables.getcolumn(columns, name), part, Symbol(name))
-        end
-    elseif !Base.issingletontype(T)
-        for (name, field) in StructUtils.make(OrderedDict{Symbol,Any}, StructUtils.lower(value))
-            _parts!(rows, store, field, part, name)
-        end
+    for (k, element) in _subparts(value)
+        _parts!(rows, store, element, part, k)
     end
     return nothing
 end
+
+# The parts below the part that holds `value`, as pairs of their keys and values: the elements of a
+# vector or the entries of a dictionary, the columns of a table, or the fields of a struct as
+# `StructUtils.lower` gives them. A value of a type with one value, such as `nothing`, has none.
+_subparts(value::Union{AbstractVector,AbstractDict}) = pairs(value)
+_subparts(value::AbstractArray) = error("an array of $(ndims(value)) dimensions cannot be saved in parts")
+_subparts(value::T) where {T} = _subparts(value, Val(Tables.istable(T)), Val(Base.issingletontype(T)))
+function _subparts(value, ::Val{true}, _)
+    columns = Tables.columns(value)
+    return (Symbol(name) => Tables.getcolumn(columns, name) for name in Tables.columnnames(columns))
+end
+_subparts(value, ::Val{false}, ::Val{true}) = ()
+_subparts(value, ::Val{false}, ::Val{false}) = StructUtils.make(OrderedDict{Symbol,Any}, StructUtils.lower(value))
 
 # `StructUtils.make` with this style keeps as it is a value that already has the type to make: the
 # parts below a part are built first.
@@ -173,13 +172,18 @@ function _built(rows::AbstractVector{Dict{Symbol,Any}}, below::Vector{Vector{Pai
     haskey(row, :value) && return row[:value]
     T = _named_type(row[:type])
     T === nothing && error("the type $(row[:type]) is not loaded")
-    Base.issingletontype(T) && return T.instance
-    parts = [key => _built(rows, below, at) for (key, at) in below[part]]
-    T <: AbstractVector && return StructUtils.make(T, Any[last.(parts)...], BuiltParts())
-    !(T <: AbstractDict) && Tables.istable(T) &&
-        return materialized(T, NamedTuple{Tuple(Symbol.(first.(parts)))}(Tuple(last.(parts))))
-    return StructUtils.make(T, OrderedDict{Any,Any}(parts), BuiltParts())
+    return _assembled(T, [key => _built(rows, below, at) for (key, at) in below[part]])
 end
+
+# The value of type `T` whose parts are `parts`, as pairs of their keys and values: the inverse of
+# `_subparts`.
+_assembled(::Type{T}, parts) where {T<:AbstractVector} = StructUtils.make(T, Any[last.(parts)...], BuiltParts())
+_assembled(::Type{T}, parts) where {T<:AbstractDict} = StructUtils.make(T, OrderedDict{Any,Any}(parts), BuiltParts())
+_assembled(::Type{T}, parts) where {T} = _assembled(T, parts, Val(Tables.istable(T)), Val(Base.issingletontype(T)))
+_assembled(::Type{T}, _, _, ::Val{true}) where {T} = T.instance
+_assembled(::Type{T}, parts, ::Val{true}, ::Val{false}) where {T} =
+    materialized(T, NamedTuple{Tuple(Symbol.(first.(parts)))}(Tuple(last.(parts))))
+_assembled(::Type{T}, parts, ::Val{false}, ::Val{false}) where {T} = StructUtils.make(T, OrderedDict{Any,Any}(parts), BuiltParts())
 
 function _built(rows::AbstractVector{Dict{Symbol,Any}})
     below = [Pair{Any,Int}[] for _ in rows]
@@ -215,8 +219,10 @@ end
 
 # How messages name the values of type `T`: an item type by its label, which DataBrowserRecipes
 # makes the name of a registration, as in "trace items", and any other type by its name.
-_described(T::Type)::String = T <: DataBrowserAPI.AbstractDataItem ?
-    "$(DataBrowserAPI.label(T)) $(T <: DataBrowserAPI.AbstractGroup ? "groups" : "items")" : "values of type $T"
+_described(T::Type)::String = "values of type $T"
+_described(T::Type{<:DataBrowserAPI.AbstractDataItem})::String = "$(DataBrowserAPI.label(T)) $(_plural(T))"
+_plural(::Type{<:DataBrowserAPI.AbstractDataItem})::String = "items"
+_plural(::Type{<:DataBrowserAPI.AbstractGroup})::String = "groups"
 
 """An item that a `DuckDBStore` keeps: its key in the file, the name of its type and its revision;
 its id; and its serialized type."""
@@ -327,20 +333,45 @@ deletes such a file and starts it over.
 const SerializedRow = @NamedTuple{type::String, revision::UInt64, id::Union{Missing,String}, value::Vector{UInt8}}
 
 """
+How a `DuckDBStore` keeps a value, or the data of an item, in its file: a `TableLayout`, a
+`PartsLayout` or a `SerializedLayout`. Each layout has its own methods to save, read and delete.
+"""
+abstract type Layout end
+
+"""The data of an item kept as a table of DuckDB columns, in the tables of `TabularFamilyStore`."""
+struct TableLayout <: Layout end
+
+"""A value kept as rows of `stored_value_parts`, one for each of its `parts` (see `_parts!`)."""
+struct PartsLayout <: Layout
+    parts::Int
+end
+
+"""A value kept as the bytes that Julia's `Serialization` writes, in `stored_values`."""
+struct SerializedLayout <: Layout end
+
+"""
 What a `DuckDBStore` knows about the value under one key: whether it is an item, whose id and type
-are in `stored_item_types` and whose metadata is in `stored_item_metadata`; whether `stored_values`
-holds it, or its data; in how many parts `stored_value_parts` holds it, if any; and which write of
-this session gave it, counted from 1, or 0 for a value that an earlier session wrote. Two writes of
-one key never give the same `Held`, so a deletion that expects one of them skips the other.
+are in `stored_item_types` and whose metadata is in `stored_item_metadata`; the layout of the value,
+or of the data of the item, or `nothing` when the store holds nothing under the key; and which write
+of this session gave it, counted from 1, or 0 for a value that an earlier session wrote. Two writes
+of one key never give the same `Held`, so a deletion that expects one of them skips the other.
 """
 struct Held
     item::Bool
-    serialized::Bool
-    parts::Int
+    layout::Union{Nothing,Layout}
     write::UInt64
 end
 
-const NOT_HELD = Held(false, false, 0, 0)
+const NOT_HELD = Held(false, nothing, 0)
+
+# The layout of a value that the file holds from an earlier session, from the tables that hold its
+# key: `stored_values`, `parts` rows of `stored_value_parts`, or only `stored_item_types`, for an
+# item whose data is a table.
+function _found_layout(item::Bool, serialized::Bool, parts::Int)::Union{Nothing,Layout}
+    serialized && return SerializedLayout()
+    parts > 0 && return PartsLayout(parts)
+    return item ? TableLayout() : nothing
+end
 
 mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     const path::String
@@ -490,7 +521,7 @@ function learn!(store::DuckDBStore, keys::AbstractVector{StoredKey})::Nothing
     learn_locations!(store.tables, locations)
     items, serialized = Set(items), Set(serialized)
     learned = Set{StoredKey}(key for key in unknown
-        if insert_new!(store.keys, key, Held(key in items, key in serialized, get(parts, key, 0), 0)))
+        if insert_new!(store.keys, key, Held(key in items, _found_layout(key in items, key in serialized, get(parts, key, 0)), 0)))
     ## A key that a write or a deletion made known meanwhile left the file by its key (see
     ## `ForgottenKeys`), data rows included: the place read from the file goes too, unless a write
     ## set a new one. Another read may have learned the key too, and then it keeps its place.
@@ -504,53 +535,10 @@ end
 function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
     waiting(store.queue, key, value) || return nothing
     stored = stored_key(typeof(value), key)
-    item = value isa DataBrowserAPI.AbstractDataItem
     try
-        data = item ? DataBrowserAPI.data(value) : value
-        given = item ? metadata_dict(metadata(value)) : nothing
-        ## An item that `reconstruct` cannot rebuild from its id, data and metadata, as a
-        ## `SourceGroup`, is kept whole, as a value that is not an item: all of it is data, with no
-        ## metadata.
-        item = item && DataBrowserAPI.reconstruct(typeof(value), id(value), data, given) !== nothing
-        table = item && can_store_payload(data)
-        parts = table ? nothing : _lowered(store.part_rows, item ? data : value)
-        if !table && parts === nothing
-            buffer = IOBuffer()
-            serialize(buffer, item ? data : value)
-            bytes = take!(buffer)
-        end
-        let
-            ## The value replaces what was written before under its key, also in an earlier session.
-            ## After this deletion, `append!` writes a new key to the file without first deleting
-            ## it there.
-            fresh = held(store, stored).item ? () : (stored,)
-            delete!(store, stored)
-            if item
-                ## TODO: when a code change gives a metadata name values of another type, each
-                ## write of the new values fails until the file is deleted. The column should take
-                ## the new type; the workspace cache and the metadata of the workspace in memory
-                ## keep the first type of a name too.
-                edit!(store.metadata_rows, [stored => given]; fresh)
-                append!(store.shell_rows, stored, StoredShell(stored..., String(id(value)), _serialize_type(typeof(value))))
-            end
-            if table
-                append!(store.tables, stored, data)
-            elseif parts !== nothing
-                ## The deletion above queued the deletion of each earlier part, so each key is new to the file.
-                part_keys = [(stored..., UInt32(part)) for part in eachindex(parts)]
-                edit!(store.part_rows, [key => row for (key, row) in zip(part_keys, parts)]; fresh=Set(part_keys))
-            else
-                append!(store.serialized_rows, stored, SerializedRow((stored...,
-                    value isa DataBrowserAPI.AbstractDataItem ? String(id(value)) : missing, bytes)))
-            end
-            store.writes += 1
-            store.keys[stored] = Held(item, !table && parts === nothing, parts === nothing ? 0 : length(parts), store.writes)
-        end
+        layout = _save!(store, stored, value)
         done!(store.queue, key, value)
-        ## `maxlog` limits the messages of each `_id`, so each type gives one warning.
-        table || parts !== nothing || @warn("DuckDBStore keeps the data of the $(_described(typeof(value))) with " *
-            "Julia's Serialization: another Julia version may fail to read it back, and DuckDB queries " *
-            "cannot read it", maxlog=1, _id=(DuckDBStore, typeof(value)))
+        _warn(layout, typeof(value))
     catch error
         ## The value counts as missing, so the workspace computes it again when it needs it.
         delete!(store, stored)
@@ -561,16 +549,96 @@ function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
     return nothing
 end
 
-# Tables are read with one query per column shape, and other data with one query per
-# `READ_BATCH_IDS` keys.
+# Save `value` under `stored`, in place of what the file held under that key, also in an earlier
+# session, and give its layout. A value that is not an item is saved whole, in parts or serialized.
+_save!(store::DuckDBStore, stored::StoredKey, value)::Layout = _save_whole!(store, stored, value, missing)
+
+# An item is saved as its id and type, its metadata, and its data in its own layout.
+function _save!(store::DuckDBStore, stored::StoredKey, item::DataBrowserAPI.AbstractDataItem)::Layout
+    data, given = DataBrowserAPI.data(item), metadata_dict(metadata(item))
+    ## An item that `reconstruct` cannot rebuild from its id, data and metadata, as a `SourceGroup`,
+    ## is kept whole, as a value that is not an item: all of it is data, with no metadata.
+    DataBrowserAPI.reconstruct(typeof(item), id(item), data, given) === nothing &&
+        return _save_whole!(store, stored, item, String(id(item)))
+    ## The layout is chosen first: when it fails, the file keeps what it had.
+    layout, content = _data_layout(store, data)
+    ## After this deletion, `append!` writes a new key to the file without first deleting it there.
+    fresh = held(store, stored).item ? () : (stored,)
+    delete!(store, stored)
+    ## TODO: when a code change gives a metadata name values of another type, each write of the new
+    ## values fails until the file is deleted. The column should take the new type; the workspace
+    ## cache and the metadata of the workspace in memory keep the first type of a name too.
+    edit!(store.metadata_rows, [stored => given]; fresh)
+    append!(store.shell_rows, stored, StoredShell(stored..., String(id(item)), _serialize_type(typeof(item))))
+    _save_data!(store, stored, layout, content, String(id(item)))
+    _held!(store, stored, true, layout)
+    return layout
+end
+
+# Save `value` whole; `id` is its id when it is an item, else `missing`.
+function _save_whole!(store::DuckDBStore, stored::StoredKey, value, id::Union{Missing,String})::Layout
+    layout, content = _whole_layout(store, value)
+    delete!(store, stored)
+    _save_data!(store, stored, layout, content, id)
+    _held!(store, stored, false, layout)
+    return layout
+end
+
+# Count a write of `stored`, and note what the store now holds under it.
+function _held!(store::DuckDBStore, stored::StoredKey, item::Bool, layout::Layout)::Nothing
+    store.writes += 1
+    store.keys[stored] = Held(item, layout, store.writes)
+    return nothing
+end
+
+# The layout of `value` kept whole, with what it saves: its parts when `StructUtils` saves it so that
+# `StructUtils.make` builds it again, else its serialized bytes.
+function _whole_layout(store::DuckDBStore, value)::Pair{<:Layout,<:Any}
+    parts = _lowered(store.part_rows, value)
+    parts === nothing || return PartsLayout(length(parts)) => parts
+    return SerializedLayout() => _serialize_bytes(value)
+end
+
+# The layout of the data of an item: a table when DuckDB columns can hold it, else as a whole value.
+_data_layout(store::DuckDBStore, data)::Pair{<:Layout,<:Any} =
+    can_store_payload(data) ? TableLayout() => data : _whole_layout(store, data)
+
+# Queue the writes of `content`, saved in `layout` under `stored`; `id` is the id of the item, or
+# `missing` for a value that is not an item. The deletion of what the key held before is queued
+# already, so each key is new to the file.
+_save_data!(store::DuckDBStore, stored::StoredKey, ::TableLayout, table, id) = append!(store.tables, stored, table)
+
+function _save_data!(store::DuckDBStore, stored::StoredKey, ::PartsLayout, parts::Vector{Dict{Symbol,Any}}, id)
+    part_keys = [(stored..., UInt32(part)) for part in eachindex(parts)]
+    edit!(store.part_rows, [key => row for (key, row) in zip(part_keys, parts)]; fresh=Set(part_keys))
+end
+
+_save_data!(store::DuckDBStore, stored::StoredKey, ::SerializedLayout, bytes::Vector{UInt8}, id) =
+    append!(store.serialized_rows, stored, SerializedRow((stored..., id, bytes)))
+
+# Delete the rows that hold the value under `stored` in `layout`.
+_delete_data!(::DuckDBStore, ::StoredKey, ::Nothing) = nothing
+_delete_data!(store::DuckDBStore, stored::StoredKey, ::TableLayout) = delete!(store.tables, stored)
+_delete_data!(store::DuckDBStore, stored::StoredKey, ::SerializedLayout) = delete!(store.serialized_rows, stored)
+function _delete_data!(store::DuckDBStore, stored::StoredKey, layout::PartsLayout)
+    for part in 1:layout.parts
+        delete!(store.part_rows, (stored..., UInt32(part)))
+    end
+end
+
+# Warn about a layout that keeps the values of type `T` in a way that another Julia version may fail
+# to read: `maxlog` limits the messages of each `_id`, so each type gives one warning.
+_warn(::Layout, ::Type)::Nothing = nothing
+_warn(::SerializedLayout, ::Type{T}) where {T} = @warn("DuckDBStore keeps the data of the $(_described(T)) " *
+    "with Julia's Serialization: another Julia version may fail to read it back, and DuckDB queries " *
+    "cannot read it", maxlog=1, _id=(DuckDBStore, T))
+
+# The values are read with one query for each layout, type and `READ_BATCH_IDS` keys, and tables
+# with one query for each column shape.
 function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{Union{Nothing,T}} where {T}
     stored = [stored_key(T, key) for key in keys]
     learn!(store, stored)
     items = Vector{Union{Nothing,T}}(nothing, length(stored))
-    tables = Pair{Int,StoredShell}[]
-    ## The shell of an item whose data was serialized or kept in parts, or `nothing` for a value kept whole.
-    serialized = Pair{Int,Union{Nothing,StoredShell}}[]
-    lowered = Pair{Int,Union{Nothing,StoredShell}}[]
     remaining = Int[]
     for position in eachindex(stored)
         found = pending(store.queue, T, UInt64(keys[position]))
@@ -585,50 +653,55 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
     shells, metadata = Dict{StoredKey,StoredShell}(), Dict{StoredKey,Dict{Symbol,Any}}()
     ## What the store knew of each key when the read started.
     known_keys = Dict(stored[position] => held(store, stored[position]) for position in remaining)
-    wanted = [stored[position] for position in remaining if known_keys[stored[position]].item]
-    for batch in key_batches(wanted)
+    for batch in key_batches([stored[position] for position in remaining if known_keys[stored[position]].item])
         merge!(shells, read(store.shell_rows, batch.condition, batch.parameters; wanted=batch))
         merge!(metadata, read(store.metadata_rows, batch.condition, batch.parameters; wanted=batch))
     end
+    ## The positions of the rest by the layout of their values. An item without its shell was
+    ## deleted meanwhile.
+    by_layout = Dict{Type,Vector{Int}}()
     for position in remaining
-        key = stored[position]
-        shell, found = get(shells, key, nothing), known_keys[key]
-        if found.serialized
-            push!(serialized, position => shell)
-        elseif found.parts > 0
-            push!(lowered, position => shell)
-        elseif shell !== nothing
-            push!(tables, position => shell)
-        end
+        found = known_keys[stored[position]]
+        (found.layout === nothing || found.item && !haskey(shells, stored[position])) && continue
+        push!(get!(Vector{Int}, by_layout, typeof(found.layout)), position)
     end
     ## A value read from the file is new, so the caller may change it; it is not kept in memory.
-    if !isempty(tables)
-        found = read(store.tables, [stored[position] for (position, _) in tables])
-        for (position, shell) in tables
-            data = get(found, stored[position], nothing)
-            data === nothing && continue
-            item = _rebuilt(shell, data, get(metadata, stored[position], nothing))
-            item isa T && (items[position] = item)
-        end
-    end
-    for (list, reader) in ((serialized, _read_serialized), (lowered, _read_parts)), batch in Iterators.partition(list, READ_BATCH_IDS)
-        found = reader(store, [stored[position] for (position, _) in batch], known_keys)
-        for (position, shell) in batch
-            ## The data of an item can be `nothing`. A value that this Julia or these packages cannot
-            ## read back counts as missing: the workspace computes it again.
+    for (layout, positions) in by_layout
+        found = _read_data(store, layout, [stored[position] for position in positions], known_keys)
+        for position in positions
+            ## A value that the read did not find was deleted meanwhile; the data of an item can be `nothing`.
             haskey(found, stored[position]) || continue
-            if found[stored[position]] isa Unreadable
-                ## Unless a write replaced the value since this read looked at what the store knows.
-                delete_unreadable!(store, T, keys[position], known_keys[stored[position]])
-                continue
-            end
-            data = found[stored[position]]
-            item = shell === nothing ? data : _rebuilt(shell, data, get(metadata, stored[position], nothing))
-            item isa T && (items[position] = item)
+            _place!(items, position, store, keys[position], known_keys[stored[position]], found[stored[position]],
+                get(shells, stored[position], nothing), get(metadata, stored[position], nothing))
         end
     end
     return items
 end
+
+# A value in the file that this Julia or these packages cannot read back.
+struct Unreadable end
+
+# Put in `items[position]` the value of `key` read from `data`: the item of `shell`, with the metadata
+# `given`, or for a value that is not an item, `data` itself. The store knew the key as `found`.
+function _place!(items::Vector{Union{Nothing,T}}, position::Int, ::DuckDBStore, key, found::Held, data, shell, given)::Nothing where {T}
+    value = shell === nothing ? data : _rebuilt(shell, data, given)
+    value isa T && (items[position] = value)
+    return nothing
+end
+
+# A value that this Julia or these packages cannot read back counts as missing: the workspace
+# computes it again. It is deleted, unless a write replaced it since the read looked at what the
+# store knows.
+_place!(::Vector{Union{Nothing,T}}, ::Int, store::DuckDBStore, key, found::Held, ::Unreadable, _, _) where {T} =
+    delete_unreadable!(store, T, key, found)
+
+# The values, or the data of the items, that `store` keeps under `keys` in the layout `L`, by key.
+_read_data(store::DuckDBStore, ::Type{TableLayout}, keys::Vector{StoredKey}, ::Dict{StoredKey,Held})::Dict{StoredKey,Any} =
+    filter!(found -> found.second !== nothing, read(store.tables, keys))
+_read_data(store::DuckDBStore, ::Type{SerializedLayout}, keys::Vector{StoredKey}, known_keys::Dict{StoredKey,Held}) =
+    _read_serialized(store, keys, known_keys)
+_read_data(store::DuckDBStore, ::Type{PartsLayout}, keys::Vector{StoredKey}, known_keys::Dict{StoredKey,Held}) =
+    _read_parts(store, keys, known_keys)
 
 # A serialized value weighs its bytes in the queue of `stored_values`.
 _weight(row::SerializedRow)::Int = length(row.value)
@@ -673,8 +746,6 @@ function _read_serialized(store::DuckDBStore, keys::Vector{StoredKey}, ::Dict{St
     return found
 end
 
-# A value in the file that this Julia or these packages cannot read back.
-struct Unreadable end
 
 # The values kept in parts under `keys`, by key, as `_read_serialized` gives them.
 function _read_parts(store::DuckDBStore, keys::Vector{StoredKey}, known_keys::Dict{StoredKey,Held})::Dict{StoredKey,Any}
@@ -684,7 +755,7 @@ function _read_parts(store::DuckDBStore, keys::Vector{StoredKey}, known_keys::Di
         merge!(rows, read(store.part_rows, batch.condition, batch.parameters; wanted=batch))
     end
     for key in keys
-        parts = [get(rows, (key..., UInt32(part)), nothing) for part in 1:known_keys[key].parts]
+        parts = [get(rows, (key..., UInt32(part)), nothing) for part in 1:known_keys[key].layout.parts]
         ## Written by another package version, or a part of a type that is not loaded: compute it again.
         found[key] = try _built(something.(parts)) catch; Unreadable() end
     end
@@ -696,8 +767,7 @@ function Base.haskey(store::DuckDBStore, ::Type{T}, key::Integer)::Bool where {T
     found = pending(store.queue, T, UInt64(key))
     found === nothing || return !(something(found) isa Deleted)
     learn!(store, [stored])
-    found = held(store, stored)
-    return found.item || found.serialized || found.parts > 0
+    return held(store, stored).layout !== nothing
 end
 
 # The deletion goes through the queue of `write`, so that one task applies writes and deletions in
@@ -741,12 +811,8 @@ function Base.delete!(store::DuckDBStore, stored::StoredKey)
     if found.item
         delete!(store.metadata_rows, stored)
         delete!(store.shell_rows, stored)
-        delete!(store.tables, stored)
     end
-    found.serialized && delete!(store.serialized_rows, stored)
-    for part in 1:found.parts
-        delete!(store.part_rows, (stored..., UInt32(part)))
-    end
+    _delete_data!(store, stored, found.layout)
     found == NOT_HELD || (store.keys[stored] = NOT_HELD)
     return store
 end
