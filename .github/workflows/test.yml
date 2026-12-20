@@ -22,7 +22,6 @@ permissions:
 on:
   push:
     branches-ignore: [benchmarks]
-    paths-ignore: [".github/workflows/probe-*.yml"]
   workflow_dispatch:
 
 env:
