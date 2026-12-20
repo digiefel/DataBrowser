@@ -1,7 +1,7 @@
 # Set up this checkout for development: build the parts of DataBrowser that are not Julia code. Julia
 # then uses those builds instead of the released ones: WgpuMakie loads the viewers built in the
-# submodule, and DataBrowser the build of DataBrowserLive in lib/DataBrowserLive/build. Run it from anywhere, again after each
-# change to the Rust or TypeScript code:
+# submodule, and DataBrowser the build of DataBrowserLive in lib/DataBrowserLive/build. Run it from
+# anywhere, again after each change to the Rust or TypeScript code:
 #
 #     julia scripts/dev_setup.jl
 #
