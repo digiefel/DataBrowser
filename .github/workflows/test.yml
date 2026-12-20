@@ -26,6 +26,9 @@ concurrency:
 
 env:
   JULIA_VERSION: "1.13"
+  # `Pkg.instantiate` would otherwise precompile into ~/.julia, outside the depot of the runner,
+  # which then compiles everything again.
+  JULIA_PKG_PRECOMPILE_AUTO: "0"
   # What the jobs share through the Actions cache: the installed packages, artifacts and registries,
   # and the compiled code in the depot of `test/runtests.jl`, which its processes use.
   CACHED: |
