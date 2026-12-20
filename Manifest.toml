@@ -2,7 +2,7 @@
 
 julia_version = "1.13.4"
 manifest_format = "2.1"
-project_hash = "3e6c7bc6417a5a100dba5fb7a7eac957521d0781"
+project_hash = "4ef4ab2429ce611b50414fb3e284b1ed26136613"
 
 [[deps.AbstractFFTs]]
 deps = ["LinearAlgebra"]
@@ -847,8 +847,8 @@ version = "2.90.1+0"
 
 [[deps.Grafico]]
 deps = ["Accessors", "Colors", "DataAPI", "Dates", "Dictionaries", "FileIO", "GeoInterface", "GeometryBasics", "GridLayoutBase", "Loess", "Makie", "NaturalSort", "PlotUtils", "PooledArrays", "PrecompileTools", "Statistics", "StructArrays", "Tables"]
-git-tree-sha1 = "e8509754ef38a3a122cf3509aa83b069e99b20f2"
-repo-rev = "19f4f329631856dffa8a4aef79fe642c61e3a161"
+git-tree-sha1 = "d03b0d63ce3a4252de42c5de59be9248f1911cc3"
+repo-rev = "abde548acfeef186c2bb776a223380171756919f"
 repo-url = "https://github.com/digiefel/Grafico"
 uuid = "8a9b0c1d-2e3f-4a5b-8c9d-0e1f2a3b4c5d"
 version = "0.1.0"
