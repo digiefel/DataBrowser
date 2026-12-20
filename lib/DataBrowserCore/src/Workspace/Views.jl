@@ -341,23 +341,7 @@ raise!(views::Views, address::AbstractString)::Int = views.revisions[address] = 
 # A read never waits on its way into a value. When it reaches the data of an item that is not loaded,
 # it gives `missing` with `working=true`, as a read of the data does (see `loaded`).
 
-# `word` as one word of an address, with `%` and `/` written as `%25` and `%2F`.
-escape_word(word::AbstractString)::String = replace(word, '%' => "%25", '/' => "%2F")
-# The word that `escape_word` wrote, or that has any byte written as `%XX`.
-function unescape_word(word::AbstractString)::String
-    occursin('%', word) || return String(word)
-    units, bytes, i = codeunits(word), UInt8[], 1
-    while i <= length(units)
-        if units[i] == UInt8('%') && i + 2 <= length(units)
-            push!(bytes, parse(UInt8, String(units[i+1:i+2]); base=16))
-            i += 3
-        else
-            push!(bytes, units[i])
-            i += 1
-        end
-    end
-    return String(bytes)
-end
+# `escape_word` and `unescape_word` of DataBrowserAPI write and read one word of an address.
 
 """
     split_address(address) -> Tuple{String,Vector{String}}
@@ -505,6 +489,8 @@ function visualize!(workspace::Workspace, view::AbstractView; id::AbstractString
     (isempty(id) || occursin('/', id)) && error("The id of a view cannot be empty or hold a '/': '$id'")
     id = String(id)
     @lock views.lock begin
+        ## An input that names the address of a selection follows that selection.
+        view = with_fields(view, [field.value isa FollowedAddress ? taken_input(views, field.value.address) : field.value for field in view_fields(view)])
         taken = haskey(views.views, id) || any(kept -> kept.first == id, views.lost) ||
             any(found -> found !== nothing && found.view == id, map(view_address, collect(used_selections(views))))
         taken && !replace && error("The workspace already has a view with the id '$id': give `replace=true` to replace it")
@@ -659,6 +645,10 @@ give no items.
 """
 items(workspace::Workspace, input::SelectedItems)::Vector{String} = selected(workspace, input.id)
 items(::Workspace, input::FixedItems)::Vector{String} = input.ids
+# A view that a script uses without adding it, as in `output(workspace, view)`, names its selection
+# by address.
+items(workspace::Workspace, input::FollowedAddress)::Vector{String} =
+    items(workspace, @lock workspace.views.lock taken_input(workspace.views, input.address))
 function items(workspace::Workspace, input::Link)::Vector{String}
     views, address = workspace.views, link_address(input)
     found, value = @lock views.lock selection_at(views, address), get(views.values, address, nothing)
@@ -1995,6 +1985,31 @@ function selection_at(views::Views, address::AbstractString)
     return found === nothing ? nothing : selections(at.view, view)[found]
 end
 
+# The id of the view whose input is at `address`, and the view with `value` as that input, or
+# `nothing` when `address` is no input. `value` is the address of the selection of a view, which the
+# input then follows, or a list of the addresses of items, which it then keeps. The caller holds the
+# lock of the views.
+function input_at(views::Views, address::AbstractString, value)
+    at = view_address(address)
+    view = at === nothing || at.part !== :input ? nothing : get(views.views, at.view, nothing)
+    view === nothing && return nothing
+    any(field -> field.name === at.name && field.role === :input, view_fields(view)) ||
+        error("The workspace has no value at the address '$address'")
+    input = taken_input(views, value)
+    return at.view, with_fields(view, [field.name === at.name ? input : field.value for field in view_fields(view)])
+end
+# The selection of items of a view, or an item that is a selection, such as "item/picked", which
+# the input follows.
+function taken_input(views::Views, address::AbstractString)::ViewInput
+    is_item_address(address) && length(address) > 5 && return SelectedItems(item_id(address))
+    found = selection_at(views, address)
+    found !== nothing && found.type === AbstractDataItem ||
+        throw(ArgumentError("A view can follow the selection of items of a view, such as 'view/tree/selection', and '$address' is none"))
+    return SelectedItems(found.id)
+end
+taken_input(::Views, addresses::AbstractVector)::ViewInput = convert(ViewInput, addresses)
+taken_input(::Views, value) = throw(ArgumentError("An input takes the address of a selection, or a list of the addresses of items"))
+
 # A view of the type `T` with its defaults, for a client that adds it beside views that use the
 # selection with the id `x`. Each input that has no items by default follows the selection. When
 # the selection holds items, each output for items shares it.
@@ -2151,7 +2166,7 @@ it, as its own selection:
 
 ```julia
 tree = visualize!(workspace, TreeView(); id="tree")
-visualize!(workspace, MakieView(; items=selection(tree)); id="plot")                 # shows what is selected in the tree
+visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")                 # shows what is selected in the tree
 visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")    # selects together with the tree
 ```
 
@@ -2228,6 +2243,15 @@ An index is a list of positions, `":"` for all of them, or a value with the name
 the latest version of its item. The workspace makes the change of the selection shortly after
 `write!` returns. In a script, [`select!`](@ref) waits for it.
 
+A write to an input chooses where the view takes its items from: the address of the selection of
+another view, which the input then follows as it changes, or a list of the addresses of items, which
+the input keeps, with their latest data, whatever the selections do:
+
+```julia
+write!(workspace, "view/table/input/items", "view/tree/selection")
+write!(workspace, "view/table/input/items", ["item/a.csv", "item/b.csv"])
+```
+
 A write to an address that continues into a state, by a key of a dictionary, changes that entry
 alone, and `nothing` removes it:
 
@@ -2266,6 +2290,13 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
         members = picked(found.type, value)
         return post!(() -> assign_selection!(workspace, found.id, members), workspace)
     end
+    ## A new input replaces the view with one that takes its items from there.
+    inputted = @lock views.lock input_at(views, address, value)
+    if inputted !== nothing
+        x, view = inputted
+        visualize!(workspace, view; id=x, replace=true)
+        return nothing
+    end
     ## The view whose state `address` is, and for a state, what gave its label before and after
     ## the write: a label can follow the states.
     stated = relabeled = nothing
@@ -2279,7 +2310,6 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
         else
             view, name = located(views, address)
             field, x = view_field(view, name), view_address(address).view
-            field.role === :input && error("'$address' is an input, which takes its value from $(field.value)")
             before = label_from(views, x)
             views.values[address] = field.type === ViewOutput ? value : taken_state(field.type, value)
             field.type === ViewOutput ||

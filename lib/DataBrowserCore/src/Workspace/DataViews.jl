@@ -9,7 +9,7 @@
 # more fields, which `visualize!` takes:
 #
 # ```text
-#     visualize!(workspace, TableView(); items=selection(tree), id="table")
+#     visualize!(workspace, TableView(); items="view/tree/selection", id="table")
 #
 #     view/table/output                  the items: (; total=2, items=[(id, label), …])
 #     view/table/output/{item}           output(data of the item, TableView()), read in parts
@@ -33,7 +33,7 @@
 # (see `DataShown`), so a client draws each value with the drawing of that data view.
 
 """
-    OnItems(view; items=FixedItems(String[]), selection=SelectionOutput{SubItem}(), range=1:20)
+    OnItems(view; items=String[], selection=SelectionOutput{SubItem}(), range=1:20)
 
 Internal. The data view `view` as the workspace keeps it: [`visualize!`](@ref) makes it from a data
 view and the three fields that every data view has in the workspace. `items` is the input whose
@@ -54,7 +54,7 @@ struct OnItems{V<:AbstractDataView} <: AbstractView
     selection::SelectionOutput{SubItem}
     range::UnitRange{Int}
 end
-OnItems(view::AbstractDataView; items=FixedItems(String[]), selection=SelectionOutput{SubItem}(), range=1:20) =
+OnItems(view::AbstractDataView; items=String[], selection=SelectionOutput{SubItem}(), range=1:20) =
     OnItems(view, convert(ViewInput, items), convert(SelectionOutput{SubItem}, selection), convert(UnitRange{Int}, range))
 DataBrowserAPI.kind(::Type{<:OnItems}) = :data
 DataBrowserAPI.label(x::OnItems) = Base.invokelatest(DataBrowserAPI.label, x.view)
@@ -82,8 +82,8 @@ Add the data view `view` to `workspace`, to show the data of the items of `items
 `OnItems`), and the fields of `view` are its states:
 
 ```julia
-visualize!(workspace, TableView(); items=selection(tree), id="table")
-visualize!(workspace, SmartView(); items=selection(tree), id="data")      # each value as fits it best
+visualize!(workspace, TableView(); items="view/tree/selection", id="table")
+visualize!(workspace, SmartView(); items="view/tree/selection", id="data")      # each value as fits it best
 read(workspace, "view/table/output/map 3"; ranges=[1:30, 1:8])           # a part of the data of `map 3`
 ```
 """
@@ -102,7 +102,7 @@ for one type. The data view chosen for a type keeps its own state there, such as
 a [`StructureView`](@ref).
 
 ```julia
-visualize!(workspace, SmartView(); items=selection(tree), id="data")
+visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
 write!(workspace, "view/data/state/views/Matrix{Float64}", ImageView())
 ```
 """

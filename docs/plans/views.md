@@ -280,9 +280,9 @@ so panning never loads them again. Views share those values, so a view must not 
 
 ### 3.1 An input is a computation
 
-Today, an input field of a view holds one of four types, and Core has separate code for each:
-`FixedItems(ids)`, `SelectedItems` for the selection of another view, `Link` for another output of
-another view, and `Computed(f, args...)` for the result of a function. Only the result of a
+Today, an input takes the address of a selection or a list of items, and Core keeps it as one of
+four internal types, with separate code for each: a list of ids, the selection of another view,
+another output of another view, and `Computed(f, args...)` for the result of a function. Only the result of a
 `Computed` has an address, the one of the input, such as `view/table1/input/items`. A computation
 that a script runs with `evaluate` has no address at all, so no client can read or follow it.
 
@@ -295,7 +295,7 @@ its own, or an argument of another computation:
 together(stars) = flatten(DataFrame(star = [metadata(x)[:star] for x in stars],
                                      brightness = [data(x).brightness for x in stars]), :brightness)
 visualize!(workspace, TableView(); items=Computation(together, selection(tree)), id="together")
-visualize!(workspace, MetadataTable(; items=selection(tree)))
+visualize!(workspace, MetadataTable(; items="view/tree/selection"))
 ```
 
 Core gives each computation the address `computation/<key>`, where the key is the one that the

@@ -88,7 +88,7 @@ struct NoteView <: AbstractView
     items::ViewInput
     text::String
 end
-NoteView(; items=FixedItems(String[]), text::AbstractString="") = NoteView(items, text)
+NoteView(; items=String[], text::AbstractString="") = NoteView(items, text)
 DataBrowserAPI.kind(::Type{NoteView}) = :note
 ```
 
@@ -157,8 +157,8 @@ struct SpectrumView <: AbstractDataView end
 DataBrowserAPI.output(spectrum::Spectrum, ::SpectrumView) = (; spectrum.energy, spectrum.counts)
 DataBrowserAPI.AbstractDataView(::Spectrum) = SpectrumView()      # the data view chosen at first
 
-visualize!(workspace, SpectrumView(); items=selection(tree), id="spectra")   # every item as a spectrum
-visualize!(workspace, SmartView(); items=selection(tree), id="data")         # each item as what fits it
+visualize!(workspace, SpectrumView(); items="view/tree/selection", id="spectra")   # every item as a spectrum
+visualize!(workspace, SmartView(); items="view/tree/selection", id="data")         # each item as what fits it
 ```
 
 `SmartView(view)` starts with `view` chosen for every type of value. The
@@ -174,7 +174,7 @@ selects together with the tree, and the plot shows the selected items:
 ```julia
 tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
 visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
+visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
 ```
 
 `views(workspace)["tree"]` gives the view `tree` again later, such as in the REPL.
@@ -188,7 +188,7 @@ using Makie, Grafico
 plot = @plot mapping(:data.time, :data.brightness; color = binned(:star)) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, GraficoView(plot; items=selection(tree)); id="brightness")
+visualize!(workspace, GraficoView(plot; items="view/tree/selection"); id="brightness")
 ```
 
 Whoever adds a view gives its id, a script as a client does. The id names the view for as long as
@@ -237,13 +237,20 @@ script does to `visualize!`.
 
 ## Where the items of an input come from
 
-The field of an input says where its items come from. It holds one of these values:
+An input takes the address that its items come from, in the same form from a script and from a
+client. A client writes it to the address of the input, such as `view/plot/input/items`:
 
-| Value of the field | The items of the input |
+| What the input takes | The items of the input |
 | --- | --- |
-| `selection(tree)` | the items selected in the view `tree`; the input follows the selection as it changes |
-| `FixedItems(ids)` | the items with the ids `ids` |
+| `"view/tree/selection"` | the items selected in the view `tree`; the input follows the selection as it changes |
+| `"item/picked"` | the members of the item `picked`, a `Selection`, as it changes |
+| `["item/a.csv", "item/b.csv"]` | these items, with their latest data, whatever the selections do; `String[]` holds none |
 | `Computed(f, args...)` | the items that `f` returns; `f` can also return a value of its own, such as a table (see `Computed` in [the API reference](api.md)) |
+
+`item_address(id)` gives the address of the item with the id `id`, such as `"item/lab%2Frun 1"` for
+`"lab/run 1"`. In DataBrowserLive, the button beside the label of a window shows where its view takes
+its items from. A drag from that button to another window makes the view follow the selection of that
+window, and a click on it lists the views to follow, and a choice that keeps the items shown now.
 
 `MakieView()` and the view types that show data take no items unless you give them some. `MetadataTable()` shows
 every item that the sources and `process` give, groups included, unless you give it some items. A `TreeView` has no input: it always
@@ -252,7 +259,7 @@ under its groups. Both leave out the source items whose read has given no result
 script or a view assigns, such as a selection.
 
 ```julia
-visualize!(workspace, MakieView(; items=FixedItems(files[1:1])); id="reference")
+visualize!(workspace, MakieView(; items=item_address.(files[1:1])); id="reference")
 ```
 
 ## Selecting items
@@ -293,12 +300,11 @@ stays until `delete!(workspace, "picked")`:
 ```julia
 workspace["picked"] = Selection(files[1:1])
 visualize!(workspace, TreeView(; selection=workspace["picked"]); id="picking")
-visualize!(workspace, MakieView(; items=workspace["picked"]); id="picked")
+visualize!(workspace, MakieView(; items="item/picked"); id="picked")
 workspace["picked"] = Selection(files)            # both views show the change
 ```
 
-`Selection(ids)` has no id, so it can only give a view the ids that are selected at first. As an
-input, it throws: use `FixedItems(ids)` for items that stay the same.
+`Selection(ids)` has no id, so it only gives a view the ids that are selected at first.
 
 ## Selecting parts of data
 
@@ -309,7 +315,7 @@ latest version of the parent. Here, rows 3 to 5 of the table of one file are sel
 columns:
 
 ```julia
-table = visualize!(workspace, TableView(); items=selection(tree), id="table")
+table = visualize!(workspace, TableView(); items="view/tree/selection", id="table")
 select!(table, [view(workspace["TASE/a.csv"], 3:5, :)])
 ```
 
@@ -322,7 +328,7 @@ A view that takes `selection(table)` shows the subitems. A `TableView` shows the
 selected rows, a `MetadataTable` shows one row for each subitem, and a plot draws them with the plots registered for their parents:
 
 ```julia
-visualize!(workspace, MakieView(; items=selection(table)); id="part")
+visualize!(workspace, MakieView(; items="view/table/selection"); id="part")
 ```
 
 Each change of the selected part gives its subitem a new version, so these views update. A subitem

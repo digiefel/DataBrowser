@@ -44,7 +44,8 @@ using .Workspace:
     describe_view!,
     subscribe,
     request,
-    write!
+    write!,
+    item_address
 
 export Computation,
     ComputationExecution,
@@ -82,7 +83,8 @@ export Computation,
     ClientView,
     describe_view!,
     subscribe,
-    write!
+    write!,
+    item_address
 
 # The module of the workspace, whose public names a package of views, such as DataBrowserPlots, calls.
 public Workspace

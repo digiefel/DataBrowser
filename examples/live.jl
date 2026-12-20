@@ -44,12 +44,12 @@ files = sort(filter(x -> endswith(x, ".csv"), items(workspace)))
 # together with the tree, and the plot shows the selected items.
 tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree", replace=true)
 visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata", replace=true)
-visualize!(workspace, MakieView(; items=selection(tree)); id="plot", replace=true)
+visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot", replace=true)
 # The view `data` shows the data of the selected items. The rows selected in it make one subitem of
 # each item, whose data the view `part` shows as tables. Every window that shows the data of an item as a
 # table highlights the rows selected in it.
-smart = visualize!(workspace, SmartView(); items=selection(tree), id="data", replace=true)
-visualize!(workspace, TableView(); items=selection(smart), id="part", replace=true)
+visualize!(workspace, SmartView(); items="view/tree/selection", id="data", replace=true)
+visualize!(workspace, TableView(); items="view/data/selection", id="part", replace=true)
 
 browser = open_browser(workspace)
 while !isinteractive() && isopen(browser)

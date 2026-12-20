@@ -17,7 +17,7 @@ import './image'
 import './grid'
 import './data'
 import './terminal'
-import { connect, route, whole, type Runtime } from './runtime'
+import { at, connect, route, whole, type Runtime } from './runtime'
 import { renderers, type View } from './renderer'
 import { loadMods, RENDERER_CHANGED } from './mods'
 import { commands, keyOf, run } from './commands'
@@ -62,6 +62,8 @@ window.addEventListener(RENDERER_CHANGED, event => {
 
 // The drawing of each button: 12 by 12, in the color of the text.
 const icon = (path: string) => `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor">${path}</svg>`
+// The button of a window whose view takes items: drag it to another window to follow that window's selection.
+const plug = icon('<circle cx="3" cy="6" r="1.5"/><path d="M4.5 6h3M7.5 3.5v5M7.5 4.5h3M7.5 7.5h3"/>')
 const buttons = Object.entries({
   'window.split-right': icon('<rect x="1.5" y="2.5" width="9" height="7" rx="1"/><path d="M6 2.5v7"/>'),
   'window.split-down': icon('<rect x="1.5" y="2.5" width="9" height="7" rx="1"/><path d="M1.5 6h9"/>'),
@@ -123,8 +125,10 @@ class DBWindow extends HTMLElement {
 
     const title = document.createElement('header')
     const body = document.createElement('div')
+    // A view with an input shows where it takes its items from, in the button that changes it.
+    const wired = view && Object.keys(view.inputs).length ? `<button class="wire" title="Drag to a window to follow its selection; click for more">${plug}<span></span></button>` : ''
     title.innerHTML =
-      `<button class="view" data-command="window.open-view"></button><span class="kind"></span>` +
+      `<button class="view" data-command="window.open-view"></button>${wired}<span class="kind"></span>` +
       buttons.map(([name, drawing]) => `<button data-command="${name}">${drawing}</button>`).join('')
     title.querySelector('.kind')!.textContent = view?.kind ?? 'Missing'
     this.tabIndex = 0
@@ -144,6 +148,12 @@ class DBWindow extends HTMLElement {
     }
     const done = draw(body, { subscribe, read: rt.read, write: rt.write, request: rt.request }, view)
     if (typeof done === 'function') this.stops.push(done as () => void)
+  }
+
+  // Show where the view takes its items from: `source`, such as the label of the view whose selection it follows.
+  source(source: string) {
+    const text = this.querySelector('header .wire span')
+    if (text && text.textContent !== source) text.textContent = source
   }
 
   // Draw the view again with the renderer of its kind, which changed.
@@ -554,6 +564,71 @@ class DBTiling extends HTMLElement {
       this.classList.remove('dragging')
       for (const window of this.windows.values()) window.classList.remove('carried')
     }
+    // Dragging the button of an input draws a wire from it. Dropped on a window whose view selects
+    // items, the input follows that selection; a click without a drag opens the same choices as a list.
+    const wire = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    wire.classList.add('wire')
+    wire.innerHTML = '<line/>'
+    wire.style.display = 'none'
+    this.screen.append(wire)
+    let wiring: { id: string; x: number; y: number; target?: string } | undefined
+    const unwire = () => {
+      wiring = undefined
+      wire.style.display = 'none'
+      for (const window of this.windows.values()) window.classList.remove('wire-source', 'wire-target')
+    }
+    this.addEventListener('pointerdown', event => {
+      const button = (event.target as HTMLElement).closest('header .wire')
+      const id = button?.closest<DBWindow>('db-window')?.id
+      if (!button || !id) return
+      event.stopPropagation()
+      const box = button.getBoundingClientRect()
+      wiring = { id, x: box.left + box.width / 2, y: box.top + box.height / 2 }
+      this.setPointerCapture(event.pointerId)
+    })
+    this.addEventListener('pointermove', event => {
+      if (!wiring) return
+      if (wire.style.display === 'none' && Math.hypot(event.clientX - wiring.x, event.clientY - wiring.y) < 4) return
+      wire.style.display = ''
+      const own = this.screen.getBoundingClientRect()
+      wire.firstElementChild!.setAttribute('x1', String(wiring.x - own.left))
+      wire.firstElementChild!.setAttribute('y1', String(wiring.y - own.top))
+      wire.firstElementChild!.setAttribute('x2', String(event.clientX - own.left))
+      wire.firstElementChild!.setAttribute('y2', String(event.clientY - own.top))
+      const under = document.elementsFromPoint(event.clientX, event.clientY).find(el => el instanceof DBWindow) as DBWindow | undefined
+      wiring.target = under && under.id !== wiring.id && this.selectionOf(under.id) ? under.id : undefined
+      for (const window of this.windows.values()) {
+        window.classList.toggle('wire-source', window.id === wiring.id)
+        window.classList.toggle('wire-target', window.id === wiring.target)
+      }
+    })
+    this.addEventListener('pointerup', () => {
+      if (!wiring) return
+      const { id, target } = wiring
+      const dragged = wire.style.display !== 'none'
+      unwire()
+      if (dragged) {
+        if (target) this.wire(id, this.selectionOf(target))
+        return
+      }
+      const choices = [
+        { label: 'Keep the items shown now', hint: this.source(id) === 'fixed' ? '✓' : '', value: undefined as string | undefined },
+        ...[...this.views.values()]
+          .filter(view => view.id !== id && this.selectionOf(view.id))
+          .map(view => ({ label: `Follow ${this.labels.get(view.id) ?? view.id}`, detail: view.kind, hint: this.source(id) === (this.labels.get(view.id) ?? view.id) ? '✓' : '', value: this.selectionOf(view.id) })),
+      ]
+      pick('Take items from', choices, source => this.wire(id, source))
+    })
+    document.addEventListener(
+      'keydown',
+      event => {
+        if (!wiring || event.key !== 'Escape') return
+        event.stopPropagation()
+        unwire()
+      },
+      true,
+    )
+
     this.addEventListener('pointerdown', event => {
       const target = event.target as HTMLElement
       if (target.closest('button')) return
@@ -699,6 +774,37 @@ class DBTiling extends HTMLElement {
     }
   }
 
+  // Where the view `id` takes its items from: the label of the view whose selection it follows, or
+  // `fixed` when it keeps its items.
+  source(id: string): string {
+    const followed = Object.values(this.views.get(id)?.follows ?? {})[0]
+    if (followed === undefined) return 'fixed'
+    const views = [...this.views.values()].filter(view => Object.values(view.selects).some(found => found.id === followed && found.of === 'items'))
+    const owner = views.find(view => view.id === followed) ?? views[0]
+    return owner ? (this.labels.get(owner.id) ?? owner.id) : followed
+  }
+
+  // The address of the selection of items of the view `id`, or nothing when it selects no items.
+  selectionOf(id: string): string | undefined {
+    const view = this.views.get(id)
+    const name = Object.entries(view?.selects ?? {}).find(([, found]) => found.of === 'items')?.[0]
+    return name === undefined ? undefined : view!.outputs[name]
+  }
+
+  // Make the input of the view `id` follow `source`, the address of a selection, or keep the items
+  // that it shows now, when `source` is undefined.
+  async wire(id: string, source: string | undefined) {
+    const view = this.views.get(id)
+    const input = view && Object.values(view.inputs)[0]
+    if (!input) return
+    if (source === undefined) {
+      const reply = await rt.read(input, { columns: ['id'] })
+      const ids: string[] = reply.kind === 'items' || reply.kind === 'table' ? reply.table.getChild('id')!.toArray() : []
+      await rt.write(input, ids.map(x => at('item', x)))
+    } else await rt.write(input, source)
+    await this.list()
+  }
+
   // The label of what the window `leaf` shows. A terminal or a REPL without one shows the title
   // that its program sets, as shells do, or else what it is.
   label(leaf: Leaf): string {
@@ -783,6 +889,7 @@ class DBTiling extends HTMLElement {
       // A window shows a view of the workspace, or a terminal or a REPL, which the terminal renderer draws.
       window.show(leaf.view, terminal(leaf.view) ? { id: leaf.view, kind: 'terminal', output: '', inputs: {}, outputs: {}, state: {}, follows: {}, selects: {} } : this.views.get(leaf.view))
       window.name(this.label(leaf))
+      if (!terminal(leaf.view)) window.source(this.source(leaf.view))
       const { x, y, w, h } = this.zoomed === leaf.id ? { x: 0, y: 0, w: 1, h: 1 } : this.rects.get(leaf.id)!
       box(window, Math.round(x * width), Math.round(y * height), Math.round((x + w) * width) - (x + w < 1 ? 1 : 0), Math.round((y + h) * height) - (y + h < 1 ? 1 : 0))
       window.hidden = this.zoomed !== '' && this.zoomed !== leaf.id

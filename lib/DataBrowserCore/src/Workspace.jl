@@ -65,7 +65,8 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, SelectedItems, FixedItems, Link, Computed, kind, output
+import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, SelectedItems, FixedItems, FollowedAddress, Link, Computed, kind, output,
+    escape_word, unescape_word
 
 
 """

@@ -139,9 +139,6 @@ DataBrowserAPI.AbstractDataView
 DataBrowserAPI.kind
 DataBrowserAPI.output
 DataBrowserAPI.ViewInput
-DataBrowserAPI.SelectedItems
-DataBrowserAPI.FixedItems
-DataBrowserAPI.Link
 DataBrowserAPI.Computed
 DataBrowserAPI.SelectionOutput
 DataBrowserAPI.ViewOutput

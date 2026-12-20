@@ -55,8 +55,8 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         tree = W.visualize!(workspace, W.TreeView(); id="tree")
-        table = W.visualize!(workspace, W.MetadataTable(; items=W.selection(tree)); id="table")
-        W.visualize!(workspace, W.MetadataTable(; items=W.selection(table)); id="linked")
+        table = W.visualize!(workspace, W.MetadataTable(; items="view/tree/selection"); id="table")
+        W.visualize!(workspace, W.MetadataTable(; items="view/table/selection"); id="linked")
         @test read(workspace, "views").table.id == ["tree", "table", "linked"]
 
         # A subscriber of the input gets a new revision when the selection changes.
@@ -79,10 +79,25 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         @test read(workspace, "view/linked/input/items").table.id == ["w1"]
         @test read(workspace, "view/table/state/range").values == 1:100
 
+        # A client chooses where an input takes its items from: the selection of another view, which
+        # the input then follows, or items by their addresses, which it keeps whatever the selections do.
+        W.write!(workspace, "view/linked/input/items", "view/tree/selection")
+        @test read(workspace, "views").table.follows[3] == Dict("items" => "view/tree/selection")
+        @test sort(read(workspace, "view/linked/input/items").table.id) == ["w1", "w2"]
+        W.write!(workspace, "view/linked/input/items", ["item/w2"])
+        @test isempty(read(workspace, "views").table.follows[3])
+        W.select!(tree, ["w1"])
+        @test read(workspace, "view/linked/input/items").table.id == ["w2"]
+        @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", "view/linked/state/range")
+        @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", ["w1"])
+        W.select!(tree, ["w2", "w1"])
+        W.write!(workspace, "view/linked/input/items", "view/table/selection")
+        @test read(workspace, "view/linked/input/items").table.id == ["w1"]
+
         # A new result of `w2` gives a new revision to the input that holds `w2`, and none to the
         # input that holds `w1` alone.
-        W.visualize!(workspace, W.MetadataTable(; items=FixedItems(["w1"])); id="one")
-        W.visualize!(workspace, W.MetadataTable(; items=FixedItems(["w2"])); id="two")
+        W.visualize!(workspace, W.MetadataTable(; items=["item/w1"]); id="one")
+        W.visualize!(workspace, W.MetadataTable(; items=["item/w2"]); id="two")
         one, two = Channel{Int}(Inf), Channel{Int}(Inf)
         W.subscribe(revision -> put!(one, revision), workspace, "view/one/input/items")
         W.subscribe(revision -> put!(two, revision), workspace, "view/two/input/items")
@@ -93,7 +108,7 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         @test read(workspace, "view/two/output"; columns=["measured"]).output.cells.measured == [true]
 
         # A read with `sort`, a SQL ORDER BY, gives the items in its order.
-        sorted = W.visualize!(workspace, W.MetadataTable(; items=FixedItems(["w2", "w1"])); id="sorted")
+        sorted = W.visualize!(workspace, W.MetadataTable(; items=["item/w2", "item/w1"]); id="sorted")
         @test DataBrowserAPI.output(sorted; range=1:1, sort="lot").cells.id == ["w1"]
         @test DataBrowserAPI.output(sorted; sort="lot DESC").cells.id == ["w2", "w1"]
 

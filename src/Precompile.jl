@@ -33,8 +33,8 @@ function _precompile_browser(workspace, ids)::Nothing
     ## The views of `open_browser`, whose code `precompile` compiles without starting the application.
     tree = visualize!(workspace, TreeView(); id="tree")
     visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-    visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
-    visualize!(workspace, SmartView(); items=selection(tree), id="data")
+    visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
+    visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
     precompile(open_browser, (typeof(workspace),))
     first_ids = first(ids, 2)
     messages = Dict{String,Any}[
@@ -104,7 +104,7 @@ function _precompile_plot(workspace)::Nothing
     plot = @plot mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = binned(:filename)) begin
         visual(WgpuMakie.Makie.Scatter; markersize = 4)
     end
-    visualize!(workspace, GraficoView(plot; items=selection(views(workspace)["tree"])); id="plot", replace=true)
+    visualize!(workspace, GraficoView(plot; items="view/tree/selection"); id="plot", replace=true)
     windows = DataBrowserPlots.plot_windows(workspace)
     window = DataBrowserPlots.client_window(windows, "precompile")
     watch = DataBrowserCore.subscribe(_ -> nothing, window, "view/plot/output"; width=600, height=400)
