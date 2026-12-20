@@ -462,18 +462,16 @@ end
 Base.write(store::DuckDBStore, key::Integer, value) = put!(store.queue, UInt64(key), value)
 
 # Look up in the file what it holds of the values of `keys` that the store does not know yet: one
-# query for each table and type. A key that a write or a deletion made known meanwhile keeps what
-# the store knows, since the file holds an older version of it.
+# query for each table, type and `READ_BATCH_IDS` keys. A key that a write or a deletion made known
+# meanwhile keeps what the store knows, since the file holds an older version of it.
 function learn!(store::DuckDBStore, keys::AbstractVector{StoredKey})::Nothing
     unknown = unique!([key for key in keys if !known(store, key)])
     isempty(unknown) && return nothing
     items, serialized, parts = StoredKey[], StoredKey[], Dict{StoredKey,Int}()
     _with_reader(store.writer) do lookup
         _require_open(store.tables)
-        for type in unique(first.(unknown))
-            revisions = [revision for (other, revision) in unknown if other == type]
-            condition = "WHERE type = ? AND revision IN (" * join(fill("?", length(revisions)), ", ") * ")"
-            parameters = Any[type; revisions]
+        for batch in key_batches(unknown)
+            (; type, condition, parameters) = batch
             for row in _execute_on_duckdb_threads(lookup, "SELECT revision FROM stored_item_types $condition", parameters)
                 push!(items, (type, UInt64(row.revision)))
             end
@@ -588,12 +586,9 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
     ## What the store knew of each key when the read started.
     known_keys = Dict(stored[position] => held(store, stored[position]) for position in remaining)
     wanted = [stored[position] for position in remaining if known_keys[stored[position]].item]
-    for type in unique(first.(wanted)), batch in Iterators.partition([key for key in wanted if key[1] == type], READ_BATCH_IDS)
-        revisions = Set(last.(batch))
-        condition = "WHERE type = ? AND revision IN (" * join(fill("?", length(revisions)), ", ") * ")"
-        parameters, selected = Any[type; collect(revisions)], key -> key[1] == type && key[2] in revisions
-        merge!(shells, read(store.shell_rows, condition, parameters; wanted=selected))
-        merge!(metadata, read(store.metadata_rows, condition, parameters; wanted=selected))
+    for batch in key_batches(wanted)
+        merge!(shells, read(store.shell_rows, batch.condition, batch.parameters; wanted=batch))
+        merge!(metadata, read(store.metadata_rows, batch.condition, batch.parameters; wanted=batch))
     end
     for position in remaining
         key = stored[position]
@@ -635,8 +630,6 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
     return items
 end
 
-const READ_BATCH_IDS = 1_000
-
 # A serialized value weighs its bytes in the queue of `stored_values`.
 _weight(row::SerializedRow)::Int = length(row.value)
 
@@ -668,13 +661,10 @@ function _read_serialized(store::DuckDBStore, keys::Vector{StoredKey}, ::Dict{St
     _with_reader(store.writer) do connection
         ## The file may have closed since the read started.
         _require_open(store.serialized_rows)
-        ## One query for each type.
-        for type in unique(first.(written))
-            revisions = [revision for (other, revision) in written if other == type]
-            sql = "SELECT revision, value FROM stored_values WHERE type = ? AND revision IN (" *
-                join(fill("?", length(revisions)), ", ") * ")"
-            for row in _execute_on_duckdb_threads(connection, sql, Any[type; revisions])
-                bytes[(type, UInt64(row.revision))] = row.value
+        for batch in key_batches(written)
+            for row in _execute_on_duckdb_threads(connection,
+                    "SELECT revision, value FROM stored_values $(batch.condition)", batch.parameters)
+                bytes[(batch.type, UInt64(row.revision))] = row.value
             end
         end
     end
@@ -691,11 +681,8 @@ struct Unreadable end
 function _read_parts(store::DuckDBStore, keys::Vector{StoredKey}, known_keys::Dict{StoredKey,Held})::Dict{StoredKey,Any}
     found = Dict{StoredKey,Any}()
     rows = Dict{PartKey,Dict{Symbol,Any}}()
-    ## One query for each type.
-    for type in unique(first.(keys))
-        revisions = Set(revision for (other, revision) in keys if other == type)
-        merge!(rows, read(store.part_rows, "WHERE type = ? AND revision IN (" * join(fill("?", length(revisions)), ", ") * ")",
-            Any[type; collect(revisions)]; wanted=key -> key[1] == type && key[2] in revisions))
+    for batch in key_batches(keys)
+        merge!(rows, read(store.part_rows, batch.condition, batch.parameters; wanted=batch))
     end
     for key in keys
         parts = [get(rows, (key..., UInt32(part)), nothing) for part in 1:known_keys[key].parts]

@@ -1281,6 +1281,42 @@ end
 # The key of a value in a store file: the name of its type, and the revision of the value.
 const StoredKey = Tuple{String,UInt64}
 
+# The most keys that one query of a read selects.
+const READ_BATCH_IDS = 1_000
+
+"""
+Keys of one type that one query selects: the SQL `WHERE` clause `condition` takes the type and the
+revisions as its `parameters`. Called with a key, a `KeyBatch` says whether it selects that key, as
+the `wanted` argument of a read of a `RowStore` or a `WideRowStore` expects.
+"""
+struct KeyBatch
+    type::String
+    revisions::Set{UInt64}
+    condition::String
+    parameters::Vector{Any}
+end
+
+(batch::KeyBatch)(key::Tuple)::Bool = key[1] == batch.type && key[2] in batch.revisions
+
+"""
+    key_batches(keys) -> Vector{KeyBatch}
+
+The batches that select `keys`, one for each type and at most `READ_BATCH_IDS` revisions, so that a
+read of many keys makes few queries, each with a bounded list of parameters.
+"""
+function key_batches(keys::AbstractVector{StoredKey})::Vector{KeyBatch}
+    by_type = Dict{String,Set{UInt64}}()
+    for (type, revision) in keys
+        push!(get!(Set{UInt64}, by_type, type), revision)
+    end
+    batches = KeyBatch[]
+    for (type, revisions) in by_type, batch in Iterators.partition(collect(revisions), READ_BATCH_IDS)
+        condition = "WHERE type = ? AND revision IN (" * join(fill("?", length(batch)), ", ") * ")"
+        push!(batches, KeyBatch(type, Set(batch), condition, Any[type; batch]))
+    end
+    return batches
+end
+
 # Where the store keeps the payload of a key: its location, the storage id of its table and its
 # sequence number; the hex-serialized type of its container, rebuilt on read with
 # `Tables.materializer`; and its number of rows, which sets how many payloads one query of a read
@@ -1559,12 +1595,10 @@ function read_locations(store::TabularFamilyStore, keys::AbstractVector{StoredKe
     _with_reader(store.writer) do connection
         ## The file may have closed since the read started.
         _require_open(store)
-        for type in unique(first.(keys))
-            revisions = [revision for (other, revision) in keys if other == type]
-            sql = "SELECT revision, storage_id, seq, container, rows FROM item_data WHERE type = ? AND revision IN (" *
-                join(fill("?", length(revisions)), ", ") * ")"
-            for row in _execute_on_duckdb_threads(connection, sql, Any[type; revisions])
-                push!(found, ((type, UInt64(row.revision)), (UInt16(row.storage_id), UInt32(row.seq)), String(row.container), Int(row.rows)))
+        for batch in key_batches(keys)
+            for row in _execute_on_duckdb_threads(connection,
+                    "SELECT revision, storage_id, seq, container, rows FROM item_data $(batch.condition)", batch.parameters)
+                push!(found, ((batch.type, UInt64(row.revision)), (UInt16(row.storage_id), UInt32(row.seq)), String(row.container), Int(row.rows)))
             end
         end
     end
