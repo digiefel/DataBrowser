@@ -252,7 +252,7 @@ bookkeeper appends new entries. Because a reader task can observe cells partway 
 pass, direct cell readers read each cell once, while operations requiring a consistent view across
 tables run a short closure via `onbookkeeper`.
 
-### Workers, queues, and job revocation
+### Workers, queues, and stealing
 
 `start_workers!` spawns the bookkeeper on Julia's `:interactive` thread pool when Julia has one
 (such as `--threads=auto,1`), leaving worker tasks on `:default` threads so long project calls keep
@@ -273,18 +273,10 @@ counters:
   belong to each `Done`; once `outs` fills during a job returning thousands of items, remaining
   `Out` descriptions travel in `done.more` so the worker finishes without waiting on the bookkeeper).
 
-Each slot in `worker.jobs` has an atomic state byte in `worker.claims`: `QUEUED`, `CLAIMED`, or
-`REVOKED`. On each pass, the bookkeeper walks the workers in order, refills each worker up to
-`DEPTH` jobs, and stops after the first worker whose `jobs` queue was already empty, so cheap jobs
-run on one worker while the others stay asleep, and slower jobs spill across additional workers.
-Also, when a worker's active job has been running for longer than `REVOKE_SECONDS` (`0.05` s) and
-additional jobs sit queued behind it, `revoke!` on the bookkeeper atomically transitions those
-waiting slots from `QUEUED` to `REVOKED` and moves their `Job` structs to `workspace.prepared`,
-ordered by priority and oldest-revoked first among ties. When dispatching to free workers, a
-revoked job runs ahead of bucket computations only when its priority is at least as high (`>=`),
-while the slow worker skips `REVOKED` slots once its active job ends. Thus a long `process` call or
-a visualizer waiting on another computation lets unrelated jobs queued behind it move to free
-workers.
+The bookkeeper fills the queue of one worker at a time, so cheap jobs run on one worker while the
+others sleep. A worker that has no job left steals one that waits in the queue of another worker, as
+the schedulers of Go, Tokio and Rayon do. So a long `process` call, or a visualizer that waits for
+another computation, holds up no job behind it: a free worker takes that job.
 
 Every job has a *priority*, a number. A free worker takes the waiting job with the highest one.
 What a view shows or a script asks for has the highest, `INTERACTIVE`. Background work has lower
@@ -684,7 +676,7 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
 
 | Page | Contents |
 | --- | --- |
-| [`Engine.jl`](code/lib/DataBrowserCore/src/Workspace/Engine.md) | Bookkeeper loop, worker loop, ring queues, job revocation, edges, `propagate!`, `demand!`, `decide!`, `prepare_job!`, `apply_done!`, `fail_computation!`, and the `delete_from_stores!` task |
+| [`Engine.jl`](code/lib/DataBrowserCore/src/Workspace/Engine.md) | Bookkeeper loop, worker loop, ring queues, stealing, edges, `propagate!`, `demand!`, `decide!`, `prepare_job!`, `apply_done!`, `fail_computation!`, and the `delete_from_stores!` task |
 | [`Consumers.jl`](code/lib/DataBrowserCore/src/Workspace/Consumers.md) | What stays in the cache: `needs_inputs`, `consumed`, `drop_unneeded!`, `hold!`, `release!`, and `shows!` for views |
 | [`Config.jl`](code/lib/DataBrowserCore/src/Workspace/Config.md) | `ProjectConfig`, the settings of a project, and how `databrowser.toml` keeps them |
 | [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | `Column`, `Links`, `Chain`, `IdTable`, `VersionTable`, `PriorityQueue`, `Stores`, `ComputationKey`, `ItemKey`, `State`, `Readiness`, `Job`, `Done`, `Out`, and `Catalog` |
