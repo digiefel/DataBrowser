@@ -473,6 +473,8 @@ fetch_argument(workspace::Workspace, x::Tuple) = map(v -> fetch_argument(workspa
 fetch_argument(workspace::Workspace, x::AbstractVector) =
     any(v -> v isa Union{Stored,Tuple,AbstractVector}, x) ? identity.(map(v -> fetch_argument(workspace, v), x)) : x
 fetch_argument(::Workspace, x) = x
+# The `Members` of a group read their values when the code of the group process reads them.
+fetch_argument(::Workspace, x::Members) = x
 # The arguments of a job as its function takes them, each read from its store.
 fetch_arguments(workspace::Workspace, a::Arguments)::Arguments = Arguments(a.count,
     a.count >= 1 ? fetch_argument(workspace, a.first) : nothing, a.count >= 2 ? fetch_argument(workspace, a.second) : nothing,
