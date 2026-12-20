@@ -1,4 +1,4 @@
-@testsetup module Chips
+@testsetup module SelectionTests
 using Test
 import DataBrowserAPI
 using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem
@@ -45,7 +45,7 @@ DataBrowserAPI.process(::ChipsProject, ::Sweep{:read}) = [
 export ChipsProject, Sweep, W, DataBrowserAPI
 end
 
-@testitem "workspace[ids] gives the items as the project made them" setup=[Chips] begin
+@testitem "workspace[ids] gives the items as the project made them" setup=[SelectionTests] begin
     workspace = W.open_workspace(ChipsProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
@@ -60,7 +60,7 @@ end
     end
 end
 
-@testitem "query finds items by metadata and tags" setup=[Chips] begin
+@testitem "query finds items by metadata and tags" setup=[SelectionTests] begin
     workspace = W.open_workspace(ChipsProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
@@ -78,7 +78,7 @@ end
     end
 end
 
-@testitem "a computation reads items of the workspace" setup=[Chips] begin
+@testitem "a computation reads items of the workspace" setup=[SelectionTests] begin
     workspace = W.open_workspace(ChipsProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)

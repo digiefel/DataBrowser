@@ -1,3 +1,5 @@
+@testsetup module CacheTests
+
 using Test, DataBrowserAPI, DataBrowserCore
 import DataBrowserCore.Workspace as W
 
@@ -35,39 +37,73 @@ function DataBrowserAPI.read(::CacheProject, ::CacheSource, item::CacheSourceIte
 end
 DataBrowserAPI.process(::CacheProject, item::CacheItem{:read}) = CacheItem{:processed}(item.name, 10 .* item.data)
 
-@testset "the cache keeps data only while something takes it (eager=$eager)" for eager in (true, false)
-    CACHE_READS[] = 0
-    workspace = W.open_workspace(CacheProject(eager); cache=false)
-    cached(x) = cache_info(workspace, computation(workspace, x)).cached
-    try
-        W.wait_workspace_idle!(workspace)
-        # An eager `process` took the data of the read before it left the cache.
-        @test CACHE_READS[] == CACHE_SOURCE_ITEMS
-        @test !any(cached, ["$x $n" for x in ("a", "b") for n in 1:CACHE_SOURCE_ITEMS])
+# A project whose 24 items each take a long `process`, for the test of interactive work.
+struct LongProject <: AbstractProject end
+struct LongItem{S} <: AbstractDataItem
+    name::String
+end
+const LONG_RUNNING, LONG_MOST, LONG_DONE = Threads.Atomic{Int}(0), Threads.Atomic{Int}(0), Threads.Atomic{Int}(0)
+DataBrowserAPI.project_name(::LongProject) = "long"
+DataBrowserAPI.sources(::LongProject) = [CacheSource()]
+DataBrowserAPI.id(item::LongItem) = item.name
+DataBrowserAPI.data(::LongItem) = nothing
+DataBrowserAPI.eager(::LongProject, ::LongItem{:read}) = true
+DataBrowserAPI.read(::LongProject, ::CacheSource, item::CacheSourceItem) =
+    parse(Int, item.name) <= 24 ? [LongItem{:read}(item.name)] : LongItem{:read}[]
+function DataBrowserAPI.process(::LongProject, item::LongItem{:read})
+    Threads.atomic_max!(LONG_MOST, Threads.atomic_add!(LONG_RUNNING, 1) + 1)
+    sleep(0.4)
+    Threads.atomic_sub!(LONG_RUNNING, 1)
+    Threads.atomic_add!(LONG_DONE, 1)
+    return LongItem{:processed}(item.name)
+end
 
-        @test workspace["a 1"].data == [10.0]
-        @test timedwait(() -> !cached("a 1"), 10) === :ok
+const REMADE = Threads.Atomic{Int}(0)
+remade(n) = (Threads.atomic_add!(REMADE, 1); sleep(0.2); fill(n, 10))
 
-        # A view keeps the data of the item that it shows, and only that one.
-        address = "view/shown/input/items"
-        visualize!(workspace, SmartView(; items=FixedItems(["a 1", "b 1"])); id="shown")
-        subscription = W.subscribe(_ -> nothing, workspace, address)
-        shown(x) = !read(workspace, address; path=[x]).working
-        @test timedwait(() -> shown("a 1"), 10) === :ok
-        W.wait_workspace_idle!(workspace)
-        @test cached("a 1") && !cached("b 1")
-        reads = CACHE_READS[]
-        @test workspace["a 1"].data == [10.0]
-        @test CACHE_READS[] == reads
+# A workspace keeps its catalog and its settings in the folder of the active environment. A test
+# that needs them of its own makes a temporary folder the active environment, then this one again.
+const ENVIRONMENT = Base.active_project()
 
-        close(subscription)
-        @test timedwait(() -> !cached("a 1"), 10) === :ok
-    finally
-        W.close_workspace!(workspace)
+export ENVIRONMENT, CACHE_READS, CACHE_SOURCE_ITEMS, CacheProject, FixedItems, LONG_DONE, LONG_MOST, LONG_RUNNING, LongProject, REMADE, W, eager, id, items, remade
+
+end
+
+@testitem "the cache keeps data only while something takes it" setup=[CacheTests] begin
+    @testset "the cache keeps data only while something takes it (eager=$eager)" for eager in (true, false)
+        CACHE_READS[] = 0
+        workspace = W.open_workspace(CacheProject(eager); cache=false)
+        cached(x) = cache_info(workspace, computation(workspace, x)).cached
+        try
+            W.wait_workspace_idle!(workspace)
+            # An eager `process` took the data of the read before it left the cache.
+            @test CACHE_READS[] == CACHE_SOURCE_ITEMS
+            @test !any(cached, ["$x $n" for x in ("a", "b") for n in 1:CACHE_SOURCE_ITEMS])
+
+            @test workspace["a 1"].data == [10.0]
+            @test timedwait(() -> !cached("a 1"), 10) === :ok
+
+            # A view keeps the data of the item that it shows, and only that one.
+            address = "view/shown/input/items"
+            visualize!(workspace, SmartView(; items=FixedItems(["a 1", "b 1"])); id="shown")
+            subscription = W.subscribe(_ -> nothing, workspace, address)
+            shown(x) = !read(workspace, address; path=[x]).working
+            @test timedwait(() -> shown("a 1"), 10) === :ok
+            W.wait_workspace_idle!(workspace)
+            @test cached("a 1") && !cached("b 1")
+            reads = CACHE_READS[]
+            @test workspace["a 1"].data == [10.0]
+            @test CACHE_READS[] == reads
+
+            close(subscription)
+            @test timedwait(() -> !cached("a 1"), 10) === :ok
+        finally
+            W.close_workspace!(workspace)
+        end
     end
 end
 
-@testset "the cache stays within the limit of databrowser.toml, and dropped data is made again" begin
+@testitem "the cache stays within the limit of databrowser.toml, and dropped data is made again" setup=[CacheTests] begin
     mktempdir() do folder
         Base.set_active_project(joinpath(folder, "Project.toml"))
         try
@@ -118,28 +154,7 @@ end
     end
 end
 
-# A project whose 24 items each take a long `process`, for the test of interactive work.
-struct LongProject <: AbstractProject end
-struct LongItem{S} <: AbstractDataItem
-    name::String
-end
-const LONG_RUNNING, LONG_MOST, LONG_DONE = Threads.Atomic{Int}(0), Threads.Atomic{Int}(0), Threads.Atomic{Int}(0)
-DataBrowserAPI.project_name(::LongProject) = "long"
-DataBrowserAPI.sources(::LongProject) = [CacheSource()]
-DataBrowserAPI.id(item::LongItem) = item.name
-DataBrowserAPI.data(::LongItem) = nothing
-DataBrowserAPI.eager(::LongProject, ::LongItem{:read}) = true
-DataBrowserAPI.read(::LongProject, ::CacheSource, item::CacheSourceItem) =
-    parse(Int, item.name) <= 24 ? [LongItem{:read}(item.name)] : LongItem{:read}[]
-function DataBrowserAPI.process(::LongProject, item::LongItem{:read})
-    Threads.atomic_max!(LONG_MOST, Threads.atomic_add!(LONG_RUNNING, 1) + 1)
-    sleep(0.4)
-    Threads.atomic_sub!(LONG_RUNNING, 1)
-    Threads.atomic_add!(LONG_DONE, 1)
-    return LongItem{:processed}(item.name)
-end
-
-@testset "a script does not wait for background calls" begin
+@testitem "a script does not wait for background calls" setup=[CacheTests] begin
     workspace = W.open_workspace(LongProject(); cache=false)
     try
         workers = length(workspace.workers)
@@ -157,9 +172,7 @@ end
     end
 end
 
-const REMADE = Threads.Atomic{Int}(0)
-remade(n) = (Threads.atomic_add!(REMADE, 1); sleep(0.2); fill(n, 10))
-@testset "several scripts that need the same dropped data have it made again once" begin
+@testitem "several scripts that need the same dropped data have it made again once" setup=[CacheTests] begin
     workspace = W.open_workspace(CacheProject(false); cache=false)
     try
         result = Computation(remade, 1)

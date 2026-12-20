@@ -1,3 +1,5 @@
+@testsetup module SourceUpdateTests
+
 using Test, DataBrowserCore, DataBrowserSources
 import DataBrowserAPI as API
 
@@ -40,7 +42,27 @@ function reading_is(ws, name, value)
     end
 end
 
-@testset "file changes update the selected data" begin
+# A project that gives each file's number as the metadata `temperature`: an `Int` for "4", and a
+# `Float64` for "4.5".
+struct TemperatureProject <: API.AbstractProject
+    root::String
+    reads::Base.Threads.Atomic{Int}
+end
+API.sources(project::TemperatureProject) = [DirectorySource(project.root; name="files")]
+API.eager(::TemperatureProject, ::API.AbstractDataItem) = true
+API.project_name(::TemperatureProject) = "temperatures"
+function API.read(project::TemperatureProject, ::DirectorySource, file::SourceFile)
+    Base.Threads.atomic_add!(project.reads, 1)
+    name, number = split(read(file.filepath, String))
+    temperature = occursin('.', number) ? parse(Float64, number) : parse(Int, number)
+    return FileReading(String(name), (value=[1.0],), Dict(:temperature => temperature))
+end
+
+export API, FileProject, TemperatureProject, items_of, reading_is
+
+end
+
+@testitem "file changes update the selected data" setup=[SourceUpdateTests] begin
     mktempdir() do root
         a, b = joinpath(root, "a.dat"), joinpath(root, "b.dat")
         write(a, "a 4")
@@ -73,7 +95,7 @@ end
     end
 end
 
-@testset "repairing a file recovers from processing and reading failures" begin
+@testitem "repairing a file recovers from processing and reading failures" setup=[SourceUpdateTests] begin
     mktempdir() do root
         path = joinpath(root, "sample.dat")
         write(path, "sample -1")
@@ -89,7 +111,7 @@ end
             @test failure isa ErrorException
             message = sprint(showerror, failure)
             @test occursin("Failed to process sample", message)
-            @test occursin("test_source_updates.jl", message)
+            @test occursin("source_updates_tests.jl", message)
 
             write(path, "sample 9")
             @test timedwait(() -> reading_is(ws, "sample", 3.0), 20) === :ok
@@ -109,7 +131,7 @@ end
     end
 end
 
-@testset "two files that give the same id both show the conflict, whatever the order of their reads, until one is removed" begin
+@testitem "two files that give the same id both show the conflict, whatever the order of their reads, until one is removed" setup=[SourceUpdateTests] begin
     mktempdir() do root
         a, b = joinpath(root, "a.dat"), joinpath(root, "b.dat")
         write(a, "sample 4")
@@ -133,23 +155,7 @@ end
     end
 end
 
-# A project that gives each file's number as the metadata `temperature`: an `Int` for "4", and a
-# `Float64` for "4.5".
-struct TemperatureProject <: API.AbstractProject
-    root::String
-    reads::Base.Threads.Atomic{Int}
-end
-API.sources(project::TemperatureProject) = [DirectorySource(project.root; name="files")]
-API.eager(::TemperatureProject, ::API.AbstractDataItem) = true
-API.project_name(::TemperatureProject) = "temperatures"
-function API.read(project::TemperatureProject, ::DirectorySource, file::SourceFile)
-    Base.Threads.atomic_add!(project.reads, 1)
-    name, number = split(read(file.filepath, String))
-    temperature = occursin('.', number) ? parse(Float64, number) : parse(Int, number)
-    return FileReading(String(name), (value=[1.0],), Dict(:temperature => temperature))
-end
-
-@testset "items that give one metadata name with two types all show the error, until one type is gone, without reading again" begin
+@testitem "items that give one metadata name with two types all show the error, until one type is gone, without reading again" setup=[SourceUpdateTests] begin
     mktempdir() do root
         a, b, c = joinpath(root, "a.dat"), joinpath(root, "b.dat"), joinpath(root, "c.dat")
         write(a, "a 4")

@@ -64,11 +64,12 @@ three entries.
 ## Environments
 
 The environment `bench` uses the packages of this checkout: each package in `lib`, and WgpuMakie
-from the submodule. Tests, the benchmark and the examples run in it, as
+from the release that the root `Project.toml` names. The benchmark and the examples run in it, and
+each package tests in its own folder, as
 [the testing guide](https://github.com/digiefel/DataBrowser/blob/main/test/README.md) shows:
 
 ```bash
-julia --project=bench --threads=auto test/runtests.jl
+julia --project=lib/DataBrowserCore --threads=auto -e 'using Pkg; Pkg.test()'
 julia --project=bench --threads=auto examples/live.jl
 ```
 

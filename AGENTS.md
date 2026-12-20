@@ -169,9 +169,12 @@ Full detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Testing
 
-Use [test/README.md](test/README.md) as the authority for package tests, individual workloads and
-full verification. While editing, run only relevant tests. Before committing, run full verification
-once; unchanged successful workloads are reused. Skip execution for documentation-only changes.
+Use [test/README.md](test/README.md) as the authority for package tests and the benchmark. While
+editing, run the test file of the code you change in a Julia session that stays open, through the
+julia-mcp server: the first run compiles, and each run after an edit takes seconds. Before
+committing, run the tests of the package you changed and of each package that loads it;
+`scripts/packages_to_test.jl` lists them. The workflow on GitHub runs the same tests on each push.
+Skip execution for documentation-only changes.
 
 If any other check or measurement needs a workspace, ask the user where to run it, unless they
 already said where for this task. If an agent runs it, tell the agent to use that place. To reproduce

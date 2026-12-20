@@ -1,3 +1,5 @@
+@testsetup module MembershipTests
+
 using Test, DataBrowserCore, DataBrowserSources
 using DataBrowserCache: DuckDBStore
 import DataBrowserAPI as API
@@ -104,89 +106,6 @@ value(ws, x) = haskey(ws, x) ? API.data(ws[x]) : nothing
 listed(ws, x) = value(ws, x * ":names")
 settles(f) = timedwait(f, 20) === :ok
 
-@testset "groups that reads state from both sides gather their members, and keep them while one read gives them" begin
-    memberships() do ws, write_file
-        # A group that no call gives gathers the points of two files that name it.
-        write_file("x.dat", "point a 1 G\npoint c 3 G")
-        write_file("y.dat", "point b 2 G")
-        @test settles(() -> held(ws, "G") == ["a", "b", "c"])
-        @test !haskey(ws, "G")
-
-        # Two files give the bag B, equal but for its members: one bag, with the members of both,
-        # which its process takes in the order of their ids.
-        write_file("x.dat", "point a 1 G\npoint c 3 G\nbag B 0 c a")
-        write_file("y.dat", "point b 2 G\nbag B 0 b")
-        @test settles(() -> held(ws, "B") == ["a", "b", "c"] && listed(ws, "B") == "a,b,c")
-
-        # A point that the bag lists and that names the bag stays when one side no longer states it.
-        write_file("y.dat", "point b 2 G B\nbag B 0")
-        @test settles(() -> held(ws, "B") == ["a", "b", "c"])
-        write_file("y.dat", "point b 2 B\nbag B 0")
-        @test settles(() -> held(ws, "G") == ["a", "c"] && held(ws, "B") == ["a", "b", "c"])
-
-        # The bag stays while one file gives it, with the members that this file states.
-        write_file("x.dat", nothing)
-        @test settles(() -> held(ws, "B") == ["b"] && listed(ws, "B") == "b" && held(ws, "G") == [])
-        write_file("y.dat", "point b 2")
-        @test settles(() -> !haskey(ws, "B") && held(ws, "B") == [])
-    end
-end
-
-@testset "values with one id that are not equal conflict until one of them changes" begin
-    memberships() do ws, write_file
-        write_file("x.dat", "point a 1\nbag B 1 a")
-        write_file("y.dat", "point b 2\nbag B 2 b")
-        @test settles(() -> !isempty(workspace_status(ws).errors) && !haskey(ws, "B"))
-        write_file("y.dat", "point b 2\nbag B 1 b")
-        @test settles(() -> isempty(workspace_status(ws).errors) && held(ws, "B") == ["a", "b"])
-        # Points too: equal ones are one point, and different ones conflict.
-        write_file("x.dat", "point a 1\npoint p 5\npoint q 1")
-        write_file("y.dat", "point b 2\npoint p 5\npoint q 2")
-        @test settles(() -> value(ws, "p") == 5 && !haskey(ws, "q") && !isempty(workspace_status(ws).errors))
-    end
-end
-
-@testset "a mark without members gathers the points that name it, and a member process keeps its point in the bag" begin
-    memberships() do ws, write_file
-        write_file("x.dat", "mark T\npoint a 1 B\nbag B 10")
-        write_file("y.dat", "point b 2 T\npoint c 3 T")
-        @test settles(() -> held(ws, "T") == ["b", "c"] && value(ws, "T") == 2)
-        # The member process gives `a` a later version that names no group: `a` stays in `B`.
-        @test settles(() -> value(ws, "a") == 11 && held(ws, "B") == ["a"])
-        # A point that names another group moves.
-        write_file("y.dat", "point b 2 B\npoint c 3 T")
-        @test settles(() -> held(ws, "T") == ["c"] && value(ws, "T") == 1 && held(ws, "B") == ["a", "b"] && value(ws, "b") == 12)
-    end
-end
-
-@testset "the process of a group receives the members of the group" begin
-    memberships() do workspace, write_file
-        write_file("x.dat", "point x.dat 1 C\nbag C 0")
-        write_file("y.dat", "point y 2 C\nbag B 0 x.dat")
-        timedwait(() -> haskey(workspace, "B:names") && haskey(workspace, "C:names"), 20)
-        wait_workspace_idle!(workspace; timeout=20)
-        members_of = Dict("B" => ["x.dat"], "C" => ["x.dat", "y"])
-        for (group, members) in members_of
-            received_by_process = split(API.data(workspace["$group:names"]), ",")
-            @test received_by_process == members
-        end
-    end
-end
-
-@testset "reopening gives the same groups without calls" begin
-    depot = mktempdir()
-    memberships(; depot) do ws, write_file
-        write_file("x.dat", "point a 1 G\nbag B 0 a")
-        write_file("y.dat", "point b 2 G\nbag B 0 b")
-        @test settles(() -> held(ws, "B") == ["a", "b"] && held(ws, "G") == ["a", "b"])
-    end
-    calls = CALLS[]
-    memberships(; depot) do ws, _
-        @test held(ws, "B") == ["a", "b"] && held(ws, "G") == ["a", "b"] && listed(ws, "B") == "a,b"
-        @test CALLS[] == calls
-    end
-end
-
 # A project whose groups hash differently in each Julia process, as a type does once its package is
 # compiled again. Each file gives an item in the part `P/1`, and the parts `P` and `P/1` above it.
 # Each session runs in a Julia process of its own, from one file, so that the second one finds the
@@ -229,7 +148,98 @@ const SESSION_PROJECT = """
     end
     """
 
-@testset "groups that an earlier session read keep their place when a new file gives them too" begin
+# A workspace keeps its catalog and its settings in the folder of the active environment. A test
+# that needs them of its own makes a temporary folder the active environment, then this one again.
+const ENVIRONMENT = Base.active_project()
+
+export ENVIRONMENT, API, CALLS, SESSION_PROJECT, held, listed, memberships, settles, value
+
+end
+
+@testitem "groups that reads state from both sides gather their members, and keep them while one read gives them" setup=[MembershipTests] begin
+    memberships() do ws, write_file
+        # A group that no call gives gathers the points of two files that name it.
+        write_file("x.dat", "point a 1 G\npoint c 3 G")
+        write_file("y.dat", "point b 2 G")
+        @test settles(() -> held(ws, "G") == ["a", "b", "c"])
+        @test !haskey(ws, "G")
+
+        # Two files give the bag B, equal but for its members: one bag, with the members of both,
+        # which its process takes in the order of their ids.
+        write_file("x.dat", "point a 1 G\npoint c 3 G\nbag B 0 c a")
+        write_file("y.dat", "point b 2 G\nbag B 0 b")
+        @test settles(() -> held(ws, "B") == ["a", "b", "c"] && listed(ws, "B") == "a,b,c")
+
+        # A point that the bag lists and that names the bag stays when one side no longer states it.
+        write_file("y.dat", "point b 2 G B\nbag B 0")
+        @test settles(() -> held(ws, "B") == ["a", "b", "c"])
+        write_file("y.dat", "point b 2 B\nbag B 0")
+        @test settles(() -> held(ws, "G") == ["a", "c"] && held(ws, "B") == ["a", "b", "c"])
+
+        # The bag stays while one file gives it, with the members that this file states.
+        write_file("x.dat", nothing)
+        @test settles(() -> held(ws, "B") == ["b"] && listed(ws, "B") == "b" && held(ws, "G") == [])
+        write_file("y.dat", "point b 2")
+        @test settles(() -> !haskey(ws, "B") && held(ws, "B") == [])
+    end
+end
+
+@testitem "values with one id that are not equal conflict until one of them changes" setup=[MembershipTests] begin
+    memberships() do ws, write_file
+        write_file("x.dat", "point a 1\nbag B 1 a")
+        write_file("y.dat", "point b 2\nbag B 2 b")
+        @test settles(() -> !isempty(workspace_status(ws).errors) && !haskey(ws, "B"))
+        write_file("y.dat", "point b 2\nbag B 1 b")
+        @test settles(() -> isempty(workspace_status(ws).errors) && held(ws, "B") == ["a", "b"])
+        # Points too: equal ones are one point, and different ones conflict.
+        write_file("x.dat", "point a 1\npoint p 5\npoint q 1")
+        write_file("y.dat", "point b 2\npoint p 5\npoint q 2")
+        @test settles(() -> value(ws, "p") == 5 && !haskey(ws, "q") && !isempty(workspace_status(ws).errors))
+    end
+end
+
+@testitem "a mark without members gathers the points that name it, and a member process keeps its point in the bag" setup=[MembershipTests] begin
+    memberships() do ws, write_file
+        write_file("x.dat", "mark T\npoint a 1 B\nbag B 10")
+        write_file("y.dat", "point b 2 T\npoint c 3 T")
+        @test settles(() -> held(ws, "T") == ["b", "c"] && value(ws, "T") == 2)
+        # The member process gives `a` a later version that names no group: `a` stays in `B`.
+        @test settles(() -> value(ws, "a") == 11 && held(ws, "B") == ["a"])
+        # A point that names another group moves.
+        write_file("y.dat", "point b 2 B\npoint c 3 T")
+        @test settles(() -> held(ws, "T") == ["c"] && value(ws, "T") == 1 && held(ws, "B") == ["a", "b"] && value(ws, "b") == 12)
+    end
+end
+
+@testitem "the process of a group receives the members of the group" setup=[MembershipTests] begin
+    memberships() do workspace, write_file
+        write_file("x.dat", "point x.dat 1 C\nbag C 0")
+        write_file("y.dat", "point y 2 C\nbag B 0 x.dat")
+        timedwait(() -> haskey(workspace, "B:names") && haskey(workspace, "C:names"), 20)
+        wait_workspace_idle!(workspace; timeout=20)
+        members_of = Dict("B" => ["x.dat"], "C" => ["x.dat", "y"])
+        for (group, members) in members_of
+            received_by_process = split(API.data(workspace["$group:names"]), ",")
+            @test received_by_process == members
+        end
+    end
+end
+
+@testitem "reopening gives the same groups without calls" setup=[MembershipTests] begin
+    depot = mktempdir()
+    memberships(; depot) do ws, write_file
+        write_file("x.dat", "point a 1 G\nbag B 0 a")
+        write_file("y.dat", "point b 2 G\nbag B 0 b")
+        @test settles(() -> held(ws, "B") == ["a", "b"] && held(ws, "G") == ["a", "b"])
+    end
+    calls = CALLS[]
+    memberships(; depot) do ws, _
+        @test held(ws, "B") == ["a", "b"] && held(ws, "G") == ["a", "b"] && listed(ws, "B") == "a,b"
+        @test CALLS[] == calls
+    end
+end
+
+@testitem "groups that an earlier session read keep their place when a new file gives them too" setup=[MembershipTests] begin
     mktempdir() do depot
         root = mkpath(joinpath(depot, "files"))
         write(joinpath(root, "a.dat"), "")

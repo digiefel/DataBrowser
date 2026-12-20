@@ -1,5 +1,11 @@
-using TOML
+# Run the engine benchmark and write `bench/status.txt` and `bench/timeline.toml`, then rebuild the
+# page `bench/results/timeline.html` from them. The run fails when a measurement is above its limit,
+# after it wrote both files.
+#
+#     julia --project=bench --threads=auto bench/run.jl
+using TOML, Dates
 include("memory.jl")
+include("report.jl")
 
 """Run a worker and give the most memory that it used, in MiB, read every 100 ms."""
 function run_worker(command::Cmd)
@@ -39,4 +45,15 @@ function measure_benchmark(julia::Cmd)
         open(io -> TOML.print(io, Dict("spans" => spans)), joinpath(@__DIR__, "timeline.toml"), "w")
         return result
     end
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    julia = `$(Base.julia_cmd()) --startup-file=no --project=$(@__DIR__) --threads=$(Threads.nthreads())`
+    commit = readchomp(`git -C $(@__DIR__) rev-parse --short HEAD`)
+    result = measure_benchmark(julia)
+    write_report(Dict("measured_at" => string(now()), "commit" => commit, "result" => result))
+    # A process of its own keeps the names of the page apart from these.
+    run(`$(Base.julia_cmd()) --startup-file=no $(joinpath(@__DIR__, "timeline.jl"))`)
+    failed = get(result, "failed", Dict())
+    isempty(failed) || error("The engine benchmark failed its checks: " * join(keys(failed), ", "))
 end

@@ -1,3 +1,5 @@
+@testsetup module GroupTests
+
 using Test, DataBrowserCore, DataBrowserSources
 using DataBrowserCache: DuckDBStore
 import DataBrowserAPI as API
@@ -130,58 +132,6 @@ share(ws, x) = get(W.metadata(ws, x), :share, nothing)
 # The ids that the SQL statement `sql` finds in the tables of the items.
 found(ws, sql) = W.query(ws, sql).id
 
-@testset "folders and the source are groups whose group and member processes follow their files" begin
-    mktempdir() do dir
-        root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
-        write_files(root)
-        in_workspace(root, depot) do ws
-            @test Set(W.items(ws)) == Set([whole(ws), "files/run/a.dat", "files/run/b.dat", "files/c.dat", "files/run"])
-            @test found(ws, "SELECT id FROM items WHERE id NOT IN (SELECT member_id FROM members)") == [whole(ws)]
-            # The folder holds the readings of the files in it.
-            @test found(ws, "SELECT member_id AS id FROM members WHERE group_id = 'files/run' ORDER BY id") == ["files/run/a.dat", "files/run/b.dat"]
-            @test total(ws, whole(ws)) == 8 && total(ws, "files/run") == 4
-            @test share(ws, "files/run/a.dat") == 0.125 && share(ws, "files/c.dat") == 0.5
-
-            write(joinpath(root, "run", "a.dat"), "a 9")
-            # The shares and the totals come from different rows, which may finish in any order.
-            @test timedwait(() -> share(ws, "files/run/b.dat") == 0.1875 && share(ws, "files/c.dat") == 0.25 &&
-                total(ws, whole(ws)) == 16 && total(ws, "files/run") == 12, 20) === :ok
-
-            # A file that comes and a file that goes change the totals of the groups that hold them.
-            write(joinpath(root, "run", "d.dat"), "d 2")
-            rm(joinpath(root, "run", "a.dat"))
-            @test timedwait(() -> total(ws, "files/run") == 5, 20) === :ok
-            @test total(ws, whole(ws)) == 9
-        end
-    end
-end
-
-@testset "a group process whose members change while it runs runs once more after it" begin
-    mktempdir() do dir
-        root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
-        write_files(root)
-        in_workspace(root, depot) do ws
-            FOLDER_GATE[] = Base.Event()
-            runs = FOLDER_RUNS[]
-            try
-                write(joinpath(root, "run", "a.dat"), "a 2")
-                @test timedwait(() -> FOLDER_RUNS[] == runs + 1, 20) === :ok
-                # Three changes of its members while it runs.
-                for (file, line) in (("b.dat", "b 6"), ("a.dat", "a 7"), ("b.dat", "b 8"))
-                    write(joinpath(root, "run", file), line)
-                    sleep(0.3)
-                end
-                @test timedwait(() -> share(ws, "files/run/a.dat") == 7 / 19 && share(ws, "files/run/b.dat") == 8 / 19, 20) === :ok
-            finally
-                notify(FOLDER_GATE[])
-            end
-            wait_workspace_idle!(ws; timeout=20)
-            @test FOLDER_RUNS[] == runs + 2
-            @test total(ws, "files/run") == 15 * total_scale()
-        end
-    end
-end
-
 # The readings of this project have no store, so their data stays in the cache only until the group has it.
 struct UnstoredProject <: API.AbstractProject
     root::String
@@ -193,74 +143,6 @@ API.storage(::UnstoredProject, ::Type{Reading}) = nothing
 API.read(::UnstoredProject, source::DirectorySource, file::SourceFile) = API.read(GroupProject("", ""), source, file)
 API.process(::UnstoredProject, file::ReadingFile, readings::AbstractVector{Reading}) =
     Total(API.id(file), API.members(file), sum_of(readings))
-
-@testset "one read gives the data of all the items of a group, for its process and again later" begin
-    mktempdir() do dir
-        write(joinpath(mkpath(joinpath(dir, "files")), "a.dat"), "a 1\nb 2\nc 3\nd 4")
-        reads = READS[]
-        ws = open_workspace(UnstoredProject(joinpath(dir, "files")); cache=false)
-        try
-            wait_workspace_idle!(ws; timeout=20)
-            @test total(ws, "files/a.dat") == 10
-            # The group takes the data of its members before the data leaves the cache.
-            @test READS[] == reads + 1
-            # One more read gives the data of all the items again.
-            @test [only(item.data.value) for item in W.materialize_items(ws, ["a", "b", "c", "d"])] == 1:4
-            @test READS[] == reads + 2
-        finally
-            close_workspace!(ws)
-        end
-    end
-end
-
-@testset "a failing member fails its groups until it is repaired" begin
-    # The failing read is expected: its error log is hidden.
-    Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do dir
-        root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
-        write_files(root)
-        write(joinpath(root, "c.dat"), "c x")
-        in_workspace(root, depot) do ws
-            @test timedwait(() -> !isempty(workspace_status(ws).errors), 20) === :ok
-            @test W.readiness(ws, whole(ws)) == W.FAILED
-
-            write(joinpath(root, "c.dat"), "c 4")
-            @test timedwait(() -> share(ws, "files/c.dat") == 0.5, 20) === :ok
-            @test total(ws, whole(ws)) == 8
-            @test timedwait(() -> isempty(workspace_status(ws).errors), 20) === :ok
-        end
-    end; end
-end
-
-@testset "a file that gives one id twice fails, also after reopening, without being read again" begin
-    # The failing read is expected: its error log is hidden.
-    Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do dir
-        root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
-        write(joinpath(root, "a.dat"), "a 1\na 2")
-        in_workspace(ws -> (@test Set(W.items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)), root, depot)
-        reads = READS[]
-        in_workspace(root, depot) do ws
-            @test Set(W.items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)
-            @test READS[] == reads
-        end
-    end; end
-end
-
-@testset "reopening restores groups and their members without running them, and a code change makes their results stale" begin
-    mktempdir() do dir
-        root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
-        write_files(root)
-        in_workspace(_ -> nothing, root, depot)
-        reads, processes = READS[], (GROUP_PROCESSES[], MEMBER_PROCESSES[])
-        in_workspace(root, depot) do ws
-            @test total(ws, whole(ws)) == 8 && share(ws, "files/run/a.dat") == 0.125
-            @test (READS[], (GROUP_PROCESSES[], MEMBER_PROCESSES[])) == (reads, processes)
-
-            @eval total_scale() = 2
-            @test timedwait(() -> total(ws, whole(ws)) == 16 && share(ws, "files/run/a.dat") == 0.0625, 20) === :ok
-            @test READS[] == reads
-        end
-    end
-end
 
 # A project whose calls of `process` conflict: `ROUND` chooses the conflict.
 struct ConflictProject <: API.AbstractProject
@@ -316,14 +198,142 @@ function conflict_workspace(f, round)
     end; end
 end
 
-@testset "two calls that give a version of one item at one depth both show the conflict" begin
+# A workspace keeps its catalog and its settings in the folder of the active environment. A test
+# that needs them of its own makes a temporary folder the active environment, then this one again.
+const ENVIRONMENT = Base.active_project()
+
+export ENVIRONMENT, API, FOLDER_GATE, FOLDER_RUNS, GROUP_PROCESSES, MEMBER_PROCESSES, READS, ROUNDS, UnstoredProject, W, conflict_workspace, found, in_workspace, share, total, total_scale, whole, write_files
+
+end
+
+@testitem "folders and the source are groups whose group and member processes follow their files" setup=[GroupTests] begin
+    mktempdir() do dir
+        root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
+        write_files(root)
+        in_workspace(root, depot) do ws
+            @test Set(W.items(ws)) == Set([whole(ws), "files/run/a.dat", "files/run/b.dat", "files/c.dat", "files/run"])
+            @test found(ws, "SELECT id FROM items WHERE id NOT IN (SELECT member_id FROM members)") == [whole(ws)]
+            # The folder holds the readings of the files in it.
+            @test found(ws, "SELECT member_id AS id FROM members WHERE group_id = 'files/run' ORDER BY id") == ["files/run/a.dat", "files/run/b.dat"]
+            @test total(ws, whole(ws)) == 8 && total(ws, "files/run") == 4
+            @test share(ws, "files/run/a.dat") == 0.125 && share(ws, "files/c.dat") == 0.5
+
+            write(joinpath(root, "run", "a.dat"), "a 9")
+            # The shares and the totals come from different rows, which may finish in any order.
+            @test timedwait(() -> share(ws, "files/run/b.dat") == 0.1875 && share(ws, "files/c.dat") == 0.25 &&
+                total(ws, whole(ws)) == 16 && total(ws, "files/run") == 12, 20) === :ok
+
+            # A file that comes and a file that goes change the totals of the groups that hold them.
+            write(joinpath(root, "run", "d.dat"), "d 2")
+            rm(joinpath(root, "run", "a.dat"))
+            @test timedwait(() -> total(ws, "files/run") == 5, 20) === :ok
+            @test total(ws, whole(ws)) == 9
+        end
+    end
+end
+
+@testitem "a group process whose members change while it runs runs once more after it" setup=[GroupTests] begin
+    mktempdir() do dir
+        root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
+        write_files(root)
+        in_workspace(root, depot) do ws
+            FOLDER_GATE[] = Base.Event()
+            runs = FOLDER_RUNS[]
+            try
+                write(joinpath(root, "run", "a.dat"), "a 2")
+                @test timedwait(() -> FOLDER_RUNS[] == runs + 1, 20) === :ok
+                # Three changes of its members while it runs.
+                for (file, line) in (("b.dat", "b 6"), ("a.dat", "a 7"), ("b.dat", "b 8"))
+                    write(joinpath(root, "run", file), line)
+                    sleep(0.3)
+                end
+                @test timedwait(() -> share(ws, "files/run/a.dat") == 7 / 19 && share(ws, "files/run/b.dat") == 8 / 19, 20) === :ok
+            finally
+                notify(FOLDER_GATE[])
+            end
+            wait_workspace_idle!(ws; timeout=20)
+            @test FOLDER_RUNS[] == runs + 2
+            @test total(ws, "files/run") == 15 * total_scale()
+        end
+    end
+end
+
+@testitem "one read gives the data of all the items of a group, for its process and again later" setup=[GroupTests] begin
+    mktempdir() do dir
+        write(joinpath(mkpath(joinpath(dir, "files")), "a.dat"), "a 1\nb 2\nc 3\nd 4")
+        reads = READS[]
+        ws = open_workspace(UnstoredProject(joinpath(dir, "files")); cache=false)
+        try
+            wait_workspace_idle!(ws; timeout=20)
+            @test total(ws, "files/a.dat") == 10
+            # The group takes the data of its members before the data leaves the cache.
+            @test READS[] == reads + 1
+            # One more read gives the data of all the items again.
+            @test [only(item.data.value) for item in W.materialize_items(ws, ["a", "b", "c", "d"])] == 1:4
+            @test READS[] == reads + 2
+        finally
+            close_workspace!(ws)
+        end
+    end
+end
+
+@testitem "a failing member fails its groups until it is repaired" setup=[GroupTests] begin
+    # The failing read is expected: its error log is hidden.
+    Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do dir
+        root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
+        write_files(root)
+        write(joinpath(root, "c.dat"), "c x")
+        in_workspace(root, depot) do ws
+            @test timedwait(() -> !isempty(workspace_status(ws).errors), 20) === :ok
+            @test W.readiness(ws, whole(ws)) == W.FAILED
+
+            write(joinpath(root, "c.dat"), "c 4")
+            @test timedwait(() -> share(ws, "files/c.dat") == 0.5, 20) === :ok
+            @test total(ws, whole(ws)) == 8
+            @test timedwait(() -> isempty(workspace_status(ws).errors), 20) === :ok
+        end
+    end; end
+end
+
+@testitem "a file that gives one id twice fails, also after reopening, without being read again" setup=[GroupTests] begin
+    # The failing read is expected: its error log is hidden.
+    Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do dir
+        root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
+        write(joinpath(root, "a.dat"), "a 1\na 2")
+        in_workspace(ws -> (@test Set(W.items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)), root, depot)
+        reads = READS[]
+        in_workspace(root, depot) do ws
+            @test Set(W.items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)
+            @test READS[] == reads
+        end
+    end; end
+end
+
+@testitem "reopening restores groups and their members without running them, and a code change makes their results stale" setup=[GroupTests] begin
+    mktempdir() do dir
+        root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
+        write_files(root)
+        in_workspace(_ -> nothing, root, depot)
+        reads, processes = READS[], (GROUP_PROCESSES[], MEMBER_PROCESSES[])
+        in_workspace(root, depot) do ws
+            @test total(ws, whole(ws)) == 8 && share(ws, "files/run/a.dat") == 0.125
+            @test (READS[], (GROUP_PROCESSES[], MEMBER_PROCESSES[])) == (reads, processes)
+
+            @eval GroupTests total_scale() = 2
+            @test timedwait(() -> total(ws, whole(ws)) == 16 && share(ws, "files/run/a.dat") == 0.0625, 20) === :ok
+            @test READS[] == reads
+        end
+    end
+end
+
+@testitem "two calls that give a version of one item at one depth both show the conflict" setup=[GroupTests] begin
     conflict_workspace(false) do ws
         @test length(workspace_status(ws).errors) == 2
         @test API.data(ws["files/run/a.dat"]).value == [1.0]
     end
 end
 
-@testset "a group process that takes the result of a member process of its group fails the project instead of running without end" begin
+@testitem "a group process that takes the result of a member process of its group fails the project instead of running without end" setup=[GroupTests] begin
     ROUNDS[] = 0
     conflict_workspace(true) do ws
         @test !isempty(workspace_status(ws).errors)

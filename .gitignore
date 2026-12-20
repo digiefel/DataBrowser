@@ -2,7 +2,6 @@ lib/*/Manifest.toml
 
 test/*
 !test/fixtures/
-!test/runtests.jl
 !test/README.md
 
 docs/build/
