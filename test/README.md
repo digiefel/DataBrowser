@@ -167,13 +167,13 @@ TODO: 10 million items, once the scan that builds the workspace is cheap enough.
 
 The budget holds whatever time the project's code takes. In the other two scans, `process` works for
 some time on each item, allocating as real code does. Each scan runs once in the workspace and once
-in a plain `Threads.@threads` loop of the same calls, and each has 2 s of work for one thread:
+in a plain `Threads.@threads` loop of the same calls:
 
-- `process100us`: 20,000 items of 0.1 ms. `process100us_us_per_item` is the time per item beyond the
+- `process100us`: 20,000 items of 0.1 ms, 2 s of work for one thread. `process100us_us_per_item` is the time per item beyond the
   loop; it fails above 6 µs, as `process0_us_per_item` does. Work that the workspace does on the
   threads of the workers, such as waiting for the disk, shows here and not in the scaling sweep,
   whose calls take no time.
-- `process100ms`: 20 items of 100 ms. `process100ms_ratio` is the time of the scan divided by the
+- `process100ms`: 25 items of 100 ms, 2.5 s of work for one thread. `process100ms_ratio` is the time of the scan divided by the
   time of the loop. The workspace keeps one worker for what a person asks for, so with 2 threads or
   more it runs fewer calls at a time than the loop: on 4 threads, 3 calls against 4, so its fastest
   scan takes 4/3 times the loop. The measurement fails above 1.2 times that fastest scan.

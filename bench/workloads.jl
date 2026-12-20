@@ -40,10 +40,11 @@ const CLOSE_LIMIT_S = 5.0
 const SELECTION_SIZE = 10
 const SELECTION_REPEATS = 5
 # The scans whose `process` works on each item, as the code of a project does. Many short calls show
-# the overhead for each item, and a few long calls show whether every worker thread stays busy. Each
-# scan adds up to 2 s of work on one thread.
+# the overhead for each item, and a few long calls show whether every worker thread stays busy. The
+# short calls add up to 2 s of work on one thread, and the long ones to 2.5 s: 25 calls split into
+# whole rounds of as many calls as threads with little left over, from 1 to 10 threads.
 const SHORT_CALLS = (items=20_000, ns=100_000)
-const LONG_CALLS = (items=20, ns=100_000_000)
+const LONG_CALLS = (items=25, ns=100_000_000)
 # The scans with work also run with these numbers of threads, each in a Julia process of its own.
 # With one thread, only the long calls run: the short calls take as long, and the scan of the
 # scaling sweep already shows the overhead for each item.
