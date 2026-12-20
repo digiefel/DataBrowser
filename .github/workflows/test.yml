@@ -84,16 +84,20 @@ jobs:
           version: ${{ env.JULIA_VERSION }}
       # `julia-actions/cache` saves the cache only when the job succeeds, and this job fails while a
       # measurement is above its limit: so the job saves its cache itself, after the precompilation.
-      - uses: actions/cache/restore@v4
+      # The cache is named after the hash of Manifest.toml, so each set of packages is saved once. A
+      # run with a new Manifest starts from the newest cache and compiles only what changed.
+      - id: cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.DEPOT }}
-          key: benchmark-${{ github.run_id }}
+          key: benchmark-${{ hashFiles('Manifest.toml') }}
           restore-keys: benchmark-
       - run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
-      - uses: actions/cache/save@v4
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
         with:
           path: ${{ env.DEPOT }}
-          key: benchmark-${{ github.run_id }}
+          key: benchmark-${{ hashFiles('Manifest.toml') }}
       - run: julia --startup-file=no --project=bench bench/run.jl
       - name: Save the results as git notes
         # The benchmark writes status.txt only when it ran to the end. When another run pushes notes
@@ -120,6 +124,11 @@ jobs:
     permissions:
       pages: write
       id-token: write
+    # GitHub Pages refuses a deployment while another one is in progress, so the page jobs of all runs
+    # wait for each other. Each job builds the page from the notes of every run.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
