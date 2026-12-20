@@ -2,7 +2,8 @@ using Printf
 
 """
 Write the measured metrics of the engine benchmark, with the commit and the date of the measurement,
-to `status.txt`. A metric with a check shows its limit, and is marked when it failed.
+to `status.txt`, in the order in which the benchmark took them. A metric with a check shows its
+limit, and is marked when it failed.
 """
 function write_report(record)
     path = joinpath(@__DIR__, "status.txt")
@@ -11,7 +12,7 @@ function write_report(record)
         println(io, "# engine: $(record["measured_at"]); commit $(record["commit"])")
         values = record["result"]
         failed, limits = get(values, "failed", Dict()), get(values, "limits", Dict())
-        names = sort(filter(!in(("failed", "limits")), collect(keys(values))))
+        names = values["order"]
         width = maximum(length, names)
         for key in names
             @printf(io, "%s %12.4f", rpad(key, width), values[key])

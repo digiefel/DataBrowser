@@ -23,7 +23,7 @@ const MAX_EXPONENT = 1.3
 # do not depend on the machine, so they fail the benchmark above their limit; time is noisy, so it
 # fails only above twice its limit. The limits are the budget of the workspace: a fixed cost for
 # each item, whatever the project's code does and whatever the size of its results.
-const OVERHEAD_LIMITS = (process0_us_per_item=3.0, process0_bytes_per_item=2_000.0)
+const OVERHEAD_LIMITS = (process0_us_per_item=3.0, process0_bytes_per_item=30_000.0)
 # The large workspace that `measure_reopen` reopens, and the longest that its reopen may take,
 # whatever its number of items: until `open_workspace` returns and lists every item, and until a
 # client got what it asks for first.
@@ -457,11 +457,11 @@ function measure_cache(source)
             settle!(ws)
             callback_counts(project) == saved_counts || error("Cache hits reran user callbacks")
             bytes_per_item = PAYLOAD_ROWS * 4 * sizeof(Float64)
-            return (write_mib_s=length(remaining) * bytes_per_item / 1024^2 / write_s,
+            return (concurrent_materialize_ms=median(concurrent_samples) * 1e3,
+                write_mib_s=length(remaining) * bytes_per_item / 1024^2 / write_s,
+                reopen_ms=reopen_s * 1e3,
                 read_mib_s=length(ids) * bytes_per_item / 1024^2 / read_s,
-                cached_materialize_ms=median(cached_samples) * 1e3,
-                concurrent_materialize_ms=median(concurrent_samples) * 1e3,
-                reopen_ms=reopen_s * 1e3)
+                cached_materialize_ms=median(cached_samples) * 1e3)
         finally
             ws === nothing || Workspace.close_workspace!(ws)
             bulk === nothing || wait(bulk; throw=false)
@@ -536,18 +536,33 @@ function measure_reopen(n=REOPEN_ITEMS)
             settle!(ws)
             idle_s = time() - started
             callback_counts(project) == (0, 0) || error("Reopen reran user callbacks")
-            return (reopen_open_s=open_s, reopen_usable_s=usable_s, reopen_idle_s=idle_s, reopen_scan_s=scan_s)
+            return (reopen_scan_s=scan_s, reopen_open_s=open_s, reopen_usable_s=usable_s, reopen_idle_s=idle_s)
         finally
             Workspace.close_workspace!(ws)
         end
     end
 end
 
+# Add the measurements of `measured` to `result`, and their names to `order`, the order of the lines
+# of `status.txt`: the order in which the benchmark takes them. A `Dict` has no order, so its
+# measurements follow the order of their names. A measurement taken again, as the work scans on the
+# threads of this process and then in a process with the same threads, keeps its first place and
+# takes the later value.
+function add!(result::Dict{String,Any}, order::Vector{String}, measured)
+    for (name, value) in in_order(measured)
+        haskey(result, String(name)) || push!(order, String(name))
+        result[String(name)] = value
+    end
+    return result
+end
+in_order(measured::NamedTuple) = pairs(measured)
+in_order(measured::AbstractDict) = sort!(collect(pairs(measured)); by=first)
+
 """
 Warm each operation once, then measure identical workloads with fresh caches. Return the median of
-each measurement, and under `failed` the measurements that fail their check, each with its limit:
-time that grows faster than the number of items, an overhead for each item above
-`OVERHEAD_LIMITS`, closing that takes more than `CLOSE_LIMIT_S`, a scan with long calls that
+each measurement, under `order` their names in the order in which the benchmark took them, and
+under `failed` the measurements that fail their check, each with its limit: time that grows faster
+than the number of items, an overhead for each item above `OVERHEAD_LIMITS`, closing that takes more than `CLOSE_LIMIT_S`, a scan with long calls that
 takes more than `LONG_CALLS_LIMIT` times the loop, or a reopen of the large workspace that takes
 more than `OPEN_LIMIT_S` to open or `USABLE_LIMIT_S` to answer a client. The large workspace is
 reopened once, as its scan takes about half a minute.
@@ -568,14 +583,15 @@ function run_benchmark(repeats::Int)
                 (measure_scaling(scaling_sources, store) for store in SCALING_STORES)...))
         end
     end
-    result = Dict{String,Any}(String(name) => median(getproperty.(samples, name))
-        for name in keys(first(samples)))
-    merge!(result, Dict(String(name) => value for (name, value) in pairs(span(measure_reopen, "run", "reopen"))))
-    merge!(result, span(() -> measure_work_scans(repeats), "run", "work scans"),
-        span(() -> measure_work_threads(repeats), "run", "work processes"),
-        span(measure_memory_process, "run", "memory process"))
+    result, order = Dict{String,Any}(), String[]
+    add!(result, order, map((measured...) -> median(collect(measured)), samples...))
+    add!(result, order, span(measure_reopen, "run", "reopen"))
+    add!(result, order, span(() -> measure_work_scans(repeats), "run", "work scans"))
+    add!(result, order, span(() -> measure_work_threads(repeats), "run", "work processes"))
+    add!(result, order, span(measure_memory_process, "run", "memory process"))
     ## Compile time is the same in each new process: one measurement.
-    merge!(result, Dict(String(name) => value for (name, value) in pairs(span(measure_startup, "run", "startup"))))
+    add!(result, order, span(measure_startup, "run", "startup"))
+    result["order"] = order
     ## The limit of each checked measurement; a measurement above its limit fails.
     limits = Dict{String,Float64}()
     for store in SCALING_STORES

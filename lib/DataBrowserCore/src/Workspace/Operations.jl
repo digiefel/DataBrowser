@@ -53,7 +53,7 @@ end
 # them does not open, or `f` throws.
 function open_sources(f, project::AbstractProject)
     found = sources(project)
-    ids = String[id(source) for source in found]
+    ids = String[project_call(id, source) for source in found]
     allunique(ids) || error("The sources of the project '$(project_name(project))' need different ids; they have the ids ", join(ids, ", "))
     opened = AbstractDataSource[]
     try
@@ -265,7 +265,9 @@ end
 
 """
 Block until each source reported every source item, the workspace has no queued or running work,
-and the latest version of the table `items` shows it, and return the workspace. When `timeout` seconds
+the views have taken every change, no function given to `subscribe` runs, the cache has dropped
+what it holds beyond its limit, and the latest version of the table `items` shows it, and return
+the workspace. When `timeout` seconds
 pass while work remains, throw an error. Cache writes still flushing do not delay it: reads overlay
 the write buffer, and closing the workspace drains it.
 """
@@ -308,10 +310,10 @@ function watch!(workspace::Workspace, opened::OpenSource)::Nothing
     watch = SourceWatch(workspace, opened, get_token(workspace.cancel_source), workspace.catalog_file !== nothing,
         false, BitSet(), Set{String}())
     try
-        watch_source(opened.source, changes -> take_changes!(watch, changes); cancel_token=watch.token)
+        project_call(watch_source, opened.source, changes -> take_changes!(watch, changes); cancel_token=watch.token)
     catch error
         error isa OperationCanceledException && return nothing
-        @error "The source failed" source=id(opened.source) exception=(error, catch_backtrace())
+        @error "The source failed" source=opened.id exception=(error, catch_backtrace())
         report(() -> opened.error = sprint(showerror, error), watch)
     end
     ## A source that stops reports nothing more: the workspace has every source item it gets.
@@ -429,10 +431,10 @@ function compare_saved!(watch::SourceWatch, upserts::AbstractVector)
     found = Dict{Int,eltype(upserts)}()
     changed = transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
         filter(upserts) do source_item
-            x = String(id(source_item))
+            x = String(project_call(id, source_item))
             k = x in handed ? Int32(0) : LMDB.get(txn, catalog_file.ids, x, Int32, Int32(0))
             saved = k == 0 ? UInt128(0) : LMDB.get(txn, catalog_file.listed, Ref(UInt32(k)), UInt128, UInt128(0))
-            saved == listed_entry(opened.idkey.index, stable_hash(repr(fingerprint(source_item)))) || return (push!(handed, x); true)
+            saved == listed_entry(opened.idkey.index, stable_hash(repr(project_call(fingerprint, source_item)))) || return (push!(handed, x); true)
             found[k] = source_item
             return false
         end
@@ -450,7 +452,7 @@ function compare_saved!(watch::SourceWatch, upserts::AbstractVector)
     for k in moved
         source_item = pop!(found, k)
         push!(changed, source_item)
-        push!(handed, String(id(source_item)))
+        push!(handed, String(project_call(id, source_item)))
     end
     union!(watch.kept, keys(found))
     return changed, found
@@ -469,9 +471,9 @@ function store_source_items!(workspace::Workspace, upserts::AbstractVector, unch
     for source_item in Iterators.flatten((upserts, unchanged))
         place = get!(() -> workspace.stores[typeof(source_item)], places, typeof(source_item))
         place === nothing && continue
-        x = String(id(source_item))
+        x = String(project_call(id, source_item))
         try
-            write(place, source_item_revision(x, stable_hash(repr(fingerprint(source_item)))), source_item)
+            write(place, source_item_revision(x, stable_hash(repr(project_call(fingerprint, source_item)))), source_item)
         catch error
             @warn("A store refused a source item: its read asks the source for it", type=typeof(source_item), exception=(error, catch_backtrace()), maxlog=1)
         end

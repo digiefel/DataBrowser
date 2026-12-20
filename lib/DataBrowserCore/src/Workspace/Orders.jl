@@ -469,7 +469,7 @@ function place!(run, stage, file, order::ViewOrder, items::Vector{Tuple{ListKey,
         stage("_placed", (; _list=first.(rows), _position=last.(rows)))
         found = run("""
             SELECT _list, _position FROM _placed JOIN (SELECT id AS _id, position AS _at FROM states) ON _at = _position
-            LEFT JOIN items ON items.id = _id ORDER BY _list, $(sort_sql(asked))
+            LEFT JOIN items_at('_placed') items ON items.id = _id ORDER BY _list, $(sort_sql(asked))
             """)
         return collect(zip(found._list, found._position))
     end

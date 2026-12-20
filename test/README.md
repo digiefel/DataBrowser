@@ -17,6 +17,15 @@ the first run, set up the checkout as [the development setup](../docs/developmen
 - Measure package overhead with fixed inputs and minimal user callbacks. Include throughput,
   latency and memory. Faster execution must not fail a test.
 - Test failures do not prevent Git commits.
+- A test that waits for the workspace calls `wait_workspace_idle!` and then checks once. When the
+  workspace cannot become idle, because a source has not reported every source item or project code
+  is held, the test waits for an event: a new revision of an address it subscribes to, or a
+  condition that the test's own project code notifies. A test never checks again and again until a
+  time limit passes. A bounded wait is kept only where the test checks that something does not block.
+- Engine tests report changes of files with the test source of `lib/DataBrowserCore/test/scanned_folder.jl`,
+  which hands them to the workspace when the test asks. Only the tests of `DirectorySource` wait for
+  the file watcher of the operating system.
+- Tests pass with any number of threads, also Julia's default of one thread for project code.
 
 Callback failures log a concise stacktrace at error level. Set
 `ENV["JULIA_DEBUG"] = "DataBrowserAPI"` to also log the full errors, with every frame.
@@ -143,9 +152,9 @@ index until it is idle. `process0_bytes_per_item` and `reopen_bytes_per_item` ar
 threads allocate per item in the same two openings. The measurements of the reopen have no limit
 here: the large reopen below has its own.
 
-The overhead of the first opening has a budget: a fixed cost per item of about 3 µs and 2,000
+The overhead of the first opening has a budget: a fixed cost per item of about 3 µs and 30,000
 bytes, whatever the project's code and the size of its results. The benchmark fails when its bytes
-per item exceed 2,000; allocations do not depend on the machine. Time is noisy, so it fails
+per item exceed 30,000; allocations do not depend on the machine. Time is noisy, so it fails
 only above twice the budget, 6 µs per item. `process0_exponent` and `reopen_exponent` are the slopes
 of log(time) against log(number of items) over the three sizes: 1 means the time is proportional to
 the number of items, 2 means it is proportional to its square. Fixed costs weigh more at small

@@ -48,10 +48,8 @@ function DataBrowserAPI.label(view::ReadingView)
     return timedwait(() -> istaskdone(reading), 5) === :ok ? view.name : "waited for the workspace"
 end
 
-# The function of a `Computed` input, in a file that Revise tracks, so that a test can change it.
-const LOTS = joinpath(mktempdir(), "lots.jl")
-write(LOTS, "lots(wafers, picked) = (; lot=[DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])\n")
-W.Revise.includet(@__MODULE__, LOTS)
+# The function of a `Computed` input, which a test defines again.
+lots(wafers, picked) = (; lot=[DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])
 
 slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
 
@@ -79,7 +77,7 @@ DataBrowserAPI.sources(::NotesProject) = AbstractDataSource[]
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export ENVIRONMENT, FOLDER, Computed, DataBrowserAPI, FixedItems, FlakyProject, JSON, LOTS, Link, NotesProject, READ_WORKSPACE, ReadingView, W, WafersProject, id, lots, slow_count
+export ENVIRONMENT, FOLDER, Computed, DataBrowserAPI, FixedItems, FlakyProject, JSON, Link, NotesProject, READ_WORKSPACE, ReadingView, W, WafersProject, id, lots, slow_count
 
 end
 
@@ -161,7 +159,6 @@ end
         subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots/a.jl")
         first = take!(revisions)
         write(joinpath(workspace.folder, "plots", "a.jl"), "2 + 2\n")
-        @test timedwait(() -> isready(revisions), 10) === :ok
         @test take!(revisions) > first
         @test read(workspace, "file/plots/a.jl").text == "2 + 2\n"
         close(subscription)
@@ -170,7 +167,6 @@ end
         subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots//./a.jl")
         first = take!(revisions)
         write(joinpath(workspace.folder, "plots", "a.jl"), "3 + 3\n")
-        @test timedwait(() -> isready(revisions), 10) === :ok
         @test take!(revisions) > first
         @test read(workspace, "file/plots/./a.jl").text == "3 + 3\n"
         close(subscription)
@@ -191,7 +187,6 @@ end
         subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots/")
         first = take!(revisions)
         write(joinpath(workspace.folder, "plots", "c.jl"), "")
-        @test timedwait(() -> isready(revisions), 10) === :ok
         @test take!(revisions) > first
         @test read(workspace, "file/plots/").values == ["a.jl", "b.jl", "c.jl", "folder/"]
         close(subscription)
@@ -251,9 +246,8 @@ end
 
         # After several writes, the results end with the result of the last write.
         foreach(picked -> W.write!(workspace, "view/table/selection", picked), (["w2"], ["w1"], ["w1", "w2"]))
-        @test timedwait(() -> W.Tables.columntable(read(workspace, "view/lots/input/items").table) == (; lot=["Lw1", "Lw2"]), 20) === :ok
         W.wait_workspace_idle!(workspace; timeout=20)
-        sleep(0.5)
+        @test W.Tables.columntable(read(workspace, "view/lots/input/items").table) == (; lot=["Lw1", "Lw2"])
         last = nothing
         while isready(results)
             last = take!(results)
@@ -273,11 +267,14 @@ end
             sleep(0.05)
         end
         @test isready(counts)
-        @test timedwait(() -> W.Tables.columntable(read(workspace, "view/slow/input/items").table) == (; count=[40]), 20) === :ok
+        W.wait_workspace_idle!(workspace; timeout=20)
+        @test W.Tables.columntable(read(workspace, "view/slow/input/items").table) == (; count=[40])
 
         # A change of the code of the function computes the input again.
-        write(LOTS, "lots(wafers, picked) = (; lot=[\"lot \" * DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])\n")
-        @test timedwait(() -> isready(results) && take!(results) == (; lot=["lot Lw1"]), 20) === :ok
+        @eval ViewTests lots(wafers, picked) = (; lot=["lot " * DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])
+        Base.invokelatest(W.check_code!, workspace)
+        W.wait_workspace_idle!(workspace; timeout=20)
+        @test W.Tables.columntable(read(workspace, "view/lots/input/items").table) == (; lot=["lot Lw1"])
     finally
         W.close_workspace!(workspace)
         rm(joinpath(FOLDER, "databrowser.toml"))

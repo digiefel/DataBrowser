@@ -764,7 +764,7 @@ TODO(scale): a change of the tags takes the time of the number of items that hav
 function tell!(views::Views, workspace::Workspace)::Nothing
     told = Told()
     while true
-        wait(views.event)
+        taken = wait(views.event)
         (@atomic views.closed) && return nothing
         version, changed = changed_items!(told, workspace)
         inputs = declared_inputs(views, workspace)
@@ -777,6 +777,9 @@ function tell!(views::Views, workspace::Workspace)::Nothing
             closed = call_subscribers!(views)
             unshow!(views, workspace, version, told, inputs, moved, closed)
         end
+        ## A pass of the bookkeeper sees that this one ended, for `wait_workspace_idle!`.
+        handled!(views.event, taken)
+        wake_bookkeeper!(workspace)
     end
 end
 
@@ -902,7 +905,8 @@ function next_state(views::Views, workspace::Workspace, input::Computed, found::
     ready == FAILED && return changed_state(had; failure=last(get(catalog.errors, found, "" => "")), working=false, asked=at)
     ## A later result is on its way when an input of the computation changed.
     later = any(in(waiting), view_inputs(input)) || revision(catalog, found) != at
-    Threads.@spawn begin
+    @atomic views.tasks += 1
+    Threads.@spawn try
         result = try
             value = fetch_argument(workspace, onbookkeeper(() -> Stored(workspace, found), workspace))
             ids = value isa AbstractVector && all(x -> x isa AbstractString, value) ? collect(String, value) : nothing
@@ -912,10 +916,15 @@ function next_state(views::Views, workspace::Workspace, input::Computed, found::
         end
         @lock views.lock haskey(views.computed, input) && views.computed[input].asked == at &&
             (views.computed[input] = result)
-        notify(views.event)
+    finally
+        done_task!(views)
     end
     return changed_state(had; asked=at)
 end
+
+# The end of a task counted in `views.tasks`. The pass of `tell!` that it wakes then wakes the
+# bookkeeper, which sees the lower count.
+done_task!(views::Views) = (@atomic views.tasks -= 1; notify(views.event); nothing)
 
 # Give a new revision to each input that moved, to the output of each view that follows it, and to
 # the addresses that follow the whole workspace. The caller holds the lock of the views.
@@ -950,6 +959,7 @@ function call_subscribers!(views::Views)::Set{String}
         for subscription in subscriptions
             (subscription.running || subscription.sent >= latest) && continue
             subscription.sent, subscription.running = latest, true
+            @atomic views.tasks += 1
             Threads.@spawn :interactive try
                 ## The latest world, so that `f` can be a function defined after the
                 ## workspace opened.
@@ -958,7 +968,7 @@ function call_subscribers!(views::Views)::Set{String}
                 @error "A subscriber of '$address' failed" exception = (error, catch_backtrace())
             finally
                 @lock views.lock subscription.running = false
-                notify(views.event)
+                done_task!(views)
             end
         end
     end
@@ -1118,7 +1128,8 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
             kept = (; id=String(id), key=n, at, result=Ref{Any}(nothing), waiting=Set([String(address)]))
             pushfirst!(views.loaded, kept)
             ## Closing waits for the task, which reads the stores.
-            track_task!(workspace, Threads.@spawn begin
+            @atomic views.tasks += 1
+            track_task!(workspace, Threads.@spawn try
                 result = try
                     Some(only(materialize_items(workspace, [kept.id])))
                 catch error
@@ -1128,7 +1139,8 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
                     kept.result[] = result
                     foreach(x -> views.revisions[x] = get(views.revisions, x, 0) + 1, kept.waiting)
                 end
-                notify(views.event)
+            finally
+                done_task!(views)
             end)
             return nothing
         end
@@ -2380,8 +2392,8 @@ end
 # the file keeps it as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Dict{Computed,ComputedState}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], Set{String}(), false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}())
+        Dict{String,Vector{Subscription}}(), Dict{Computed,ComputedState}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], Set{String}(), false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing && return views

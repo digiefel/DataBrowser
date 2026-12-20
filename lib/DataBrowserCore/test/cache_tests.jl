@@ -43,6 +43,9 @@ struct LongItem{S} <: AbstractDataItem
     name::String
 end
 const LONG_RUNNING, LONG_MOST, LONG_DONE = Threads.Atomic{Int}(0), Threads.Atomic{Int}(0), Threads.Atomic{Int}(0)
+# Notified whenever a call starts, for `running_at_least`.
+const LONG_STARTED = Threads.Condition()
+running_at_least(n) = @lock LONG_STARTED (while LONG_RUNNING[] < n; wait(LONG_STARTED); end)
 DataBrowserAPI.project_name(::LongProject) = "long"
 DataBrowserAPI.sources(::LongProject) = [CacheSource()]
 DataBrowserAPI.id(item::LongItem) = item.name
@@ -51,7 +54,7 @@ DataBrowserAPI.eager(::LongProject, ::LongItem{:read}) = true
 DataBrowserAPI.read(::LongProject, ::CacheSource, item::CacheSourceItem) =
     parse(Int, item.name) <= 24 ? [LongItem{:read}(item.name)] : LongItem{:read}[]
 function DataBrowserAPI.process(::LongProject, item::LongItem{:read})
-    Threads.atomic_max!(LONG_MOST, Threads.atomic_add!(LONG_RUNNING, 1) + 1)
+    @lock LONG_STARTED (Threads.atomic_max!(LONG_MOST, Threads.atomic_add!(LONG_RUNNING, 1) + 1); notify(LONG_STARTED))
     sleep(0.4)
     Threads.atomic_sub!(LONG_RUNNING, 1)
     Threads.atomic_add!(LONG_DONE, 1)
@@ -65,7 +68,7 @@ remade(n) = (Threads.atomic_add!(REMADE, 1); sleep(0.2); fill(n, 10))
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export ENVIRONMENT, CACHE_READS, CACHE_SOURCE_ITEMS, CacheProject, FixedItems, LONG_DONE, LONG_MOST, LONG_RUNNING, LongProject, REMADE, W, eager, id, items, remade
+export ENVIRONMENT, CACHE_READS, CACHE_SOURCE_ITEMS, CacheProject, FixedItems, LONG_DONE, LONG_MOST, LONG_RUNNING, LongProject, REMADE, W, eager, running_at_least, id, items, remade
 
 end
 
@@ -81,14 +84,19 @@ end
             @test !any(cached, ["$x $n" for x in ("a", "b") for n in 1:CACHE_SOURCE_ITEMS])
 
             @test workspace["a 1"].data == [10.0]
-            @test timedwait(() -> !cached("a 1"), 10) === :ok
+            W.wait_workspace_idle!(workspace)
+            @test !cached("a 1")
 
             # A view keeps the data of the item that it shows, and only that one.
             address = "view/shown/input/items"
             visualize!(workspace, SmartView(; items=FixedItems(["a 1", "b 1"])); id="shown")
-            subscription = W.subscribe(_ -> nothing, workspace, address)
+            revisions = Channel{Int}(Inf)
+            subscription = W.subscribe(revision -> put!(revisions, revision), workspace, address)
             shown(x) = !read(workspace, address; path=[x]).working
-            @test timedwait(() -> shown("a 1"), 10) === :ok
+            # The first read asks for the data, and the address gets a new revision when it is there.
+            while !shown("a 1")
+                take!(revisions)
+            end
             W.wait_workspace_idle!(workspace)
             @test cached("a 1") && !cached("b 1")
             reads = CACHE_READS[]
@@ -96,7 +104,8 @@ end
             @test CACHE_READS[] == reads
 
             close(subscription)
-            @test timedwait(() -> !cached("a 1"), 10) === :ok
+            W.wait_workspace_idle!(workspace)
+            @test !cached("a 1")
         finally
             W.close_workspace!(workspace)
         end
@@ -123,7 +132,8 @@ end
                 @test workspace.config.cache_memory_limit == "1 GB"
                 @test_throws ArgumentError workspace.config.cache_limit = "800 KB"
                 workspace.config.cache_memory_limit = "800 KB"
-                @test timedwait(() -> held() <= 10, 10) === :ok
+                W.wait_workspace_idle!(workspace)
+                @test held() <= 10
                 @test all(n -> evaluate(workspace, results[n]) == fill(Float64(n), 10_000), 1:20)
             finally
                 W.close_workspace!(workspace)
@@ -160,7 +170,7 @@ end
         workers = length(workspace.workers)
         background = max(1, workers - 1)
         # The long calls fill every other worker.
-        @test timedwait(() -> LONG_RUNNING[] == min(24, background), 60; pollint=0.01) === :ok
+        running_at_least(min(24, background))
         before = LONG_DONE[]
         @test [evaluate(workspace, Computation(+, n, 1)) for n in 1:5] == 2:6
         workers > 1 && @test LONG_DONE[] - before <= background && LONG_DONE[] < 24

@@ -63,10 +63,12 @@ runs = Dict{String,Dict{String,Any}}()
 for (commit, text) in texts
     found = match(r"^# engine: (\S+);"m, text)
     found === nothing && continue
-    values, limits, failed = Dict{String,Float64}(), Dict{String,Float64}(), String[]
+    # The names in the order of the lines, which is the order in which the benchmark took them.
+    names, values, limits, failed = String[], Dict{String,Float64}(), Dict{String,Float64}(), String[]
     for line in eachline(IOBuffer(text))
         parsed = match(r"^(\w+)\s+(-?[\d.]+(?:e[-+]?\d+)?)(\s+FAILED:)?(?:\s+limit\s+([\d.]+))?", line)
         parsed === nothing && continue
+        push!(names, parsed[1])
         values[parsed[1]] = parse(Float64, parsed[2])
         parsed[3] === nothing || push!(failed, parsed[1])
         parsed[4] === nothing || (limits[parsed[1]] = parse(Float64, parsed[4]))
@@ -74,7 +76,7 @@ for (commit, text) in texts
     # A run that several commits keep stays at the oldest of them.
     kept = get(runs, found[1], nothing)
     if kept === nothing || commit < kept["commit"]
-        runs[found[1]] = Dict("time" => found[1], "commit" => commit, "values" => values, "limits" => limits, "failed" => failed)
+        runs[found[1]] = Dict("time" => found[1], "commit" => commit, "names" => names, "values" => values, "limits" => limits, "failed" => failed)
     end
 end
 runs = sort(collect(values(runs)); by=run -> run["commit"])

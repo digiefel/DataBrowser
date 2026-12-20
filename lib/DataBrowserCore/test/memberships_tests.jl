@@ -5,15 +5,18 @@ using DataBrowserCache: DuckDBStore
 import DataBrowserAPI as API
 import DataBrowserCore.Workspace as W
 import Tables
+import DataBrowserAPI
+include("scanned_folder.jl")
 
 # Memberships stated from both sides: a point names its groups with `groups`, a bag lists its
 # members with `members`, and a mark is a group that states none of its own. Each line of a file
 # gives one value: `point a 1 G H`, `bag G 1 a b` or `mark T`.
 struct MembershipProject <: API.AbstractProject
     values::String
-    root::String
+    source::ScannedFolder
 end
-API.sources(project::MembershipProject) = [DirectorySource(project.root)]
+MembershipProject(values::String, root::String) = MembershipProject(values, ScannedFolder(root))
+API.sources(project::MembershipProject) = [project.source]
 API.eager(::MembershipProject, ::API.AbstractDataItem) = true
 API.project_name(::MembershipProject) = "memberships"
 API.storage(project::MembershipProject, ::Type{<:API.AbstractDataItem}) = DuckDBStore(project.values)
@@ -59,7 +62,7 @@ API.id(placed::Placed) = placed.name
 API.data(placed::Placed) = placed.value
 
 const CALLS = Threads.Atomic{Int}(0)
-function API.read(::MembershipProject, ::DirectorySource, file::SourceFile)
+function API.read(::MembershipProject, ::ScannedFolder, file::SourceFile)
     Threads.atomic_add!(CALLS, 1)
     values = API.AbstractDataItem[]
     for (kind, name, rest...) in split.(eachline(file.filepath))
@@ -104,13 +107,14 @@ end
 held(ws, group) = sort(W.query(ws, "SELECT member_id FROM members WHERE group_id = '$group'").member_id)
 value(ws, x) = haskey(ws, x) ? API.data(ws[x]) : nothing
 listed(ws, x) = value(ws, x * ":names")
-settles(f) = timedwait(f, 20) === :ok
+# Report the files as they are now, and wait until the workspace has done the work.
+settle(ws) = (scan!(only(ws.sources).source); wait_workspace_idle!(ws; timeout=20))
 
 # A workspace keeps its catalog and its settings in the folder of the active environment. A test
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export ENVIRONMENT, API, CALLS, held, listed, memberships, settles, value
+export ENVIRONMENT, API, CALLS, held, listed, memberships, settle, value
 
 end
 
@@ -119,26 +123,32 @@ end
         # A group that no call gives gathers the points of two files that name it.
         write_file("x.dat", "point a 1 G\npoint c 3 G")
         write_file("y.dat", "point b 2 G")
-        @test settles(() -> held(ws, "G") == ["a", "b", "c"])
+        settle(ws)
+        @test held(ws, "G") == ["a", "b", "c"]
         @test !haskey(ws, "G")
 
         # Two files give the bag B, equal but for its members: one bag, with the members of both,
         # which its process takes in the order of their ids.
         write_file("x.dat", "point a 1 G\npoint c 3 G\nbag B 0 c a")
         write_file("y.dat", "point b 2 G\nbag B 0 b")
-        @test settles(() -> held(ws, "B") == ["a", "b", "c"] && listed(ws, "B") == "a,b,c")
+        settle(ws)
+        @test held(ws, "B") == ["a", "b", "c"] && listed(ws, "B") == "a,b,c"
 
         # A point that the bag lists and that names the bag stays when one side no longer states it.
         write_file("y.dat", "point b 2 G B\nbag B 0")
-        @test settles(() -> held(ws, "B") == ["a", "b", "c"])
+        settle(ws)
+        @test held(ws, "B") == ["a", "b", "c"]
         write_file("y.dat", "point b 2 B\nbag B 0")
-        @test settles(() -> held(ws, "G") == ["a", "c"] && held(ws, "B") == ["a", "b", "c"])
+        settle(ws)
+        @test held(ws, "G") == ["a", "c"] && held(ws, "B") == ["a", "b", "c"]
 
         # The bag stays while one file gives it, with the members that this file states.
         write_file("x.dat", nothing)
-        @test settles(() -> held(ws, "B") == ["b"] && listed(ws, "B") == "b" && held(ws, "G") == [])
+        settle(ws)
+        @test held(ws, "B") == ["b"] && listed(ws, "B") == "b" && held(ws, "G") == []
         write_file("y.dat", "point b 2")
-        @test settles(() -> !haskey(ws, "B") && held(ws, "B") == [])
+        settle(ws)
+        @test !haskey(ws, "B") && held(ws, "B") == []
     end
 end
 
@@ -146,13 +156,16 @@ end
     memberships() do ws, write_file
         write_file("x.dat", "point a 1\nbag B 1 a")
         write_file("y.dat", "point b 2\nbag B 2 b")
-        @test settles(() -> !isempty(workspace_status(ws).errors) && !haskey(ws, "B"))
+        settle(ws)
+        @test !isempty(workspace_status(ws).errors) && !haskey(ws, "B")
         write_file("y.dat", "point b 2\nbag B 1 b")
-        @test settles(() -> isempty(workspace_status(ws).errors) && held(ws, "B") == ["a", "b"])
+        settle(ws)
+        @test isempty(workspace_status(ws).errors) && held(ws, "B") == ["a", "b"]
         # Points too: equal ones are one point, and different ones conflict.
         write_file("x.dat", "point a 1\npoint p 5\npoint q 1")
         write_file("y.dat", "point b 2\npoint p 5\npoint q 2")
-        @test settles(() -> value(ws, "p") == 5 && !haskey(ws, "q") && !isempty(workspace_status(ws).errors))
+        settle(ws)
+        @test value(ws, "p") == 5 && !haskey(ws, "q") && !isempty(workspace_status(ws).errors)
     end
 end
 
@@ -160,12 +173,15 @@ end
     memberships() do ws, write_file
         write_file("x.dat", "mark T\npoint a 1 B\nbag B 10")
         write_file("y.dat", "point b 2 T\npoint c 3 T")
-        @test settles(() -> held(ws, "T") == ["b", "c"] && value(ws, "T") == 2)
+        settle(ws)
+        @test held(ws, "T") == ["b", "c"] && value(ws, "T") == 2
         # The member process gives `a` a later version that names no group: `a` stays in `B`.
-        @test settles(() -> value(ws, "a") == 11 && held(ws, "B") == ["a"])
+        settle(ws)
+        @test value(ws, "a") == 11 && held(ws, "B") == ["a"]
         # A point that names another group moves.
         write_file("y.dat", "point b 2 B\npoint c 3 T")
-        @test settles(() -> held(ws, "T") == ["c"] && value(ws, "T") == 1 && held(ws, "B") == ["a", "b"] && value(ws, "b") == 12)
+        settle(ws)
+        @test held(ws, "T") == ["c"] && value(ws, "T") == 1 && held(ws, "B") == ["a", "b"] && value(ws, "b") == 12
     end
 end
 
@@ -173,8 +189,7 @@ end
     memberships() do workspace, write_file
         write_file("x.dat", "point x.dat 1 C\nbag C 0")
         write_file("y.dat", "point y 2 C\nbag B 0 x.dat")
-        timedwait(() -> haskey(workspace, "B:names") && haskey(workspace, "C:names"), 20)
-        wait_workspace_idle!(workspace; timeout=20)
+        settle(workspace)
         members_of = Dict("B" => ["x.dat"], "C" => ["x.dat", "y"])
         for (group, members) in members_of
             received_by_process = split(API.data(workspace["$group:names"]), ",")
@@ -188,7 +203,8 @@ end
     memberships(; depot) do ws, write_file
         write_file("x.dat", "point a 1 G\nbag B 0 a")
         write_file("y.dat", "point b 2 G\nbag B 0 b")
-        @test settles(() -> held(ws, "B") == ["a", "b"] && held(ws, "G") == ["a", "b"])
+        settle(ws)
+        @test held(ws, "B") == ["a", "b"] && held(ws, "G") == ["a", "b"]
     end
     calls = CALLS[]
     memberships(; depot) do ws, _

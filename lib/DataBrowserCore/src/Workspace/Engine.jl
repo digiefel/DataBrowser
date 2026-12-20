@@ -36,8 +36,14 @@
 # `process` on the values that the project makes [`eager`](@ref).
 #
 # Each worker also has a lowest priority that it accepts: `INTERACTIVE` for the first worker, 1 for
-# the others. So what a person selects starts at once, whatever background calls run. A single worker
-# accepts any job.
+# the others. So what a person selects starts at once, whatever background calls run. With one Julia
+# thread for project code, the two workers are two tasks on that thread: while a background call
+# waits, for a file or for another computation, the first worker runs what a person selects; a
+# background call that computes without waiting holds the thread until it ends.
+# TODO: when every background worker runs a call that waits, as reads of a slow network drive do,
+# the other background work waits too, even with free threads; the tree test of the inbox shows it
+# with one thread. A worker whose call waits could hand its queue to an extra worker, as Go's
+# scheduler does when a goroutine blocks.
 #
 # ```text
 #   worker 1, from INTERACTIVE           ▐ what a person selected ▌
@@ -226,15 +232,15 @@ end
     start_workers!(workspace)
 
 Start the bookkeeper and the workers of the workspace: one worker for each Julia thread that runs
-project code, and at least one. With two or more, the first accepts only `INTERACTIVE` jobs. The bookkeeper runs on the interactive thread when Julia has one,
+project code, and at least two. The first accepts only `INTERACTIVE` jobs. The bookkeeper runs on the interactive thread when Julia has one,
 where no project code runs, so that a long job never holds up the results of the others.
 """
 function start_workers!(workspace::Workspace)::Nothing
     interactive = Threads.nthreads(:interactive) > 0
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
-    count = max(1, Threads.nthreads(:default) - !interactive)
+    count = max(2, Threads.nthreads(:default) - !interactive)
     for n in 1:count
-        worker = new_worker(n == 1 && count > 1 ? INTERACTIVE : 0x01)
+        worker = new_worker(n == 1 ? INTERACTIVE : 0x01)
         worker.task = Threads.@spawn work!(workspace, worker)
         push!(workspace.workers, worker)
     end
@@ -882,6 +888,7 @@ function relieve_memory!(workspace::Workspace)::Nothing
         @error "The workspace could not drop values from memory" exception=(error, catch_backtrace())
     finally
         @atomic workspace.dropping = false
+        wake_bookkeeper!(workspace)
     end)
     return nothing
 end
@@ -916,7 +923,8 @@ end
 function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     items = workspace.items
     quiet = !busy && workspace.running == 0 && isempty(workspace.catalog.queue) && isempty(workspace.forgotten) &&
-        (@atomic workspace.deleting) == 0 && sources_listed(workspace) && (@atomic items.checked)
+        (@atomic workspace.deleting) == 0 && !(@atomic workspace.dropping) && sources_listed(workspace) &&
+        (@atomic items.checked) && handled(workspace.views.event) && (@atomic workspace.views.tasks) == 0
     ## Without a reader that waits, a pass takes no lock.
     (quiet || busy) || return nothing
     @lock items.lock begin

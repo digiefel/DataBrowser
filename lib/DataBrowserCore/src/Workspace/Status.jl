@@ -32,7 +32,7 @@ function activity(workspace::Workspace, counts::WorkspaceCounts, failed::Bool)::
         true, total > 0 ? Float32(clamp(completed / total, 0, 1)) : nothing)
     ## A source reports its source items until it sends a complete batch.
     sources_listed(workspace) || return (:busy, "Working", @sprintf("Finding source items… (%d found)", counts.sources), true, nothing)
-    failures = [label(opened.source) * ": " * opened.error for opened in workspace.sources if !isempty(opened.error)]
+    failures = [opened.label * ": " * opened.error for opened in workspace.sources if !isempty(opened.error)]
     isempty(failures) || return (:error, "Source Error", join(failures, "\n"), false, nothing)
     ## The workspace reads tags.txt only when it opens, so this error stays until it opens again.
     tags_error = (@atomic workspace.shared).tags_error
@@ -60,7 +60,7 @@ values of its members, or of a member with the value of its group; or the comput
 function failed_call(workspace::Workspace, c::ComputationKey)::String
     catalog, x = workspace.catalog, subject(workspace, c)
     kind = catalog.kind[c]
-    kind == READ && return "Failed to read $x from $(DataBrowserAPI.source_description(source_of(workspace, catalog.target[c])))"
+    kind == READ && return "Failed to read $x from $(let opened = opened_source(workspace, catalog.target[c]); DataBrowserAPI.source_description(opened.source, opened.label) end)"
     kind == GROUP && return "Failed to process the group $x with the values of its members"
     kind == MEMBER && return "Failed to process $x with the value of its group $(catalog.ids[catalog.group[c]])"
     kind in (EVALUATE, ASSIGNED) && return "Failed to compute $x"
