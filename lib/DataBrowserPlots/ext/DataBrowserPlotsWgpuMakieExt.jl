@@ -1,27 +1,24 @@
-# The plot windows of the clients: each window of a client that shows a `MakieView` or a `GraficoView`
-# has a figure of its own here, and the client draws it with the viewer of WgpuMakie. A window has five addresses, under
-# `plot/` and the id of the window:
+# The plot windows of the clients: each window of a client that shows a `MakieView` or a
+# `GraficoView` has a figure of its own here, and the client draws it with the viewer of WgpuMakie.
+# A window reads, follows and writes the address of the output of its view, `view/<id>/output`,
+# and names itself with an id of its own choice, such as `w`:
 #
-#     plot/<id>/status    ──▶ `loading`, `no plot`, `failed` or `drawn`; `absent` without `plot.open`
-#     plot/<id>/output    ──▶ the messages that draw the figure, by their number
-#     plot/<id>/confirmed ◀── the number of messages that the client has applied
-#     plot/<id>/input     ◀── a message of the viewer, such as the axis limits after a zoom
-#     plot/<id>/size      ◀── the size of the window
+#     subscribe view/<id>/output as w, with its size  ──▶ opens the window, with a figure of its own
+#     read view/<id>/output as w, from N               ──▶ the status, and the messages from the Nth
+#     write view/<id>/output as w: confirmed, input
+#       or the size                                    ◀── what the viewer has applied, a message of
+#                                                          the viewer, or the new size of the window
+#     unsubscribe                                      ──▶ closes the window, and deletes its figure
 #
-# TODO: the addresses `plot/<id>` are a workaround. A client reads what a view shows at
-# `view/<id>/output`, as docs/plans/views.md section 6.1 plans for the plot views; a window then
-# needs no addresses of its own, and finds no view by its id.
-#
-# The requests `plot.open` and `plot.close` open and close a window. A window of a `GraficoView` that
-# has no plot yet draws an empty one, with the plot editor open, for the user to build. The first
-# edit writes the code to a new file, such as `plots/grafico1.jl`, which the state `file` names.
+# A window of a `GraficoView` that has no plot yet draws an empty one, with the plot editor open,
+# for the user to build. The first edit writes the code to a new file, such as `plots/grafico1.jl`,
+# which the state `file` names.
 #
 # Each message builds on those before it, so the client applies all of them, in order. The host
 # keeps a message until the client confirms it. A new figure starts with messages that draw all of
 # it, and the host then drops the messages of the figure before it.
 # While the client has messages to confirm, WgpuMakie combines the changes of the figure into one
 # update, and sends it after the client confirmed them all.
-# TODO: the figure of a client that leaves without `plot.close` stays in memory.
 module DataBrowserPlotsWgpuMakieExt
 
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
@@ -45,9 +42,12 @@ function place(axis::Makie.Axis)
 end
 
 mutable struct PlotWindow
-    # The id of the window, and the id of the view that it shows.
+    # The id of the window, which the client chose, and the id of the view that it shows.
     const id::String
     const view::String
+    # A random number for this opening of the window, which tells a client that a host that started
+    # again, or a window opened again under the same id, counts its messages from 0.
+    const opened::UInt32
     # In logical pixels. The client alone knows the pixels of its screen.
     size::Tuple{Int,Int}
     # The messages that the client has not confirmed, and the number of messages before them.
@@ -57,6 +57,10 @@ mutable struct PlotWindow
     start::Int
     # `failed` holds the label and the error of the items that failed, 100 at most, and `failures` counts them all.
     status::@NamedTuple{state::String, message::String, failed::Vector{Tuple{String,String}}, failures::Int}
+    # Increases at each new message and each new status; the function `tell` gets it, as the
+    # subscription that opened the window asks.
+    revision::Int
+    const tell::Any
     # Wakes the task of the window, which alone builds, resizes and closes its figure.
     const wake::Base.Event
     @atomic closed::Bool
@@ -81,26 +85,23 @@ mutable struct PlotWindow
     followed::String
     following::Any
 end
-function PlotWindow(id::String, view::String, size::Tuple{Int,Int}, before::Int)
+function PlotWindow(id::String, view::String, size::Tuple{Int,Int}, tell)
     loading = (; state="loading", message="", failed=Tuple{String,String}[], failures=0)
-    return PlotWindow(id, view, size, Vector{UInt8}[], before, before, loading, Base.Event(true), false, nothing, [],
+    return PlotWindow(id, view, rand(UInt32), size, Vector{UInt8}[], 0, 0, loading, 0, tell, Base.Event(true), false, nothing, [],
         nothing, ReentrantLock(), nothing, false, nothing, size, "", nothing)
 end
 total(window::PlotWindow) = window.dropped + length(window.messages)
 
-# The windows of one server, and the functions that follow their addresses.
+# The windows of one server.
 struct PlotWindows
     workspace::Any
     lock::ReentrantLock
     windows::Dict{String,PlotWindow}
-    watchers::Dict{String,Vector{Any}}
-    # The revision of each status and size; the revision of an output is the number of its messages.
-    revisions::Dict{String,Int}
     closed::Threads.Atomic{Bool}
 end
 
 function DataBrowserPlots.plot_windows(workspace)
-    windows = PlotWindows(workspace, ReentrantLock(), Dict{String,PlotWindow}(), Dict{String,Vector{Any}}(), Dict{String,Int}(), Threads.Atomic{Bool}(false))
+    windows = PlotWindows(workspace, ReentrantLock(), Dict{String,PlotWindow}(), Threads.Atomic{Bool}(false))
     ## The workspace wakes this task after each definition of a method, such as an edit of the
     ## project that Revise loads. Each window then draws again when its plot or its code is another one.
     errormonitor(Threads.@spawn while !windows.closed[]
@@ -110,88 +111,86 @@ function DataBrowserPlots.plot_windows(workspace)
     return windows
 end
 
-# `plot/<id>/<what>` as the id and what; `plot/<id>` has no what.
-function parts(address::AbstractString)
-    words = split(address, '/')
-    return String(words[2]), length(words) > 2 ? String(words[3]) : ""
+# The window `id` of a client, as the target of its messages.
+struct ClientWindow
+    windows::PlotWindows
+    id::String
+end
+DataBrowserPlots.client_window(windows::PlotWindows, id::AbstractString) = ClientWindow(windows, String(id))
+
+# The id of the view whose output is at `address`, such as `plot` for `view/plot/output`.
+function viewed(address::AbstractString)::String
+    found = match(r"^view/(.+)/output$", address)
+    found === nothing && error("A plot window shows the output of a view, at `view/<id>/output`, and not '$address'")
+    return String(only(found.captures))
 end
 
-function current(windows::PlotWindows, address::AbstractString)::Int
-    id, what = parts(address)
-    return @lock windows.lock what == "output" && haskey(windows.windows, id) ? total(windows.windows[id]) : get(windows.revisions, address, 0)
+# The window that the client opened as `target` for the view at `address`.
+function opened_window(target::ClientWindow, address::AbstractString)::PlotWindow
+    view = viewed(address)
+    window = @lock target.windows.lock get(target.windows.windows, target.id, nothing)
+    (window === nothing || window.view != view) &&
+        error("No window '$(target.id)' shows '$address': a subscription to the address opens it")
+    return window
 end
 
-# Tell the watchers of `address` its revision; with `bump`, a status or a size has a new revision first.
-function changed(windows::PlotWindows, address::AbstractString; bump=false)
-    watchers = @lock windows.lock begin
-        bump && (windows.revisions[address] = get(windows.revisions, address, 0) + 1)
-        copy(get(windows.watchers, address, []))
-    end
-    number = current(windows, address)
-    foreach(watcher -> watcher(number), watchers)
+# Give the window a new revision, and tell it to the subscription that opened it.
+function changed(windows::PlotWindows, window::PlotWindow)
+    revision = @lock windows.lock window.revision += 1
+    (@atomic window.closed) || window.tell(revision)
 end
 
+# The subscription that closes the window `window` when it ends.
 struct PlotWatch
     windows::PlotWindows
-    address::String
-    f::Any
+    window::PlotWindow
 end
-Base.close(watch::PlotWatch) = @lock watch.windows.lock filter!(!=(watch.f), get(watch.windows.watchers, watch.address, []))
+Base.close(watch::PlotWatch) = close!(watch.windows, watch.window)
 
-function DataBrowserCore.subscribe(f, windows::PlotWindows, address::AbstractString)::PlotWatch
-    @lock windows.lock push!(get!(Vector{Any}, windows.watchers, address), f)
-    f(current(windows, address))
-    return PlotWatch(windows, address, f)
+function DataBrowserCore.subscribe(f, target::ClientWindow, address::AbstractString; width, height)::PlotWatch
+    window = open!(target.windows, target.id, viewed(address), size_of(width, height), f)
+    f(window.revision)
+    return PlotWatch(target.windows, window)
 end
 
-function Base.read(windows::PlotWindows, address::AbstractString; range=nothing, _...)
-    id, what = parts(address)
-    field(name, kind, value) = (; name, kind, summary=string(typeof(value)), value)
-    @lock windows.lock begin
-        window = get(windows.windows, id, nothing)
-        window === nothing && what != "status" && error("No plot window '$id': open it with the request `plot.open`")
-        if what == "status"
-            status = window === nothing ? (; state="absent", message="", failed=Tuple{String,String}[], failures=0) : window.status
-            fields = [field("state", "text", status.state), field("message", "text", status.message),
-                field("failed", "array", status.failed), field("failures", "scalar", status.failures)]
-        elseif what == "size"
-            fields = [field("width", "scalar", window.size[1]), field("height", "scalar", window.size[2])]
-        elseif what == "output"
-            ## A range counts messages from 1, as a read request gives it. A client that has none of
-            ## the messages of the current figure gets them from `start`, for a new viewer.
-            count = total(window)
-            first = clamp(range === nothing ? window.dropped : Base.first(range) - 1, window.dropped, count)
-            last = clamp(range === nothing ? count : Base.last(range), first, count)
-            messages = window.messages[first-window.dropped+1:last-window.dropped]
-            return (; kind="messages", revision=count, working=false, messages, range=first+1:last, total=count, start=window.start)
-        else
-            error("A plot window has no address '$address' to read")
-        end
-        return (; kind="structure", revision=get(windows.revisions, address, 0), working=false, total=length(fields), fields)
+# The status of the window, and the messages from the `from`th, counted from 0, of the opening
+# `opened` of the window. A client that has none of the messages of the current figure, or has
+# messages of another opening, as after a restart of the host, gets them from `start`, for a new viewer.
+function Base.read(target::ClientWindow, address::AbstractString; from::Integer=0, opened::Integer=-1, _...)
+    window = opened_window(target, address)
+    @lock target.windows.lock begin
+        count, status = total(window), window.status
+        first = opened != window.opened || from > count ? window.dropped : clamp(from, window.dropped, count)
+        messages = window.messages[first-window.dropped+1:end]
+        return (; kind="messages", revision=window.revision, working=false, window.opened, start=window.start,
+            range=first+1:count, total=count, messages, status...)
     end
 end
 
-function DataBrowserCore.write!(windows::PlotWindows, address::AbstractString, value)
-    id, what = parts(address)
-    window = @lock windows.lock get(windows.windows, id, nothing)
-    window === nothing && error("No plot window '$id': open it with the request `plot.open`")
-    if what == "confirmed"
+# A write of the client: `confirmed`, the number of messages that its viewer has applied; `input`,
+# a message of its viewer, such as the axis limits after a zoom; or `width` and `height`, the new
+# size of the window. A write can hold several of them. `confirmed` and `input` come with `opened`,
+# and a client that has not read the window since it opened again, as after a restart of the host,
+# changes nothing.
+function DataBrowserCore.write!(target::ClientWindow, address::AbstractString, value::AbstractDict)
+    windows, window = target.windows, opened_window(target, address)
+    current = get(value, "opened", -1) == window.opened
+    if current && haskey(value, "confirmed")
         @lock windows.lock begin
-            confirmed = clamp(Int(value) - window.dropped, 0, length(window.messages))
+            confirmed = clamp(Int(value["confirmed"]) - window.dropped, 0, length(window.messages))
             deleteat!(window.messages, 1:confirmed)
             window.dropped += confirmed
         end
         confirm!(windows, window)
-    elseif what == "input"
+    end
+    if current && haskey(value, "input")
         ## A message of a viewer whose figure was closed has nothing to change.
         screen = window.screen
-        screen === nothing || WgpuMakie.receive!(screen, Vector{UInt8}(value))
-    elseif what == "size"
-        @lock windows.lock window.size = size_of(value)
-        changed(windows, address; bump=true)
+        screen === nothing || WgpuMakie.receive!(screen, Vector{UInt8}(value["input"]))
+    end
+    if haskey(value, "width")
+        @lock windows.lock window.size = size_of(value["width"], value["height"])
         notify(window.wake)
-    else
-        error("A plot window has no address '$address' to write")
     end
     return nothing
 end
@@ -203,32 +202,26 @@ function confirm!(windows::PlotWindows, window::PlotWindow)
 end
 
 # The size that a client gives, in logical pixels.
-size_of(value) = (max(1, Int(value["width"])), max(1, Int(value["height"])))
+size_of(width, height) = (max(1, Int(width)), max(1, Int(height)))
 
-function DataBrowserCore.request(windows::PlotWindows, address::AbstractString, name::AbstractString, arguments)
-    id, _ = parts(address)
-    if name == "plot.open"
-        open!(windows, id, arguments["view"], size_of(arguments))
-    elseif name == "plot.close"
-        close!(windows, id)
-    else
-        error("A plot window has no request '$name'")
-    end
-    return nothing
-end
+# The place of the cache whose items stay in memory while the window shows them; see `shows!`.
+place(window::PlotWindow) = "view/$(window.view)/output in the window $(window.id)"
 
 # Show the view `view`, a `MakieView` or a `GraficoView`, in the window `id`: the figure of what
-# `output` gives for it. A window that is open starts again with a new figure.
-function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tuple{Int,Int})
+# `output` gives for it. A window that is open under the same id closes first. `tell` gets each
+# new revision of the window.
+function open!(windows::PlotWindows, id::String, view::String, size::Tuple{Int,Int}, tell)::PlotWindow
     workspace = windows.workspace
     haskey(views(workspace), view) || error("The workspace has no view '$view'")
     shows_figures(current_view(workspace, view), view)
 
-    ## The numbers of the messages go on from those of the window before, so that a late
-    ## confirmation of its messages drops none of the new ones.
-    window = PlotWindow(id, String(view), size, close!(windows, id))
-    @lock windows.lock windows.windows[id] = window
-    foreach(what -> changed(windows, "plot/$id/$what"; bump=what != "output"), ("status", "size", "output"))
+    window = PlotWindow(id, view, size, tell)
+    before = @lock windows.lock begin
+        before = get(windows.windows, id, nothing)
+        windows.windows[id] = window
+        before
+    end
+    before === nothing || close!(windows, before)
 
     ## The task draws on a default thread, so that the code of the plot does not hold up the
     ## messages of the clients. The windows make and change their figures one at a time, so a plot
@@ -250,15 +243,14 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         end
         clear!(windows, window)
         window.following === nothing || close(window.following)
-        ## A window opened again under the same id shows its own items.
-        @lock(windows.lock, haskey(windows.windows, id)) || shows!(workspace, "plot/$id", String[])
+        shows!(workspace, place(window), String[])
     end)
     ## The window reads the view again when its output changes: its items or one of its states.
     woken = [subscribe(_ -> notify(window.wake), workspace, "view/$view/output")]
     ## The window can close before it has its subscriptions.
     closed = @lock windows.lock (append!(window.subscriptions, woken); @atomic window.closed)
     closed && foreach(close, woken)
-    return nothing
+    return window
 end
 
 # A plot window shows the figure of a `MakieView` or a `GraficoView`.
@@ -268,15 +260,14 @@ shows_figures(declared, view::AbstractString) =
 
 first_line(error) = String(first(split(sprint(showerror, error), '\n')))
 
-# Give the window a new status, and tell the watchers of `plot/<id>/status`. `failed` holds the ids
-# of the items that failed.
+# Give the window a new status, and a new revision. `failed` holds the ids of the items that failed.
 function status!(windows::PlotWindows, window::PlotWindow, state::String; message="", failed=String[])
     workspace = windows.workspace
     explain(x) = (label(workspace, x), String(first(split(read(workspace, "view/$(window.view)/input/items"; path=[x]).message, '\n'))))
     status = (; state, message, failed=Tuple{String,String}[explain(x) for x in first(failed, 100)], failures=length(failed))
     status == window.status && return
     @lock windows.lock window.status = status
-    (@atomic window.closed) || changed(windows, "plot/$(window.id)/status"; bump=true)
+    changed(windows, window)
 end
 
 # Close the figure of the window, and drop its messages.
@@ -346,7 +337,7 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     follow!(workspace, window, isempty(found.files) ? "" : only(found.files))
     window.read_at = (at[1], stamp(workspace, window)[2:3]...)
     ## The data of the items of the plot stays in the cache while the window shows them.
-    shows!(workspace, "plot/$id", [found.drawn; found.waiting])
+    shows!(workspace, place(window), [found.drawn; found.waiting])
     offer!(workspace, window, viewed, found.labels)
     clear!(windows, window)
     found.figure === nothing && return status!(windows, window, isempty(found.waiting) ? "no plot" : "loading"; found.failed)
@@ -374,7 +365,7 @@ function display!(windows::PlotWindows, window::PlotWindow, figure)::WgpuMakie.S
     return WgpuMakie.display_in_client(figure; size=window.shown) do bytes
         ## A figure that was replaced sends nothing more.
         added = @lock windows.lock window.start == start && !(@atomic window.closed) && (push!(window.messages, bytes); true)
-        added && changed(windows, "plot/$(window.id)/output")
+        added && changed(windows, window)
     end
 end
 
@@ -455,25 +446,23 @@ function offer!(workspace, window::PlotWindow, ::MakieView, labels::Vector{Strin
 end
 offer!(workspace, window::PlotWindow, ::GraficoView, labels::Vector{String}) = nothing
 
-# Close the window `id`, if it is open, and give the number of messages that it had. Its task then
-# closes its figure.
-function close!(windows::PlotWindows, id::String)::Int
-    window = @lock windows.lock pop!(windows.windows, id, nothing)
-    window === nothing && return 0
-    subscriptions, count = @lock windows.lock begin
+# Close `window`, unless it closed already. Its task then closes its figure.
+function close!(windows::PlotWindows, window::PlotWindow)
+    subscriptions = @lock windows.lock begin
+        (@atomic window.closed) && return nothing
         @atomic window.closed = true
-        copy(window.subscriptions), total(window)
+        get(windows.windows, window.id, nothing) === window && delete!(windows.windows, window.id)
+        copy(window.subscriptions)
     end
     foreach(close, subscriptions)
     notify(window.wake)
-    changed(windows, "plot/$id/status"; bump=true)
-    return count
+    return nothing
 end
 
 # Close every window, as the server closes, and end the task that follows the code.
 function Base.close(windows::PlotWindows)
     windows.closed[] = true
-    foreach(id -> close!(windows, id), @lock(windows.lock, collect(keys(windows.windows))))
+    foreach(window -> close!(windows, window), @lock(windows.lock, collect(values(windows.windows))))
     @lock CODE_CHANGED notify(CODE_CHANGED)
     return nothing
 end

@@ -877,11 +877,11 @@ their own language, and a Julia client gets the output itself.
 
 ### 7.3 Makie and other clients
 
-When output has a Makie figure, the host keeps it for that window and sends the messages of
-WgpuMakie, as it does today for a `MakieView` or a `GraficoView`. The viewer of WgpuMakie in DBLive draws the figure and
-handles zooming and panning itself. Plot windows keep these messages, and only the source of the
-figure changes: a `read`. A view whose output is a figure, or has one under `figure`,
-needs no mod: DBLive shows the figure. A Julia client shows it in its own Makie backend.
+Any view whose output is a Makie figure, or has one under `figure`, is shown as a plot window shows
+a `MakieView`: the window follows `view/<id>/output` under an id of its own, the host keeps a
+figure for that window and sends it the messages of WgpuMakie, and the viewer of WgpuMakie in
+DBLive draws the figure and handles zooming and panning itself. Such a view needs no mod. A Julia
+client shows the figure in its own Makie backend.
 
 Each client finds its renderer by the name of the view type, so any client can draw any view. A
 terminal could draw the lines of a tree as text, and a Makie client could draw the pieces of a signal
@@ -918,7 +918,7 @@ DBLive. Signing in to the site happens in the web view, whose profile keeps it.
 | --- | --- | --- |
 | DataBrowserAPI | `AbstractDataView` and its default method | `kind`, `cast`, `ViewInput`, `FixedItems`, `SelectedItems`, `Link`, `Computed`, `SelectionOutput`, `ViewOutput` |
 | Core | `output` methods for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; the address for data; `workspace[input]`, and `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input; the fields `items` and `selection` of `TableView`, and `items` of the other views that show data; `expanded` of `SmartView`, which its `StructureView` keeps instead |
-| the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any output | `plot.open` for the id of a view: a plot window now opens for a figure |
+| the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any output | |
 | DataBrowserPlots and Grafico | the state `mime` of `MakieView` and `GraficoView`; `results` | the state field `plots` |
 | DBLive | `view` with its functions, for module and page mods; `export` and `commands` of a mod; extensions for other web apps; a picker for data views and one for conditions | `display`, `fits`, `as` and the empty read that tries out each value; the limit of 20 items, because `SmartView` reads them in pages |
 
@@ -1035,7 +1035,7 @@ These smaller variants of the proposed model were also considered:
    ```
 
    A view drawn by the host is one Julia function, but every interaction that changes it waits for
-   the host, and each window needs a figure of its own in the host (the addresses `plot/<id>`). A
+   the host, and each window needs a figure of its own in the host. A
    view drawn by the client answers at once, but its author writes it in the client's language, for
    each client, and the host has to send it its values in a form that client reads. Neither fits
    every view: an I–V plot with fits wants Julia, a table of a million rows wants to scroll in the

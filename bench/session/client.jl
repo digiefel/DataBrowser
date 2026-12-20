@@ -49,16 +49,22 @@ function Client(address::String)
 end
 send(client::Client, message) = HTTP.WebSockets.send(client.socket, MsgPack.pack(message))
 next_id(client::Client) = @lock client.changed (client.count[] += 1)
-function subscribe(client::Client, address)
+# A subscription, read or write with `window` reaches that window of the client, such as a plot
+# window, which the subscription opens with the values of `part`, such as its size. The revisions of
+# a window are kept under the address and the id of the window.
+followed(address, window) = window === nothing ? address : "$address $window"
+function subscribe(client::Client, address; window=nothing, part...)
     id = next_id(client)
-    @lock client.changed client.subscribed[id] = address
-    send(client, Dict("op" => "subscribe", "id" => id, "address" => address))
-    @lock client.changed while !haskey(client.revisions, address)
+    @lock client.changed client.subscribed[id] = followed(address, window)
+    send(client, Dict("op" => "subscribe", "id" => id, "address" => address, "window" => window,
+        "part" => Dict{String,Any}(String(k) => v for (k, v) in part)))
+    @lock client.changed while !haskey(client.revisions, followed(address, window))
         wait(client.changed)
     end
 end
-revision(client::Client, address) = @lock client.changed get(client.revisions, address, -1)
-write!(client::Client, address, value) = send(client, Dict("op" => "write", "address" => address, "value" => value))
+revision(client::Client, address; window=nothing) = @lock client.changed get(client.revisions, followed(address, window), -1)
+write!(client::Client, address, value; window=nothing) =
+    send(client, Dict("op" => "write", "address" => address, "value" => value, "window" => window))
 
 function ask(client::Client, message)
     id = next_id(client)
@@ -73,8 +79,9 @@ function ask(client::Client, message)
     get(reply, "op", nothing) == "error" && error("$(message): $(reply["message"])")
     return reply
 end
-Base.read(client::Client, address::String; asked...) =
-    ask(client, Dict{String,Any}("op" => "read", "address" => address, "part" => Dict{String,Any}(String(k) => v for (k, v) in asked)))
+Base.read(client::Client, address::String; window=nothing, asked...) =
+    ask(client, Dict{String,Any}("op" => "read", "address" => address, "window" => window,
+        "part" => Dict{String,Any}(String(k) => v for (k, v) in asked)))
 request(client::Client, address, name, arguments) =
     ask(client, Dict{String,Any}("op" => "request", "address" => address, "name" => name, "arguments" => arguments))
 table(reply) = Arrow.Table(reply["table"])
@@ -83,10 +90,10 @@ table(reply) = Arrow.Table(reply["table"])
 Wait for a revision of `address` after `before`, as a window does before it reads again; `false`
 after `timeout` seconds.
 """
-function newer(client::Client, address, before; timeout=600)
+function newer(client::Client, address, before; timeout=600, window=nothing)
     late = Timer(_ -> (@lock client.changed notify(client.changed)), timeout)
     stop = time() + timeout
-    @lock client.changed while get(client.revisions, address, -1) <= before
+    @lock client.changed while get(client.revisions, followed(address, window), -1) <= before
         time() >= stop && return false
         wait(client.changed)
     end
