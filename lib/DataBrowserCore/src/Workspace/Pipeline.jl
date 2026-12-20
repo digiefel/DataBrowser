@@ -176,8 +176,10 @@ function read_source!(workspace::Workspace, opened::OpenSource, ids::Vector{Stri
         isequal(catalog.source_ids[x], ids) || (catalog.source_ids[x] = ids)
         catalog.fingerprint[x] = stable_hash(join(ids, '\n'))
     end
-    catalog.value[x] == NO_ITEM && row!(catalog, x, NO_ITEM, label(opened.source))
-    push!(workspace.changed, x)
+    ## The row of the source changes only with its label; a new read, or one that runs again, changes
+    ## its state, which marks it changed (see `set_state!`). So a reopen that finds the same ids
+    ## writes no row of the source to `catalog.duckdb`.
+    catalog.value[x] == NO_ITEM && (row!(catalog, x, NO_ITEM, label(opened.source)); push!(workspace.changed, x))
     catalog.read[x] == NO_COMPUTATION ? add_read!(workspace, x) : at == catalog.fingerprint[x] || mark_stale!(workspace, catalog.read[x])
     ## It runs before the reads queued earlier, which the queue takes last in first out, so that
     ## the source items show under the group of the source as soon as they arrive.
