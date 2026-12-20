@@ -495,13 +495,19 @@ end
 # read back with `StructUtils.make` and the type the value had.
 
 """The saved form of one metadata value, which a DuckDB column of [`_saved_sql`](@ref) holds."""
-function _saved(value)
-    lowered = StructUtils.lower(value)
-    lowered isa Symbol && return String(lowered)
-    lowered isa Union{Missing,Nothing,Bool,Integer,AbstractFloat,AbstractString,Date,DateTime} && return lowered
-    lowered isa Union{AbstractVector,Tuple} && return [_saved(element) for element in lowered]
-    lowered isa AbstractDict && isconcretetype(valtype(lowered)) &&
-        return Dict(_saved(key) => _saved(element) for (key, element) in lowered)
+_saved(value) = _saved_lowered(StructUtils.lower(value))
+
+_saved_lowered(lowered::Symbol)::String = String(lowered)
+_saved_lowered(lowered::Union{Missing,Nothing,Bool,Integer,AbstractFloat,AbstractString,Date,DateTime}) = lowered
+_saved_lowered(lowered::Union{AbstractVector,Tuple})::Vector = [_saved(element) for element in lowered]
+## A dictionary whose values have one type is a DuckDB map; any other is saved as a struct.
+_saved_lowered(lowered::AbstractDict) = _saved_dict(lowered, Val(isconcretetype(valtype(lowered))))
+_saved_dict(lowered::AbstractDict, ::Val{true})::Dict = Dict(_saved(key) => _saved(element) for (key, element) in lowered)
+_saved_dict(lowered::AbstractDict, ::Val{false})::NamedTuple = _saved_fields(lowered)
+_saved_lowered(lowered)::NamedTuple = _saved_fields(lowered)
+
+# The saved form of a struct: the named tuple of the saved forms of its fields.
+function _saved_fields(lowered)::NamedTuple
     fields = StructUtils.make(OrderedDict{Symbol,Any}, lowered)
     return NamedTuple{Tuple(keys(fields))}(Tuple(_saved(field) for field in values(fields)))
 end
@@ -511,62 +517,80 @@ The DuckDB column type that holds the saved form `saved`, or `nothing` when a pa
 type: an empty vector or dictionary, a vector or dictionary that holds values of different column
 types, a struct without fields, or a field that is `nothing`.
 """
-function _saved_sql(saved)::Union{Nothing,String}
-    saved isa Bool && return "BOOLEAN"
-    saved isa Integer && return "BIGINT"
-    saved isa AbstractFloat && return "DOUBLE"
-    saved isa AbstractString && return "VARCHAR"
-    saved isa Date && return "DATE"
-    saved isa DateTime && return "TIMESTAMP"
-    ## One type for all the elements, or for all the keys and all the values; a missing element is
-    ## a `NULL` of any type.
-    one_type(parts) = (types = unique(_saved_sql(x) for x in parts if !ismissing(x)); length(types) == 1 ? only(types) : nothing)
-    if saved isa AbstractVector
-        type = one_type(saved)
-        return type === nothing ? nothing : type * "[]"
-    end
-    if saved isa AbstractDict
-        key, value = one_type(keys(saved)), one_type(values(saved))
-        return key === nothing || value === nothing ? nothing : "MAP($key, $value)"
-    end
-    if saved isa NamedTuple
-        fields = map(_saved_sql, values(saved))
-        (isempty(fields) || any(isnothing, fields)) && return nothing
-        return "STRUCT(" * join(["$(_quote_identifier(String(name))) $field" for (name, field) in zip(keys(saved), fields)], ", ") * ")"
-    end
-    return nothing
+_saved_sql(_)::Nothing = nothing
+_saved_sql(::Bool)::String = "BOOLEAN"
+_saved_sql(::Integer)::String = "BIGINT"
+_saved_sql(::AbstractFloat)::String = "DOUBLE"
+_saved_sql(::AbstractString)::String = "VARCHAR"
+_saved_sql(::Date)::String = "DATE"
+_saved_sql(::DateTime)::String = "TIMESTAMP"
+
+function _saved_sql(saved::AbstractVector)::Union{Nothing,String}
+    type = _one_sql(saved)
+    return type === nothing ? nothing : type * "[]"
+end
+
+function _saved_sql(saved::AbstractDict)::Union{Nothing,String}
+    key, value = _one_sql(keys(saved)), _one_sql(values(saved))
+    return key === nothing || value === nothing ? nothing : "MAP($key, $value)"
+end
+
+function _saved_sql(saved::NamedTuple)::Union{Nothing,String}
+    fields = map(_saved_sql, values(saved))
+    (isempty(fields) || any(isnothing, fields)) && return nothing
+    return "STRUCT(" * join(["$(_quote_identifier(String(name))) $field" for (name, field) in zip(keys(saved), fields)], ", ") * ")"
+end
+
+# The one column type of all the saved forms `parts`, or `nothing` when they have none or several;
+# a missing element is a `NULL` of any type.
+function _one_sql(parts)::Union{Nothing,String}
+    types = unique(_saved_sql(x) for x in parts if !ismissing(x))
+    return length(types) == 1 ? only(types) : nothing
 end
 
 """
 Write the saved form as DuckDB text that a cast to its column type reads, for a column that holds
 a list, a `STRUCT` or a `MAP`, which the appender cannot write.
 """
-function _saved_text(io::IO, saved)::Nothing
-    if saved === missing || saved === nothing
-        print(io, "NULL")
-    elseif saved isa Union{Bool,Integer}
-        print(io, saved)
-    elseif saved isa AbstractFloat
-        print(io, isnan(saved) ? "nan" : isinf(saved) ? (saved > 0 ? "inf" : "-inf") : Float64(saved))
-    elseif saved isa Union{AbstractString,Date,DateTime}
-        print(io, '\'')
-        foreach(c -> (c in ('\\', '\'') && print(io, '\\'); print(io, c)), string(saved))
-        print(io, '\'')
-    else
-        dict = saved isa AbstractVector ? nothing : saved isa AbstractDict ? saved : pairs(saved)
-        print(io, dict === nothing ? '[' : '{')
-        for (i, element) in enumerate(something(dict, saved))
-            i == 1 || print(io, ", ")
-            if dict === nothing
-                _saved_text(io, element)
-            elseif saved isa AbstractDict
-                _saved_text(io, first(element)); print(io, '='); _saved_text(io, last(element))
-            else
-                print(io, _quote_identifier(String(first(element))), ": "); _saved_text(io, last(element))
-            end
-        end
-        print(io, dict === nothing ? ']' : '}')
+_saved_text(io::IO, ::Union{Missing,Nothing})::Nothing = print(io, "NULL")
+_saved_text(io::IO, saved::Union{Bool,Integer})::Nothing = print(io, saved)
+_saved_text(io::IO, saved::AbstractFloat)::Nothing =
+    print(io, isnan(saved) ? "nan" : isinf(saved) ? (saved > 0 ? "inf" : "-inf") : Float64(saved))
+
+function _saved_text(io::IO, saved::Union{AbstractString,Date,DateTime})::Nothing
+    print(io, '\'')
+    foreach(c -> (c in ('\\', '\'') && print(io, '\\'); print(io, c)), string(saved))
+    print(io, '\'')
+    return nothing
+end
+
+function _saved_text(io::IO, saved::AbstractVector)::Nothing
+    print(io, '[')
+    for (i, element) in enumerate(saved)
+        i == 1 || print(io, ", ")
+        _saved_text(io, element)
     end
+    print(io, ']')
+    return nothing
+end
+
+function _saved_text(io::IO, saved::AbstractDict)::Nothing
+    print(io, '{')
+    for (i, (key, element)) in enumerate(saved)
+        i == 1 || print(io, ", ")
+        _saved_text(io, key); print(io, '='); _saved_text(io, element)
+    end
+    print(io, '}')
+    return nothing
+end
+
+function _saved_text(io::IO, saved::NamedTuple)::Nothing
+    print(io, '{')
+    for (i, (name, field)) in enumerate(pairs(saved))
+        i == 1 || print(io, ", ")
+        print(io, _quote_identifier(String(name)), ": "); _saved_text(io, field)
+    end
+    print(io, '}')
     return nothing
 end
 
@@ -785,7 +809,8 @@ function _cells!(dicts::Vector{Dict{Symbol,Any}}, cells::AbstractVector, type::T
 end
 
 """The metadata value of type `T` whose saved form is `saved`, as [`_saved`](@ref) gives it."""
-_rebuilt(::Type{T}, saved) where {T} = saved isa T ? saved : StructUtils.make(T, saved)
+_rebuilt(::Type{T}, saved) where {T} = StructUtils.make(T, saved)
+_rebuilt(::Type{T}, saved::T) where {T} = saved
 
 """
 A metadata table: one row per entity, under a key of one or more columns given as a tuple, and one
@@ -1620,12 +1645,13 @@ function _flush_due(writer::Writer, now::Float64)::Bool
 end
 
 """
-    set_write_limits!(store::DuckDBStore, limits::WriteLimits) -> WriteLimits
+    set_write_limits!(store, limits::WriteLimits) -> WriteLimits
 
 Write the changes that wait in memory for the file of `store` by `limits` from now on, for every
-store of the same file.
+store of the same file. A store that keeps no changes waiting for a file, as a `MemoryCache`, has
+no use for them.
 """
-function set_write_limits! end
+set_write_limits!(::DataBrowserAPI.AbstractStore, limits::WriteLimits)::WriteLimits = limits
 
 # Write the changes `taken`, which the writer took from `store`.
 _flush!(store::AbstractDatabaseStore, taken::Queue)::Nothing = _flush_to_db!(store, Dict(taken))
@@ -2222,6 +2248,11 @@ end
 
 # Lifecycle
 
+# Close the connections that a store of a database table opened for itself, besides those of its
+# writer.
+_close_connections!(::AbstractDatabaseStore)::Nothing = nothing
+_close_connections!(store::TabularFamilyStore)::Nothing = foreach(DBInterface.close!, store.append_connections)
+
 """
     close!(writer)
 
@@ -2238,9 +2269,7 @@ function close!(writer::Writer)::Nothing
         error isa TaskFailedException || rethrow()
     end
     try
-        for store in writer.stores
-            store isa TabularFamilyStore && foreach(DBInterface.close!, store.append_connections)
-        end
+        foreach(_close_connections!, writer.stores)
     finally
         ## A read that holds a connection ends first; the next one finds the store closed.
         close(writer.readers)
