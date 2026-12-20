@@ -108,12 +108,12 @@ function signature(workspace::Workspace, c::ComputationKey)::Type
         value = catalog.computation[c]
         return catalog.signatures[(EVALUATE, c.index, Int32(0))] = Tuple{typeof(value.f),map(x -> argument_type(workspace, taken(workspace, c, x)), value.args)...}
     end
-    item = catalog.source_item[catalog.target[c]]
+    x = catalog.target[c]
     key = code_key(workspace, c)
     return get!(catalog.signatures, key) do
         T = key[2]
         P, V = typeof(workspace.project), catalog.process_methods[T].T
-        kind == READ && return Tuple{typeof(read),P,typeof(source_of(workspace, catalog.target[c])),item isa Vector{String} ? Vector{AbstractDataSourceItem} : V}
+        kind == READ && return Tuple{typeof(read),P,typeof(source_of(workspace, x)),is_source(catalog, x) ? Vector{AbstractDataSourceItem} : V}
         kind == PROCESS ? Tuple{typeof(process),P,V} : kind == GROUP ? Tuple{typeof(process),P,V,Members{catalog.process_methods[T].member_type}} :
             Tuple{typeof(process),P,V,Any}
     end
@@ -126,7 +126,7 @@ function code_key(workspace::Workspace, c::ComputationKey)::Tuple{UInt8,Int32,In
     catalog, kind = workspace.catalog, workspace.catalog.kind[c]
     kind == READ || return (kind, catalog.type_number[catalog.argument[c]], Int32(0))
     x = catalog.target[c]
-    return (kind, type_number!(workspace, source_item_type(catalog.source_item[x])), catalog.owner[x].index)
+    return (kind, type_number!(workspace, read_type(catalog, x)), catalog.owner[x].index)
 end
 
 # The code keys of the lists of `catalog.lmdb` that hold the computation `c`, for `confirm_code!`:
@@ -334,8 +334,7 @@ struct Reported
 end
 function Reported(workspace::Workspace, x::IdKey)
     catalog = workspace.catalog
-    item = catalog.source_item[x]
-    return Reported(source_of(workspace, x), item, catalog.ids[x], source_item_revision(catalog.ids[x], catalog.fingerprint[x]))
+    return Reported(source_of(workspace, x), catalog.source_item_type[x], catalog.ids[x], source_item_revision(catalog.ids[x], catalog.fingerprint[x]))
 end
 
 """
@@ -959,7 +958,7 @@ function public(workspace::Workspace, c::ComputationKey)::Computation
     kind in (EVALUATE, ASSIGNED) && return public(workspace, catalog.computation[c])
     ## A read takes its source item by its id, or for the source, the ids of its source items: the
     ## workspace gets them from their stores or their sources when the read runs.
-    kind == READ && return Computation(read, project, source_of(workspace, x), catalog.source_item[x] isa Vector{String} ? catalog.source_item[x] : catalog.ids[x])
+    kind == READ && return Computation(read, project, source_of(workspace, x), is_source(catalog, x) ? catalog.source_ids[x] : catalog.ids[x])
     value = public(workspace, catalog.argument[c])
     kind == PROCESS && return Computation(process, project, value)
     kind == GROUP && return Computation(process, project, value, MemberValues{catalog.group_members[c].T}(catalog.ids[x]))

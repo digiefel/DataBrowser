@@ -128,7 +128,7 @@ function upsert_source_item!(workspace::Workspace, opened::OpenSource, source_it
     push!(opened.reported, x.index)
     push!(opened.seen, x.index)
     ## The catalog keeps the type of the source item; `watch!` wrote the source item to its store.
-    catalog.source_item[x] = typeof(source_item)
+    catalog.source_item_type[x] = typeof(source_item)
     catalog.owner[x] == opened.idkey || (catalog.owner[x] = opened.idkey)
     c = catalog.read[x]
     ## The computations that lost this source item can run again: its store has it now. The read
@@ -172,8 +172,8 @@ function read_source!(workspace::Workspace, opened::OpenSource, ids::Vector{Stri
     ## ids are not written again, so that `catalog.lmdb` does not save them again. The list that the
     ## catalog has already keeps its fingerprint.
     at = catalog.fingerprint[x]
-    if ids !== catalog.source_item[x] || at == 0
-        isequal(catalog.source_item[x], ids) || (catalog.source_item[x] = ids)
+    if ids !== catalog.source_ids[x] || at == 0
+        isequal(catalog.source_ids[x], ids) || (catalog.source_ids[x] = ids)
         catalog.fingerprint[x] = stable_hash(join(ids, '\n'))
     end
     catalog.value[x] == NO_ITEM && row!(catalog, x, NO_ITEM, label(opened.source))
@@ -201,7 +201,8 @@ function remove_source_item!(workspace::Workspace, read_id::AbstractString)::Not
     (isnone(x) || c == NO_COMPUTATION) && return nothing
     delete_pipeline_tree!(workspace, c)
     catalog.read[x] = NO_COMPUTATION
-    catalog.source_item[x] = nothing
+    catalog.source_item_type[x] = Nothing
+    isempty(catalog.source_ids[x]) || (catalog.source_ids[x] = NO_IDS)
     catalog.owner[x] = NO_ID
     filed!(workspace, x)
     ## The group processes that take it no longer take its read.
@@ -239,7 +240,7 @@ function upsert_batch!(workspace::Workspace, opened::OpenSource, upserts::Abstra
         ids = String[catalog.ids[x] for x in moved if catalog.owner[x] == other.idkey]
         isempty(ids) && continue
         foreach(x -> remove_source_item!(workspace, x), ids)
-        read_source!(workspace, other, setdiff(something(catalog.source_item[other.idkey], String[]), ids))
+        read_source!(workspace, other, setdiff(catalog.source_ids[other.idkey], ids))
     end
     foreach(source_item -> upsert_source_item!(workspace, opened, source_item), taken)
     ## The list of the source misses its new source items until `apply!` ends the batch, and
@@ -287,7 +288,7 @@ function apply!(workspace::Workspace, opened::OpenSource, changes::SourceChanges
     ## a million ids again would hold the bookkeeper for a large part of a second.
     ## TODO(scale): a change still makes the read of the source go over every source item, so each
     ## added file costs the time of all of them; this needs an incremental design.
-    ids = something(catalog.source_item[opened.idkey], String[])
+    ids = catalog.source_ids[opened.idkey]
     if opened.added || !isempty(removals) || !isempty(gone)
         ids = union(setdiff(ids, removals, gone), upserted, upserts)
     end
@@ -920,17 +921,19 @@ function unreplaced(catalog::Catalog, c::ComputationKey, x::IdKey)::Bool
     return true
 end
 
-# The type of what the read of an id key takes, from its cell of `catalog.source_item`: the type of
-# its source item, or for a source, the vector of the ids of its source items.
-source_item_type(item) = item isa Type ? item : typeof(item)
+# Whether the id key `x` is that of a source, whose read takes all its source items.
+is_source(catalog::Catalog, x::IdKey)::Bool = !isnone(x) && catalog.owner[x] == x
+
+# The type of what the read of the id key `x` takes, by which its code is listed: the type of its
+# source item, or for a source, the vector of the ids of its source items.
+read_type(catalog::Catalog, x::IdKey)::Type = is_source(catalog, x) ? Vector{String} : catalog.source_item_type[x]
 
 # What the read of `x` takes, as a worker gets it (see `Reported`): its source item, or for the
 # source, the vector of its source items.
 function read_item(workspace::Workspace, x::IdKey)
     catalog = workspace.catalog
-    item = catalog.source_item[x]
-    item isa Vector{String} || return Reported(workspace, x)
-    return Reported[Reported(workspace, catalog.ids[y]) for y in item]
+    is_source(catalog, x) || return Reported(workspace, x)
+    return Reported[Reported(workspace, catalog.ids[y]) for y in catalog.source_ids[x]]
 end
 
 # the keys of the ids of which `c` gives a version: those of its values that are in no conflict
@@ -967,8 +970,8 @@ function sync_item_row!(workspace::Workspace, x::IdKey)::Nothing
     catalog.value[x] = v
     ## Before its read has a result, a source item, or the source, has the label that the source
     ## gives it, which `read!` gave a source item; an item with a value has the label of the value.
-    item = catalog.source_item[x]
-    v == NO_ITEM && !(item isa Type) && row!(catalog, x, NO_ITEM, item isa AbstractDataSource ? label(item) : catalog.ids[x])
+    v == NO_ITEM && catalog.source_item_type[x] === Nothing &&
+        row!(catalog, x, NO_ITEM, is_source(catalog, x) ? label(source_of(workspace, x)) : catalog.ids[x])
     type = v == NO_ITEM ? Any : catalog.value_type[v]
     ## The rows of the members of a group hold its kind (see `placement`).
     haskey(catalog.members, x) && group_kind(workspace, type) != group_kind(workspace, catalog.type[x]) &&

@@ -163,7 +163,7 @@ DataBrowserAPI.kind(::Type{TreeView}) = :tree
 function shelf(catalog::Catalog, x::IdKey)::Symbol
     c = catalog.read[x]
     (c != NO_COMPUTATION && catalog.state[c] != REMOVED && catalog.versions.latest[x] == c && catalog.outputs[c] < 0 &&
-        catalog.source_item[x] isa Type) ||
+        catalog.source_item_type[x] !== Nothing) ||
         return :tree
     return catalog.state[c] == ERRORED ? :failed : :inbox
 end

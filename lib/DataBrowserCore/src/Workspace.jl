@@ -150,7 +150,8 @@ function Catalog()
     ## Each field by its name, so that the fields of `Catalog` can come in any order.
     fields = (;
         ids=IdTable(Dict{String,IdKey}(), column(String, "", IdKey, items), ReentrantLock(), IdKey[], nothing),
-        source_item=column(Any, nothing, IdKey, items),
+        source_item_type=column(Type, Nothing, IdKey, items),
+        source_ids=column(Vector{String}, NO_IDS, IdKey, items),
         fingerprint=column(UInt64, UInt64(0), IdKey, items),
         owner=column(IdKey, NO_ID, IdKey, items),
         kind=column(UInt8, 0x00, ComputationKey, computations),

@@ -1032,7 +1032,7 @@ function set_state!(workspace::Workspace, c::ComputationKey, state::State)::Noth
         ## `c` leaves the counts of the type that it was counted under, and joins those of the type
         ## that it takes now: the type of its source item, or of the value that it takes.
         argument = catalog.argument[c]
-        catalog.tally[c] = state == REMOVED ? Int32(0) : catalog.kind[c] == READ ? type_number!(workspace, source_item_type(catalog.source_item[catalog.target[c]])) :
+        catalog.tally[c] = state == REMOVED ? Int32(0) : catalog.kind[c] == READ ? type_number!(workspace, read_type(catalog, catalog.target[c])) :
             argument == NO_ITEM ? Int32(0) : catalog.type_number[argument]
     end
     count_state!(catalog, c, state, 1)
