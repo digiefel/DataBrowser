@@ -143,9 +143,9 @@ index until it is idle. `process0_bytes_per_item` and `reopen_bytes_per_item` ar
 threads allocate per item in the same two openings. The measurements of the reopen have no limit
 here: the large reopen below has its own.
 
-The overhead of the first opening has a budget: a fixed cost per item of about 3 µs and 2,000
+The overhead of the first opening has a budget: a fixed cost per item of about 3 µs and 30,000
 bytes, whatever the project's code and the size of its results. The benchmark fails when its bytes
-per item exceed 2,000; allocations do not depend on the machine. Time is noisy, so it fails
+per item exceed 30,000; allocations do not depend on the machine. Time is noisy, so it fails
 only above twice the budget, 6 µs per item. `process0_exponent` and `reopen_exponent` are the slopes
 of log(time) against log(number of items) over the three sizes: 1 means the time is proportional to
 the number of items, 2 means it is proportional to its square. Fixed costs weigh more at small

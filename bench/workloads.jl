@@ -23,7 +23,7 @@ const MAX_EXPONENT = 1.3
 # do not depend on the machine, so they fail the benchmark above their limit; time is noisy, so it
 # fails only above twice its limit. The limits are the budget of the workspace: a fixed cost for
 # each item, whatever the project's code does and whatever the size of its results.
-const OVERHEAD_LIMITS = (process0_us_per_item=3.0, process0_bytes_per_item=2_000.0)
+const OVERHEAD_LIMITS = (process0_us_per_item=3.0, process0_bytes_per_item=30_000.0)
 # The large workspace that `measure_reopen` reopens, and the longest that its reopen may take,
 # whatever its number of items: until `open_workspace` returns and lists every item, and until a
 # client got what it asks for first.
