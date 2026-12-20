@@ -123,8 +123,12 @@ export interface Runtime {
   subscribe(address: string, f: (revision: number) => unknown): () => void
   /** Ask for a part of the value at `address`. */
   read(address: string, part?: Part): Promise<Reply>
-  /** Make a new revision of `address` with `value`. Nothing waits for the host. */
-  write(address: string, value: unknown): void
+  /**
+   * Make a new revision of `address` with `value`. The promise gives the message of the host when it
+   * refuses the value, such as a setting that is no size, and `undefined` once it has it. A view
+   * that ignores the promise does not wait for the host.
+   */
+  write(address: string, value: unknown): Promise<string | undefined>
   /** Ask the host that owns `address` to do what `name` names, such as `terminal.start`, and give its result. */
   request(address: string, name: string, args?: Record<string, unknown>): Promise<any>
 }
@@ -140,6 +144,9 @@ export function connect(url: string): Runtime {
   // Each subscription, read and request without a reply, by its number: its message, and the
   // function that takes each answer.
   const open = new Map<number, { message: Uint8Array<ArrayBuffer>; answer: (reply: any) => void }>()
+  // Each write without an answer, by its number. A write made while the host is away is lost, so
+  // it is not sent again.
+  const writes = new Map<number, (refused: string | undefined) => void>()
   // The parts of each answer that is still arriving, by the same number.
   const parts = new Map<number, Uint8Array[]>()
 
@@ -168,6 +175,8 @@ export function connect(url: string): Runtime {
     socket.binaryType = 'arraybuffer'
     socket.onopen = () => {
       parts.clear()
+      for (const settle of writes.values()) settle('The connection to the host closed before it answered')
+      writes.clear()
       for (const { message } of open.values()) socket.send(message)
     }
     socket.onmessage = ({ data }) => {
@@ -186,7 +195,12 @@ export function connect(url: string): Runtime {
           at += part.length
         }
       }
-      open.get(id)?.answer(unpack(bytes))
+      const reply = unpack(bytes) as any
+      const written = writes.get(id)
+      if (written) {
+        writes.delete(id)
+        written(reply?.op === 'error' ? String(reply.message) : undefined)
+      } else open.get(id)?.answer(reply)
     }
     socket.onclose = () => setTimeout(join, 200)
   }
@@ -221,7 +235,12 @@ export function connect(url: string): Runtime {
     read: async (address, part = {}) => decode(await ask({ op: 'read', address, part })),
     // TODO: a write made while the host or the desktop app is away is lost.
     // TODO: keep the capabilities of the `hello` reply, so that a view can disable what the host lacks.
-    write: (address, value) => send(pack({ op: 'write', address, value }, { ignoreUndefined: true })),
+    write: (address, value) =>
+      new Promise(settle => {
+        const id = ++count
+        writes.set(id, settle)
+        send(pack({ op: 'write', address, value, id }, { ignoreUndefined: true }))
+      }),
     request: async (address, name, args = {}) => (await ask({ op: 'request', address, name, arguments: args })).result,
   }
 }

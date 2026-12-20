@@ -2,7 +2,7 @@
 // as lines, one for each item at one place of the tree, so the renderer holds only the lines on
 // screen. The host also sorts and filters the tree, by the states that the header writes.
 //
-//     [Filter   ] [Group by: wafer] [Sort: label]      ← the words of the state filter, groupby and sort
+//     [Filter   ] [Group by: wafer] [Sort: label]      ← the states search, groupby and sort
 //     (check ✕) (2 ≤ pulse ≤ 5 ✓) + Filter    ← the other parts of the state filter: shown, hidden ✕ or alone ✓
 //     ▾ samples              4
 //         a                  ●
@@ -215,7 +215,7 @@ export default renderer('tree', (el, rt, view) => {
       if (!found) return undefined
       first = rows[0]
       shown = found.items.toArray().map(toLine)
-      empty.hidden = found.total > 0 || !filter
+      empty.hidden = found.total > 0 || !(filter || field.value.trim())
       lines.style.top = `${first * LINE_HEIGHT}px`
       place(lines, shown, first).forEach((div, i) => {
         div.classList.toggle('selected', chosen.has(shown[i].id))
@@ -242,20 +242,23 @@ export default renderer('tree', (el, rt, view) => {
     draw()
   }
 
-  // Write the words, the tags and the conditions to the view's state. The groups collapsed under the earlier
-  // filters open again under the new ones.
-  const writeFilters = () => {
-    filter = writeFilter({ words: field.value, tags, conditions }, keys)
-    rt.write(view.state.filter, filter)
+  // The groups collapsed under the earlier filters open again under the new ones.
+  const filtered = () => {
     if (collapsed.length) rt.write(view.state.collapsed, (collapsed = []))
-    drawFilters()
     draw()
   }
-  // The text filter reaches the host once the typing pauses.
+  // Write the tags and the conditions to the view's state.
+  const writeFilters = () => {
+    filter = writeFilter({ tags, conditions }, keys)
+    rt.write(view.state.filter, filter)
+    drawFilters()
+    filtered()
+  }
+  // The words of the text field reach the state search once the typing pauses.
   let pausing = 0
   field.oninput = () => {
     clearTimeout(pausing)
-    pausing = window.setTimeout(writeFilters, 150)
+    pausing = window.setTimeout(() => (rt.write(view.state.search, field.value), filtered()), 150)
   }
 
   // The Sort button shows the state sort. Its menu holds the text of the SQL ORDER BY, which Enter
@@ -505,10 +508,13 @@ export default renderer('tree', (el, rt, view) => {
     if (text === filter) return
     filter = text
     const found = readFilter(text)
-    if (document.activeElement !== field) field.value = found.words
     tags = found.tags
     conditions = [...found.conditions, ...conditions.filter(c => c.show === 'show')]
     drawFilters()
+  })
+  rt.subscribe(view.state.search, async () => {
+    const text = String(whole(await rt.read(view.state.search)) ?? '')
+    if (document.activeElement !== field) field.value = text
   })
   // The tags and the metadata keys of the workspace, which the filter bar and the Sort menu offer.
   rt.subscribe('tags', async () => {

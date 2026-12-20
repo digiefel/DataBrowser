@@ -37,6 +37,29 @@ sql_list(texts)::String = isempty(texts) ? "(NULL)" : "(" * join(map(sql_text, c
 view_table(id::AbstractString, part::AbstractString)::String = DataBrowserCache._quote_identifier("_view $id $part")
 
 """
+    search_filter(filter, search) -> String
+
+Internal. The SQL condition of a view whose state `filter` is the SQL condition `filter` and whose
+state `search` holds the words `search`, separated by commas. An item needs one of the words without
+`-` in its label or in the name of its kind, and none of those with `-`, ignoring case:
+
+```julia
+search_filter("pulse > 2", "run, -old")
+# "(pulse > 2) AND contains(lower(concat_ws(' ', label, _kind)), 'run') AND NOT contains(lower(concat_ws(' ', label, _kind)), 'old')"
+```
+"""
+function search_filter(filter::AbstractString, search::AbstractString)::String
+    words = Base.filter(word -> !isempty(word) && word != "-", lowercase.(strip.(split(search, ','))))
+    isempty(words) && return String(filter)
+    holds(word) = "contains(lower(concat_ws(' ', label, _kind)), $(sql_text(word)))"
+    wanted = [holds(word) for word in words if !startswith(word, '-')]
+    parts = isempty(strip(filter)) ? String[] : ["($filter)"]
+    isempty(wanted) || push!(parts, length(wanted) == 1 ? only(wanted) : "(" * join(wanted, " OR ") * ")")
+    append!(parts, ["NOT " * holds(strip(chop(word; head=1, tail=0))) for word in words if startswith(word, '-')])
+    return join(parts, " AND ")
+end
+
+"""
     split_filter(run, filter) -> FilterParts
 
 Internal. The parts of `filter`, the SQL condition of a view: the `whole` condition; the parts of it

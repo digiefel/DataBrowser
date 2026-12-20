@@ -153,8 +153,8 @@ to each one by its name, such as `SignalView`. So the method of `kind` goes away
 
 The tree and the table of metadata are workspace views today: `TreeView` and `MetadataTable` have a
 method of `output` that returns one page of their items, with `first`, `count`, `sort` and `filter`
-as state, as their docstrings describe. Section 4 adds conditions written in Julia and a field
-`search` to both.
+as state, as their docstrings describe. Section 4 adds conditions written in Julia to both, and
+to `MetadataTable` the state `search` that `TreeView` has.
 
 A graph shows how the selected items are linked, so it uses the groups and members of each item.
 Here is the whole Julia part of the view:
@@ -548,9 +548,8 @@ These forms were also considered:
 
 ### 4.2 Search
 
-A field `search` holds words, such as `"run, -old"`: the view keeps the items whose label or
-metadata contains `run`, and hides those that contain `old`. Core turns the words into SQL and adds
-them to the filter, so that a client needs no builder for a quick search.
+`MetadataTable` gets the state `search` of `TreeView`, so that a table also finds items by words
+typed in a text field, such as `"run, -old"`, with no filter builder.
 
 ## 5. Data views and panning
 

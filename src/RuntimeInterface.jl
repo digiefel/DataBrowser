@@ -13,13 +13,15 @@
 #     {op: "read", id, address: A,
 #      part: {path: [...], rows: [first, last], ...}}   ─▶
 #                                                       ◀─ {revision: N, working: B, kind: K, ...}
-#     {op: "write", address: A, value: V}               ─▶
+#     {op: "write", id, address: A, value: V}           ─▶
+#                                                       ◀─ {} once the workspace has V
 #     {op: "request", id, address: A,
 #      name: NAME, arguments: {...}}                    ─▶
 #                                                       ◀─ {result: ...}
 # ```
 #
-# Each answer is a MessagePack map too, and travels in parts of at most 1 MB, each a WebSocket
+# A failed read, write or request gets `{op: "error", message: M}` instead. A write without `id`
+# gets no answer. Each answer is a MessagePack map too, and travels in parts of at most 1 MB, each a WebSocket
 # message of its own: the `id` as 4 little-endian bytes, a byte that is 1 in the last part, and
 # the bytes of the part. The answers that wait take turns, one part each, so that a small answer
 # does not wait for the end of a large one.
@@ -318,6 +320,7 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
                     send(id, wire_reply(read(target, address; asked...), stream))
                 elseif op == "write"
                     write!(target, address, message["value"])
+                    id == 0 || send(id, Dict{String,Any}())
                 elseif op == "request"
                     result = request(target, address, message["name"], message["arguments"])
                     send(id, (; result))

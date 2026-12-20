@@ -74,7 +74,8 @@ diagram writes each map as JSON.
     {"op":"read","id":2,"address":A,
      "part":{"path":[...],"rows":[first,last],...}}   ─▶
                                                       ◀─ 2: {"kind":K,"revision":N,"working":B,...}
-    {"op":"write","address":A,"value":V}              ─▶
+    {"op":"write","id":4,"address":A,"value":V}       ─▶
+                                                      ◀─ 4: {}
     {"op":"request","id":3,"address":A,
      "name":NAME,"arguments":{...}}                   ─▶
                                                       ◀─ 3: {"result":...}
@@ -101,7 +102,7 @@ together again, and checks the token of each client, for the host and for the de
 | `subscribe` | follows the value at `address` for this client | `{revision}`, at once and at each new revision |
 | `unsubscribe` | stops following the value of the subscription `id` | none |
 | `read` | reads the part `part` of the value at `address` | the kind of the value and the part |
-| `write` | gives the output, the state, the layout or the selection at `address` the value `value` | none |
+| `write` | gives the output, the state, the layout or the selection at `address` the value `value` | `{}` once the host has the value, when the write has an `id`; none without one |
 | `request` | does what `name` names to what `address` names, with `arguments` | `{result}` |
 
 ### Subscribing
@@ -243,7 +244,7 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
     kind      tree
     inputs    {}
     outputs   {"selection":"view/tree/selection"}
-    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","first":"view/tree/state/first","count":"view/tree/state/count","columns":"view/tree/state/columns","group":"view/tree/state/group","groupby":"view/tree/state/groupby","sort":"view/tree/state/sort","filter":"view/tree/state/filter","collapsed":"view/tree/state/collapsed"}
+    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","first":"view/tree/state/first","count":"view/tree/state/count","columns":"view/tree/state/columns","group":"view/tree/state/group","groupby":"view/tree/state/groupby","sort":"view/tree/state/sort","filter":"view/tree/state/filter","search":"view/tree/state/search","collapsed":"view/tree/state/collapsed"}
     follows   {}
     selects   {"selection":{"id":"view/tree/selection","of":"items"}}
 ```
@@ -317,8 +318,10 @@ that [Adding and removing views](#Adding-and-removing-views), [REPLs](#REPLs) an
 
 ### Errors
 
-When a subscription, a read or a request fails, the host answers its `id` with
-`{"op":"error","message":"..."}`. A write that fails gets that answer for the `id` 0. A message
+When a subscription, a read, a write or a request fails, the host answers its `id` with
+`{"op":"error","message":"..."}`, and a write without an `id` gets that answer for the `id` 0. So
+a client that sends a write with an `id` learns why the host refused it, such as a setting of
+`config` that is no size. A message
 fails when its address names no value, when the host does not have its `op`, or when the
 operation itself throws. The connection stays open after an error.
 
