@@ -319,21 +319,31 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
             added = @lock windows.lock window.start == start && !(@atomic window.closed) && (push!(window.messages, bytes); true)
             added && changed(windows, "plot/$id/output")
         end
-        ## The state `limits` gives each axis the limits of its last zoom or pan in the viewer, and
-        ## each zoom, pan or reset in the viewer changes the state.
+        ## The state `limits` gives each axis the limits of its last zoom or pan, and each zoom, pan
+        ## or reset changes the state. Makie zooms and pans the axes, so the state follows the
+        ## limits that Makie aims for, `targetlimits`; a reset brings back the limits that Makie
+        ## computed from the data, and removes the axis from the state.
         ## TODO: a write of `limits` from elsewhere shows only in the next figure.
         @lock WgpuMakie.FIGURE_LOCK begin
             limits = @lock workspace.views.lock workspace.views.values[state["limits"]]
             for axis in figure.content
-                axis isa Makie.Axis && haskey(limits, place(axis)) || continue
-                x0, y0, x1, y1 = limits[place(axis)]
-                axis.targetlimits[] = Makie.Rect2d(x0, y0, x1 - x0, y1 - y0)
+                axis isa Makie.Axis || continue
+                automatic = axis.targetlimits[]
+                if haskey(limits, place(axis))
+                    x0, y0, x1, y1 = limits[place(axis)]
+                    axis.targetlimits[] = Makie.Rect2d(x0, y0, x1 - x0, y1 - y0)
+                end
+                Makie.on(axis.targetlimits) do target
+                    saved = copy(@lock workspace.views.lock workspace.views.values[state["limits"]])
+                    if isapprox(target, automatic)
+                        delete!(saved, place(axis))
+                    else
+                        (x0, y0), (x1, y1) = minimum(target), maximum(target)
+                        saved[place(axis)] = [x0, y0, x1, y1]
+                    end
+                    write!(workspace, state["limits"], saved)
+                end
             end
-        end
-        Makie.on(screen.axislimits) do (; axis, limits)
-            saved = copy(@lock workspace.views.lock workspace.views.values[state["limits"]])
-            limits === nothing ? delete!(saved, place(axis)) : (saved[place(axis)] = limits)
-            write!(workspace, state["limits"], saved)
         end
         ## An edit in the plot editor draws a new plot in the figure, and the view keeps its code in
         ## the file of the state `file`, so that a new figure, such as for other items, draws it too.

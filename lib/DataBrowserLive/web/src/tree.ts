@@ -16,7 +16,7 @@ import './tree.css'
 import { around, renderer } from './renderer'
 import { pick } from './picker'
 import { read as readFilter, write as writeFilter, type Condition, type Key } from './filter'
-import { content, part, whole, type Reply } from './runtime'
+import { output, part, whole, type Reply } from './runtime'
 
 const LINE_HEIGHT = 22
 const INDENT = 14
@@ -221,7 +221,7 @@ export default renderer('tree', (el, rt, view) => {
         // A hidden tree, as behind a zoomed window, keeps its lines until it shows again.
         if (!main.clientHeight) break
         const rows = around(main, top, LINE_HEIGHT)
-        const found = await content(rt, view.content, part(...rows))
+        const found = await output(rt, view.output, part(...rows))
         if (!found) continue
         total = found.total
         first = rows[0]
@@ -378,7 +378,7 @@ export default renderer('tree', (el, rt, view) => {
   // Select the items that pass the filters, from every line of the tree.
   // TODO(scale): the read gives every line; ask the host for the ids that pass instead.
   const selectPassing = async () => {
-    const found = await content(rt, view.content, { ...part(0, total), columns: ['id', 'passes'] })
+    const found = await output(rt, view.output, { ...part(0, total), columns: ['id', 'passes'] })
     if (!found) return
     selected = [...new Set<string>(found.items.toArray().filter((row: any) => row.passes).map((row: any) => String(row.id)))]
     rt.write(view.outputs.selection, selected)
@@ -395,7 +395,7 @@ export default renderer('tree', (el, rt, view) => {
     const close = menu(event.clientX, event.clientY, [
       button('Select members', async () => {
         close()
-        const found = await content(rt, view.content, { group: line.id, ...part(0, line.count), columns: ['id'] })
+        const found = await output(rt, view.output, { group: line.id, ...part(0, line.count), columns: ['id'] })
         if (!found) return
         selected = idsOf(found.items)
         rt.write(view.outputs.selection, selected)
@@ -411,7 +411,7 @@ export default renderer('tree', (el, rt, view) => {
     // The cursor moves at once, so that the next key starts from it.
     cursor = line
     if (how !== 'range') anchor = line
-    const range = await content(rt, view.content, { ...part(Math.min(from, line), Math.max(from, line) + 1), columns: ['id'] })
+    const range = await output(rt, view.output, { ...part(Math.min(from, line), Math.max(from, line) + 1), columns: ['id'] })
     const found = range ? idsOf(range.items) : []
     if (how !== 'toggle') selected = found
     else selected = selected.includes(found[0]) ? selected.filter(x => x !== found[0]) : [...selected, found[0]]
@@ -431,7 +431,7 @@ export default renderer('tree', (el, rt, view) => {
     for (let searched = 0; searched < total; ) {
       const at = (start + searched) % total
       const end = Math.min(at + 1000, total)
-      const labels = await content(rt, view.content, { ...part(at, end), columns: ['label'] })
+      const labels = await output(rt, view.output, { ...part(at, end), columns: ['label'] })
       const found = labels ? labels.items.toArray().findIndex((row: any) => String(row.label).toLowerCase().startsWith(typed)) : -1
       if (found >= 0) return select(at + found)
       searched += end - at
@@ -585,5 +585,5 @@ export default renderer('tree', (el, rt, view) => {
   rt.read(view.state.first)
     .then(batch => (top = ((written = Number(whole(batch) ?? 1)) - 1) * LINE_HEIGHT))
     .catch(() => {})
-    .finally(() => rt.subscribe(view.content, draw))
+    .finally(() => rt.subscribe(view.output, draw))
 })

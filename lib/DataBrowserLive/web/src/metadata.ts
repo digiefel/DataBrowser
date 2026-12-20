@@ -8,7 +8,7 @@ import { DataType, type Field } from 'apache-arrow'
 import { commands, keyOf, keys } from './commands'
 import { pick } from './picker'
 import { around, renderer } from './renderer'
-import { content, part, whole } from './runtime'
+import { output, part, whole } from './runtime'
 import { fill, ROW_HEIGHT, WIDTH } from './table'
 
 const MIN_WIDTH = 40
@@ -94,7 +94,7 @@ export default renderer('metadata', (el, rt, view) => {
         // short scroll shows. Every row also carries its id, and its readiness when the input has one.
         const all = columns()
         const placed = all.filter(column => column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
-        const found = await content(rt, view.content, {
+        const found = await output(rt, view.output, {
           ...part(...asked),
           columns: [...new Set(['id', ...names.filter(name => name === 'readiness'), ...placed.map(column => column.name)])],
         })
@@ -156,7 +156,7 @@ export default renderer('metadata', (el, rt, view) => {
     // The cursor moves at once, so that the next key starts from it.
     cursor = row
     if (how !== 'range') anchor = row
-    const range = await content(rt, view.content, { ...part(Math.min(from, row), Math.max(from, row) + 1), columns: ['id'] })
+    const range = await output(rt, view.output, { ...part(Math.min(from, row), Math.max(from, row) + 1), columns: ['id'] })
     const found: string[] = range ? range.cells.toArray().map((values: any) => String(values.id)) : []
     if (how !== 'toggle') selected = found
     else selected = selected.includes(found[0]) ? selected.filter(id => id !== found[0]) : [...selected, found[0]]
@@ -260,8 +260,8 @@ export default renderer('metadata', (el, rt, view) => {
     top = (written - 1) * ROW_HEIGHT
     waiting--
     // A read of no items gives the names of the columns, which can change with each revision.
-    rt.subscribe(view.content, async () => {
-      names = (await content(rt, view.content, { count: 0 }))?.names ?? []
+    rt.subscribe(view.output, async () => {
+      names = (await output(rt, view.output, { count: 0 }))?.names ?? []
       await draw()
     })
   })

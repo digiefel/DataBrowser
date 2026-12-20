@@ -117,7 +117,7 @@ shows collapsed inside itself.
 - The output `selection` holds the ids of the items selected in the tree, as a [`Selection`](@ref).
   `TreeView(; selection=Selection(ids))` gives the ids that are selected at first.
 
-`read(workspace, tree)` gives `(; first, total, items)`. `items` is a table of the items from `first` on, from
+`output(workspace, tree)` gives `(; first, total, items)`. `items` is a table of the items from `first` on, from
 the top of the tree down: an item that shows under two groups is there twice. Its columns are
 `id`; `label`; `depth`, which is 0 at the first level; `group`, whether ids show under the item, as under a
 group that the tree groups by; `expanded`; `count`, the number of the ids that show under the item;
@@ -127,13 +127,13 @@ tag of the item with the highest priority, as `"#rrggbb"`, or `""`. `total` is t
 the tree shows, which counts the members of the opened groups only.
 
 ```julia
-read(workspace, TreeView(; first=101, count=50, sort="pulse DESC"))    # 50 items, with no window
+output(workspace, TreeView(; first=101, count=50, sort="pulse DESC")) # 50 items, with no window
 tree = visualize!(workspace, TreeView(; sort="pulse DESC"); id="tree")
 write!(workspace, "view/tree/state/expanded", ["run"])
 write!(workspace, "view/tree/state/filter", "pulse BETWEEN 2 AND 5 AND NOT contains(label, 'old')")
 write!(workspace, "view/tree/state/groupby", Dict("Folder" => true))
-read(tree; first=1, count=40).items                                    # what a window shows
-read(tree; group="w1", count=1000, columns=["id"]).items.id            # the members of `w1`
+output(tree; first=1, count=40).items                                 # what a window shows
+output(tree; group="w1", count=1000, columns=["id"]).items.id         # the members of `w1`
 ```
 
 An item keeps its place while its computations run, finish or fail. A read waits until
@@ -228,7 +228,7 @@ function placement(workspace::Workspace, catalog::Catalog, x::IdKey; listed::Boo
     return found, kinds === nothing ? kind : join(sort!(kinds), '\n')
 end
 
-function read(workspace::Workspace, tree::TreeView)
+function DataBrowserAPI.output(workspace::Workspace, tree::TreeView)
     (; failed) = tree
     found = page(workspace; tree.first, tree.count, tree.sort, tree.filter, tree.expanded, tree.collapsed, tree.group,
         shelf=failed == "only" ? "failed" : failed == "show" ? "all" : "tree", groupby=failed == "only" ? nothing : tree.groupby)
