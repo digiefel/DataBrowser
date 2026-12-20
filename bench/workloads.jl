@@ -533,11 +533,13 @@ end
 
 # Add the measurements of `measured` to `result`, and their names to `order`, the order of the lines
 # of `status.txt`: the order in which the benchmark takes them. A `Dict` has no order, so its
-# measurements follow the order of their names.
+# measurements follow the order of their names. A measurement taken again, as the work scans on the
+# threads of this process and then in a process with the same threads, keeps its first place and
+# takes the later value.
 function add!(result::Dict{String,Any}, order::Vector{String}, measured)
     for (name, value) in in_order(measured)
+        haskey(result, String(name)) || push!(order, String(name))
         result[String(name)] = value
-        push!(order, String(name))
     end
     return result
 end
