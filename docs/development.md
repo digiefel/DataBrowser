@@ -34,9 +34,9 @@ The script does three things:
 
 1. It checks out the git submodule `lib/WgpuMakie`, the WgpuMakie repository at the commit that
    this commit of DataBrowser uses, unless the submodule is already checked out.
-2. It updates `bench/Manifest.toml` for the dependencies of the WgpuMakie in the submodule. Then
-   it builds the viewer library with `cargo build --release` in `lib/WgpuMakie/crates`, and the web
-   viewer into `lib/WgpuMakie/web` with `web/build.sh`.
+2. It updates `bench/Manifest.toml` and `examples/Manifest.toml` for the dependencies of the
+   WgpuMakie in the submodule. Then it builds the viewer library with `cargo build --release` in
+   `lib/WgpuMakie/crates`, and the web viewer into `lib/WgpuMakie/web` with `web/build.sh`.
 3. It builds DataBrowserLive into `lib/DataBrowserLive/build`, as its release workflow does. The
    web client gets the web viewer compiled from the submodule.
 
@@ -50,8 +50,8 @@ without a warning.
 
 ## Environments
 
-The environment `bench` uses the packages of this checkout: each package in `lib`, and WgpuMakie
-from the submodule. Tests, the benchmark and the examples run in it, as
+The environments `bench` and `examples` use the packages of this checkout: each package in `lib`,
+and WgpuMakie from the submodule. Tests, the benchmark and the examples run in `bench`, as
 [the testing guide](https://github.com/digiefel/DataBrowser/blob/main/test/README.md) shows:
 
 ```bash

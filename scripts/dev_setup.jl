@@ -18,9 +18,11 @@ in_folder(cmd, folder) = run(Cmd(cmd; dir = folder))
 # A checked-out submodule stays at its commit, so that a branch of WgpuMakie can be tried there.
 isempty(readdir(WGPU_MAKIE)) && run(`git -C $ROOT submodule update --init lib/WgpuMakie`)
 
-# The environment `bench` takes WgpuMakie from the submodule, so its Manifest.toml has to list the
-# dependencies of the commit checked out there.
-in_folder(`$JULIA --project=bench -e 'using Pkg; Pkg.resolve()'`, ROOT)
+# The environments `bench` and `examples` take WgpuMakie from the submodule, so their Manifest.toml
+# files have to list the dependencies of the commit checked out there.
+for environment in ("bench", "examples")
+    in_folder(`$JULIA --project=$environment -e 'using Pkg; Pkg.resolve()'`, ROOT)
+end
 
 # The viewer of WgpuMakie, which draws the plots in the windows of Julia.
 in_folder(`cargo build --release`, joinpath(WGPU_MAKIE, "crates"))
