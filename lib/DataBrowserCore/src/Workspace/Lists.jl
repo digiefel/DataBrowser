@@ -46,11 +46,11 @@ tags, so that a change of another item cannot change it. DuckDB parses the condi
 
 ```julia
 split_filter(run, "pulse > 2 AND NOT contains(label, 'old')")
-# FilterParts("TRY((pulse > 2) AND (NOT contains(label, 'old')))", "TRY(NOT contains(label, 'old'))", true, true)
+# FilterParts("pulse > 2 AND NOT contains(label, 'old')", "TRY((pulse > 2) AND (NOT contains(label, 'old')))", "TRY(NOT contains(label, 'old'))", true, true)
 ```
 """
 function split_filter(run, filter::AbstractString)::FilterParts
-    isempty(strip(filter)) && return FilterParts("true", "true", false, true)
+    isempty(strip(filter)) && return FilterParts(filter, "true", "true", false, true)
     text = only(run("SELECT CAST(json_serialize_sql(CAST(? AS VARCHAR)) AS VARCHAR) AS j", ("SELECT 1 WHERE (\n$filter\n)",)).j)
     parsed = JSON.parse(text)
     parsed["error"] && throw(ArgumentError("The filter \"$filter\" is not a SQL condition: $(parsed["error_message"])"))
@@ -70,7 +70,7 @@ function split_filter(run, filter::AbstractString)::FilterParts
     istrue(x) = x["class"] == "CONSTANT" && x["value"]["value"] === true
     hides(part) = part["type"] == "OPERATOR_NOT" || part["type"] == "COMPARE_DISTINCT_FROM" && istrue(part["right"])
     alone = all(==("tags"), (lowercase(m[1]) for m in eachmatch(r"\"table_name\":\"([^\"]+)\"", text)))
-    return FilterParts(sql(parts), sql(Base.filter(hides, parts)), !all(hides, parts), alone)
+    return FilterParts(filter, sql(parts), sql(Base.filter(hides, parts)), !all(hides, parts), alone)
 end
 
 # The SQL conditions on a row `s` of `states` that follow what a view asks: `grouped`, that the view
@@ -111,7 +111,7 @@ function walk!(run, table::AbstractString, start::AbstractString, step)::String
 end
 
 # Make the table `ungrouped` of the view `id`, and give its name.
-function ungrouped!(run, id, asked)::String
+function ungrouped!(run, id, asked::OrderRequest)::String
     ungrouped = view_table(id, "ungrouped")
     run("CREATE OR REPLACE TEMP TABLE $ungrouped AS SELECT group_id FROM members EXCEPT SELECT s.id FROM states s WHERE $(grouped_sql(asked.groupby))")
     return ungrouped
@@ -126,7 +126,7 @@ whose nearest group it is, and those of a group under it that the view does not 
 SQL condition on a row `e` of `members` under the group `parent`, the table holds only these members,
 and with `changed`, only the items of the table `_changed`.
 """
-function under!(run, id, asked, table::AbstractString, parents::AbstractString; keep=parent -> "true", changed::Bool=false)::String
+function under!(run, id, asked::OrderRequest, table::AbstractString, parents::AbstractString; keep=parent -> "true", changed::Bool=false)::String
     ungrouped = view_table(id, "ungrouped")
     members = changed ? "(e.member_id IN (SELECT s.id FROM states s WHERE $CHANGED_SQL) OR e.member_id IN (FROM $ungrouped))" : "true"
     run("""
@@ -157,7 +157,7 @@ columns `_parent`, which is NULL at the first level, `_variant`, `_id`, `_positi
 table `ungrouped` of the view is up to date, and so are those of its filter; the ids `asked.given`, if
 any, are staged as `_given`. With `changed`, only the items of the table `_changed`.
 """
-function list_items!(run, id, asked, filters::FilterParts, parents::AbstractString; first_level::Bool=true, changed::Bool=false)::String
+function list_items!(run, id, asked::OrderRequest, filters::FilterParts, parents::AbstractString; first_level::Bool=true, changed::Bool=false)::String
     (; shelf, groupby, given) = asked
     narrowed = narrows(filters)
     passing, hidden, above, whole, ungrouped = (view_table(id, part) for part in ("passing", "hidden", "above", "whole", "ungrouped"))
@@ -204,7 +204,7 @@ end
 # The groups that have lists in the view `id`: the expanded ones, and with a filter that looks for items, those
 # that hold one. Each with its `position`, whether it has the variant `passed` (`whole`), and whether the
 # view shows its members (`opens`): it is expanded, or the person did not collapse it.
-function open_groups(run, id, asked, filters::FilterParts)
+function open_groups(run, id, asked::OrderRequest, filters::FilterParts)
     expanded = "s.id IN $(sql_list(asked.expanded))"
     holding = filters.seeks ? "s.id IN (SELECT id FROM $(view_table(id, "above")) WHERE holding)" : "false"
     whole = narrows(filters) ? "s.id IN (SELECT id FROM $(view_table(id, "whole")))" : "false"
@@ -216,7 +216,7 @@ end
 
 # Make the tables `passing`, `hidden`, `above` and `whole` of the view `id`, or with `changed`, bring
 # them up to date with the items of the table `_changed`.
-function filter_items!(run, id, asked, filters::FilterParts, project; changed::Bool=false)::Nothing
+function filter_items!(run, id, asked::OrderRequest, filters::FilterParts, project; changed::Bool=false)::Nothing
     passing, hidden, above, whole = (view_table(id, part) for part in ("passing", "hidden", "above", "whole"))
     grouped, showing = grouped_sql(asked.groupby), showing_sql(asked.shelf)
     ## A group passes only when another part of the filter than those that hide items accepts it.
