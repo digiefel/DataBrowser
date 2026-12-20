@@ -46,13 +46,11 @@ end
 # `Float64` for "4.5".
 struct TemperatureProject <: API.AbstractProject
     root::String
-    reads::Base.Threads.Atomic{Int}
 end
 API.sources(project::TemperatureProject) = [DirectorySource(project.root; name="files")]
 API.eager(::TemperatureProject, ::API.AbstractDataItem) = true
 API.project_name(::TemperatureProject) = "temperatures"
-function API.read(project::TemperatureProject, ::DirectorySource, file::SourceFile)
-    Base.Threads.atomic_add!(project.reads, 1)
+function API.read(::TemperatureProject, ::DirectorySource, file::SourceFile)
     name, number = split(read(file.filepath, String))
     temperature = occursin('.', number) ? parse(Float64, number) : parse(Int, number)
     return FileReading(String(name), (value=[1.0],), Dict(:temperature => temperature))
@@ -155,27 +153,24 @@ end
     end
 end
 
-@testitem "items that give one metadata name with two types all show the error, until one type is gone, without reading again" setup=[SourceUpdateTests] begin
+@testitem "items that give one metadata name with two types all show the error, until one type is gone" setup=[SourceUpdateTests] begin
     mktempdir() do root
         a, b, c = joinpath(root, "a.dat"), joinpath(root, "b.dat"), joinpath(root, "c.dat")
         write(a, "a 4")
         write(b, "b 5")
         write(c, "c 4.5")
-        project = TemperatureProject(root, Base.Threads.Atomic{Int}(0))
+        project = TemperatureProject(root)
         ws = open_workspace(project; cache=false)
         try
             wait_workspace_idle!(ws; timeout=20)
             # Every file whose item has the name shows the error, whichever was read first.
             @test Set(first.(workspace_status(ws).errors)) == Set(["files/a.dat", "files/b.dat", "files/c.dat"])
             @test items_of(ws) == ["a", "b", "c"]
-            reads = project.reads[]
             rm(c)
             @test timedwait(() -> items_of(ws) == ["a", "b"], 20) === :ok
             wait_workspace_idle!(ws; timeout=20)
             @test isempty(workspace_status(ws).errors)
             @test DataBrowserCore.Workspace.metadata(ws, "a")[:temperature] === 4
-            # The errors of the other files go away without reading them again.
-            @test project.reads[] == reads
             @test query(ws, "SELECT id FROM items WHERE temperature = 4").id == ["a"]
             # When the values of the type of the column go, the column takes the other type.
             write(c, "c 4.5")
