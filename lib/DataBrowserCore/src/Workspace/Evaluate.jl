@@ -894,20 +894,55 @@ The key of a computation with bound arguments (see [`bound`](@ref)): the computa
 there is none.
 """
 function key(workspace::Workspace, value::Computation)::ComputationKey
-    catalog, args = workspace.catalog, value.args
+    catalog = workspace.catalog
     found = get(catalog.evaluated, value, NO_COMPUTATION)
     found == NO_COMPUTATION || return found
-    if value.f === read && length(args) == 3 && args[3] isa Union{AbstractDataSourceItem,AbstractString}
-        return catalog.read[catalog.ids[args[3] isa AbstractString ? args[3] : id(args[3])]]
-    elseif value.f === read && length(args) == 3 && args[3] isa AbstractVector{<:Union{AbstractDataSourceItem,AbstractString}}
-        return catalog.read[catalog.ids[id(args[2])]]
-    elseif value.f === process && length(args) >= 2 && args[2] isa ItemKey
-        v = args[2]
-        kind, group = length(args) == 2 ? (PROCESS, NO_ID) : args[3] isa MemberValues ? (GROUP, NO_ID) :
-            args[3] isa ItemKey ? (MEMBER, catalog.idkey[args[3]]) : (EVALUATE, NO_ID)
-        kind == EVALUATE || return find_call(catalog, kind, catalog.idkey[v], catalog.maker[v], group)
-    end
-    return NO_COMPUTATION
+    return pipeline_key(catalog, value.f, value.args...)
+end
+
+# The key of the computation of the pipeline that calls `f(args...)`, or `NO_COMPUTATION`. Each
+# method undoes one line of `public`.
+pipeline_key(catalog::Catalog, ::typeof(read), project, source, item::AbstractString) = catalog.read[catalog.ids[item]]
+pipeline_key(catalog::Catalog, ::typeof(read), project, source, item::AbstractDataSourceItem) = catalog.read[catalog.ids[id(item)]]
+pipeline_key(catalog::Catalog, ::typeof(read), project, source, ::AbstractVector{<:Union{AbstractDataSourceItem,AbstractString}}) =
+    catalog.read[catalog.ids[id(source)]]
+pipeline_key(catalog::Catalog, ::typeof(process), project, v::ItemKey) =
+    find_call(catalog, PROCESS, catalog.idkey[v], catalog.maker[v], NO_ID)
+pipeline_key(catalog::Catalog, ::typeof(process), project, v::ItemKey, ::MemberValues) =
+    find_call(catalog, GROUP, catalog.idkey[v], catalog.maker[v], NO_ID)
+pipeline_key(catalog::Catalog, ::typeof(process), project, v::ItemKey, group::ItemKey) =
+    find_call(catalog, MEMBER, catalog.idkey[v], catalog.maker[v], catalog.idkey[group])
+pipeline_key(::Catalog, f, args...) = NO_COMPUTATION
+
+# How `bound_keys` treats a computation among the arguments that the workspace does not have:
+# `AddComputations` adds it, as `evaluate` does, and `FindComputations` leaves it as it is.
+struct AddComputations end
+struct FindComputations end
+
+# The computation `value` with bound arguments (see `bound`), and each computation among them
+# replaced by its key, or by the key of the value that it picks.
+bound_keys(workspace::Workspace, policy, value::Computation)::Computation =
+    bound(workspace, Computation(value.f, map(x -> argument_keys(workspace, policy, x), value.args), value.settings))
+
+# The argument `x` with each computation in it replaced by its key. A pick of a value from a
+# computation, `Computation(pick, computation, id)`, becomes the key of that value once the
+# computation gave it.
+function argument_keys(workspace::Workspace, policy, x::Computation{typeof(pick),<:Tuple{Computation,AbstractString}})
+    c = computation_key(workspace, policy, x.args[1])
+    v = c isa ComputationKey ? find_value(workspace, c, workspace.catalog.ids[x.args[2]]) : NO_ITEM
+    v == NO_ITEM || return v
+    return computation_key(workspace, policy, Computation(pick, (c, x.args[2]), x.settings))
+end
+argument_keys(workspace::Workspace, policy, x::Computation) = computation_key(workspace, policy, x)
+argument_keys(workspace::Workspace, policy, x::Tuple) = map(v -> argument_keys(workspace, policy, v), x)
+argument_keys(workspace::Workspace, policy, x::AbstractVector) =
+    any(v -> v isa Union{Computation,Tuple,AbstractVector}, x) ? map(v -> argument_keys(workspace, policy, v), x) : x
+argument_keys(::Workspace, policy, x) = x
+
+computation_key(workspace::Workspace, ::AddComputations, value::Computation) = intern_evaluated!(workspace, value)
+function computation_key(workspace::Workspace, policy::FindComputations, value::Computation)
+    c = key(workspace, bound_keys(workspace, policy, value))
+    return c == NO_COMPUTATION ? value : c
 end
 
 """
@@ -919,15 +954,7 @@ The bookkeeper runs it.
 """
 function intern_evaluated!(workspace::Workspace, value::Computation)::ComputationKey
     catalog = workspace.catalog
-    ## Each computation among the arguments gets its key first.
-    arguments(x::Computation) = (x.f === pick && length(x.args) == 2 && x.args[1] isa Computation && x.args[2] isa AbstractString) ?
-        let c = intern_evaluated!(workspace, x.args[1]), v = find_value(workspace, c, catalog.ids[x.args[2]])
-            v == NO_ITEM ? intern_evaluated!(workspace, Computation(pick, (c, x.args[2]), x.settings)) : v
-        end : intern_evaluated!(workspace, x)
-    arguments(x::Tuple) = map(arguments, x)
-    arguments(x::AbstractVector) = any(v -> v isa Union{Computation,Tuple,AbstractVector}, x) ? map(arguments, x) : x
-    arguments(x) = x
-    b = bound(workspace, Computation(value.f, map(arguments, value.args), value.settings))
+    b = bound_keys(workspace, AddComputations(), value)
     c = key(workspace, b)
     c == NO_COMPUTATION || return c
     c = alloc_computation!(workspace, EVALUATE, NO_ID)
@@ -1129,21 +1156,8 @@ function computation(workspace::Workspace, value::Union{AbstractString,AbstractD
 end
 
 # The key of a computation that the workspace has, or 0, without adding it.
-key(workspace::Workspace, value::Computation, ::Nothing) = onbookkeeper(workspace) do
-    ## As `intern_evaluated!` finds the keys of the arguments, without adding computations.
-    function found(x::Computation)
-        if x.f === pick && length(x.args) == 2 && x.args[1] isa Computation && x.args[2] isa AbstractString
-            c = found(x.args[1])
-            v = c isa ComputationKey ? find_value(workspace, c, workspace.catalog.ids[x.args[2]]) : NO_ITEM
-            v == NO_ITEM || return v
-        end
-        c = key(workspace, bound(workspace, Computation(x.f, map(found, x.args), x.settings)))
-        c == NO_COMPUTATION ? x : c
-    end
-    found(x::Tuple) = map(found, x)
-    found(x) = x
-    key(workspace, bound(workspace, Computation(value.f, map(found, value.args), value.settings)))
-end
+key(workspace::Workspace, value::Computation, ::Nothing) =
+    onbookkeeper(() -> key(workspace, bound_keys(workspace, FindComputations(), value)), workspace)
 
 # The time of an execution covers the call of the function, with compilation and waits, and not the
 # evaluation of its inputs or the storage of its result.
