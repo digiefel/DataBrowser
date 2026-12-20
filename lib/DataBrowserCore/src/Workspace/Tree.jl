@@ -184,7 +184,7 @@ filed!(workspace::Workspace, x::IdKey)::Nothing = (push!(workspace.changed, x); 
 # Whether the project groups by the kind of the values of the type `T`, as
 # `DataBrowserAPI.groupby` answers, which the workspace asks once for each type (see `check_code!`).
 groups_by(workspace::Workspace, T::Type)::Bool =
-    @lock workspace.trees get!(() -> Base.invokelatest(DataBrowserAPI.groupby, workspace.project, T)::Bool, workspace.trees[].hooked, T)
+    @lock workspace.grouped get!(() -> Base.invokelatest(DataBrowserAPI.groupby, workspace.project, T)::Bool, workspace.grouped[], T)
 
 # The kind of the type `T` as the column `group_kinds` of `catalog.duckdb` holds it: its label after
 # `+` when the project groups by it, and after `-` when it does not, or `nothing` for a type of a

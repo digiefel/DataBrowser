@@ -453,6 +453,33 @@ mutable struct Views
     const thrown::Dict{String,Pair{String,Any}}
 end
 
+# The variant of a list of an order (see Lists.jl): every member of its group (`LIST_ALL`), when the
+# view has no filter; the members that pass or hold an item that passes (`LIST_SEEK`); or every
+# member of a group that passes (`LIST_PASSED`). The SQL of the lists names them by the texts of
+# `VARIANT_TEXTS`, which `catalog.lmdb` keeps too.
+@enum ListVariant::UInt8 LIST_ALL LIST_SEEK LIST_PASSED
+const VARIANT_TEXTS = ("all", "seek", "passed")
+variant_text(variant::ListVariant)::String = VARIANT_TEXTS[Int(variant)+1]
+list_variant(text::AbstractString)::ListVariant = ListVariant(something(findfirst(==(text), VARIANT_TEXTS)) - 1)
+
+"""
+    OrderRequest(; sort="", filter="", shelf="tree", groupby=nothing, expanded=String[], collapsed=String[], given=nothing)
+
+Internal. What a read asks of the order of a view: the arguments of [`page`](@ref) that decide its
+lists. Two requests are equal when each of their fields is.
+"""
+Base.@kwdef struct OrderRequest
+    sort::String = ""
+    filter::String = ""
+    shelf::String = "tree"
+    groupby::Union{Nothing,Dict{String,Bool}} = nothing
+    expanded::Vector{String} = String[]
+    collapsed::Vector{String} = String[]
+    given::Union{Nothing,Vector{String}} = nothing
+end
+Base.:(==)(a::OrderRequest, b::OrderRequest) = a.sort == b.sort && a.filter == b.filter && a.shelf == b.shelf &&
+    isequal(a.groupby, b.groupby) && a.expanded == b.expanded && a.collapsed == b.collapsed && isequal(a.given, b.given)
+
 # One list of ids as a tree view shows it, at one place of the tree: the first level
 # (`group = missing`), or the members of an expanded group, in the variant `variant` of the list
 # (see Lists.jl). `length` is the number of its ids, `positions`
@@ -462,7 +489,7 @@ end
 # filters of the view, or the view has none. The order of the view holds the ids themselves.
 struct Shown
     group::Union{Missing,String}
-    variant::String
+    variant::ListVariant
     depth::Int
     length::Int
     positions::Vector{Int}
@@ -485,10 +512,12 @@ OrderBlock(number, keys::Vector{Int32}; saved::Bool=false) = OrderBlock(number, 
 
 # A list of an order: the id of its group, or `missing` for the first level, and its variant (see
 # Lists.jl).
-const ListKey = Tuple{Union{Missing,String},String}
+const ListKey = Tuple{Union{Missing,String},ListVariant}
 
-# The parts of the filter of a view (see `split_filter`).
+# The parts of the filter of a view: the text that a view gives, then what `split_filter` makes of
+# it.
 struct FilterParts
+    text::String
     whole::String
     hiding::String
     seeks::Bool
@@ -503,16 +532,13 @@ mutable struct ViewOrder
     ## The number of the order in `catalog.lmdb`, and the highest number of its blocks.
     const number::Int32
     next::Int32
-    ## What the lists follow: the states of the view (see `order_key`), the
-    ## last filter that `split_filter` parsed, with its parts, the ids of the input of the
-    ## view, or `nothing` for every item of the workspace, the expanded and the collapsed groups,
-    ## and whether the reader of `catalog.duckdb` holds the tables of the filter (see Lists.jl).
+    ## What the lists follow: the text that names what they hold and how they are sorted (see
+    ## `order_key`), or `nothing` when the next read sorts every item; the request of the last read
+    ## that changed them; the filter of the view and its parts; and whether the reader of
+    ## `catalog.duckdb` holds the tables of the filter (see Lists.jl).
     key::Union{Nothing,String}
-    filter::String
+    request::OrderRequest
     filters::FilterParts
-    given::Union{Nothing,Vector{String}}
-    expanded::Vector{String}
-    collapsed::Vector{String}
     filtered::Bool
     const lists::Dict{ListKey,Vector{OrderBlock}}
     ## In each list, the items that can open: their positions, their ids and whether they pass.
@@ -529,21 +555,19 @@ mutable struct ViewOrder
     ## The generation of `catalog.duckdb` that the order follows (see `item_table`).
     generation::Int
 end
-ViewOrder(number::Integer) = ViewOrder(ReentrantLock(), number, 0, nothing, "", FilterParts("true", "true", false, true), nothing, String[], String[], false, Dict(), Dict(), nothing, Dict(), false, false, Int32[], -1)
+ViewOrder(number::Integer) = ViewOrder(ReentrantLock(), number, 0, nothing, OrderRequest(), FilterParts("", "true", "true", false, true), false, Dict(), Dict(), nothing, Dict(), false, false, Int32[], -1)
 
-# What the workspace keeps to list its items in views: the order of each view, by its id; what
-# `DataBrowserAPI.groupby` answered for each type of the values (see `groups_by`); whether
-# `open_orders!` ran, the file that holds the saved orders, and the highest number of an order; and
-# the digest of the tags (see `tags_digest`).
-mutable struct Trees
+# The orders of the views of the workspace, by the ids of the views; whether `open_orders!` ran,
+# the file that holds the saved orders, and the highest number of an order; and the digest of the
+# tags (see `tags_digest`).
+mutable struct ViewOrders
     const views::Dict{String,ViewOrder}
-    const hooked::Dict{Type,Bool}
     opened::Bool
     file::Union{Nothing,CatalogFile}
     number::Int32
     digest::Pair{Any,String}
 end
-Trees() = Trees(Dict{String,ViewOrder}(), Dict{Type,Bool}(), false, nothing, 0, nothing => "")
+ViewOrders() = ViewOrders(Dict{String,ViewOrder}(), false, nothing, 0, nothing => "")
 
 """
     OpenSource(source, idkey)
@@ -625,6 +649,9 @@ Base.@kwdef mutable struct EngineState
     ## The seconds of the jobs that gave values of each type, and their number, which say how long a
     ## value of the type takes to compute again (see `relieve_memory!`).
     const computed::IdDict{Type,Tuple{Float64,Int}} = IdDict{Type,Tuple{Float64,Int}}()
+    ## What `DataBrowserAPI.groupby` answered for each type of the values, under its lock (see
+    ## `groups_by`).
+    const grouped::Base.Lockable{Dict{Type,Bool},ReentrantLock} = Base.Lockable(Dict{Type,Bool}())
     ## The settings of the project; the bytes that the cache may hold, its `cache_memory_limit`; and
     ## whether a task drops values.
     const config::ProjectConfig
@@ -633,8 +660,8 @@ Base.@kwdef mutable struct EngineState
     ## The store that the project chooses for each result type, and the cache of the types without one.
     const stores::Stores
     const items::Items
-    ## What the tree views keep, under its lock.
-    const trees::Base.Lockable{Trees,ReentrantLock} = Base.Lockable(Trees())
+    ## The orders of the items of the views, under its lock.
+    const orders::Base.Lockable{ViewOrders,ReentrantLock} = Base.Lockable(ViewOrders())
     const cache::WorkspaceCache
     ## The open file `catalog.lmdb`, which saves `catalog` while the workspace runs with a cache.
     catalog_file::Union{Nothing,CatalogFile}
@@ -668,7 +695,7 @@ field of `EngineState`, reads the field of the current engine state:
 ```text
     Workspace ── views, shared, generation, lifecycle_lock: kept by a rebuild
         │
-        └─ engine::EngineState ── catalog, workers, stores, items, trees, config, …
+        └─ engine::EngineState ── catalog, workers, stores, items, orders, config, …
                                   modify_workspace! puts a new one in place
 ```
 """

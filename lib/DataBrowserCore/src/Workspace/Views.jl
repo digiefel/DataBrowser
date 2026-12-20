@@ -509,7 +509,7 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         views.unsaved = true
         removed
     end
-    @lock workspace.trees delete!(workspace.trees[].views, id)
+    @lock workspace.orders delete!(workspace.orders[].views, id)
     post!(() -> release_selections!(workspace), workspace)
     notify(views.event)
     notify(views.changed)
