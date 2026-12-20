@@ -1200,14 +1200,28 @@ revision(workspace::Workspace, value::Computation)::UInt = revision(workspace.ca
 # stops being so.
 revision(catalog::Catalog, c::ComputationKey)::UInt = c == NO_COMPUTATION ? UInt(0) : hash(c, hash(catalog.state[c] == COMPUTED, hash(catalog.changes[c])))
 
-# The name of the function of a computation, the start of its id. A package whose computations call
-# values of its own type gives them a name.
+"""
+    function_name(f) -> String
+
+The name of `f`, the function of a computation, which starts the `id` of the computation.
+A package whose computations call values of its own type gives them a name:
+
+```julia
+DataBrowserCore.Workspace.function_name(f::MyAnalysis) = "analysis"
+```
+"""
 # TODO: an anonymous function gets its generated name, such as `#3`, which changes from session to
 # session; make its name from the content of its code (docs/plans/processing.md, "Functions
 # identified by their code").
 function_name(f) = string(nameof(f))
 
-# The function, then the id of each argument, then the settings.
+"""
+    id(value::Computation) -> String
+
+The id of a computation: the `function_name` of its function, then the id of each
+argument, then the settings, such as `"mean([a.csv, b.csv]; scale = 2)"`. Two computations with one id are
+one computation of the workspace.
+"""
 id(value::Computation) = string(function_name(value.f), "(",
     join(map(argument_id, value.args), ", "),
     isempty(value.settings) ? "" : "; " * join(("$name = $(repr(setting))" for (name, setting) in pairs(value.settings)), ", "),

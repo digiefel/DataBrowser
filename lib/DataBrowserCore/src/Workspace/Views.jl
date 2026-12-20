@@ -2128,6 +2128,14 @@ function apply_config!(workspace::Workspace)::Nothing
     return nothing
 end
 
+"""
+    current_view(workspace, id) -> AbstractView
+
+The view `id` of `workspace` with the current value of each of its states, such as the axis limits
+that the user last zoomed to in a plot view. Throws a `KeyError` when the workspace has no view `id`.
+"""
+current_view(workspace::Workspace, x::AbstractString)::AbstractView = @lock workspace.views.lock current_view(workspace.views, x)
+
 # The view `x` with the current value of each of its states. Under the lock of `views`.
 function current_view(views::Views, x::AbstractString)::AbstractView
     return with_states(field -> get(views.values, field_address(x, field), field.value), views.views[x])
@@ -2239,12 +2247,20 @@ StructUtils.dictlike(::ViewStyle, ::Type{<:AbstractVector{<:Pair}}) = false
 # which `named` finds again.
 qualified(x)::String = join((fullname(parentmodule(x))..., nameof(x)), '.')
 
-# A value as `databrowser.toml` keeps it, made from what `StructUtils.lower` gives: numbers and
-# strings as they are, a symbol as its text, a function as its name, a list element by element,
-# a pair as a list of its two values, and a dictionary as a table. Any other value is a table of its fields with the name of its type
-# under `type`, such as "DataBrowserAPI.Link", so that `rebuilt` finds the type of an input. A
-# field, a key or an element that `stored` gives as `nothing` is left out, so a type whose values
-# the file keeps nowhere defines `stored` to give `nothing`.
+"""
+    stored(value)
+
+`value` as `databrowser.toml` keeps it, made from what `StructUtils.lower` gives: numbers and
+strings as they are, a symbol as its text, a function as its name, a list element by element, a
+pair as a list of its two values, and a dictionary as a table. Any other value is a table of its
+fields with the name of its type under `type`, such as "DataBrowserAPI.Link", so that the workspace
+finds the type again when it opens. A field, a key or an element that `stored` gives as `nothing` is
+left out, so a type whose values the file keeps nowhere defines `stored` to give `nothing`:
+
+```julia
+DataBrowserCore.Workspace.stored(::MyPlot) = nothing
+```
+"""
 function stored(value)
     ## The type of a computation holds the type of its function, which has no fields: the file
     ## keeps the name of the function, so the function of a `Computed` has a name.

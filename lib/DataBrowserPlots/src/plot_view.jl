@@ -181,7 +181,7 @@ Write the code of `plot` to `file`, a path from the folder of `databrowser.toml`
 TODO: the file belongs to the user. Change only the part of the code that an edit changes, and
 keep their formatting, comments and variables, as docs/plot-editor.md describes.
 """
-write_plot_file(workspace, file::AbstractString, plot::Graphic) = Workspace.write!(workspace, "file/$file", plot_code(plot))
+write_plot_file(workspace, file::AbstractString, plot::Graphic) = DataBrowserCore.write!(workspace, "file/$file", plot_code(plot))
 
 # The text of the file of `plot`.
 plot_code(plot::Graphic)::String = "# The plot editor of DataBrowser writes this file after each edit.\n$(repr(plot))\n"
@@ -202,7 +202,7 @@ end
 # A path for the code of a new plot of the view `view`, such as `plots/grafico1.jl`, which no file has yet.
 function unused_plot_file(workspace, view::AbstractString)::String
     file, n = "plots/$view.jl", 1
-    while ispath(joinpath(workspace.folder, file))
+    while ispath(joinpath(DataBrowserAPI.project_folder(Workspace.project(workspace)), file))
         n += 1
         file = "plots/$view-$n.jl"
     end
@@ -242,7 +242,7 @@ function plot_windows end
 
 What a [`MakieView`](@ref) or a [`GraficoView`](@ref) draws for the items `ids` with the plot
 `chosen`: the label of a plot that [`item_plots`](@ref) gives, or a plot made by `@plot`. The
-workspace gives the `readiness` and the type of each item from the version that it published last,
+workspace gives the `readiness` and the type of each item from the tables that it published last,
 in memory: `fitting` computes no item, loads no data and runs no query, so it takes a few
 nanoseconds for each item, and a view that waits for many items reads again at each revision
 without cost. It holds `ids` and `chosen`, and:
@@ -266,18 +266,17 @@ its plot once it is computed.
 TODO: a selection of groups alone is computed even when no plot draws groups.
 """
 function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union{AbstractString,Graphic})
-    version = Workspace.published(workspace)
     drawn, failed, waiting, types = String[], String[], String[], Set{Type}()
     for x in ids
-        readiness = Workspace.readiness(version, x)
+        readiness = Workspace.readiness(workspace, x)
         if readiness == Workspace.CURRENT
             push!(drawn, x)
-            push!(types, Workspace.cell(version, x, :type, Any))
+            push!(types, Workspace.valuetype(workspace, x))
         else
             push!(readiness == Workspace.FAILED ? failed : waiting, x)
         end
     end
-    return (; ids, chosen, drawn, failed, waiting, chosen_plot(workspace.project, chosen, types, waiting)...)
+    return (; ids, chosen, drawn, failed, waiting, chosen_plot(Workspace.project(workspace), chosen, types, waiting)...)
 end
 
 # The plot that draws items of the types `types`, and the labels of the plots that fit them. A plot

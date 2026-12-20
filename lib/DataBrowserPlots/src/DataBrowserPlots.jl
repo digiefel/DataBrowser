@@ -15,7 +15,9 @@ module DataBrowserPlots
 
 import DataBrowserAPI
 import DataBrowserAPI: @timed_dbg
+import DataBrowserCore
 import DataBrowserCore.Workspace
+using DataBrowserCore: Computation
 using DataBrowserAPI: AbstractDataItem
 using Base.ScopedValues: ScopedValue, with
 import Grafico
@@ -104,9 +106,9 @@ function Grafico.evaluate_analysis(analysis::Analysis, columns, items::AbstractV
     isempty(keys) && return analysis(columns)
     values = map(unique(keys)) do key
         places = sort(unique(table[ITEM][[row for row in eachindex(keys) if isequal(keys[row], key)]]))
-        return Workspace.Computation(GroupAnalysis(analysis), items[places]; group=key)
+        return Computation(GroupAnalysis(analysis), items[places]; group=key)
     end
-    return joined(@timed_dbg "plot_results" asyncmap(value -> Workspace.evaluate(workspace, value), values))
+    return joined(@timed_dbg "plot_results" asyncmap(value -> DataBrowserCore.evaluate(workspace, value), values))
 end
 
 # The group of each row of `table`, as `apply` forms its groups: the values of the roles of
@@ -167,10 +169,10 @@ end
 # The computations of two groups are the same when their ids are: the same code, of the same items,
 # for the same group. A plot drawn again, as after a change of its palette, finds the computations it
 # made before.
-Base.isequal(a::Workspace.Computation{<:GroupAnalysis}, b::Workspace.Computation{<:GroupAnalysis}) = Workspace.id(a) == Workspace.id(b)
-Base.hash(value::Workspace.Computation{<:GroupAnalysis}, h::UInt) = hash(Workspace.id(value), h)
+Base.isequal(a::Computation{<:GroupAnalysis}, b::Computation{<:GroupAnalysis}) = Workspace.id(a) == Workspace.id(b)
+Base.hash(value::Computation{<:GroupAnalysis}, h::UInt) = hash(Workspace.id(value), h)
 # The code of an `apply` is the function of its first computation.
-function Base.which(value::Workspace.Computation{<:GroupAnalysis})
+function Base.which(value::Computation{<:GroupAnalysis})
     found = methods(parts(first(value.f.analysis.step.computations))[2])
     return length(found) == 1 ? only(found) : nothing
 end

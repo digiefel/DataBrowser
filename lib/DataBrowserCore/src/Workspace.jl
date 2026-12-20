@@ -757,6 +757,22 @@ end
 Base.propertynames(::Workspace, private::Bool=false) =
     (filter(own_field, fieldnames(Workspace))..., fieldnames(EngineState)...)
 
+# What a package of views, such as DataBrowserPlots, calls besides the functions that DataBrowserCore
+# exports: the project of a workspace, the readiness and the type of its items, the items of a
+# view input, the current states of a view, the items that a window shows, revisions, and the hooks
+# for values of its own types in computations and in `databrowser.toml`. These names are public, so
+# their meaning is kept, and unexported, because a project script has no use for them.
+public project, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
+    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id
+
+"""
+    project(workspace) -> AbstractProject
+
+The project of `workspace`, as `open_workspace` got it. Its folder is
+`DataBrowserAPI.project_folder(project(workspace))`.
+"""
+project(workspace::Workspace)::AbstractProject = workspace.project
+
 # A function of a project may capture its workspace, as one that calls `evaluate` does. The code
 # revision of the function then counts the workspace by its type: its contents change at each step of
 # the engine, and hashing them would read every table of the catalog.

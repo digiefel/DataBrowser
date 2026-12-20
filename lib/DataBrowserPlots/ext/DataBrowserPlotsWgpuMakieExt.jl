@@ -25,10 +25,9 @@
 module DataBrowserPlotsWgpuMakieExt
 
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
-using DataBrowserCore: subscribe, write!
-using DataBrowserCore: Workspace
+using DataBrowserCore: subscribe, views, write!
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserCore.Workspace: CODE_CHANGED, label, revision, shows!
+using DataBrowserCore.Workspace: CODE_CHANGED, current_view, label, revision, shows!
 using DataBrowserPlots: MakieView, GraficoView, faithful_code, unused_plot_file
 using DataBrowserPlots.Grafico: graphic
 using WgpuMakie: Makie
@@ -222,8 +221,8 @@ end
 # `output` gives for it. A window that is open starts again with a new figure.
 function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tuple{Int,Int})
     workspace = windows.workspace
-    declared = @lock workspace.views.lock get(workspace.views.views, view, nothing)
-    declared isa Union{MakieView,GraficoView} || error("The workspace has no MakieView or GraficoView '$view'")
+    haskey(views(workspace), view) || error("The workspace has no view '$view'")
+    shows_figures(current_view(workspace, view), view)
 
     ## The numbers of the messages go on from those of the window before, so that a late
     ## confirmation of its messages drops none of the new ones.
@@ -261,6 +260,11 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
     closed && foreach(close, woken)
     return nothing
 end
+
+# A plot window shows the figure of a `MakieView` or a `GraficoView`.
+shows_figures(::Union{MakieView,GraficoView}, view::AbstractString) = nothing
+shows_figures(declared, view::AbstractString) =
+    error("The view '$view' is a $(nameof(typeof(declared))), and a plot window shows a MakieView or a GraficoView")
 
 first_line(error) = String(first(split(sprint(showerror, error), '\n')))
 
@@ -330,7 +334,7 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     ## `view/<id>/output`: that output is one figure for every reader, and kept unchanged.
     local viewed
     found = try
-        viewed = @lock workspace.views.lock Workspace.current_view(workspace.views, view)
+        viewed = current_view(workspace, view)
         @lock WgpuMakie.FIGURE_LOCK DataBrowserAPI.output(workspace, viewed)
     catch error
         @error "Failed to draw the view '$view' in the plot window '$id'" exception = (error, catch_backtrace())
@@ -382,7 +386,7 @@ end
 function restore_limits!(workspace, window::PlotWindow, figure)
     address = "view/$(window.view)/state/limits"
     @lock WgpuMakie.FIGURE_LOCK begin
-        limits = @lock workspace.views.lock workspace.views.values[address]
+        limits = current_view(workspace, window.view).limits
         for axis in figure.content
             axis isa Makie.Axis || continue
             automatic = axis.targetlimits[]
@@ -391,7 +395,7 @@ function restore_limits!(workspace, window::PlotWindow, figure)
                 axis.targetlimits[] = Makie.Rect2d(x0, y0, x1 - x0, y1 - y0)
             end
             Makie.on(axis.targetlimits) do target
-                saved = copy(@lock workspace.views.lock workspace.views.values[address])
+                saved = copy(current_view(workspace, window.view).limits)
                 if isapprox(target, automatic)
                     delete!(saved, place(axis))
                 else

@@ -84,6 +84,9 @@ export Computation,
     subscribe,
     write!
 
+# The module of the workspace, whose public names a package of views, such as DataBrowserPlots, calls.
+public Workspace
+
 include("Precompile.jl")
 
 end
