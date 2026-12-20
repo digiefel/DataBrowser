@@ -1,6 +1,6 @@
 # Graphics grammar and plot builder
 
-Target design, curated on 21 October 2026. Use AlgebraOfGraphics first.
+Target design, curated on 21 October 2026. Grafico implements the grammar.
 
 The accepted panel and source-editing interactions live in [plot editor](../plot-editor.md).
 [Fitting](fitting.md) owns numerical behavior. [Processing](processing.md) owns shared execution;
@@ -13,7 +13,7 @@ coordinates, facets, guides and themes. It must cover ordinary scientific work b
 images, heatmaps, scattered points, interpolation, distributions and multidimensional data.
 These examples define breadth; they are not claims of complete implementation.
 
-`DataBrowserPlots` must also work with ordinary Julia data without a workspace or GUI. Native
+Grafico must also work with ordinary Julia data without a workspace or GUI. Native
 statistical results and coefficients must be usable without rendering. A workspace plot can
 publish/reuse a tracked computation through the same model as other analysis; defining it in a
 plot must not force the author to write the same calculation again elsewhere.
@@ -182,7 +182,7 @@ section above.
  │    a table with one row per group → data(table) * mapping * visual
  │    the result's roles, such as color, join the mapping, so the legend matches the points
  │
- └─ figure: AlgebraOfGraphics draws every layer, then the legend of this package
+ └─ figure: Grafico draws every layer, then its legend
 ```
 
 `fit` takes
@@ -205,9 +205,9 @@ drawn at 10⁻¹⁰; a column mapped as the half-length of `Errorbars` is a widt
 
 ### Open questions
 - Values named by the place they fill, as `aggregate(y = mean, low = minimum, high = maximum)`.
-  Makie does not name the places of a visual, so the names would come from this package.
+  Makie does not name the places of a visual, so the names would come from Grafico.
 - Points grouped by y, with the values drawn on x, for a visual with `direction = :x`.
-- Where `Result` belongs. It is to move out of this package into Core, as a general record of
+- Where `Result` belongs. It is to move out of Grafico into Core, as a general record of
   what a function produced from which inputs; that design is discussed separately.
 
 ## Marks
@@ -308,17 +308,3 @@ Only marks can be combined and animated. The work, in order:
    custom recipes. Do not present a few built-in controls as complete discovery.
 7. Design multipanel composition and more complex annotation interaction after the single-panel
    workflow is sound.
-
-## Current implementation and evidence
-
-The current package exports `figure`, `@plot`, `@invisible` and `register_plot!`. Its
-AlgebraOfGraphics extension and declaration implementation support the shared-header path and
-named `fit` and `aggregate` results. See the
-[package docstring](../../lib/DataBrowserPlots/src/DataBrowserPlots.jl),
-[declaration implementation](../../lib/DataBrowserPlots/src/declaration.jl) and
-[roadmap](../roadmap.md#0110--views-and-the-desktop-client).
-
-The scratch prototype `work/gui-editing/fit-capture-probe.jl`, which left the repository in commit
-`99e6737` (`git show 00f1e65:work/gui-editing/fit-capture-probe.jl` prints it), explored named dependencies,
-endpoint text, facets and pooling. It is evidence for selected mechanics, not verification of the
-complete GUI editor, numerical fitting, grammar schemas or live workspace integration.
