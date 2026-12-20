@@ -1,3 +1,5 @@
 [deps]
+CancellationTokens = "2e8d271d-f2e2-407b-a864-17eb2156783e"
+DataBrowserAPI = "08de5a46-6e49-4091-bc31-d2c451d3c374"
 DataBrowserSources = "b4e2f8c1-9a3d-4e5f-8b7c-1d2e3f4a5b6c"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"

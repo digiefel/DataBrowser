@@ -68,9 +68,15 @@ function fingerprint(names, command; tests=false, workload=nothing)
         if tests
             source = dependencies[byname[name]].source
             hash_files(io, joinpath(source, "test"))
-            project = TOML.parsefile(joinpath(source, "Project.toml"))
-            for dependency in sort(get(get(project, "targets", Dict()), "test", String[]))
-                visit(byname[dependency])
+            # Test dependencies sit in test/Project.toml, or in the [targets] of a package
+            # whose tests ReTestItems runs. The workspace Manifest.toml leaves out [extras]
+            # that no member uses, such as ReTestItems, so those are hashed by name.
+            testproject = joinpath(source, "test", "Project.toml")
+            dependencies_of_tests = isfile(testproject) ?
+                collect(keys(get(TOML.parsefile(testproject), "deps", Dict()))) :
+                get(get(TOML.parsefile(joinpath(source, "Project.toml")), "targets", Dict()), "test", String[])
+            for dependency in sort(dependencies_of_tests)
+                haskey(byname, dependency) ? visit(byname[dependency]) : println(io, dependency)
             end
         end
     end
