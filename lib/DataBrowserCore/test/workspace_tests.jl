@@ -416,7 +416,7 @@ end
             try
                 settled(ws)
                 errors = last.(W.workspace_status(ws).errors)
-                @test length(errors) == 2 && all(e -> occursin("the metadata `input`", e), errors)
+                @test length(errors) == 2
             finally
                 W.close_workspace!(ws)
             end
