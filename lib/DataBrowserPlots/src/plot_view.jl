@@ -102,7 +102,7 @@ are still computing or when no plot draws them. `output` returns at once: it ask
 the items that are not computed yet, and gives them in `waiting`. Besides, it gives `plot`, the
 plot that makes the figure, an [`ItemPlot`](@ref) or a plot made by `@plot`; `drawn`, the
 items that the figure draws; `failed`, the items that failed, which it leaves out; `labels`, the
-labels of the plots that fit the items, or `nothing` for a `GraficoView`; and `files`, the files of
+labels of the plots that fit the items, empty for a `GraficoView`; and `files`, the files of
 the project whose code makes the plot.
 
 A `MakieView` draws the plot of `item_plots` with the label of its state `plot`, or the first one.
@@ -131,12 +131,15 @@ end
 # plot editor.
 function shown(workspace, found, files::Vector{String})
     isempty(found.waiting) || Workspace.processed(workspace, found.waiting)
-    chosen = found.chosen
-    ready = isempty(found.waiting) && found.plot !== nothing &&
-        (!isempty(found.drawn) || chosen isa Graphic && (!reads_items(chosen) || !Grafico.takes_input(chosen)))
+    ready = isempty(found.waiting) && found.plot !== nothing && (!isempty(found.drawn) || draws_without_items(found.chosen))
     made = ready ? figure(found.plot, workspace, found.drawn) : nothing
     return (; figure=made, found.plot, found.drawn, found.waiting, found.failed, found.labels, files)
 end
+
+# Whether `chosen`, the plot of a view, draws when the view has no items: a plot made by `@plot`
+# that reads no items, or reads none yet, does; a plot of `item_plots` does not.
+draws_without_items(chosen::Graphic) = !reads_items(chosen) || !Grafico.takes_input(chosen)
+draws_without_items(::AbstractString) = false
 
 
 """
@@ -249,8 +252,8 @@ without cost. It holds `ids` and `chosen`, and:
   [`item_plots`](@ref) gives, by its label, for every type of the computed items: the same
   `ItemPlot`, so that its functions draw the items of each type. With `chosen`
   empty, the plot is the first one by label.
-- `labels`, the labels of the plots that every type of the items has in common, or `nothing` when `chosen`
-  is a plot made by `@plot`.
+- `labels`, the labels of the plots that every type of the items has in common, or none when
+  `chosen` is a plot made by `@plot`.
 - `drawn`, the ids of the computed items, which the plot draws, in the order of `ids`.
 - `failed`, the ids of the items whose latest version failed. The plot leaves them out.
 - `waiting`, the ids of the other items, which are not computed yet. It is empty when the computed
@@ -274,12 +277,18 @@ function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union
             push!(readiness == Workspace.FAILED ? failed : waiting, x)
         end
     end
-    chosen isa Graphic && return (; ids, chosen, plot=chosen, labels=nothing, drawn, failed, waiting)
-    plots = common_plots(workspace.project, types)
+    return (; ids, chosen, drawn, failed, waiting, chosen_plot(workspace.project, chosen, types, waiting)...)
+end
+
+# The plot that draws items of the types `types`, and the labels of the plots that fit them. A plot
+# made by `@plot` draws items of every type. A label chooses among the plots that `item_plots` gives,
+# and the view stops waiting for the items when no plot draws them.
+chosen_plot(project, chosen::Graphic, types, waiting) = (; plot=chosen, labels=String[])
+function chosen_plot(project, chosen::AbstractString, types, waiting)
+    plots = common_plots(project, types)
     at = findfirst(plot -> isempty(chosen) || plot.label == chosen, plots)
-    ## Items that no plot draws are not asked for.
     isempty(types) || at !== nothing || empty!(waiting)
-    return (; ids, chosen, plot=at === nothing ? nothing : plots[at], labels=String[plot.label for plot in plots], drawn, failed, waiting)
+    return (; plot=at === nothing ? nothing : plots[at], labels=String[plot.label for plot in plots])
 end
 
 # The plots that `item_plots` gives for every type of `types` in `project`, sorted by label. Two

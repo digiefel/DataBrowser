@@ -268,9 +268,10 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         ## zooms and the plot editor changes. So the window calls `output` of the view itself, with
         ## the current states, and leaves alone the output that the workspace keeps for scripts at
         ## `view/<id>/output`: that output is one figure for every reader, and kept unchanged.
+        local viewed
         found = try
-            current = @lock workspace.views.lock Workspace.current_view(workspace.views, view)
-            @lock WgpuMakie.FIGURE_LOCK DataBrowserAPI.output(workspace, current)
+            viewed = @lock workspace.views.lock Workspace.current_view(workspace.views, view)
+            @lock WgpuMakie.FIGURE_LOCK DataBrowserAPI.output(workspace, viewed)
         catch error
             @error "Failed to draw the view '$view' in the plot window '$id'" exception = (error, catch_backtrace())
             read_at = at
@@ -282,9 +283,7 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
         read_at = (at[1], stamp()[2:3]...)
         ## The data of the items of the plot stays in the cache while the window shows them.
         shows!(workspace, "plot/$id", [found.drawn; found.waiting])
-        ## A client offers these labels as the values of the state `plot` of a `MakieView`.
-        found.labels === nothing || found.labels == read(workspace, "view/$view/state/plots").values ||
-            own!(() -> write!(workspace, "view/$view/state/plots", found.labels))
+        offer!(own!, workspace, viewed, view, found.labels)
         clear!()
         found.figure === nothing && return isempty(found.waiting) ? status!("no plot"; found.failed) : status!("loading")
         figure = found.figure
@@ -404,6 +403,13 @@ function open!(windows::PlotWindows, id::String, view::AbstractString, size::Tup
     closed && foreach(close, woken)
     return nothing
 end
+
+# A client offers the labels of the plots that fit the items as the values of the state `plot` of
+# a `MakieView`, which the state `plots` holds. A `GraficoView` draws a plot made by `@plot`.
+function offer!(own!, workspace, ::MakieView, view::AbstractString, labels::Vector{String})
+    labels == read(workspace, "view/$view/state/plots").values || own!(() -> write!(workspace, "view/$view/state/plots", labels))
+end
+offer!(own!, workspace, ::GraficoView, view::AbstractString, labels::Vector{String}) = nothing
 
 # Close the window `id`, if it is open, and give the number of messages that it had. Its task then
 # closes its figure.
