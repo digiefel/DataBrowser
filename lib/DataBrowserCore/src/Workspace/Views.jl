@@ -1930,7 +1930,7 @@ function apply_config!(workspace::Workspace)::Nothing
     @atomic workspace.items.row_byte_limit = byte_count(workspace.config.store_write_memory_limit, Val(:store_write_memory_limit))
     limits = write_limits(workspace.config)
     for store in @lock(workspace.stores.lock, collect(values(workspace.stores.by_type)))
-        store isa DataBrowserCache.DuckDBStore && DataBrowserCache.set_write_limits!(store, limits)
+        store === nothing || DataBrowserCache.set_write_limits!(store, limits)
     end
     @lock views.lock begin
         raise!(views, "config")
