@@ -212,25 +212,21 @@ Select `ids`; the seconds until the plot window `window` has the messages that d
 Each figure has a `start` of its own, the number of messages before it.
 """
 function plot!(client, ids, window)
-    address = "plot/$window"
-    opened = revision(client, "$address/output") >= 0
-    start = opened ? read(client, "$address/output"; range=[0, 2^30])["start"] : -1
+    address = "view/plot/output"
+    opened = revision(client, address; window) >= 0
+    start = opened ? read(client, address; window)["start"] : -1
     started = time()
     select!(client, ids)
-    if !opened
-        subscribe(client, "$address/status")
-        subscribe(client, "$address/output")
-        request(client, address, "plot.open", Dict("view" => "plot", "width" => 800, "height" => 600))
-    end
+    opened || subscribe(client, address; window, width=800, height=600)
     while true
-        before = revision(client, "$address/output")
-        reply = read(client, "$address/output"; range=[0, 2^30])
+        before = revision(client, address; window)
+        reply = read(client, address; window)
         if reply["start"] > start && !isempty(reply["messages"])
-            write!(client, "$address/confirmed", reply["range"][2])
+            write!(client, address, Dict("confirmed" => reply["range"][2], "opened" => reply["opened"]); window)
             return time() - started
         end
-        newer(client, "$address/output", before; timeout=1)
-        time() - started > 120 && error("No plot of $ids: ", read(client, "$address/status"))
+        newer(client, address, before; timeout=1, window)
+        time() - started > 120 && error("No plot of $ids: ", reply["state"], " ", reply["message"])
     end
 end
 

@@ -138,8 +138,8 @@ class DBWindow extends HTMLElement {
       return
     }
     // The renderer's subscriptions end when the window closes.
-    const subscribe: Runtime['subscribe'] = (address, f) => {
-      const stop = rt.subscribe(address, f)
+    const subscribe: Runtime['subscribe'] = (address, f, window) => {
+      const stop = rt.subscribe(address, f, window)
       this.stops.push(stop)
       return stop
     }

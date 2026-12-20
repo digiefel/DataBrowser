@@ -225,17 +225,37 @@ plot changes, and when the code of the plot changes: an edit that Revise loads, 
 The window first finds the plot from the types of the items, which the workspace knows without
 their data (see [`fitting`](@ref)), so a selection that no plot draws computes and loads nothing.
 
-`subscribe`, `read`, `write!` and `request` take the result in place of a workspace, with the
-addresses of a window, such as `plot/x/output` for the window `x`. The guide to the runtime
-interface describes them.
+A client window reaches its figure through [`client_window`](@ref), at the address of the output of
+the view, `view/<id>/output`.
 
 ```julia
 windows = plot_windows(workspace)
-DataBrowserCore.request(windows, "plot/x", "plot.open", Dict("view" => "makie1", "width" => 800, "height" => 600))
-read(windows, "plot/x/output").messages
+window = client_window(windows, "w")
+watch = DataBrowserCore.subscribe(revision -> nothing, window, "view/makie1/output"; width=800, height=600)
+read(window, "view/makie1/output").messages
+close(watch)
 ```
 """
 function plot_windows end
+
+"""
+    client_window(windows, id::AbstractString)
+
+The window `id` of a client, among the plot windows `windows` that [`plot_windows`](@ref) gives,
+as the target of `subscribe`, `read` and `write!` of DataBrowserCore at the address of the output
+of a [`MakieView`](@ref) or a [`GraficoView`](@ref), such as `view/plot/output`. The client chooses
+the id. The guide to the runtime interface describes the messages:
+
+- `subscribe(f, window, address; width, height)` opens the window with that size, in logical
+  pixels, and a figure of its own. `f` gets each new revision of the window, and `close` on the
+  result closes the window and deletes its figure.
+- `read(window, address; from=0)` gives the status of the window, and the messages that draw its
+  figure, from the `from`th, counted from 0.
+- `write!(window, address, value)` takes a map with `confirmed`, the number of messages that the
+  client has applied; `input`, the bytes of a message of the viewer, such as the axis limits after
+  a zoom; or `width` and `height`, the new size of the window.
+"""
+function client_window end
 
 """
     fitting(workspace, ids, chosen) -> NamedTuple

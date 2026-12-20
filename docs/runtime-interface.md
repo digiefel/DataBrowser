@@ -105,6 +105,10 @@ together again, and checks the token of each client, for the host and for the de
 | `write` | gives the output, the state, the layout or the selection at `address` the value `value` | `{}` once the host has the value, when the write has an `id`; none without one |
 | `request` | does what `name` names to what `address` names, with `arguments` | `{result}` |
 
+A `subscribe`, `read` or `write` can also have a field `window`, the id of a window of the client
+that has a value of its own in the host, such as a figure: [Plot windows](#Plot-windows) describes
+these messages.
+
 ### Subscribing
 
 After a `subscribe`, the host sends an answer with the current revision of the value,
@@ -439,41 +443,43 @@ the status of a REPL is `exited`, and `repl.start` starts it again, printing aft
 
 ### Plot windows
 
-The Julia host also owns the addresses that start with `plot/`. A *plot window* is a window of a
-client that shows a `MakieView` or a `GraficoView`, and the host keeps a figure for each one, so each window has its
-own size and zoom. WgpuMakie turns the figure into messages, and the client draws it by giving
-these messages to the viewer of WgpuMakie. A plot window with the id `x` has five addresses:
+A *plot window* is a window of a client that shows a `MakieView` or a `GraficoView`, and the host
+keeps a figure for each one, so each window has its own size and zoom. WgpuMakie turns the figure
+into messages, and the client draws it by giving these messages to the viewer of WgpuMakie.
 
-| Address | A read gives | A write | Gets a new revision when |
-| --- | --- | --- | --- |
-| `plot/x/output` | the messages for the viewer, as the kind `messages` | | the host adds a message; the revision is the number of messages so far |
-| `plot/x/confirmed` | | the number of messages that the viewer has applied | |
-| `plot/x/input` | | sends the bytes of a message from the viewer, such as the axis limits after a zoom | |
-| `plot/x/size` | a structure with the fields `width` and `height` | a map with the same fields gives the figure that size | a client writes the size |
-| `plot/x/status` | a structure with the fields `state`, `message`, `failed` and `failures` | | the status changes |
+A plot window uses the address of the output of its view, such as `view/plot/output`, and adds the
+field `window` to each of its messages: an id that the client chooses, such as `w`. Its
+subscription opens the window, with the size `width` and `height` in `part`, and the end of the
+subscription closes it and deletes its figure. When a client disconnects, the host therefore
+closes its plot windows.
+
+| Message | `part` or `value` | What the host does |
+| --- | --- | --- |
+| `subscribe` | `part`: `width` and `height` | opens the window `w` for the view, with a figure of that size; the window gets a new revision at each new message and each new status |
+| `read` | `part`: `from` and `opened` | gives the status of the window, as the kind `messages`, and the messages from the `from`th, counted from 0 |
+| `write` | `value`: `confirmed` and `opened` | deletes the messages that the viewer has applied, the first `confirmed` ones |
+| `write` | `value`: `input` and `opened` | gives the figure the bytes of a message from the viewer, such as the axis limits after a zoom |
+| `write` | `value`: `width` and `height` | gives the figure that size |
 
 `width` and `height` are in logical pixels. The viewer chooses how many pixels of its screen it
 draws for each one, so the figure stays the same when the window moves to another screen.
-
-The requests for a plot window:
-
-| `name` | `address` | What the host does |
-| --- | --- | --- |
-| `plot.open` | `plot/x` | opens the window `x` for the view `view`, a `MakieView` or a `GraficoView`, with the size `width` and `height`; a window that is open starts again with a new figure |
-| `plot.close` | `plot/x` | closes the window, and deletes its figure and messages |
 
 Each message builds on those before it, so the viewer needs all of them, in order. The host keeps
 a message until the client confirms it, so a client that lost its connection can read the message
 again:
 
 ```text
-    client                                                  Julia host
-      plot.open                                    ─▶
-                                                   ◀─  plot/x/output has the revision 4
-      read plot/x/output, "range":[0,4]            ─▶
-                                                   ◀─  "messages":[...], "range":[0,4], "start":0
+    client                                                       Julia host
+      subscribe view/plot/output, window w,
+                "part":{"width":800,"height":600}       ─▶  opens the window w
+                                                        ◀─  revision 4
+      read view/plot/output, window w,
+           "part":{"from":0,"opened":-1}                ─▶
+                                                        ◀─  "state":"drawn", "messages":[...],
+                                                            "range":[0,4], "start":0, "opened":7215
       gives the 4 messages to the viewer
-      write 4 to plot/x/confirmed                  ─▶  deletes the 4 messages
+      write view/plot/output, window w,
+            {"confirmed":4,"opened":7215}               ─▶  deletes the 4 messages
 ```
 
 While the client has messages to confirm, the host holds back the changes of the figure, such as
@@ -484,17 +490,20 @@ applied it, before the viewer draws, so that the next change does not wait for t
 TODO: a plot added to the figure or removed from it, and the states of the editor panel and the
 timeline, do not wait for the client.
 
-A read of the output names the messages to read in `range`, counted from 0. In the reply, `range`
-tells which messages it carries, `total` is the number of messages so far, and `start` is the
-number of messages that came before the current figure. The host draws a new figure when the
-items, the plot or its code change, and deletes the messages of the figure before it. Each figure
-therefore has its own `start`: when a reply has another `start` than the figure on screen, the
-client creates a new viewer, and gives it the messages from `start`. A client whose page loaded
-again has lost its viewer, so it sends `plot.open` again. A host that starts again has no plot
-windows, so their state is `absent`. The client then also sends `plot.open`, and counts the
-messages from 0.
+In the reply to a read, `range` tells which messages it carries, `total` is the number of messages
+so far, and `start` is the number of messages that came before the current figure. The host draws
+a new figure when the items, the plot or its code change, and deletes the messages of the figure
+before it. Each figure therefore has its own `start`: when a reply has another `start` than the
+figure on screen, the client creates a new viewer, and gives it the messages from `start`.
 
-The `state` of a status is one of these:
+`opened` is a random number that the host gives each opening of a window. A client that connects
+again sends its subscriptions again, and a host that started again opens the window anew, with
+another `opened` and messages counted from 0. A read whose `opened` differs from that of the window
+therefore gets the messages of the whole figure, from `start`, and a `confirmed` or an `input`
+whose `opened` differs changes nothing.
+
+The reply also holds the status of the window: `state`, `message`, `failed` and `failures`.
+`state` is one of these:
 
 | `state` | Meaning |
 | --- | --- |
@@ -502,7 +511,6 @@ The `state` of a status is one of these:
 | `no plot` | no plot takes the items, or there are no items to draw |
 | `failed` | the plot threw an error, and `message` is its first line |
 | `drawn` | the window has a figure |
-| `absent` | the window is not open |
 
 `failed` lists the items that failed, each as its label and the first line of its error. The list
 holds 100 items at most, and `failures` is the number of all the items that failed.
@@ -531,9 +539,9 @@ type Renderer = (el: HTMLElement, rt: Runtime, view: View) => void
 
 | Function | What it does |
 | --- | --- |
-| `rt.subscribe(address, f)` | calls `f(revision)` with the current revision of `address`, and again at each new revision. `f` gets the latest revision only, and the runtime client waits for a call of `f` to end before the next call. `rt.subscribe` returns a function that ends the calls. |
-| `rt.read(address, part)` | sends a read and returns a promise of the reply. `part` holds the fields of the request that name the part, such as `{ rows, columns }` or `{ path, ranges }`. In the reply, `kind` says which fields it has; `table` is an Arrow table, `values` an array and `bytes` a `Uint8Array`. A read that fails rejects the promise. |
-| `rt.write(address, value)` | sends a write, and returns at once. |
+| `rt.subscribe(address, f, window)` | calls `f(revision)` with the current revision of `address`, and again at each new revision. `f` gets the latest revision only, and the runtime client waits for a call of `f` to end before the next call. `rt.subscribe` returns a function that ends the calls. With `window`, `{ id, part }`, the subscription opens a window of this client in the host, such as a [plot window](#Plot-windows), and its end closes it. |
+| `rt.read(address, part, window)` | sends a read and returns a promise of the reply. `part` holds the fields of the request that name the part, such as `{ rows, columns }` or `{ path, ranges }`. In the reply, `kind` says which fields it has; `table` is an Arrow table, `values` an array and `bytes` a `Uint8Array`. A read that fails rejects the promise. With `window`, the id of a window, the read reaches that window. |
+| `rt.write(address, value, window)` | sends a write, and returns at once. With `window`, the write reaches that window. |
 | `rt.request(address, name, arguments)` | sends a request and returns a promise of its result. A request that fails rejects the promise. |
 
 `renderer(kind, draw)` adds a renderer to the client. The renderer below draws a view of the

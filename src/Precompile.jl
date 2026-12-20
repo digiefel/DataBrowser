@@ -104,11 +104,14 @@ function _precompile_plot(workspace)::Nothing
     end
     visualize!(workspace, GraficoView(plot; items=selection(views(workspace)["tree"])); id="plot")
     windows = DataBrowserPlots.plot_windows(workspace)
-    DataBrowserCore.request(windows, "plot/precompile", "plot.open", Dict("view" => "plot", "width" => 600, "height" => 400))
-    state() = first(read(windows, "plot/precompile/status").fields).value
+    window = DataBrowserPlots.client_window(windows, "precompile")
+    watch = DataBrowserCore.subscribe(_ -> nothing, window, "view/plot/output"; width=600, height=400)
+    state() = read(window, "view/plot/output").state
     timedwait(() -> state() != "loading", 120)
     state() == "drawn" || error("The plot window of the precompile workload is '$(state())'")
-    read(windows, "plot/precompile/output")
+    reply = read(window, "view/plot/output")
+    DataBrowserCore.write!(window, "view/plot/output", Dict("confirmed" => reply.total, "opened" => reply.opened))
+    close(watch)
     close(windows)
     return nothing
 end
