@@ -13,6 +13,7 @@
 
 import type { Table } from 'apache-arrow'
 import './tree.css'
+import { howOf, scrolledList } from './list'
 import { around, renderer } from './renderer'
 import { pick } from './picker'
 import { read as readFilter, write as writeFilter, type Condition, type Key } from './filter'
@@ -186,9 +187,6 @@ export default renderer('tree', (el, rt, view) => {
   el.classList.add('tree')
   el.append(header, filters, empty, main, bar, inbox)
 
-  let top = 0 // the scroll position to draw
-  let written = 1 // the position of the first item on screen last written to the view's state
-  let settling = 0 // the timer that writes the scroll position once the scroll stops
   let expanded: string[] = [] // the ids of the expanded groups, as the view's state holds them
   let collapsed: string[] = [] // the ids of the groups collapsed while the filters open them
   let sort = 'label' // the state sort: the text of a SQL ORDER BY, such as "pulse DESC, label"
@@ -199,48 +197,39 @@ export default renderer('tree', (el, rt, view) => {
   let conditions: Condition[] = [] // the other conditions in the filter, and those turned off, which only this window keeps
   let known: { name: string; color: string }[] = [] // the tags of the workspace
   let keys: Key[] = [] // the metadata keys of the workspace
-  let selected: string[] = [] // the ids of the selected items, as the view's output holds them
-  let cursor = -1 // the number of the line that the keyboard moves from
-  let anchor = -1 // the number of the line where a range selection starts
-  let total = 0 // the number of lines of the whole tree
   let first = 0 // the number of the first line in `shown`
   let shown: Line[] = []
   let typed = '' // the letters typed to jump to a label
   let typing = 0
-  let drawing = false
-  let again = false
 
-  // Read the lines around the screen and show them. A request made during a read runs once, after it.
-  const draw = async () => {
-    again = true
-    if (drawing) return
-    drawing = true
-    try {
-      while (again) {
-        again = false
-        // A hidden tree, as behind a zoomed window, keeps its lines until it shows again.
-        if (!main.clientHeight) break
-        const rows = around(main, top, LINE_HEIGHT)
-        const found = await output(rt, view.output, part(...rows))
-        if (!found) continue
-        total = found.total
-        first = rows[0]
-        shown = found.items.toArray().map(toLine)
-        empty.hidden = total > 0 || !filter
-        const chosen = new Set(selected)
-        spacer.style.height = `${total * LINE_HEIGHT}px`
-        lines.style.top = `${first * LINE_HEIGHT}px`
-        place(lines, shown, first).forEach((div, i) => {
-          div.classList.toggle('selected', chosen.has(shown[i].id))
-          div.classList.toggle('cursor', first + i === cursor)
-        })
-        // The element can scroll only now that the spacer has its height.
-        if (main.scrollTop !== top) main.scrollTop = top
-      }
-    } finally {
-      drawing = false
-    }
-  }
+  // The list scrolls the lines and selects them. Besides Up and Down, the keys of the tree are in `keydown` below.
+  const list = scrolledList({
+    el,
+    scroller: main,
+    spacer,
+    rt,
+    view,
+    height: LINE_HEIGHT,
+    show: async (rows, chosen, cursor) => {
+      const found = await output(rt, view.output, part(...rows))
+      if (!found) return undefined
+      first = rows[0]
+      shown = found.items.toArray().map(toLine)
+      empty.hidden = found.total > 0 || !filter
+      lines.style.top = `${first * LINE_HEIGHT}px`
+      place(lines, shown, first).forEach((div, i) => {
+        div.classList.toggle('selected', chosen.has(shown[i].id))
+        div.classList.toggle('cursor', first + i === cursor)
+      })
+      return { total: found.total, count: shown.length }
+    },
+    ids: async rows => {
+      const range = await output(rt, view.output, { ...part(...rows), columns: ['id'] })
+      return range ? idsOf(range.items) : []
+    },
+    keydown: event => keydown(event),
+  })
+  const draw = list.draw
 
   // Expand the group of `line`, or collapse it when it is open. A group that the filters open
   // collapses into the state `collapsed`. The host reads the lines after the write.
@@ -378,11 +367,8 @@ export default renderer('tree', (el, rt, view) => {
   // Select the items that pass the filters, from every line of the tree.
   // TODO(scale): the read gives every line; ask the host for the ids that pass instead.
   const selectPassing = async () => {
-    const found = await output(rt, view.output, { ...part(0, total), columns: ['id', 'passes'] })
-    if (!found) return
-    selected = [...new Set<string>(found.items.toArray().filter((row: any) => row.passes).map((row: any) => String(row.id)))]
-    rt.write(view.outputs.selection, selected)
-    draw()
+    const found = await output(rt, view.output, { ...part(0, list.total), columns: ['id', 'passes'] })
+    if (found) list.choose([...new Set<string>(found.items.toArray().filter((row: any) => row.passes).map((row: any) => String(row.id)))])
   }
 
   // The menu of a group: Select members.
@@ -396,29 +382,9 @@ export default renderer('tree', (el, rt, view) => {
       button('Select members', async () => {
         close()
         const found = await output(rt, view.output, { group: line.id, ...part(0, line.count), columns: ['id'] })
-        if (!found) return
-        selected = idsOf(found.items)
-        rt.write(view.outputs.selection, selected)
-        draw()
+        if (found) list.choose(idsOf(found.items))
       }),
     ])
-  }
-
-  // Select the item of `line`: alone, added to or removed from the selection, or with every line from the anchor.
-  const select = async (line: number, how: 'one' | 'toggle' | 'range' = 'one') => {
-    if (line < 0 || line >= total) return
-    const from = how === 'range' && anchor >= 0 ? anchor : line
-    // The cursor moves at once, so that the next key starts from it.
-    cursor = line
-    if (how !== 'range') anchor = line
-    const range = await output(rt, view.output, { ...part(Math.min(from, line), Math.max(from, line) + 1), columns: ['id'] })
-    const found = range ? idsOf(range.items) : []
-    if (how !== 'toggle') selected = found
-    else selected = selected.includes(found[0]) ? selected.filter(x => x !== found[0]) : [...selected, found[0]]
-    rt.write(view.outputs.selection, selected)
-    // Keep the line of the cursor on screen.
-    top = Math.max(Math.min(top, line * LINE_HEIGHT), (line + 1) * LINE_HEIGHT - main.clientHeight)
-    draw()
   }
 
   // Select the next line whose label starts with the typed letters, from the cursor on and around the end.
@@ -426,30 +392,17 @@ export default renderer('tree', (el, rt, view) => {
   const jump = async (letter: string) => {
     clearTimeout(typing)
     typing = window.setTimeout(() => (typed = ''), 700)
-    const start = Math.max(cursor, 0) + (typed ? 0 : 1)
+    const total = list.total
+    const start = Math.max(list.cursor, 0) + (typed ? 0 : 1)
     typed += letter.toLowerCase()
     for (let searched = 0; searched < total; ) {
       const at = (start + searched) % total
       const end = Math.min(at + 1000, total)
       const labels = await output(rt, view.output, { ...part(at, end), columns: ['label'] })
       const found = labels ? labels.items.toArray().findIndex((row: any) => String(row.label).toLowerCase().startsWith(typed)) : -1
-      if (found >= 0) return select(at + found)
+      if (found >= 0) return list.select(at + found)
       searched += end - at
     }
-  }
-
-  // A scroll reads more lines only when the lines drawn no longer cover the screen and a screen around it.
-  main.onscroll = () => {
-    top = main.scrollTop
-    // The view's state gets the scroll position once the scroll stops: a write at each scroll
-    // event would reach the host 60 times a second, and delay its answers to the reads.
-    clearTimeout(settling)
-    settling = window.setTimeout(() => {
-      const item = Math.floor(top / LINE_HEIGHT) + 1
-      if (item !== written) rt.write(view.state.first, (written = item))
-    }, 300)
-    const drawn: [number, number] = [first, first + shown.length]
-    if (around(main, top, LINE_HEIGHT, drawn, total) !== drawn) draw()
   }
 
   // The badge shows the number of failed reads and what the tree does with them.
@@ -501,46 +454,33 @@ export default renderer('tree', (el, rt, view) => {
     const line = target.closest<HTMLElement>('.tree-line')
     if (!line) return
     if (target.closest('.tree-twisty') && line.classList.contains('group')) return toggle(shown[Number(line.dataset.line) - first])
-    select(Number(line.dataset.line), event.shiftKey ? 'range' : event.metaKey || event.ctrlKey ? 'toggle' : 'one')
+    list.select(Number(line.dataset.line), howOf(event))
   }
-  // The window has the keyboard focus, so the keys arrive there.
-  const parent = el.parentElement
-  const pressed = (event: KeyboardEvent) => {
-    if (!el.isConnected) return parent?.removeEventListener('keydown', pressed)
-    // A text field takes its own keys.
-    if ((event.target as HTMLElement).closest('input')) return
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.code === 'KeyA') {
-      event.preventDefault()
-      return selectPassing()
-    }
-    if (event.altKey || event.metaKey || event.ctrlKey) return
+  // The keys of the tree besides Up and Down: Cmd or Ctrl and A selects the items that pass the
+  // filters, Right and Left open, close and move between groups, and letters jump to a label.
+  const keydown = (event: KeyboardEvent): boolean => {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.code === 'KeyA') return (selectPassing(), true)
+    if (event.altKey || event.metaKey || event.ctrlKey) return false
+    const cursor = list.cursor
     const line = shown[cursor - first]
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      select(Math.min(Math.max(cursor + (event.key === 'ArrowDown' ? 1 : -1), 0), total - 1), event.shiftKey ? 'range' : 'one')
-    } else if (event.key === 'ArrowRight' && line) {
+    if (event.key === 'ArrowRight' && line) {
       // Expand a collapsed group, and move into an expanded one.
-      line.group && !line.expanded ? toggle(line) : select(cursor + 1)
+      line.group && !line.expanded ? toggle(line) : list.select(cursor + 1)
     } else if (event.key === 'ArrowLeft' && line) {
       // Collapse an expanded group, and move from any other line to the group above it.
       let above = cursor - first - 1
       while (above >= 0 && shown[above].depth >= line.depth) above--
       if (line.expanded) toggle(line)
-      else if (above >= 0) select(first + above)
+      else if (above >= 0) list.select(first + above)
     } else if (event.key.length === 1 && (event.key !== ' ' || typed)) {
       jump(event.key)
-    } else return
-    event.preventDefault()
+    } else return false
+    return true
   }
-  parent?.addEventListener('keydown', pressed)
-  new ResizeObserver(draw).observe(main)
 
-  // The expanded groups and the selection can also change in the host or in another window.
+  // The expanded groups can also change in the host or in another window.
   rt.subscribe(view.state.expanded, async () => {
     expanded = ids(await rt.read(view.state.expanded))
-    draw()
-  })
-  rt.subscribe(view.outputs.selection, async () => {
-    selected = ids(await rt.read(view.outputs.selection))
     draw()
   })
   // The order and the filters can change in the host too. The text field keeps what the person
@@ -580,10 +520,4 @@ export default renderer('tree', (el, rt, view) => {
     const batch = await rt.read('metadata')
     keys = batch.kind === 'table' ? batch.table.toArray().map(row => ({ key: String(row.key), range: Boolean(row.range), number: Boolean(row.number) })) : []
   })
-  // Start from the scroll position kept in the view's state, when the host has one.
-  // TODO: two windows of one view should each keep their own scroll position.
-  rt.read(view.state.first)
-    .then(batch => (top = ((written = Number(whole(batch) ?? 1)) - 1) * LINE_HEIGHT))
-    .catch(() => {})
-    .finally(() => rt.subscribe(view.output, draw))
 })
