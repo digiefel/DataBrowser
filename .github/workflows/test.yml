@@ -36,7 +36,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: true
           fetch-depth: 0
       - uses: julia-actions/setup-julia@v3
         with:
@@ -64,8 +63,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
       - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ env.JULIA_VERSION }}
@@ -82,8 +79,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
       - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ env.JULIA_VERSION }}
@@ -141,7 +136,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: true
           # The page lists the commits of every branch.
           fetch-depth: 0
       - run: git fetch origin 'refs/notes/*:refs/notes/*'

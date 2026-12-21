@@ -4,7 +4,7 @@ Run commands from the repository root. The repository is a Julia *workspace*, a 
 that share one `Manifest.toml`: the root `Project.toml` lists the packages under `lib/` and
 `bench`, and the root `Manifest.toml` pins the dependency versions of all of them. Pkg gives each
 package test process only that package's dependencies and the test dependencies that its
-`Project.toml` lists under `[extras]`. The workspace takes WgpuMakie from the submodule `lib/WgpuMakie`. Before
+`Project.toml` lists under `[extras]`. The workspace takes WgpuMakie from the release that the root `Project.toml` names. Before
 the first run, set up the checkout as [the development setup](../docs/development.md) shows.
 
 ## Design constraints
