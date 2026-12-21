@@ -13,7 +13,7 @@ use glam::{Mat3, Mat4};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use thiserror::Error;
-use wgpu_makie_proto::{ColorSource, LinesData, PrimitiveKind, ScalarOrBuffer};
+use wgpu_makie_proto::{ColorSource, CoordSpace, LinesData, PrimitiveKind, ScalarOrBuffer};
 use wgpu_makie_scene::{resolve_scene_lights, space_matrices, LineView, PlotEntry, SceneGraph};
 
 #[derive(Debug, Error)]
@@ -28,52 +28,195 @@ pub enum RenderError {
 
 const MSAA_SAMPLES: u32 = 4;
 
-#[derive(Clone)]
-struct PipelinePair {
-    color: wgpu::RenderPipeline,
-    oit: wgpu::RenderPipeline,
-    pick: wgpu::RenderPipeline,
+/// The shader and the render pipelines of one kind of mark, such as lines. Each is made when the first
+/// mark that needs it is drawn, because compiling one can take a second.
+struct MarkPipelines {
+    device: wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    label: &'static str,
+    wgsl: &'static str,
+    vertex_layouts: &'static [Option<wgpu::VertexBufferLayout<'static>>],
+    cull_mode: Option<wgpu::Face>,
     bgl: wgpu::BindGroupLayout,
+    shader: OnceLock<wgpu::ShaderModule>,
+    color: OnceLock<wgpu::RenderPipeline>,
+    oit: OnceLock<wgpu::RenderPipeline>,
+    pick: OnceLock<wgpu::RenderPipeline>,
 }
 
 /// The shader modules and render pipelines of a [`WgpuRenderer`], for one device and one color
 /// format. Renderers on the same device can share them: a clone refers to the same GPU objects.
 ///
 /// In a browser, WebKit keeps part of the memory of each shader module and pipeline until the page
-/// closes, even after the device is destroyed, so a page makes these once and gives them to every
-/// renderer.
+/// closes, even after the device is destroyed, so a page gives the same ones to every renderer.
 #[derive(Clone)]
-pub struct RenderPipelines {
+pub struct RenderPipelines(Arc<PipelineSet>);
+
+struct PipelineSet {
+    device: wgpu::Device,
     color_format: wgpu::TextureFormat,
-    lines: PipelinePair,
-    sprites: PipelinePair,
-    mesh: PipelinePair,
-    meshscatter: PipelinePair,
-    volume: PipelinePair,
-    oit_composite_pipeline: wgpu::RenderPipeline,
+    lines: MarkPipelines,
+    sprites: MarkPipelines,
+    mesh: MarkPipelines,
+    meshscatter: MarkPipelines,
+    volume: MarkPipelines,
+    oit_composite: OnceLock<wgpu::RenderPipeline>,
     oit_composite_bgl: wgpu::BindGroupLayout,
 }
 
 impl RenderPipelines {
-    /// Compile the shaders and make the pipelines that draw into textures of `color_format`.
+    /// The pipelines that draw into textures of `color_format`. Each is made at its first use.
     pub fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> Self {
-        let (oit_composite_pipeline, oit_composite_bgl) =
-            create_oit_composite_pipeline(device, color_format);
-        Self {
+        let marks = |label, wgsl, vertex_layouts, cull_mode, bindings: &[wgpu::BindGroupLayoutEntry]| MarkPipelines {
+            device: device.clone(),
             color_format,
-            lines: create_lines_pipelines(device, color_format),
-            sprites: create_sprites_pipelines(device, color_format),
-            mesh: create_mesh_pipelines(device, color_format),
-            meshscatter: create_meshscatter_pipelines(device, color_format),
-            volume: create_volume_pipelines(device, color_format),
-            oit_composite_pipeline,
-            oit_composite_bgl,
-        }
+            label,
+            wgsl,
+            vertex_layouts,
+            cull_mode,
+            bgl: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: bindings,
+            }),
+            shader: OnceLock::new(),
+            color: OnceLock::new(),
+            oit: OnceLock::new(),
+            pick: OnceLock::new(),
+        };
+        Self(Arc::new(PipelineSet {
+            device: device.clone(),
+            color_format,
+            lines: marks(
+                "lines",
+                include_str!("shaders/lines.wgsl"),
+                &[],
+                None,
+                &[
+                    bgl_uniform(0),
+                    bgl_storage(1),
+                    bgl_storage(2),
+                    bgl_storage(3),
+                    bgl_storage(4),
+                    bgl_storage(5),
+                    bgl_tex2d(6, true),
+                    bgl_sampler(7, true),
+                    // The fragment shader reads the pattern.
+                    wgpu::BindGroupLayoutEntry {
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ..bgl_storage(8)
+                    },
+                    bgl_storage(9),
+                ],
+            ),
+            sprites: marks(
+                "sprites",
+                include_str!("shaders/sprites.wgsl"),
+                &[],
+                None,
+                &[
+                    bgl_uniform(0),
+                    bgl_storage(1),
+                    bgl_storage(2),
+                    bgl_storage(3),
+                    bgl_storage(4),
+                    bgl_storage(5),
+                    bgl_tex2d(6, true),
+                    bgl_sampler(7, true),
+                    bgl_tex2d(8, true),
+                    bgl_sampler(9, true),
+                ],
+            ),
+            mesh: marks(
+                "mesh",
+                include_str!("shaders/mesh.wgsl"),
+                MESH_VERTICES,
+                None,
+                &[
+                    bgl_uniform(0),
+                    bgl_tex2d(1, false),
+                    bgl_sampler(2, false),
+                    bgl_tex2d(3, true),
+                    bgl_sampler(4, true),
+                ],
+            ),
+            meshscatter: marks(
+                "meshscatter",
+                include_str!("shaders/meshscatter.wgsl"),
+                MESHSCATTER_VERTICES,
+                None,
+                &[
+                    bgl_uniform(0),
+                    bgl_storage(1),
+                    bgl_storage(2),
+                    bgl_storage(3),
+                    bgl_storage(4),
+                    bgl_storage(5),
+                    bgl_tex2d(6, true),
+                    bgl_sampler(7, true),
+                ],
+            ),
+            volume: marks(
+                "volume",
+                include_str!("shaders/volume.wgsl"),
+                &[],
+                Some(wgpu::Face::Front),
+                &[
+                    bgl_uniform(0),
+                    bgl_tex3d(1, false),
+                    bgl_tex2d(2, true),
+                    bgl_sampler(3, true),
+                ],
+            ),
+            oit_composite: OnceLock::new(),
+            oit_composite_bgl: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("oit_composite"),
+                entries: &[bgl_tex2d_ms(0), bgl_tex2d_ms(1)],
+            }),
+        }))
     }
 
     /// The color format of the textures that the pipelines draw into.
     pub fn color_format(&self) -> wgpu::TextureFormat {
-        self.color_format
+        self.0.color_format
+    }
+
+    // The pipeline that draws the transparent marks over the others.
+    fn oit_composite(&self) -> &wgpu::RenderPipeline {
+        let set = &*self.0;
+        set.oit_composite.get_or_init(|| {
+            create_oit_composite_pipeline(&set.device, set.color_format, &set.oit_composite_bgl)
+        })
+    }
+
+    /// Make the pipelines that draw the visible plots of `graph`, before a frame needs them. A web page
+    /// uses this to wait for their compilation without standing still.
+    pub fn make_for(&self, graph: &SceneGraph) {
+        for payload in graph.plots.values().map(|entry| &entry.payload).filter(|p| p.visible) {
+            let marks = match payload.primitive {
+                PrimitiveKind::Lines(_) => &self.0.lines,
+                PrimitiveKind::Scatter(_) | PrimitiveKind::Text(_) => &self.0.sprites,
+                PrimitiveKind::Mesh(_) | PrimitiveKind::Voxels(_) => &self.0.mesh,
+                PrimitiveKind::MeshScatter(_) => &self.0.meshscatter,
+                PrimitiveKind::Volume(_) => &self.0.volume,
+            };
+            if payload.transparency {
+                marks.get(RenderMode::Oit);
+                self.oit_composite();
+            } else {
+                marks.get(RenderMode::Opaque);
+            }
+        }
+    }
+
+    /// The number of pipelines made so far.
+    pub fn count(&self) -> usize {
+        let set = &*self.0;
+        [&set.lines, &set.sprites, &set.mesh, &set.meshscatter, &set.volume]
+            .into_iter()
+            .flat_map(|marks| [&marks.color, &marks.oit, &marks.pick])
+            .chain([&set.oit_composite])
+            .filter(|pipeline| pipeline.get().is_some())
+            .count()
     }
 }
 
@@ -158,7 +301,7 @@ impl WgpuRenderer {
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
-        let dummy_storage = create_dummy_storage(device, "shared_dummy_storage");
+        let dummy_storage = create_dummy_storage(device, queue, "shared_dummy_storage");
         let dummy_rgba_tex = create_dummy_rgba_texture(device, queue);
         let atlas_size = 2048u32;
         let atlas_tex = create_atlas_texture(device, queue, atlas_size);
@@ -188,7 +331,7 @@ impl WgpuRenderer {
     }
 
     pub fn color_format(&self) -> wgpu::TextureFormat {
-        self.pipelines.color_format
+        self.pipelines.0.color_format
     }
 
     /// Set the physical bottom-left pixel offset `[x, y_bottom]` of the plot region inside the surface.
@@ -369,7 +512,7 @@ impl WgpuRenderer {
                 mip_level_count: 1,
                 sample_count: MSAA_SAMPLES,
                 dimension: wgpu::TextureDimension::D2,
-                format: self.pipelines.color_format,
+                format: self.pipelines.0.color_format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             });
@@ -436,7 +579,7 @@ impl WgpuRenderer {
             let reveal_view = reveal_tex.create_view(&Default::default());
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("wboit_composite_bg"),
-                layout: &self.pipelines.oit_composite_bgl,
+                layout: &self.pipelines.0.oit_composite_bgl,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -475,6 +618,16 @@ impl WgpuRenderer {
             };
             let scene = &scene_node.state;
             let obj_id = self.id_to_obj.get(&pid).copied().unwrap_or(0);
+            // A pixel at a soft edge mixes the mark with what is already drawn, and hides what is
+            // drawn later behind the mark. In a 3D scene, marks are drawn in any order of depth, so
+            // the background would show through at such an edge. The edges are hard there: the mark
+            // covers each of the 4 samples of a pixel fully or not at all. Plots with
+            // `transparency` are drawn last and hide nothing, so their edges stay soft.
+            // TODO: a glow is soft too, so in a 3D scene a marker with a glow still hides what is
+            // drawn later behind its glow.
+            let hard_edges = graph.is_3d_scene(scene.id)
+                && entry.payload.space == CoordSpace::Data
+                && !entry.payload.transparency;
             let rec = self.cache.plots.get_mut(&pid).unwrap();
             update_one_plot(
                 device,
@@ -483,13 +636,14 @@ impl WgpuRenderer {
                 scene,
                 axis_by_scene.get(&scene.id).copied(),
                 obj_id,
+                hard_edges,
                 graph.px_per_unit,
                 self.atlas_size,
-                &self.pipelines.lines.bgl,
-                &self.pipelines.sprites.bgl,
-                &self.pipelines.mesh.bgl,
-                &self.pipelines.meshscatter.bgl,
-                &self.pipelines.volume.bgl,
+                &self.pipelines.0.lines.bgl,
+                &self.pipelines.0.sprites.bgl,
+                &self.pipelines.0.mesh.bgl,
+                &self.pipelines.0.meshscatter.bgl,
+                &self.pipelines.0.volume.bgl,
                 &self.linear_sampler,
                 &self.nearest_sampler,
                 &self.dummy_rgba_tex.1,
@@ -743,7 +897,7 @@ impl WgpuRenderer {
                 });
                 rpass.set_viewport(0.0, 0.0, fb_width.max(1) as f32, fb_height.max(1) as f32, 0.0, 1.0);
                 rpass.set_scissor_rect(0, 0, fb_width.max(1), fb_height.max(1));
-                rpass.set_pipeline(&self.pipelines.oit_composite_pipeline);
+                rpass.set_pipeline(self.pipelines.oit_composite());
                 rpass.set_bind_group(0, comp_bg, &[]);
                 rpass.draw(0..3, 0..1);
             }
@@ -804,7 +958,7 @@ impl WgpuRenderer {
                             uploaded_idx_count.saturating_sub(1)
                         };
                         if instances > 0 {
-                            rpass.set_pipeline(mode.select(&self.pipelines.lines));
+                            rpass.set_pipeline(self.pipelines.0.lines.get(mode));
                             rpass.set_bind_group(0, bg, &[]);
                             rpass.draw(0..6, 0..instances as u32);
                         }
@@ -814,7 +968,7 @@ impl WgpuRenderer {
                         instance_count,
                         ..
                     } if *instance_count > 0 => {
-                        rpass.set_pipeline(mode.select(&self.pipelines.sprites));
+                        rpass.set_pipeline(self.pipelines.0.sprites.get(mode));
                         rpass.set_bind_group(0, bg, &[]);
                         rpass.draw(0..6, 0..*instance_count);
                     }
@@ -825,7 +979,7 @@ impl WgpuRenderer {
                         bind_group: Some(bg),
                         ..
                     } if *index_count > 0 => {
-                        rpass.set_pipeline(mode.select(&self.pipelines.mesh));
+                        rpass.set_pipeline(self.pipelines.0.mesh.get(mode));
                         rpass.set_bind_group(0, bg, &[]);
                         rpass.set_vertex_buffer(0, vertex_buf.slice(..));
                         rpass.set_index_buffer(index_buf.slice(..), wgpu::IndexFormat::Uint32);
@@ -839,7 +993,7 @@ impl WgpuRenderer {
                         instance_count,
                         ..
                     } if *index_count > 0 && *instance_count > 0 => {
-                        rpass.set_pipeline(mode.select(&self.pipelines.meshscatter));
+                        rpass.set_pipeline(self.pipelines.0.meshscatter.get(mode));
                         rpass.set_bind_group(0, bg, &[]);
                         rpass.set_vertex_buffer(0, vertex_buf.slice(..));
                         rpass.set_index_buffer(index_buf.slice(..), wgpu::IndexFormat::Uint32);
@@ -849,7 +1003,7 @@ impl WgpuRenderer {
                         bind_group: Some(bg),
                         ..
                     } => {
-                        rpass.set_pipeline(mode.select(&self.pipelines.volume));
+                        rpass.set_pipeline(self.pipelines.0.volume.get(mode));
                         rpass.set_bind_group(0, bg, &[]);
                         rpass.draw(0..36, 0..1);
                     }
@@ -882,7 +1036,7 @@ impl WgpuRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: self.pipelines.color_format,
+            format: self.pipelines.0.color_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
@@ -942,7 +1096,7 @@ impl WgpuRenderer {
             .map_err(|_| RenderError::BufferMap)?;
         let mut rgba = Vec::with_capacity((unpadded_bpr * h) as usize);
         let is_bgra = matches!(
-            self.pipelines.color_format,
+            self.pipelines.0.color_format,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
         );
         for row in 0..h {
@@ -1383,6 +1537,7 @@ fn update_one_plot(
     scene: &wgpu_makie_proto::SceneState,
     axis_limits_pair: Option<([f64; 4], [f64; 4])>,
     obj_id: u32,
+    hard_edges: bool,
     px_per_unit: f32,
     atlas_size: u32,
     lines_bgl: &wgpu::BindGroupLayout,
@@ -1446,15 +1601,15 @@ fn update_one_plot(
                     .map(|i| [points[i], points[i + 1], points[i + 2], 1.0])
                     .collect();
                 let usage = wgpu::BufferUsages::STORAGE;
-                *pos_buf = create_buffer_with_data(device, "lines_pos", usage, bytemuck::cast_slice(&pos4));
-                *orig_idx_buf = create_buffer_with_data(device, "lines_orig_idx", usage, bytemuck::cast_slice(&chosen));
+                *pos_buf = create_buffer_with_data(device, queue, "lines_pos", usage, bytemuck::cast_slice(&pos4));
+                *orig_idx_buf = create_buffer_with_data(device, queue, "lines_orig_idx", usage, bytemuck::cast_slice(&chosen));
                 *uploaded_idx_count = chosen.len();
                 *chosen_for = Some((entry.revision, view));
                 *pattern_buf = match &d.pattern {
                     Some(samples) if !samples.is_empty() => {
-                        create_buffer_with_data(device, "lines_pattern", usage, bytemuck::cast_slice(samples))
+                        create_buffer_with_data(device, queue, "lines_pattern", usage, bytemuck::cast_slice(samples))
                     }
-                    _ => create_dummy_storage(device, "lines_pattern"),
+                    _ => create_dummy_storage(device, queue, "lines_pattern"),
                 };
                 *bind_group = None;
             }
@@ -1469,7 +1624,7 @@ fn update_one_plot(
                 let lengths = screen_lengths(&points, &to_clip, lengths_view.1);
                 if !lengths.is_empty() {
                     let usage = wgpu::BufferUsages::STORAGE;
-                    *lengths_buf = create_buffer_with_data(device, "lines_lengths", usage, bytemuck::cast_slice(&lengths));
+                    *lengths_buf = create_buffer_with_data(device, queue, "lines_lengths", usage, bytemuck::cast_slice(&lengths));
                     *bind_group = None;
                 }
                 *lengths_for = Some((entry.revision, lengths_view));
@@ -1497,7 +1652,7 @@ fn update_one_plot(
                 uniform_linewidth: uniform_lw,
                 is_segments: u32::from(d.is_segments),
                 color_mode,
-                cmap_nearest: u32::from(*cmap_nearest),
+                hard_edges: u32::from(hard_edges),
                 has_vertex_width: has_vw,
                 num_clip_planes: n_clips as u32,
                 object_id: obj_id,
@@ -1606,12 +1761,14 @@ fn update_one_plot(
                         let pos4 = pad_vec3_to_vec4(&sub);
                         *pos_buf = create_buffer_with_data(
                             device,
+                            queue,
                             "scatter_lod_pos",
                             wgpu::BufferUsages::STORAGE,
                             bytemuck::cast_slice(&pos4),
                         );
                         *orig_idx_buf = create_buffer_with_data(
                             device,
+                            queue,
                             "scatter_lod_idx",
                             wgpu::BufferUsages::STORAGE,
                             bytemuck::cast_slice(indices),
@@ -1626,6 +1783,7 @@ fn update_one_plot(
                         let pos4 = pad_vec3_to_vec4(&raw_positions.as_f32().unwrap_or_default());
                         *pos_buf = create_buffer_with_data(
                             device,
+                            queue,
                             "scatter_raw_pos",
                             wgpu::BufferUsages::STORAGE,
                             bytemuck::cast_slice(&pos4),
@@ -1633,6 +1791,7 @@ fn update_one_plot(
                         let idxs: Vec<u32> = (0..*raw_point_count as u32).collect();
                         *orig_idx_buf = create_buffer_with_data(
                             device,
+                            queue,
                             "scatter_raw_idx",
                             wgpu::BufferUsages::STORAGE,
                             bytemuck::cast_slice(&idxs),
@@ -1676,7 +1835,7 @@ fn update_one_plot(
                 strokewidth: d.strokewidth,
                 glowwidth: d.glowwidth,
                 sdf_shape: d.sdf_shape,
-                billboard: u32::from(d.billboard),
+                hard_edges: u32::from(hard_edges && d.glowwidth <= 0.0),
                 transform_marker: u32::from(d.transform_marker),
                 color_mode,
                 stroke_color_mode,
@@ -1763,7 +1922,7 @@ fn update_one_plot(
                 strokewidth: d.strokewidth,
                 glowwidth: d.glowwidth,
                 sdf_shape: 3, // DISTANCEFIELD
-                billboard: 0,
+                hard_edges: u32::from(hard_edges && d.glowwidth <= 0.0),
                 transform_marker: u32::from(d.transform_marker),
                 color_mode,
                 stroke_color_mode,
@@ -2291,16 +2450,6 @@ enum RenderMode {
     Pick,
 }
 
-impl RenderMode {
-    fn select<'a>(self, pair: &'a PipelinePair) -> &'a wgpu::RenderPipeline {
-        match self {
-            RenderMode::Opaque => &pair.color,
-            RenderMode::Oit => &pair.oit,
-            RenderMode::Pick => &pair.pick,
-        }
-    }
-}
-
 fn bgl_tex3d(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -2353,361 +2502,187 @@ fn bgl_sampler(binding: u32, filtering: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn build_pair(
-    device: &wgpu::Device,
-    label: &str,
-    wgsl: &str,
-    bgl: wgpu::BindGroupLayout,
-    color_format: wgpu::TextureFormat,
-    vertex_layouts: &[Option<wgpu::VertexBufferLayout<'_>>],
-    cull_mode: Option<wgpu::Face>,
-) -> PipelinePair {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
-    });
-    let pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(label),
-        bind_group_layouts: &[Some(&bgl)],
-        immediate_size: 0,
-    });
-    let depth_state = Some(wgpu::DepthStencilState {
-        format: wgpu::TextureFormat::Depth32Float,
-        depth_write_enabled: Some(true),
-        depth_compare: Some(wgpu::CompareFunction::LessEqual),
-        stencil: wgpu::StencilState::default(),
-        bias: wgpu::DepthBiasState::default(),
-    });
-    let oit_depth_state = Some(wgpu::DepthStencilState {
-        format: wgpu::TextureFormat::Depth32Float,
-        depth_write_enabled: Some(false),
-        depth_compare: Some(wgpu::CompareFunction::LessEqual),
-        stencil: wgpu::StencilState::default(),
-        bias: wgpu::DepthBiasState::default(),
-    });
-    let prim_state = wgpu::PrimitiveState {
-        topology: wgpu::PrimitiveTopology::TriangleList,
-        front_face: wgpu::FrontFace::Ccw,
-        cull_mode,
-        ..Default::default()
-    };
-    let msaa_state = wgpu::MultisampleState {
-        count: MSAA_SAMPLES,
-        mask: !0,
-        alpha_to_coverage_enabled: false,
-    };
-    let color = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(&format!("{label}_color")),
-        layout: Some(&pl_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: vertex_layouts,
-            compilation_options: Default::default(),
+const MESH_VERTICES: &[Option<wgpu::VertexBufferLayout<'static>>] = &[Some(wgpu::VertexBufferLayout {
+    array_stride: std::mem::size_of::<MeshVertex>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &[
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 0,
+            shader_location: 0,
         },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: color_format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        primitive: prim_state,
-        depth_stencil: depth_state.clone(),
-        multisample: msaa_state,
-        multiview_mask: None,
-        cache: None,
-    });
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 12,
+            shader_location: 1,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x2,
+            offset: 24,
+            shader_location: 2,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 32,
+            shader_location: 3,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32,
+            offset: 48,
+            shader_location: 4,
+        },
+    ],
+})];
 
-    let oit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(&format!("{label}_oit")),
-        layout: Some(&pl_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: vertex_layouts,
-            compilation_options: Default::default(),
+const MESHSCATTER_VERTICES: &[Option<wgpu::VertexBufferLayout<'static>>] = &[Some(wgpu::VertexBufferLayout {
+    array_stride: std::mem::size_of::<MeshScatterVertex>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &[
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 0,
+            shader_location: 0,
         },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_oit"),
-            targets: &[
-                Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 12,
+            shader_location: 1,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x2,
+            offset: 24,
+            shader_location: 2,
+        },
+    ],
+})];
+
+impl MarkPipelines {
+    /// The pipeline that draws the marks in `mode`.
+    fn get(&self, mode: RenderMode) -> &wgpu::RenderPipeline {
+        match mode {
+            RenderMode::Opaque => self.color.get_or_init(|| {
+                self.create("fs_main", true, MSAA_SAMPLES, &[Some(wgpu::ColorTargetState {
+                    format: self.color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
-                }),
-                Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::Zero,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::Zero,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
+                })])
+            }),
+            RenderMode::Oit => self.oit.get_or_init(|| {
+                self.create("fs_oit", false, MSAA_SAMPLES, &[
+                    Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
                     }),
+                    Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::Zero,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::Zero,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                ])
+            }),
+            RenderMode::Pick => self.pick.get_or_init(|| {
+                self.create("fs_pick", true, 1, &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rg32Uint,
+                    blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
-                }),
-            ],
-            compilation_options: Default::default(),
-        }),
-        primitive: prim_state,
-        depth_stencil: oit_depth_state,
-        multisample: msaa_state,
-        multiview_mask: None,
-        cache: None,
-    });
+                })])
+            }),
+        }
+    }
 
-    let pick = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(&format!("{label}_pick")),
-        layout: Some(&pl_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: vertex_layouts,
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_pick"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::Rg32Uint,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        primitive: prim_state,
-        depth_stencil: depth_state,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    });
-
-    PipelinePair { color, oit, pick, bgl }
-}
-
-fn create_lines_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> PipelinePair {
-    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("lines_bgl"),
-        entries: &[
-            bgl_uniform(0),
-            bgl_storage(1),
-            bgl_storage(2),
-            bgl_storage(3),
-            bgl_storage(4),
-            bgl_storage(5),
-            bgl_tex2d(6, true),
-            bgl_sampler(7, true),
-            // The fragment shader reads the pattern.
-            wgpu::BindGroupLayoutEntry {
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ..bgl_storage(8)
+    // A pipeline that colors its pixels with the function `fragment` of the shader. `hides`: whether
+    // a mark hides what is drawn later behind it.
+    fn create(
+        &self,
+        fragment: &str,
+        hides: bool,
+        samples: u32,
+        targets: &[Option<wgpu::ColorTargetState>],
+    ) -> wgpu::RenderPipeline {
+        let shader = self.shader.get_or_init(|| {
+            self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(self.label),
+                source: wgpu::ShaderSource::Wgsl(self.wgsl.into()),
+            })
+        });
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(self.label),
+            bind_group_layouts: &[Some(&self.bgl)],
+            immediate_size: 0,
+        });
+        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(&format!("{} {fragment}", self.label)),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_main"),
+                buffers: self.vertex_layouts,
+                compilation_options: Default::default(),
             },
-            bgl_storage(9),
-        ],
-    });
-    build_pair(
-        device,
-        "lines",
-        include_str!("shaders/lines.wgsl"),
-        bgl,
-        color_format,
-        &[],
-        None,
-    )
-}
-
-fn create_sprites_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> PipelinePair {
-    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("sprites_bgl"),
-        entries: &[
-            bgl_uniform(0),
-            bgl_storage(1),
-            bgl_storage(2),
-            bgl_storage(3),
-            bgl_storage(4),
-            bgl_storage(5),
-            bgl_tex2d(6, true),
-            bgl_sampler(7, true),
-            bgl_tex2d(8, true),
-            bgl_sampler(9, true),
-        ],
-    });
-    build_pair(
-        device,
-        "sprites",
-        include_str!("shaders/sprites.wgsl"),
-        bgl,
-        color_format,
-        &[],
-        None,
-    )
-}
-
-fn create_mesh_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> PipelinePair {
-    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("mesh_bgl"),
-        entries: &[
-            bgl_uniform(0),
-            bgl_tex2d(1, false),
-            bgl_sampler(2, false),
-            bgl_tex2d(3, true),
-            bgl_sampler(4, true),
-        ],
-    });
-    let vbl = wgpu::VertexBufferLayout {
-        array_stride: std::mem::size_of::<MeshVertex>() as u64,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &[
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 0,
-                shader_location: 0,
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(fragment),
+                targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: self.cull_mode,
+                ..Default::default()
             },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 12,
-                shader_location: 1,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 24,
-                shader_location: 2,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 32,
-                shader_location: 3,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32,
-                offset: 48,
-                shader_location: 4,
-            },
-        ],
-    };
-    build_pair(
-        device,
-        "mesh",
-        include_str!("shaders/mesh.wgsl"),
-        bgl,
-        color_format,
-        &[Some(vbl)],
-        None,
-    )
-}
-
-fn create_meshscatter_pipelines(
-    device: &wgpu::Device,
-    color_format: wgpu::TextureFormat,
-) -> PipelinePair {
-    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("meshscatter_bgl"),
-        entries: &[
-            bgl_uniform(0),
-            bgl_storage(1),
-            bgl_storage(2),
-            bgl_storage(3),
-            bgl_storage(4),
-            bgl_storage(5),
-            bgl_tex2d(6, true),
-            bgl_sampler(7, true),
-        ],
-    });
-    let vbl = wgpu::VertexBufferLayout {
-        array_stride: std::mem::size_of::<MeshScatterVertex>() as u64,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &[
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 0,
-                shader_location: 0,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 12,
-                shader_location: 1,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 24,
-                shader_location: 2,
-            },
-        ],
-    };
-    build_pair(
-        device,
-        "meshscatter",
-        include_str!("shaders/meshscatter.wgsl"),
-        bgl,
-        color_format,
-        &[Some(vbl)],
-        None,
-    )
-}
-
-fn create_volume_pipelines(
-    device: &wgpu::Device,
-    color_format: wgpu::TextureFormat,
-) -> PipelinePair {
-    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("volume_bgl"),
-        entries: &[
-            bgl_uniform(0),
-            bgl_tex3d(1, false),
-            bgl_tex2d(2, true),
-            bgl_sampler(3, true),
-        ],
-    });
-    build_pair(
-        device,
-        "volume",
-        include_str!("shaders/volume.wgsl"),
-        bgl,
-        color_format,
-        &[],
-        Some(wgpu::Face::Front),
-    )
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(hides),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+            multiview_mask: None,
+            cache: None,
+        })
+    }
 }
 
 fn create_oit_composite_pipeline(
     device: &wgpu::Device,
     color_format: wgpu::TextureFormat,
-) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
-    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("oit_composite_bgl"),
-        entries: &[bgl_tex2d_ms(0), bgl_tex2d_ms(1)],
-    });
+    bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("oit_composite"),
         source: wgpu::ShaderSource::Wgsl(include_str!("shaders/oit_composite.wgsl").into()),
     });
     let pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("oit_composite"),
-        bind_group_layouts: &[Some(&bgl)],
+        bind_group_layouts: &[Some(bgl)],
         immediate_size: 0,
     });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("oit_composite_pipeline"),
         layout: Some(&pl_layout),
         vertex: wgpu::VertexState {
@@ -2735,6 +2710,5 @@ fn create_oit_composite_pipeline(
         },
         multiview_mask: None,
         cache: None,
-    });
-    (pipeline, bgl)
+    })
 }

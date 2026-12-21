@@ -21,7 +21,7 @@ mod wasm_host {
     use super::decode_server_messages;
     use wasm_bindgen::prelude::*;
     use wgpu_makie_embed::EmbeddedViewer;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use wgpu_makie_render::RenderPipelines;
 
@@ -73,6 +73,10 @@ mod wasm_host {
         device: wgpu::Device,
         queue: wgpu::Queue,
         pipelines: RefCell<Vec<RenderPipelines>>,
+        // The number of pipelines, also those of egui, that the page has waited for.
+        compiled: Cell<usize>,
+        // The number of viewers made so far, each with a pipeline for egui.
+        viewers: Cell<usize>,
     }
 
     thread_local! {
@@ -107,7 +111,15 @@ mod wasm_host {
             device.set_device_lost_callback(|_, _| {
                 PAGE_GPU.with(|gpu| gpu.borrow_mut().take());
             });
-            Ok(PageGpu { instance, adapter, device, queue, pipelines: RefCell::new(Vec::new()) })
+            Ok(PageGpu {
+                instance,
+                adapter,
+                device,
+                queue,
+                pipelines: RefCell::default(),
+                compiled: Cell::new(0),
+                viewers: Cell::new(0),
+            })
         }
 
         // The pipelines that draw into textures of `format`, made at the first request.
@@ -202,6 +214,7 @@ mod wasm_host {
             let viewer = EmbeddedViewer::with_pipelines(&device, &queue, gpu.pipelines(color_format));
             let egui_renderer =
                 egui_wgpu::Renderer::new(&device, color_format, egui_wgpu::RendererOptions::default());
+            gpu.viewers.update(|n| n + 1);
             let logical = [width as f32, height as f32];
             Ok(Self {
                 gpu: gpu.clone(),
@@ -268,17 +281,43 @@ mod wasm_host {
             Ok(arr)
         }
 
-        /// Resize the canvas swapchain and update logical DPI scaling.
+        /// Resize the canvas swapchain and update logical DPI scaling. In WebKit, a new size of the
+        /// swapchain waits for the graphics process, so the canvas best has its size at `create`.
         pub fn resize(&mut self, width: u32, height: u32, dpr: f32) {
             let ppu = dpr.max(0.5);
             let px_w = ((width as f32) * ppu).round().max(1.0) as u32;
             let px_h = ((height as f32) * ppu).round().max(1.0) as u32;
-            self.config.width = px_w;
-            self.config.height = px_h;
-            self.surface.configure(&self.device, &self.config);
+            if (px_w, px_h) != (self.config.width, self.config.height) {
+                self.config.width = px_w;
+                self.config.height = px_h;
+                self.surface.configure(&self.device, &self.config);
+            }
             self.logical = [width.max(1) as f32, height.max(1) as f32];
             self.pixels_per_point = ppu;
             self.viewer.graph.px_per_unit = ppu;
+        }
+
+        /// Start to compile the programs of the graphics card that the figure needs and that no viewer
+        /// of the page has used. Gives a promise that resolves when they are ready, or `undefined`
+        /// when there is nothing to wait for.
+        ///
+        /// WebKit compiles them in another process, one after the other. The first time, each can take
+        /// seconds; after that, macOS has them in a cache. Until they are ready, that process
+        /// answers no call, and the page stands still if it makes one that needs an answer, such as
+        /// showing a frame. So the page calls this before each frame, and no viewer of the page
+        /// draws until the promise resolves.
+        pub fn compile(&self) -> Option<js_sys::Promise> {
+            self.gpu.pipelines(self.config.format).make_for(&self.viewer.graph);
+            let made: usize = self.gpu.pipelines.borrow().iter().map(|p| p.count()).sum();
+            let made = made + self.gpu.viewers.get();
+            if self.gpu.compiled.replace(made) == made {
+                return None;
+            }
+            Some(js_sys::Promise::new(&mut |resolve, _| {
+                self.queue.on_submitted_work_done(move || {
+                    let _ = resolve.call0(&JsValue::UNDEFINED);
+                });
+            }))
         }
 
         /// Lay out the panels with egui, then draw the plot and the panels on the canvas. Gives the
