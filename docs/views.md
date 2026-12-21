@@ -209,8 +209,8 @@ visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "
 The workspace saves its views in the file `databrowser.toml`, but not a plot made by `@plot`. The
 view shows that plot again once the script has added it.
 
-`unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as
-`databrowser.toml` kept it. The selection of the view also leaves the workspace, unless another
+`unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as it
+was saved in `databrowser.toml`. The selection of the view also leaves the workspace, unless another
 view shares or follows it.
 `visualize!` takes that form back, so the view returns with its values:
 
@@ -391,7 +391,7 @@ For the view `metadata` of the example:
 | Address | Value | Gets a new revision when |
 | --- | --- | --- |
 | `views` | one row for each view | `visualize!` adds or replaces a view, `unvisualize!` removes one, or a view gets a new label |
-| `view/metadata` | the view as `databrowser.toml` keeps it | `visualize!` adds it, or one of its values is written |
+| `view/metadata` | the view as saved in `databrowser.toml` | `visualize!` adds it, or one of its values is written |
 | `viewtypes` | one row for each view type that a client can add | a method is defined, such as by a package that loads |
 | `layout` | the value that a client wrote last | a client writes it |
 | `config` | the settings of the project | a client or a script changes one |
@@ -473,7 +473,7 @@ What `read` returns depends on the address:
 | an output that holds a selection | `:array` or `:structure` | the ids of the selected items, or the indices of the selected part of each item, by its id |
 | any other output, or a state | the kind of what was written | that value; `missing` for an output that was never written |
 | the label of a view | `:text` | `value`, the label |
-| a view, such as `view/metadata` | `:view` | `view`, the view as `databrowser.toml` keeps it: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value written to each output and state under `"output"` and `"state"` |
+| a view, such as `view/metadata` | `:view` | `view`, the view as saved in `databrowser.toml`: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value written to each output and state under `"output"` and `"state"` |
 | `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address, `follows`, from the name of each input that follows a value to the id of the selection or item, or to the address of any other value, and `selects`, from the name of each output that holds a selection to its `"id"` and to `"of"`, what it holds, `"items"` or `"parts"` |
 | `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.MakieView"`, and `kind` |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
@@ -639,12 +639,12 @@ The workspace keeps the views in `databrowser.toml`, the settings file of the wo
 file is in the folder of the Julia environment that is active when the workspace opens, next to
 `tags.txt`. For each project, the file holds:
 
-- the views in the order in which they were added, each with its id, its type and the values of
-  its fields;
-- the value written last to each state and to `layout`, and to each output that holds no
-  selection;
+- the views in the order in which they were added, each with its id, its type and the fields
+  that differ from the defaults of the type;
+- the value written last to `layout`, to each state whose value differs from the declared one,
+  and to each output that holds no selection;
 - for each output that holds a selection, the id of the selection;
-- the revision of each address.
+- the settings of the project that differ from their defaults.
 
 A workspace reads the file when it opens, so it has the same views with the same values as when
 it closed. The catalog of the workspace keeps each selection with its subitems, and the output gets

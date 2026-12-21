@@ -65,7 +65,7 @@ view_fields(x::OnItems) = ViewField[ViewField(:items, ViewInput, x.items), ViewF
     ViewField(:range, UnitRange{Int}, x.range),
     (ViewField(name, F, :state, getfield(x.view, name)) for (name, F) in zip(fieldnames(typeof(x.view)), fieldtypes(typeof(x.view))))...]
 with_fields(x::OnItems, values) = OnItems(typeof(x.view)(values[4:end]...), values[1], values[2], values[3])
-# `databrowser.toml` keeps the data view with its type, its own fields and the three others.
+# The workspace saves the data view in `databrowser.toml` with its type, its own fields and the three others.
 stored(x::OnItems) = merge(stored(x.view), Dict{String,Any}("items" => stored(x.items), "selection" => stored(x.selection), "range" => stored(x.range)))
 
 # The view that `visualize!` and a client add for a type: a data view goes into the workspace with
@@ -215,7 +215,7 @@ came to be, which a read of it gives under `shown`, beside the part of the outpu
 - `views`, the names of the data views that a `SmartView` can choose for the value;
 - `itself`, whether the output is the value itself, so that a position in the output, such as a
   selected row, is a position in the value;
-- `state`, the data view as `databrowser.toml` keeps it, with the value of each of its states.
+- `state`, the data view as saved in `databrowser.toml`, with the value of each of its states.
 
 An error of `output` gives a [`Failure`](@ref) in place of the output, and so does an item that
 failed. The address of a `DataShown` continues into its output.

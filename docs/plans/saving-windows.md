@@ -24,7 +24,7 @@ time that they run the script, as they left it.
 
 ## Why a larger file does not solve this
 
-`databrowser.toml` keeps the settings of a view as text, numbers, lists and tables, so it keeps no
+`databrowser.toml` holds the settings of a view as text, numbers, lists and tables, so it holds no
 plot made by `@plot`, which can hold functions without a name and data. It could hold more, such as
 the code of each `@plot`. However, the same plot is then in two places: the script and the file.
 After a change in both, neither is clearly the right one. The code may also use variables and
