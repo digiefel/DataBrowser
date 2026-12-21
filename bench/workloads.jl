@@ -481,7 +481,8 @@ function client!(ws, selected, fixed)
 end
 
 # The first opening of the workspace of `measure_reopen`, which reads and processes every item, then
-# shows them in a tree that selects `selected`: the number of items and the time until it closed.
+# shows them in a tree that selects `selected`, which reads its first page as a client that shows it
+# does: the number of items and the time until it closed.
 # A function of its own, so that the closed workspace is freed before the reopen: Julia keeps a
 # value that a function got alive until the function returns, even after its variable changes.
 @noinline function first_opening(source, file, selected)
@@ -491,6 +492,7 @@ end
     try
         settle!(ws)
         Workspace.visualize!(ws, Workspace.TreeView(; selection=API.Selection(selected)); id="tree")
+        Workspace.read(ws, "view/tree/output"; count=TREE_ROWS)
         settle!(ws)
         listed = length(Workspace.items(ws))
     finally
