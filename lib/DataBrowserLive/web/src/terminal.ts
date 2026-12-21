@@ -26,8 +26,8 @@
 // Several windows can show one terminal, which has one size, as its process lays out the text for it:
 // the size of the window that a person uses.
 //
-// The REPL `repl/main` is the one of the terminal where Julia started, which shows the same text at
-// the same time and answers the questions of the process.
+// The terminal `terminal/main` shows the REPL of the terminal where Julia started, which shows the
+// same text at the same time and answers the questions of the process. A window never starts it.
 //
 // TODO: send the mouse to a process that asks for it.
 // TODO: a key that copies on Linux and Windows, where Ctrl+C goes to the process.
@@ -65,8 +65,6 @@ export default renderer('terminal', async (el, rt, view) => {
   const address = view.id
   // A terminal of the desktop app has a snapshot of its screen, and answers the process itself.
   const repl = address.startsWith('repl/')
-  // The terminal where Julia started answers the questions of the process in the REPL that it shares.
-  const shared = address === 'repl/main'
   const canvas = document.createElement('canvas')
   const input = document.createElement('textarea')
   const status = document.createElement('div')
@@ -121,7 +119,7 @@ export default renderer('terminal', async (el, rt, view) => {
   let snapshotted = false
   const restart = (from: number, snapshot?: Uint8Array) => {
     emulator?.free()
-    emulator = new Emulator(size.columns, size.rows, text => repl && !shared && live && document.activeElement === input && rt.write(`${address}/input`, text), snapshot)
+    emulator = new Emulator(size.columns, size.rows, text => repl && live && document.activeElement === input && rt.write(`${address}/input`, text), snapshot)
     emulator.colors(foreground, background, dark ? undefined : LIGHT)
     if (snapshot) size = { columns: emulator.columns, rows: emulator.rows }
     first = position = from
@@ -270,6 +268,7 @@ export default renderer('terminal', async (el, rt, view) => {
   // the folder that the window names, where the next session finds it. A terminal or a REPL that
   // runs stays as it is.
   const start = async (name: 'terminal.open' | 'terminal.start') => {
+    if (address === 'terminal/main') return void (status.textContent = 'No main REPL')
     const started = repl
       ? rt.request(address, 'repl.start', fit())
       : rt.request(address, name, { command: '', args: [], folder: window.databrowserFolder ?? '', outputs: window.databrowserTerminalOutputs ?? '', env: {}, limit: LIMIT, ...fit() })

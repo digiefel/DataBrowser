@@ -168,6 +168,8 @@ function (@main)(args::Vector{String})::Cint
         print_line(2, USAGE)
         return 2
     end
+    ## Ctrl+C in the terminal of the Julia process that started the desktop app reaches it too.
+    TerminalServer.ignore_interrupts()
     idle = something(tryparse(Float64, argument(args, "--idle-seconds")), 60.0)
     mkpath(given)
     folder = realpath(given)

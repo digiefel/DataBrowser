@@ -163,11 +163,12 @@ function desktop_app()::DesktopApp
 end
 
 # Count one browser less in `app`. After the last one, close the connection, so that the desktop app
-# ends with the processes of its terminals.
+# ends with the processes of its terminals, unless it shows the REPL of this Julia process: it then
+# ends with Julia.
 function release(app::DesktopApp)
     @lock DESKTOP_APP_LOCK begin
         app.browsers -= 1
-        if app.browsers == 0
+        if app.browsers == 0 && !(SHARED[] !== nothing && SHARED[].app === app)
             close(app.socket)
             DESKTOP_APP[] === app && (DESKTOP_APP[] = nothing)
         end
@@ -251,12 +252,13 @@ the table show every item and select together, and the two others show the selec
 
 A call from the REPL also shows that REPL in the windows, where the command "Open view" lists it as
 `main REPL`. The terminal and the windows show the same text and the same line while you type, in
-either of them, and the REPL has the size of the one that you use. It stays when no window shows it.
-This works on macOS and Linux.
+either of them, and the REPL has the size of the one that you use. It stays when no window shows it,
+and the desktop app then runs without windows until Julia ends. This works on macOS and Linux.
 
 `close` on the returned `Browser` closes the window and ends the server. Closing the window
 ends the server too, and the end of the Julia process closes the window. After the last window of
-this Julia process closes, the desktop app ends, and the processes of its terminals with it. The
+this Julia process closes, the desktop app ends, and the processes of its terminals with it, unless
+it shows the REPL. The
 output of each terminal stays in a folder of the first Julia depot, `databrowser/terminals`, and the
 views stay in the workspace, so the next `open_browser` shows them as they were.
 
@@ -272,8 +274,8 @@ function open_browser(workspace)::Browser
         visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
     end
     server = serve(workspace)
-    show_main!(server.repls)
     app = desktop_app()
+    share_repl!(app)
     window = try
         ## Terminals start in the folder of the workspace.
         folder = realpath(workspace.folder)

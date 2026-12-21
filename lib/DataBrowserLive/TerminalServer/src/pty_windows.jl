@@ -308,3 +308,22 @@ The folder that `process` is in. Windows does not tell it, so the server learns 
 sequences that the process prints, and this gives "".
 """
 current_folder(process::ConsoleProcess)::String = ""
+
+# A program that runs already, in a console of the user. A server on Windows cannot show it yet.
+# TODO: move the program to a pseudo console of the server, with a helper process that stays in the
+# console of the user and passes its keys and text along.
+mutable struct Attached
+    in_use::Bool
+    written::Int
+    detached::Bool
+end
+attach(outer::String, pid::Integer)::Tuple{ConsoleProcess,Attached,String} =
+    error("a terminal shows a program that runs already on macOS and Linux only")
+terminal_size(::Attached)::Tuple{Int,Int} = (24, 80)
+forward(::Attached, ::AbstractVector{UInt8}) = nothing
+interrupted(::Attached, bytes::Vector{UInt8})::Vector{UInt8} = bytes
+read_keys!(::Attached, ::Vector{UInt8})::Int = 0
+detach(::Attached) = nothing
+ignore_interrupts() = nothing
+const FOCUSED = "\e[I"
+const UNFOCUSED = "\e[O"

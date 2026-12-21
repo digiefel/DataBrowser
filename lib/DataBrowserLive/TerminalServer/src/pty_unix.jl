@@ -203,3 +203,160 @@ function current_folder(process::PTYProcess)::String
         end
     end
 end
+
+# A program that runs already, such as the Julia REPL, in a terminal emulator of the user, such as
+# Ghostty: the *outer terminal*. The server makes a PTY that the program opens by its name and uses
+# in place of the outer terminal. The server then passes the keys of the outer terminal to the PTY,
+# and the output of the PTY to the outer terminal and to the pages:
+#
+#     outer terminal ──keys──▶ ┌────────┐            ┌─────┐
+#     each page      ──keys──▶ │ server │ ── master ═│ PTY │═ the program
+#     outer terminal ◀──text── │        │            └─────┘
+#     each page      ◀──text── └────────┘
+#
+# The text of a terminal is laid out for one width, so the PTY has one size: the one of the side
+# that a person uses. The outer terminal takes it back when it gets the keyboard focus, or with its
+# first key where it does not report its focus.
+
+const TCSANOW = Cint(0)
+const TIOCGWINSZ = Sys.isapple() ? Culong(0x40087468) : Culong(0x5413)
+const SIGINT = Cint(2)
+# The settings of a terminal device, `struct termios`: more bytes than any system uses, the place of
+# the word of its local flags, and in it the flag with which Ctrl+C sends a signal.
+const TERMIOS_SIZE = 256
+const LOCAL_FLAGS, ISIG = Sys.isapple() ? (25, 0x80) : (13, 0x01)
+# After the first text, a terminal reports its focus with the keys of `FOCUSED` and `UNFOCUSED`.
+const REPORT_FOCUS = "\e[?1004h"
+const IGNORE_FOCUS = "\e[?1004l"
+const FOCUSED = "\e[I"
+const UNFOCUSED = "\e[O"
+
+"""
+    Attached
+
+The outer terminal of a program that runs already. `terminal` is the server's end of it, `outer`
+the same end as Reseau's poller waits on it, and `settings` its settings before the server made it raw. `slave` is the PTY side that the program
+opens, which the server keeps open too, so that the PTY lasts until the program ends. `group` is the
+process group of the program, which Ctrl+C interrupts. `in_use` says whether a person uses the outer
+terminal, and `written` the position of the output that the outer terminal has. After `detached`,
+the outer terminal gets nothing more.
+"""
+mutable struct Attached
+    const terminal::Cint
+    const outer::Reseau.IOPoll.FD
+    const settings::Vector{UInt8}
+    const slave::Cint
+    const group::Cint
+    in_use::Bool
+    written::Int
+    detached::Bool
+end
+
+# The rows and columns of the terminal device `fd`.
+function terminal_size(fd::Cint)::Tuple{Int,Int}
+    size = Ref(WindowSize(0, 0, 0, 0))
+    ccall(:ioctl, Cint, (Cint, Culong, Ref{WindowSize}...), fd, TIOCGWINSZ, size)
+    return Int(size[].rows), Int(size[].columns)
+end
+terminal_size(attached::Attached)::Tuple{Int,Int} = terminal_size(attached.terminal)
+
+"""
+    attach(outer::String, pid::Integer) -> (PTYProcess, Attached, String)
+
+Make a PTY for the program `pid`, which runs in the outer terminal at the path `outer`, such as
+`/dev/ttys003`. Give the PTY, the outer terminal, and the path of the PTY that the program opens.
+"""
+function attach(outer::String, pid::Integer)::Tuple{PTYProcess,Attached,String}
+    fd = check(ccall(:open, Cint, (Cstring, Cint), outer, O_RDWR | O_NOCTTY), "open " * outer)
+    settings = zeros(UInt8, TERMIOS_SIZE)
+    check(ccall(:tcgetattr, Cint, (Cint, Ptr{UInt8}), fd, settings), "tcgetattr")
+    master = check(ccall(:posix_openpt, Cint, (Cint,), O_RDWR | O_NOCTTY), "posix_openpt")
+    check(ccall(:grantpt, Cint, (Cint,), master), "grantpt")
+    check(ccall(:unlockpt, Cint, (Cint,), master), "unlockpt")
+    check(ccall(:fcntl, Cint, (Cint, Cint, Cint...), master, 2, 1), "fcntl")  # F_SETFD, FD_CLOEXEC
+    found = ccall(:ptsname, Ptr{UInt8}, (Cint,), master)
+    found == C_NULL && error("ptsname: " * Libc.strerror(Libc.errno()))
+    path = unsafe_string(found)
+    slave = check(ccall(:open, Cint, (Cstring, Cint), path, O_RDWR | O_NOCTTY), "open " * path)
+    ## The PTY starts with the settings and the size of the outer terminal, which becomes raw: the
+    ## PTY now does what the outer terminal did, such as echo the keys.
+    ccall(:tcsetattr, Cint, (Cint, Cint, Ptr{UInt8}), slave, TCSANOW, settings)
+    resize(master, terminal_size(fd)...)
+    raw = copy(settings)
+    ccall(:cfmakeraw, Cvoid, (Ptr{UInt8},), raw)
+    ccall(:tcsetattr, Cint, (Cint, Cint, Ptr{UInt8}), fd, TCSANOW, raw)
+    group = ccall(:getpgid, Cint, (Cint,), pid)
+    outer_fd = Reseau.IOPoll.FD(Reseau.SocketOps.SocketFD(fd))
+    Reseau.IOPoll.register!(outer_fd)
+    master_fd = Reseau.IOPoll.FD(Reseau.SocketOps.SocketFD(master))
+    Reseau.IOPoll.register!(master_fd)
+    attached = Attached(fd, outer_fd, settings, slave, group, true, 0, false)
+    forward(attached, codeunits(REPORT_FOCUS))
+    return PTYProcess(master, pid, master_fd), attached, path
+end
+
+# Write `bytes` to the outer terminal, unless it was detached.
+function forward(attached::Attached, bytes::AbstractVector{UInt8})
+    attached.detached && return nothing
+    try
+        Reseau.IOPoll.write!(attached.outer, Vector{UInt8}(bytes))
+    catch
+        ## The outer terminal closed.
+    end
+    return nothing
+end
+
+"""
+    interrupted(attached::Attached, bytes::Vector{UInt8}) -> Vector{UInt8}
+
+Send Ctrl+C in `bytes` as the signal `SIGINT` to the program and to the processes that it runs,
+while the PTY sends signals, such as while the Julia REPL evaluates; give the other bytes. The PTY
+is not the terminal that the system knows of the program, so the signal comes from the server,
+which ignores it itself.
+"""
+function interrupted(attached::Attached, bytes::Vector{UInt8})::Vector{UInt8}
+    0x03 in bytes || return bytes
+    settings = zeros(UInt8, TERMIOS_SIZE)
+    ccall(:tcgetattr, Cint, (Cint, Ptr{UInt8}), attached.slave, settings)
+    settings[LOCAL_FLAGS] & ISIG == 0 && return bytes
+    ccall(:kill, Cint, (Cint, Cint), -attached.group, SIGINT)
+    return filter(!=(0x03), bytes)
+end
+
+"""
+    read_keys!(attached::Attached, bytes::Vector{UInt8}) -> Int
+
+Wait for keys of the outer terminal, copy them into `bytes` and return their count; 0 once the
+outer terminal closed or was detached.
+"""
+function read_keys!(attached::Attached, bytes::Vector{UInt8})::Int
+    try
+        return Reseau.IOPoll.read!(attached.outer, bytes)
+    catch
+        return 0
+    end
+end
+
+"""
+    detach(attached::Attached)
+
+Give the outer terminal back its settings, and stop passing it keys and output.
+"""
+function detach(attached::Attached)
+    attached.detached && return nothing
+    forward(attached, codeunits(IGNORE_FOCUS))
+    attached.detached = true
+    ccall(:tcsetattr, Cint, (Cint, Cint, Ptr{UInt8}), attached.terminal, TCSANOW, attached.settings)
+    ## Closing it also ends the wait for its keys.
+    close(attached.outer)
+    ccall(:close, Cint, (Cint,), attached.slave)
+    return nothing
+end
+
+"""
+    ignore_interrupts()
+
+Ignore the signal `SIGINT`, which reaches this program when Ctrl+C interrupts the program whose
+group it shares, such as the Julia process that started DataBrowserLive. Julia then ignores it too.
+"""
+ignore_interrupts() = (ccall(:signal, Ptr{Cvoid}, (Cint, Ptr{Cvoid}), SIGINT, Ptr{Cvoid}(1)); nothing)

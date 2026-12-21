@@ -52,10 +52,10 @@ using DataBrowserPlots
 # WgpuMakie draws the figure of each plot window of a client, and gives `plot_windows` its method.
 import WgpuMakie
 
-include("SharedREPL.jl")
 include("REPLs.jl")
 include("RuntimeInterface.jl")
 include("Browser.jl")
+include("SharedREPL.jl")
 include("Precompile.jl")
 
 # The precompile workload serves a workspace, which sets the flag in the saved image.

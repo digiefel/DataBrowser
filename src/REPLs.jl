@@ -14,9 +14,6 @@
 # The REPL reads the keys and prints through pipes in place of a terminal device, as Julia's own
 # tests of the REPL do.
 #
-# The REPL `repl/main` is the one of the terminal where Julia started, which `SharedREPL.jl` shares
-# with the windows. It runs as long as Julia does: no client starts or stops it.
-#
 # The value of an input shows in the REPL that ran it, and so does what the input prints or gives to
 # `display`, also from the tasks and the processes that it starts:
 #
@@ -149,7 +146,7 @@ mutable struct HostREPL
     # The position of the first byte that `output` keeps.
     start::Int
     state::String
-    device::Union{PipeDevice,SharedTerminal}
+    device::PipeDevice
     HostREPL() = new(UInt8[], Tuple{Int,Int,Int}[], 0, "absent")
 end
 
@@ -174,7 +171,7 @@ function keep!(repl::HostREPL, bytes::Vector{UInt8})
     end
 end
 
-# The lock of the REPLs of every server, since servers share the REPL `repl/main`.
+# The lock of the REPLs of every server.
 const REPLS_LOCK = ReentrantLock()
 
 # The REPLs of one server, and the functions that follow their addresses.
@@ -258,12 +255,9 @@ function DataBrowserCore.write!(repls::REPLs, address::AbstractString, value)
         type!(repl.device, value)
     elseif what == "size"
         resize!(repl.device, Int(value["rows"]), Int(value["columns"]))
-        ## The shared REPL tells its new size itself, since its terminal changes it too.
-        if id != "main"
-            @lock REPLS_LOCK sized!(repl)
-            changed(repls, address; bump=true)
-            changed(repls, "repl/$id/output")
-        end
+        @lock REPLS_LOCK sized!(repl)
+        changed(repls, address; bump=true)
+        changed(repls, "repl/$id/output")
     else
         error("A REPL has no address '$address' to write")
     end
@@ -271,7 +265,6 @@ end
 
 function request(repls::REPLs, address::AbstractString, name::AbstractString, arguments)
     id, _ = parts(address)
-    id == "main" && return nothing
     if name == "repl.start"
         start!(repls, id, Int(get(arguments, "rows", 24)), Int(get(arguments, "columns", 80)))
     elseif name == "repl.stop"
@@ -362,50 +355,7 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
     return nothing
 end
 
-# The REPL of the terminal where Julia started, as every server shows it, and the servers that do.
-const MAIN = HostREPL()
-const SHOWING = Set{REPLs}()
-
-# Show the REPL of the terminal where Julia started as `repl/main`, when there is one.
-function show_main!(repls::REPLs)
-    shared = share_repl!()
-    shared === nothing && return nothing
-    @lock REPLS_LOCK begin
-        push!(SHOWING, repls)
-        repls.repls["main"] = MAIN
-        MAIN.state == "running" && return nothing
-        MAIN.device, MAIN.state = shared, "running"
-        sized!(MAIN)
-    end
-    ## Tell the windows what the shared REPL prints, also while it computes.
-    errormonitor(Threads.@spawn :interactive while true
-        try
-            tell_windows(shared, news!(shared)...)
-        catch error
-            ## Julia may give the interruption of Ctrl+C to any task that waits.
-            error isa InterruptException || rethrow()
-        end
-    end)
-    return nothing
-end
-
-# Give the windows that show `repl/main` the text `printed`, and its new size.
-function tell_windows(shared::SharedTerminal, printed::Vector{UInt8}, resized::Bool)
-    servers = @lock REPLS_LOCK begin
-        keep!(MAIN, printed)
-        resized && sized!(MAIN)
-        collect(SHOWING)
-    end
-    foreach(server -> changed(server, "repl/main/output"), servers)
-    if resized
-        foreach(server -> changed(server, "repl/main/size"; bump=true), servers)
-        redraw_prompt(shared)
-    end
-    return
-end
-
-# Stop every REPL, as the server closes. The one of the terminal goes on.
+# Stop every REPL, as the server closes.
 function Base.close(repls::REPLs)
-    @lock REPLS_LOCK delete!(SHOWING, repls)
     foreach(id -> request(repls, "repl/$id", "repl.stop", Dict()), collect(keys(repls.repls)))
 end
