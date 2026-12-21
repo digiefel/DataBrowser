@@ -23,6 +23,8 @@ function grid(
   const spacer = element('div', 'spacer')
   const rows = element('div', 'rows')
   spacer.append(rows)
+  // The class that table.css styles.
+  body.classList.add('table')
   body.replaceChildren(header, spacer)
   spacer.style.height = `${total * ROW_HEIGHT}px`
   header.style.width = rows.style.width = spacer.style.width = `${(count + 1) * WIDTH}px`
