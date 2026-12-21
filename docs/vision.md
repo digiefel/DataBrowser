@@ -217,8 +217,8 @@ annotations, and optional embedded data.
 plots, fits, annotations, and export definitions — captured as ordinary Julia code in
 workspace or tab files. Opening saved work restores definitions and available results without
 replaying physical effects. Tabs organize source code and windows over the shared workspace
-engine. A *layout* decides where windows go, and the workspace stores which windows exist and where,
-so the arrangement survives a restart.
+engine. A *layout* decides where windows go. Each client keeps its own layout, which survives a restart;
+where a client saves it is still open.
 
 **Annotation.** An *annotation* is user-authored metadata on an item (tags, notes, coordinates,
 spatial position), and a *figure annotation* is a visual mark on a figure (arrow, region, fit label,
@@ -519,7 +519,7 @@ that evicting store entries, editing `process`, restoring values, and reopening 
 consume an extra observation.
 
 **State ownership.** Clear ownership for each kind of state enables replayable workflows and a
-non-blocking REPL. A client holds transient rendering state only, while the workspace object owns
+non-blocking REPL. A client holds its layout and transient rendering state, while the workspace object owns
 the durable workspace data, the views and the shared state, mutated through public operations:
 
 | State | Owner | Persistence |
@@ -528,7 +528,8 @@ the durable workspace data, the views and the shared state, mutated through publ
 | Retained item values and metadata | Type-selected store, supplied by default | Project storage policy; Core mediates source/code changes. |
 | Internal metadata/index | Core and supplied storage | Rebuildable copy of stored item metadata, for queries and views. |
 | Recorded source input | Project store, coordinated through Core | Retained or removed according to project policy; kept under normal per-type storage rules. |
-| Views and layout | Workspace | The views, the values of their outputs and states, and the layout of the windows, in `databrowser.toml`, in the folder of the project. |
+| Views | Workspace | The views and the values of their outputs and states, in `databrowser.toml`, in the folder of the project. |
+| Layout | Each client | Which windows exist and where; each client keeps its own, and where it is saved is open. |
 | Client state | Each client | Transient, such as the focused window. App-wide prefs TBD with project-file persistence. |
 | Item annotations | Project storage | Hand-editable tags, notes, coordinates, spatial positions; a remote source need not have a writable root. |
 | Workflow state | Workspace, saved through public operations | Julia/tab files and result references, usable from a client or the API. |
