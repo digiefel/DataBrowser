@@ -18,6 +18,22 @@ function workspace_status(workspace::Workspace)::WorkspaceStatus
     return status
 end
 
+Base.show(io::IO, status::WorkspaceStatus) = print(io, "WorkspaceStatus(", status.label, ")")
+
+# In the REPL, a status shows its counts and the first errors.
+function Base.show(io::IO, ::MIME"text/plain", status::WorkspaceStatus)
+    (; counts, errors) = status
+    print(io, "WorkspaceStatus: ", status.label, " · ", status.detail,
+        "\n  source items  ", counts.read, " read of ", counts.sources,
+        "\n  items         ", counts.items,
+        "\n  processed     ", counts.processed,
+        "\n  errors        ", length(errors))
+    for (failed, message) in first(errors, 10)
+        print(io, "\n    ", failed, ": ", first(split(message, '\n')))
+    end
+    length(errors) > 10 && print(io, "\n    … and ", length(errors) - 10, " more in `errors`")
+end
+
 """
 Fold the work of a workspace, the failures of its sources and of its `tags.txt`, and whether some
 work `failed` into the `level`, `label`, `detail`, `busy` and `progress` of a

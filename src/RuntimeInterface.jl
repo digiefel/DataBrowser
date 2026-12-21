@@ -231,6 +231,8 @@ is the random text that `serve` made. A client must connect to the whole address
 address(server::RuntimeServer)::String =
     "ws://" * HTTP.WebSockets.server_addr(server.websocket) * "/" * server.token
 
+Base.show(io::IO, server::RuntimeServer) = print(io, "RuntimeServer(", repr(address(server)), ")")
+
 # The servers that are open. When Julia ends, `close_all` closes them.
 const OPEN_SERVERS = Set{RuntimeServer}()
 const OPEN_LOCK = ReentrantLock()

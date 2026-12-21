@@ -439,14 +439,71 @@ field(::InputItems, name::AbstractString) = ItemOf(name)
     ViewHandle
 
 A view of a workspace, as [`visualize!`](@ref) and [`views`](@ref) give it. `id(view)` is its id.
-[`selection`](@ref) gives what is selected in it, and [`select!`](@ref) changes that.
+[`selection`](@ref) gives what is selected in it, and [`select!`](@ref) changes that. The REPL
+shows the addresses of its values, which [`read`](@ref read(::Workspace, ::AbstractString)) and
+[`write!`](@ref) take:
+
+```julia-repl
+julia> views(workspace)["plot"]
+MakieView "plot" · I–V
+  output  view/plot/output
+  input   view/plot/input/items  view/tree/selection
+  state   view/plot/state/plot   "iv"
+```
 """
 struct ViewHandle
     workspace::Workspace
     id::String
 end
 id(view::ViewHandle) = view.id
-Base.show(io::IO, view::ViewHandle) = print(io, "ViewHandle(", repr(view.id), ")")
+
+# The name of the type of a view, as a script writes it.
+type_name(view::AbstractView) = string(nameof(typeof(view)))
+type_name(view::ClientView) = view.type
+
+function Base.show(io::IO, handle::ViewHandle)
+    view = @lock handle.workspace.views.lock get(handle.workspace.views.views, handle.id, nothing)
+    print(io, "ViewHandle(", repr(handle.id), ", ", view === nothing ? "removed" : type_name(view), ")")
+end
+
+# A view shows its label and every address that `read`, `write!` and `subscribe` take for it, with
+# what each input follows and the value of each state.
+function Base.show(io::IO, ::MIME"text/plain", handle::ViewHandle)
+    views, x = handle.workspace.views, handle.id
+    found = @lock views.lock haskey(views.views, x) ? (current_view(views, x), label_from(views, x)) : nothing
+    found === nothing && return show(io, handle)
+    view, from = found
+    print(io, type_name(view), " ", repr(x), " · ", view_label(from, x))
+    rows = [(field.role, field_address(x, field), field.role === :output ? "" : field.role === :input && field.value === nothing ? "every item" : described(io, field.value)) for field in view_fields(view)]
+    pushfirst!(rows, (:output, string(ViewAddress(x, :output)), ""))
+    width = maximum(row -> textwidth(row[2]), rows)
+    for (role, address, value) in rows
+        print(io, "\n  ", rpad(role, 8), isempty(value) ? address : rpad(address, width + 2) * value)
+    end
+end
+
+# What an input follows, or the value of a state, in one short text.
+described(io::IO, input::ViewInput) = something(followed(input), "no items")
+described(io::IO, input::FixedItems) = isempty(input.ids) ? "no items" : "$(length(input.ids)) items"
+function described(io::IO, value)
+    text = sprint(show, value; context=IOContext(io, :limit => true, :compact => true))
+    return textwidth(text) <= 60 ? text : first(text, 59) * "…"
+end
+
+# The views of a workspace show as a list: the id, the type and the label of each, what its inputs
+# follow, and the selection that it shares with another view.
+Base.show(io::IO, views::Views) = print(io, "Views(", length(@lock views.lock copy(views.order)), ")")
+function Base.show(io::IO, ::MIME"text/plain", views::Views)
+    found = @lock views.lock [(x, views.views[x], label_from(views, x)) for x in views.order]
+    print(io, length(found), " view", length(found) == 1 ? "" : "s", isempty(found) ? "" : ":")
+    links(x, view) = join([["follows " * followed(field.value) for field in view_fields(view) if followed(field.value) !== nothing];
+        ["shares " * shared.id for shared in selections(x, view) if shared.id != string(ViewAddress(x, :output, shared.name))]], ", ")
+    rows = [(repr(x), type_name(view), view_label(from, x), links(x, view)) for (x, view, from) in found]
+    widths = [maximum(row -> textwidth(row[column]), rows; init=0) for column in 1:3]
+    for row in rows
+        print(io, "\n  ", rstrip(join((rpad(row[column], widths[column] + 2) for column in 1:3)) * row[4]))
+    end
+end
 
 """
     views(workspace) -> Dict{String,ViewHandle}

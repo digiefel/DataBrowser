@@ -58,6 +58,7 @@ OnItems(view::AbstractDataView; items=String[], selection=SelectionOutput{SubIte
     OnItems(view, convert(ViewInput, items), convert(SelectionOutput{SubItem}, selection), convert(UnitRange{Int}, range))
 DataBrowserAPI.kind(::Type{<:OnItems}) = :data
 DataBrowserAPI.label(x::OnItems) = Base.invokelatest(DataBrowserAPI.label, x.view)
+type_name(x::OnItems) = string(nameof(typeof(x.view)))
 
 # The fields of a data view in the workspace: the three that every data view has, then its own, which
 # are its states.
