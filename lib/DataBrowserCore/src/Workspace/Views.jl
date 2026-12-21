@@ -2342,7 +2342,8 @@ stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 # holds its label, when it has one, and the view as it was declared, with the name of its type and
 # the fields that differ from the defaults of the type. It also holds the value written last to
 # each output, and to each state whose value differs from the declared one. A value that was never
-# written has no key. For a project named `wafers`:
+# written has no key, and neither does a field that holds `nothing`, since TOML has no null. For a
+# project named `wafers`:
 #
 # ```toml
 # [wafers]
@@ -2360,13 +2361,13 @@ stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 #
 # [wafers.views.metadata1.view]
 # type = "DataBrowserCore.Workspace.MetadataTable"
-# count = 50
+# columns = ["thickness", "date"]
 #
 # [wafers.views.metadata1.output]        # without a catalog, which otherwise keeps the selection
 # selection = ["w1"]
 #
 # [wafers.views.metadata1.state]
-# first = 12
+# range = [11, 110]
 # ```
 #
 # A workspace reads the file when it opens. `visualize!` and `write!` only mark the views as
@@ -2485,9 +2486,10 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
         @warn "The setting '$name' of $whose is left out: the type $T has no such field"
         views.unsaved = true
     end
-    ## The file leaves out a field that holds its default.
+    ## The file leaves out a field that can hold `nothing` when it holds `nothing`, and any other
+    ## field when it holds its default.
     view = with_fields(defaults, [haskey(declared, String(field.name)) ? setting(field.name, field.type, declared[String(field.name)], field.value) :
-        field.value for field in fields])
+        Nothing <: field.type ? nothing : field.value for field in fields])
     ## Each state takes the type of its field again, and the value of its field when it was never
     ## written.
     values, written, outputs = Dict{Tuple{Symbol,Symbol},Any}(), get(entry, "state", Dict()), get(entry, "output", Dict())
@@ -2562,17 +2564,20 @@ function stored(workspace::Workspace, x::AbstractString; selections::Bool=true):
     views = workspace.views
     view = views.views[x]
     declared = stored(view)
-    ## A view of a type without a constructor that takes no arguments keeps every field.
+    ## The file leaves out a field that holds the default of its type. A field that can hold
+    ## `nothing` stays, since the file leaves it out when it holds `nothing`, and a view of a type
+    ## without a constructor that takes no arguments keeps every field.
     T = typeof(view) <: OnItems ? typeof(view.view) : typeof(view)
     defaults = hasmethod(T, Tuple{}) ? stored(as_view(T())) : Dict{String,Any}()
-    entry = Dict{String,Any}("view" => filter(((name, value),) -> name == "type" || get(defaults, name, nothing) != value, declared))
+    nullable(name) = any(S -> hasfield(S, Symbol(name)) && Nothing <: fieldtype(S, Symbol(name)), (typeof(view), T))
+    entry = Dict{String,Any}("view" => filter(((name, value),) -> name == "type" || nullable(name) || get(defaults, name, nothing) != value, declared))
     label = string(ViewAddress(x, :label))
     haskey(views.values, label) && (entry["label"] = views.values[label])
     for field in view_fields(view)
         part, address = String(field.role), field_address(x, field)
         field.type <: SelectionOutput && !selections && continue
         saved = stored(address_value(workspace, address))
-        (saved === nothing || saved === missing || saved == Dict() || field.role === :state && saved == stored(field.value)) && continue
+        (saved === nothing || saved === missing || field.role === :state && saved == stored(field.value)) && continue
         get!(Dict{String,Any}, entry, part)[String(field.name)] = saved
     end
     return entry
@@ -2590,7 +2595,8 @@ function save(views::Views, workspace::Workspace)::Nothing
             entries[x] = stored(workspace, x; selections=workspace.catalog_file === nothing)
         end
         table = Dict{String,Any}("order" => [views.order; first.(views.lost)], "views" => entries)
-        haskey(views.values, "layout") && (table["layout"] = stored(views.values["layout"]))
+        ## A layout of `nothing`, such as when the last window closed, has no key.
+        get(views.values, "layout", nothing) === nothing || (table["layout"] = stored(views.values["layout"]))
         changed = filter(((name, value),) -> value != settings(ProjectConfig())[name], settings(workspace.config))
         isempty(changed) || (table["config"] = changed)
         table
