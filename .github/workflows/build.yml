@@ -1,0 +1,116 @@
+# Build the desktop client DataBrowserLive for each platform: the program DataBrowserLive, compiled
+# with `juliac --trim`, in `bin`, and the page that its windows load, in `page`. Publish them as a
+# release when the version in Project.toml has no tag yet. A push that raises the version starts the run:
+#
+#     version 0.1.1 in Project.toml ──▶ build for each platform ──▶ commit Artifacts.toml
+#                                                                 ──▶ tag v0.1.1 on that commit
+#                                                                 ──▶ release v0.1.1 with the files
+#
+# Pkg downloads the files that Artifacts.toml names when it installs the package. The plots of the
+# page draw with the web viewer of the WgpuMakie that Manifest.toml pins. Run the workflow by hand to try again after a failed run.
+name: build
+
+on:
+  push:
+    paths: ["Project.toml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(sed -n 's/^version = "\(.*\)"$/\1/p' Project.toml)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > /dev/null 2>&1; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    strategy:
+      matrix:
+        include:
+          - runner: macos-latest
+            platform: aarch64-apple-darwin
+          - runner: ubuntu-22.04
+            platform: x86_64-linux-gnu
+          - runner: windows-latest
+            platform: x86_64-w64-mingw32
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: "1.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+        working-directory: lib/DataBrowserLive/web
+      # The page gets the viewer of the WgpuMakie that users install, from the environment of the
+      # package, in place of the development environment that `npm run build` uses.
+      - name: Build the page
+        run: |
+          julia --startup-file=no --project=../../.. copy-viewer.jl
+          npm run build --ignore-scripts
+        working-directory: lib/DataBrowserLive/web
+      - name: Compile the program with juliac --trim=safe
+        run: |
+          julia --startup-file=no --project=lib/DataBrowserLive -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
+          julia --startup-file=no --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
+            --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle bundle lib/DataBrowserLive
+      - run: |
+          cp -r lib/DataBrowserLive/web/dist bundle/page
+          tar -czf databrowser-live-${{ matrix.platform }}.tar.gz -C bundle .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DataBrowserLive-${{ matrix.platform }}
+          path: databrowser-live-${{ matrix.platform }}.tar.gz
+
+  release:
+    needs: [version, build]
+    runs-on: ubuntu-22.04
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: "1"
+      - name: Commit Artifacts.toml and tag the commit
+        run: |
+          julia --startup-file=no .github/artifacts.jl files "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Artifacts.toml
+          git commit -m "Use DataBrowserLive of release $TAG"
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
+          git tag "$TAG"
+          git push origin "$TAG"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" files/*.tar.gz --verify-tag --prerelease --title "DataBrowser $TAG" --notes "DataBrowser $TAG, with the desktop client DataBrowserLive."

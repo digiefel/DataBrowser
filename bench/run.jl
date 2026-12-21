@@ -1,18 +1,13 @@
 using TOML
+include("memory.jl")
 
-"""Run a worker and sample its resident memory, including native allocations, every 100 ms."""
+"""Run a worker and give the most memory that it used, in MiB, read every 100 ms."""
 function run_worker(command::Cmd)
     process = run(pipeline(command; stdout=stdout, stderr=stderr); wait=false)
-    peak_kib = 0
+    peak = 0
     try
         while process_running(process)
-            rss = try
-                read(pipeline(`ps -o rss= -p $(getpid(process))`, stderr=devnull), String)
-            catch
-                process_running(process) && rethrow()
-                ""
-            end
-            isempty(strip(rss)) || (peak_kib = max(peak_kib, parse(Int, strip(rss))))
+            peak = max(peak, something(used_memory(getpid(process)), 0))
             sleep(0.1)
         end
         success(process) || error("Benchmark worker failed")
@@ -22,44 +17,26 @@ function run_worker(command::Cmd)
             wait(process)
         end
     end
-    return peak_kib / 1024
+    return peak / 2^20
 end
 
-"""Measure one workload in fresh Julia processes using the supplied Julia command."""
-function measure_benchmark(workload, julia::Cmd)
+"""Measure the engine workload in a fresh Julia process using the supplied Julia command."""
+function measure_benchmark(julia::Cmd)
     worker = joinpath(@__DIR__, "worker.jl")
     return mktempdir() do dir
         output = joinpath(dir, "result.toml")
-        if workload == "engine"
-            rss = run_worker(`$julia $worker engine $output`)
-            result = TOML.parsefile(output)
-        elseif workload == "browser"
-            root = joinpath(dir, "project")
-            cp(joinpath(@__DIR__, "..", "test", "fixtures", "public_api"), root)
-            rss = 0.0
-            result = Dict{String,Any}()
-            # The browser saves its view in the folder of the active environment, bench: the first
-            # opening starts without the view of an earlier run.
-            views = joinpath(@__DIR__, "databrowser.toml")
-            if isfile(views)
-                saved = TOML.parsefile(views)
-                delete!(saved, "BrowserSmoke")
-                open(io -> TOML.print(io, saved), views, "w")
-            end
-            for opening in ("open", "reopen")
-                peak = run_worker(`$julia $worker browser $output $root $opening $(time_ns())`)
-                rss = max(rss, peak)
-                measurements = TOML.parsefile(output)
-                # Import and frame time refer to the initial opening; reopen has its own latency.
-                opening == "reopen" && delete!(measurements, "import_s")
-                opening == "reopen" && delete!(measurements, "frame_ui_ms")
-                opening == "reopen" && delete!(measurements, "frame_gap_ms")
-                merge!(result, measurements)
-            end
-        else
-            error("Unknown benchmark: $workload")
-        end
-        result["peak_rss_mib"] = rss
+        started = time()
+        peak = run_worker(`$julia $worker $output`)
+        result = TOML.parsefile(output)
+        result["benchmark_s"] = time() - started
+        result["peak_memory_mib"] = peak
+        # The timeline of the run, which `bench/timeline.jl` shows: the spans that the worker saved,
+        # and the loading of the worker until its first span. Like `status.txt`, each run overwrites
+        # the file, and git keeps the timeline of each committed run.
+        spans = TOML.parsefile(output * ".timeline")["spans"]
+        push!(spans, Dict("row" => "run", "name" => "load", "start" => started, "stop" => minimum(p -> p["start"], spans)),
+            Dict("row" => "benchmark", "name" => "benchmark", "start" => started, "stop" => started + result["benchmark_s"]))
+        open(io -> TOML.print(io, Dict("spans" => spans)), joinpath(@__DIR__, "timeline.toml"), "w")
         return result
     end
 end

@@ -1,34 +1,44 @@
 """
-Start cache loading and source scanning for one new workspace.
-With `cache=false`, keep the cache in memory and discard it on close; the project cache file is untouched.
+    open_workspace(project; rebuild=false, cache=true) -> Workspace
+
+Open `project`, and return its workspace: the project while it is open. The workspace reads the
+source items of each of the project's [`sources`](@ref DataBrowserAPI.sources), and follows their
+changes, until it closes.
+
+A project has one workspace at a time: `open_workspace` throws when the project is already open, in
+this Julia process or in another one. If Julia crashed, the project opens again as usual.
+
+With `rebuild=true`, empty the cache first. With `cache=false`, keep the cache in memory and discard
+it on close; `catalog.lmdb` stays as it is.
 
 Close the workspace with [`close_workspace!`](@ref). A workspace that is still open when Julia exits
 is closed then.
 
+The project saves what it computes in its catalog, `catalog.lmdb` in its
+[`project_folder`](@ref DataBrowserAPI.project_folder), as it computes, and its next opening reuses
+it. When a source was added since then, only its source items are read. When a source was removed,
+its items leave. So a session that ends in any way, even when Julia is killed, loses only the work of its last
+fraction of a second.
+
 Saved edits to code tracked by Revise, including files loaded with `Revise.includet`, are loaded
 automatically while the workspace is open. The workspace then reads the affected source items
-again, in the background. It processes the affected items again when a window shows them or a
-script reads them, or in the background with `background_processing=true`, and computes a
-computation given to `evaluate` again at its next call.
+again, in the background. It processes the affected items again when a window shows them, a
+script reads them, or the project makes them [`eager`](@ref), and computes a computation given to
+`evaluate` again at its next call.
 """
-function open_workspace(
-    project::AbstractProject,
-    source::AbstractDataSource;
-    rebuild::Bool=false,
-    cache::Bool=true,
-    background_processing::Bool=false,
-)::Workspace
+function open_workspace(project::AbstractProject; rebuild::Bool=false, cache::Bool=true)::Workspace
     ## The first opening logs a line, so that a script run from a shell shows that it goes on.
     @info "Opening workspace" maxlog=1
-    opened_source = open_source(source)
+    folder = project_folder(project)
+    locked = lock_project(folder, project)
     workspace = try
-        Workspace(project, opened_source; rebuild, cache, background_processing)
+        open_sources(opened -> Workspace(project, opened, folder, locked; rebuild, cache), project)
     catch
-        close_source!(opened_source)
+        close(locked)
         rethrow()
     end
     try
-        start!(workspace; rebuild)
+        start!(workspace)
         ## A workspace that is still open when Julia exits is closed, so the cache keeps its results.
         open_at_exit = WeakRef(workspace)
         atexit(() -> open_at_exit.value === nothing || close_workspace!(open_at_exit.value))
@@ -39,48 +49,68 @@ function open_workspace(
     end
 end
 
+# Open the sources of `project`, and return what `f` gives for them. They close again when one of
+# them does not open, or `f` throws.
+function open_sources(f, project::AbstractProject)
+    found = sources(project)
+    ids = String[id(source) for source in found]
+    allunique(ids) || error("The sources of the project '$(project_name(project))' need different ids; they have the ids ", join(ids, ", "))
+    opened = AbstractDataSource[]
+    try
+        foreach(source -> push!(opened, open_source(source)), found)
+        return f(opened)
+    catch
+        foreach(close_source!, opened)
+        rethrow()
+    end
+end
+
 """
-Rebuild `workspace` in place. The project cannot change. Omitted `source`, `cache` and
-`background_processing` stay as they are. Omitted `source` is a `copy` of the current source so the
-closed source's watchers are not reused. `rebuild=true` empties the cache
-first; it is not a stored setting. The selection, the tags and the order set by `sort!` stay.
+    modify_workspace!(workspace; rebuild=false, cache=nothing)
+
+Rebuild `workspace` in place, with the sources that its project has now. Omitted `cache` stays as it
+is. `rebuild=true` empties the cache first; it is not a stored setting. The selections and the tags
+stay. If a source does not open, the workspace closes.
 
 A failed rebuild leaves the workspace closed. Changes to project code do not need a rebuild: an open
 workspace notices them (see [`check_code!`](@ref)).
 """
 function modify_workspace!(
     workspace::Workspace;
-    source::Union{Nothing,AbstractDataSource}=nothing,
     rebuild::Bool=false,
     cache::Union{Nothing,Bool}=nothing,
-    background_processing::Union{Nothing,Bool}=nothing,
 )::Nothing
     lock(workspace.lifecycle_lock) do
         workspace.closed && error("Cannot modify a closed workspace")
-        opened_source = open_source(source === nothing ? copy(workspace.source) : source)
-        stop!(workspace)
+        ## Whether the workspace is stopped: it stops only once, since that closes its files.
+        stopped = true
         try
-            fresh = Workspace(workspace.project, opened_source; rebuild,
-                cache=something(cache, workspace.disk_cache),
-                background_processing=something(background_processing, workspace.background_processing))
-            ## What a browser keeps of the workspace stays: its lock, its shared state, its
-            ## generation. The table `items` comes last, with its catalog: a frame that finds it open
-            ## reads the other fields of the rebuilt workspace.
-            for field in fieldnames(typeof(workspace))
-                field in (:lifecycle_lock, :shared, :shared_lock, :generation, :status, :work, :items) ||
-                    setfield!(workspace, field, getfield(fresh, field))
+            ## The sources close before they open again, since the project may give the same ones.
+            stop!(workspace)
+            engine = open_sources(workspace.project) do opened
+                EngineState(workspace.project, opened, workspace.folder, workspace.locked; rebuild,
+                    cache=something(cache, workspace.disk_cache))
             end
-            workspace.items = fresh.items
-            @atomic workspace.status = -1 => WorkspaceStatus()
-            @atomic workspace.work = (0, 0, 0)
+            assigned = @atomic workspace.catalog.assigned
+            ## What a browser keeps of the workspace stays: its lock, its shared state, its views, its
+            ## generation. Everything else is in the engine state, which a frame that reads the
+            ## workspace finds old or new, whole.
+            setfield!(engine.config, :changed, () -> apply_config!(workspace))
+            @atomic workspace.engine = engine
+            stopped = false
             changed!(workspace)
-            start!(workspace; rebuild)
+            start!(workspace)
+            ## The items that views and scripts assigned stay, such as selections. Without
+            ## `catalog.lmdb`, only the workspace itself has those that no view selects. The
+            ## bookkeeper assigns them once it has finished opening.
+            onbookkeeper(() -> foreach(((x, value),) -> assign!(workspace, x, value), assigned), workspace)
         catch
             workspace.closed = true
             try
-                stop!(workspace)
+                stopped || stop!(workspace)
             catch
             end
+            close(workspace.locked)
             rethrow()
         end
     end
@@ -88,13 +118,12 @@ function modify_workspace!(
 end
 
 """
-Empty the cache and scan the source again: every source item is read again, and each metadata name
-takes the type of its first new value. The selection, the tags and the order set by `sort!` stay.
+Empty the cache and read the sources again: every source item is read again, and each metadata name
+takes the type of its first new value. The selections and the tags stay.
 """
 function rebuild_cache!(workspace::Workspace)::Nothing
-    can_rebuild_cache(workspace) || error("The cache can be rebuilt only while the workspace is open and no scan runs")
-    ## The same source, so that a source without `copy` can rebuild too.
-    return modify_workspace!(workspace; source=workspace.source, rebuild=true)
+    workspace.closed && error("The cache can be rebuilt only while the workspace is open")
+    return modify_workspace!(workspace; rebuild=true)
 end
 
 """
@@ -104,55 +133,104 @@ function close_workspace!(workspace::Workspace)::Nothing
     lock(workspace.lifecycle_lock) do
         workspace.closed && return nothing
         workspace.closed = true
-        stop!(workspace)
+        try
+            stop!(workspace)
+        finally
+            close(workspace.locked)
+        end
         return nothing
     end
 end
 
-# Start the tasks that keep the table `items` and the answers of `select`, the workers, the scan,
-# and the watchers of the source and of the code.
-function start!(workspace::Workspace; rebuild::Bool)::Nothing
-    track_task!(workspace, Threads.@spawn keep!(workspace.items, workspace))
-    track_task!(workspace, Threads.@spawn answer!(workspace.items, workspace))
+# Start the tasks that write the items to `catalog.duckdb`, that
+# call the subscribers of the views and that write the views to their file, the bookkeeper and the workers, the task that records the timeline,
+# and the watchers of the sources and of the code.
+#
+# The workers run the code of the project on the default threads, and a job does not stop for
+# another task. So the tasks that a client waits for, `tell!` and the bookkeeper, run on the
+# interactive thread, where no job runs: with one default thread, a client still gets its revisions
+# while a job runs. Without an interactive thread, as with `--threads=4,0`, Julia runs them on the
+# default threads.
+function start!(workspace::Workspace)::Nothing
     start_workers!(workspace)
-    scan_source!(workspace; rebuild)
-    watch_source(workspace.source, event -> publish_source_event!(workspace, event);
-        cancel_token=get_token(workspace.cancel_source))
+    return nothing
+end
+
+# Start the tasks that serve windows and scripts, and those that watch the sources and the code of
+# the project, once the bookkeeper has finished opening (see `finish_opening!`).
+function start_tasks!(workspace::Workspace)::Nothing
+    @atomic workspace.views.closed = false
+    track_task!(workspace, Threads.@spawn :interactive tell!(workspace.views, workspace))
+    track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
+    track_task!(workspace, Threads.@spawn :interactive record!(workspace.timeline, workspace))
+    foreach(opened -> track_task!(workspace, Threads.@spawn watch!(workspace, opened)), workspace.sources)
     track_task!(workspace, watch_code(workspace))
     return nothing
 end
 
-# Stop all work, and close the stores, the cache and the source. Kept results stay in their stores
-# for the next opening.
+# Stop all work, write the views to their file, save both files of the catalog, and close the stores and the
+# source. Kept results stay in their stores for the next opening. A
+# task that failed shows its error, and the workspace still closes.
 # TODO: values of items removed while the workspace was closed stay in the stores.
 function stop!(workspace::Workspace)::Nothing
     cancel(workspace.cancel_source)
-    cancel_scan!(workspace)
+    notify(workspace.timeline.wake)
     close(workspace.items)
-    foreach(task -> istaskdone(task) || wait(task), lock(copy, workspace.background_tasks))
-    lock(empty!, workspace.background_tasks)
-    stop_workers!(workspace)
-    try
-        stores = @lock workspace.stores_lock unique(values(workspace.stores))
-        foreach(store -> store === nothing || close(store), stores)
-        close_cache_db!(workspace.cache.db)
-    finally
-        close_source!(workspace.source)
+    @atomic workspace.views.closed = true
+    unfollow_files(workspace.views)
+    notify(workspace.views.event)
+    notify(workspace.views.changed)
+    for task in lock(copy, workspace.background_tasks)
+        ## On SIGTERM, Julia runs the hook of `open_workspace` in the task that thread 1 runs, which
+        ## can be one of these. That task cannot finish before this function returns.
+        task === current_task() && continue
+        try
+            wait(task)
+        catch error
+            @error "A task of the workspace failed" exception=(error, catch_backtrace())
+        end
     end
-    return nothing
-end
-
-"""
-    select!(workspace, ids)
-
-Make the values with the public `ids` the workspace's selection. A browser open on the workspace
-follows it, and reveals the values. An empty list clears the selection. [`selection`](@ref) reads
-it.
-"""
-function select!(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Nothing
-    unknown = filter(x -> !haskey(workspace, x), ids)
-    isempty(unknown) || error("The workspace has no item with the id(s) ", join(unknown, ", "))
-    share!(_ -> (; selection=collect(String, ids)), workspace)
+    lock(empty!, workspace.background_tasks)
+    save(workspace.views, workspace)
+    stop_workers!(workspace)
+    ## The items and the tags that changed since the task `write_items!` stopped reach their tables
+    ## too.
+    items, catalog = workspace.items, workspace.catalog
+    try
+        hand_rows!(workspace)
+        write_items!(workspace, Version(catalog, catalog.errors, WorkspaceCounts(), (@atomic items.version).generation + 1),
+            union!(items.unwritten, workspace.changed, catalog.linked), union!(items.linked, catalog.linked))
+        edit!(fetch(items.table), (@atomic workspace.shared).tags.assignments)
+    catch error
+        @error "The workspace could not write $QUERY_FILENAME" exception=(error, catch_backtrace())
+    end
+    close(fetch(items.table))
+    try
+        ## A workspace that closes before it finished opening has not read all its values, so the
+        ## stores keep every value; its catalog closes all the same, with its stamp.
+        opened = workspace.pending_sources === nothing
+        if workspace.cache.persistent
+            ## A session that closes deletes each value that it replaced, so only a session that ended
+            ## in another way, such as a killed Julia, leaves earlier versions of values in the
+            ## stores. After such a session, the
+            ## stores delete those versions now, which takes the time of every value.
+            ## TODO: a session with `cache=false` can leave earlier versions too.
+            catalog, live = workspace.catalog, Dict{Type,Set{UInt64}}()
+            if opened && workspace.catalog_file !== nothing && !workspace.catalog_file.closed
+                for v in eachkey(ItemKey, catalog.values)
+                    catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
+                end
+            end
+            close_catalog!(workspace)
+            foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique!(Any[workspace.stores[T] for T in keys(live)]))
+        end
+        close(workspace.stores)
+    finally
+        ## The sources of a workspace whose opening failed are still in `pending_sources`.
+        sources = AbstractDataSource[opened.source for opened in workspace.sources]
+        workspace.pending_sources === nothing || append!(sources, workspace.pending_sources)
+        foreach(close_source!, unique!(objectid, sources))
+    end
     return nothing
 end
 
@@ -161,9 +239,8 @@ end
 
 Internal. Replace the [`Shared`](@ref) state of `workspace` with the current one merged with
 `change(shared)`, a named tuple of the parts that change, at the next generation, and wake
-[`answer!`](@ref). Writers take `workspace.shared_lock`, one at a time, and `change` runs under it,
-so that `tag!` writes `tags.txt` in the order of the changes. A browser restores its saved selection
-this way.
+[`tell!`](@ref) and the writer of `catalog.duckdb`. Writers take `workspace.shared_lock`, one at a time, and `change` runs under it,
+so that `tag!` writes `tags.txt` in the order of the changes.
 """
 function share!(change::Function, workspace::Workspace)::Nothing
     @lock workspace.shared_lock begin
@@ -171,23 +248,11 @@ function share!(change::Function, workspace::Workspace)::Nothing
         @atomic workspace.shared =
             merge(shared, change(shared), (; generation=Threads.atomic_add!(workspace.generation, 1) + 1))
     end
-    notify(workspace.items.asking)
+    ## `write_items!` copies the tags, and `query` waits for it.
+    @lock workspace.items.lock notify(workspace.items.published)
+    notify(workspace.views.event)
     return nothing
 end
-
-source_scan_running(workspace::Workspace)::Bool =
-    workspace.scan.state in (:discovering, :canceling)
-
-"""
-    can_rebuild_cache(workspace) -> Bool
-
-Whether `rebuild_cache!` may be requested now: the workspace is open, and no source scan runs.
-"""
-can_rebuild_cache(workspace::Workspace)::Bool =
-    !workspace.closed && !source_scan_running(workspace)
-
-cache_work_running(workspace::Workspace)::Bool =
-    workspace.cache_state in (:loading, :canceling)
 
 """Keep a background task alive until workspace shutdown. Any thread may call it."""
 function track_task!(workspace::Workspace, task::Task)::Task
@@ -199,174 +264,254 @@ function track_task!(workspace::Workspace, task::Task)::Task
 end
 
 """
-Request cancellation of a running source scan. Only a scan that runs moves into `:canceling`: the
-check and the change share the catalog lock with the end of the scan, so a scan that ended never
-moves back into `:canceling`.
-"""
-function cancel_scan!(workspace::Workspace)::Nothing
-    @lock workspace.catalog.lock begin
-        scan = workspace.scan
-        scan.state === :discovering || return nothing
-        scan.cancel_token === nothing || cancel(scan.cancel_token)
-        scan.state = :canceling
-        publish!(workspace)
-    end
-    return nothing
-end
-
-"""
-Scan the source once. The walk lists the source items, and after it each gets its row: a source
-item that is unchanged since the cache saved it is current at once, with the values the cache saved
-for it, and so are the rows of `process` whose inputs are current. The cache forgets what it saved
-for the rows that the workspace no longer has, such as those of source items that the walk no
-longer finds. The [`SourceGroup`](@ref) of the source holds the source items found. `rebuild=true` means the cache was just
-emptied.
-"""
-function scan_source!(workspace::Workspace; rebuild::Bool=false)::Nothing
-    scan, catalog, db = workspace.scan, workspace.catalog, workspace.cache.db
-    ## Under the catalog lock, so that `cancel_scan!` sees the scan once it runs.
-    cancel_source = @lock catalog.lock begin
-        source_scan_running(workspace) && error("A source scan is already running")
-        workspace.closed && error("The workspace is closed")
-        scan.state, scan.error, scan.discovered[] = :discovering, "", 0
-        workspace.cache_state, workspace.cache_error = :loading, ""
-        workspace.cache.operation = rebuild ? :rebuild : :update
-        reset_build_metrics!(workspace.metrics)
-        scan.cancel_token = CancellationTokenSource(get_token(workspace.cancel_source))
-        publish!(workspace)
-        scan.cancel_token
-    end
-    token = get_token(cancel_source)
-    canceled() = is_cancellation_requested(token) && throw(OperationCanceledException(token))
-    task = Threads.@spawn @timed_dbg "scan_source" try
-        @lock catalog.lock begin
-            workspace.cache_state = rebuild ? :missing : :ready
-            publish!(workspace)
-        end
-        ## Jobs that start during the walk slow it down: the source items get their rows after it.
-        walked = AbstractDataSourceItem[]
-        listed = @timed_dbg "source_walk" items(workspace.source; cancel_token=token,
-            on_progress=count -> (scan.discovered[] = count; changed!(workspace)),
-            on_item=item -> push!(walked, item))
-        ## A source that ignores `on_item` gives its source items when the walk ends.
-        isempty(walked) && (walked = collect(AbstractDataSourceItem, listed))
-        read_again = 0
-        for batch in Iterators.partition(walked, 256)
-            canceled()
-            @lock catalog.lock begin
-                for source_item in batch
-                    source!(workspace, source_item)
-                    read_again += Catalogs.state(catalog, workspace.sources[id(source_item)]) in (Catalogs.MISSING, Catalogs.STALE)
-                end
-                publish!(workspace)
-            end
-        end
-        canceled()
-        @lock catalog.lock begin
-            ## The source group comes after the rows of its members, so that its group `process`
-            ## finds their versions, and the cache restores it when they are unchanged.
-            source_group!(workspace, unique(String[id(x) for x in walked]))
-            ## The rows of `process` that the cache did not restore run now.
-            workspace.background_processing && foreach(row -> want!(catalog, row, BACKGROUND_ITEM), values(workspace.rows))
-            gone = 0
-            ## TODO: this also forgets the rows that the workspace adds after the walk, when a job
-            ## restores one of their inputs, such as the rows below a group that a source lists before
-            ## its members: they run again.
-            for key in keys(db)
-                record = get(db, key, nothing)
-                (Row(key) in catalog || isempty(record.items)) && continue
-                gone += first(record.items).depth == 0
-                delete!(db, key)
-            end
-            scan.state = read_again == 0 && gone == 0 ? :unchanged : :done
-            workspace.cache_state = :ready
-            scan.cancel_token = nothing
-            publish!(workspace)
-        end
-    catch error
-        backtrace = catch_backtrace()
-        @lock catalog.lock begin
-            if error isa OperationCanceledException
-                scan.state = :canceled
-                cache_work_running(workspace) && (workspace.cache_state = :stale)
-            else
-                scan.state, scan.error = :error, "Source scan failed. See the console for full details."
-                cache_work_running(workspace) && (workspace.cache_state = :error)
-                @error "Source scan failed" source=id(workspace.source) exception=(error, backtrace)
-            end
-            scan.cancel_token = nothing
-            publish!(workspace)
-        end
-    end
-    track_task!(workspace, task)
-    return nothing
-end
-
-"""
-Return the ids of the items that satisfy a SQL predicate.
-
-The predicate can use the metadata names that project code gave the values, and the columns the
-cache keeps for every value: `id`, `label` and `type_hex`. It reads the latest version of each value
-that the cache saved.
-The query reads what the cache has written to disk, so a value from the last 2 seconds may be
-missing. A workspace without a cache returns an empty vector.
-"""
-query_items(workspace::Workspace, predicate::AbstractString)::Vector{String} =
-    query_items(workspace.cache.db, predicate)
-
-"""Return the stable IDs of all values currently published in a workspace, sorted."""
-query_items(workspace::Workspace)::Vector{String} = sort!(items(workspace))
-
-"""
-Block until the workspace has no running scan, no cache loading and no queued or running work, and
-the latest version of the table `items` shows it, or until `timeout` seconds pass. Cache writes
-still flushing do not delay it: reads overlay the write buffer, and closing the workspace drains it.
+Block until each source reported every source item, the workspace has no queued or running work,
+and the latest version of the table `items` shows it, and return the workspace. When `timeout` seconds
+pass while work remains, throw an error. Cache writes still flushing do not delay it: reads overlay
+the write buffer, and closing the workspace drains it.
 """
 function wait_workspace_idle!(workspace::Workspace; timeout::Real=60)::Workspace
-    ## TODO: Surface timeout through the public API instead of returning an unfinished workspace.
     deadline = time() + Float64(timeout)
     items = workspace.items
-    ## The call waits, without the catalog lock, for a pass of `keep!` that ends after it and finds
-    ## no work left.
-    @lock items.lock begin
+    ## The call waits for a pass of the bookkeeper that ends after it and finds no work left.
+    idle = @lock items.lock begin
         timer = Timer(_ -> @lock(items.lock, notify(items.published)), max(deadline - time(), 0))
         try
             asked = items.passes
-            notify(items.event)
+            wake_bookkeeper!(workspace)
             while items.idle <= asked && !items.closed && time() < deadline
                 wait(items.published)
             end
+            items.idle > asked || items.closed
         finally
             close(timer)
         end
     end
+    completed, total, running = work_counts(workspace)
+    idle || error("The workspace still works after the timeout of $timeout seconds: $completed of $total jobs done, $running running")
     return workspace
 end
 
-"""Apply one batch of changes that the source watcher reported; clears any source error."""
-function publish_source_event!(workspace::Workspace, changes::SourceChanges)::Nothing
-    @lock workspace.catalog.lock begin
-        is_cancellation_requested(get_token(workspace.cancel_source)) && return nothing
-        workspace.source_error = ""
-        apply!(workspace, changes)
-        publish!(workspace)
+"""
+    watch!(workspace, opened)
+
+Internal. The task that takes the source items of the source `opened` from [`watch_source`](@ref): the
+bookkeeper applies each batch with [`apply!`](@ref), the batches found when the workspace opens and
+those that come later alike. A failure of the source shows in the status of the workspace.
+
+Until its first complete batch, a source reports again the source items that `catalog.lmdb` saved.
+This task compares them with the file, on its own thread, and the bookkeeper gets only those that
+are new or changed; it only counts the others as reported. The bookkeeper applies the
+rest of a large batch in slices of at most `SLICE_NS`, so that between two slices it serves windows
+and scripts, as when a source with a million files opens.
+"""
+function watch!(workspace::Workspace, opened::OpenSource)::Nothing
+    watch = SourceWatch(workspace, opened, get_token(workspace.cancel_source), workspace.catalog_file !== nothing,
+        false, BitSet(), Set{String}())
+    try
+        watch_source(opened.source, changes -> take_changes!(watch, changes); cancel_token=watch.token)
+    catch error
+        error isa OperationCanceledException && return nothing
+        @error "The source failed" source=id(opened.source) exception=(error, catch_backtrace())
+        report(() -> opened.error = sprint(showerror, error), watch)
+    end
+    ## A source that stops reports nothing more: the workspace has every source item it gets.
+    watch.comparing && want_kept!(watch)
+    report(() -> opened.listed = true, watch)
+    return nothing
+end
+
+"""
+The task of [`watch!`](@ref) for the source `opened`. While it is `comparing`, until the first
+complete batch, the source items that the source reports are compared with `catalog.lmdb`: `kept`
+holds the keys of the source items found unchanged, and `handed` the ids that a listing removed or
+gave to the bookkeeper, which the file may not have yet, so they are not compared again.
+`incomplete` says whether the session before ended before the list of the source was complete.
+"""
+mutable struct SourceWatch
+    const workspace::Workspace
+    const opened::OpenSource
+    const token::CancellationToken
+    comparing::Bool
+    incomplete::Bool
+    const kept::BitSet
+    const handed::Set{String}
+end
+
+# Run `f()` on the bookkeeper, show the change to windows, and return what `f` gives; once the
+# workspace closes, return `closed` without running `f`.
+function report(f, watch::SourceWatch, closed=nothing)
+    is_cancellation_requested(watch.token) && return closed
+    return onbookkeeper(watch.workspace) do
+        result = f()
+        changed!(watch.workspace)
+        return result
+    end
+end
+
+# Run `f(i)` for each `i` from 1 to `last()` on the bookkeeper, in slices of at most `SLICE_NS`, as
+# `in_slices!` does, but from the task of `watch`, which waits for each slice. Stop once the
+# workspace closes.
+function in_slices(f, watch::SourceWatch, last)::Nothing
+    next = 1
+    while next > 0
+        from = next
+        next = report(watch, 0) do
+            n = run_slice(f, from, last)
+            n <= last() ? n : 0
+        end
     end
     return nothing
 end
 
-"""Publish one recoverable source failure; the next good update clears it."""
-function publish_source_event!(workspace::Workspace, error::SourceError)::Nothing
-    @lock workspace.catalog.lock begin
-        is_cancellation_requested(get_token(workspace.cancel_source)) && return nothing
-        workspace.source_error = error.message
-        publish!(workspace)
+# Once the comparing ends, the missing and stale reads of the unchanged source items run too:
+# opening left them without a want (see `finish_opening!`). The bookkeeper takes the computations
+# of one page at a time.
+function want_kept!(watch::SourceWatch)::Nothing
+    catalog = watch.workspace.catalog
+    for page in report(() -> findall(>(0), catalog.unfinished), watch, Int[])
+        report(watch) do
+            for k in unfinished_keys(catalog, page)
+                catalog.kind[k] == READ && catalog.state[k] in (MISSING, STALE) && catalog.target[k].index in watch.kept && want!(catalog, k, 0x02)
+            end
+        end
+    end
+    watch.comparing = false
+    return nothing
+end
+
+# Take one batch of changes of the source: the removals, then the new and changed source items, then
+# after a complete batch the source items that the source no longer reports.
+function take_changes!(watch::SourceWatch, changes)
+    workspace, opened, catalog = watch.workspace, watch.opened, watch.workspace.catalog
+    changes isa SourceError && return report(() -> opened.error = changes.message, watch)
+    upserts, unchanged, upserted, gone = changes.upserts, empty(changes.upserts), String[], String[]
+    ## The removals come first, as when an id is both removed and upserted in one batch.
+    watch.comparing && union!(watch.handed, changes.removals)
+    ## A session that ended before the list of the source was complete left no fingerprint.
+    watch.comparing && (watch.incomplete |= report(() -> catalog.fingerprint[opened.idkey] == 0, watch, false))
+    isempty(changes.removals) || report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), changes.removals, false)), watch)
+    if watch.comparing
+        upserts, found = compare_saved!(watch, upserts)
+        opened.gives_again || append!(unchanged, values(found))
+    end
+    store_source_items!(workspace, upserts, unchanged)
+    ## The source items of the batch, 64 at a time until the slice ends.
+    isempty(upserts) || in_slices(watch, () -> cld(length(upserts), 64)) do k
+        part = (64(k - 1) + 1):min(64k, length(upserts))
+        append!(upserted, upsert_batch!(workspace, opened, view(upserts, part)))
+    end
+    if changes.complete && watch.comparing
+        append!(gone, left_since_saved(watch))
+        ## The unchanged source items join a list that the last session left incomplete.
+        watch.incomplete && report(watch) do
+            opened.added = true
+            append!(upserted, (catalog.ids[IdKey(k)] for k in watch.kept if catalog.owner[IdKey(k)] == opened.idkey))
+        end
+        want_kept!(watch)
+    elseif changes.complete
+        ## After a later complete batch, the source items of this source that it did not report
+        ## since its last complete batch leave.
+        ## TODO(catalog): this reads the owner of every item, and so every page of the items.
+        in_slices(watch, () -> length(catalog.ids)) do n
+            x = IdKey(n)
+            catalog.owner[x] == opened.idkey && x != opened.idkey && !(n in opened.reported) && push!(gone, catalog.ids[x])
+        end
+    end
+    report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), String[], changes.complete); upserted, gone), watch)
+end
+
+# Compare the source items `upserts` with those that `catalog.lmdb` saved. A source item is
+# unchanged when the file gives it to this source, with the same fingerprint: its read keeps the
+# result that it has, and the bookkeeper never sees it. Return the other source items, and the
+# unchanged ones by their keys.
+function compare_saved!(watch::SourceWatch, upserts::AbstractVector)
+    catalog, catalog_file, opened, handed = watch.workspace.catalog, watch.workspace.catalog_file, watch.opened, watch.handed
+    found = Dict{Int,eltype(upserts)}()
+    changed = transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+        filter(upserts) do source_item
+            x = String(id(source_item))
+            k = x in handed ? Int32(0) : LMDB.get(txn, catalog_file.ids, x, Int32, Int32(0))
+            saved = k == 0 ? UInt128(0) : LMDB.get(txn, catalog_file.listed, Ref(UInt32(k)), UInt128, UInt128(0))
+            saved == listed_entry(opened.idkey.index, stable_hash(repr(fingerprint(source_item)))) || return (push!(handed, x); true)
+            found[k] = source_item
+            return false
+        end
+    end
+    ## The bookkeeper may have given a source item to another source that reported its id in this
+    ## session, before the file has it: such a source item goes to the bookkeeper too, which shows
+    ## that two sources give one id.
+    moved = report(watch, Int[]) do
+        others = Int[]
+        for k in keys(found)
+            catalog.owner[IdKey(k)] == opened.idkey ? (push!(opened.reported, k); push!(opened.seen, k)) : push!(others, k)
+        end
+        others
+    end
+    for k in moved
+        source_item = pop!(found, k)
+        push!(changed, source_item)
+        push!(handed, String(id(source_item)))
+    end
+    union!(watch.kept, keys(found))
+    return changed, found
+end
+
+# Write each source item that the bookkeeper gets to the store of its type, where its read finds it
+# (see `Reported`); the catalog keeps only its type. A `MemoryCache` starts empty in each session,
+# so it also gets the `unchanged` source items of a source that has no method to give them again:
+# their reads run when the code changes. A store that refuses a source item leaves its read to ask
+# the source for it.
+# TODO: after the first complete batch, a source item that did not change goes to its store again
+# each time the source reports it.
+function store_source_items!(workspace::Workspace, upserts::AbstractVector, unchanged::AbstractVector)::Nothing
+    filter!(source_item -> workspace.stores[typeof(source_item)] isa MemoryCache, unchanged)
+    places = IdDict{Type,Union{Nothing,AbstractStore}}()
+    for source_item in Iterators.flatten((upserts, unchanged))
+        place = get!(() -> workspace.stores[typeof(source_item)], places, typeof(source_item))
+        place === nothing && continue
+        x = String(id(source_item))
+        try
+            write(place, source_item_revision(x, stable_hash(repr(fingerprint(source_item)))), source_item)
+        catch error
+            @warn("A store refused a source item: its read asks the source for it", type=typeof(source_item), exception=(error, catch_backtrace()), maxlog=1)
+        end
     end
     return nothing
+end
+
+# After the first complete batch, the source items of this source that it did not report since its
+# last complete batch: those that the file gives to this source and that were not unchanged. The
+# bookkeeper sets apart those that it took.
+function left_since_saved(watch::SourceWatch)::Vector{String}
+    catalog, catalog_file, opened = watch.workspace.catalog, watch.workspace.catalog_file, watch.opened
+    left = Int32[]
+    transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+        each_entry(txn, catalog_file.listed) do k, io
+            owner = (read(io, UInt128) >> 64) % Int32
+            owner == opened.idkey.index && k != owner && !(k in watch.kept) && push!(left, k)
+        end
+    end
+    return report(watch, String[]) do
+        String[catalog.ids[IdKey(k)] for k in left if catalog.owner[IdKey(k)] == opened.idkey && !(k in opened.reported)]
+    end
 end
 
 ## The number of times that a workspace of this process loaded saved edits of code. After each
 ## load, every open workspace checks its code at once.
 const CODE_LOADS = Threads.Atomic{Int}(0)
+
+"""
+    CODE_CHANGED
+
+A condition that each workspace notifies when a method was defined since it last looked, after it
+loaded the saved edits of code and checked its own code (see [`watch_code`](@ref)). A task that
+follows code outside the computations of a workspace, such as the plot of a plot view, waits for it:
+
+```julia
+@lock CODE_CHANGED wait(CODE_CHANGED)
+```
+"""
+const CODE_CHANGED = Threads.Condition()
 
 """
 Load the edits of code that the user saves, and check the project's code for changes, until the
@@ -376,43 +521,50 @@ a save, such as a method defined in the REPL.
 """
 function watch_code(workspace::Workspace)::Task
     token = get_token(workspace.cancel_source)
+    ## One timer for every look: an idle workspace then allocates nothing between two checks.
+    ticks = Timer(0; interval=0.02)
     return Threads.@spawn try
-        loads, checked = -1, -Inf
-        while true
+        loads, checked, world = -1, -Inf, Base.get_world_counter()
+        while !is_cancellation_requested(token)
             try
                 ## Revise's file watchers add each saved file to this queue. The task reads the
                 ## queue because `Revise.revision_event` wakes only one of the tasks that wait for
                 ## it, and other tools wait for it too.
                 if !isempty(Revise.revision_queue)
-                    world = Base.get_world_counter()
+                    before = Base.get_world_counter()
                     ## Load the edits even when the REPL is idle. Revise serializes concurrent
                     ## callers, including other workspaces and the REPL. A file saved in several
                     ## steps is loaded at each step, so a call that needs a method of the missing
                     ## part fails until the last step.
                     Base.invokelatest(Revise.revise)
                     ## A load that defines nothing keeps the world counter.
-                    world == Base.get_world_counter() || Threads.atomic_add!(CODE_LOADS, 1)
+                    before == Base.get_world_counter() || Threads.atomic_add!(CODE_LOADS, 1)
                 end
                 if CODE_LOADS[] != loads || time() - checked >= 0.5
                     loads, checked = CODE_LOADS[], time()
                     ## The latest world, so the check sees methods defined after the workspace opened.
                     Base.invokelatest(check_code!, workspace)
+                    ## A method was defined since the last look.
+                    if world != Base.get_world_counter()
+                        world = Base.get_world_counter()
+                        @lock CODE_CHANGED notify(CODE_CHANGED)
+                    end
                 end
             catch error
                 @error "Could not check the project code for changes" exception=(error, catch_backtrace()) maxlog=1
             end
-            sleep(0.02, token)
+            wait(ticks)
         end
-    catch error
-        error isa OperationCanceledException || rethrow()
+    finally
+        close(ticks)
     end
 end
 
 """
     generation(workspace) -> Int
 
-A number that increases whenever the workspace publishes a change: new items, results, errors, scan
-progress, or jobs that start and end. Compare it with a value read earlier to tell whether anything
+A number that increases whenever the workspace publishes a change: new items, results, errors,
+source items reported, or jobs that start and end. Compare it with a value read earlier to tell whether anything
 changed.
 """
 generation(workspace::Workspace)::Int = workspace.generation[]
@@ -420,11 +572,12 @@ generation(workspace::Workspace)::Int = workspace.generation[]
 """
     changed!(workspace)
 
-Record that the workspace changed, for `generation` and `workspace_status`, and wake the task that
-keeps the table `items`, [`keep!`](@ref).
+Record that the workspace changed, for `generation` and `workspace_status`, and wake the
+bookkeeper, which publishes the change, and the task that tells the subscribers of `status`.
 """
 function changed!(workspace::Workspace)::Nothing
     Base.Threads.atomic_add!(workspace.generation, 1)
-    notify(workspace.items.event)
+    wake_bookkeeper!(workspace)
+    notify(workspace.views.event)
     return nothing
 end

@@ -7,7 +7,7 @@ ownership remain open.
 
 ## Supplied stores
 
-`DataBrowserCache` provides `MemoryStore` and `DuckDBStore`, while the full set of built-in stores
+`DataBrowserCache` provides `MemoryCache` and `DuckDBStore`, while the full set of built-in stores
 remains open. Additional stores could cover tables and files through ordinary constructors, with a
 file store tracking the files referenced by a value without forcing one universal storage format.
 Memory-mapped arrays and tables are candidates too, though no benchmark yet shows they speed up a

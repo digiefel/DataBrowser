@@ -1,12 +1,13 @@
 # Code map
 
-The code map shows the types of every package, made from the code at each build of these pages. A
-box holds a package, and the boxes inside it hold its files. A blue arrow with a hollow head goes
-from a type to its supertype, and a gray arrow from a type to the type of one of its fields. A thick
-border marks an exported type, and a dashed border an abstract type.
+The code map shows the structs and abstract types of the eight `DataBrowser*` packages under `lib/`,
+extracted from the source code at build time. Each outer box holds a package, and each inner box
+holds one of its files. A blue arrow with a hollow head points from a type to its supertype, and a
+gray arrow points from a type to a type referenced by its fields. A thick border marks an exported
+type, and a dashed border marks an abstract type.
 
-Scroll to zoom and drag to move, and press "Full window" to give the map the whole window. Click a type to see its fields and the links to its code, and
-double-click a box to close or open it.
+Scroll to zoom, drag to pan, and press "Full window" to expand the map across the window. Click a
+type to inspect its fields and source links, or double-click a box to collapse or open it.
 
 ```@raw html
 <div id="codemap-frame">

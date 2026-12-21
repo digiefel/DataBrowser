@@ -1,45 +1,34 @@
 """
-The cache of a workspace, a DuckDB file that saves a record of each computation for the next
-session, and the stores that keep the results of computations: `MemoryStore` and `DuckDBStore`.
+The stores that keep the results of computations, `MemoryCache` and `DuckDBStore`, and the tables
+of the items that `query` reads.
 """
 module DataBrowserCache
 
 import DataBrowserAPI
-using DataBrowserAPI: metadata_dict, id, metadata, label
+using DataBrowserAPI: metadata_dict, id, metadata
 using DataBrowserAPI: @timed_dbg
 
 using DuckDB
 using OrderedCollections: OrderedDict
 using DBInterface
+using DataFrames: DataFrame
 import Tables
 using Serialization
 using Dates
 import StructUtils
 
-include("build_metrics.jl")
+include("KeyedValues.jl")
 include("cache_buffer.jl")
-include("MemoryStore.jl")
+include("MemoryCache.jl")
 include("DuckDBStore.jl")
-include("project_cache_domain.jl")
+include("query.jl")
 
-export BuildMetrics,
-    MemoryStore,
+export MemoryCache,
     DuckDBStore,
-    CacheDB,
-    ProjectCacheError,
     ProjectCacheSchemaError,
-    ProjectCacheIdentity,
-    SavedOutput,
-    cache_has_pending_writes,
-    cache_pending_counts,
-    close_cache_db!,
-    key!,
-    open_cache_db,
-    output_key!,
-    project_cache_identity,
-    query_items,
-    record_cache_phase!,
-    reset_build_metrics!,
+    query,
+    read_tables,
+    checkpoint!,
     set_cache_memory_limit!
 
 end

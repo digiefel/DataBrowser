@@ -1,76 +1,73 @@
-# TODO: move this file to DataBrowserRecipes, the package of the registration dialect, beside
-# `register_item!`. The plot window would then read `registered_plots` from there.
 using DataBrowserAPI: AbstractProject
 
 """
-One plot that [`register_plot!`](@ref) added: the item `kind` it applies to, its `label`, and its
-`setup` and `draw` functions.
+    ItemPlot(label, setup, draw)
+
+A plot that a project gives for a type of item, shown in the browser as `label`.
+`setup(data, metadata)` creates the figure, and `draw(data, metadata, figure)` draws into it.
+`data` and `metadata` are vectors with one entry for each item to plot, in the order of the
+selection. `metadata[i]` is the metadata of the item as a `Dict{Symbol,Any}`. A plot that shows the label
+of an item calls the project's own label function with the data and the metadata of the item.
+
+A window that shows the plot draws it again when the code of `setup` or `draw` changes, or the code
+of the project functions they call, for example when Revise updates a file.
 """
-struct RegisteredPlot
-    kind::Symbol
+struct ItemPlot
     label::String
     setup::Function
     draw::Function
 end
-
-# The plots of each project, by kind and label. The dictionary holds the projects themselves: a
-# project defined as a type is an immutable singleton, which a `WeakKeyDict` cannot hold. A project
-# of DataBrowserRecipes is mutable and so keys by identity: two such projects keep separate plots.
-const PROJECT_PLOTS = Dict{AbstractProject,Dict{Symbol,Dict{String,RegisteredPlot}}}()
+ItemPlot(label::AbstractString, setup::Function, draw::Function) = ItemPlot(String(label), setup, draw)
 
 """
-    register_plot!(project, kind; label, setup, draw)
+    item_plots(project, T::Type) -> Vector{ItemPlot}
 
-Add a plot definition for items of `kind`, shown in the browser as `label`.
-
-`setup(selection)` creates the figure, and `draw(selection, figure)` draws into it.
-Both receive a [`Selection`](@ref) containing the items to plot.
-
-This example draws one line per item, using the `x` and `y` columns of its data:
+The plots that draw items of the type `T` in `project`. A project defines a method for each of its
+item types that has plots, and a [`MakieView`](@ref) offers the plots that every type of its items has, by
+label. The default has none. This example draws one line for each item, with the columns `x` and
+`y` of its data and the metadata `device`:
 
 ```julia
-register_plot!(project, :series; label="X–Y",
-    setup = selection -> Figure(),
-    draw = function (selection, figure)
+DataBrowserPlots.item_plots(::MyProject, ::Type{<:Series}) = [ItemPlot("X–Y",
+    (data, metadata) -> Figure(),
+    function (data, metadata, figure)
         axis = Axis(figure[1, 1])
-        for entry in selection
-            lines!(axis, entry.data.x, entry.data.y; label=entry.label)
+        for (d, m) in zip(data, metadata)
+            lines!(axis, d.x, d.y; label=m[:device])
         end
-    end)
+    end)]
 ```
 
-Registering the same `kind` and `label` again replaces the existing plot definition. A window that
-shows the plot draws it again when the code of `setup` or `draw` changes, or the code of the project
-functions they call, for example when Revise updates a file.
+`register_plot!` of DataBrowserRecipes defines such a method for the items of a registration.
 """
-function register_plot!(
-    project::AbstractProject,
-    kind::Symbol;
-    label::AbstractString,
-    setup::Function,
-    draw::Function,
-)::AbstractProject
-    by_kind = get!(Dict{Symbol,Dict{String,RegisteredPlot}}, PROJECT_PLOTS, project)
-    by_label = get!(Dict{String,RegisteredPlot}, by_kind, kind)
-    by_label[String(label)] = RegisteredPlot(kind, String(label), setup, draw)
-    return project
+item_plots(::AbstractProject, ::Type)::Vector{ItemPlot} = ItemPlot[]
+
+"""
+    figure(plot::ItemPlot, workspace, ids) -> Makie.Figure
+    figure(plot::Graphic, workspace, ids) -> Makie.Figure
+
+The Makie figure of `plot` for the items `ids` of `workspace`. For a plot that
+[`item_plots`](@ref) gives, the figure that `setup` creates, after `draw` drew into it. Both get the data and the metadata of the
+items. As `workspace[ids]` does, `figure` waits for the items that are not computed yet,
+and throws the error of an item that failed.
+"""
+function figure(plot::ItemPlot, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString})::Makie.Figure
+    data = DataBrowserAPI.data.(workspace[ids])
+    metadata = [DataBrowserAPI.metadata(workspace, x) for x in ids]
+    made = plot.setup(data, metadata)
+    plot.draw(data, metadata, made)
+    return made
 end
 
-"""
-    registered_plots(project, kind) -> Vector{RegisteredPlot}
+# The figure of a plot made by `@plot`, which `Grafico.figure` makes, with the same waits and errors
+# as `workspace[ids]`. A plot with data of its own, such as `data(table)`, draws that data in place
+# of the items. A plot that reads nothing yet, such as `@plot mapping() begin end`, still takes the
+# items, so that an edit in the plot editor, such as a mapping of `:data.V`, draws them in the same
+# figure.
+figure(plot::Graphic, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString})::Makie.Figure =
+    reads_items(plot) ? with(() -> Grafico.figure(plot, workspace[ids]), DRAWN_IN => workspace) : Grafico.figure(plot)
 
-The plots that [`register_plot!`](@ref) added for items of `kind`, sorted by label. A plot draws a
-selection without the browser:
-
-```julia
-plot = only(registered_plots(project, :series))
-figure = plot.setup(selection)
-plot.draw(selection, figure)
-```
-"""
-function registered_plots(project::AbstractProject, kind::Symbol)::Vector{RegisteredPlot}
-    by_kind = get(PROJECT_PLOTS, project, nothing)
-    by_kind === nothing && return RegisteredPlot[]
-    by_label = get(by_kind, kind, Dict{String,RegisteredPlot}())
-    return sort!(collect(values(by_label)); by=plot -> plot.label)
-end
+# Whether a plot made by `@plot` draws the items of a view: when it reads their paths, such as
+# `:data.V`, or has no lines yet, as when the plot editor starts. A plot of values of its own,
+# such as `mapping(1:10, rand(10))`, reads no item.
+reads_items(plot::Graphic) = Grafico.takes_input(plot) || isempty(plot.lines)

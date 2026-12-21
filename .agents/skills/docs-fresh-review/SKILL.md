@@ -37,13 +37,42 @@ docstrings carry the page, and the prose leads from one to the next.
 Keep the reports and rendered pages of each round in the scratchpad, one folder per round. Each
 round raises new questions, so stop when the findings become small, and report the verdicts.
 
+## Documentation
+
+DataBrowser documents its code by literate programming: the explanation of how the code works lives
+in the Julia files, as comments, docstrings and diagrams, and `docs/make.jl` turns each file into a
+page of the site with Documenter and Literate.jl. Every detail of the code goes there, next to the
+code it describes: constants, intervals, field names, databases, the steps of a function.
+
+The markdown files give what a code file can't: context, motivation, and diagrams of how the parts
+fit. Each file has its own level of detail, and a sentence below that level moves to the code:
+
+- `docs/vision.md` says what DataBrowser is for and where it goes. It changes rarely.
+- `docs/ARCHITECTURE.md` gives a bird's-eye view: the parts, why each exists, how they connect, and
+  what each guarantees. It may point to packages, never to a code page, and it holds no constants,
+  field names or step-by-step accounts of a function. "The workspace saves the catalog while it
+  runs, so a killed Julia loses only its last results" belongs there; "the writer commits at most
+  once a second" belongs in the code.
+- `docs/plans/` holds only work that is not done yet, and a plan is the only kind of new markdown
+  file. When a part of a plan is built, it leaves the plan: its detail goes into the docstrings and
+  comments of the code, vision and ARCHITECTURE change their wording toward the new design, and
+  when nothing is left, the plan file is deleted. So never write built behaviour into a plan, and
+  never mark a step of a plan as done. A topic that already has a plan gets a change to that plan.
+- `AGENTS.md` is the introduction for agents, and repeats the essentials.
+
+Describe the design as it is, and leave its history to git: never write "previously X, now Y". When
+two documents, a document and the code, or a document and a decision of the user disagree, fix the
+document; the disagreement is a fix to make, never a question to ask. Before committing a change to
+the documentation, reread every changed sentence and check that it sits at the level of its file.
+`AGENTS.md` holds a copy of this section, so change both together.
+
 ## Writing rules
 
 Read every sentence as that user would: once, without the code. `AGENTS.md`, which `CLAUDE.md`
 links to, holds a copy of these rules, so change both together.
 
-Write the way a person explains something to a colleague. Call things by their everyday names, and
-make each one the subject of the sentences about it:
+Write the way a person explains something to a colleague. Say who or what acts, then what it does,
+and call things by their everyday names:
 
 - "List the items that the tree shows" → "Build the tree"
 - "The lines of the tree could not be made" → "Failed to build the tree"
@@ -52,9 +81,9 @@ When you write documentation, reread each sentence once, as its reader would. Th
 faults most likely to trip a reader, each with sentences that show the fault and its fix. Still, no
 rule justifies a sentence that sounds unnatural.
 
-1. **Explain each term where it first appears.** Say what it is in the same sentence, in familiar
-   words, and with a comparison when one fits; a concrete noun is always clearer than a vague
-   description. When a text needs several new terms, define each one in the example that first
+1. **Explain each term where it first appears.** Say what it is at the end of the same
+   sentence, in familiar words, and with a comparison when one fits; a concrete noun is always
+   clearer than a vague description. When a text needs several new terms, define each one in the example that first
    uses it. Also, mark a term in italics where you define it, and nowhere else.
    - "A place that keeps values" → "A table with one row for each value, as in a spreadsheet"
    - "`Row(3)`" with no explanation → "`Row(3)` is the third row of the table"
@@ -69,12 +98,15 @@ rule justifies a sentence that sounds unnatural.
    - "The cache keeps results, not inputs." → "The cache keeps the result of each computation."
    - "Users are all the same: an admin, a bot and a guest" → "Every user has the same rights,
      whether an admin, a bot or a guest."
-3. **Make the actor the subject of a main clause.** A long opening phrase keeps the reader waiting
-   for the actor, and so do two nouns before their verb.
+3. **Say who or what acts, then what it does.** Never put a description between a subject and its
+   verb. A long opening phrase also keeps the reader waiting for the actor. If the action has a
+   condition, start with a short clause that begins with *if* or *when*.
    - "For an order that has shipped and a cancellation from the customer, the store refunds it" →
      "When a customer cancels an order that has already shipped, the store refunds it."
-   - "the items that the tree shows" → "the items shown by the tree", or "the tree shows the items"
-   - "the files that the user opens" → "the files opened by the user"
+   - "A field that a saved view lacks takes its default value." → "If a saved view has no value for
+     a field, use the default."
+   - "The files opened by the user are locked." → "When the user opens a file, the server locks
+     it."
 4. **Let each word mean one thing at first reading.** Use one term for each thing, the same one the
    code uses. Beyond that, three things make a word ambiguous: a noun used as a verb, above all
    when the text also uses it as a thing; a short word before the context makes it clear; and a

@@ -1,0 +1,13 @@
+name = "NativeWebViews"
+uuid = "9bb7072c-5e95-45a8-a421-ce3c06448f33"
+version = "0.1.0"
+authors = ["Davide Lombardo <dlombardo32@gmail.com>"]
+
+[compat]
+julia = "1.12"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

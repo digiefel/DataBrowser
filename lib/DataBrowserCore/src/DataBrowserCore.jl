@@ -1,15 +1,14 @@
 """
-Headless workspace engine: the catalog of rows and jobs, and the workspace lifecycle over it and
-the `DataBrowserCache` store.
+The workspace without its GUI: the catalog, the tables of the items, computations and values;
+the engine, which runs the computations; and the lifecycle of the workspace over them and the
+`DataBrowserCache` stores.
 """
 module DataBrowserCore
 
 using DataBrowserAPI
-using DataBrowserSources
 using DataBrowserAPI: @timed_dbg
 import DataBrowserAPI: Computation, computation, inputs, evaluate, last_execution
 
-include("Catalogs.jl")
 include("Computation.jl")
 include("CodeRevisions.jl")
 include("Workspace.jl")
@@ -19,20 +18,34 @@ using .Workspace:
     close_workspace!,
     wait_workspace_idle!,
     workspace_status,
-    query_items,
+    query,
     select!,
-    select,
     selection,
-    Selection,
-    unnest,
-    materialize_items,
+    ProjectConfig,
+    TablePart,
     Tag,
     tags,
     tag!,
     untag!,
+    MetadataTable,
+    TreeView,
+    SmartView,
+    TableView,
+    ImageView,
+    TextView,
+    PageView,
+    StructureView,
+    CodeView,
+    ViewHandle,
+    views,
     visualize!,
-    LiveSelection,
-    FixedItems
+    unvisualize!,
+    ClientView,
+    describe_view!,
+    subscribe,
+    request,
+    write!,
+    item_address
 
 export Computation,
     ComputationExecution,
@@ -45,19 +58,37 @@ export Computation,
     close_workspace!,
     wait_workspace_idle!,
     workspace_status,
-    query_items,
+    query,
     select!,
-    select,
     selection,
-    Selection,
-    unnest,
-    materialize_items,
+    ProjectConfig,
+    TablePart,
     Tag,
     tags,
     tag!,
     untag!,
+    MetadataTable,
+    TreeView,
+    SmartView,
+    TableView,
+    ImageView,
+    TextView,
+    PageView,
+    StructureView,
+    CodeView,
+    ViewHandle,
+    views,
     visualize!,
-    LiveSelection,
-    FixedItems
+    unvisualize!,
+    ClientView,
+    describe_view!,
+    subscribe,
+    write!,
+    item_address
+
+# The module of the workspace, whose public names a package of views, such as DataBrowserPlots, calls.
+public Workspace
+
+include("Precompile.jl")
 
 end

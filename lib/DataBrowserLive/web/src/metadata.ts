@@ -1,0 +1,207 @@
+// The declaration is in Julia: `MetadataTable`. This client draws every view of kind :metadata with
+// this renderer: one row for each item, with its metadata in the columns. The host sorts the items, so the
+// table reads the items and the columns on screen alone.
+// A click selects a row, with Cmd or Ctrl it adds or removes one, and with Shift it selects every
+// row from the last one clicked; the Up and Down keys move the selection.
+
+import { DataType, type Field } from 'apache-arrow'
+import { commands, keyOf, keys } from './commands'
+import { pick } from './picker'
+import { howOf, scrolledList } from './list'
+import { renderer } from './renderer'
+import { output, whole } from './runtime'
+import { fill, ROW_HEIGHT, WIDTH } from './table'
+
+const MIN_WIDTH = 40
+const BUTTON = 24 // the room that the header keeps for its button, after the last column
+
+// The command `metadata.columns` opens the picker of columns of the table in the focused window.
+const pickers = new WeakMap<Element, () => void>()
+commands.set('metadata.columns', {
+  title: 'Show or hide columns',
+  run: () => pickers.get(document.querySelector('db-window.focused .table') as Element)?.(),
+})
+keys.set('Alt+C', 'metadata.columns')
+
+export default renderer('metadata', (el, rt, view) => {
+  // The header stays on top; the spacer has the height of the whole table, and holds only the visible rows.
+  // TODO: a table of several million rows is taller than a browser allows an element to be.
+  const header = document.createElement('div')
+  const spacer = document.createElement('div')
+  const rows = document.createElement('div')
+  const marker = document.createElement('i')
+  const button = document.createElement('button')
+  header.className = 'header row'
+  spacer.className = 'spacer'
+  rows.className = 'rows'
+  marker.className = 'marker'
+  marker.hidden = true
+  button.dataset.command = 'metadata.columns'
+  button.innerHTML = '<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor"><path d="M2.5 2v8M6 2v8M9.5 2v8"/></svg>'
+  spacer.append(rows)
+  el.classList.add('table')
+  el.append(header, spacer)
+
+  let left = 0 // the horizontal scroll position drawn
+  // The state of the view, as the workspace holds it: the width of each resized column in pixels,
+  // the names of the columns in the order to show them, the names of the hidden columns, and its
+  // sort, the text of a SQL ORDER BY, such as `"pulse" DESC`.
+  let widths: Record<string, number> = {}
+  let order: string[] = []
+  let hidden: string[] = []
+  let sort = ''
+  // The ORDER BY of one column, ascending or descending.
+  const sortBy = (name: string, down: boolean) => `"${name.replaceAll('"', '""')}"${down ? ' DESC' : ''}`
+  let waiting = 4 // the number of values of the state that the host has not given yet
+  let names: string[] = [] // the name of every column of the input, once the host has given them
+
+  // The columns that the table shows, each with its place: first the ones that the state `order`
+  // names, then the others as the input gives them.
+  const columns = () => {
+    let left = 0
+    return [...order.filter(name => names.includes(name)), ...names.filter(name => !order.includes(name))]
+      .filter(name => !hidden.includes(name))
+      .map(name => {
+        const width = widths[name] ?? WIDTH
+        left += width
+        return { name, left: left - width, width }
+      })
+  }
+
+  // Read the rows `asked` of the visible columns and show them.
+  const show = async (asked: [number, number], chosen: Set<string>, cursor: number) => {
+    const first = asked[0]
+    left = el.scrollLeft
+    // The columns on screen, and the ones less than WIDTH pixels to the left or right of it, which a
+    // short scroll shows. Every row also carries its id, and its readiness when the input has one.
+    const all = columns()
+    const placed = all.filter(column => column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
+    const found = await output(rt, view.output, {
+      range: asked,
+      columns: [...new Set(['id', ...names.filter(name => name === 'readiness'), ...placed.map(column => column.name)])],
+    })
+    if (!found) return undefined
+    const fields = new Map<string, Field>(found.cells.schema.fields.map((field: Field) => [field.name, field]))
+    const width = all.reduce((sum, column) => sum + column.width, BUTTON)
+    header.style.width = rows.style.width = spacer.style.width = `${width}px`
+    const values = found.cells.toArray()
+    const typed = placed.map(column => {
+      const type = fields.get(column.name)!.type
+      return { ...column, number: DataType.isInt(type) || DataType.isFloat(type), json: fields.get(column.name)!.metadata.has('json') }
+    })
+    fill(header, rows, typed, first, values.length, (row, column) => values[row][column.name])
+    // Each name has a grip at its right border, which changes the width of the column.
+    for (const name of header.children as Iterable<HTMLElement>) {
+      const column = name.dataset.column ?? ''
+      if (sort === sortBy(column, false)) name.ariaSort = 'ascending'
+      if (sort === sortBy(column, true)) name.ariaSort = 'descending'
+      name.append(Object.assign(document.createElement('i'), { className: 'grip' }))
+    }
+    header.append(marker, button)
+    button.title = [commands.get('metadata.columns')?.title, keyOf('metadata.columns')].filter(Boolean).join(' · ')
+    for (const [i, row] of ([...rows.children] as HTMLElement[]).entries()) {
+      row.classList.toggle('selected', chosen.has(String(values[i].id)))
+      row.classList.toggle('cursor', first + i === cursor)
+      row.classList.toggle('failed', values[i].readiness === 'FAILED')
+      row.dataset.id = String(values[i].id)
+    }
+    return { total: found.total, count: values.length }
+  }
+
+  // The list scrolls the rows and selects them; a horizontal scroll reads the newly visible columns.
+  const list = scrolledList({
+    el,
+    scroller: el,
+    spacer,
+    rt,
+    view,
+    height: ROW_HEIGHT,
+    header: 1,
+    show,
+    ids: async lines => {
+      const range = await output(rt, view.output, { range: lines, columns: ['id'] })
+      return range ? range.cells.toArray().map((values: any) => String(values.id)) : []
+    },
+    ready: () => !waiting && names.length > 0,
+    moved: () => el.scrollLeft !== left,
+    // A read of no items gives the names of the columns, which can change with each revision.
+    changed: async () => {
+      names = (await output(rt, view.output, { range: [0, 0] }))?.names ?? []
+      await draw()
+    },
+  })
+  const draw = list.draw
+  rows.onclick = event => {
+    const row = (event.target as HTMLElement).closest<HTMLElement>('.row')
+    if (row) list.select(Number(row.dataset.row), howOf(event))
+  }
+
+  // Dragging the grip of a column changes its width, and dragging its name moves the column to
+  // where the marker shows. The workspace gets the new width or order once, at the end. A click on
+  // a name sorts by its column, a second click reverses the order, and a third removes the sort.
+  let drag: { name: string; x: number; width: number; grip: boolean; before?: string } | undefined
+  header.onpointerdown = event => {
+    const target = event.target as HTMLElement
+    const name = target.closest<HTMLElement>('[data-column]')?.dataset.column
+    if (!name || event.button !== 0) return
+    drag = { name, x: event.clientX, width: widths[name] ?? WIDTH, grip: target.className === 'grip', before: name }
+    header.setPointerCapture(event.pointerId)
+  }
+  header.onpointermove = event => {
+    if (!drag) return
+    if (drag.grip) {
+      widths = { ...widths, [drag.name]: Math.max(MIN_WIDTH, Math.round(drag.width + event.clientX - drag.x)) }
+      draw()
+    } else if (!marker.hidden || Math.abs(event.clientX - drag.x) > 4) {
+      // The column goes before the first column whose middle is right of the pointer, or last.
+      const placed = columns()
+      const x = event.clientX - header.getBoundingClientRect().left
+      const next = placed.find(column => x < column.left + column.width / 2)
+      const last = placed[placed.length - 1]
+      drag.before = next?.name
+      marker.style.left = `${next ? next.left : last.left + last.width}px`
+      marker.hidden = false
+    }
+  }
+  header.onpointerup = () => {
+    if (!drag) return
+    const { name, grip, before } = drag
+    drag = undefined
+    if (grip) return rt.write(view.state.widths, widths)
+    if (marker.hidden) {
+      rt.write(view.state.sort, (sort = sort === sortBy(name, false) ? sortBy(name, true) : sort === sortBy(name, true) ? '' : sortBy(name, false)))
+      return draw()
+    }
+    marker.hidden = true
+    if (before === name) return
+    order = columns().map(column => column.name).filter(other => other !== name)
+    order.splice(before ? order.indexOf(before) : order.length, 0, name)
+    rt.write(view.state.order, order)
+    draw()
+  }
+
+  // The picker lists every column, with a mark at the ones that the table shows, and hides or shows the picked one.
+  pickers.set(el, () =>
+    pick('Column', names.map(name => ({ label: name, hint: hidden.includes(name) ? '' : '✓', value: name })), name => {
+      hidden = hidden.includes(name) ? hidden.filter(other => other !== name) : [...hidden, name]
+      rt.write(view.state.hidden, hidden)
+      draw()
+    }),
+  )
+
+  // Take each value of the state from the host, and draw once they are all here. Each of them can
+  // also change in the host or in another window.
+  const follow = (address: string, set: (value: any) => void) => {
+    let first = true
+    rt.subscribe(address, async () => {
+      set(whole(await rt.read(address)))
+      if (first) waiting--
+      first = false
+      draw()
+    })
+  }
+  follow(view.state.widths, value => (widths = value))
+  follow(view.state.order, value => (order = [...value]))
+  follow(view.state.hidden, value => (hidden = [...value]))
+  follow(view.state.sort, value => (sort = String(value ?? '')))
+})

@@ -25,24 +25,41 @@ API.reconstruct(::Type{TextItem}, id::AbstractString, text, metadata::Dict) =
 table(id, values) = TableItem(id, (x=values,), Dict{Symbol,Any}())
 
 @testset "native memory storage" begin
-    store = MemoryStore(; max_bytes=20_000)
+    store = MemoryCache()
     write(store, 1, table("one", zeros(1000)))
-    write(store, 2, table("two", ones(1000)))
-    # Reading the item of key 1 makes the item of key 2 the least recently used, so it goes first.
     @test read(store, TableItem, 1).data.x == zeros(1000)
-    write(store, 3, table("three", fill(3.0, 1000)))
-    @test haskey(store, TableItem, 1)
-    @test !haskey(store, TableItem, 2)
-    @test haskey(store, TableItem, 3)
+    @test API.stored_size(store, TableItem, 1) >= 8000
     @test_throws KeyError read(store, TableItem, 2)
-    @test isnothing.(read(store, TableItem, [3, 2])) == [false, true]
+    @test isnothing.(read(store, TableItem, [1, 2])) == [false, true]
     # An item is saved under its type and its key.
     write(store, 1, TextItem("one", "text", Dict()))
     @test read(store, TextItem, 1).text == "text"
     @test haskey(store, TableItem, 1)
     delete!(store, TextItem, 1)
     @test !haskey(store, TextItem, 1)
-    @test_throws ArgumentError MemoryStore(; max_bytes=-1)
+    # Data can refer to itself, as a figure does.
+    itself = IdDict{Symbol,Any}()
+    itself[:itself] = itself
+    write(store, 3, TextItem("three", "text", Dict(:data => itself)))
+    copied = read(store, TextItem, 3).metadata[:data]
+    @test copied !== itself && copied[:itself] === copied
+end
+
+@testset "the memory cache drops first what no job needs, then what is quick to compute, then what was used longest ago" begin
+    cache = MemoryCache()
+    for key in 1:4
+        write(cache, key, table("slow", [1.0]))
+        write(cache, key, TextItem("quick", "text", Dict()))
+    end
+    read(cache, TextItem, 2)
+    kept(T) = filter(key -> haskey(cache, T, key), 1:4)
+    # A job waits for the values with the key 1. Each step drops two values, one at a time.
+    speeds = IdDict{Type,Float64}(TableItem => 10.0, TextItem => 0.01)
+    drop() = for _ in 1:2 DataBrowserCache.drop!(cache, cache.bytes[] - 1, Set(UInt64[1]), speeds) end
+    drop()
+    @test kept(TextItem) == [1, 2] && kept(TableItem) == 1:4
+    drop()
+    @test kept(TextItem) == [1] && kept(TableItem) == [1, 3, 4]
 end
 
 @testset "DuckDB storage keeps values after closing" begin
@@ -50,13 +67,10 @@ end
         path = joinpath(dir, "values.duckdb")
         store = DuckDBStore(path)
         write(store, 4, TableItem("table", (x=[1.0, 2.0], y=[3, 4]), Dict{Symbol,Any}(:n => 2)))
-        # Data that is not a table is serialized, with one warning for its type. A group that
-        # `reconstruct` cannot rebuild is serialized whole.
-        @test_logs (:warn, r"TextItem") (:warn, r"SourceGroup") begin
-            write(store, 1, TextItem("one", "kept", Dict(:words => 1)))
-            write(store, 2, TextItem("two", "removed", Dict()))
-            write(store, 3, API.SourceGroup("group", "group", ["one"]))
-        end
+        # A group that `reconstruct` cannot rebuild is kept whole.
+        write(store, 1, TextItem("one", "kept", Dict(:words => 1)))
+        write(store, 2, TextItem("two", "removed", Dict()))
+        write(store, 3, API.SourceGroup("group", "group", ["one"]))
         delete!(store, TextItem, 2)
         close(store)
         store = DuckDBStore(path)
@@ -68,5 +82,316 @@ end
         @test !haskey(store, TextItem, 2)
         @test_throws KeyError read(store, TextItem, 2)
         close(store)
+    end
+end
+
+@testset "a DuckDB store writes the changes of one key in their order" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        # With a small memory limit, a value of 1 MiB fills the queue of the store, so its write
+        # starts at once, and the delete and the next write of its key come in later writes.
+        limit = DataBrowserCache.CACHE_MEMORY_LIMIT_MIB[]
+        set_cache_memory_limit!(8)
+        store = try DuckDBStore(path) finally set_cache_memory_limit!(limit) end
+        text(c) = string(c)^(2^20)
+        for key in 1:3
+            write(store, key, TextItem("first", text('a'), Dict()))
+            delete!(store, TextItem, key)
+            key == 3 || write(store, key, TextItem("second", text('b'), Dict()))
+        end
+        close(store)
+        store = DuckDBStore(path)
+        @test [read(store, TextItem, key).text for key in 1:2] == [text('b'), text('b')]
+        @test !haskey(store, TextItem, 3)
+        close(store)
+    end
+end
+
+@testset "a DuckDB store keeps what it wrote before a large value" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        write(store, 1, TextItem("small", "kept", Dict()))
+        close(store)
+        # A value four times DuckDB's memory limit: its write may fail, and then the value counts
+        # as missing.
+        limit = DataBrowserCache.CACHE_MEMORY_LIMIT_MIB[]
+        set_cache_memory_limit!(8)
+        store = try DuckDBStore(path) finally set_cache_memory_limit!(limit) end
+        large = "x"^(32 * 2^20)
+        write(store, 2, TextItem("large", large, Dict()))
+        close(store)
+        store = DuckDBStore(path)
+        @test read(store, TextItem, 1).text == "kept"
+        @test something(only(read(store, TextItem, [2])), (; text=large)).text == large
+        close(store)
+    end
+end
+
+@testset "a reopened DuckDB store replaces, deletes and prunes values that it did not read" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        item(id, x) = TableItem(id, (x=[x],), Dict{Symbol,Any}(:x => x))
+        store = DuckDBStore(path)
+        write(store, 1, item("a", 1.0))
+        write(store, 2, TextItem("text", "removed", Dict()))
+        write(store, 3, item("a", 3.0))
+        write(store, 5, item("b", 5.0))
+        close(store)
+        # The store opens without reading these values, so each change finds them by key.
+        store = DuckDBStore(path)
+        write(store, 1, item("a", 9.0))
+        delete!(store, TextItem, 2)
+        # The revision 3 of the item "a" is an earlier version, which closing deletes.
+        DataBrowserCache.prune!(store, Dict{Type,Set{UInt64}}(TableItem => Set{UInt64}([1, 5])))
+        close(store)
+        store = DuckDBStore(path)
+        @test read(store, TableItem, 1).data.x == [9.0]
+        @test read(store, TableItem, 1).metadata[:x] == 9.0
+        @test read(store, TableItem, 5).data.x == [5.0]
+        @test !haskey(store, TextItem, 2)
+        @test !haskey(store, TableItem, 3)
+        close(store)
+        # No rows of the deleted values stay in the file.
+        DuckDB = DataBrowserCache.DuckDB
+        database = DuckDB.DB(path)
+        count(table) = only(DuckDB.DBInterface.execute(database, "SELECT count(*) AS n FROM $table")).n
+        @test [count(table) for table in ("item_data", "stored_item_types", "stored_item_metadata", "stored_values")] == [2, 2, 2, 0]
+        @test count("payload_0") == 2
+        DuckDB.DBInterface.close!(database)
+    end
+end
+
+mutable struct Counter <: API.AbstractDataItem
+    id::String
+    n::Int
+end
+API.id(item::Counter) = item.id
+API.data(item::Counter) = item.n
+API.metadata(::Counter) = Dict{Symbol,Any}()
+API.reconstruct(::Type{Counter}, id::AbstractString, n, ::Dict) = Counter(id, n)
+
+@testset "a value never changes once it is in a store" begin
+    mktempdir() do dir
+        for store in (MemoryCache(), DuckDBStore(joinpath(dir, "values.duckdb")))
+            # Changing a value after `write` leaves the stored value as it was written.
+            written = table("one", [1.0, 2.0])
+            write(store, 1, written)
+            written.data.x[1] = 99.0
+            push!(written.metadata, :changed => true)
+            @test read(store, TableItem, 1).data.x == [1.0, 2.0]
+            @test isempty(read(store, TableItem, 1).metadata)
+            # Changing a value after `read` leaves the stored value as it was written.
+            given = read(store, TableItem, 1)
+            given.data.x[2] = 99.0
+            @test read(store, TableItem, 1).data.x == [1.0, 2.0]
+            # The same holds for a mutable value.
+            counter = Counter("two", 1)
+            write(store, 2, counter)
+            counter.n = 2
+            read(store, Counter, 2).n = 3
+            @test read(store, Counter, 2).n == 1
+            store isa DuckDBStore && close(store)
+        end
+    end
+end
+
+mutable struct Box
+    values::Vector{Vector{Float64}}
+    note::Any
+end
+struct Holder
+    box::Box
+    table::NamedTuple
+    lookup::Dict{Symbol,Any}
+end
+@testset "safe_copy copies everything that can change, and nothing else" begin
+    import DataBrowserCache: safe_copy
+    original = Holder(Box([[1.0], [2.0]], Dict(:a => [3])), (x=[4.0], name="t"), Dict{Symbol,Any}(:v => [5]))
+    copied = safe_copy(original)
+    @test isequal(copied.box.values, original.box.values) && copied.box.note == original.box.note
+    @test copied.table == original.table && copied.lookup == original.lookup
+    # Changing any part of the copy leaves the original as it was.
+    copied.box.values[1][1] = 0.0
+    push!(copied.box.values, [9.0])
+    push!(copied.box.note[:a], 9)
+    copied.table.x[1] = 0.0
+    push!(copied.lookup[:v], 9)
+    copied.box.note = nothing
+    @test original.box.values == [[1.0], [2.0]] && original.box.note == Dict(:a => [3])
+    @test original.table.x == [4.0] && original.lookup[:v] == [5]
+    # A value that holds nothing that can change is its own copy.
+    immutable = (1, "two", :three, 4.0)
+    @test safe_copy(immutable) === immutable
+    # An unassigned element stays unassigned, and a mutable key gets hashed again.
+    sparse = Vector{Vector{Int}}(undef, 2)
+    sparse[2] = [1]
+    @test !isassigned(safe_copy(sparse), 1) && safe_copy(sparse)[2] == [1]
+    keyed = Dict([1] => "one")
+    @test safe_copy(keyed)[[1]] == "one"
+end
+
+mutable struct Node
+    name::String
+    parent::Union{Nothing,Node}
+    children::Vector{Node}
+end
+@testset "safe_copy and byte_size take a value that refers to itself, and a Regex" begin
+    import DataBrowserCache: safe_copy, byte_size
+    root = Node("root", nothing, Node[])
+    push!(root.children, Node("leaf", root, Node[]))
+    copied = safe_copy(root)
+    @test copied.children[1].parent === copied && copied.children[1].name == "leaf"
+    copied.children[1].name = "changed"
+    @test root.children[1].name == "leaf"
+    @test byte_size(root) > 0
+    # The copy of a Regex still matches once the original is gone.
+    copy_of_regex() = safe_copy(Regex("a+b"))
+    pattern = copy_of_regex()
+    GC.gc(true)
+    @test occursin(pattern, "xaab") && byte_size(pattern) > 0
+end
+
+@testset "a DuckDB store reads on several tasks at once" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        foreach(k -> write(store, k, table("v$k", [Float64(k)])), 1:200)
+        close(store)
+        # Reopened, the store reads every value from the file, four tasks at once.
+        store = DuckDBStore(path)
+        found = fetch.([Threads.@spawn([read(store, TableItem, k).data.x for k in task:4:200]) for task in 1:4])
+        @test all(task -> found[task] == [[Float64(k)] for k in task:4:200], 1:4)
+        close(store)
+    end
+end
+
+@testset "a ring takes the values of many tasks in their order" begin
+    ring = DataBrowserCache.Ring{Tuple{Int,Int}}(8)
+    # Four tasks put 10,000 values each into a ring of 8 places, so they wait for room most of the time.
+    taken = Tuple{Int,Int}[]
+    taker = Threads.@spawn while (found = take!(ring)) !== nothing
+        push!(taken, something(found))
+    end
+    @sync for task in 1:4
+        Threads.@spawn foreach(n -> put!(ring, (task, n)), 1:10_000)
+    end
+    close(ring)
+    wait(taker)
+    @test length(taken) == 40_000
+    @test all(task -> [n for (t, n) in taken if t == task] == 1:10_000, 1:4)
+    @test_throws InvalidStateException put!(ring, (0, 0))
+end
+
+@testset "a ring gives every value of a put! that returned, also while it closes" begin
+    # A `put!` that claims its place just before `close` fills it after: one round in many.
+    lost = 0
+    for _ in 1:200
+        ring = DataBrowserCache.Ring{Tuple{Int,Int}}(8)
+        taken = Tuple{Int,Int}[]
+        taker = Threads.@spawn while (found = take!(ring)) !== nothing
+            push!(taken, something(found))
+        end
+        # Four tasks put until the ring closes, and keep what each `put!` that returned put.
+        put = [Tuple{Int,Int}[] for _ in 1:4]
+        putters = [Threads.@spawn try
+            for n in 1:1_000_000
+                put!(ring, (task, n))
+                push!(put[task], (task, n))
+            end
+        catch error
+            error isa InvalidStateException || rethrow()
+        end for task in 1:4]
+        sleep(0.001)
+        close(ring)
+        foreach(wait, putters)
+        wait(taker)
+        lost += sort(taken) != sort(reduce(vcat, put))
+    end
+    @test lost == 0
+end
+
+@testset "a DuckDB store reads at once what tasks write and delete" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        # Four tasks write, delete and write again their own keys, and read each key at once.
+        @sync for task in 1:4
+            Threads.@spawn for k in task:4:400
+                write(store, k, table("a$k", [Float64(k)]))
+                @assert read(store, TableItem, k).id == "a$k"
+                delete!(store, TableItem, k)
+                @assert !haskey(store, TableItem, k) && only(read(store, TableItem, [k])) === nothing
+                k % 3 == 0 || write(store, k, table("b$k", [Float64(k)]))
+            end
+        end
+        expected(k) = k % 3 == 0 ? nothing : "b$k"
+        @test all(k -> something(only(read(store, TableItem, [k])), (id=nothing,)).id == expected(k), 1:400)
+        close(store)
+        store = DuckDBStore(path)
+        @test all(k -> something(only(read(store, TableItem, [k])), (id=nothing,)).id == expected(k), 1:400)
+        close(store)
+    end
+end
+
+@testset "a DuckDB store keeps a value computed again when a slower read found the old copy unreadable" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        for k in 1:100
+            write(store, k, TextItem("old", "old $k", Dict()))
+        end
+        close(store)
+        store = DuckDBStore(path)
+        @test all(k -> haskey(store, TextItem, k), 1:100)
+        old = [DataBrowserCache.held(store, DataBrowserCache.stored_key(TextItem, k)) for k in 1:100]
+        # A worker computes each value again and writes it. A slower read, which found the old copy
+        # unreadable, then deletes what it found.
+        for k in 1:100
+            write(store, k, TextItem("new", "new $k", Dict()))
+            DataBrowserCache.delete_unreadable!(store, TextItem, k, old[k])
+        end
+        @test all(k -> read(store, TextItem, k).text == "new $k", 1:100)
+        close(store)
+        store = DuckDBStore(path)
+        @test all(k -> read(store, TextItem, k).text == "new $k", 1:100)
+        # With no write since, the read deletes the unreadable copy.
+        found = DataBrowserCache.held(store, DataBrowserCache.stored_key(TextItem, 1))
+        DataBrowserCache.delete_unreadable!(store, TextItem, 1, found)
+        close(store)
+        store = DuckDBStore(path)
+        @test !haskey(store, TextItem, 1)
+        close(store)
+    end
+end
+
+@testset "a DuckDB store deletes the data of a value that it deletes while a read looks the value up" begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        for k in 1:2000
+            write(store, k, table("a$k", [Float64(k)]))
+        end
+        close(store)
+        # One task looks up all values in the file at once. As soon as the store knows the middle
+        # one, another task deletes it and every value before it. Each value has one row of data.
+        store = DuckDBStore(path)
+        middle = DataBrowserCache.stored_key(TableItem, 1000)
+        @sync begin
+            Threads.@spawn read(store, TableItem, collect(1:2000))
+            Threads.@spawn begin
+                while !DataBrowserCache.known(store, middle) yield() end
+                for k in 1000:-1:1
+                    delete!(store, TableItem, k)
+                end
+            end
+        end
+        close(store)
+        database = DataBrowserCache.DuckDB.DB(path)
+        tables = [row.table_name for row in DataBrowserCache.DBInterface.execute(database,
+            "SELECT table_name FROM information_schema.tables WHERE table_name LIKE 'payload%' AND table_name <> 'payload_schemas'")]
+        @test sum(table -> only(DataBrowserCache.DBInterface.execute(database, "SELECT count(*) AS n FROM \"$table\"")).n,
+            tables; init=0) == 1000
+        close(database)
     end
 end

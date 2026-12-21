@@ -1,0 +1,104 @@
+using Test, DataBrowserAPI, DataBrowserCore, DataBrowserPlots, Grafico, Makie
+
+# Two traces, each with its device in its metadata and its points as data.
+struct PlotTestTrace <: AbstractDataItem
+    name::String
+    device::String
+    y::Vector{Float64}
+end
+DataBrowserAPI.id(trace::PlotTestTrace) = trace.name
+DataBrowserAPI.metadata(trace::PlotTestTrace) = Dict{Symbol,Any}(:device => trace.device)
+DataBrowserAPI.data(trace::PlotTestTrace) = (y=trace.y,)
+DataBrowserAPI.reconstruct(::Type{PlotTestTrace}, name::AbstractString, data, metadata::Dict) =
+    PlotTestTrace(name, metadata[:device], data.y)
+
+struct PlotTestProject <: DataBrowserAPI.AbstractProject
+    source::DataBrowserAPI.AbstractDataSource
+end
+DataBrowserAPI.sources(project::PlotTestProject) = [project.source]
+DataBrowserAPI.project_name(::PlotTestProject) = "registered plot"
+struct PlotTestSource <: DataBrowserAPI.AbstractDataSource
+    traces::Vector{PlotTestTrace}
+end
+struct PlotTestFile <: DataBrowserAPI.AbstractDataSourceItem
+    trace::PlotTestTrace
+end
+DataBrowserAPI.id(::PlotTestSource) = "traces"
+DataBrowserAPI.label(::PlotTestSource) = "traces"
+DataBrowserAPI.watch_source(source::PlotTestSource, on_change; cancel_token) =
+    on_change(DataBrowserAPI.SourceChanges(PlotTestFile.(source.traces); complete=true))
+DataBrowserAPI.id(file::PlotTestFile) = file.trace.name
+DataBrowserAPI.label(file::PlotTestFile) = file.trace.name
+DataBrowserAPI.fingerprint(::PlotTestFile) = 1
+DataBrowserAPI.read(::PlotTestProject, ::PlotTestSource, file::PlotTestFile) = file.trace
+
+# The plot of the traces, through the type API.
+DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestTrace}) = [ItemPlot("Traces",
+    (data, metadata) -> Figure(),
+    function (data, metadata, figure)
+        axis = Axis(figure[1, 1]; title=join([m[:device] for m in metadata], ", "))
+        foreach(d -> lines!(axis, d.y), data)
+    end)]
+
+@testset "a plot of a type of item draws the data and the metadata of each item" begin
+    traces = [PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "D2", [3.0, 4.0, 5.0])]
+    project = PlotTestProject(PlotTestSource(traces))
+    workspace = open_workspace(project; cache=false)
+    try
+        ## The ids of the traces exist once the source has reported them.
+        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        ## `output` gives what a view shows: the Makie figure of the plot of its items.
+        found = output(workspace, MakieView(; items=["item/b", "item/a"]))
+        @test found.labels == ["Traces"]
+        @test isempty(found.waiting) && found.drawn == ["b", "a"]
+        drawn = found.figure
+        axis = only(filter(c -> c isa Axis, drawn.content))
+        @test axis.title[] == "D2, D1"
+        @test [length(p[1][]) for p in axis.scene.plots if p isa Lines] == [3, 2]
+        ## A plot of values of its own reads no item.
+        own = @plot mapping(1:3, [2.0, 4.0, 6.0]) begin
+            visual(Lines)
+        end
+        found = output(workspace, GraficoView(; items=["item/b", "item/a"], plot=own))
+        @test isempty(found.drawn) && found.figure isa Figure
+        ## The plot editor lists the metadata and the fields of the data of the first item.
+        columns = Grafico.sample_columns(workspace[["a"]])
+        @test columns.device == ["D1"] && columns[Symbol("data.y")] == [1.0, 2.0]
+    finally
+        close_workspace!(workspace)
+    end
+end
+
+struct PlotTestOther <: AbstractDataItem end
+struct PlotTestThird <: AbstractDataItem end
+shared_setup(data, metadata) = Figure()
+shared_draw(data, metadata, figure) = nothing
+DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestOther}) =
+    [ItemPlot("Traces", shared_setup, shared_draw), ItemPlot("Both", shared_setup, shared_draw)]
+DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestThird}) =
+    [ItemPlot("Both", shared_setup, shared_draw), ItemPlot("Traces", shared_setup, (data, metadata, figure) -> 1)]
+
+@testset "items of several types take only the plots that every type shares" begin
+    project = PlotTestProject(PlotTestSource(PlotTestTrace[]))
+    common(types...) = [plot.label for plot in DataBrowserPlots.common_plots(project, collect(types))]
+    @test common(PlotTestOther) == ["Both", "Traces"]
+    @test common(PlotTestOther, PlotTestThird) == ["Both"]
+    ## A plot with the same label and other functions draws only the items of its own type.
+    @test common(PlotTestTrace, PlotTestThird) == String[]
+end
+
+@testset "register_plot! of DataBrowserRecipes gives the plots of a registration" begin
+    import DataBrowserRecipes
+    project = DataBrowserRecipes.define_project("registered plots"; sources=String[])
+    DataBrowserRecipes.register_plot!(project, :iv; label="I–V", setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> nothing)
+    DataBrowserRecipes.register_plot!(project, :iv; label="Log", setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> nothing)
+    DataBrowserRecipes.register_plot!(project, :cv; label="C–V", setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> nothing)
+    ## The items of the registration `iv`, as `read` gives them and after `process`, have the plots of `iv`.
+    for T in (DataBrowserRecipes.RegisteredDataItem{:iv,DataBrowserRecipes.Read,Any}, DataBrowserRecipes.RegisteredDataItem{:iv,DataBrowserRecipes.Processed{1},Any})
+        @test [plot.label for plot in DataBrowserPlots.item_plots(project, T)] == ["I–V", "Log"]
+    end
+    ## Registering the same kind and label again replaces the plot.
+    draw = (data, metadata, figure) -> 1
+    DataBrowserRecipes.register_plot!(project, :cv; label="C–V", setup=(data, metadata) -> Figure(), draw)
+    @test only(DataBrowserPlots.item_plots(project, DataBrowserRecipes.RegisteredDataItem{:cv,DataBrowserRecipes.Read,Any})).draw === draw
+end

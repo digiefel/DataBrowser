@@ -1,0 +1,15 @@
+name = "DataBrowserLive"
+uuid = "5a3d1c2e-8f4b-4e6a-9c7d-2b1e0f3a4d5c"
+version = "0.1.0"
+authors = ["Davide Lombardo <dlombardo32@gmail.com>"]
+
+[deps]
+NativeWebViews = "9bb7072c-5e95-45a8-a421-ce3c06448f33"
+TerminalServer = "8c7953ca-b84a-4a67-86a3-ff7458e7db4f"
+
+[sources]
+NativeWebViews = {path = "NativeWebViews"}
+TerminalServer = {path = "TerminalServer"}
+
+[compat]
+julia = "1.13"

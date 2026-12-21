@@ -1,0 +1,250 @@
+# A *REPL of the host* is the Julia REPL, with its help, package and shell modes, running in the
+# process that serves the workspace and evaluating in `Main`, where the script that opened the
+# workspace defined `workspace`. A client shows it in a window as it shows a terminal, at the four
+# addresses that a terminal has, under `repl/` and the id of the REPL:
+#
+#     repl/<id>/status ──▶ `running`; `exited` after Ctrl+D; `absent` before `repl.start` and after `repl.stop`
+#     repl/<id>/output ──▶ the bytes that the REPL printed, by their position
+#     repl/<id>/size   ◀── the rows and columns of the window
+#     repl/<id>/input  ◀── keys and pasted text
+#
+# The requests `repl.start` and `repl.stop` start and stop a REPL. The host keeps the output in
+# memory, so it ends with the process.
+#
+# The REPL reads the keys and prints through pipes in place of a terminal device, as Julia's own
+# tests of the REPL do. While it evaluates an input, the standard output and error of the process
+# go to the REPL.
+# TODO: `stdout` is one for the whole process: while a REPL evaluates, what other tasks print also
+# goes there, and two REPLs that evaluate at once mix their output.
+# TODO: `display` shows a value in the REPL opened last, also for code that a REPL did not run.
+# TODO: `exit()` ends the process that serves the workspace.
+# TODO: Ctrl+C stops an evaluation only while it waits, such as in `sleep`, and not a loop that computes.
+
+import REPL
+import Logging
+import DataBrowserCore: request
+
+# The output that a REPL keeps; beyond it, the oldest half goes.
+const REPL_LIMIT = 64 << 20
+# The bytes that one read of the output gives at most.
+const REPL_CHUNK = 4 << 20
+
+# The terminal of a REPL: pipes, and the size of the window that shows it.
+mutable struct PipeTerminal <: REPL.Terminals.UnixTerminal
+    in_stream::Base.PipeEndpoint
+    out_stream::Base.PipeEndpoint
+    err_stream::Base.PipeEndpoint
+    size::Tuple{Int,Int}
+end
+REPL.Terminals.hascolor(::PipeTerminal) = true
+# The client sends each key as the bytes that a terminal in raw mode sends.
+REPL.Terminals.raw!(::PipeTerminal, ::Bool) = true
+Base.displaysize(terminal::PipeTerminal) = terminal.size
+
+# One REPL. The output stays from one start to the next, and its positions keep increasing.
+mutable struct HostREPL
+    const output::Vector{UInt8}
+    # The position of the first byte that `output` keeps.
+    start::Int
+    state::String
+    terminal::PipeTerminal
+    keys::Base.PipeEndpoint
+    backend::REPL.REPLBackend
+    HostREPL() = new(UInt8[], 0, "absent")
+end
+
+# The REPLs of one server, and the functions that follow their addresses.
+struct REPLs
+    lock::ReentrantLock
+    repls::Dict{String,HostREPL}
+    watchers::Dict{String,Vector{Any}}
+    # The revision of each status and size; the revision of an output is the number of bytes printed.
+    revisions::Dict{String,Int}
+end
+REPLs() = REPLs(ReentrantLock(), Dict{String,HostREPL}(), Dict{String,Vector{Any}}(), Dict{String,Int}())
+
+# `repl/<id>/<what>` as the id and what; `repl/<id>` has no what.
+function parts(address::AbstractString)
+    words = split(address, '/')
+    return String(words[2]), length(words) > 2 ? String(words[3]) : ""
+end
+
+function revision(repls::REPLs, address::AbstractString)::Int
+    id, what = parts(address)
+    return @lock repls.lock what == "output" && haskey(repls.repls, id) ? (r = repls.repls[id]; r.start + length(r.output)) :
+        get(repls.revisions, address, 0)
+end
+
+# Tell the watchers of `address` its revision; with `bump`, a status or a size has a new revision first.
+function changed(repls::REPLs, address::AbstractString; bump=false)
+    watchers = @lock repls.lock begin
+        bump && (repls.revisions[address] = get(repls.revisions, address, 0) + 1)
+        copy(get(repls.watchers, address, []))
+    end
+    number = revision(repls, address)
+    foreach(watcher -> watcher(number), watchers)
+end
+
+struct REPLWatch
+    repls::REPLs
+    address::String
+    f::Any
+end
+Base.close(watch::REPLWatch) = @lock watch.repls.lock filter!(!=(watch.f), get(watch.repls.watchers, watch.address, []))
+
+function DataBrowserCore.subscribe(f, repls::REPLs, address::AbstractString)::REPLWatch
+    @lock repls.lock push!(get!(Vector{Any}, repls.watchers, address), f)
+    f(revision(repls, address))
+    return REPLWatch(repls, address, f)
+end
+
+function Base.read(repls::REPLs, address::AbstractString; range=nothing, _...)
+    id, what = parts(address)
+    @lock repls.lock begin
+        repl = get(repls.repls, id, nothing)
+        repl === nothing && what != "status" && error("No REPL '$id': start it with the request `repl.start`")
+        if what == "status"
+            state = repl === nothing ? "absent" : repl.state
+            return (; kind="structure", revision=get(repls.revisions, address, 0), working=false, total=1,
+                fields=[(; name="state", kind="text", summary="String", value=state)])
+        elseif what == "size"
+            rows, columns = repl.terminal.size
+            return (; kind="structure", revision=get(repls.revisions, address, 0), working=false, total=2,
+                fields=[(; name="rows", kind="scalar", summary="Int64", value=rows), (; name="columns", kind="scalar", summary="Int64", value=columns)])
+        elseif what == "output"
+            ## A range counts positions from 1, as a read request gives it.
+            total = repl.start + length(repl.output)
+            first = clamp(range === nothing ? repl.start : Base.first(range) - 1, repl.start, total)
+            last = clamp(range === nothing ? total : Base.last(range), first, min(total, first + REPL_CHUNK))
+            bytes = repl.output[first-repl.start+1:last-repl.start]
+            return (; kind="bytes", revision=total, working=false, bytes, range=first+1:last, total, start=repl.start)
+        end
+        error("A REPL has no address '$address'")
+    end
+end
+
+function DataBrowserCore.write!(repls::REPLs, address::AbstractString, value)
+    id, what = parts(address)
+    repl = @lock repls.lock get(repls.repls, id, nothing)
+    (repl === nothing || repl.state != "running") && error("The REPL '$id' does not run")
+    if what == "input"
+        ## Ctrl+C stops the evaluation that runs, as the signal of a terminal device does, and goes no
+        ## further. While the REPL waits for an input, Ctrl+C clears the line.
+        if '\x03' in value && repl.backend.in_eval
+            try
+                schedule(repl.backend.backend_task, InterruptException(); error=true)
+            catch
+            end
+            value = replace(value, '\x03' => "")
+        end
+        write(repl.keys, value)
+    elseif what == "size"
+        repl.terminal.size = (Int(value["rows"]), Int(value["columns"]))
+        changed(repls, address; bump=true)
+    else
+        error("A REPL has no address '$address' to write")
+    end
+end
+
+function request(repls::REPLs, address::AbstractString, name::AbstractString, arguments)
+    id, _ = parts(address)
+    if name == "repl.start"
+        start!(repls, id, Int(get(arguments, "rows", 24)), Int(get(arguments, "columns", 80)))
+    elseif name == "repl.stop"
+        repl = @lock repls.lock pop!(repls.repls, id, nothing)
+        ## The REPL ends when its keys end.
+        repl === nothing || repl.state != "running" || close(repl.keys)
+        changed(repls, "repl/$id/status"; bump=true)
+    else
+        error("The host has no request '$name'")
+    end
+    return nothing
+end
+
+# Start the REPL `id`, unless it runs.
+function start!(repls::REPLs, id::String, rows::Int, columns::Int)
+    repl = @lock repls.lock get!(HostREPL, repls.repls, id)
+    repl.state == "running" && return
+    keys, printed = Pipe(), Pipe()
+    Base.link_pipe!(keys; reader_supports_async=true, writer_supports_async=true)
+    Base.link_pipe!(printed; reader_supports_async=true, writer_supports_async=true)
+    repl.keys, repl.terminal = keys.in, PipeTerminal(keys.out, printed.in, printed.in, (rows, columns))
+    repl.backend = REPL.REPLBackend()
+    repl.state = "running"
+    changed(repls, "repl/$id/status"; bump=true)
+    changed(repls, "repl/$id/size"; bump=true)
+
+    ## Keep what the REPL prints. A terminal device turns each line feed into a carriage return and a line feed.
+    errormonitor(@async while !eof(printed.out)
+        bytes = readavailable(printed.out)
+        @lock repls.lock begin
+            for byte in bytes
+                byte == UInt8('\n') && push!(repl.output, UInt8('\r'))
+                push!(repl.output, byte)
+            end
+            if length(repl.output) > REPL_LIMIT
+                dropped = length(repl.output) ÷ 2
+                deleteat!(repl.output, 1:dropped)
+                repl.start += dropped
+            end
+        end
+        changed(repls, "repl/$id/output")
+    end)
+
+    ## The backend evaluates on a thread of its own, so that the interactive thread keeps answering
+    ## the clients. Its loop is the one of `REPL.start_repl_backend`, with the output going to the REPL.
+    ## TODO: `REPL.eval_user_input` is internal to Julia's REPL.
+    backend, output = repl.backend, printed.in
+    logger = Logging.ConsoleLogger(IOContext(output, :color => true))
+    evaluating = Threads.@spawn :default begin
+        backend.backend_task = current_task()
+        while true
+            task_local_storage()[:SOURCE_PATH] = nothing
+            asked, show_value = try
+                take!(backend.repl_channel)
+            catch error
+                error isa InterruptException ? continue : rethrow()
+            end
+            show_value == -1 && break
+            redirect_stdio(; stdout=output, stderr=output) do
+                Logging.with_logger(logger) do
+                    if show_value == 2
+                        ## A function that the REPL runs on the backend, as the package mode does.
+                        try
+                            put!(backend.response_channel, Pair{Any,Bool}(asked(), false))
+                        catch
+                            put!(backend.response_channel, Pair{Any,Bool}(current_exceptions(), true))
+                        end
+                    else
+                        REPL.eval_user_input(asked, backend, Main)
+                    end
+                end
+            end
+        end
+    end
+    errormonitor(evaluating)
+
+    ## The frontend reads the keys and draws the prompt. It ends with Ctrl+D, or when `repl.stop` closes the keys.
+    errormonitor(@async begin
+        try
+            frontend = REPL.LineEditREPL(repl.terminal, true)
+            ## Pkg gives its mode to the REPL that the process started with only, so this REPL asks for it as Pkg does.
+            ## TODO: `REPL.load_pkg` and `repl_init` are internal to Julia's REPL and to Pkg.
+            frontend.interface = REPL.setup_interface(frontend)
+            extension = REPL.load_pkg()
+            extension isa Module && Base.invokelatest(extension.repl_init, frontend)
+            REPL.run_frontend(frontend, REPL.REPLBackendRef(backend))
+        catch error
+            error isa Union{EOFError,Base.IOError} || rethrow()
+            put!(backend.repl_channel, (nothing, -1))
+        end
+        wait(evaluating)
+        close(printed.in)
+        repl.state = "exited"
+        changed(repls, "repl/$id/status"; bump=true)
+    end)
+    return nothing
+end
+
+# Stop every REPL, as the server closes.
+Base.close(repls::REPLs) = foreach(id -> request(repls, "repl/$id", "repl.stop", Dict()), collect(keys(repls.repls)))

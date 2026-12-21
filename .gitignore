@@ -5,7 +5,8 @@ test/*
 !test/runtests.jl
 !test/README.md
 
-imgui.ini
-
 docs/build/
 docs/generated/
+lib/*/*/Manifest.toml
+lib/*/test/Manifest.toml
+lib/*/*/test/Manifest.toml

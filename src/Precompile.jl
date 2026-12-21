@@ -1,11 +1,12 @@
 using CSV
 using DataFrames: DataFrame, nrow
+using Grafico: @plot, binned, mapping, visual
 
 # A project for the precompile workload, on the CSV files of `PRECOMPILE_FIXTURES`. The functions of
 # a user's project compile when the project first runs; this project runs the package code around
-# them: scan, read, process, analyze and the cache.
+# them: the source, read, process, analyze, the groups and the cache.
 function _precompile_project()
-    project = define_project("Precompile")
+    project = define_project("Precompile"; sources=[PRECOMPILE_FIXTURES])
     register_item!(project, :iv;
         detect=file -> endswith(file.filename, ".csv"),
         read=file -> DataFrame(CSV.File(file.filepath; ntasks=1)),
@@ -16,63 +17,142 @@ function _precompile_project()
             return data
         end,
         analyze=(data, metadata) -> Dict{Symbol,Any}(:rows => nrow(data)),
+        ## Two levels of groups, as a lab's chips and devices, so that the groups are kept too.
+        collection=(data, metadata) -> (; chip=first(split(metadata[:filename], '_')), device=metadata[:filename]),
     )
     return project
 end
 
 const PRECOMPILE_FIXTURES = joinpath(@__DIR__, "..", "test", "fixtures", "TASE")
 
-# Open a workspace of the precompile project on the fixtures, read its processed items and select
-# every item; then open it again from the cache.
+# Serve `workspace` with the views of `open_browser`, and send the server one message of each kind
+# that DataBrowserLive sends: when it opens, while the workspace works, and as a person selects,
+# expands, scrolls and sorts. So the first replies to the application come from compiled code.
+# `ids` are the items of the workspace.
+function _precompile_browser(workspace, ids)::Nothing
+    ## The views of `open_browser`, whose code `precompile` compiles without starting the application.
+    tree = visualize!(workspace, TreeView(); id="tree")
+    visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
+    visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
+    visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
+    precompile(open_browser, (typeof(workspace),))
+    first_ids = first(ids, 2)
+    messages = Dict{String,Any}[
+        (Dict("op" => "subscribe", "address" => address) for address in
+            ("views", "layout", "status", "failed", "inbox", "view/tree/output", "view/tree/selection",
+             "view/tree/state/expanded", "view/metadata/output", "view/data/output"))...,
+        (Dict("op" => "read", "address" => address) for address in
+            ("layout", "views", "status", "types", "view/tree/state/range", "view/tree/state/expanded",
+             "view/tree/state/failed", "view/tree/selection", "view/metadata/state/range",
+             "view/data/state/views", "view/plot/state/plots",
+             "view/plot/state/plot"))...,
+        Dict("op" => "read", "address" => "timeline", "columns" => ["time", "reads"]),
+        Dict("op" => "read", "address" => "errors", "range" => [0, 10], "columns" => ["id", "call", "summary"]),
+        Dict("op" => "read", "address" => "failed", "range" => [0, 0]),
+        Dict("op" => "read", "address" => "inbox", "range" => [0, 24]),
+        Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 99]),
+        Dict("op" => "write", "address" => "view/tree/state/expanded", "value" => String[]),
+        Dict("op" => "write", "address" => "view/tree/selection", "value" => first_ids),
+        ## A part of the data of an item that a person selects, which the other windows highlight.
+        Dict("op" => "write", "address" => "view/data/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
+        Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 2], "columns" => ["id"]),
+        Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 20], "columns" => ["label"]),
+        Dict("op" => "write", "address" => "view/tree/state/range", "value" => [0, 40]),
+        Dict("op" => "read", "address" => "view/metadata/output", "range" => [0, 0]),
+        Dict("op" => "read", "address" => "view/metadata/output", "range" => [0, 50], "columns" => ["id", "readiness", "label"]),
+        Dict("op" => "write", "address" => "view/metadata/state/sort", "value" => "label DESC"),
+        Dict("op" => "read", "address" => "view/metadata/state/sort"),
+        Dict("op" => "read", "address" => "view/metadata/output", "range" => [0, 50], "columns" => ["id", "readiness", "label"], "sort" => "label DESC"),
+        ## The SmartView: its items, then what it shows of each item, whole and as no part.
+        Dict("op" => "read", "address" => "view/data/output"),
+        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.Workspace.escape_word(id))") for id in first_ids)...,
+        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.Workspace.escape_word(id))", "rows" => [0, 0],
+            "ranges" => [[0, 0]], "range" => [0, 0], "fields" => [0, 0]) for id in first_ids)...,
+        Dict("op" => "read", "address" => DataBrowserCore.Workspace.item_address(first(filter(id -> endswith(id, ".csv"), ids))) * "/subitems"),
+    ]
+    ## A page gives each message a number, and a read the fields that name its part in `part`.
+    for (id, message) in enumerate(messages)
+        message["id"] = id
+        message["op"] == "read" && (message["part"] = Dict{String,Any}(name => pop!(message, name) for name in collect(keys(message)) if !(name in ("op", "id", "address"))))
+    end
+    asked = count(message -> message["op"] == "read", messages)
+    server = serve(workspace)
+    HTTP.WebSockets.open(address(server)) do socket
+        ## A server that stops answering ends the workload with an error, rather than precompilation
+        ## waiting for ever.
+        timer = Timer(_ -> close(socket), 60)
+        foreach(message -> HTTP.WebSockets.send(socket, MsgPack.pack(message)), messages)
+        ## Each read gets one answer: its value or an error. Revisions of the subscriptions come
+        ## between. The fifth byte of a part is 1 in the last part of an answer.
+        reads = Set(message["id"] for message in messages if message["op"] == "read")
+        answered = 0
+        while answered < asked
+            part = HTTP.WebSockets.receive(socket)
+            ltoh(reinterpret(UInt32, part[1:4])[1]) in reads && part[5] == 1 && (answered += 1)
+        end
+        ## The subitem of the selection is made by a job, which compiles once it ends.
+        wait_workspace_idle!(workspace)
+        close(timer)
+    end
+    close(server)
+    return nothing
+end
+
+# Open a plot window that draws a plot of the selected items, as DataBrowserLive does, so that the
+# first plot of a session comes from compiled code.
+function _precompile_plot(workspace)::Nothing
+    plot = @plot mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = binned(:filename)) begin
+        visual(WgpuMakie.Makie.Scatter; markersize = 4)
+    end
+    visualize!(workspace, GraficoView(plot; items="view/tree/selection"); id="plot", replace=true)
+    windows = DataBrowserPlots.plot_windows(workspace)
+    window = DataBrowserPlots.client_window(windows, "precompile")
+    watch = DataBrowserCore.subscribe(_ -> nothing, window, "view/plot/output"; width=600, height=400)
+    state() = read(window, "view/plot/output").state
+    timedwait(() -> state() != "loading", 120)
+    state() == "drawn" || error("The plot window of the precompile workload is '$(state())'")
+    reply = read(window, "view/plot/output")
+    DataBrowserCore.write!(window, "view/plot/output", Dict("confirmed" => reply.total, "opened" => reply.opened))
+    close(watch)
+    close(windows)
+    return nothing
+end
+
+# Open a workspace of the precompile project on the fixtures, read its processed items, select
+# every item, serve it as `open_browser` does and draw a plot; then open it again from the cache.
 function _precompile_engine()::Nothing
-    project = _precompile_project()
-    # A workspace keeps its cache in the first depot, and the project keeps its results beside the
-    # active environment, which is the user's: a temporary folder keeps both away from the user's
-    # files.
-    mktempdir() do depot
-        pushfirst!(DEPOT_PATH, depot)
-        project.values = joinpath(depot, "values.duckdb")
-        workspace = open_workspace(project, PRECOMPILE_FIXTURES)
-        wait_workspace_idle!(workspace)
-        workspace_status(workspace)
-        ids = query_items(workspace)
-        materialize_items(workspace, ids)
-        select!(workspace, ids)
-        selection(workspace)
-        close_workspace!(workspace)
-        # Open the folder again: now the items come from the cache.
-        workspace = open_workspace(project, PRECOMPILE_FIXTURES)
-        wait_workspace_idle!(workspace)
-        materialize_items(workspace, query_items(workspace))
-        close_workspace!(workspace)
-        popfirst!(DEPOT_PATH)
+    # A project keeps its saved data beside the active environment, which is the user's: a temporary
+    # environment keeps it away from the user's files.
+    # The load path is the temporary environment too: the code revision of a workspace reads the
+    # Manifests of the load path to tell the user's code from libraries, and precompilation runs with
+    # the load path of whichever project loads DataBrowser.
+    environment, load_path = Base.active_project(), copy(LOAD_PATH)
+    try
+        mktempdir() do folder
+            Base.set_active_project(joinpath(folder, "Project.toml"))
+            append!(empty!(LOAD_PATH), ["@", "@stdlib"])
+            project = _precompile_project()
+            workspace = open_workspace(project)
+            wait_workspace_idle!(workspace)
+            workspace_status(workspace)
+            ids = sort!(items(workspace))
+            workspace[ids]
+            _precompile_browser(workspace, ids)
+            select!(views(workspace)["tree"], filter(endswith(".csv"), ids)[1:2])
+            _precompile_plot(workspace)
+            close_workspace!(workspace)
+            # Open the folder again: now the items come from the cache.
+            workspace = open_workspace(project)
+            wait_workspace_idle!(workspace)
+            workspace[items(workspace)]
+            close_workspace!(workspace)
+        end
+    finally
+        Base.set_active_project(environment)
+        append!(empty!(LOAD_PATH), load_path)
     end
     return nothing
 end
 
 # The workload logs nothing, so that its lines do not show among the output of precompilation.
 @compile_workload Base.CoreLogging.with_logger(_precompile_engine, Base.CoreLogging.NullLogger())
-
-# The parts of a browser frame, compiled without drawing: the browser needs an interactive thread, and
-# the precompile process has only one thread. Code that the parts reach only through dynamic calls
-# still compiles on the first frames.
-let Browser = DataBrowserGUI.Browser, State = DataBrowserGUI.Browser.BrowserState,
-        Workspace = DataBrowserCore.Workspace.Workspace
-    for part in (
-        Browser._reveal_selected_items!, Browser._add_new_extensions!, Browser._extensions_ready,
-        Browser.render_toolbar!, Browser.render_selection_window, Browser.render_info_window,
-        Browser.render_windows!, Browser.render_perf_window, Browser.render_debug_tools!,
-        Browser._save_project_view_if_changed!, Browser.render_cache_rebuild_modal,
-    )
-        precompile(part, (State,))
-    end
-    precompile(Browser._check_source_identity!, (State, Workspace))
-    precompile(Browser._check_cache_error!, (State, Workspace))
-    precompile(Browser._load_project_view, (Workspace,))
-    precompile(Browser._render_workspace_updating!, ())
-    precompile(Browser._render_startup_preparation!, ())
-    # A Table window draws through dynamic calls; compiling its drawing took 2.5 s of the first
-    # frame that showed it.
-    precompile(DataBrowserAPI.draw!, (Browser.TableView, Browser.WindowContext))
-    precompile(DataBrowserAPI.draw_header!, (Browser.TableView, Browser.WindowContext))
-end

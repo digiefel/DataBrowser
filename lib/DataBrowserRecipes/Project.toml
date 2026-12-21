@@ -10,6 +10,12 @@ DataBrowserCache = "c7d8e9f0-1a2b-3c4d-5e6f-708192a3b4c5"
 DataBrowserSources = "b4e2f8c1-9a3d-4e5f-8b7c-1d2e3f4a5b6c"
 DataFrames = "a93c6f00-e57d-5684-b7b6-d8193f3e46c0"
 
+[weakdeps]
+DataBrowserPlots = "e2f3a4b5-c6d7-8e9f-0a1b-2c3d4e5f6a7b"
+
+[extensions]
+DataBrowserRecipesPlotsExt = "DataBrowserPlots"
+
 [compat]
 CSV = "1"
 DataFrames = "1"

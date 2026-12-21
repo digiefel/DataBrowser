@@ -1,0 +1,193 @@
+// The renderer of every data view, such as a TableView or a SmartView: the data of each item of its
+// input `items`, a Julia value of any type, one section for each item, with its label and the type
+// of its data over the data. The host shows each value through a data view, a Julia type such as
+// TableView; a SmartView picks the data view that fits each value. A *display* draws the output of
+// one data view:
+//
+//     display         draws the output of        which is
+//     TableView       a table, or an array as a grid of its elements
+//     ImageView       an image that Julia shows as PNG or SVG, or an array with one pixel for each element
+//     PageView        the HTML page that Julia shows, as text
+//     TextView        a text, bytes or a single value
+//     StructureView   the fields of a structure, each of which opens to its value
+//
+// `display(name, …)` adds a display for the data view with that name. The renderer reads the output
+// of the view, `view/{view}/output`, for the list of its items, and what the view shows of each
+// item at the address that continues into the output by the id of the item:
+//
+//     view/{view}/output          { total, items: [{ id, label }, …] }
+//     view/{view}/output/{item}   what the display draws, read in parts, with `shown` beside each part
+//
+// A field of a structure continues the address by the name of the field. Each title of a SmartView
+// has a button with the name of the data view, which picks another one among those that can show
+// the value; the state `views` keeps the choice for the type of the value, and "Automatic" takes it
+// back.
+
+import './data.css'
+import type { View } from './renderer'
+import { rowSelection } from './rows'
+import { pick } from './picker'
+import { renderer } from './renderer'
+import { at, output as outputOf, type Part, type Reply, type Runtime, type Shown } from './runtime'
+
+// A part that holds nothing: its reply gives the kind and the size of a value.
+const NOTHING: Part = { rows: [0, 0], ranges: [[0, 0]], range: [0, 0], fields: [0, 0] }
+
+/** The output of a data view, which a display draws. */
+export type Value = {
+  /** The address of the output. */
+  address: string
+  /** The reply to a read of no part of the output. */
+  probe: Reply
+  /** Read a part of the output. */
+  read: (part: Part) => Promise<Reply>
+  /** The id of the item whose data this is, whose subitems are positions in it. A value inside the data has none. */
+  item?: string
+  /** The id of the item, then the names of the fields that lead to the value, which name an open field in the state `expanded`. */
+  key: string[]
+  view: DataView
+}
+
+/** What a display can use of the view that it draws in. */
+export type DataView = {
+  rows: ReturnType<typeof rowSelection>
+  /** The fields that are open in the data view of the item `item`, each as its key joined by `/`, which starts with the id of its item; `setExpanded` also writes them to the state of that data view. */
+  expanded: (item: string) => string[]
+  setExpanded: (item: string, keys: string[]) => void
+  /** Draw the entry at `address`, a field inside another value, in `body`. A call with the same `body` draws what changed. */
+  inside: (body: HTMLElement, address: string, key: string[]) => Promise<unknown>
+}
+
+/** A way to draw the output of a data view. */
+export type Display = {
+  /** Draw the output in `body`, and return the function that draws it again after a new revision. */
+  draw: (body: HTMLElement, value: Value) => () => Promise<unknown>
+}
+
+/** Every display by the name of its data view, such as `TableView`. */
+export const displays = new Map<string, Display>()
+
+/** The name of a data view without its modules: `TableView` for `DataBrowserCore.Workspace.TableView`. */
+export const shortName = (name: string) => name.split('.').at(-1)!
+
+/** Add the display of the data view `name`. */
+export function display(name: string, added: Display) {
+  displays.set(name, added)
+}
+
+/** An element with a class and a text. */
+export const element = (tag: string, className: string, text = '') => Object.assign(document.createElement(tag), { className, textContent: text })
+
+/**
+ * Draw the data view `view` in `el`, one section for each of its items. Returns the function that
+ * draws the data of every item again.
+ */
+export function dataView(el: HTMLElement, rt: Runtime, view: View) {
+  el.classList.add('value')
+  // How the data view of each item shows it, after its last read.
+  const states = new Map<string, Shown>()
+  // The items on screen, each with the function that draws its data again and the end of its subscription.
+  let sections: { id: string; redraw: () => Promise<void>; stop: () => void }[] = []
+  const window: DataView = {
+    rows: rowSelection(el, rt, view),
+    expanded: item => (states.get(item)?.state.expanded as string[] | undefined) ?? [],
+    setExpanded: (item, keys) => {
+      const shown = states.get(item)
+      if (!shown) return
+      // The items that share the data view share its state: in a SmartView, the items of one type.
+      for (const other of states.values()) if (!view.state.views || other.type === shown.type) other.state = { ...other.state, expanded: keys }
+      // A SmartView keeps the state of the data view that it chose for the type of the value; any
+      // other data view keeps its own.
+      if (view.state.views) rt.write(at(view.state.views, shown.type), shown.state)
+      else if (view.state.expanded) rt.write(view.state.expanded, keys)
+    },
+    inside: (body, address, key) => show(body, address, key),
+  }
+
+  // Draw the value at `address` in `body`, and return how it is shown. The output is drawn anew
+  // only when its data view, kind, type or size changed: a table that scrolls keeps its place when
+  // another row arrives.
+  const drawn = new WeakMap<HTMLElement, { signature: string; redraw: () => Promise<unknown> }>()
+  const show = async (body: HTMLElement, address: string, key: string[], item?: string): Promise<Shown | undefined> => {
+    try {
+      const probe = await rt.read(address, NOTHING)
+      const shown = probe.shown
+      const { revision: _, shown: __, ...described } = probe as Reply & Record<string, unknown>
+      const signature = JSON.stringify({ ...described, view: shown?.view, type: shown?.type, table: undefined, values: undefined })
+      if (drawn.get(body)?.signature !== signature) {
+        const name = shortName(shown?.view ?? '')
+        const found = displays.get(name)
+        body.className = `value-body ${name}`
+        body.onscroll = null
+        window.rows.remove(body)
+        if (probe.kind === 'failure') throw new Error(probe.message)
+        if (probe.working) body.replaceChildren(element('div', 'value-note', 'Loading'))
+        else if (!found) throw new Error(`This client has no display for the data view ${shown?.view}`)
+        const value = { address, probe, item: shown?.itself ? item : undefined, key, view: window, read: (part: Part) => rt.read(address, part) }
+        const redraw = probe.working ? async () => {} : found!.draw(body, value)
+        drawn.set(body, { signature, redraw })
+      }
+      await drawn.get(body)!.redraw()
+      return probe.working || probe.kind === 'failure' ? undefined : shown
+    } catch (error) {
+      drawn.delete(body)
+      body.className = 'value-body failed'
+      body.onscroll = null
+      window.rows.remove(body)
+      body.replaceChildren(element('pre', 'value-text', String((error as Error).message)))
+      return undefined
+    }
+  }
+
+  // The button of a SmartView that picks another data view for the type of the value.
+  const picker = (title: HTMLElement, shown: Shown | undefined) => {
+    if (!view.state.views) return
+    const button = title.querySelector<HTMLElement>('.value-pick') ?? element('button', 'value-pick')
+    title.append(button)
+    button.hidden = !shown || !shown.views.length
+    if (!shown) return
+    button.textContent = `${shortName(shown.view)} ▾`
+    button.onclick = () => {
+      const choices = [{ label: 'Automatic', hint: '', value: '' }, ...shown.views.map(name => ({ label: shortName(name), hint: name === shown.view ? '✓' : '', value: name }))]
+      pick('Show as', choices, name => rt.write(at(view.state.views, shown.type), name ? { type: name } : null))
+    }
+  }
+
+  // One section for each item: its label and the type of its data, then the data. Each section
+  // follows what the view shows of its item, which changes only when the item or its data view changes.
+  const list = async () => {
+    const output = (await outputOf(rt, view.output, {})) as { total: number; items: { id: string; label: string }[] } | undefined
+    const items = output?.items ?? []
+    if (sections.length && items.map(item => item.id).join('\n') === sections.map(item => item.id).join('\n')) return
+    for (const item of sections) item.stop()
+    el.classList.toggle('alone', items.length === 1)
+    const drawnSections = items.map(item => {
+      const section = element('section', 'value-item')
+      const title = element('header', 'value-title')
+      const type = element('span', 'value-type')
+      const body = element('div', 'value-body')
+      title.append(element('span', 'value-label', item.label), type)
+      section.append(title, body)
+      const address = at(view.output, item.id)
+      const redraw = async () => {
+        // The subitems first, so that the cells on screen show them before the data is read again.
+        await window.rows.readSubitems(item.id)
+        const found = await show(body, address, [item.id], item.id)
+        if (found) states.set(item.id, found)
+        type.textContent = found?.type ?? ''
+        picker(title, found)
+      }
+      return { id: item.id, section, redraw, stop: rt.subscribe(address, redraw) }
+    })
+    sections = drawnSections
+    el.replaceChildren(...drawnSections.map(item => item.section))
+    if (output && output.total > items.length) el.append(element('div', 'value-note', `${output.total} items`))
+    if (!items.length) el.append(element('div', 'value-note', 'No items'))
+  }
+  rt.subscribe(view.output, list)
+  return () => Promise.all(sections.map(item => item.redraw()))
+}
+
+export default renderer('data', (el, rt, view) => {
+  dataView(el, rt, view)
+})
