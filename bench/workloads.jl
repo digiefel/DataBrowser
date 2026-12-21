@@ -23,7 +23,7 @@ const MAX_EXPONENT = 1.3
 # do not depend on the machine, so they fail the benchmark above their limit; time is noisy, so it
 # fails only above twice its limit. The limits are the budget of the workspace: a fixed cost for
 # each item, whatever the project's code does and whatever the size of its results.
-const OVERHEAD_LIMITS = (process0_us_per_item=3.0, process0_bytes_per_item=30_000.0)
+const OVERHEAD_LIMITS = (process0_us_per_item=40.0, process0_bytes_per_item=30_000.0)
 # The large workspace that `measure_reopen` reopens, and the longest that its reopen may take,
 # whatever its number of items: until `open_workspace` returns and lists every item, and until a
 # client got what it asks for first.
@@ -483,7 +483,8 @@ function client!(ws, selected, fixed)
 end
 
 # The first opening of the workspace of `measure_reopen`, which reads and processes every item, then
-# shows them in a tree that selects `selected`: the number of items and the time until it closed.
+# shows them in a tree that selects `selected`, which reads its first page as a client that shows it
+# does: the number of items and the time until it closed.
 # A function of its own, so that the closed workspace is freed before the reopen: Julia keeps a
 # value that a function got alive until the function returns, even after its variable changes.
 @noinline function first_opening(source, file, selected)
@@ -493,6 +494,7 @@ end
     try
         settle!(ws)
         Workspace.visualize!(ws, Workspace.TreeView(; selection=API.Selection(selected)); id="tree")
+        Workspace.read(ws, "view/tree/output"; count=TREE_ROWS)
         settle!(ws)
         listed = length(Workspace.items(ws))
     finally

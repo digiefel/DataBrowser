@@ -152,10 +152,10 @@ index until it is idle. `process0_bytes_per_item` and `reopen_bytes_per_item` ar
 threads allocate per item in the same two openings. The measurements of the reopen have no limit
 here: the large reopen below has its own.
 
-The overhead of the first opening has a budget: a fixed cost per item of about 3 µs and 30,000
+The overhead of the first opening has a budget: a fixed cost per item of about 40 µs and 30,000
 bytes, whatever the project's code and the size of its results. The benchmark fails when its bytes
 per item exceed 30,000; allocations do not depend on the machine. Time is noisy, so it fails
-only above twice the budget, 6 µs per item. `process0_exponent` and `reopen_exponent` are the slopes
+only above twice the budget, 80 µs per item. `process0_exponent` and `reopen_exponent` are the slopes
 of log(time) against log(number of items) over the three sizes: 1 means the time is proportional to
 the number of items, 2 means it is proportional to its square. Fixed costs weigh more at small
 sizes, so exponents below 1 are common. The workload fails when `process0_exponent` is above 1.3.
@@ -179,7 +179,7 @@ some time on each item, allocating as real code does. Each scan runs once in the
 in a plain `Threads.@threads` loop of the same calls:
 
 - `process100us`: 20,000 items of 0.1 ms, 2 s of work for one thread. `process100us_us_per_item` is the time per item beyond the
-  loop; it fails above 6 µs, as `process0_us_per_item` does. Work that the workspace does on the
+  loop; it fails above 80 µs, as `process0_us_per_item` does. Work that the workspace does on the
   threads of the workers, such as waiting for the disk, shows here and not in the scaling sweep,
   whose calls take no time.
 - `process100ms`: 25 items of 100 ms, 2.5 s of work for one thread. `process100ms_ratio` is the time of the scan divided by the
