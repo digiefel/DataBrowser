@@ -204,7 +204,7 @@ metadata. For one file `"a.csv"`, five steps lead from discovery to a client rea
 
 ### What each table holds
 
-`Catalog` (`Tables.jl`) stores workspace state across columnar tables, as in a spreadsheet where each
+`Catalog` stores workspace state across columnar tables, as in a spreadsheet where each
 key is a 1-based integer position across parallel columns:
 
 ```text
@@ -277,7 +277,7 @@ Each slot in `worker.jobs` has an atomic state byte in `worker.claims`: `QUEUED`
 `REVOKED`. On each pass, the bookkeeper walks the workers in order, refills each worker up to
 `DEPTH` jobs, and stops after the first worker whose `jobs` queue was already empty, so cheap jobs
 run on one worker while the others stay asleep, and slower jobs spill across additional workers.
-Also, when a worker's active job has been running for longer than `REVOKE_SECONDS` (`0.05` s) and
+Also, when a worker's active job has been running for longer than a short limit and
 additional jobs sit queued behind it, `revoke!` on the bookkeeper atomically transitions those
 waiting slots from `QUEUED` to `REVOKED` and moves their `Job` structs to `workspace.prepared`,
 ordered by priority and oldest-revoked first among ties. When dispatching to free workers, a
@@ -287,16 +287,16 @@ a visualizer waiting on another computation lets unrelated jobs queued behind it
 workers.
 
 Every job has a *priority*, a number. A free worker takes the waiting job with the highest one.
-What a view shows or a script asks for has the highest, `INTERACTIVE`. Background work has lower
-numbers: 2 for the reads of source items, which all other work needs, and 1 for the `process` calls
-of [`eager`](api.md) items. Each worker also has a lowest priority that it accepts: `INTERACTIVE` for
-the first worker, 1 for the others. So what a user selects starts at once, whatever background
-calls run:
+What a view shows or a script asks for has the highest, `INTERACTIVE`. Background work comes lower:
+the reads of source items, which all other work needs, come before the `process` calls of
+[`eager`](api.md) items. Each worker also has a lowest priority that it accepts: the first worker
+takes only `INTERACTIVE` jobs, and the others take any job. So what a user selects starts at once, whatever
+background calls run:
 
 ```text
-  worker 1, from INTERACTIVE           ▐ what a user selected ▌
-  worker 2, from 1     ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
-  worker 3, from 1     ▐ read ▌▐ long process ────────────────────▌
+  worker 1, INTERACTIVE only           ▐ what a user selected ▌
+  worker 2, any job    ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
+  worker 3, any job    ▐ read ▌▐ long process ────────────────────▌
 ```
 
 A single worker accepts any job, so interactive work then starts when the call that runs ends. Since
@@ -394,8 +394,8 @@ other)` returns `false` in constant time whenever `height[c] <= height[other]`:
   unwanted processing. Any member lacking a version of type `<: T` is omitted unless that member is
   itself a group, in which case `sync_group_call_member!` expands it into its own members
   recursively so a top-level group reaches nested items at any depth. Workers receive the `members`
-  argument as a `Members{T}` vector (`Evaluate.jl`), which loads at most `MEMBER_BATCH` (256) items
-  at a time from their stores so a group `process` holds in memory only what its
+  argument as a `Members{T}` vector, which loads a few items at a time from their
+  stores so a group `process` holds in memory only what its
   own code retains.
 - **Member `process` (`MEMBER`).** For each group holding item `x` and each version `v` of `x`,
   `sync_member_call!` checks whether `process` accepts `(project, v, g_latest)`, where `g_latest`
@@ -471,7 +471,7 @@ or is new to it, since comparing a million ids takes a large part of a second.
 
 ### Computation states and item readiness
 
-Each computation in `catalog.state` has a `State` (`Tables.jl`):
+Each computation in `catalog.state` has a `State`:
 
 ```text
     MISSING ──┐                                  ┌──▶ COMPUTED ──┐
@@ -492,7 +492,7 @@ Each computation in `catalog.state` has a `State` (`Tables.jl`):
   `STALE`;
 - `REMOVED`: deleted from the pipeline.
 
-An item's *readiness*, a `Readiness` value (`Items.jl`), summarizes the state of its latest version
+An item's *readiness*, a `Readiness` value, summarizes the state of its latest version
 (`catalog.versions.latest[x]`) for callers and views, while `label`, `valuetype`, and `metadata`
 read from `catalog.value[x]` (the deepest version that already has a result):
 
@@ -509,10 +509,10 @@ read from `catalog.value[x]` (the deepest version that already has a result):
 The engine schedules `MISSING` and `STALE` computations across three priority levels in
 `catalog.queue` (`PriorityQueue`), popped highest-priority first and LIFO within each level:
 
-1. `INTERACTIVE` (`0x03`): computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, a view loading item data (`loaded`), or a subscribed `Computed`
+1. `INTERACTIVE`: computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, a view loading item data (`loaded`), or a subscribed `Computed`
    view input;
-2. `0x02`: all `READ` computations, including the read of the whole source;
-3. `0x01`: `PROCESS`, `GROUP`, and `MEMBER` computations that take an
+2. all `READ` computations, including the read of the whole source;
+3. `PROCESS`, `GROUP`, and `MEMBER` computations that take an
    `eager` value, enabled once the initial source scan finishes.
 
 The workspace *wants* background work permanently for the session (`want!`), whereas a script or
@@ -546,7 +546,7 @@ Because `marks` drain before `settles` and `ready`, every computation that enter
 ### Revisions, `reuse_if_unchanged!`, `isequal` cutoff, and `description_revision`
 
 Before dispatching a computation `c`, the bookkeeper computes its *revision*, a 64-bit hash
-(`revision(workspace, c)` in `Evaluate.jl`) that identifies its result across sessions. Pipeline
+(`revision(workspace, c)`) that identifies its result across sessions. Pipeline
 computations look up their `Code` by `(kind, type_number)` in `catalog.codes` (cleared on code
 changes) to avoid repeated method lookups:
 
@@ -612,7 +612,7 @@ work in the same way.
 ### Live code tracking
 
 Each signature `(f, argtypes...)` has a *code revision*, a SHA-1 content hash of all changeable
-code reachable from that call (`CodeRevisions.jl`). For `read` and `process`, `code_roots` starts
+code reachable from that call. For `read` and `process`, `code_roots` starts
 from the argument types after `project` and the matching project methods; for item descriptions, it
 starts from the item type and its `label`, `id`, `members`, `groups`, `hash`, `metadata`, and
 `eager` methods; for `EVALUATE`, it starts from `f` (or `typeof(f)` and its callable methods). The
@@ -625,7 +625,7 @@ computation reaches gives that computation a new code revision. Any other packag
 reaches enters the hash through its `Manifest.toml` entry and those of its dependencies, and `Base`
 and the standard library through the Julia `VERSION`.
 
-While a workspace is open, `watch_code` (`Operations.jl`) checks `Revise.revision_queue` many times a
+While a workspace is open, `watch_code` checks `Revise.revision_queue` many times a
 second and calls `Revise.revise()` even while the REPL is idle. It runs `check_code!`
 right after any Revise load that advances Julia's world counter and at a short interval otherwise (catching
 methods defined at the REPL), and `evaluate` and `wait_processed` also call `check_code!` before
@@ -681,19 +681,6 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
   column) or the database `Writer` fails on disk, `DuckDBStore` logs `@error` and drops that entry
   from the store while the computation remains `COMPUTED` in the catalog, recomputing via
   `recompute_unstored!` only if a reader later requests the value.
-
-| Page | Contents |
-| --- | --- |
-| [`Engine.jl`](code/lib/DataBrowserCore/src/Workspace/Engine.md) | Bookkeeper loop, worker loop, ring queues, job revocation, edges, `propagate!`, `demand!`, `decide!`, `prepare_job!`, `apply_done!`, `fail_computation!`, and the `delete_from_stores!` task |
-| [`Consumers.jl`](code/lib/DataBrowserCore/src/Workspace/Consumers.md) | What stays in the cache: `needs_inputs`, `consumed`, `drop_unneeded!`, `hold!`, `release!`, and `shows!` for views |
-| [`Config.jl`](code/lib/DataBrowserCore/src/Workspace/Config.md) | `ProjectConfig`, the settings of a project, and how `databrowser.toml` keeps them |
-| [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | `Column`, `Links`, `Chain`, `IdTable`, `VersionTable`, `PriorityQueue`, `Stores`, `ComputationKey`, `ItemKey`, `State`, `Readiness`, `Job`, `Done`, `Out`, and `Catalog` |
-| [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | Source items, `SourceGroup`, versions, group member resolution, conflict detection, and metadata columns |
-| [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | Revisions, `reuse_if_unchanged!`, `DESCRIBE` jobs, `Stored`, `Members`, `recompute_unstored!`, stores, `check_code!`, and `evaluate` |
-| [`Catalog.jl`](code/lib/DataBrowserCore/src/Workspace/Catalog.md) | Saving the catalog to `catalog.lmdb` after each pass, loading them on opening, the selections, and `query` |
-| [`Lists.jl`](code/lib/DataBrowserCore/src/Workspace/Lists.md) | The SQL that finds the items of each list of a view: the filter, and the groups and their members as `catalog.duckdb` has them |
-| [`Orders.jl`](code/lib/DataBrowserCore/src/Workspace/Orders.md) | `page`, the one call that gives a view its items, from the order of the view: sorting it, moving the items that changed, and saving it to `catalog.lmdb` |
-| [`CodeRevisions.jl`](code/lib/DataBrowserCore/src/CodeRevisions.md) | Reachable-code hashing and untracked-code warnings |
 
 ## Stores, saving, and reopening
 
@@ -751,7 +738,7 @@ asked for has taken it. A `process` that nothing asks for is no consumer, and ne
 selection of a tree: the view that shows the selected items is. The result of `evaluate` stays until
 the workspace closes, because a script asked the workspace to keep it.
 
-The items that one call gives stay or leave together. `Consumers.jl` counts the consumers of each
+The items that one call gives stay or leave together. The engine counts the consumers of each
 computation: `needs[c]` says whether `c` needs its inputs, `consumers[c]` is the number of
 computations that need the data of `c`, and `held` counts the views and scripts that hold an item.
 `tell!` finds the items that a view no longer shows, and a plot window says which items it shows with
@@ -787,10 +774,10 @@ gives it out. `safe_copy` gives the value itself when its type holds nothing tha
 as undefined behavior. Otherwise it copies the value by following the types of its fields, with code
 compiled once for each type: arrays element by element, a `Dict` value by value, and a struct field
 by field. A type whose values refer to themselves defines its own method of `safe_copy`. So no computation, and no script, can change a value that another one
-receives. `test_native_storage.jl` checks this for both stores, and `test_computations.jl` for a
+receives. The tests check this for both stores, and for a
 chain of computations whose functions change what they take and what they return.
 
-- **`MemoryCache` (`MemoryCache.jl`).** Wraps `KeyedValues{Tuple{Type,UInt64},Any}`, a hash table
+- **`MemoryCache`.** Wraps `KeyedValues{Tuple{Type,UInt64},Any}`, a hash table
   that no task ever waits for: a write changes one slot or one entry with a compare-and-swap, and a
   read takes no lock. Each entry keeps the time of its last use. `write` keeps a safe copy
   with its size, which `byte_size` adds up by following the types of the fields as `safe_copy` does.
@@ -799,7 +786,7 @@ chain of computations whose functions change what they take and what they return
   drops values until it holds less. `drop!` orders them by whether a job that runs
   or waits takes them (`needed_values`), by the mean time of the jobs that gave values of their type
   (`computed`), to the nearest power of two, and by their last use.
-- **`DuckDBStore` (`DuckDBStore.jl`, `cache_buffer.jl`).** Persists values in a DuckDB database
+- **`DuckDBStore`.** Persists values in a DuckDB database
   keyed by two plain columns, `type` (`VARCHAR`, holding `string(T)`) and `revision` (`UBIGINT`,
   holding the `UInt64` revision). Beyond its queues and DuckDB's page buffer, it keeps in memory
   only the key of each value that it knows, and the place of the data of each item in its tables:
@@ -892,15 +879,14 @@ each writer commits.
 ### Publishing `Version`s and shared state
 
 Scripts and views read workspace state through two atomic snapshots alongside the lock-free `Catalog`
-columns (`Items.jl`, `Operations.jl`):
+columns:
 
 - **`workspace.items.version` (`Version`).** Holds references to `Catalog`'s item columns (`id`,
   `latest`, `type`, `value`, `GroupIds`, `SourceIds`), the `PersistentDict` of `errors`, `WorkspaceCounts`, and the
   publish `generation`. `publish!` installs a new `Version` when items, errors, or active-work
   status changed together with one of three timing conditions: work just started, work just ended,
-  or at least `PUBLISH_INTERVAL` (`0.05` s) has elapsed since the previous publish (if changes are
-  still waiting to publish when the bookkeeper sleeps during a long worker job, `bookkeep!` wakes
-  after `0.05` s to publish them). Direct lookup functions (`items`, `haskey`, `label`, `valuetype`,
+  or a short interval has elapsed since the previous publish (if changes are still waiting to
+  publish when the bookkeeper sleeps during a long worker job, `bookkeep!` wakes to publish them). Direct lookup functions (`items`, `haskey`, `label`, `valuetype`,
   `source_item_id`, `metadata`, `readiness`, `failure`, and `workspace_status`) read
   `@atomic workspace.items.version` without waiting.
 - **`catalog.assigned`.** A `Base.PersistentDict` from the id of each assigned item, such as a
@@ -995,7 +981,7 @@ over user-chosen items — with `evaluate(workspace, Computation(f, args...; set
    of the result (or throws the error). Calling `evaluate(c)` without a workspace invokes `f`
    directly without caching.
 
-For provenance and inspection (`Calls.jl`, `Evaluate.jl`), `computation(workspace, id)` reconstructs
+For provenance and inspection, `computation(workspace, id)` reconstructs
 the public `Computation` that produces an item's latest version (using `Computation(pick, c, id)`
 for pipeline outputs and `MemberValues{T}(group_id)` for group `process` arguments), `inputs(c)`
 returns direct upstream `Computation`s without loading data, `calls(workspace, ids)` groups items
@@ -1004,14 +990,6 @@ sharing the same method chain into a `Call` graph with source locations for `Int
 `nothing` when restored via `reuse_if_unchanged!` from `catalog.lmdb`), and `cache_info(workspace, c)`
 reports whether every part of a `COMPUTED` result currently resides in its store along with its
 byte size.
-
-| Page | Contents |
-| --- | --- |
-| [`Items.jl`](code/lib/DataBrowserCore/src/Workspace/Items.md) | `publish!`, `Version`, and single-item lookups |
-| [`Reading.jl`](code/lib/DataBrowserCore/src/Workspace/Reading.md) | `workspace[id]` and `workspace[ids]` |
-| [`Operations.jl`](code/lib/DataBrowserCore/src/Workspace/Operations.md) | `open_workspace`, `modify_workspace!`, `rebuild_cache!`, `close_workspace!`, `share!`, and `watch_code` |
-| [`Status.jl`](code/lib/DataBrowserCore/src/Workspace/Status.md) | `workspace_status` and `WorkspaceStatus` snapshots |
-| [`Calls.jl`](code/lib/DataBrowserCore/src/Workspace/Calls.md) | `Call` provenance graphs and `edit(call)` |
 
 ### Views and the runtime interface
 
@@ -1028,7 +1006,7 @@ functions access them: `subscribe(f, workspace, address)` runs `f(revision)` on 
 thread initially and whenever the revision advances (coalescing intermediate updates while `f`
 runs), `read(workspace, address; path, asked...)` returns a slice of the value (such as visible
 table rows, strided array ranges, or `path=[id, "data"]` for an item's payload, returning `missing`
-with `working=true` while an item computes or loads from its store and caching the 16 most recently
+with `working=true` while an item computes or loads from its store, and keeping the most recently
 loaded items in `views.loaded`), and `write!(workspace, address, value)` updates an output, a
 state, or `layout`. A background task (`tell!`) wakes on `Version` publishes, `Shared` updates, and
 `write!` calls, advancing only the inputs whose items or linked outputs changed.
@@ -1061,10 +1039,6 @@ viewer of WgpuMakie, compiled to WebAssembly.
 | --- | --- |
 | [Views](views.md) | Declaring views, inputs, links, addresses, and `subscribe`, `read`, and `write!` |
 | [The runtime interface](runtime-interface.md) | WebSocket messages, MessagePack, Arrow tables, terminals, and writing renderers |
-| [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `SelectedItems`, `FixedItems`, `Link`, `Computed`, `SelectionOutput`, and `ViewOutput` |
-| [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `SmartView` and the other view types that show data, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
-| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
-| [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and the answers to each WebSocket client |
 
 ## Subpackages
 
@@ -1089,7 +1063,7 @@ size, and nanosecond modification time). Extending `DataBrowserAPI` generics (`i
 
 `DataBrowserRecipes` builds projects from plain functions of `(data, metadata)` over the public
 type API: `define_project(name; sources)`, `register_item!`, `register_collection!`, and `register_csv!`
-generate standard `read`, `process`, and `label` methods on `Project{Name}` (`methods.jl`). `read` runs
+generate standard `read`, `process`, and `label` methods on `Project{Name}`. `read` runs
 the `detect`, `read` and `expand` callbacks. When an item registration includes `process` or
 `analyze` callbacks, these callbacks run inside `process` on the `RegisteredDataItem` items that
 `read` gives, and produce the next version of each item. A type parameter of the item, its stage,
