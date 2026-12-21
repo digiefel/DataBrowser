@@ -12,7 +12,7 @@ use crate::uniforms::{
 use glam::{Mat3, Mat4};
 use std::collections::HashMap;
 use thiserror::Error;
-use wgpu_makie_proto::{ColorSource, LinesData, PrimitiveKind, ScalarOrBuffer};
+use wgpu_makie_proto::{ColorSource, CoordSpace, LinesData, PrimitiveKind, ScalarOrBuffer};
 use wgpu_makie_scene::{resolve_scene_lights, space_matrices, LineView, PlotEntry, SceneGraph};
 
 #[derive(Debug, Error)]
@@ -474,6 +474,16 @@ impl WgpuRenderer {
             };
             let scene = &scene_node.state;
             let obj_id = self.id_to_obj.get(&pid).copied().unwrap_or(0);
+            // A pixel at a soft edge mixes the mark with what is already drawn, and hides what is
+            // drawn later behind the mark. In a 3D scene, marks are drawn in any order of depth, so
+            // the background would show through at such an edge. The edges are hard there: the mark
+            // covers each of the 4 samples of a pixel fully or not at all. Plots with
+            // `transparency` are drawn last and hide nothing, so their edges stay soft.
+            // TODO: a glow is soft too, so in a 3D scene a marker with a glow still hides what is
+            // drawn later behind its glow.
+            let hard_edges = graph.is_3d_scene(scene.id)
+                && entry.payload.space == CoordSpace::Data
+                && !entry.payload.transparency;
             let rec = self.cache.plots.get_mut(&pid).unwrap();
             update_one_plot(
                 device,
@@ -482,6 +492,7 @@ impl WgpuRenderer {
                 scene,
                 axis_by_scene.get(&scene.id).copied(),
                 obj_id,
+                hard_edges,
                 graph.px_per_unit,
                 self.atlas_size,
                 &self.pipelines.lines.bgl,
@@ -1341,6 +1352,7 @@ fn update_one_plot(
     scene: &wgpu_makie_proto::SceneState,
     axis_limits_pair: Option<([f64; 4], [f64; 4])>,
     obj_id: u32,
+    hard_edges: bool,
     px_per_unit: f32,
     atlas_size: u32,
     lines_bgl: &wgpu::BindGroupLayout,
@@ -1455,7 +1467,7 @@ fn update_one_plot(
                 uniform_linewidth: uniform_lw,
                 is_segments: u32::from(d.is_segments),
                 color_mode,
-                cmap_nearest: u32::from(*cmap_nearest),
+                hard_edges: u32::from(hard_edges),
                 has_vertex_width: has_vw,
                 num_clip_planes: n_clips as u32,
                 object_id: obj_id,
@@ -1634,7 +1646,7 @@ fn update_one_plot(
                 strokewidth: d.strokewidth,
                 glowwidth: d.glowwidth,
                 sdf_shape: d.sdf_shape,
-                billboard: u32::from(d.billboard),
+                hard_edges: u32::from(hard_edges && d.glowwidth <= 0.0),
                 transform_marker: u32::from(d.transform_marker),
                 color_mode,
                 stroke_color_mode,
@@ -1721,7 +1733,7 @@ fn update_one_plot(
                 strokewidth: d.strokewidth,
                 glowwidth: d.glowwidth,
                 sdf_shape: 3, // DISTANCEFIELD
-                billboard: 0,
+                hard_edges: u32::from(hard_edges && d.glowwidth <= 0.0),
                 transform_marker: u32::from(d.transform_marker),
                 color_mode,
                 stroke_color_mode,
