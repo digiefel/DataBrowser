@@ -19,10 +19,10 @@ from a script. This page makes the computation the one way in which Core works o
 - A view is a Julia struct, with a method of `output` that returns what a window needs to draw,
   the *output* of the view. Today the output of a workspace view is already the result of a
   computation that Core keeps and computes again, as it does for `process`.
-- Every view has two addresses: `view/<id>/output`, its output, and `view/<id>/selection`, its
-  *selection*, which is whatever the view gives to other views. The selection of a tree is the ids
-  that the user picked, and the selection of a plot is the region that the user drew on it.
-  Every other field of a view is state.
+- Every view keeps the two addresses it has today, `view/<id>/output`, its output, and
+  `view/<id>/selection`, its *selection*. The selection becomes whatever the view gives to other
+  views. The selection of a tree is the ids that the user picked, and the selection of a plot is
+  the region that the user drew on it. Every other field of a view is state.
 - A *workspace view* reads the workspace. A *data view* reads one value, such as a table, an image or
   a signal, and the workspace view `SmartView` shows data views for the items that a user selects.
 - A renderer keeps the output that it has, draws from it at each frame, and asks for other output
@@ -1045,14 +1045,14 @@ These smaller variants of the proposed model were also considered:
    `SmartView` share them. They stay as they are when another item is selected, which helps to
    compare similar signals or images. The other choice is to save them for each item. Each one then
    opens where the user left it, but the settings file grows with each item viewed.
-3. **Conditions that are turned off.** The state `filter` holds the SQL of the conditions that
+4. **Conditions that are turned off.** The state `filter` holds the SQL of the conditions that
    apply, and a window keeps the ones that are turned off until it closes. To keep them after
    reopening, they need a second list in the state, which scripts can also change.
-4. **Fits before the plot.** A plot's `output` calls `Grafico.figure`, whose fits call `evaluate`, so
+5. **Fits before the plot.** A plot's `output` calls `Grafico.figure`, whose fits call `evaluate`, so
    Core learns of them only while the plot's output runs, and runs them one after the other. If
    Grafico returned the computations of its fits first, Core could compute them in parallel before
    the output.
-5. **Functions that a client writes in its own language.** Today a client can only name functions
+6. **Functions that a client writes in its own language.** Today a client can only name functions
    that the host has (section 3.3). Core could also run a function that a client sends as a
    WebAssembly module, a compiled program that any language can produce and that runs the same on
    every system. Such a module reads and writes only its own block of memory. Core can put the
