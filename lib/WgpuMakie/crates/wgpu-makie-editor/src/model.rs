@@ -5,7 +5,7 @@ use wgpu_makie_proto::{
     ClientMessage, EditorCommand, EditorDocumentSnapshot, EditorLayerSpec, ServerMessage,
     TimelineState,
 };
-use wgpu_makie_scene::{BrushSummary, ToolMode};
+use wgpu_makie_scene::{resolve_picked_sample, BrushSummary, SceneGraph, ToolMode};
 
 /// Active tab inside the right-hand plot editor sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +74,8 @@ pub struct EditorModel {
     pub selected_pos: Option<[f64; 3]>,
     /// The layer of the Grafico plot that drew `selected_elem`.
     pub clicked_layer: Option<u32>,
+    /// The plot element under the mouse while the inspector is on: its plot, its index and its
+    /// values. [`draw_canvas_overlays`](crate::draw_canvas_overlays) marks it and shows its tooltip.
     pub hovered_sample: Option<(u64, u32, [f64; 3])>,
     pub custom_tooltips: HashMap<(u64, u32), String>,
     pub expr_mode: HashSet<String>,
@@ -279,6 +281,51 @@ impl EditorModel {
         if let Some((plot_id, _)) = sel {
             self.expanded_plots = HashSet::from([plot_id]);
         }
+    }
+
+    /// Show the tooltip of the plot element `hit` that the renderer found at `pointer_px`, or none.
+    /// Gives the request for its text, if a Julia function writes the tooltips.
+    pub fn hover(
+        &mut self,
+        graph: &SceneGraph,
+        hit: Option<(u64, u32)>,
+        pointer_px: [f64; 2],
+    ) -> Option<ClientMessage> {
+        let before = self.hovered_sample.take();
+        let (plot_id, raw_idx) = hit?;
+        let (idx, pos, _) = resolve_picked_sample(graph, plot_id, raw_idx, pointer_px)?;
+        self.hovered_sample = Some((plot_id, idx, pos));
+        if self.hovered_sample == before || self.custom_tooltips.contains_key(&(plot_id, idx)) {
+            return None;
+        }
+        self.request_custom_tooltip(plot_id, idx, pos)
+    }
+
+    /// Select the plot element `hit` that the renderer found where the user clicked, at `pointer_px`,
+    /// or none. Gives the messages that tell Julia.
+    pub fn click(
+        &mut self,
+        graph: &SceneGraph,
+        hit: Option<(u64, u32)>,
+        pointer_px: [f64; 2],
+    ) -> Vec<ClientMessage> {
+        let sample = hit.and_then(|(plot_id, idx)| resolve_picked_sample(graph, plot_id, idx, pointer_px));
+        let hit = hit.map(|(plot_id, raw_idx)| (plot_id, sample.map_or(raw_idx, |(idx, _, _)| idx)));
+        self.set_selection(hit, sample.map(|(_, pos, _)| pos));
+        let mut messages = vec![ClientMessage::SelectionChanged {
+            plot_id: hit.map(|(plot_id, _)| plot_id),
+            element_index: hit.map(|(_, idx)| idx),
+        }];
+        if let (Some((plot_id, idx)), Some(pos)) = (self.selected_elem, self.selected_pos) {
+            messages.extend(self.request_custom_tooltip(plot_id, idx, pos));
+        }
+        messages
+    }
+
+    fn request_custom_tooltip(&self, plot_id: u64, element_index: u32, pos: [f64; 3]) -> Option<ClientMessage> {
+        self.has_custom_inspector_callback().then_some(ClientMessage::EditorCommand {
+            command: EditorCommand::RequestCustomTooltip { plot_id, element_index, pos },
+        })
     }
 
     /// Return `true` when the active Grafico inspector uses a custom Julia callback function.

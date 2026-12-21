@@ -282,8 +282,9 @@ mod wasm_host {
         }
 
         /// Lay out the panels with egui, then draw the plot and the panels on the canvas. Gives the
-        /// milliseconds after which egui wants another frame, such as for the blinking cursor of a
-        /// text field, or `Infinity` when nothing changes until the next input.
+        /// milliseconds after which to draw another frame, such as for the blinking cursor of a text
+        /// field or for the point under the mouse, which the graphics card is looking for, or
+        /// `Infinity` when nothing changes until the next input.
         pub fn render_frame(&mut self) -> Result<f64, JsValue> {
             let frame = match self.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(tex)
@@ -294,6 +295,13 @@ mod wasm_host {
                 }
                 _ => return Ok(f64::INFINITY),
             };
+
+            let waiting_for_inspector = self.viewer.update_inspector(
+                &self.device,
+                &self.queue,
+                self.config.width,
+                self.config.height,
+            );
 
             let mut input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -392,6 +400,9 @@ mod wasm_host {
             self.queue.submit(buffers);
             self.queue.present(frame);
 
+            if waiting_for_inspector {
+                return Ok(0.0);
+            }
             let delay = output
                 .viewport_output
                 .get(&egui::ViewportId::ROOT)
@@ -430,12 +441,15 @@ mod wasm_host {
             self.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
             if self.on_plot(x, y) {
                 self.to_plot(x, y);
+            } else {
+                self.viewer.on_pointer_leave();
             }
         }
 
         /// The mouse left the canvas.
         pub fn on_pointer_leave(&mut self) {
             self.events.push(egui::Event::PointerGone);
+            self.viewer.on_pointer_leave();
         }
 
         /// A button went down at `x`, `y`: 0 is the left button, 1 the right and 2 the middle.
@@ -560,10 +574,6 @@ mod wasm_host {
                 _ => "default",
             }
             .into()
-        }
-
-        pub fn hover_tooltip(&self) -> Option<String> {
-            self.viewer.hover_tooltip.clone()
         }
 
         pub fn exported_code(&self) -> String {

@@ -11,6 +11,7 @@ use crate::uniforms::{
 };
 use glam::{Mat3, Mat4};
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 use wgpu_makie_proto::{ColorSource, LinesData, PrimitiveKind, ScalarOrBuffer};
 use wgpu_makie_scene::{resolve_scene_lights, space_matrices, LineView, PlotEntry, SceneGraph};
@@ -960,7 +961,9 @@ impl WgpuRenderer {
         Ok(rgba)
     }
 
-    /// Execute GPU ID picking around `(x, y)` (Makie bottom-left unitless coordinates) within `range` pixels.
+    /// The elements of the plots around `(x, y)` (Makie bottom-left unitless coordinates) within `range`
+    /// pixels, as [`PendingPick::hits`] gives them. Waits for the graphics card, which a web page cannot
+    /// do: see [`WgpuRenderer::start_pick`].
     pub fn pick_region(
         &mut self,
         device: &wgpu::Device,
@@ -972,6 +975,30 @@ impl WgpuRenderer {
         y_unitless: i32,
         range_unitless: i32,
     ) -> Result<Vec<(u64, u32)>, RenderError> {
+        let pick = self.start_pick(
+            device, queue, graph, fb_width, fb_height, x_unitless, y_unitless, range_unitless,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        pick.hits().unwrap_or(Err(RenderError::BufferMap))
+    }
+
+    /// Ask the graphics card which elements of the plots are around `(x, y)` (Makie bottom-left
+    /// unitless coordinates) within `range` pixels, and return at once. It draws every plot into a
+    /// texture that holds the plot and the element of each pixel instead of its color, so the
+    /// element in front wins in 3D, and copies the pixels around the place to a buffer for
+    /// [`PendingPick::hits`] to read.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_pick(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        graph: &mut SceneGraph,
+        fb_width: u32,
+        fb_height: u32,
+        x_unitless: i32,
+        y_unitless: i32,
+        range_unitless: i32,
+    ) -> PendingPick {
         let w = fb_width.max(1);
         let h = fb_height.max(1);
         self.prepare(device, queue, graph, w, h);
@@ -1088,7 +1115,6 @@ impl WgpuRenderer {
         let px_x = (self.plot_offset_px[0] + (x_unitless as f32) * ppu).round() as i32;
         let px_y_top = (h as i32) - 1 - ((self.plot_offset_px[1] + (y_unitless as f32) * ppu).round() as i32);
         let r = ((range_unitless.max(0) as f32) * ppu).ceil() as i32;
-        let r2 = r * r;
 
         let x0 = (px_x - r).clamp(0, w as i32 - 1) as u32;
         let y0 = (px_y_top - r).clamp(0, h as i32 - 1) as u32;
@@ -1129,67 +1155,83 @@ impl WgpuRenderer {
         );
         queue.submit(Some(encoder.finish()));
 
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
+        let mapped = Arc::new(OnceLock::new());
+        let answer = mapped.clone();
+        staging.map_async(wgpu::MapMode::Read, .., move |result| {
+            let _ = answer.set(result);
         });
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        rx.recv()
-            .map_err(|_| RenderError::BufferMap)?
-            .map_err(|_| RenderError::BufferMap)?;
+        PendingPick {
+            staging,
+            mapped,
+            obj_to_id: self.obj_to_id.clone(),
+            corner: [x0 as i32, y0 as i32],
+            width: rw,
+            center: [px_x, px_y_top],
+            radius: r,
+        }
+    }
+}
 
-        let mapped = slice
-            .get_mapped_range()
+/// A search for the elements around a place, which the graphics card works on: see
+/// [`WgpuRenderer::start_pick`].
+pub struct PendingPick {
+    // The pixels around the place, row by row from the top: two `u32` for each, the number of the
+    // plot in `obj_to_id` and the index of the element.
+    staging: wgpu::Buffer,
+    // Set once the page or the program can read `staging`.
+    mapped: Arc<OnceLock<Result<(), wgpu::BufferAsyncError>>>,
+    // The plots at the start of the pick; the renderer numbers them again at each frame.
+    obj_to_id: Vec<u64>,
+    // In physical pixels from the top left corner: the first pixel of `staging`, and the place.
+    corner: [i32; 2],
+    width: u32,
+    center: [i32; 2],
+    radius: i32,
+}
+
+impl PendingPick {
+    /// The elements around the place as pairs `(plot_id, element_index)`, the nearest first, or
+    /// `None` while the graphics card is still working.
+    pub fn hits(&self) -> Option<Result<Vec<(u64, u32)>, RenderError>> {
+        match self.mapped.get()? {
+            Ok(()) => Some(self.read_hits()),
+            Err(_) => Some(Err(RenderError::BufferMap)),
+        }
+    }
+
+    fn read_hits(&self) -> Result<Vec<(u64, u32)>, RenderError> {
+        let mapped = self
+            .staging
+            .get_mapped_range(..)
             .map_err(|_| RenderError::BufferMap)?;
+        let row_bytes = (self.width * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        // The square of the distance of each element from the place.
         let mut best: HashMap<(u64, u32), i32> = HashMap::new();
-        for row in 0..rh {
-            let start = (row * padded_bpr) as usize;
-            let bytes = &mapped[start..start + unpadded_bpr as usize];
-            for col in 0..rw {
-                let off = (col * 8) as usize;
-                let obj_id = u32::from_le_bytes([
-                    bytes[off],
-                    bytes[off + 1],
-                    bytes[off + 2],
-                    bytes[off + 3],
-                ]);
-                let elem_idx = u32::from_le_bytes([
-                    bytes[off + 4],
-                    bytes[off + 5],
-                    bytes[off + 6],
-                    bytes[off + 7],
-                ]);
-                if obj_id == 0 {
-                    continue;
-                }
-                let Some(&plot_id) = self.obj_to_id.get(obj_id as usize) else {
-                    continue;
-                };
-                if plot_id == 0 {
-                    continue;
-                }
-                let dx = (x0 + col) as i32 - px_x;
-                let dy = (y0 + row) as i32 - px_y_top;
+        for (row, bytes) in mapped.chunks_exact(row_bytes as usize).enumerate() {
+            for (col, pixel) in bytes.chunks_exact(8).take(self.width as usize).enumerate() {
+                let obj_id = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+                let elem_idx = u32::from_le_bytes([pixel[4], pixel[5], pixel[6], pixel[7]]);
+                let plot_id = self.obj_to_id.get(obj_id as usize).copied().unwrap_or(0);
+                let dx = self.corner[0] + col as i32 - self.center[0];
+                let dy = self.corner[1] + row as i32 - self.center[1];
                 let d2 = dx * dx + dy * dy;
-                if d2 > r2 {
+                if plot_id == 0 || d2 > self.radius * self.radius {
                     continue;
                 }
-                best.entry((plot_id, elem_idx))
-                    .and_modify(|prev| {
-                        if d2 < *prev {
-                            *prev = d2;
-                        }
-                    })
-                    .or_insert(d2);
+                let nearest = best.entry((plot_id, elem_idx)).or_insert(d2);
+                *nearest = d2.min(*nearest);
             }
         }
-        drop(mapped);
-        staging.unmap();
-
         let mut hits: Vec<((u64, u32), i32)> = best.into_iter().collect();
         hits.sort_by_key(|(_, d2)| *d2);
         Ok(hits.into_iter().map(|(k, _)| k).collect())
+    }
+}
+
+// A browser frees a buffer only when its garbage collector collects it.
+impl Drop for PendingPick {
+    fn drop(&mut self) {
+        self.staging.destroy();
     }
 }
 

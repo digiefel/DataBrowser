@@ -3323,7 +3323,7 @@ pub fn draw_canvas_overlays(
                 6.2,
             );
         }
-        if let Some((pid, _, pos)) = model.hovered_sample {
+        if let Some((pid, idx, pos)) = model.hovered_sample {
             draw_sample_indicator(
                 &painter,
                 graph,
@@ -3335,8 +3335,56 @@ pub fn draw_canvas_overlays(
                 135,
                 5.5,
             );
+            draw_hover_tooltip(ctx, graph, model, (pid, idx, pos), plot_rect_pts, &to_egui_pt);
         }
     }
+}
+
+// Draw the values of a plot element beside it, inside the plot.
+fn draw_hover_tooltip(
+    ctx: &egui::Context,
+    graph: &SceneGraph,
+    model: &EditorModel,
+    (plot_id, idx, pos): (u64, u32, [f64; 3]),
+    plot_rect_pts: egui::Rect,
+    to_egui_pt: &impl Fn([f32; 2]) -> egui::Pos2,
+) {
+    let (Some(entry), Some((point_px, _, is_3d))) = (
+        graph.plots.get(&plot_id),
+        wgpu_makie_scene::project_plot_point_px(graph, plot_id, pos),
+    ) else {
+        return;
+    };
+    let text = model
+        .custom_tooltips
+        .get(&(plot_id, idx))
+        .cloned()
+        .unwrap_or_else(|| format_tooltip(entry.payload.inspector.as_ref(), pos, idx, is_3d));
+    // On the side of the point with more space, so that the tooltip does not cover the point.
+    let point = to_egui_pt(point_px);
+    let (corner, dx) = if point.x < plot_rect_pts.center().x {
+        (egui::Align2::LEFT_TOP, 14.0)
+    } else {
+        (egui::Align2::RIGHT_TOP, -14.0)
+    };
+    egui::Area::new(egui::Id::unique("wgpu_makie_hover_tooltip"))
+        .pivot(corner)
+        .fixed_pos(point + egui::vec2(dx, -14.0))
+        .constrain_to(plot_rect_pts.shrink(4.0))
+        .interactable(false)
+        .order(egui::Order::Tooltip)
+        .show(ctx, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                for (i, line) in text.lines().enumerate() {
+                    if i == 0 {
+                        ui.strong(line);
+                    } else {
+                        ui.monospace(line);
+                    }
+                }
+            });
+        });
 }
 
 fn draw_dashed_line(

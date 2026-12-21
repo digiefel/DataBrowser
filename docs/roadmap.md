@@ -566,7 +566,7 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 - [x] Open the client as a page in a browser, which reaches the workspace over the same WebSocket
   as the desktop client.
 - [ ] Serve the files of that page from the Julia host, without Vite.
-- [ ] Show the tooltips and the editor panel of a plot in the client.
+- [x] Show the tooltips and the editor panel of a plot in the client.
 - [ ] Let a client of another machine connect, with a token.
 - [ ] The code view, the terminal and the REPL as kinds of view.
 - [ ] Give each output a type, which the workspace restores when it opens.
