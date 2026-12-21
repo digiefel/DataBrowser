@@ -18,7 +18,11 @@
 // holds the end of the output only: the renderer reads the last bytes when the window opens, then
 // the new bytes as they arrive, and older bytes when the user scrolls back to the first line that
 // the emulator holds.
-// TODO: select text with the mouse and copy it; send the mouse to a process that asks for it.
+//
+// A drag selects text, a double click a word and a triple click a line. The selected text goes into
+// the text area that takes the keys, where the system copies it, as with Cmd+C.
+// TODO: send the mouse to a process that asks for it.
+// TODO: a key that copies on Linux and Windows, where Ctrl+C goes to the process.
 // TODO: text typed through an input method, such as an accent typed with two keys.
 // TODO: with several windows on one terminal, the size is the one of the window written last.
 // TODO: in a REPL, the emulator answers the questions of the process, such as the place of the
@@ -77,7 +81,7 @@ export default renderer('terminal', async (el, rt, view) => {
     const [red, green, blue] = getComputedStyle(canvas).color.match(/[\d.]+/g)!.map(Number)
     return (red << 16) | (green << 8) | blue
   }
-  const [foreground, background, accent] = [css('--text'), css('--background'), css('--accent')]
+  const [foreground, background, accent, selection] = [css('--text'), css('--background'), css('--accent'), css('--selected')]
   const dark = matchMedia('(prefers-color-scheme: dark)').matches
   context.font = font
   const metrics = context.measureText('M')
@@ -146,11 +150,12 @@ export default renderer('terminal', async (el, rt, view) => {
       const cursor = emulator.draw(
         all,
         y => fill(background, 0, MARGIN + y * cellHeight, width, cellHeight),
-        (x, y, text, fg, bg, style) => {
+        (x, y, text, fg, bg, style, selected) => {
           // A cell without a color has the color of the terminal, and an inverse cell swaps its two colors.
           if (fg < 0) fg = foreground
           if (bg < 0) bg = background
           if (style & INVERSE) [fg, bg] = [bg, fg]
+          if (selected) [fg, bg] = [foreground, selection]
           const [left, top] = [MARGIN + x * cellWidth, MARGIN + y * cellHeight]
           if (bg !== background) fill(bg, left, top, cellWidth, cellHeight)
           if (!text || style & INVISIBLE) return
@@ -288,10 +293,17 @@ export default renderer('terminal', async (el, rt, view) => {
   const send = (text: string) => {
     if (!text) return
     if (emulator.scrolled().back) emulator.scroll('bottom')
+    if (input.value) (input.value = ''), emulator.deselect()
     rt.write(`${address}/input`, text)
     draw()
   }
   input.addEventListener('keydown', event => {
+    // Cmd+Delete deletes to the start of the line, which is Ctrl+U for a process, as in Ghostty.
+    if (event.metaKey && event.code === 'Backspace') {
+      event.preventDefault()
+      if (state === 'running' && emulator) send('\x15')
+      return
+    }
     if ((keys.has(keyName(event)) && (event.altKey || !event.ctrlKey)) || event.metaKey) return
     event.preventDefault()
     // The emulator exists once the window has read the first output.
@@ -305,9 +317,38 @@ export default renderer('terminal', async (el, rt, view) => {
   const parent = el.parentElement
   const focus = () => (el.isConnected ? input.focus({ preventScroll: true }) : parent?.removeEventListener('focus', focus))
   parent?.addEventListener('focus', focus)
+  // The mouse selects text while its left button is down.
+  let mouse: { x: number; y: number; timer: number } | undefined
+  const select = (type: 'press' | 'drag' | 'release' | 'tick') => {
+    if (!mouse || !emulator) return
+    const scale = devicePixelRatio
+    const { left, top } = el.getBoundingClientRect()
+    const geometry = { cellWidth: widthOfCell() * scale, cellHeight: cellHeight * scale, margin: MARGIN * scale, height: el.clientHeight * scale }
+    if (!emulator.mouse(type, (mouse.x - left) * scale, (mouse.y - top) * scale, geometry)) return
+    all = true
+    draw()
+  }
   el.addEventListener('pointerdown', event => {
     event.preventDefault()
     focus()
+    if (event.button !== 0) return
+    el.setPointerCapture(event.pointerId)
+    clearInterval(mouse?.timer)
+    mouse = { x: event.clientX, y: event.clientY, timer: window.setInterval(() => select('tick'), 30) }
+    select('press')
+  })
+  el.addEventListener('pointermove', event => {
+    if (!mouse) return
+    Object.assign(mouse, { x: event.clientX, y: event.clientY })
+    select('drag')
+  })
+  el.addEventListener('lostpointercapture', () => {
+    if (!mouse) return
+    select('release')
+    clearInterval(mouse.timer)
+    mouse = undefined
+    input.value = emulator?.selected() ?? ''
+    input.select()
   })
   input.addEventListener('focus', () => {
     resize()

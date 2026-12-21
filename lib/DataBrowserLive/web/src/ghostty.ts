@@ -4,6 +4,7 @@
 //
 //     bytes of the output ──▶ Emulator.write ──▶ the grid ──▶ Emulator.draw ──▶ one call for each cell
 //     a key pressed       ──▶ Emulator.key   ──▶ the text to send to the process
+//     the mouse           ──▶ Emulator.mouse ──▶ the selection ──▶ Emulator.selected ──▶ the text to copy
 //
 // The library is the WebAssembly file `ghostty-vt.wasm`, which `npm install` downloads. Its
 // functions are those of the C header `ghostty/vt.h` (https://libghostty.tip.ghostty.org), and a
@@ -16,6 +17,9 @@ export const BOLD = 1, ITALIC = 2, FAINT = 4, INVERSE = 16, INVISIBLE = 32, STRI
 
 /** The place of the cursor in the grid, and whether the process asked for a bar in place of a block. */
 export type Cursor = { x: number; y: number; bar: boolean }
+
+/** Where the cells lie on the canvas, in pixels of the screen: the size of a cell, the space around the cells, and the height of the canvas. */
+export type Geometry = { cellWidth: number; cellHeight: number; margin: number; height: number }
 
 // The functions and the memory of the library, and a view of the memory, which is replaced when the memory grows.
 let lib: any
@@ -88,6 +92,15 @@ export class Emulator {
   cells = make('ghostty_render_state_row_cells_new')
   encoder = make('ghostty_key_encoder_new')
   event = make('ghostty_key_event_new')
+  // What the library remembers of the mouse, such as where a drag started and how many clicks came
+  // in a row, and an event of each type that it takes.
+  gesture = make('ghostty_selection_gesture_new')
+  gestures = {
+    press: make('ghostty_selection_gesture_event_new', 0 /* PRESS */),
+    release: make('ghostty_selection_gesture_event_new', 1 /* RELEASE */),
+    drag: make('ghostty_selection_gesture_event_new', 2 /* DRAG */),
+    tick: make('ghostty_selection_gesture_event_new', 3 /* AUTOSCROLL_TICK */),
+  }
   // The row where the cursor was last drawn.
   cursorRow = -1
 
@@ -114,6 +127,8 @@ export class Emulator {
   /** Release the memory of the emulator. */
   free() {
     answers.delete(this.terminal)
+    for (const event of Object.values(this.gestures)) lib.ghostty_selection_gesture_event_free(event)
+    lib.ghostty_selection_gesture_free(this.gesture, this.terminal)
     lib.ghostty_key_event_free(this.event)
     lib.ghostty_key_encoder_free(this.encoder)
     lib.ghostty_render_state_row_cells_free(this.cells)
@@ -223,12 +238,82 @@ export class Emulator {
   }
 
   /**
+   * Change the selection as the mouse does at the pixel `x`, `y` of the canvas: a `press` starts it,
+   * a `drag` extends it, and a `release` ends it. A second press selects a word, and a third one a
+   * line. Send a `tick` many times a second during a drag: with the mouse above or below the cells,
+   * each one scrolls by a line. The result says whether the selection may have changed.
+   */
+  mouse(type: 'press' | 'drag' | 'release' | 'tick', x: number, y: number, { cellWidth, cellHeight, margin, height }: Geometry): boolean {
+    const event = this.gestures[type]
+    const column = Math.min(Math.max(Math.floor((x - margin) / cellWidth), 0), this.columns - 1)
+    const row = Math.min(Math.max(Math.floor((y - margin) / cellHeight), 0), this.rows - 1)
+    const set = (option: number, at: number) => lib.ghostty_selection_gesture_event_set(event, option, at)
+    if (type === 'tick') {
+      // A GhosttyPointCoordinate.
+      view().setUint16(scratch, column, true)
+      view().setUint32(scratch + 4, row, true)
+      set(10 /* OPT_VIEWPORT */, scratch)
+    } else {
+      // A GhosttyPoint, its tag and its coordinate, and after it the GhosttyGridRef of its cell.
+      view().setUint32(scratch, 1 /* POINT_TAG_VIEWPORT */, true)
+      view().setUint16(scratch + 8, column, true)
+      view().setUint32(scratch + 12, row, true)
+      if (lib.ghostty_terminal_grid_ref(this.terminal, scratch, scratch + 24)) return false
+      set(1 /* OPT_REF */, scratch + 24)
+    }
+    if (type !== 'release') {
+      view().setFloat64(scratch, x, true)
+      view().setFloat64(scratch + 8, y, true)
+      set(2 /* OPT_POSITION */, scratch)
+    }
+    if (type === 'press') {
+      // Presses that follow each other within half a second, on the same cell, count as one more click.
+      view().setFloat64(scratch, cellWidth, true)
+      set(3 /* OPT_REPEAT_DISTANCE */, scratch)
+      view().setBigUint64(scratch, BigInt(Math.round(performance.now() * 1e6)), true)
+      set(4 /* OPT_TIME_NS */, scratch)
+      view().setBigUint64(scratch, 500_000_000n, true)
+      set(5 /* OPT_REPEAT_INTERVAL_NS */, scratch)
+    } else if (type !== 'release') {
+      // A GhosttySelectionGestureGeometry.
+      ;[this.columns, cellWidth, margin, height].forEach((value, index) => view().setUint32(scratch + 4 * index, Math.round(value), true))
+      set(9 /* OPT_GEOMETRY */, scratch)
+    }
+    // The event gives a GhosttySelection, or nothing: after a press, or when a drag is back where it started.
+    const none = lib.ghostty_selection_gesture_event(this.gesture, this.terminal, event, scratch) !== 0
+    if (type === 'release' || (type === 'tick' && none)) return false
+    lib.ghostty_terminal_set(this.terminal, 22 /* OPT_SELECTION */, none ? 0 : scratch)
+    return true
+  }
+
+  /** Select nothing. */
+  deselect() {
+    lib.ghostty_terminal_set(this.terminal, 22 /* OPT_SELECTION */, 0)
+  }
+
+  /** The selected text, in which a line that the terminal wrapped is one line. It is empty without a selection. */
+  selected(): string {
+    if (lib.ghostty_terminal_get(this.terminal, 31 /* DATA_SELECTION */, scratch)) return ''
+    const formatter = make('ghostty_formatter_terminal_new', this.terminal)
+    lib.ghostty_formatter_set(formatter, 4 /* OPT_SELECTION */, scratch)
+    view().setUint8(scratch, 1)
+    lib.ghostty_formatter_set(formatter, 2 /* OPT_UNWRAP */, scratch)
+    const failed = lib.ghostty_formatter_format_alloc(formatter, 0, scratch, scratch + 4)
+    lib.ghostty_formatter_free(formatter)
+    if (failed) return ''
+    const [at, length] = [view().getUint32(scratch, true), view().getUint32(scratch + 4, true)]
+    const text = new TextDecoder().decode(bytes(at, length))
+    lib.ghostty_free(0, at, length)
+    return text
+  }
+
+  /**
    * Go through the rows that changed since the last call, or through every row with `all`.
    * `row(y)` is called for each such row, and then `cell` for each of its cells that has a
-   * character or a background of its own. A color is a number 0xRRGGBB, or -1 for the color
+   * character or a background of its own, or that is selected. A color is a number 0xRRGGBB, or -1 for the color
    * of a cell without one. The result is the cursor, when the screen shows it.
    */
-  draw(all: boolean, row: (y: number) => void, cell: (x: number, y: number, text: string, foreground: number, background: number, style: number) => void): Cursor | undefined {
+  draw(all: boolean, row: (y: number) => void, cell: (x: number, y: number, text: string, foreground: number, background: number, style: number, selected: boolean) => void): Cursor | undefined {
     lib.ghostty_render_state_update(this.state, this.terminal)
     lib.ghostty_render_state_get(this.state, 3 /* DATA_DIRTY */, scratch)
     all ||= view().getUint32(scratch, true) === 2 /* DIRTY_FULL */
@@ -250,13 +335,17 @@ export class Emulator {
       lib.ghostty_render_state_row_get(this.rowIterator, 1 /* ROW_DATA_DIRTY */, scratch)
       if (!all && !view().getUint8(scratch) && y !== this.cursorRow && y !== cursor?.y) continue
       row(y)
+      // A GhosttyRenderStateRowSelection, which starts with its size: the first and the last selected column of the row.
+      view().setUint32(scratch, 8, true)
+      const [from, to] = lib.ghostty_render_state_row_get(this.rowIterator, 4 /* ROW_DATA_SELECTION */, scratch) ? [0, -1] : [view().getUint16(scratch + 4, true), view().getUint16(scratch + 6, true)]
       view().setUint32(scratch, this.cells, true)
       lib.ghostty_render_state_row_get(this.rowIterator, 3 /* ROW_DATA_CELLS */, scratch)
       for (let x = 0; lib.ghostty_render_state_row_cells_next(this.cells); x++) {
         lib.ghostty_render_state_row_cells_get(this.cells, 3 /* CELLS_DATA_GRAPHEMES_LEN */, scratch)
         const length = view().getUint32(scratch, true)
         const background = color(5 /* CELLS_DATA_BG_COLOR */, scratch)
-        if (!length && background < 0) continue
+        const selected = x >= from && x <= to
+        if (!length && background < 0 && !selected) continue
         // A GhosttyStyle, whose flags are at the byte 12.
         lib.ghostty_render_state_row_cells_get(this.cells, 2 /* CELLS_DATA_STYLE */, scratch + 16)
         const style = view().getUint16(scratch + 28, true)
@@ -266,7 +355,7 @@ export class Emulator {
         lib.ghostty_render_state_row_cells_get(this.cells, 4 /* CELLS_DATA_GRAPHEMES_BUF */, scratch + 32)
         let text = ''
         for (let index = 0; index < Math.min(length, 16); index++) text += String.fromCodePoint(view().getUint32(scratch + 48 + 4 * index, true))
-        cell(x, y, text, color(6 /* CELLS_DATA_FG_COLOR */, scratch + 4), background, style)
+        cell(x, y, text, color(6 /* CELLS_DATA_FG_COLOR */, scratch + 4), background, style, selected)
       }
     }
     lib.ghostty_render_state_clean(this.state)

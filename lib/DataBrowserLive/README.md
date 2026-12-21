@@ -242,6 +242,10 @@ A window that shows a terminal starts from a snapshot of the screen and the scro
 MiB, which the desktop app keeps, then reads the bytes that the process prints. In a terminal, the keys of the
 table above run their commands, and every other key goes to the process. So does Ctrl with a key
 and without Alt, as Ctrl+C and Ctrl+Z, also on Linux and Windows, where Ctrl+Z undoes elsewhere.
+Cmd+Delete deletes to the start of the line.
+
+Drag across a terminal or a REPL to select text, double-click to select a word, and triple-click to
+select a line. Cmd+C copies the selected text, and Cmd+V pastes.
 
 `terminal.new` opens a new terminal, which runs the shell of the user in the folder of the
 workspace. Closing the last window of a terminal stops it, and a shell that exits, as after Ctrl+D,
@@ -251,7 +255,8 @@ the window of a terminal `terminal/<id>`.
 
 `repl.new` opens a new REPL of the workspace: the Julia REPL, which the Julia host runs in the
 process of the workspace. Its window is a terminal window, named `repl/<id>` in the layout, and
-closing its last window stops the REPL.
+closing its last window stops the REPL. Every REPL has the same variables, and each one shows only
+the results of what you type in it.
 
 ## Test
 
