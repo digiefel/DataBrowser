@@ -38,7 +38,7 @@ DataBrowserCore, DataBrowserRecipes and DataBrowserPlots. `scripts/packages_to_t
 them from the changed files:
 
 ```sh
-git diff --name-only grafico | julia scripts/packages_to_test.jl
+git diff --name-only main | julia scripts/packages_to_test.jl
 ```
 
 Each package tests the standard way:
