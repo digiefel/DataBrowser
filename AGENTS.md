@@ -188,7 +188,7 @@ or the benchmark does not measure it. If it takes too long to run for each commi
 
 **Gains must carry over to real projects.** Check them on a real project as well as in the
 benchmark. Ask the user which project to use, unless they already said so for this task. Run the
-check in that project's own folder, through Kaimon in the user's session, never on a stand-in.
+check in that project's own folder, through julia-mcp in the user's session, never on a stand-in.
 
 ## Work style
 
