@@ -1,5 +1,6 @@
-// The display `table`: a table, of the rows and the columns on screen, or an array as a grid of its
-// elements, of the ones on screen. A person selects rows of a table (see rows.ts).
+// The display of a TableView: a table, of the rows and the columns on screen, or an array as a grid
+// of its elements, of the ones on screen. The host casts any other value to a table. A user selects
+// rows of a table (see rows.ts).
 
 import './table.css'
 import { display, element, type Value } from './data'
@@ -85,9 +86,7 @@ function grid(
   return draw
 }
 
-display('table', {
-  fits: probe => probe.kind === 'table' || probe.kind === 'array',
-  as: probe => (probe.kind === 'table' || probe.kind === 'array' ? undefined : 'table'),
+display('TableView', {
   draw(body, value) {
     const { probe, read } = value
     if (probe.kind === 'table') {

@@ -62,11 +62,8 @@ export AbstractProject,
     AbstractView,
     kind,
     output,
+    AbstractDataView,
     ViewInput,
-    SelectedItems,
-    FixedItems,
-    Link,
-    Computed,
     ViewOutput,
     SelectionOutput
 

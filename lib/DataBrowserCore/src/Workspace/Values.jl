@@ -17,8 +17,8 @@
 # The methods of `kindof` and of `part` below take the kind and the part from the type of the value.
 #
 # Each field of a structure, each column of a table and each element of an array is again a value,
-# which a *path* reaches: `part(value; path=["points", "x"], ranges=[1:100])` gives the first 100
-# elements of the column `x` of the field `points`.
+# which an address reaches by its name: the address of a value followed by `/points/x` reaches the
+# column `x` of the field `points` (see `field`).
 #
 # A read can ask for a value as another kind, with `as`. `cast` then gives the value of that kind,
 # and the read gives a part of it: `part(Dict("gap" => 2.5); as="table")` gives a table with the
@@ -63,17 +63,13 @@ field(x, ::Val{:structure}, name) = getfield(x, Symbol(name))
 field(x, _, name) = error("A value of the type $(typeof(x)) has no part '$name'")
 
 """
-    part(value; path=[], mime=nothing, as=nothing, asked...) -> NamedTuple
+    part(value; mime=nothing, as=nothing, asked...) -> NamedTuple
 
 Internal. The part of `value` that `asked` names, as [`read`](@ref read(::Workspace, ::AbstractString)) returns it for the value
-at an address: `path` leads from `value` to the value to read, `as` names the kind to cast it to,
-and `mime` asks for a representation in place of a part. `type` and `representations` always
-describe the value before the cast.
+at an address: `as` names the kind to cast it to, and `mime` asks for a representation in place of a
+part. `type` and `representations` always describe the value before the cast.
 """
-function part(value; path=(), mime=nothing, as=nothing, asked...)
-    for name in path
-        value = field(value, name)
-    end
+function part(value; mime=nothing, as=nothing, asked...)
     common = (; type=printed(typeof(value)), representations=[x for x in REPRESENTATIONS if showable(x, value)])
     if mime === nothing
         kind = kindof(value)
@@ -82,8 +78,14 @@ function part(value; path=(), mime=nothing, as=nothing, asked...)
         return merge(part(value, Val(kind); asked...), common)
     end
     mime in common.representations || error("A value of the type $(typeof(value)) has no representation '$mime'")
-    bytes = sprint(io -> show(io, MIME(mime), value); context=(:limit => true, :displaysize => (60, 160)))
-    return merge((; kind=:representation, mime, bytes=Vector{UInt8}(bytes)), common)
+    return merge((; kind=:representation, mime, bytes=Vector{UInt8}(represented(value, mime))), common)
+end
+
+# What `show` writes for `value` and the MIME type `mime`, cut to one screen for `text/plain`, as
+# the REPL prints it.
+function represented(value, mime::AbstractString)::String
+    showable(mime, value) || error("A value of the type $(printed(typeof(value))) has no representation '$mime'")
+    return sprint(io -> show(io, MIME(mime), value); context=(:limit => true, :displaysize => (60, 160)))
 end
 
 DataBrowserAPI.cast(to::Val, x) = casted(to, Val(kindof(x)), x)

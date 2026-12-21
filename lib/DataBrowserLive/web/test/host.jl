@@ -40,8 +40,8 @@ files = sort(filter(x -> endswith(x, ".csv"), items(workspace)))
 # The tree shows every item under its groups, and the table and the plot show the items selected
 # in it.
 tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
-visualize!(workspace, MetadataTable(; items=selection(tree)); id="table")
-visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
+visualize!(workspace, MetadataTable(; items="view/tree/selection"); id="table")
+visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
 
 server = serve(workspace)
 # The checks read the address of the runtime interface from this line.

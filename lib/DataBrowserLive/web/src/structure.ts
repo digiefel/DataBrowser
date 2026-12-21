@@ -1,17 +1,16 @@
-// The display `structure`: the fields of a structure, one line for each. A field that holds more
-// than a short value opens to that value, under its line, and the state `expanded` of the view keeps
-// which fields are open.
+// The display of a StructureView: the fields of a structure, one line for each. A field that holds
+// more than a short value opens to that value, under its line, through the data view that the host
+// chose for it: the field is an entry of its own, at the address of the output followed by the name
+// of the field. The state `expanded` of the data view of the item keeps which fields are open.
 // TODO: the fields after the first FIELDS.
 
 import { display, element } from './data'
+import { at } from './runtime'
 
 const FIELDS = 200 // the number of fields shown
 
-display('structure', {
-  // Every value that no other display fits.
-  fits: () => true,
-  as: probe => (probe.kind === 'structure' ? undefined : 'structure'),
-  draw(body, { path, read, view }) {
+display('StructureView', {
+  draw(body, { address, key: parent, read, view }) {
     const list = element('div', 'value-fields')
     body.replaceChildren(list)
     const open = new Map<string, () => Promise<unknown>>()
@@ -26,7 +25,7 @@ display('structure', {
         ...reply.fields.map(field => {
           const line = element('div', 'value-field')
           const inside = element('div', 'value-inside')
-          const key = [...path, field.name].join('/')
+          const key = [...parent, field.name].join('/')
           const short = field.value != null || field.kind === 'scalar'
           const twisty = element('button', 'value-twisty', short ? '' : '▸')
           const toggle = async (show: boolean) => {
@@ -36,7 +35,7 @@ display('structure', {
             if (!show) return inside.replaceChildren()
             const below = element('div', 'value-body')
             inside.replaceChildren(below)
-            const redraw = () => view.inside(below, [...path, field.name])
+            const redraw = () => view.inside(below, at(address, field.name), [...parent, field.name])
             open.set(key, redraw)
             await redraw()
           }
@@ -44,11 +43,11 @@ display('structure', {
           line.append(twisty, element('span', 'value-name', field.name), element('span', short ? 'value-short' : 'value-summary', short ? String(field.value ?? '') : field.summary))
           if (!short) {
             line.onclick = () => {
-              const before = view.expanded()
-              view.setExpanded(before.includes(key) ? before.filter(other => other !== key) : [...before, key])
+              const before = view.expanded(parent[0])
+              view.setExpanded(parent[0], before.includes(key) ? before.filter(other => other !== key) : [...before, key])
               toggle(!before.includes(key))
             }
-            if (view.expanded().includes(key)) toggle(true)
+            if (view.expanded(parent[0]).includes(key)) toggle(true)
           }
           const entry = element('div', 'value-entry')
           entry.append(line, inside)

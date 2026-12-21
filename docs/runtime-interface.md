@@ -72,7 +72,7 @@ diagram writes each map as JSON.
                                                          now, and again at each new revision
     {"op":"unsubscribe","id":1}                       ─▶
     {"op":"read","id":2,"address":A,
-     "part":{"path":[...],"rows":[first,last],...}}   ─▶
+     "part":{"rows":[first,last],...}}                ─▶
                                                       ◀─ 2: {"kind":K,"revision":N,"working":B,...}
     {"op":"write","id":4,"address":A,"value":V}       ─▶
                                                       ◀─ 4: {}
@@ -127,14 +127,14 @@ wrote. The reply names the *kind* of the value in `kind`, and the kind says what
 
 | `kind` | The value is | The request names | The reply holds |
 | --- | --- | --- | --- |
-| `table` | a Tables.jl table, such as a `DataFrame` | `rows`, a range, and `columns`, a list of names | `table`; `total`, the number of rows of the table; `columns`, the names of all its columns |
+| `table` | a Tables.jl table, such as a `DataFrame` that is the data of an item, or a list of the workspace, such as `errors` | for data, `rows`; for a list, `range`, the positions of its entries; and `columns`, a list of names | `table`; `total`, the number of rows or entries; `columns`, the names of all its columns |
 | `array` | any other array | `ranges`, a range for each dimension, where null is the whole dimension | `values` and `shape`; `ranges`, the ranges read; `size`, the size of the array |
 | `text` | a string | `range`, a range of bytes | `text`, the characters that start in the range; `range`, the bytes that they take; `total`, the number of bytes |
 | `bytes` | a vector of bytes | `range` | `bytes`; `range`; `total` |
 | `scalar` | a number, a symbol, a character, `nothing` or `missing` | nothing | `value` |
 | `structure` | anything else, such as a struct or a dictionary | `fields`, a range | `fields`, a list with the `name`, the `kind`, the `summary` (the name of the type, after the size for an array) and, for a scalar or a short text, the `value` of each field; `total`, the number of fields |
-| `items` | the items of an input | `rows`, `columns` and `sort`, a list of entries | `table`, with one row for each item; `total` |
-| `views` | the views of the workspace | `rows` and `columns` | `table`, with one row for each view; `total` |
+| `items` | the items of an input | `range`, the positions of the items, and `columns` | `table`, with one entry for each item; `total`, the number of items |
+| `views` | the views of the workspace | `range` and `columns` | `table`, with one entry for each view; `total` |
 | `representation` | any value, in a request with `mime` | `mime`, a MIME type | `mime`; `bytes`, what `show` writes for that MIME type |
 
 `part` is an open map. It holds:
@@ -143,9 +143,6 @@ wrote. The reply names the *kind* of the value in `kind`, and the kind says what
   from `first`, counted from 0, up to the entry before `last`. A range `[first, last, step]` takes
   one entry in every `step`, which reads an array at a reduced resolution. Without a range, the
   reply holds the whole value.
-- `path`, a list of names that leads from the value at the address to the value to read. A name
-  is a field of a structure, a key of a dictionary, a column of a table, or the number of an
-  element of an array, counted from 1.
 
 The reply holds `revision`, the revision that the part shows, and `working`, which is true when a
 later value is on its way. The reply of a value also holds `type`, the name of its Julia type,
@@ -171,42 +168,56 @@ Two other fields are binary too:
 A read takes the time of the part that it returns, whatever the size of the value. The docstring
 of `read` in [the API reference](api.md) lists the exceptions.
 
-#### The data of an item
+#### An address continues into its value
 
-The data of an item is reached through an input that holds the item, with a `path` that starts
-with the id of the item and the name `data`. The names that follow lead into the data:
+After the address of an item, of an output, of a state or of an input, each word of the address
+names a part of the value, as the path of a file continues into a folder: the name of a field of a
+structure, the text of a key of a dictionary, the name of a column of a table, or the number of an
+element of an array. An input continues by the id of one of its items. A word that holds `/` or `%`
+writes them as `%2F` and `%25`. A read of such an address gives that piece alone, and a
+subscription to it wakes only when the piece changes:
 
 ```text
-    {"op":"read","id":7,"address":"view/data/input/items",
-     "part":{"path":["map 3","data"],"ranges":[[0,30],[0,8]]}}       ─▶
+    {"op":"read","address":"view/tree/output"}                  the whole output, a structure
+    {"op":"read","address":"view/tree/output/total"}            one field of it, a scalar
+    {"op":"read","address":"view/plot/state/limits/1"}          one element of a state
+```
+
+#### The data of an item
+
+The address `item/<id>` holds the item with that id, and continues into its `data`, its
+`metadata` and its `subitems`. The words after `data` lead into the data:
+
+```text
+    {"op":"read","id":7,"address":"item/map%203/data",
+     "part":{"ranges":[[0,30],[0,8]]}}                               ─▶
                                                       ◀─ 7: {"kind":"array","type":"Matrix{Float64}",
                                                           "size":[4000,3000],"ranges":[[0,30],[0,8]],"shape":[30,8],
                                                           "values":<binary>,"revision":12,"working":false,...}
 ```
 
 The data is that of the latest version of the item, which is the result of `read` or of the last
-`process` method. The name `metadata` in place of `data` reads the metadata of the item. The host
-never waits for the data: while the item is computed, or read from its store, the reply holds
-`missing` as a scalar with `working` true, and the input gets a new revision when the data is
-there.
+`process` method. The host never waits for the data: while the item is computed, or read from its
+store, the reply holds `missing` as a scalar with `working` true, and the address gets a new
+revision when the data is there. A subscriber of `item/<id>` gets a new revision each time the item
+changes.
 
 With the field `as`, such as `"as":"table"`, the host first casts the value to that kind, and then
 gives the part asked for (see [Showing data as another kind](views.md#Showing-data-as-another-kind)).
 `type` and `representations` still describe the value itself. The host replies with an error when it
 cannot cast the value.
 
-The name `subitems` in place of `data` reads the subitems of the item, whose parts of the data a
-window highlights. The reply has the kind `subitems`, and holds `subitems`, one entry for each
-subitem: its `id`, and its `indices`, which hold for each dimension of the data the positions of
-the subitem, as a list of ranges `[first, last, step]` that are sorted and do not overlap. A
-subitem is made by the output of a view when a user selects a part of the data (see
-[Writing](#Writing)), or by a script, as `workspace["peak"] = view(item, 3:5, :)` in Julia. The
-read takes the time of the number of subitems and of their ranges, whatever the size of the data.
-When the subitems of an item change, every input that holds the item gets a new revision, so a
-client reads again:
+The address `item/<id>/subitems` gives the subitems of the item, whose parts of the data a window
+highlights. The reply has the kind `subitems`, and holds `subitems`, one entry for each subitem: its
+`id`, and its `indices`, which hold for each dimension of the data the positions of the subitem, as
+a list of ranges `[first, last, step]` that are sorted and do not overlap. A subitem is made by the
+output of a view when a user selects a part of the data (see [Writing](#Writing)), or by a script,
+as `workspace["peak"] = view(item, 3:5, :)` in Julia. The read takes the time of the number of
+subitems and of their ranges, whatever the size of the data. A change of the subitems of an item is
+a change of the item, so a client that subscribes to `item/<id>` reads again:
 
 ```text
-    {"op":"read","id":8,"address":"view/other/input/items","part":{"path":["a.csv","subitems"]}}   ─▶
+    {"op":"read","id":8,"address":"item/a.csv/subitems"}   ─▶
                                 ◀─ 8: {"kind":"subitems","revision":14,"working":false,
                                     "subitems":[{"id":"view/data/selection/a.csv","indices":[[[2,5,1]],[[0,2,1]]]}]}
 ```
@@ -218,7 +229,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 
 | Address | `kind` | The value |
 | --- | --- | --- |
-| `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address; `follows`, the same from the name of each input that follows a selection to the id of that selection; and `selects`, the same from the name of each output that holds a selection to an object with its `id` and with `of`, what it holds: `items`, or `parts` of their data |
+| `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address; `follows`, the same from the name of each input that follows a value to the id of the selection or item that it follows, or to the address of another value, such as the output of a view; and `selects`, the same from the name of each output that holds a selection to an object with its `id` and with `of`, what it holds: `items`, or `parts` of their data |
 | `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.MakieView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
 | `layout` | `text` | the layout as JSON text; a scalar null before the first write |
 | `config` | `text` | the settings of the project as JSON text, such as `{"cache_memory_limit":"1 GB","store_write_interval":"0.5 s"}`; a `write` takes the settings to change |
@@ -226,15 +237,17 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
 | `errors` | `table` | one row for each computation that failed, ordered by `id`, the item that it gives or the source item that it reads; the other columns are `call`, `read`, `process` or `evaluate`; `summary`, the error: the second line of the message, after the line that names the call, as in `Failed to read a.csv from DirectorySource("data")`; and `message`, with the stack trace |
 | `timeline` | `table` | one row for each second of the last 10 minutes, oldest first: what the engine did in it. `time` is the end of the second, counted from the opening of the workspace; `reads` and `processes` count the reads and the calls of `process` that ended; `workers` is the number of workers that ran a job, on average; `bookkeeper` the seconds of work of the bookkeeper, and `pass` its longest pass; `gc` the seconds of the garbage collector; `queued`, `given` and `unwritten` the longest queues: computations ready to run, jobs at the workers, and results that wait for their stores; `gap` the longest time in which work remained and the items were not published. The other columns are described in `Timeline.jl` |
-| `inbox` | `items` | one row for each source item whose read has given no result yet, in the order of the source, with the columns of the items of a tree view; the read takes `rows` and `columns` |
-| `failed` | `items` | one row for each source item whose read failed, in the same form |
+| `inbox` | `items` | one entry for each source item whose read has given no result yet, in the order of the source, with the columns of the items of a tree view; the read takes `range` and `columns` |
+| `failed` | `items` | one entry for each source item whose read failed, in the same form |
 | `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key`; `number`, whether its values are numbers; and `range`, whether Julia reads them from text and compares them, as numbers and dates |
 | a view, such as `view/metadata` | `view` | `view`, the view as `databrowser.toml` keeps it: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
 | an input, such as `view/metadata/input/items` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the output of a view, such as `view/tree/output` | `output` | `output`, what the view shows, whose tables `tables` lists as for any reply. See [The output of a view](#The-output-of-a-view) |
-| an input with a `path` | the kind of the value that the path reaches | an item, its data, its metadata, or its subitems, as the kind `subitems` |
-| an input with a `path` that starts with the id of an item that failed | `failure` | `message`, the text of the error |
+| an item, such as `item/a.csv` | `structure` | `data` and `metadata` of the latest version of the item |
+| the data of an item, such as `item/a.csv/data`, or a piece of it | the kind of the data | a part of the data; for an item that failed, the kind `failure`, with `message`, the text of the error |
+| the subitems of an item, such as `item/a.csv/subitems` | `subitems` | one entry for each subitem |
+| a piece of a value, such as `view/tree/output/total` | the kind of the piece | the piece |
 | an output that holds a selection | `array` or `structure` | the ids of the selected items, as an array, or for parts, one field for each item with the indices of its part; empty when nothing is selected |
 | any other output, or a state | the kind of what was written | a scalar null for an output that was never written |
 | the label of a view, such as `view/tree/label` | `text` | the label |
@@ -248,7 +261,7 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
     kind      tree
     inputs    {}
     outputs   {"selection":"view/tree/selection"}
-    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","first":"view/tree/state/first","count":"view/tree/state/count","columns":"view/tree/state/columns","group":"view/tree/state/group","groupby":"view/tree/state/groupby","sort":"view/tree/state/sort","filter":"view/tree/state/filter","search":"view/tree/state/search","collapsed":"view/tree/state/collapsed"}
+    state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","range":"view/tree/state/range","columns":"view/tree/state/columns","group":"view/tree/state/group","groupby":"view/tree/state/groupby","sort":"view/tree/state/sort","filter":"view/tree/state/filter","search":"view/tree/state/search","collapsed":"view/tree/state/collapsed"}
     follows   {}
     selects   {"selection":{"id":"view/tree/selection","of":"items"}}
 ```
@@ -260,15 +273,15 @@ A read of `view/<id>/output` gives what the view shows, as `output(workspace, vi
 the part on screen, for this read alone. Each other state, such as the sort, has the value written last:
 
 ```text
-    {"op":"read","id":9,"address":"view/tree/output","part":{"first":101,"count":50}}   ─▶
+    {"op":"read","id":9,"address":"view/tree/output","part":{"range":[100,150]}}   ─▶
                               ◀─ 9: {"kind":"output",
-                                  "output":{"first":101,"total":4210,"items":<Arrow IPC stream>},"tables":[["output","items"]],...}
+                                  "output":{"total":4210,"items":<Arrow IPC stream>},"tables":[["output","items"]],...}
 ```
 
 | `kind` of the view | The output |
 | --- | --- |
-| `tree` | `first`; `total`, the number of items that the tree shows; and the table `items`, one row for each item from `first` on, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`. With `group`, the id of a group, the items are its members |
-| `metadata` | `first`; `total`, the number of items; `names`, the names of all the columns; and the table `cells`, one row for each item from `first` on, with the columns asked for in `columns` |
+| `tree` | `total`, the number of items that the tree shows, and the table `items`, one row for each item in `range`, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`. With `group`, the id of a group, the items are its members |
+| `metadata` | `total`, the number of items; `names`, the names of all the columns; and the table `cells`, one row for each item in `range`, with the columns asked for in `columns` |
 
 The read fails when the view has no state of a name in the request. The address gets a new revision when the items of
 an input of the view change, or any item for a view without inputs, and when a state of the view is written.
@@ -277,8 +290,8 @@ an input of the view change, or any item for a view without inputs, and when a s
 
 A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its default name again, such as `Plot`. A write to a file of the project, such as `file/plots/plot.jl`, saves the text as the file, and makes its folder when needed. The
 host sends no reply, and the subscribers of the address get the new revision. `value` is any JSON
-value. A state takes it made into the type of its field in Julia, such as a number for
-`first`, or the text of a SQL `ORDER BY` for the state `sort`, such as `"pulse DESC, label"`, and a SQL condition for the state `filter`, such as
+value. A state takes it made into the type of its field in Julia, such as a range `[first, last]` for
+`range`, or the text of a SQL `ORDER BY` for the state `sort`, such as `"pulse DESC, label"`, and a SQL condition for the state `filter`, such as
 `"pulse >= 2 AND contains(wafer, 'w1')"`. A
 list of pairs in Julia is a list of lists of two values in JSON, and a struct is an object with a member for each
 field.
@@ -399,14 +412,14 @@ A client adds a view to the workspace, as `visualize!` does in Julia, and remove
 
 | `name` | `address` | What the host does | `result` |
 | --- | --- | --- | --- |
-| `view.add` | `views` | adds a view of the type `type`, one of those that `viewtypes` lists, made by its keyword constructor with no arguments. With `selection`, the id of a selection, each input that has no items by default follows it, and a view that selects items shares it, unless it is a selection of parts | `{"id": ID}`, the id of the new view: its kind and a number, such as `makie1` |
-| `view.add` | `views` | adds the view `view`, in the form that a read of `view/<id>` gives, with its label and values, under the id `id`, or under a new id without it | `{"id": ID}` |
+| `view.add` | `views` | adds a view of the type `type`, one of those that `viewtypes` lists, made by its keyword constructor with no arguments. With `selection`, the id of a selection, each input that has no items by default follows it, and a view that selects items shares it, unless it is a selection of parts. The view gets the id `id`, which the client chooses; if a view has that id already, the request fails, unless `replace` is true | `{"id": ID}` |
+| `view.add` | `views` | adds the view `view`, in the form that a read of `view/<id>` gives, with its label and values, under the id `id`, with `replace` as above | `{"id": ID}` |
 | `view.remove` | `view/<id>` | removes the view `id`, with its values | the view as a read of `view/<id>` gave it |
 | `viewtype.describe` | `viewtypes` | adds the view type `type`, which has no Julia code, as `describe_view!` does: `state` gives the starting value of each state by its name, and `kind` the kind of its views, which is `type` when not given. `viewtypes` lists it from then on, and `view.add` adds views of it | `{"type": TYPE}` |
 
 ```text
     {"op":"request","id":5,"address":"views",
-     "name":"view.add","arguments":{"type":"DataBrowserPlots.MakieView",
+     "name":"view.add","arguments":{"type":"DataBrowserPlots.MakieView","id":"makie1",
                                    "selection":"view/tree/selection"}}  ─▶
                                                       ◀─ 5: {"result":{"id":"makie1"}}
 ```
@@ -540,7 +553,7 @@ type Renderer = (el: HTMLElement, rt: Runtime, view: View) => void
 | Function | What it does |
 | --- | --- |
 | `rt.subscribe(address, f, window)` | calls `f(revision)` with the current revision of `address`, and again at each new revision. `f` gets the latest revision only, and the runtime client waits for a call of `f` to end before the next call. `rt.subscribe` returns a function that ends the calls. With `window`, `{ id, part }`, the subscription opens a window of this client in the host, such as a [plot window](#Plot-windows), and its end closes it. |
-| `rt.read(address, part, window)` | sends a read and returns a promise of the reply. `part` holds the fields of the request that name the part, such as `{ rows, columns }` or `{ path, ranges }`. In the reply, `kind` says which fields it has; `table` is an Arrow table, `values` an array and `bytes` a `Uint8Array`. A read that fails rejects the promise. With `window`, the id of a window, the read reaches that window. |
+| `rt.read(address, part, window)` | sends a read and returns a promise of the reply. `part` holds the fields of the request that name the part, such as `{ rows, columns }` or `{ ranges }`. In the reply, `kind` says which fields it has; `table` is an Arrow table, `values` an array and `bytes` a `Uint8Array`. A read that fails rejects the promise. With `window`, the id of a window, the read reaches that window. |
 | `rt.write(address, value, window)` | sends a write, and returns at once. With `window`, the write reaches that window. |
 | `rt.request(address, name, arguments)` | sends a request and returns a promise of its result. A request that fails rejects the promise. |
 
@@ -569,14 +582,14 @@ whose kind has no renderer shows the name of its kind in its window.
 ### The metadata table renderer
 
 `lib/DataBrowserLive/web/src/metadata.ts` draws the kind `metadata`, which is declared in Julia with the
-input `items`, the output `selection`, and states such as `first`, `order` and `sort`. The
+input `items`, the output `selection`, and states such as `range`, `order` and `sort`. The
 renderer holds only the rows and the columns on screen, so a table of any size costs the same.
 It uses each part of the view in one place:
 
 ```text
     view.output ───────────── rt.subscribe ────────▶ draw, at each new revision
                               output, the items on screen
-    view.state.first ──────── rt.read, once ───────▶ where to start
+    view.state.range ──────── rt.read, once ───────▶ where to start
     each other state ──────── rt.subscribe, ───────▶ which columns to show, where, how wide,
                               rt.read                and sorted by which ones
     view.outputs.selection ── rt.subscribe, ───────▶ which rows to mark as selected
@@ -628,42 +641,56 @@ When a window closes, the client ends the subscriptions that its renderer made t
 
 ### Showing the data of items
 
-`lib/DataBrowserLive/web/src/data.ts` draws the views that show the data of each item of the input `items`,
-whatever its type. It draws one section for each item, with its label and the type of its data. A
-*display*, a way to show one value, draws the data below them:
+A *data view*, such as a `TableView`, shows the data of each item of its input `items`, whatever
+its type. In Julia, a data view is a type whose `output(value, view)` turns one value into what a
+client draws. A `SmartView` is a data view that routes each value to another one: the data view that
+the user chose for the type of the value, kept in its state `views`, or else the one that
+`AbstractDataView(value)` gives. Every data view has the kind `data`. Its output lists the items, and
+continues by the id of an item into what the view shows of its data:
 
-| Display | View type | What it shows | What it reads |
-| --- | --- | --- | --- |
-| `table` | `TableView` | a table, or a grid of the first two dimensions of an array | the rows and columns, or the elements, on screen |
-| `image` | `ImageView` | the PNG or SVG image of the value, or an array with one pixel for each element | the image, or the elements of the array, with a step when it has more than 1024 in a dimension |
-| `text` | `TextView` | a text, bytes in hexadecimal, a single value, or what the REPL prints | the text in pieces as it scrolls, the first bytes, or the text of the REPL |
-| `page` | `PageView` | the HTML page of the value, in a sandboxed frame | the page |
-| `structure` | `StructureView` | one line for each field, which opens to show the value of the field | the first 200 fields, and the value under each open field with a longer `path` |
+| Address | The value |
+| --- | --- |
+| `view/{view}/output` | `total`, the number of items, and `items`, the id and label of each item in the state `range` |
+| `view/{view}/output/{item}` | the output of the data view that shows the data of the item, read in parts |
 
-`data.ts` first reads `{ path: [id, 'data'], rows: [0, 0], ranges: [[0, 0]], range: [0, 0], fields: [0, 0] }`,
-a part with no entries, to learn the kind of the data. The function `as` of a display gives the kind
-to cast the value to, if any. Every read of the display then asks for that kind.
+A read of `view/{view}/output/{item}` gives, beside the part, `shown`: `view`, the name of the data
+view that shows the value; `type`, the type of the value; `views`, the data views that a `SmartView`
+can choose for the value; `itself`, whether the output is the data itself; and `state`, the data view
+with the value of each of its states.
 
-A new display needs one call of the function `display`. This one shows any value as JSON:
+`lib/DataBrowserLive/web/src/data.ts` is the renderer of the kind `data`. It draws one section for
+each item, with its label and the type of its data. Each section subscribes to the address of its
+item, which gets a new revision only when the item or its data view changes. A *display*, the client
+part of one data view, draws the output below them:
+
+| Display | What it shows | What it reads |
+| --- | --- | --- |
+| `TableView` | a table, or a grid of the first two dimensions of an array | the rows and columns, or the elements, on screen |
+| `ImageView` | the PNG or SVG image of the value, or an array with one pixel for each element | the image, or the elements of the array, with a step when it has more than 1024 in a dimension |
+| `TextView` | a text, bytes in hexadecimal, or a single value | the text in pieces as it scrolls, or the first bytes |
+| `PageView` | the HTML page of the value, in a sandboxed frame | the page |
+| `StructureView` | one line for each field, which opens to show the value of the field | the first 200 fields, and each open field, at the address of the item followed by the name of the field |
+
+`data.ts` first reads the output with a part that has no entries, to learn its kind and size. A new
+display needs one call of the function `display`, with the name of its data view. This one draws
+the output of a data view `JSONView` as JSON:
 
 ```ts
 import { display, element } from './data'
 import { whole } from './runtime'
 
-display('json', {
-  fits: () => false,
+display('JSONView', {
   draw: (body, { read }) => async () => body.replaceChildren(element('pre', '', JSON.stringify(whole(await read({}))))),
 })
 ```
 
-`draw` returns the function that draws the value again after a new revision. The call also adds a
-renderer for the views of the kind `json`, and adds `json` to the displays offered by a `SmartView`.
-For each value, a `SmartView` (`smart.ts`) uses the display that the user chose for its type, from
-the state `views`. Otherwise, it uses a display whose `fits` returns true for the value. When
-several do, it uses the one added last, so `main.ts` imports `structure`, which fits every value,
-before the other displays.
+`draw` returns the function that draws the value again after a new revision. In a `SmartView`,
+the title of each item has a button that picks another data view among `views`, or "Automatic". The
+choice is a write to the piece of the state `views` for the type of the value, such as
+`view/data/state/views/Matrix%7BFloat64%7D`, and `null` removes it.
 
-The state `expanded` holds the paths of the open fields.
+The state `expanded` of a `StructureView` holds the keys of the open fields. In a `SmartView`, it is
+part of the data view that the state `views` keeps for the type of the value.
 
 `rows.ts` selects rows. A user selects the rows of a table with the mouse, and the view writes
 them to its output `selection` once, at the release of the mouse: `{"a.csv":[[3,4,5],":"]}` for rows
@@ -671,7 +698,7 @@ them to its output `selection` once, at the release of the mouse: `{"a.csv":[[3,
 view without this output selects no rows, and neither does a table that is a cast of the data or a
 field of it. In each table and grid that shows the data of an item, the view also tints the cells of
 the subitems of the item: those that a view selected, in this window or another one, and those that
-a script made. It reads `[id, "subitems"]` once for each revision of the input, and looks up the
+a script made. It reads `item/<id>/subitems` once for each revision of the entry, and looks up the
 cells on screen in the ranges of each subitem.
 
 ### Connections that close

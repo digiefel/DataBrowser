@@ -2,10 +2,8 @@
 Supertype for views. A *view* is a declaration of something that a client can show, such as a
 table: a struct whose fields give its inputs, its outputs and its state.
 
-- A field of type [`ViewInput`](@ref) is an *input*. The field holds where the value of the input
-  comes from: [`SelectedItems`](@ref), the items selected in another view, [`FixedItems`](@ref), a
-  [`Link`](@ref) to an output of another view, or [`Computed`](@ref), the result of a function of
-  these.
+- A field of type [`ViewInput`](@ref) is an *input*. It takes the address of the value that it
+  follows, such as a selection or the output of another view, or a list of items, which it keeps.
 - A field of type [`SelectionOutput`](@ref) is an *output* that holds what is selected in the view.
 - A field of type [`ViewOutput`](@ref) is an output that holds any other value that the view
   writes, such as the range that a person draws in a plot.
@@ -40,18 +38,22 @@ kind(view::AbstractView)::Symbol = kind(typeof(view))
 
 """
     label(view::AbstractView) -> String
+    label(view::AbstractDataView) -> String
 
 The name that a client shows for `view` until a person names it, such as in the title of its
 window. `view` holds the current value of each state, so the name can follow what the view
 shows, as a plot view shows the name of its plot. The default is the kind of the view as a word,
-such as `"Table"` for the kind `:table`. A view type defines a method for a better name.
+such as `"Table"` for the kind `:table`, and for a data view, the name of its type without `View`,
+such as `"Table"` for `TableView`. A view type defines a method for a better name.
 """
 label(view::AbstractView)::String = uppercasefirst(String(kind(view)))
 
 """
     output(workspace, view::AbstractView)
+    output(value, view::AbstractDataView)
 
-What `view` shows, its *output*, computed from the items of `workspace`. A view type that shows
+What `view` shows, its *output*: for a view of the workspace, computed from the items of
+`workspace`, and for a data view, from one value (see [`AbstractDataView`](@ref)). A view type that shows
 items of the workspace defines a method, such as a list of the items whose id contains a text:
 
 ```julia
@@ -63,89 +65,116 @@ DataBrowserAPI.output(workspace, view::Matching) = filter(x -> occursin(view.tex
 
 The fields of `view` hold the values of its states, so the method takes no other arguments. The
 workspace computes the output as a computation, keeps the result, and computes it again when the
-items or the states change. A client reads it at the address `view/<id>/output`.
+items or the states change. A client reads it at the address `view/<id>/output`, and a piece of it
+at the address that continues into it, such as `view/<id>/output/total` for the field `total` of a
+named tuple.
 """
 function output end
 
 """
-Supertype for where the value of an input of a view comes from: [`SelectedItems`](@ref),
-[`FixedItems`](@ref), [`Link`](@ref) or [`Computed`](@ref). The value of an input is a list of
-items, or for a `Computed`, the result of its function, which is any Julia value.
+Supertype for data views. A *data view* shows one value, such as the data of an item: a table, an
+image, a text. It defines `output(value, view)`, what a window needs to draw `value`, and its fields
+are its state:
 
-A field of type `ViewInput` also takes a [`Selection`](@ref) that has an id, such as
-`selection(tree)`, and then holds the `SelectedItems` with that id.
+```julia
+struct Shouting <: AbstractDataView end
+DataBrowserAPI.output(text::AbstractString, ::Shouting) = uppercase(text)
+
+output("some text", Shouting())   # a data view needs no workspace: "SOME TEXT"
+```
+
+In a workspace, a data view follows a selection as any view does, and shows the data of each of
+its items: `visualize!(workspace, Shouting(); items="view/tree/selection", id="loud")`. The workspace
+gives every data view the fields for its items, so its author writes only its state and `output`. A
+`SmartView` of DataBrowserCore is a data view that shows each value through the data view that the
+user chose for its type, or else the one that `AbstractDataView(value)` gives. A data view can show
+every value for which `output` has a method, so the methods say which data views a user can choose
+for a value.
+
+    AbstractDataView(value) -> AbstractDataView
+
+The data view that shows `value` until the user chooses another one. DataBrowserCore defines it for
+tables, arrays, texts and other values, and a package or a project adds a method for its own types:
+
+```julia
+DataBrowserAPI.AbstractDataView(::Spectrum) = SpectrumView()
+```
+"""
+abstract type AbstractDataView end
+label(view::AbstractDataView)::String = replace(String(nameof(typeof(view))), r"View$" => "")
+
+"""
+Supertype for where an input of a view takes its value from. A field of this type is an *input*,
+and it takes an address, as a client writes it:
+
+- the address of a value, which the input follows as it changes: a selection, such as
+  `"view/tree/selection"`; an item, such as `"item/a.csv"`, or one that is a [`Selection`](@ref),
+  such as `"item/picked"`; the output of a view, such as `"view/merged/output"`, or a piece of it;
+- a list of the addresses of items, such as `["item/a.csv", "item/b.csv"]`: the input keeps these
+  items, with their latest data, whatever the selections do. `String[]` holds no items.
+
+A view can follow the output of another view, forming a chain, and each view in it has the code of
+its own `output`:
+
+```julia
+visualize!(workspace, Merged(; runs="view/tree/selection"); id="merged")   # its `output` merges the runs
+visualize!(workspace, TableView(); items="view/merged/output", id="table")  # shows the merged table
+```
+
+The workspace keeps each input as a value of an internal subtype.
 """
 abstract type ViewInput end
 
-"""
-    SelectedItems(id)
+# Internal: an address, as a client or a script gives it. The workspace turns it into the input that
+# follows the value at that address when it adds the view.
+struct FollowedAddress <: ViewInput
+    address::String
+end
+Base.convert(::Type{ViewInput}, address::AbstractString) = FollowedAddress(address)
 
-The members of the [`Selection`](@ref) with the id `id`. The input follows the selection as it
-changes, and has no items while the workspace has no such selection. A script gives a view the
-selection itself, as in `MakieView(; items=selection(tree))`.
-"""
-struct SelectedItems <: ViewInput
+# Internal: the item with the id `id`. When the item is a `Selection`, such as the selection of a
+# view, the input follows its members as they change. The input has no items while the workspace
+# has no such item.
+struct FollowedItem <: ViewInput
     id::String
 end
-function Base.convert(::Type{ViewInput}, selection::Selection)
-    isempty(id(selection)) && throw(ArgumentError("A view cannot follow a selection without an id. Give it `selection(view)`, " *
-        "or `workspace[id]` after `workspace[id] = Selection(ids)`. For items that stay the same, give it `FixedItems(ids)`."))
-    return SelectedItems(id(selection))
+
+# Internal: the value at the address `address`, such as the output of a view, which the input
+# follows as it changes.
+struct FollowedValue <: ViewInput
+    address::String
 end
 
-"""
-    FixedItems(ids)
-
-The items with the ids `ids`.
-"""
+# Internal: the items with the ids `ids`.
 struct FixedItems <: ViewInput
     ids::Vector{String}
 end
-
-"""
-    Link(view, output)
-
-The value of the output `output` of the view with the id `view`. As an argument of a
-[`Computed`](@ref), it gives any value that the view writes. As an input of its own, it gives the
-items whose ids the output holds.
-"""
-struct Link <: ViewInput
-    view::String
-    output::Symbol
+function Base.convert(::Type{ViewInput}, addresses::AbstractVector)
+    for x in addresses
+        x isa AbstractString && startswith(x, "item/") && length(x) > 5 ||
+            throw(ArgumentError("An input keeps items by their addresses, such as \"item/a.csv\", and $(repr(x)) is none"))
+    end
+    return FixedItems(String[unescape_word(chopprefix(x, "item/")) for x in addresses])
 end
 
-"""
-    Computed(f, args...; settings...)
-    Computed(computation)
-
-The result of `Computation(f, args...; settings...)`, which the workspace computes again each time
-one of the arguments changes. An argument can be another input, and `f` then receives the value of
-that input:
-
-- for a [`Link`](@ref), the value of the output, or `missing` for a [`ViewOutput`](@ref) before the
-  first write;
-- for a selection such as `selection(tree)`, a [`FixedItems`](@ref) or any other input, its items,
-  in a vector as `workspace[ids]` gives them, such as `Vector{IVCurve}`.
-
-An argument can also be a `Computation`, and any other value, which `f` receives as it is. For
-example, a table of the points inside the rectangle that a person draws in the plot `plot`:
-
-```julia
-TableView(; items=Computed(points_in, selection(tree), Link("plot", :brush)))
-```
-
-When `f` returns a vector of ids, the input has these items, as a `FixedItems`
-has. Any other result is the value of the input as it is: a table, an array, a text or any other
-Julia value, which a client reads by its kind (see `read` of DataBrowserCore).
-
-Give `f` a name: the workspace finds a named function again in the next session.
-"""
-struct Computed <: ViewInput
-    computation::Computation
-    Computed(computation::Computation) = new(computation)
+# `word` as one word of an address, with `%` and `/` written as `%25` and `%2F`.
+escape_word(word::AbstractString)::String = replace(word, '%' => "%25", '/' => "%2F")
+# The word that `escape_word` wrote, or that has any byte written as `%XX`, as the function
+# `encodeURIComponent` of JavaScript writes it.
+function unescape_word(word::AbstractString)::String
+    occursin('%', word) || return String(word)
+    units, bytes, i = codeunits(word), UInt8[], 1
+    while i <= length(units)
+        if units[i] == UInt8('%') && i + 2 <= length(units)
+            push!(bytes, parse(UInt8, String(units[i+1:i+2]); base=16))
+            i += 3
+        else
+            push!(bytes, units[i])
+            i += 1
+        end
+    end
+    return String(bytes)
 end
-Computed(f, args...; settings...) =
-    Computed(Computation(f, map(x -> x isa Selection ? convert(ViewInput, x) : x, args)...; settings...))
 
 """
     ViewOutput()
@@ -187,11 +216,11 @@ Base.convert(::Type{SelectionOutput{T}}, selection::Selection) where {T} = isemp
 """
     cast(::Val{kind}, value)
 
-`value` as a value of the kind `kind`, so that a view can show it: a `TableView` asks for a
-`:table` in place of a value that is neither a table nor an array, and an `ImageView` for an
-`:array` in place of a value that is no array and has no image of its own. `read` of
-DataBrowserCore lists the kinds. It calls `cast` when a read asks for another kind with the option
-`as`, and it then gives the part of the result that the read asks for.
+`value` as a value of the kind `kind`, so that a data view can show it: the output of a `TableView`
+is a `:table` in place of a value that is neither a table nor an array, and that of an `ImageView`
+an `:array` in place of a value that is no array and has no image of its own. `read` of
+DataBrowserCore lists the kinds. It also calls `cast` when a read asks for another kind with the
+option `as`, and it then gives the part of the result that the read asks for.
 
 DataBrowserCore casts a table to an array, which holds its cells, and a structure, such as a struct
 or a dictionary, to a table with one row for each field. Any other cast throws. A project adds a

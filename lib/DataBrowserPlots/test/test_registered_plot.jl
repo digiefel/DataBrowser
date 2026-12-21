@@ -48,7 +48,7 @@ DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestTrace}) = [ItemPlo
         ## The ids of the traces exist once the source has reported them.
         DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
         ## `output` gives what a view shows: the Makie figure of the plot of its items.
-        found = output(workspace, MakieView(; items=FixedItems(["b", "a"])))
+        found = output(workspace, MakieView(; items=["item/b", "item/a"]))
         @test found.labels == ["Traces"]
         @test isempty(found.waiting) && found.drawn == ["b", "a"]
         drawn = found.figure
@@ -59,7 +59,7 @@ DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestTrace}) = [ItemPlo
         own = @plot mapping(1:3, [2.0, 4.0, 6.0]) begin
             visual(Lines)
         end
-        found = output(workspace, GraficoView(; items=FixedItems(["b", "a"]), plot=own))
+        found = output(workspace, GraficoView(; items=["item/b", "item/a"], plot=own))
         @test isempty(found.drawn) && found.figure isa Figure
         ## The plot editor lists the metadata and the fields of the data of the first item.
         columns = Grafico.sample_columns(workspace[["a"]])

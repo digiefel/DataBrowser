@@ -1118,8 +1118,8 @@ belongs to no group of its members.
 
 ```julia
 workspace["picked"] = Selection(["a.csv", "b.csv"])
-visualize!(workspace, TreeView(; selection=workspace["picked"]))
-visualize!(workspace, MakieView(; items=workspace["picked"]))
+visualize!(workspace, TreeView(; selection=workspace["picked"]); id="tree")
+visualize!(workspace, MakieView(; items="item/picked"); id="plot")
 workspace["picked"] = Selection(["c.csv"])       # both views show it
 members(workspace["picked"])                     # ["c.csv"]
 delete!(workspace, "picked")

@@ -65,7 +65,8 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, ViewInput, ViewOutput, SelectionOutput, SelectedItems, FixedItems, Link, Computed, kind, output
+import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, FollowedAddress, FollowedItem, FollowedValue, FixedItems, kind, output,
+    escape_word, unescape_word
 
 
 """
@@ -393,6 +394,12 @@ ends it.
 mutable struct Subscription
     const f::Any
     const address::String
+    ## The base of `address`, whose revision the subscription follows (see `split_address`).
+    const base::String
+    ## For an address that continues into a value: the function that gives what the value at
+    ## `address` follows from, and what it gave before the last call of `f`; see `subscribe`.
+    const stamp_of::Any
+    stamp::Any
     ## Under the lock of the views: the last revision given to `f`, and whether a call of `f` runs.
     sent::Int
     running::Bool
@@ -400,26 +407,6 @@ mutable struct Subscription
     ## The event of the views, which wakes `tell!` when the subscription closes.
     const event::Base.Event
 end
-
-"""
-    ComputedState(; value=nothing, ids=String[], failure=nothing, working=true, asked=0)
-
-Internal. What the workspace keeps of a `Computed` input of a view: the last `value` of its
-computation that is ready; `ids`, the items of that value when it is a list of ids, or `nothing`
-when it is another value; `failure`, the message of the error when the computation failed; whether
-a later value is on its way (`working`); and `asked`, the revision of the computation whose value a
-task reads or has read. See `tell!`.
-"""
-Base.@kwdef struct ComputedState
-    value::Any = nothing
-    ids::Union{Nothing,Vector{String}} = String[]
-    failure::Union{Nothing,String} = nothing
-    working::Bool = true
-    asked::UInt = UInt(0)
-end
-# `state` with the fields `changes` changed.
-changed_state(state::ComputedState; changes...) =
-    ComputedState(; value=state.value, ids=state.ids, failure=state.failure, working=state.working, asked=state.asked, changes...)
 
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
@@ -438,16 +425,11 @@ mutable struct Views
     const values::Dict{String,Any}
     const revisions::Dict{String,Int}
     const subscriptions::Dict{String,Vector{Subscription}}
-    ## For each `Computed` input, its last result that is ready; see `tell!`.
-    const computed::Dict{Computed,ComputedState}
     ## The items that the reads of their data loaded last, the latest first; see `loaded`.
     const loaded::Vector{Any}
     ## The items whose data each place shows, such as a window or an input of a view; see `shows!`.
     const shown::Dict{String,Set{IdKey}}
     const lost::Vector{Pair{String,Any}}
-    ## The ids of the views that `unvisualize!` removed since the workspace opened, which a view
-    ## without an id does not take, so that a client can add a removed view again under its id.
-    const removed::Set{String}
     unsaved::Bool
     ## The errors that a read of `errors` last listed, with their computations in the order of the
     ## list; see `read`.
@@ -763,7 +745,7 @@ Base.propertynames(::Workspace, private::Bool=false) =
 # for values of its own types in computations and in `databrowser.toml`. These names are public, so
 # their meaning is kept, and unexported, because a project script has no use for them.
 public project, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
-    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id
+    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, item_address
 
 """
     project(workspace) -> AbstractProject
@@ -940,6 +922,7 @@ include("Workspace/Status.jl")
 include("Workspace/Calls.jl")
 include("Workspace/Values.jl")
 include("Workspace/Views.jl")
+include("Workspace/DataViews.jl")
 include("Workspace/Files.jl")
 include("Workspace/Lists.jl")
 include("Workspace/Orders.jl")
