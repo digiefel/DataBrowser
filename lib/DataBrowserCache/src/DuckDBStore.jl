@@ -638,11 +638,15 @@ _warn(::SerializedLayout, ::Type{T}) where {T} = @warn("DuckDBStore keeps the da
     "cannot read it", maxlog=1, _id=(DuckDBStore, T))
 
 # The values are read with one query for each layout, type and `READ_BATCH_IDS` keys, and tables
-# with one query for each column shape.
-function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{Union{Nothing,T}} where {T}
-    stored = [stored_key(T, key) for key in keys]
+# with one query for each column shape. `_read_values` does the work for every type `T` with the
+# same compiled code, and only the vector that it gives is converted for `T`.
+Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector) where {T} =
+    convert(Vector{Union{Nothing,T}}, _read_values(store, T, keys))
+
+function _read_values(store::DuckDBStore, @nospecialize(T::Type), keys::AbstractVector)::Vector{Any}
+    stored = StoredKey[stored_key(T, key) for key in keys]
     learn!(store, stored)
-    items = Vector{Union{Nothing,T}}(nothing, length(stored))
+    items = Vector{Any}(nothing, length(stored))
     remaining = Int[]
     for position in eachindex(stored)
         found = pending(store.queue, T, UInt64(keys[position]))
@@ -675,7 +679,7 @@ function Base.read(store::DuckDBStore, ::Type{T}, keys::AbstractVector)::Vector{
         for position in positions
             ## A value that the read did not find was deleted meanwhile; the data of an item can be `nothing`.
             haskey(found, stored[position]) || continue
-            _place!(items, position, store, keys[position], known_keys[stored[position]], found[stored[position]],
+            _place!(items, T, position, store, keys[position], known_keys[stored[position]], found[stored[position]],
                 get(shells, stored[position], nothing), get(metadata, stored[position], nothing))
         end
     end
@@ -687,7 +691,7 @@ struct Unreadable end
 
 # Put in `items[position]` the value of `key` read from `data`: the item of `shell`, with the metadata
 # `given`, or for a value that is not an item, `data` itself. The store knew the key as `found`.
-function _place!(items::Vector{Union{Nothing,T}}, position::Int, ::DuckDBStore, key, found::Held, data, shell, given)::Nothing where {T}
+function _place!(items::Vector{Any}, @nospecialize(T::Type), position::Int, ::DuckDBStore, key, found::Held, data, shell, given)::Nothing
     value = shell === nothing ? data : _rebuilt(shell, data, given)
     value isa T && (items[position] = value)
     return nothing
@@ -696,7 +700,7 @@ end
 # A value that this Julia or these packages cannot read back counts as missing: the workspace
 # computes it again. It is deleted, unless a write replaced it since the read looked at what the
 # store knows.
-_place!(::Vector{Union{Nothing,T}}, ::Int, store::DuckDBStore, key, found::Held, ::Unreadable, _, _) where {T} =
+_place!(::Vector{Any}, @nospecialize(T::Type), ::Int, store::DuckDBStore, key, found::Held, ::Unreadable, _, _) =
     delete_unreadable!(store, T, key, found)
 
 # The values, or the data of the items, that `store` keeps under `keys` in the layout `L`, by key.
