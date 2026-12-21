@@ -1,35 +1,20 @@
-# Set up this checkout for development: build the parts of DataBrowser that are not Julia code. Julia
-# then uses those builds instead of the released ones: WgpuMakie loads the viewers built in
-# lib/WgpuMakie, and DataBrowser the build of DataBrowserLive in lib/DataBrowserLive/build. Run it from
-# anywhere, again after each change to the Rust or TypeScript code:
+# Set up this checkout for development: build DataBrowserLive, the desktop app and its web client,
+# into lib/DataBrowserLive/build. DataBrowser then uses that build instead of the released one. Run the
+# script from anywhere, again after each change to DataBrowserLive:
 #
 #     julia scripts/dev_setup.jl
 #
-# It needs git, sh, cargo with the target wasm32-unknown-unknown, wasm-bindgen-cli and npm. The
-# page "Development setup" of the documentation, docs/development.md, explains what it builds.
+# It needs npm. The page "Development setup" of the documentation, docs/development.md, explains what
+# it builds, and how to work on WgpuMakie or Grafico.
 
 const ROOT = dirname(@__DIR__)
-const WGPU_MAKIE = joinpath(ROOT, "lib", "WgpuMakie")
 const LIVE = joinpath(ROOT, "lib", "DataBrowserLive")
 const JULIA = Base.julia_cmd()
 
 in_folder(cmd, folder) = run(Cmd(cmd; dir = folder))
 
-include("get_wgpu_makie.jl")
-
-# The environments `bench` and `examples` take WgpuMakie from lib/WgpuMakie, so their Manifest.toml
-# files have to list the dependencies of the commit checked out there.
-for environment in ("bench", "examples")
-    in_folder(`$JULIA --project=$environment -e 'using Pkg; Pkg.resolve()'`, ROOT)
-end
-
-# The viewer of WgpuMakie, which draws the plots in the windows of Julia.
-in_folder(`cargo build --release`, joinpath(WGPU_MAKIE, "crates"))
-# The web viewer of WgpuMakie, which draws the plots in a browser: viewer.js, pixels.js and module.
-run(`sh $(joinpath(WGPU_MAKIE, "web", "build.sh"))`)
-
-# DataBrowserLive, as its release workflow builds it. `npm run build` also compiles the web viewer of
-# WgpuMakie from lib/WgpuMakie into the web client.
+# This follows the release workflow of DataBrowserLive. `npm run build` also puts the web viewer of the
+# WgpuMakie in the environment `bench` into the web client.
 web = joinpath(LIVE, "web")
 in_folder(`npm install`, web)
 in_folder(`npm run build`, web)

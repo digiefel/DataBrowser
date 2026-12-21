@@ -2,7 +2,7 @@
 
 julia_version = "1.13.5"
 manifest_format = "2.1"
-project_hash = "686851443a0dcbb60ae13caa49064df16b9b1cbf"
+project_hash = "c6472ca075d7e468f971cc4f0e8dcb63fe3b4380"
 
 [[deps.AbstractFFTs]]
 deps = ["LinearAlgebra"]
@@ -2144,7 +2144,9 @@ version = "0.1.3"
 
 [[deps.WgpuMakie]]
 deps = ["Artifacts", "Colors", "ComputePipeline", "FileIO", "FixedPointNumbers", "FreeTypeAbstraction", "GeometryBasics", "Libdl", "LinearAlgebra", "Makie", "MsgPack", "Observables", "PNGFiles", "PrecompileTools", "ShaderAbstractions"]
-path = "../lib/WgpuMakie"
+git-tree-sha1 = "271d4916b0204011ac8be58d7ebb212e273b34be"
+repo-rev = "d12393b9b560803b16b128a6987da551cdb949ba"
+repo-url = "https://github.com/digiefel/WgpuMakie"
 uuid = "7c8e2f1a-4b6d-4e9a-8c3f-1d5e7a9b2c4d"
 version = "0.2.1"
 

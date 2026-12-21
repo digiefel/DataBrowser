@@ -8,8 +8,8 @@
 #
 #     WgpuMakie in the environment              viewer
 #     ─────────────────────────────────────     ──────────────────────────────────────────────
-#     a folder, such as                         compiled from that folder's Rust code
-#       lib/WgpuMakie in `bench`                with its `web/build.sh`
+#     a folder, after `Pkg.develop`             compiled from that folder's Rust code
+#                                               with its `web/build.sh`
 #     a version that Pkg downloaded             copied from the artifact `wgpu_makie_web`
 #
 # The script finds WgpuMakie without loading it, which would take minutes to compile the first time.

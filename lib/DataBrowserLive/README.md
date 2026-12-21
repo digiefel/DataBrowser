@@ -210,9 +210,8 @@ The artifact holds the desktop app in `bin` and the web client in `page`. To wor
 them from your checkout with `julia scripts/dev_setup.jl` in the repository, as
 [the development setup](../../docs/development.md) shows; `open_browser` then uses that build.
 `npm run build` puts the web viewer of WgpuMakie, which draws the plots, into the web client with
-`web/copy-viewer.jl`. The script compiles the viewer from the folder `lib/WgpuMakie`, the
-WgpuMakie of the development environment `bench`, so the viewer and a Julia host in that
-environment read the same messages.
+`web/copy-viewer.jl`. The script takes the viewer from the WgpuMakie of the development
+environment `bench`, so the viewer and a Julia host in that environment read the same messages.
 
 Two processes take part when `open_browser(workspace)` runs:
 
