@@ -25,7 +25,7 @@
 // cursor, only in the window with the keyboard focus.
 // TODO: follow a change of the appearance of the system from light to dark.
 
-import { onPixels } from '../viewer/pixels.js'
+import { onPixels } from '../../../WgpuMakie/web/pixels.js'
 import './terminal.css'
 import { keyName, keys } from './commands'
 import { BOLD, Emulator, FAINT, INVERSE, INVISIBLE, ITALIC, load, STRIKETHROUGH, UNDERLINE } from './ghostty'

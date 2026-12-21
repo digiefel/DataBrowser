@@ -32,4 +32,3 @@ that the workflow `build` covers today, and the workflow and `Artifacts.toml` go
    built by a workflow of this repository as its source.
 3. `src/viewers.jl` falls back to `WgpuMakie_jll` and `WgpuMakie_web_jll` in place of the artifacts,
    and the README explains how to release a new version through Yggdrasil.
-4. In DataBrowser, `lib/DataBrowserLive/web/copy-viewer.jl` copies the web viewer from `WgpuMakie_web_jll`.

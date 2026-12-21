@@ -29,7 +29,7 @@ its own. The design is in
 | `web/src/mods.ts` | The mods of the project: renderers in its folder `mods`, loaded while the app runs, and the bridge of a mod that is an HTML page in a frame |
 | `web/src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
 | `web/src/table.ts` | What every table draws with: its cells, its header and its rows |
-| `web/src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the web viewer of WgpuMakie, which `copy-viewer.jl` copies into `viewer/` |
+| `web/src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the web viewer of WgpuMakie, in `lib/WgpuMakie/web` |
 | `web/src/code.ts` | The renderer of the kind `code`: the code of a file of the project, with the number of each line, again each time the file changes |
 | `web/src/data.ts` | The renderer of the kind `data`, for every data view: one section for each item, which shows the output of the data view that shows its data, the button of a `SmartView` that chooses another data view for a type of value, and the list of displays, one for each data view |
 | `web/src/rows.ts` | The rows that a person selects in a table of data, and the cells that subitems hold |
@@ -207,11 +207,10 @@ julia --project=examples --threads=auto examples/live.jl    # from the repositor
 ```
 
 The artifact holds the desktop app in `bin` and the web client in `page`. To work on either, build
-them from your checkout with `julia scripts/dev_setup.jl` in the repository, as
+them from your checkout with `sh scripts/build.sh` in the repository, as
 [the development setup](../../docs/development.md) shows; `open_browser` then uses that build.
-`npm run build` puts the web viewer of WgpuMakie, which draws the plots, into the web client with
-`web/copy-viewer.jl`. The script takes the viewer from the WgpuMakie of the development
-environment `bench`, so the viewer and a Julia host in that environment read the same messages.
+The web viewer of WgpuMakie, which draws the plots, comes from `lib/WgpuMakie/web`, so the viewer
+and the Julia host read the same messages.
 
 Two processes take part when `open_browser(workspace)` runs:
 
@@ -271,7 +270,7 @@ tree, the table, the plot and the value, `web/test/check-mods.mjs` checks a mod 
 it loads again when its file changes, and `web/test/check-terminal.mjs` checks the terminal against
 the desktop app DataBrowserLive, which `web/test/desktop.mjs` starts without a window: typing, a new size,
 50 MB of output and a web client that loads again.
-The plots need the web viewer of WgpuMakie, which `julia --project=../../../bench copy-viewer.jl` in `web` copies.
+The plots need the web viewer of WgpuMakie, which `sh scripts/build.sh` in the repository builds.
 The first run needs the browser of Playwright: `npx playwright install chromium`.
 
 ## Mods

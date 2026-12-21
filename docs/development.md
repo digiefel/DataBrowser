@@ -1,74 +1,133 @@
 # Development setup
 
-To work on DataBrowser, clone the repository. Pkg then downloads everything else, including the
-versions of WgpuMakie and Grafico that the root `Project.toml` names:
+To work on DataBrowser, clone the repository and turn on its git hooks, once for each clone:
 
 ```bash
 git clone https://github.com/digiefel/DataBrowser
 cd DataBrowser
-julia --project=examples -e 'using Pkg; Pkg.instantiate()'
+git config core.hooksPath .githooks
+sh scripts/build.sh
+```
+
+From then on, git runs `scripts/build.sh` after each checkout, commit, pull and rebase, also in new
+worktrees. The script installs the packages and builds what changed, so the checkout is ready to run:
+
+```bash
 julia --project=examples --threads=auto examples/live.jl
 ```
 
-Three parts are not Julia code. Pkg installs a released build of each one, as an *artifact*, a folder
-that Pkg downloads from a release of the package:
+## What is in the repository
 
-| Artifact | Package | What it is |
-| --- | --- | --- |
-| `wgpu_makie_viewer` | WgpuMakie | the Rust library that draws plots in their own windows |
-| `wgpu_makie_web` | WgpuMakie | the web viewer: the same drawing code, compiled to WebAssembly for a browser |
-| `databrowser_live` | DataBrowser | the desktop app DataBrowserLive and its web client |
+WgpuMakie, the Makie backend that draws the plots, and Grafico, which provides `@plot`, are packages
+with their own repositories. DataBrowser contains a full copy of both, so one branch or pull
+request can change all three packages, and a checkout always has versions that work together:
 
-## Work on DataBrowserLive
-
-To use the DataBrowserLive of this checkout, whose code is in `lib/DataBrowserLive`, build it. You need
-Julia 1.12 or later and Node.js with npm:
-
-```bash
-julia scripts/dev_setup.jl
+```text
+DataBrowser
+├── src                    DataBrowser
+├── lib
+│   ├── WgpuMakie          copy of github.com/digiefel/WgpuMakie
+│   ├── Grafico            copy of github.com/digiefel/Grafico
+│   ├── DataBrowserLive    the desktop app, and the page that its windows load
+│   └── ...                the other packages of DataBrowser
+├── examples
+└── bench
 ```
 
-The script builds DataBrowserLive into `lib/DataBrowserLive/build`, as its release workflow does.
-DataBrowser loads that build before the released one, so each checkout uses its own.
+## Try a branch or pull request
 
-Run the script again after you change the code of DataBrowserLive, or check out a commit that changed
-it. If you don't, Julia loads the older build without a warning.
-
-## Work on WgpuMakie or Grafico
-
-Clone the package, and run `Pkg.develop` in the environment where you want to use it: your own project,
-`examples` or `bench`. For example, with a clone of WgpuMakie next to DataBrowser:
+Check it out in any worktree:
 
 ```bash
-julia --project=examples -e 'using Pkg; Pkg.develop(path="../WgpuMakie")'
+gh pr checkout 113
 ```
 
-In `examples` and `bench`, this changes `Project.toml` and `Manifest.toml`, so leave those changes out of
-your commits.
+Then either run the examples of that worktree, or use the worktree in a Julia project of your own:
 
-WgpuMakie loads the viewers built in its own folder before the released ones. To build them, you need
-Rust ([rustup.rs](https://rustup.rs)) with two additions for the web viewer:
+```text
+pkg> dev ~/path/to/worktree
+```
+
+Your project then loads WgpuMakie and Grafico from the worktree too. If your project also uses one of
+them directly, `dev` it as well, for example with `dev ~/path/to/worktree/lib/WgpuMakie`. If you
+`add` it from its own repository instead, DataBrowser uses that version too.
+
+When you later check out another branch in the same worktree, its packages can have other dependencies.
+If Julia then fails to load DataBrowser, bring your project up to date:
+
+```text
+pkg> resolve
+```
+
+## Change the code
+
+Revise loads changes of Julia code into a running session. Three parts are written in other languages or
+compiled ahead of time, so `scripts/build.sh` builds them:
+
+```text
+ you change                           the script builds           to see the change
+┌──────────────────────────────┐     ┌──────────────────┐     ┌────────────────────────────┐
+│ lib/WgpuMakie/crates    │──┬─▶│ native viewer    │────▶│ restart Julia              │
+│                              │  │  └──────────────────┘     └────────────────────────────┘
+│                              │  │  ┌──────────────────┐     ┌────────────────────────────┐
+│                              │  └─▶│ web viewer, page │──┬─▶│ close and reopen the       │
+└──────────────────────────────┘     │                  │  │  │ windows of DataBrowser     │
+┌──────────────────────────────┐     │                  │  │  │                            │
+│ lib/DataBrowserLive/web      │────▶│                  │  │  │                            │
+└──────────────────────────────┘     └──────────────────┘  │  │                            │
+┌──────────────────────────────┐     ┌──────────────────┐  │  │                            │
+│ the rest of DataBrowserLive  │────▶│ desktop app      │──┘  │                            │
+└──────────────────────────────┘     └──────────────────┘     └────────────────────────────┘
+```
+
+A commit builds what it changed. Git runs no hook after `git reset`, or after a rebase that drops all
+your commits. In these cases, and to try edits before you commit them, run the script yourself:
 
 ```bash
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version <the version of wasm-bindgen in crates/Cargo.lock of WgpuMakie>
+sh scripts/build.sh
 ```
 
-Then, in the folder of WgpuMakie, and again after each change to its Rust code:
+The builds need these tools:
+
+| Tool | Builds |
+| --- | --- |
+| Rust, from [rustup.rs](https://rustup.rs) | the native viewer |
+| `rustup target add wasm32-unknown-unknown`, and `cargo install wasm-bindgen-cli --version <the version of wasm-bindgen in lib/WgpuMakie/crates/Cargo.lock>` | the web viewer |
+| Node.js with npm | the page |
+| Julia 1.13 | the desktop app |
+
+If a build fails, the script says so. Julia then loads the last build of that part in this checkout, or
+the released one if there is none, and either can be older than the code next to it.
+
+## The repositories of WgpuMakie and Grafico
+
+Make changes to WgpuMakie and Grafico in DataBrowser, in `lib`. If someone changes one of their own
+repositories, for example with a pull request from outside, bring that change into DataBrowser:
 
 ```bash
-cargo build --release --manifest-path crates/Cargo.toml
-sh web/build.sh
+git subtree pull --squash --prefix=lib/Grafico https://github.com/digiefel/Grafico main
 ```
 
-The web client of DataBrowserLive holds a copy of the web viewer of the WgpuMakie in `bench`. To see your
-viewer there too, run `Pkg.develop` in `bench`, then `julia scripts/dev_setup.jl`.
+When you merge the pull request that contains this commit, choose *Create a merge commit*, because the
+next pull needs the history that the command recorded. For the same reason, never rebase the branch.
+
+TODO: send the changes made here to the two repositories with `git subtree push`. First remove the
+folders `lib/WgpuMakie` and `lib/Grafico` of earlier commits from the history of DataBrowser, because
+the command would otherwise send that whole history too.
+
+People who install DataBrowser with `add` get the released viewers of WgpuMakie, which the repository
+of WgpuMakie builds. So after a change to its Rust code, their plots can fail until WgpuMakie has a new
+release and `lib/WgpuMakie/Artifacts.toml` names it.
 
 ## Environments
 
-The packages of this checkout share one environment, a Julia workspace: the root `Project.toml` lists
-the packages in `lib` and the benchmark in `bench`. The environment `examples` has its own
-`Manifest.toml`. The benchmark runs in `bench`, and each package tests in its own folder, as
+The packages of DataBrowser in `lib` and the benchmark in `bench` share one environment, a Julia
+*workspace*: the root `Project.toml` lists them. `examples` is an environment of its own. Git ignores the Manifests, the
+files where Pkg saves the version of each installed package. A new worktree copies them from another one, so
+your worktrees use the same versions. To get newer versions, run `pkg> up` in the environment. The
+workflows on GitHub always install the newest versions that the `[compat]` sections accept.
+
+Each package tests in its own folder, as
 [the testing guide](https://github.com/digiefel/DataBrowser/blob/main/test/README.md) shows:
 
 ```bash

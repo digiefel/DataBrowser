@@ -1,4 +1,3 @@
 node_modules/
-viewer/
 dist/
 src/ghostty-vt.wasm

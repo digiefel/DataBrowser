@@ -147,16 +147,18 @@ The skill `docs-fresh-review` holds a copy of this section, so change both toget
 ```bash
 # Generate public docs
 julia --project=docs docs/make.jl
-# Build DataBrowserLive in this checkout
-julia scripts/dev_setup.jl
+# Install the packages and build the code of WgpuMakie and DataBrowserLive in this checkout
+sh scripts/build.sh
 ```
 
-**Builds go stale without a warning.** DataBrowser loads the build of DataBrowserLive in
-`lib/DataBrowserLive/build`, and the released build if there is none. That build does not have to
-match the code next to it. So in a new worktree, and after each change to DataBrowserLive, run
-`scripts/dev_setup.jl`. A WgpuMakie that you added with `Pkg.develop` works the same way: build its
-viewers again after each change to its Rust code. [docs/development.md](docs/development.md) explains
-the setup.
+**Uncommitted edits need a build.** Git runs `scripts/build.sh` after each checkout and commit, if the
+clone has `git config core.hooksPath .githooks`. Run it yourself before you try uncommitted changes to
+the Rust code of WgpuMakie or to DataBrowserLive, or if the clone lacks that setting. Otherwise
+DataBrowser loads the older build without a warning.
+
+**Change WgpuMakie and Grafico in `lib`, in the same branch as DataBrowser.** Don't open
+pull requests in their own repositories.
+[docs/development.md](docs/development.md) explains the setup.
 
 ## Architecture
 Project scripts describe how to read source items, such as files, into items, how to process them,
