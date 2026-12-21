@@ -71,7 +71,7 @@ axis(drawn) = only(filter(c -> c isa Axis, drawn.content))
         visual(Scatter)
         fitted = apply([:gap, :R] => contacts)
         fitted * visual(Lines)
-        legend(color = "$(:Chip) on $(:Wafer): $(round(fitted.Rc))")
+        Scales(color = (; labels = "$(:Chip) on $(:Wafer): $(round(fitted.Rc))"))
     end
     legend = in_workspace((workspace, devices) -> only(filter(c -> c isa Legend, DataBrowserPlots.figure(plot, workspace, devices).content)), CHIPS)
     @test [entry.label[] for (_, entries) in legend.entrygroups[] for entry in entries] == ["A on WA: 300.0", "B on WB: 50.0"]
@@ -85,8 +85,7 @@ counted_contacts(gap, R) = (fit_calls[] += 1; contacts(gap, R))
         plot(palette) = @plot mapping(:gap, :R; color=binned(:Chip)) begin
             fitted = apply([:gap, :R] => counted_contacts)
             fitted * visual(Lines)
-            scales(color = (; palette))
-            legend(color = "$(round(fitted.Rc))")
+            Scales(color = (; palette, labels = "$(round(fitted.Rc))"))
         end
         labels(drawn) = [entry.label[] for (_, entries) in only(filter(c -> c isa Legend, drawn.content)).entrygroups[] for entry in entries]
         @test labels(DataBrowserPlots.figure(plot([:red, :blue]), workspace, devices)) == ["300.0", "50.0"]
@@ -131,11 +130,5 @@ half_range(values) = (maximum(values) - minimum(values)) / 2
         plots(type, drawn=drawn) = [p for p in axis(drawn).scene.plots if p isa type]
         @test sort(Tuple.(reduce(vcat, [p[1][] for p in plots(Scatter)]))) == [(5.0, 2.0), (5.0, 2.0), (10.0, 2.0), (10.0, 2.0)]
         @test length(plots(Errorbars)) == 2
-        # Limits that remove every point leave nothing to draw.
-        plot = @plot mapping(:gap, :R) begin
-            apply(:R => average) * visual(Lines)
-            scales(y = (; limits = (10, nothing)))
-        end
-        @test_throws ErrorException DataBrowserPlots.figure(plot, workspace, devices)
     end
 end

@@ -34,9 +34,9 @@ DataBrowserCore = {path = "lib/DataBrowserCore"}
 DataBrowserPlots = {path = "lib/DataBrowserPlots"}
 DataBrowserRecipes = {path = "lib/DataBrowserRecipes"}
 DataBrowserSources = {path = "lib/DataBrowserSources"}
-Grafico = {rev = "abde548acfeef186c2bb776a223380171756919f", url = "https://github.com/digiefel/Grafico"}
+Grafico = {rev = "ae69116e9628c154b1c5929c6b4d78b4c2ab1227", url = "https://github.com/digiefel/Grafico"}
 RuntimeTransport = {path = "lib/RuntimeTransport"}
-WgpuMakie = {rev = "v0.2.0", url = "https://github.com/digiefel/WgpuMakie"}
+WgpuMakie = {rev = "f536dcbef154a1921536726df5d7766dcb4ae565", url = "https://github.com/digiefel/WgpuMakie"}
 
 [compat]
 Arrow = "2.8.1"
@@ -46,5 +46,5 @@ Logging = "1.11.0"
 MsgPack = "1.2.1"
 PrecompileTools = "1.2.1"
 REPL = "1.11.0"
-WgpuMakie = "0.2.0"
+WgpuMakie = "0.2.1"
 julia = "1.13"
