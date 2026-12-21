@@ -31,7 +31,7 @@ flowchart TB
     live["<b>DataBrowserLive</b><br/>desktop client, a web page in a NativeWebViews window<br/>windows, commands, renderers"]
     db["<b>DataBrowser</b><br/>install target<br/>re-exports the public API<br/>serve: the runtime interface"]
     prof["<b>DataBrowserProfiling</b><br/>internal tooling"]
-    grafico["<b>Grafico</b>, own repository<br/>the grammar of @plot<br/>least-squares solver of fit"]
+    grafico["<b>Grafico</b>, own repository<br/>the grammar of @plot"]
     wgpu["<b>WgpuMakie</b>, own repository<br/>Makie backend drawn with wgpu<br/>viewer for windows and web pages"]
 
     subgraph projects["Project code"]
