@@ -307,7 +307,8 @@ mod wasm_host {
         /// showing a frame. So the page calls this before each frame, and no viewer of the page
         /// draws until the promise resolves.
         pub fn compile(&self) -> Option<js_sys::Promise> {
-            self.gpu.pipelines(self.config.format).make_for(&self.viewer.graph);
+            let picking = self.viewer.editor.show_inspector_dock;
+            self.gpu.pipelines(self.config.format).make_for(&self.viewer.graph, picking);
             let made: usize = self.gpu.pipelines.borrow().iter().map(|p| p.count()).sum();
             let made = made + self.gpu.viewers.get();
             if self.gpu.compiled.replace(made) == made {

@@ -188,9 +188,10 @@ impl RenderPipelines {
         })
     }
 
-    /// Make the pipelines that draw the visible plots of `graph`, before a frame needs them. A web page
-    /// uses this to wait for their compilation without standing still.
-    pub fn make_for(&self, graph: &SceneGraph) {
+    /// Make the pipelines that draw the visible plots of `graph`, before a frame needs them, and with
+    /// `picking` also those that find the plot under the mouse for the inspector. A web page uses this
+    /// to wait for their compilation without standing still.
+    pub fn make_for(&self, graph: &SceneGraph, picking: bool) {
         for payload in graph.plots.values().map(|entry| &entry.payload).filter(|p| p.visible) {
             let marks = match payload.primitive {
                 PrimitiveKind::Lines(_) => &self.0.lines,
@@ -204,6 +205,9 @@ impl RenderPipelines {
                 self.oit_composite();
             } else {
                 marks.get(RenderMode::Opaque);
+            }
+            if picking {
+                marks.get(RenderMode::Pick);
             }
         }
     }
