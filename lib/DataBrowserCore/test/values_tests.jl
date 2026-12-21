@@ -63,7 +63,7 @@ function DataBrowserAPI.process(::ValuesProject, sample::Holder)
     return sample.name == "cube" ? Doubled(sample.name) : sample
 end
 
-export NAMES, VALUES, ValuesProject, W, value
+export DataBrowserAPI, NAMES, VALUES, ValuesProject, W, value
 
 end
 
