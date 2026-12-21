@@ -34,8 +34,8 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: subscribe, views, write!
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserCore.Workspace: CODE_CHANGED, current_view, item_address, label, revision, shows!
-using DataBrowserPlots: MakieView, GraficoView, faithful_code, unused_plot_file
+using DataBrowserCore.Workspace: CODE_CHANGED, current_view, item_address, items, label, revision, shows!
+using DataBrowserPlots: ItemPlot, MakieView, GraficoView, faithful_code, fitting, unused_plot_file
 using DataBrowserPlots.Grafico: graphic
 using WgpuMakie: Makie
 
@@ -291,16 +291,25 @@ function clear!(windows::PlotWindows, window::PlotWindow)
     screen === nothing || close(screen)
 end
 
-# The revision of the output of the view, the file of its plot and the code of its plot. The
-# window reads the view again when one of them is another than at its last read. The text of the
-# file stands for its revision, which follows a write only once the folder monitor has seen it. The
-# code of the plot is that of the functions it calls, so a new method elsewhere, such as in the
-# plot editor, changes nothing.
+# The revision of the output of the view, the file of its plot, and the code of its plot with the
+# labels of the plots that fit its items. The window reads the view again when one of them is another
+# than at its last read. The text of the file stands for its revision, which follows a write only once
+# the folder monitor has seen it. The code of the plot is that of the functions it calls, so a new
+# method elsewhere, such as in the plot editor, changes nothing. A `MakieView` looks for its plot
+# again, because the project can give another one under the same label.
 function stamp(workspace, window::PlotWindow)::Tuple{Int,UInt,String}
-    file = window.followed
+    file, viewed = window.followed, current_view(workspace, window.view)
+    plot, labels = window.plot, String[]
+    viewed isa MakieView && ((; plot, labels) = fitting(workspace, items(workspace, viewed.items), viewed.plot))
     return (revision(workspace, "view/$(window.view)/output"), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text),
-        window.plot === nothing ? "" : code_revision(Any[window.plot]).hash)
+        join([code_revision(functions(plot)).hash; labels], '\n'))
 end
+
+# The functions that draw a plot, whose code the window follows.
+# TODO: a plot made by `@plot` can hold functions too, such as one in its mapping; follow them without
+# hashing the data that the plot holds.
+functions(plot::ItemPlot) = Any[plot.setup, plot.draw]
+functions(plot) = Any[]
 
 # Make a change to the view or to the file of its plot, which the figure shows already, so that
 # the window does not read the view again for it. An edit in the plot editor makes its change on
