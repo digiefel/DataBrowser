@@ -277,9 +277,10 @@ function positions_named(@nospecialize(expression))
     positional, named = call_arguments(expression)
     number(name) = (found = match(r"^y(\d*)$", String(name))) === nothing ? nothing : isempty(found[1]) ? 1 : parse(Int, found[1])
     ys = sort([(number(name), value) for (name, value) in named if number(name) !== nothing]; by = first)
-    rest = [Expr(:kw, name, dimension_selector(value)) for (name, value) in named if number(name) === nothing]
     several = length(ys) > 1 || length(ys) == 1 && ys[1][1] > 1
-    several || return Expr(:call, :mapping, Expr(:parameters, rest..., (Expr(:kw, name, value) for (name, value) in named if number(name) !== nothing)...), positional...)
+    ## With one y, the roles keep their order, so that the code of a plot gives the same plot again.
+    several || return Expr(:call, :mapping, Expr(:parameters, (Expr(:kw, name, number(name) === nothing ? dimension_selector(value) : value) for (name, value) in named)...), positional...)
+    rest = [Expr(:kw, name, dimension_selector(value)) for (name, value) in named if number(name) === nothing]
     allunique(first.(ys)) || error("`mapping` has the same y twice, such as y and y1")
     values = last.(ys)
     if length(positional) >= 2
