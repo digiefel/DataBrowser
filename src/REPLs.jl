@@ -156,11 +156,13 @@ struct HostREPL
     ended::Base.Event
 end
 
-# The REPLs of one server, by their id, and the lock of the REPLs of every server.
+# The REPLs of one server, by their id, and the folder where the desktop app saves their screens.
+# The lock guards the REPLs of every server.
 struct REPLs
     repls::Dict{String,HostREPL}
+    outputs::String
 end
-REPLs() = REPLs(Dict{String,HostREPL}())
+REPLs(outputs::String) = REPLs(Dict{String,HostREPL}(), outputs)
 const REPLS_LOCK = ReentrantLock()
 
 function request(repls::REPLs, address::AbstractString, name::AbstractString, arguments)
@@ -192,11 +194,12 @@ function request(repls::REPLs, address::AbstractString, name::AbstractString, ar
     return nothing
 end
 
-# Start the REPL `id` on a PTY of the desktop app, with `rows` and `columns`.
+# Start the REPL `id` on a PTY of the desktop app, with `rows` and `columns`. A REPL with the id of
+# one from an earlier session prints below its old screen, which the desktop app saved.
 function start!(repls::REPLs, id::String, rows::Int, columns::Int)
     app = @something DESKTOP_APP[] error("A REPL of the host needs the desktop app DataBrowserLive")
     attached = request(app, "terminal/$id", "terminal.attach",
-        Dict{String,Any}("pid" => getpid(), "rows" => rows, "columns" => columns, "limit" => REPL_LIMIT))
+        Dict{String,Any}("pid" => getpid(), "rows" => rows, "columns" => columns, "limit" => REPL_LIMIT, "outputs" => repls.outputs))
     device = open_device(attached["device"])
     streams = tty_streams(device)
     frontend = REPL.LineEditREPL(REPL.Terminals.TTYTerminal("xterm-256color", streams...), true)

@@ -276,7 +276,7 @@ figure of its own. `close` on the returned server also closes these windows.
 """
 function serve(workspace; port::Integer=0)::RuntimeServer
     windows = DataBrowserPlots.plot_windows(workspace)
-    repls = REPLs()
+    repls = REPLs(terminal_outputs(workspace))
     token = new_token()
     check(request, origin) = allowed(request.target, something(origin, ""), token)
     websocket = HTTP.WebSockets.listen!("127.0.0.1", port; check_origin=check) do socket

@@ -530,10 +530,7 @@ function start(server::Server, id::String, arguments::Value; restore::Bool=false
         ## A terminal that the server held before without ever starting it has a restored screen.
         restored |= known && terminal.starts == 0
         if terminal.process === nothing && !(restore && restored)
-            ## A process that starts on a restored screen prints below it, after the old screen's
-            ## program, such as vim, has left the alternate screen and reset the modes and colors.
-            restored && terminal.starts == 0 &&
-                show_output(terminal, codeunits("\e[?1047l\e[!p\e[0m\r\n"))
+            restored && terminal.starts == 0 && show_output(terminal, codeunits(BELOW_OLD_SCREEN))
             try
                 launch(server, terminal)
             catch
@@ -546,6 +543,10 @@ function start(server::Server, id::String, arguments::Value; restore::Bool=false
         return describe(terminal)
     end
 end
+
+# What a process that starts on a restored screen prints below it: the old screen's program, such as
+# vim, leaves the alternate screen and resets the modes and colors, then a new line starts.
+const BELOW_OLD_SCREEN = "\e[?1047l\e[!p\e[0m\r\n"
 
 """
     remove(server::Server, id::String)
@@ -647,7 +648,9 @@ end
 Answer `terminal.attach`: show the program `pid` that runs in the outer terminal at the path
 `terminal` as the terminal `id`, with `limit` and `outputs` as for `terminal.start`. The result
 gives in `device` the path of the PTY that the program opens and uses in place of the outer terminal.
-Without `terminal`, the PTY has the size `rows` and `columns`, and only the pages show it.
+Without `terminal`, the PTY has the size `rows` and `columns`, and only the pages show it. As with
+`terminal.open`, a terminal saved in an earlier session gets its old screen back, and the program
+prints below it.
 """
 function attach(server::Server, id::String, arguments::Value)::Value
     return @lock server.lock begin
@@ -655,14 +658,10 @@ function attach(server::Server, id::String, arguments::Value)::Value
         (old === nothing || old.process === nothing) || error("the terminal " * id * " runs")
         outer = setting(arguments, "terminal", "")
         process, attached, device = attach(outer, setting(arguments, "pid", 0), setting(arguments, "rows", 24), setting(arguments, "columns", 80))
-        rows, columns = terminal_size(attached)
-        output = Output(joinpath(setting(arguments, "outputs", server.folder), id * ".output"), setting(arguments, "limit", 1 << 30))
-        clear!(output)
-        emulator = LibGhostty.Terminal(columns, rows; scrollback_bytes=SCROLLBACK)
-        shown = Terminal(id, "", String[], pwd(), Dict{String,String}(), rows, columns, 0, nothing, 0, [(0, rows, columns)],
-                            output, nothing, Channel{Vector{UInt8}}(0), "", emulator, -1, attached)
-        old === nothing || close(old.emulator)
-        server.terminals[id] = shown
+        shown, restored = hold(server, id, arguments)
+        restored && shown.starts == 0 && show_output(shown, codeunits(BELOW_OLD_SCREEN))
+        shown.attached = attached
+        resize!(server, shown, terminal_size(attached)...)
         run!(server, shown, process)
         if !isempty(outer)
             run_task(@noinline () -> pass_keys(server, shown, attached))
