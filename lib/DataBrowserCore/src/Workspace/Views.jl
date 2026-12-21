@@ -296,12 +296,13 @@ function view_address(address::AbstractString)::Union{Nothing,ViewAddress}
 end
 
 # The view and the name of the field at `address`, such as "view/metadata1/input/items" or
-# "view/tree/selection". The caller holds the lock of the views.
+# "view/tree/selection". A state can hold `nothing`, such as the state `plot` of a `GraficoView` whose plot
+# is in a file, until something writes it. The caller holds the lock of the views.
 function located(views::Views, address::AbstractString)
     found = view_address(address)
     view = found === nothing || found.name === Symbol("") ? nothing : get(views.views, found.view, nothing)
     field = view === nothing ? nothing : view_field(view, found.name)
-    field !== nothing && field.role === found.part && field.value !== nothing ||
+    field !== nothing && field.role === found.part && (field.role === :state || field.value !== nothing) ||
         error("The workspace has no value at the address '$address'")
     return view, found.name
 end
