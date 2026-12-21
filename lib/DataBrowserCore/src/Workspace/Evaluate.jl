@@ -88,7 +88,7 @@ argument_revision(workspace::Workspace, x::ComputationKey)::UInt64 = workspace.c
 argument_revision(workspace::Workspace, x::ItemKey)::UInt64 = workspace.catalog.value_revision[x]
 argument_revision(workspace::Workspace, x::Union{Tuple,AbstractVector{<:Union{ComputationKey,ItemKey}}})::UInt64 =
     foldl((seed, v) -> hash(argument_revision(workspace, v), seed), x; init=UInt64(0))
-argument_revision(::Workspace, x::AbstractDataSourceItem)::UInt64 = hash(id(x), hash(repr(fingerprint(x))))
+argument_revision(::Workspace, x::AbstractDataSourceItem)::UInt64 = hash(project_call(id, x), hash(repr(project_call(fingerprint, x))))
 argument_revision(::Workspace, x)::UInt64 = hash(argument_id(x))
 
 argument_type(workspace::Workspace, x::ComputationKey) = workspace.catalog.result_type[x]
@@ -909,9 +909,9 @@ end
 # The key of the computation of the pipeline that calls `f(args...)`, or `NO_COMPUTATION`. Each
 # method undoes one line of `public`.
 pipeline_key(catalog::Catalog, ::typeof(read), project, source, item::AbstractString) = catalog.read[catalog.ids[item]]
-pipeline_key(catalog::Catalog, ::typeof(read), project, source, item::AbstractDataSourceItem) = catalog.read[catalog.ids[id(item)]]
+pipeline_key(catalog::Catalog, ::typeof(read), project, source, item::AbstractDataSourceItem) = catalog.read[catalog.ids[project_call(id, item)]]
 pipeline_key(catalog::Catalog, ::typeof(read), project, source, ::AbstractVector{<:Union{AbstractDataSourceItem,AbstractString}}) =
-    catalog.read[catalog.ids[id(source)]]
+    catalog.read[catalog.ids[project_call(id, source)]]
 pipeline_key(catalog::Catalog, ::typeof(process), project, v::ItemKey) =
     find_call(catalog, PROCESS, catalog.idkey[v], catalog.maker[v], NO_ID)
 pipeline_key(catalog::Catalog, ::typeof(process), project, v::ItemKey, ::MemberValues) =

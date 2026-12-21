@@ -1,3 +1,5 @@
+@testsetup module ValueTests
+
 using Test
 import DataBrowserAPI
 using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem
@@ -61,7 +63,11 @@ function DataBrowserAPI.process(::ValuesProject, sample::Holder)
     return sample.name == "cube" ? Doubled(sample.name) : sample
 end
 
-@testset "values: the data of an item, and a SmartView that shows it" begin
+export NAMES, VALUES, ValuesProject, W, value
+
+end
+
+@testitem "values: the data of an item, and a SmartView that shows it" setup=[ValueTests] begin
     workspace = W.open_workspace(ValuesProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=60)

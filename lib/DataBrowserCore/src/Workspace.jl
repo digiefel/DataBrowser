@@ -388,6 +388,26 @@ Items(catalog::Catalog, table::Task, base::Int, saved::Int, row_byte_limit::Int)
     0, row_byte_limit, base, saved, false))
 
 """
+    Wake()
+
+An event that wakes one task, and that counts how often it was notified and how many of those
+notifications the task has handled, so that [`wait_workspace_idle!`](@ref) knows whether the task
+still has work. `wait` returns the count that the task takes, and the task passes it to `handled!`
+when it is done.
+"""
+mutable struct Wake
+    const event::Base.Event
+    @atomic notified::Int
+    @atomic handled::Int
+end
+Wake() = Wake(Base.Event(true), 0, 0)
+Base.notify(wake::Wake) = (@atomic wake.notified += 1; notify(wake.event); nothing)
+Base.wait(wake::Wake)::Int = (wait(wake.event); @atomic wake.notified)
+handled!(wake::Wake, taken::Int) = (@atomic wake.handled = taken; nothing)
+# Whether the task handled every notification.
+handled(wake::Wake) = (@atomic wake.handled) == (@atomic wake.notified)
+
+"""
 A function that [`subscribe`](@ref) registered for the value at an address. `close(subscription)`
 ends it.
 """
@@ -405,7 +425,7 @@ mutable struct Subscription
     running::Bool
     @atomic closed::Bool
     ## The event of the views, which wakes `tell!` when the subscription closes.
-    const event::Base.Event
+    const event::Wake
 end
 
 """
@@ -436,7 +456,7 @@ mutable struct Views
     failures::Pair{Any,Vector{ComputationKey}}
     ## Notified when the revision of an address may have changed, and when the workspace stops: it
     ## wakes `tell!`.
-    const event::Base.Event
+    const event::Wake
     ## Notified when a view or a value changed, and when the workspace stops: it wakes `save!`.
     const changed::Base.Event
     @atomic closed::Bool
@@ -454,6 +474,9 @@ mutable struct Views
     ## Under `lock`: for each view, the error that its `output` threw last, with the values that it
     ## read with, as `OutputOf` writes them; see `view_output`.
     const thrown::Dict{String,Pair{String,Any}}
+    ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
+    ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
+    @atomic tasks::Int
 end
 
 # The variant of a list of an order (see Lists.jl): every member of its group (`LIST_ALL`), when the
@@ -586,6 +609,9 @@ are not read; and whether it can give a source item again, with a `read(source, 
 """
 mutable struct OpenSource
     const source::AbstractDataSource
+    ## The id and the label of the source, which the project gives once, when the source opens.
+    const id::String
+    const label::String
     const idkey::IdKey
     ## TODO(typed keys): the id keys as integers, which a `BitSet` holds.
     const reported::BitSet
@@ -597,8 +623,19 @@ mutable struct OpenSource
     const gives_again::Bool
 end
 OpenSource(source::AbstractDataSource, idkey::IdKey) =
-    OpenSource(source, idkey, BitSet(), BitSet(), BitSet(), false, false, "", Base.invokelatest(which, read, Tuple{typeof(source),Vector{String}}) !==
-        which(read, Tuple{AbstractDataSource,Vector{String}}))
+    OpenSource(source, project_call(id, source), project_call(label, source), idkey, BitSet(), BitSet(), BitSet(), false, false, "",
+        Base.invokelatest(which, read, Tuple{typeof(source),Vector{String}}) !== which(read, Tuple{AbstractDataSource,Vector{String}}))
+
+"""
+    project_call(f, x, args...; settings...)
+
+Internal. Call `f(x, args...)`, a function such as `id` or `fingerprint` that a project defines for
+its own types, so that Julia finds its method when the call runs. If Julia compiled the call for
+the methods that exist when the package precompiles, each method that a project adds would make
+every function that calls it compile again when the project loads, which takes seconds at the
+first opening of a workspace.
+"""
+project_call(f, x, args...; settings...) = Base.invokelatest(f, x, args...; settings...)
 
 """
     EngineState
@@ -827,7 +864,7 @@ function finish_opening!(workspace::Workspace)::Nothing
     ## The calls of `process` that take an `eager` value run without being asked, as when they were made.
     foreach(c -> want!(catalog, c, 0x01), catalog.eager)
     empty!(catalog.eager)
-    append!(workspace.sources, OpenSource(source, get!(catalog.ids, id(source))) for source in workspace.pending_sources)
+    append!(workspace.sources, OpenSource(source, get!(catalog.ids, project_call(id, source))) for source in workspace.pending_sources)
     foreach(opened -> catalog.owner[opened.idkey] = opened.idkey, workspace.sources)
     ## The source items of the sources that the project no longer has leave. Finding them reads
     ## the owner of every item, so it happens only when a source that the catalog saved at the last
@@ -886,8 +923,12 @@ sources_listed(workspace::Workspace)::Bool = all(opened -> opened.listed, worksp
 
 # The source that gives the source item with the id key `x`, or the source with that id key.
 function source_of(workspace::Workspace, x::IdKey)::AbstractDataSource
+    return opened_source(workspace, x).source
+end
+# The open source that holds the item `x`.
+function opened_source(workspace::Workspace, x::IdKey)::OpenSource
     owner = workspace.catalog.owner[x]
-    return workspace.sources[findfirst(opened -> opened.idkey == owner, workspace.sources)].source
+    return workspace.sources[findfirst(opened -> opened.idkey == owner, workspace.sources)]
 end
 
 # ---------------------------------------------------------------------------
@@ -902,7 +943,7 @@ Base.show(io::IO, workspace::Workspace) = print(
 function Base.show(io::IO, ::MIME"text/plain", workspace::Workspace)
     println(io, "Workspace · ", project_name(workspace.project))
     println(io, "  folder:       ", workspace.folder)
-    println(io, "  sources:      ", join((id(opened.source) for opened in workspace.sources), ", "))
+    println(io, "  sources:      ", join((opened.id for opened in workspace.sources), ", "))
     println(io, "  listed:       ", sources_listed(workspace))
     println(io, "  items:        ", length(items(workspace)))
     print(io,   "  failures:     ", length((@atomic workspace.items.version).errors))

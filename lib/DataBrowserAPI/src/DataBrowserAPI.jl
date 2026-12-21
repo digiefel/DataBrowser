@@ -26,6 +26,26 @@ include("view_contract.jl")
 include("timing_debug.jl")
 include("errors.jl")
 
+# A project adds methods to these functions for its own types, and the engine calls them on abstract
+# types. With Julia's default limit, the engine's calls are compiled for the few methods that exist
+# when the package precompiles, and each method that a project adds makes that code compile again
+# when the project loads: hundreds of functions, seconds at the first opening of a workspace. With a
+# limit of one method, Julia compiles these calls once, as calls that find their method when they run.
+Base.Experimental.@max_methods 1 function id end
+Base.Experimental.@max_methods 1 function label end
+Base.Experimental.@max_methods 1 function data end
+Base.Experimental.@max_methods 1 function metadata end
+Base.Experimental.@max_methods 1 function members end
+Base.Experimental.@max_methods 1 function groups end
+Base.Experimental.@max_methods 1 function fingerprint end
+Base.Experimental.@max_methods 1 function eager end
+Base.Experimental.@max_methods 1 function reconstruct end
+Base.Experimental.@max_methods 1 function process end
+Base.Experimental.@max_methods 1 function sources end
+Base.Experimental.@max_methods 1 function storage end
+Base.Experimental.@max_methods 1 function watch_source end
+Base.Experimental.@max_methods 1 function open_source end
+
 export AbstractProject,
     AbstractDataSource,
     AbstractDataSourceItem,

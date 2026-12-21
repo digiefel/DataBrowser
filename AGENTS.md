@@ -169,9 +169,12 @@ Full detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Testing
 
-Use [test/README.md](test/README.md) as the authority for package tests, individual workloads and
-full verification. While editing, run only relevant tests. Before committing, run full verification
-once; unchanged successful workloads are reused. Skip execution for documentation-only changes.
+Use [test/README.md](test/README.md) as the authority for package tests and the benchmark. While
+editing, run the test file of the code you change in a Julia session that stays open, through the
+julia-mcp server: the first run compiles, and each run after an edit takes seconds. Before
+committing, run the tests of the package you changed and of each package that loads it;
+`scripts/packages_to_test.jl` lists them. The workflow on GitHub runs the same tests on each push.
+Skip execution for documentation-only changes.
 
 If any other check or measurement needs a workspace, ask the user where to run it, unless they
 already said where for this task. If an agent runs it, tell the agent to use that place. To reproduce
@@ -180,15 +183,15 @@ never the user's full data on all threads.
 
 ## Performance
 
-**`bench/status.txt` is how we track optimizations.** Its history shows how each one changed
-performance. For every optimization, run the benchmark and include the updated file in the same
-commit, even if a budget check fails. Numbers in a commit message do not replace it. Use scratch
-scripts only to break down where the time goes. Skip the benchmark only if the change has no effect
-or the benchmark does not measure it. If it takes too long to run for each commit, make it smaller.
+**The benchmark on GitHub is how we track optimizations.** The workflow benchmarks each push and
+saves its `status.txt` as a git note on the commit, and https://digiefel.github.io/DataBrowser/
+shows every run, so each optimization shows its effect once it is pushed. Run
+`bench/run.jl` locally only to check a change before pushing, and use scratch scripts only to break
+down where the time goes. If the benchmark takes too long to run for each push, make it smaller.
 
 **Gains must carry over to real projects.** Check them on a real project as well as in the
 benchmark. Ask the user which project to use, unless they already said so for this task. Run the
-check in that project's own folder, through Kaimon in the user's session, never on a stand-in.
+check in that project's own folder, through julia-mcp in the user's Julia session, never on a stand-in.
 
 ## Work style
 

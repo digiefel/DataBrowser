@@ -133,9 +133,10 @@ function drawLog() {
 // base run, the limit, and a chart of the last runs. A change counts only when it is larger than
 // the noise of the runs before the head.
 const GROUPS = [
-  ["Scaling sweep", /^(process0_|reopen_(us|bytes|exponent)|close_s)/],
-  ["Work scans", /^process100/],
   ["Cache", /(_mib_s|_materialize_ms|^reopen_ms)$/],
+  ["Scaling sweep", /^(process0_|reopen_(us|bytes|exponent)|close_s)/],
+  ["Reopen of a large workspace", /^reopen_(scan|open|usable|idle)_s$/],
+  ["Work scans", /^process100/],
   ["Compile", /compile_s$/],
   ["Whole run", /./],
 ];
@@ -154,13 +155,14 @@ function drawTable() {
   table.replaceChildren();
   const header = table.insertRow();
   for (const text of ["", "head", "change", "base", "limit", "last runs"]) header.append(Object.assign(document.createElement("th"), {textContent: text}));
-  const left = new Set(Object.keys(run.values));
+  // The names in the order in which the benchmark took them.
+  const left = new Set(run.names);
   // The runs that every chart shows, each at the same place in all of them: the last runs up to the
   // head, back to the base when it is older, and on to it when it is newer.
   const first = Math.min(compared(), Math.max(0, current - HISTORY + 1));
   const slots = RUNS.map((r, i) => [i, r]).slice(first, Math.max(current, compared()) + 1);
   for (const [group, pattern] of GROUPS) {
-    const names = [...left].filter(name => pattern.test(name)).sort();
+    const names = [...left].filter(name => pattern.test(name));
     if (!names.length) continue;
     names.forEach(name => left.delete(name));
     table.insertRow().append(Object.assign(document.createElement("th"), {textContent: group, colSpan: 6}));

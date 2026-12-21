@@ -123,8 +123,8 @@ source item changed, such as the modification time of a file, changed.
 """
 function upsert_source_item!(workspace::Workspace, opened::OpenSource, source_item::AbstractDataSourceItem)::Nothing
     catalog = workspace.catalog
-    x = get!(catalog.ids, id(source_item))
-    at = stable_hash(repr(fingerprint(source_item)))
+    x = get!(catalog.ids, project_call(id, source_item))
+    at = stable_hash(repr(project_call(fingerprint, source_item)))
     push!(opened.reported, x.index)
     push!(opened.seen, x.index)
     ## The catalog keeps the type of the source item; `watch!` wrote the source item to its store.
@@ -135,7 +135,7 @@ function upsert_source_item!(workspace::Workspace, opened::OpenSource, source_it
     ## runs with the want below; any other, such as a process whose input left its store, runs again
     ## here, since no new version of its input comes when the fingerprint is the same.
     isempty(catalog.lost) || for (lost, lost_id) in collect(catalog.lost)
-        lost_id == id(source_item) || continue
+        lost_id == project_call(id, source_item) || continue
         delete!(catalog.lost, lost)
         lost == c || run_again!(workspace, lost)
     end
@@ -147,7 +147,7 @@ function upsert_source_item!(workspace::Workspace, opened::OpenSource, source_it
     catalog.fingerprint[x] = at
     want!(catalog, c, 0x02)
     ## Before its read has a result, a source item has the label that the source gives it.
-    catalog.versions.latest[x] == c && catalog.value[x] == NO_ITEM && (row!(catalog, x, NO_ITEM, label(source_item)); push!(workspace.changed, x))
+    catalog.versions.latest[x] == c && catalog.value[x] == NO_ITEM && (row!(catalog, x, NO_ITEM, project_call(label, source_item)); push!(workspace.changed, x))
     return nothing
 end
 
@@ -176,8 +176,10 @@ function read_source!(workspace::Workspace, opened::OpenSource, ids::Vector{Stri
         isequal(catalog.source_ids[x], ids) || (catalog.source_ids[x] = ids)
         catalog.fingerprint[x] = stable_hash(join(ids, '\n'))
     end
-    catalog.value[x] == NO_ITEM && row!(catalog, x, NO_ITEM, label(opened.source))
-    push!(workspace.changed, x)
+    ## The row of the source changes only with its label; a new read, or one that runs again, changes
+    ## its state, which marks it changed (see `set_state!`). So a reopen that finds the same ids
+    ## writes no row of the source to `catalog.duckdb`.
+    catalog.value[x] == NO_ITEM && (row!(catalog, x, NO_ITEM, opened.label); push!(workspace.changed, x))
     catalog.read[x] == NO_COMPUTATION ? add_read!(workspace, x) : at == catalog.fingerprint[x] || mark_stale!(workspace, catalog.read[x])
     ## It runs before the reads queued earlier, which the queue takes last in first out, so that
     ## the source items show under the group of the source as soon as they arrive.
@@ -221,7 +223,7 @@ function upsert_batch!(workspace::Workspace, opened::OpenSource, upserts::Abstra
     catalog = workspace.catalog
     moved = IdKey[]
     taken = filter(upserts) do source_item
-        x = catalog.ids[id(source_item)]
+        x = catalog.ids[project_call(id, source_item)]
         isnone(x) && return (opened.added = true)
         delete!(opened.conflicts, x.index)
         catalog.owner[x] == opened.idkey && return true
@@ -247,7 +249,7 @@ function upsert_batch!(workspace::Workspace, opened::OpenSource, upserts::Abstra
     ## `catalog.lmdb` can save them before: without a fingerprint, the next session completes the list
     ## (see `watch!`).
     opened.added && (catalog.fingerprint[opened.idkey] = 0)
-    return String[id(x) for x in taken]
+    return String[project_call(id, x) for x in taken]
 end
 
 """
@@ -971,7 +973,7 @@ function sync_item_row!(workspace::Workspace, x::IdKey)::Nothing
     ## Before its read has a result, a source item, or the source, has the label that the source
     ## gives it, which `read!` gave a source item; an item with a value has the label of the value.
     v == NO_ITEM && catalog.source_item_type[x] === Nothing &&
-        row!(catalog, x, NO_ITEM, is_source(catalog, x) ? label(source_of(workspace, x)) : catalog.ids[x])
+        row!(catalog, x, NO_ITEM, is_source(catalog, x) ? opened_source(workspace, x).label : catalog.ids[x])
     type = v == NO_ITEM ? Any : catalog.value_type[v]
     ## The rows of the members of a group hold its kind (see `placement`).
     haskey(catalog.members, x) && group_kind(workspace, type) != group_kind(workspace, catalog.type[x]) &&
@@ -1046,9 +1048,8 @@ function name_conflict(catalog::Catalog, v::ItemKey)::Union{Nothing,String}
     for (name, T) in signatures[s]
         types = catalog.name_types[name]
         length(types) > 1 || continue
-        count(U) = sum(catalog.signature_counts[t] for t in eachindex(signatures) if (name => U) in signatures[t])
-        others = join(("$(U) in $(count(U)) $(count(U) == 1 ? "value" : "values")" for U in keys(types) if U !== T), ", ")
-        return "the metadata `$(name)` of \"$(catalog.ids[catalog.idkey[v]])\" is a $(T), and a $(others): give it one type"
+        others = join((string(U) for U in keys(types) if U !== T), ", ")
+        return "metadata type conflict: `$(name)` is a $(T) in item \"$(catalog.ids[catalog.idkey[v]])\" and a $(others) elsewhere"
     end
     return nothing
 end

@@ -30,6 +30,6 @@ function report_error(context::AbstractString, stack::Base.ExceptionStack)::Noth
     return nothing
 end
 
-"""Describe the source by its type and its label, as in `DirectorySource("data")`."""
-source_description(source::AbstractDataSource) =
-    "$(nameof(typeof(source)))($(repr(label(source))))"
+"""Describe the source by its type and its label `label`, as in `DirectorySource("data")`."""
+source_description(source::AbstractDataSource, label::AbstractString) =
+    "$(nameof(typeof(source)))($(repr(label)))"

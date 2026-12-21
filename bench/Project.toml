@@ -31,15 +31,4 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 WgpuMakie = "7c8e2f1a-4b6d-4e9a-8c3f-1d5e7a9b2c4d"
 
 [sources]
-DataBrowser = {path = ".."}
-DataBrowserAPI = {path = "../lib/DataBrowserAPI"}
-DataBrowserAnnotations = {path = "../lib/DataBrowserAnnotations"}
-DataBrowserCache = {path = "../lib/DataBrowserCache"}
-DataBrowserCore = {path = "../lib/DataBrowserCore"}
-DataBrowserPlots = {path = "../lib/DataBrowserPlots"}
-DataBrowserProfiling = {path = "../lib/DataBrowserProfiling"}
-DataBrowserRecipes = {path = "../lib/DataBrowserRecipes"}
-DataBrowserSources = {path = "../lib/DataBrowserSources"}
-Grafico = {url = "https://github.com/digiefel/Grafico", rev = "abde548acfeef186c2bb776a223380171756919f"}
 SmoothData = {rev = "main", url = "https://github.com/dgfl-gh/SmoothData"}
-WgpuMakie = {path = "../lib/WgpuMakie"}

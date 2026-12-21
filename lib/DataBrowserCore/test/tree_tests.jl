@@ -1,3 +1,5 @@
+@testsetup module TreeTests
+
 using Test
 import DataBrowserAPI as API
 import DataBrowserCore.Workspace as W
@@ -40,7 +42,48 @@ function placed(workspace)
     return API.output(W.views(workspace)["tree"])
 end
 
-@testset "tree view: lines, counts and selection" begin
+# A source that reports the batches put in its channel, until the channel closes.
+struct LiveTreeSource <: API.AbstractDataSource
+    batches::Channel{API.SourceChanges}
+end
+API.id(::LiveTreeSource) = "samples"
+API.label(::LiveTreeSource) = "samples"
+API.watch_source(source::LiveTreeSource, on_change; cancel_token) = foreach(on_change, source.batches)
+API.read(project::TreeProject, ::LiveTreeSource, file::TreeFile) = API.read(project, TreeSource(), file)
+
+# A project whose read of `bad` fails, and whose reads of the other files wait for `opened`.
+struct InboxProject <: API.AbstractProject
+    opened::Base.Event
+end
+API.project_name(::InboxProject) = "inbox"
+API.sources(::InboxProject) = [InboxSource()]
+struct Measured <: API.AbstractDataItem
+    name::String
+    done::Bool
+end
+API.id(x::Measured) = x.name
+API.data(x::Measured) = x.done
+struct InboxSource <: API.AbstractDataSource end
+API.id(::InboxSource) = "samples"
+API.label(::InboxSource) = "samples"
+API.watch_source(::InboxSource, on_change; cancel_token) = on_change(API.SourceChanges(TreeFile.(["a", "b", "bad", "c"]); complete=true))
+function API.read(project::InboxProject, ::InboxSource, file::TreeFile)
+    file.name == "bad" && error("unreadable")
+    wait(project.opened)
+    return Measured(file.name, false)
+end
+API.process(::InboxProject, x::Measured) = x.done ? x : Measured(x.name, true)
+API.groupby(::InboxProject, ::Type{API.SourceGroup}) = true
+
+# A workspace keeps its catalog and its settings in the folder of the active environment. A test
+# that needs them of its own makes a temporary folder the active environment, then this one again.
+const ENVIRONMENT = Base.active_project()
+
+export ENVIRONMENT, API, InboxProject, LiveTreeSource, TreeFile, TreeProject, TreeSource, W, placed
+
+end
+
+@testitem "tree view: lines, counts and selection" setup=[TreeTests] begin
     workspace = W.open_workspace(TreeProject(TreeSource()); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
@@ -84,14 +127,15 @@ end
         W.select!(tree, ["b", "c"])
         @test read(workspace, "view/table/selection").values == ["b", "c"]
         W.write!(workspace, "view/table/selection", ["c"])
-        @test timedwait(() -> W.members(W.selection(tree)) == ["c"], 20) === :ok
+        W.wait_workspace_idle!(workspace; timeout=20)
+        @test W.members(W.selection(tree)) == ["c"]
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
     end
 end
 
-@testset "the state groupby chooses the groups that the tree shows" begin
+@testitem "the state groupby chooses the groups that the tree shows" setup=[TreeTests] begin
     workspace = W.open_workspace(TreeProject(TreeSource()); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
@@ -115,7 +159,7 @@ end
     end
 end
 
-@testset "the state search finds words in the label and the kind of each item" begin
+@testitem "the state search finds words in the label and the kind of each item" setup=[TreeTests] begin
     workspace = W.open_workspace(TreeProject(TreeSource()); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
@@ -139,7 +183,7 @@ end
     end
 end
 
-@testset "the tree shows the same items after a reopen" begin
+@testitem "the tree shows the same items after a reopen" setup=[TreeTests] begin
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
@@ -159,16 +203,7 @@ end
     end
 end
 
-# A source that reports the batches put in its channel, until the channel closes.
-struct LiveTreeSource <: API.AbstractDataSource
-    batches::Channel{API.SourceChanges}
-end
-API.id(::LiveTreeSource) = "samples"
-API.label(::LiveTreeSource) = "samples"
-API.watch_source(source::LiveTreeSource, on_change; cancel_token) = foreach(on_change, source.batches)
-API.read(project::TreeProject, ::LiveTreeSource, file::TreeFile) = API.read(project, TreeSource(), file)
-
-@testset "the tree stays as it is when the source has reported every source item, and takes later ones alike" begin
+@testitem "the tree stays as it is when the source has reported every source item, and takes later ones alike" setup=[TreeTests] begin
     source = LiveTreeSource(Channel{API.SourceChanges}(Inf))
     workspace = W.open_workspace(TreeProject(source); cache=false)
     try
@@ -178,14 +213,21 @@ API.read(project::TreeProject, ::LiveTreeSource, file::TreeFile) = API.read(proj
         put!(source.batches, API.SourceChanges(TreeFile.(["run", "a"])))
         put!(source.batches, API.SourceChanges(TreeFile.(["b"])))
         W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
-        @test timedwait(() -> lines().id == ["samples", "run", "a", "b"] && all(==("CURRENT"), lines().readiness), 20) === :ok
+        # The workspace is not idle before the source reports every source item, so the test waits
+        # for each new revision of the tree, as a client does.
+        revisions = Channel{Int}(Inf)
+        subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "view/tree/output")
+        while !(lines().id == ["samples", "run", "a", "b"] && all(==("CURRENT"), lines().readiness))
+            take!(revisions)
+        end
+        close(subscription)
         before = lines()
         put!(source.batches, API.SourceChanges(TreeFile[]; complete=true))
         W.wait_workspace_idle!(workspace; timeout=20)
         @test lines() == before
         put!(source.batches, API.SourceChanges(TreeFile.(["c"])))
         W.wait_workspace_idle!(workspace; timeout=20)
-        @test timedwait(() -> lines().id == ["samples", "run", "a", "b", "c"], 20) === :ok
+        @test lines().id == ["samples", "run", "a", "b", "c"]
         @test lines().expanded == [true, true, false, false, false]
     finally
         close(source.batches)
@@ -194,44 +236,27 @@ API.read(project::TreeProject, ::LiveTreeSource, file::TreeFile) = API.read(proj
     end
 end
 
-# A project whose read of `bad` fails, and whose reads of the other files wait for `opened`.
-struct InboxProject <: API.AbstractProject
-    opened::Base.Event
-end
-API.project_name(::InboxProject) = "inbox"
-API.sources(::InboxProject) = [InboxSource()]
-struct Measured <: API.AbstractDataItem
-    name::String
-    done::Bool
-end
-API.id(x::Measured) = x.name
-API.data(x::Measured) = x.done
-struct InboxSource <: API.AbstractDataSource end
-API.id(::InboxSource) = "samples"
-API.label(::InboxSource) = "samples"
-API.watch_source(::InboxSource, on_change; cancel_token) = on_change(API.SourceChanges(TreeFile.(["a", "b", "bad", "c"]); complete=true))
-function API.read(project::InboxProject, ::InboxSource, file::TreeFile)
-    file.name == "bad" && error("unreadable")
-    wait(project.opened)
-    return Measured(file.name, false)
-end
-API.process(::InboxProject, x::Measured) = x.done ? x : Measured(x.name, true)
-API.groupby(::InboxProject, ::Type{API.SourceGroup}) = true
-
-@testset "the inbox, the failed reads and the place of an item" begin
+@testitem "the inbox, the failed reads and the place of an item" setup=[TreeTests] begin
     project = InboxProject(Base.Event())
     workspace = W.open_workspace(project; cache=false)
     try
         W.visualize!(workspace, W.TreeView(; expanded=["samples"]); id="tree")
         tree() = API.output(W.views(workspace)["tree"]).items
         # The files wait in the inbox until their reads give items, and the failed read leaves it.
-        @test timedwait(() -> read(workspace, "failed").table.id == ["bad"], 20) === :ok
+        # The other reads wait for `project.opened`, so the workspace is not idle: the test waits for
+        # each new revision of the failed reads, as a client does.
+        revisions = Channel{Int}(Inf)
+        subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "failed")
+        while read(workspace, "failed").table.id != ["bad"]
+            take!(revisions)
+        end
+        close(subscription)
         inbox = read(workspace, "inbox")
         @test inbox.total == 3 && Set(inbox.table.id) == Set(["a", "b", "c"])
         @test tree().id == ["samples"]
         notify(project.opened)
         W.wait_workspace_idle!(workspace; timeout=20)
-        @test timedwait(() -> read(workspace, "inbox").total == 0, 20) === :ok
+        @test read(workspace, "inbox").total == 0
         @test tree().id == ["samples", "a", "b", "c"]
 
         # The failed read shows in its place, or alone.
@@ -244,7 +269,8 @@ API.groupby(::InboxProject, ::Type{API.SourceGroup}) = true
         # An item keeps its line when its `process` runs.
         before = tree()
         workspace[["b"]]
-        @test timedwait(() -> tree().readiness[3] == "CURRENT", 20) === :ok
+        W.wait_workspace_idle!(workspace; timeout=20)
+        @test tree().readiness[3] == "CURRENT"
         @test tree().id == before.id
     finally
         W.close_workspace!(workspace)

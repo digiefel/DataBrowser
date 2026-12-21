@@ -1,3 +1,5 @@
+@testsetup module FittingTests
+
 using Test, DataBrowserAPI, DataBrowserCore, DataBrowserPlots, Grafico, Makie
 
 average(values) = sum(values) / length(values)
@@ -66,7 +68,16 @@ const CHIPS = [FitTestDevice("$chip$gap", chip, gap, 2Rc + 100gap)
 
 axis(drawn) = only(filter(c -> c isa Axis, drawn.content))
 
-@testset "a fit draws one curve for each group, and the legend text reads each group's values" begin
+const fit_calls = Ref(0)
+counted_contacts(gap, R) = (fit_calls[] += 1; contacts(gap, R))
+
+half_range(values) = (maximum(values) - minimum(values)) / 2
+
+export @plot, CHIPS, Errorbars, FitTestDevice, Legend, Lines, Point2f, R, Scatter, apply, average, axis, binned, contacts, content, counted_contacts, data, figure, fit_calls, half_range, in_workspace, label, legend, mapping, plot, plots, scales, visual
+
+end
+
+@testitem "a fit draws one curve for each group, and the legend text reads each group's values" setup=[FittingTests] begin
     plot = @plot mapping(:gap, :R; color=binned(:Chip)) begin
         visual(Scatter)
         fitted = apply([:gap, :R] => contacts)
@@ -77,10 +88,7 @@ axis(drawn) = only(filter(c -> c isa Axis, drawn.content))
     @test [entry.label[] for (_, entries) in legend.entrygroups[] for entry in entries] == ["A on WA: 300.0", "B on WB: 50.0"]
 end
 
-const fit_calls = Ref(0)
-counted_contacts(gap, R) = (fit_calls[] += 1; contacts(gap, R))
-
-@testset "a fit is computed for each group, again when its function changes and not when its palette does" begin
+@testitem "a fit is computed for each group, again when its function changes and not when its palette does" setup=[FittingTests] begin
     in_workspace(CHIPS) do workspace, devices
         plot(palette) = @plot mapping(:gap, :R; color=binned(:Chip)) begin
             fitted = apply([:gap, :R] => counted_contacts)
@@ -95,12 +103,12 @@ counted_contacts(gap, R) = (fit_calls[] += 1; contacts(gap, R))
         DataBrowserPlots.figure(plot([:green, :orange]), workspace, devices)
         @test fit_calls[] == 0
         # A new fit, R = Rc + Rsh * gap, gives each chip twice the Rc.
-        @eval counted_contacts(gap, R) = (fit_calls[] += 1; c = contacts(gap, R); (; c..., Rc=2c.Rc))
+        @eval FittingTests counted_contacts(gap, R) = (fit_calls[] += 1; c = contacts(gap, R); (; c..., Rc=2c.Rc))
         @test labels(DataBrowserPlots.figure(plot([:red, :blue]), workspace, devices)) == ["600.0", "100.0"]
     end
 end
 
-@testset "a fit takes the rows of the header's own table" begin
+@testitem "a fit takes the rows of the header's own table" setup=[FittingTests] begin
     rows = [(gap=g, R=2 * 300 + 100g) for g in (5.0, 10.0, 20.0)]
     plot = @plot data(rows) * mapping(:gap, :R) begin
         apply([:gap, :R] => contacts) * visual(Lines)
@@ -109,7 +117,7 @@ end
     @test first(curve) ≈ Point2f(5, 1100)
 end
 
-@testset "a fit line changes the points as any line does" begin
+@testitem "a fit line changes the points as any line does" setup=[FittingTests] begin
     # Without color, the two chips are one group: Rc is their mean, 175.
     plot = @plot mapping(:gap, :R; color=binned(:Chip)) begin
         mapping(; color=nothing) * apply([:gap, :R] => contacts) * visual(Lines)
@@ -118,9 +126,7 @@ end
     @test first(curve) ≈ Point2f(5, 850)
 end
 
-half_range(values) = (maximum(values) - minimum(values)) / 2
-
-@testset "a line maps the columns of an apply over the items" begin
+@testitem "a line maps the columns of an apply over the items" setup=[FittingTests] begin
     in_workspace([FitTestDevice("$chip$gap$R", chip, gap, R) for chip in ("A", "B") for gap in (5.0, 10.0) for R in (1.0, 3.0)]) do workspace, devices
         plot = @plot mapping(:gap, :R; color=binned(:Chip), group=:gap) begin
             result = apply(:R => (R -> (; R=average(R), half_range=half_range(R))))

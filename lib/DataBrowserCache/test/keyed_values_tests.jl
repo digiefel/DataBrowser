@@ -1,7 +1,13 @@
+@testsetup module KeyedValueTests
+
 using Test, DataBrowserCache
 import DataBrowserCache: KeyedValues, next_table!, MOVE_SLOTS
 
-@testset "keyed values keep every write of many tasks at once" begin
+export KeyedValues, MOVE_SLOTS, next_table!
+
+end
+
+@testitem "keyed values keep every write of many tasks at once" setup=[KeyedValueTests] begin
     store = KeyedValues{Tuple{Type,UInt64},Any}()
     # Four tasks write, read and delete their own keys at once; the keys of one task are those
     # whose remainder by 4 is its number.
@@ -22,7 +28,7 @@ import DataBrowserCache: KeyedValues, next_table!, MOVE_SLOTS
     @test length(store) == count(k -> k % 3 != 0, 0:39_999)
 end
 
-@testset "keyed values tell apart keys with equal hashes" begin
+@testitem "keyed values tell apart keys with equal hashes" setup=[KeyedValueTests] begin
     struct SameHash
         n::Int
     end
@@ -34,7 +40,7 @@ end
     @test get(store, SameHash(3), nothing) === nothing && length(store) == 4
 end
 
-@testset "keyed values lose no change of many tasks while the table grows" begin
+@testitem "keyed values lose no change of many tasks while the table grows" setup=[KeyedValueTests] begin
     values = KeyedValues{Int,Int}()
     # Eight tasks add one to each of 20,000 keys, four times each, while the table grows from 16
     # slots; then four tasks delete the even keys, and four others put them back once.
@@ -58,7 +64,7 @@ end
     @test Dict(values) == Dict(k => (iseven(k) ? -k : 32) for k in 1:20_000)
 end
 
-@testset "a new key written during a move has one entry" begin
+@testitem "a new key written during a move has one entry" setup=[KeyedValueTests] begin
     values = KeyedValues{Int,Int}(4096)
     old = @atomic values.table
     next_table!(values, old)
@@ -71,7 +77,7 @@ end
     @test get(values, k, nothing) == 1 && length(values) == 1
 end
 
-@testset "a write of keyed values makes no object besides the entry that stays" begin
+@testitem "a write of keyed values makes no object besides the entry that stays" setup=[KeyedValueTests] begin
     values = KeyedValues{Int,String}(1_000)
     text, other = "a", "b"
     write(k, value) = (values[k] = value; nothing)
@@ -87,7 +93,7 @@ end
     @test @allocated(write(2, text)) == 0
 end
 
-@testset "keyed values grow while a task that moves slots has stopped" begin
+@testitem "keyed values grow while a task that moves slots has stopped" setup=[KeyedValueTests] begin
     values = KeyedValues{Int,Int}(4096)
     foreach(k -> values[k] = k, 1:3_000)
     # A task starts the move to a larger table and takes on the first slots, then stops: it moves
@@ -104,7 +110,7 @@ end
     @test Dict(values) == Dict(k => -k for k in 1:10_000)
 end
 
-@testset "once every part of a move is taken on, each call goes over one part, in turn" begin
+@testitem "once every part of a move is taken on, each call goes over one part, in turn" setup=[KeyedValueTests] begin
     values = KeyedValues{Int,Int}(8 * MOVE_SLOTS)
     foreach(k -> values[k] = k, 1:5 * MOVE_SLOTS)
     table = @atomic values.table

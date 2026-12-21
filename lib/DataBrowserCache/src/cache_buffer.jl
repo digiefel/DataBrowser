@@ -617,11 +617,15 @@ parameters written the same way, with a parameter left free written as `<:` and 
 `Vector{<:Real}`. When a parameter is a value that cannot be written so, the type is named without
 its parameters, and `StructUtils.make` must build the value from that.
 """
+# A module or type name as Julia code reads it back: a name that is not an identifier, such as the
+# module `##setup#246` that a notebook or a test runner makes, is written `var"##setup#246"`.
+_written_name(name::Symbol) = Base.isidentifier(name) ? string(name) : "var" * repr(string(name))
+
 function _type_name(T)::String
     T isa Union && return "Core.Union{" * join(_type_name.(Base.uniontypes(T)), ", ") * "}"
     body = Base.unwrap_unionall(T)
     name = Base.typename(body)
-    base = join([string.(fullname(name.module))...; string(name.name)], ".")
+    base = join(_written_name.([fullname(name.module)...; name.name]), ".")
     (body isa DataType && T !== name.wrapper) || return base
     ## `Tuple{}` has no parameters, but its wrapper is `Tuple`.
     isempty(body.parameters) && return base * "{}"
@@ -790,13 +794,36 @@ function _append_cells!(appender, known::Columns, dict::AbstractDict{Symbol}, te
     return nothing
 end
 
-# The metadata of each row of `cells`, a table that a query gave with the columns of `known`: a
-# column whose type is not loaded is left out.
-function _metadata(cells, known::Columns)::Vector{Dict{Symbol,Any}}
-    dicts = Dict{Symbol,Any}[Dict{Symbol,Any}() for _ in 1:length(first(cells))]
+# The columns of `result`, the result of a query, by name. The columns that DuckDB.jl converted are
+# taken from its named tuple one by one, so that no code is compiled for the names and types of the
+# columns of each table, as a call of `Tables.columntable` would be. The metadata columns of a table
+# differ from project to project.
+function _columns(result::DuckDB.QueryResult)::Dict{Symbol,AbstractVector}
+    Tables.columns(result)
+    columns = Dict{Symbol,AbstractVector}()
+    for (i, name) in enumerate(result.names)
+        columns[name] = getfield(result.tbl, i)
+    end
+    return columns
+end
+
+# The strings of `strings`, a tuple, in a vector. The loop runs the same compiled code for tuples of
+# every length, as the column names of payload tables have.
+function _strings(@nospecialize(strings::Tuple))::Vector{String}
+    found = Vector{String}(undef, nfields(strings))
+    for i in eachindex(found)
+        found[i] = getfield(strings, i)
+    end
+    return found
+end
+
+# The metadata of each of the `count` rows of `cells`, the columns that a query gave by name, with
+# the columns of `known`: a column whose type is not loaded is left out.
+function _metadata(cells::Dict{Symbol,AbstractVector}, count::Int, known::Columns)::Vector{Dict{Symbol,Any}}
+    dicts = Dict{Symbol,Any}[Dict{Symbol,Any}() for _ in 1:count]
     for name in known.order
         column = known.columns[name]
-        column.type === nothing || _cells!(dicts, getproperty(cells, name), column.type, column.metadata)
+        column.type === nothing || _cells!(dicts, cells[name], column.type, column.metadata)
     end
     return dicts
 end
@@ -934,10 +961,10 @@ function Base.read(store::WideRowStore{K}, condition::String="", parameters=(); 
         known = @atomic store.columns
         ## Columns not written yet are only in `queued` and `writing`.
         stored = Columns(known.columns, known.typed, setdiff(known.order, known.pending), Symbol[])
-        table = Tables.columntable(_execute_on_duckdb_threads(
+        table = _columns(_execute_on_duckdb_threads(
             connection, "SELECT * FROM $(store.table.quoted) $condition", parameters))
-        keys = [convert(K, key) for key in zip((getproperty(table, column) for column in store.table.key_columns)...)]
-        return Dict{K,Dict{Symbol,Any}}(zip(keys, isempty(keys) ? Dict{Symbol,Any}[] : _metadata(table, stored)))
+        keys = K[convert(K, key) for key in zip((table[column] for column in store.table.key_columns)...)]
+        return Dict{K,Dict{Symbol,Any}}(zip(keys, isempty(keys) ? Dict{Symbol,Any}[] : _metadata(table, length(keys), stored)))
     end
 end
 
@@ -1849,10 +1876,10 @@ function _read_tabular_locations(
     end
     rows_by_location = Dict{Tuple{UInt16,UInt32},Any}()
     ## The column names and DuckDB column types of each payload table.
-    shapes = Dict(storage_id => shape for (shape, storage_id) in (@atomic store.schemas))
+    shapes = Dict{UInt16,PayloadShape}(storage_id => shape for (shape, storage_id) in (@atomic store.schemas))
     for (storage_id, seqs) in by_storage
         table = _quote_identifier(_payload_table_name(storage_id))
-        names, types = shapes[storage_id]
+        names, types = _strings.(shapes[storage_id])
         ## The number of values of each payload: its rows times its columns.
         payload_values(seq) = locations[(storage_id, seq)] * length(names)
         remaining = sort!(seqs)
@@ -1890,12 +1917,12 @@ Each value is copied from the chunks of the query result to its row in its paylo
 copy. `nothing` when a column has a missing value; the caller reads those payloads with
 `_read_converted`.
 """
-function _read_direct(store::TabularFamilyStore, table::String, rows::Dict{UInt32,Int}, names, types)
+function _read_direct(store::TabularFamilyStore, table::String, rows::Dict{UInt32,Int}, names::Vector{String}, types::Vector{String})
     seqs = collect(keys(rows))
     element_types = [DIRECT_READ_TYPES[type] for type in types]
     columns = Dict{UInt32,Vector{AbstractVector}}(
         seq => AbstractVector[Vector{T}(undef, count) for T in element_types] for (seq, count) in rows)
-    selected = join([MB_SEQ_COLUMN; MB_ROW_COLUMN; _quote_identifier.(collect(names))], ", ")
+    selected = join([MB_SEQ_COLUMN; MB_ROW_COLUMN; _quote_identifier.(names)], ", ")
     placeholders = join(fill("?", length(seqs)), ", ")
     runs = Run[]
     complete = _with_reader(store.writer) do connection
@@ -1924,7 +1951,11 @@ function _read_direct(store::TabularFamilyStore, table::String, rows::Dict{UInt3
     end
     complete || return nothing
     data_names = Tuple(Symbol.(names))
-    return Dict(seq => NamedTuple{data_names}(Tuple(columns[seq])) for seq in seqs)
+    payloads = Dict{UInt32,Any}()
+    for seq in seqs
+        payloads[seq] = NamedTuple{data_names}(Tuple(columns[seq]))
+    end
+    return payloads
 end
 
 """
