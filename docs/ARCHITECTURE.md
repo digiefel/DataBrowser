@@ -155,6 +155,17 @@ For one file `a.csv`, the steps are these:
    background work. Its result, a `CleanTrace` with the same id, becomes the latest version of
    `"a.csv"`, and the script or window gets it from its store.
 
+The catalog (`Catalog`) keeps its tables as columns, as in a spreadsheet where each key is a row:
+
+```text
+    table          indexed by                 one entry per
+    ─────          ──────────                 ─────────────
+    items          id key (1, 2, …)           string id seen in this session (item, group, source item)
+    computations   ComputationKey (1, 2, …)   tracked call: READ, PROCESS, GROUP, MEMBER, EVALUATE, or ASSIGNED
+    edges          edge key (1, 2, …)         dependency from an input computation to a reader computation
+    values         ItemKey (1, 2, …)          item returned by a pipeline call, or result of EVALUATE
+```
+
 ## The engine
 
 ### Priorities
@@ -193,6 +204,30 @@ project takes a value. A group call takes each member at its latest version of t
 method asks for, and loads the members a few at a time, so it holds in memory only what its own code
 keeps.
 
+Suppose a source lists source items `a` and `b` plus a folder `g` whose members are `a` and `b`.
+The project defines `read` returning `Item` for `a` and `b` and `Group` for `g`,
+`process(project, x::Item)` returning `ProcessedItem`,
+`process(project, g::Group, members::AbstractVector{ProcessedItem})` returning `FitItem` with id
+`"fit"`, and `process(project, x::ProcessedItem, g::Group)` returning `CalibratedItem`. When every
+value is `eager`, the bookkeeper builds nine computations, each with its kind:
+
+```text
+    #   call                                kind      depth   inputs     produces
+    ─   ────                                ────      ─────   ──────     ────────
+    1   read(project, source, a)            READ        0                a::Item
+    2   process(project, a)                 PROCESS     1     1          a::ProcessedItem
+    3   read(project, source, b)            READ        0                b::Item
+    4   process(project, b)                 PROCESS     1     3          b::ProcessedItem
+    5   read(project, source, g)            READ        0                g::Group (members: a, b)
+    6   process(project, g, [a, b])         GROUP       1     5, 2, 4    fit::FitItem (new id)
+    7   process(project, a, g)              MEMBER      2     2, 5       a::CalibratedItem
+    8   process(project, b, g)              MEMBER      2     4, 5       b::CalibratedItem
+    9   read(project, source, [a, b, g])    READ        0                source group
+```
+
+The latest version of `a` is computation 7, of `b` computation 8, of `g` computation 5, and of the
+new item `fit` computation 6.
+
 ### Versions, conflicts and when a chain ends
 
 The versions of one id form a chain, and the last one with a result is what scripts and views see.
@@ -217,10 +252,53 @@ inputs. A result is current until something shows that it changed:
   that are not under development enter the hash through their versions.
 - What depends on a stale call turns stale with it.
 
+Each computation has a `State`:
+
+```text
+    MISSING ──┐                                  ┌──▶ COMPUTED ──┐
+              ├── worker or reuse_if_unchanged! ─┤               ├──▶ STALE
+    STALE ────┘                                  └──▶ ERRORED ───┘      │
+      ▲                                                                 │
+      └───────────── code, input, or source fingerprint ────────────────┘
+                     changes (then runs or verifies again)
+
+    REMOVED: computation left the workspace; key returns to free_computations
+```
+
 A stale call whose revision comes out the same keeps its result without running. A call that runs
 and gives a result `isequal` to its last one leaves the calls that read it as they are. So saving a
 file with the same numbers, or an edit that changes no result, costs only the calls that it touched.
 When the workspace cannot follow some code, such as `eval` or a global that is not constant, it warns.
+
+Before a worker runs a stale computation, the bookkeeper decides whether it has to:
+
+```text
+    computation c is MISSING or STALE, and waiting[c] == 0 (in decide!)
+                                │
+                                ▼
+       changed[c] ?  (if false, reuse_if_unchanged! skips hashing)
+       └── compute at = revision(workspace, c)
+                                │
+            at == catalog.revision[c] ?
+            ├── yes, and description_revision(c) == catalog.described[c] (or ERRORED / EVALUATE)
+            │     └──▶ reuse_if_unchanged!: state becomes COMPUTED or ERRORED with no worker job,
+            │          and settle!(ws, c, false) wakes downstream readers in propagate!
+            │
+            ├── yes, and only description_revision(c) changed (id, label, members, metadata, eager)
+            │     └──▶ DESCRIBE job: worker loads previous value from its store
+            │          (re-calling f only if lost) and re-runs id, label, members, metadata, eager
+            │
+            └── no
+                  └──▶ full worker job calls f(arguments...; settings...);
+                       apply_done! writes catalog.revision[c] = job.revision when the job ends:
+                         ├── throws ──▶ ERRORED (saved with catalog.revision[c] = at)
+                         └── returns output:
+                               isequal(output, previous) ?
+                               ├── yes (`same = true`) ──▶ keeps earlier catalog.result[c];
+                               │                           settle!(ws, c, false)
+                               └── no  (`same = false`) ─▶ catalog.result[c] = at;
+                                                           settle!(ws, c, true)
+```
 
 An item's *readiness* tells scripts and views where it stands: `CURRENT`, `WORKING`, `UNPROCESSED`
 (nothing asked for it), `OUTDATED` (stale, and nothing asked for it), or `FAILED`. While a later
@@ -318,6 +396,30 @@ the workspace catches up with what changed while it was closed:
 Scripts and windows never wait for the bookkeeper to read. After each change, the bookkeeper
 publishes a *snapshot* of the items, their readiness and their errors, and any task reads the latest
 snapshot at once. Tags have a snapshot of their own, which `tag!` replaces after saving `tags.txt`.
+
+```mermaid
+flowchart LR
+    workers["workers:<br/>read, process, evaluate"]
+    bookkeeper["bookkeeper"]
+    tables["Catalog<br/>(Columns)"]
+    subgraph lockfree["read with atomic loads"]
+        version["items.version:<br/>published Version & Columns"]
+        shared["workspace.shared:<br/>tags"]
+    end
+    tell["tell! task:<br/>view revisions & subscribers"]
+    callers["scripts & clients"]
+
+    bookkeeper -- "jobs" --> workers
+    workers -- "outs, done" --> bookkeeper
+    bookkeeper -- "writes in place" --> tables
+    bookkeeper -- "publishes" --> version
+    callers -- "post! / onbookkeeper<br/>(evaluate, select!, write!)" --> bookkeeper
+    callers -- "tag!, untag!" --> shared
+    version --> tell
+    shared --> tell
+    lockfree --> callers
+    tell --> callers
+```
 
 ### Selections and waiting for work
 
