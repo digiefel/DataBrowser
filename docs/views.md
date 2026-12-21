@@ -648,14 +648,15 @@ file is in the folder of the Julia environment that is active when the workspace
 
 A workspace reads the file when it opens, so it has the same views with the same values as when
 it closed. The catalog of the workspace keeps each selection with its subitems, and the output gets
-back the value that made it. A workspace opened with `cache=false` writes no `catalog.lmdb`, so the file keeps
-the value of each output, and the workspace makes the selections again from it. After a `visualize!` or a `write!`, the workspace writes the file within about a
+back the value that made it. A workspace opened with `cache=false` writes no `catalog.lmdb`, so it saves
+the value of each output in the file, and makes the selections again from it. After a `visualize!` or a `write!`, the workspace writes the file within about a
 second, and it writes the file again when it closes.
 
 The code decides which views can exist, and the file only gives their settings. A workspace
 rebuilds each view from the name of its type, so the type has to be defined before the workspace
-opens. A view whose type is not defined, such as one of a package that is not loaded yet, is not
-shown, with a warning, and the file keeps it as it is until a view with its id replaces it. Each setting of a view comes back from the file with the type of its field. A setting that
+opens. If a view has a type that is not defined, such as one of a package that is not loaded yet, the
+workspace opens without the view and prints a warning. The view stays in the file, and opens again
+once its type is defined. To remove it from the file, call `unvisualize!` with its id. Each setting of a view comes back from the file with the type of its field. A setting that
 the file lacks, holds with another type, or names with a type that is not defined takes the value
 that the keyword constructor of the view type gives, with a warning that names the setting, and a
 setting whose field the type no longer has is dropped with a warning too. The view itself always

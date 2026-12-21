@@ -428,7 +428,7 @@ end
     finally
         W.close_workspace!(workspace)
     end
-    # The file keeps the view, which comes back with its values once the type is described again.
+    # The view stays in the file, and comes back with its values once the type is described again.
     workspace = W.open_workspace(NotesProject(folder); cache=false)
     try
         @test isempty(read(workspace, "views").table.id)

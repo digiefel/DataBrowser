@@ -581,7 +581,8 @@ end
 Remove the view `id` from `workspace`, with the values of its outputs, its states and its label,
 also from `databrowser.toml`, and return the view as `databrowser.toml` kept it. The selection
 of the view stays while another view shares or follows it, and otherwise leaves the workspace.
-Removing a view gives the address `views` a new revision.
+Removing a view gives the address `views` a new revision. A saved view that could not open, because
+its type is not defined, leaves `databrowser.toml` in the same way.
 
 ```julia
 visualize!(workspace, MakieView(); id="second")
@@ -591,6 +592,12 @@ visualize!(workspace, removed; id="second")    # back, with its values
 """
 function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any}
     views = workspace.views
+    ## A saved view that could not open has only its entry in the file.
+    entry = @lock views.lock begin
+        found = findfirst(lost -> lost.first == id, views.lost)
+        found === nothing ? nothing : (views.unsaved = true; popat!(views.lost, found).second)
+    end
+    entry === nothing || (notify(views.changed); return entry)
     removed = @lock views.lock begin
         view = get(views.views, id, nothing)
         view === nothing && error("The workspace has no view with the id '$id'")
@@ -2408,7 +2415,7 @@ strings as they are, a symbol as its text, a function as its name, a list elemen
 pair as a list of its two values, and a dictionary as a table. Any other value is a table of its
 fields with the name of its type under `type`, such as "DataBrowserAPI.FixedItems", so that the workspace
 finds the type again when it opens. A field, a key or an element that `stored` gives as `nothing` is
-left out, so a type whose values the file keeps nowhere defines `stored` to give `nothing`:
+left out, so a type whose values are never saved in the file defines `stored` to give `nothing`:
 
 ```julia
 DataBrowserCore.Workspace.stored(::MyPlot) = nothing
@@ -2524,8 +2531,9 @@ function restored_described(views::Views, entry::AbstractDict, type::AbstractStr
 end
 
 # The views of `project` in the `databrowser.toml` of `folder`, with their values and revisions.
-# A view whose type is not defined, such as one of a package that is not loaded yet, is not shown:
-# the file keeps it as it is until a view with its id replaces it.
+# A view whose type is not defined, such as one of a package that is not loaded yet, does not open:
+# its entry stays in the file until a view with its id replaces it, or until `unvisualize!` removes
+# it. A client describes the types of its mods after it connects, and their views open then.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
@@ -2539,7 +2547,9 @@ function Views(project::AbstractProject, folder::String)
         entry = get(get(table, "views", Dict()), x, Dict{String,Any}())
         found = restored(views, entry, "the view '$x' of $path")
         if found === nothing
-            @warn "The view '$x' of $path is not shown, and the file keeps it: its type $(repr(get(get(entry, "view", Dict()), "type", nothing))) is not a view type of the loaded code"
+            declared = get(entry, "view", Dict())
+            haskey(declared, "described") ||
+                @warn "Could not open the saved view '$x': its type, $(get(declared, "type", "which $path does not name")), is not defined. If a package defines it, load that package before you open the workspace. If you no longer need the view, remove it with `unvisualize!(workspace, \"$x\")`."
             push!(views.lost, x => entry)
             continue
         end
