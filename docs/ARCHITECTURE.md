@@ -1050,7 +1050,10 @@ through the *runtime interface*, a MessagePack and Arrow IPC protocol
 
 `DataBrowserLive` is the desktop client: a web page in TypeScript, which `open_browser` shows in a
 window of the desktop app DataBrowserLive, a compiled Julia program that holds the windows and
-terminals of one Julia process and shows each page in the system's web view. Its *shell* manages
+terminals of one Julia process and shows each page in the system's web view. The REPLs of the Julia
+process run on terminals of the app too: the REPL of the terminal where Julia started, which that
+terminal keeps showing, and each REPL that a window opens. The REPLs evaluate in Julia, while the
+app keeps their screens, so a REPL window shows its old screen after Julia starts again. Its *shell* manages
 tiling *windows* (screen panes that each display one view), the *layout* (saved in the workspace at
 address `layout`), commands, and key bindings, while each *renderer* draws one view kind (such as
 `:tree`, `:makie` or `:table`), or a terminal, which the client runs itself. The host gives each plot

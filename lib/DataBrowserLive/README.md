@@ -102,7 +102,7 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac, an
 | Key | Command | What it does |
 | --- | --- | --- |
 | `Alt+P` | `palette.open` | Open the command palette |
-| `Alt+O` | `window.open-view` | Pick what the focused window shows in place of its view: a kind, such as `plot`, for a new view of that kind, for each kind that a view type of the host declares and that this client has a renderer for; a running terminal or REPL; or a new one. The old view goes, as with `window.close` |
+| `Alt+O` | `window.open-view` | Pick what the focused window shows in place of its view: under "Running", a terminal or REPL that runs; under "New", a new terminal or REPL, or a kind, such as `plot`, for a new view of that kind, for each kind that a view type of the host declares and that this client has a renderer for. The old view goes, as with `window.close` |
 | `Alt+V` | `window.split-right` | Split the focused window; the new window is on the right, with a copy of the view, or a new terminal or REPL |
 | `Alt+S` | `window.split-down` | Split the focused window; the new window is below |
 | | `window.mirror` | Show the view of the focused window in a second window, on the right |
@@ -254,9 +254,14 @@ terminals, and in the next session each shows its old screen with the button "Re
 the window of a terminal `terminal/<id>`.
 
 `repl.new` opens a new REPL of the workspace: the Julia REPL, which the Julia host runs in the
-process of the workspace. Its window is a terminal window, named `repl/<id>` in the layout, and
-closing its last window stops the REPL. Every REPL has the same variables, and each one shows only
-the results of what you type in it.
+process of the workspace, on a terminal of the desktop app. Its window is a terminal window, named
+`repl/<id>` in the layout, and closing its last window stops the REPL. Every REPL has the same
+variables, and each one shows only what the code typed in it prints. When Julia starts again, the
+window shows the old screen, with a new REPL below it.
+
+When `open_browser` runs in a Julia REPL in a terminal, that REPL is the terminal `terminal/main`,
+which "Open view" lists as `main REPL`. The terminal and the windows show the same text, and both
+take keys. REPLs work on macOS and Linux.
 
 ## Test
 
