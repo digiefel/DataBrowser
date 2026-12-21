@@ -1,8 +1,12 @@
 // The picker: a list that filters as the user types, with fuzzy matching, and runs with Enter.
 // Every list that the user picks from uses it: the command palette and the list of views.
 
-/** One line of the picker: `label` and `detail` are matched against the typed text, `hint` is shown at the right. */
-export type Choice<T> = { label: string; detail?: string; hint?: string; value: T }
+/**
+ * One line of the picker: `label` and `detail` are matched against the typed text, `hint` is shown at
+ * the right. The choices of one `group` are listed together under its name, in the order of the
+ * first choice of each group.
+ */
+export type Choice<T> = { label: string; detail?: string; hint?: string; group?: string; value: T }
 
 /**
  * Match the letters of `query` in `text`, in order and with gaps. Returns the places of the
@@ -55,27 +59,31 @@ export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (valu
     return span
   }
 
-  // List the choices that match the typed text, the best match first.
+  // List the choices that match the typed text, group by group, the best match first. Without
+  // typed text, the choices keep their order.
   // TODO: draw only the visible lines of a list with many thousands of choices.
+  const groups = [...new Set(choices.map(choice => choice.group ?? ''))]
   const draw = () => {
     const matches = choices
       .map(choice => ({ choice, match: fuzzy(input.value, `${choice.label} ${choice.detail ?? ''}`) }))
       .filter(entry => entry.match)
-      .sort((a, b) => b.match!.score - a.match!.score)
+      .sort((a, b) => groups.indexOf(a.choice.group ?? '') - groups.indexOf(b.choice.group ?? '') || (input.value ? b.match!.score - a.match!.score : 0))
     shown = matches.map(entry => entry.choice)
     current = Math.min(current, Math.max(0, shown.length - 1))
     list.replaceChildren(
-      ...matches.map(({ choice, match }, i) => {
+      ...matches.flatMap(({ choice, match }, i) => {
         const item = document.createElement('li')
         item.dataset.index = String(i)
         item.className = i === current ? 'current' : ''
         item.append(marked('label', choice.label, match!.at, 0))
         if (choice.detail) item.append(marked('detail', choice.detail, match!.at, choice.label.length + 1))
         if (choice.hint) item.append(Object.assign(document.createElement('kbd'), { textContent: choice.hint }))
-        return item
+        const group = choice.group ?? ''
+        const first = group && (i === 0 || (matches[i - 1].choice.group ?? '') !== group)
+        return first ? [Object.assign(document.createElement('li'), { className: 'group', textContent: group }), item] : [item]
       }),
     )
-    list.children[current]?.scrollIntoView({ block: 'nearest' })
+    list.querySelector('li.current')?.scrollIntoView({ block: 'nearest' })
   }
 
   input.oninput = () => {
@@ -95,7 +103,7 @@ export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (valu
   // A click on a choice picks it; a click outside the panel closes the picker.
   picker.onclick = event => {
     const item = (event.target as HTMLElement).closest('li')
-    if (item) close(shown[Number(item.dataset.index)])
+    if (item?.dataset.index) close(shown[Number(item.dataset.index)])
     else if (event.target === picker) close()
   }
 
