@@ -50,20 +50,10 @@ const LONG_CALLS = (items=25, ns=100_000_000)
 # scaling sweep already shows the overhead for each item.
 # TODO: the two processes take about 20 s each to start; load them faster.
 const WORK_THREADS = (1, 4)
-# The longest that a scan with long calls may take, as a multiple of the fastest scan possible.
+# The longest that a scan with long calls may take, as a multiple of the plain loop.
 # TODO: decide this limit; at 10 threads the loop takes about 0.2 s, so its noise is large.
 const LONG_CALLS_LIMIT = 1.2
 
-"""
-The time of the fastest scan with long calls on `threads` threads, as a multiple of the plain loop:
-the loop runs its calls on every thread, and the workspace on its workers for background work, one
-for each thread less the first worker, which runs only what a person asks for, when there are two
-or more. On 4 threads, 4/3.
-"""
-function fastest_long_scan(threads::Int)
-    background = threads > 1 ? threads - 1 : 1
-    return threads / background
-end
 # The environment of the benchmark, which the processes of `measure_startup` load.
 const BENCH_PROJECT = Base.active_project()
 
@@ -606,8 +596,7 @@ function run_benchmark(repeats::Int)
     for name in keys(result)
         ## The overhead of the workspace has the budget of a scan, whatever the time of each call.
         startswith(name, "process100us_us_per_item") && (limits[name] = 2OVERHEAD_LIMITS.process0_us_per_item)
-        startswith(name, "process100ms_ratio") &&
-            (limits[name] = LONG_CALLS_LIMIT * fastest_long_scan(parse(Int, chop(last(split(name, "_"))))))
+        startswith(name, "process100ms_ratio") && (limits[name] = LONG_CALLS_LIMIT)
     end
     result["limits"] = limits
     result["failed"] = filter(((name, limit),) -> result[name] > limit, limits)

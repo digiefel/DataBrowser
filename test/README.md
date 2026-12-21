@@ -183,9 +183,8 @@ in a plain `Threads.@threads` loop of the same calls:
   threads of the workers, such as waiting for the disk, shows here and not in the scaling sweep,
   whose calls take no time.
 - `process100ms`: 25 items of 100 ms, 2.5 s of work for one thread. `process100ms_ratio` is the time of the scan divided by the
-  time of the loop. The workspace keeps one worker for what a person asks for, so with 2 threads or
-  more it runs fewer calls at a time than the loop: on 4 threads, 3 calls against 4, so its fastest
-  scan takes 4/3 times the loop. The measurement fails above 1.2 times that fastest scan.
+  time of the loop. What a person asks for runs on the interactive thread, so the workspace runs as
+  many calls at a time as the loop. The measurement fails above 1.2.
 
 These two scans run with the threads of the benchmark, and again in a new Julia process with 4
 threads, and with 1 thread, where only `process100ms` runs. The name of each measurement ends with
