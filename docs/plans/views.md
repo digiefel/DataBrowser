@@ -12,10 +12,9 @@ revision, and computes it again when an argument or the code of `f` changes. Cal
 `read` and `process` are computations, and so is `evaluate(workspace, Computation(f, args...))`
 from a script. This page makes the computation the one way in which Core works out any value:
 
-- Every computation that a view or a client uses has an *address*, `computation/<key>`, which
-  clients read and follow as they follow the addresses of views today. An input of a view holds a
-  list of ids or a computation, such as the one that gives what the tree has selected, so the four
-  types of input of today go away.
+- Every computation that a client adds has an *address*, `computation/<key>`, which clients read
+  and follow as they follow the addresses of views today, and which an input of a view follows as it
+  follows the output of another view.
 - A view is a Julia struct, with a method of `output` that returns what a window needs to draw,
   the *output* of the view. Today the output of a workspace view is already the result of a
   computation that Core keeps and computes again, as it does for `process`.
@@ -267,39 +266,22 @@ computations (section 3), and section 7 lists the names used in JavaScript. Thes
 | `GraphView`, `SignalView`, `MeshView` | new types of view; the other view types exist today |
 | the state fields shown above | hold what a window asks for |
 | `output(data, view)` | the method of a data view, which the view author defines, beside `output(workspace, view)` of today |
-| `workspace[input]` | a new method that returns the value of an input, for use in a workspace view: the items as `workspace[ids]` gives them, or the result of the computation that the input names |
 | `members(workspace, id)` | a new method, which returns the ids of the members of a group from Core's tables, without loading data. `groups(workspace, id)` exists today, but is internal; it becomes public |
 | `write!(tree; state...)`, `subscribe(f, tree)` | new methods for the `ViewHandle` that `visualize!` returns, here called `tree`, so that a script or a Julia client needs no addresses, as `output(tree; state...)` today |
 
-`workspace[input]` waits for its items, as `workspace[ids]` does. It leaves out items that failed,
+`workspace[input]`, the value of an input, should leave out items that failed,
 so that one failed item does not hide the others, and Core sends the names of the failed items and
 their errors to the window. Inside `output`, `workspace[input]` gives the values that Core keeps for views,
 so panning never loads them again. Views share those values, so a view must not change them.
 
 ## 3. Computations, and one request from the client to Julia and back
 
-### 3.1 An input is a computation
+### 3.1 A computation has an address
 
-Today, an input field of a view holds one of four types, and Core has separate code for each:
-`FixedItems(ids)`, `SelectedItems` for the selection of another view, `Link` for another output of
-another view, and `Computed(f, args...)` for the result of a function. Only the result of a
-`Computed` has an address, the one of the input, such as `view/table1/input/items`. A computation
-that a script runs with `evaluate` has no address at all, so no client can read or follow it.
-
-In this proposal, an input field holds a list of ids or a `Computation`, and the four types go away.
-`selection(view)` returns the computation whose result is the selection of the view: for a tree the
-ids that the person picked, for a plot the region that the person drew. Either can be an input of
-its own, or an argument of another computation:
-
-```julia
-together(stars) = flatten(DataFrame(star = [metadata(x)[:star] for x in stars],
-                                     brightness = [data(x).brightness for x in stars]), :brightness)
-visualize!(workspace, TableView(); items=Computation(together, selection(tree)), id="together")
-visualize!(workspace, MetadataTable(; items=selection(tree)))
-```
-
-Core gives each computation the address `computation/<key>`, where the key is the one that the
-catalog gives each computation today. Two views that take the same function with the same arguments
+A computation that a script runs with `evaluate` has no address, so no client can read or follow it.
+Core gives each computation that a view or a client uses the address `computation/<key>`, where
+the key is the one that the catalog gives each computation today, and an input of a view follows it
+as it follows the output of another view. Two views that take the same function with the same arguments
 take the same computation, so Core computes it once. A client reads and follows the address as it
 follows any other: `read` gives the last result that is ready, with `working=true` while a newer one
 is computed. The address `computations` lists the computations that views or clients use.
@@ -883,8 +865,8 @@ DBLive. Signing in to the site happens in the web view, whose profile keeps it.
 
 | Where | Change | Deleted |
 | --- | --- | --- |
-| DataBrowserAPI | | `kind`, `cast`, `ViewInput`, `FixedItems`, `SelectedItems`, `Link`, `Computed`, `SelectionOutput`, `ViewOutput` |
-| Core | state for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; `workspace[input]`, and `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input |
+| DataBrowserAPI | | `kind`, `cast`, `ViewInput`, `SelectionOutput`, `ViewOutput` |
+| Core | state for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input |
 | the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any output | |
 | DataBrowserPlots and Grafico | the state `mime` of `MakieView` and `GraficoView`; `results` | the state field `plots` |
 | DBLive | `view` with its functions, for module and page mods; `export` and `commands` of a mod; extensions for other web apps; a picker for conditions | `display` and the empty read that learns the kind of each output |
@@ -929,8 +911,7 @@ be seen beside the tree in `examples/planets.jl`. A click on a star in the tree 
 the graph, and a click in the graph selects an item in the tree. An edit to either file shows up
 without a restart.
 
-After that, each step replaces part of today's code: computations as inputs, in place of the four
-types of input, then conditions in Julia and `search`, then `SmartView` and the data views with the
+After that, each step replaces part of today's code: computations with addresses, then conditions in Julia and `search`, then `SmartView` and the data views with the
 signal, and finally plots and their results.
 
 ## 9. Other models

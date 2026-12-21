@@ -65,7 +65,8 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, SelectedItems, FixedItems, Link, Computed, kind, output
+import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, FollowedAddress, FollowedItem, FollowedValue, FixedItems, kind, output,
+    escape_word, unescape_word
 
 
 """
@@ -408,26 +409,6 @@ mutable struct Subscription
 end
 
 """
-    ComputedState(; value=nothing, ids=String[], failure=nothing, working=true, asked=0)
-
-Internal. What the workspace keeps of a `Computed` input of a view: the last `value` of its
-computation that is ready; `ids`, the items of that value when it is a list of ids, or `nothing`
-when it is another value; `failure`, the message of the error when the computation failed; whether
-a later value is on its way (`working`); and `asked`, the revision of the computation whose value a
-task reads or has read. See `tell!`.
-"""
-Base.@kwdef struct ComputedState
-    value::Any = nothing
-    ids::Union{Nothing,Vector{String}} = String[]
-    failure::Union{Nothing,String} = nothing
-    working::Bool = true
-    asked::UInt = UInt(0)
-end
-# `state` with the fields `changes` changed.
-changed_state(state::ComputedState; changes...) =
-    ComputedState(; value=state.value, ids=state.ids, failure=state.failure, working=state.working, asked=state.asked, changes...)
-
-"""
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
 values written to their outputs and states. The file `databrowser.toml` keeps them between sessions. See
 [`Views.jl`](Workspace/Views.md).
@@ -444,8 +425,6 @@ mutable struct Views
     const values::Dict{String,Any}
     const revisions::Dict{String,Int}
     const subscriptions::Dict{String,Vector{Subscription}}
-    ## For each `Computed` input, its last result that is ready; see `tell!`.
-    const computed::Dict{Computed,ComputedState}
     ## The items that the reads of their data loaded last, the latest first; see `loaded`.
     const loaded::Vector{Any}
     ## The items whose data each place shows, such as a window or an input of a view; see `shows!`.

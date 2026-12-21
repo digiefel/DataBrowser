@@ -141,7 +141,7 @@ another view can take it in place of its own:
 
 ```julia
 tree = visualize!(workspace, TreeView(; selection=Selection(["a.csv"])); id="tree")
-visualize!(workspace, MakieView(; items=selection(tree)); id="plot")      # shows the items selected in the tree
+visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")      # shows the items selected in the tree
 visualize!(workspace, TreeView(; selection=selection(tree)); id="tree2")  # shares the selection of the tree
 ```
 

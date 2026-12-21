@@ -9,7 +9,7 @@
 # more fields, which `visualize!` takes:
 #
 # ```text
-#     visualize!(workspace, TableView(); items=selection(tree), id="table")
+#     visualize!(workspace, TableView(); items="view/tree/selection", id="table")
 #
 #     view/table/output                  the items: (; total=2, items=[(id, label), …])
 #     view/table/output/{item}           output(data of the item, TableView()), read in parts
@@ -33,7 +33,7 @@
 # (see `DataShown`), so a client draws each value with the drawing of that data view.
 
 """
-    OnItems(view; items=FixedItems(String[]), selection=SelectionOutput{SubItem}(), range=1:20)
+    OnItems(view; items=String[], selection=SelectionOutput{SubItem}(), range=1:20)
 
 Internal. The data view `view` as the workspace keeps it: [`visualize!`](@ref) makes it from a data
 view and the three fields that every data view has in the workspace. `items` is the input whose
@@ -45,8 +45,8 @@ of `view` are the other states, at `view/<id>/state/<name>`.
 Its kind is `:data` for every data view, and its output gives `(; total, items)`: `total` is the
 number of the items of the input, and `items` the `id` and the `label` of each item in `range`. The
 address of the output continues by the id of an item into the output of the data view for the data
-of that item (see `DataShown`). When the input is a `Computed` whose result is no list of items, the
-output holds one entry, `result`, for that result.
+of that item (see `DataShown`). When the input follows a value that names no items, such as the
+output of another view, the output holds one entry, `value`, for that value.
 """
 struct OnItems{V<:AbstractDataView} <: AbstractView
     view::V
@@ -54,7 +54,7 @@ struct OnItems{V<:AbstractDataView} <: AbstractView
     selection::SelectionOutput{SubItem}
     range::UnitRange{Int}
 end
-OnItems(view::AbstractDataView; items=FixedItems(String[]), selection=SelectionOutput{SubItem}(), range=1:20) =
+OnItems(view::AbstractDataView; items=String[], selection=SelectionOutput{SubItem}(), range=1:20) =
     OnItems(view, convert(ViewInput, items), convert(SelectionOutput{SubItem}, selection), convert(UnitRange{Int}, range))
 DataBrowserAPI.kind(::Type{<:OnItems}) = :data
 DataBrowserAPI.label(x::OnItems) = Base.invokelatest(DataBrowserAPI.label, x.view)
@@ -82,8 +82,8 @@ Add the data view `view` to `workspace`, to show the data of the items of `items
 `OnItems`), and the fields of `view` are its states:
 
 ```julia
-visualize!(workspace, TableView(); items=selection(tree), id="table")
-visualize!(workspace, SmartView(); items=selection(tree), id="data")      # each value as fits it best
+visualize!(workspace, TableView(); items="view/tree/selection", id="table")
+visualize!(workspace, SmartView(); items="view/tree/selection", id="data")      # each value as fits it best
 read(workspace, "view/table/output/map 3"; ranges=[1:30, 1:8])           # a part of the data of `map 3`
 ```
 """
@@ -102,7 +102,7 @@ for one type. The data view chosen for a type keeps its own state there, such as
 a [`StructureView`](@ref).
 
 ```julia
-visualize!(workspace, SmartView(); items=selection(tree), id="data")
+visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
 write!(workspace, "view/data/state/views/Matrix{Float64}", ImageView())
 ```
 """
@@ -129,12 +129,7 @@ function shown_entries(workspace::Workspace, input::ViewInput, x::OnItems)
     ids = items(workspace, input)
     return length(ids), Any[ItemShown(id, label(workspace, id), x.view) for id in ids[within(x.range, length(ids))]]
 end
-function shown_entries(workspace::Workspace, input::Computed, x::OnItems)
-    computed = @lock workspace.views.lock get(workspace.views.computed, input, nothing)
-    computed === nothing || computed.ids !== nothing || computed.failure !== nothing ||
-        return 1, Any[ResultShown("result", input, x.view)]
-    return invoke(shown_entries, Tuple{Workspace,ViewInput,OnItems}, workspace, input, x)
-end
+shown_entries(::Workspace, input::FollowedValue, x::OnItems) = 1, Any[ValueShown("value", input, x.view)]
 
 """
     ItemShown(id, label, view)
@@ -149,17 +144,17 @@ struct ItemShown
     view::AbstractDataView
 end
 
-# The entry `id` of the output of a data view for the result of the `Computed` input `input`,
-# which is no list of items.
-struct ResultShown
+# The entry `id` of the output of a data view for the value that the input `input` follows, such as
+# the output of another view.
+struct ValueShown
     id::String
-    input::Computed
+    input::FollowedValue
     view::AbstractDataView
 end
 
 # What a read of the whole output gives for an entry: its id and its label.
 brief(x::ItemShown) = (; x.id, x.label)
-brief(x::ResultShown) = (; x.id, label="")
+brief(x::ValueShown) = (; x.id, label="")
 
 """
     ShownItems(total, items)
@@ -192,11 +187,15 @@ function reached(walk::Walk, x::ItemShown)
     push!(walk.pinned, (x.id, at, repr(view)))
     return Some(shown(value, view, x.view))
 end
-function reached(walk::Walk, x::ResultShown)
-    computed = @lock walk.workspace.views.lock get(walk.workspace.views.computed, x.input, nothing)
-    computed === nothing && return nothing
-    computed.failure === nothing || return Some(Failure(computed.failure))
-    return Some(shown(computed.value, Base.invokelatest(routed, x.view, computed.value), x.view))
+# The value that the input of `x` follows, as its data view shows it. A read of it computes the value,
+# such as the output of the view that it follows, and waits for it.
+function reached(walk::Walk, x::ValueShown)
+    value = try
+        walk.workspace[x.input]
+    catch error
+        Failure(sprint(showerror, error))
+    end
+    return Some(shown(value, Base.invokelatest(routed, x.view, value), x.view))
 end
 
 # The data view that `views`, the state of a `SmartView`, holds for `value`, or else the one that

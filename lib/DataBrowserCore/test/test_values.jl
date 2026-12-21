@@ -1,6 +1,6 @@
 using Test
 import DataBrowserAPI
-using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, FixedItems
+using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem
 using DataFrames: DataFrame
 import DataBrowserCore.Workspace as W
 
@@ -90,7 +90,7 @@ end
         @test occursin("broken on purpose", ready("item/broken/data/x").message)
 
         # The SmartView lists its items, and gives the data of each through the data view that fits it.
-        W.visualize!(workspace, W.SmartView(); items=FixedItems(NAMES), id="data")
+        W.visualize!(workspace, W.SmartView(); items=W.item_address.(NAMES), id="data")
         address = "view/data/input/items"
         @test read(workspace, address).kind == :items
         rows = read(workspace, address; columns=["id", "readiness"]).table
@@ -123,13 +123,13 @@ end
         @test shown("settings").view == "DataBrowserCore.Workspace.StructureView"
 
         # Every data view follows its items, and shows each through itself.
-        W.visualize!(workspace, W.TableView(); items=FixedItems(["frame", "settings"]), id="table")
+        W.visualize!(workspace, W.TableView(); items=["item/frame", "item/settings"], id="table")
         @test ready("view/table/output").output.total == 2
         @test ready("view/table/output/settings"; rows=1:0).shown.view == "DataBrowserCore.Workspace.TableView"
         @test isempty(ready("view/table/output/settings"; rows=1:0).shown.views)
 
         # A subscriber of the entry of an item wakes when its data is there, and not at a change of another item.
-        W.visualize!(workspace, W.SmartView(); items=FixedItems(["settings", "note"]), id="late")
+        W.visualize!(workspace, W.SmartView(); items=["item/settings", "item/note"], id="late")
         kinds = Channel{Symbol}(Inf)
         W.subscribe(workspace, "view/late/output/settings") do _
             found = read(workspace, "view/late/output/settings")
