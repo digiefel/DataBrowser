@@ -34,9 +34,9 @@ DataBrowserCore = {path = "lib/DataBrowserCore"}
 DataBrowserPlots = {path = "lib/DataBrowserPlots"}
 DataBrowserRecipes = {path = "lib/DataBrowserRecipes"}
 DataBrowserSources = {path = "lib/DataBrowserSources"}
-Grafico = {rev = "abde548acfeef186c2bb776a223380171756919f", url = "https://github.com/digiefel/Grafico"}
+Grafico = {path = "lib/Grafico"}
 RuntimeTransport = {path = "lib/RuntimeTransport"}
-WgpuMakie = {rev = "v0.2.0", url = "https://github.com/digiefel/WgpuMakie"}
+WgpuMakie = {path = "lib/WgpuMakie"}
 
 [compat]
 Arrow = "2.8.1"
@@ -46,10 +46,10 @@ Logging = "1.11.0"
 MsgPack = "1.2.1"
 PrecompileTools = "1.2.1"
 REPL = "1.11.0"
-WgpuMakie = "0.2.0"
+WgpuMakie = "0.2.1"
 julia = "1.13"
 
-# The packages of this repository and their tests, which share Manifest.toml.
+# The packages in `lib`, their tests and the benchmark, which share one environment.
 [workspace]
 projects = [
     "bench",

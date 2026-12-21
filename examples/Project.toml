@@ -8,5 +8,5 @@ WgpuMakie = "7c8e2f1a-4b6d-4e9a-8c3f-1d5e7a9b2c4d"
 
 [sources]
 DataBrowser = {path = ".."}
-Grafico = {rev = "abde548acfeef186c2bb776a223380171756919f", url = "https://github.com/digiefel/Grafico"}
+Grafico = {path = "../lib/Grafico"}
 WgpuMakie = {path = "../lib/WgpuMakie"}

@@ -1,4 +1,7 @@
-lib/*/Manifest.toml
+Manifest.toml
+# The checksum and the log that scripts/build.sh keeps next to each build.
+*.code
+*.log
 
 test/*
 !test/fixtures/
@@ -6,8 +9,5 @@ test/*
 
 docs/build/
 docs/generated/
-lib/*/*/Manifest.toml
-lib/*/test/Manifest.toml
-lib/*/*/test/Manifest.toml
 bench/status.txt
 bench/timeline.toml

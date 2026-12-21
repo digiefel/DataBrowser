@@ -4,7 +4,7 @@
 #     built in this checkout (developers)            released build (users)
 #     ─────────────────────────────────────────────  ─────────────────────────────
 #     lib/DataBrowserLive/build, after               artifact `databrowser_live`
-#     `julia scripts/dev_setup.jl`
+#     `scripts/build.sh`
 #
 # A copy that Pkg installs never holds a build, so users always get the released one. The workflow
 # `build` of the repository builds the released one for each version:
@@ -15,7 +15,7 @@
 # holds no build, DataBrowser still loads that older build without a warning.
 function live_folder()::String
     built = joinpath(pkgdir(@__MODULE__), "lib", "DataBrowserLive", "build")
-    isdir(built) && return built
+    ispath(joinpath(built, "bin")) && ispath(joinpath(built, "page", "index.html")) && return built
     return artifact"databrowser_live"
 end
 

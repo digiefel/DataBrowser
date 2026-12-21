@@ -2,14 +2,14 @@
 
 using Test, DataBrowserPlots, Grafico, Makie
 
-export @invisible, @plot, Axis, Legend, Lines, Scatter, content, data, figure, left, legend, mapping, plots, right, scale, scales, visual, widths, xlims!, dims
+export Axes, Axis, Legend, Lines, Scatter, Theme, @invisible, @plot, content, data, dims, figure, left, mapping, plots, right, scale, visual, widths, xlims!
 
 end
 
 @testitem "y2 scale controls its axis, with shared x" setup=[SecondaryAxisTests] begin
     p = @plot data((t=[0.,1.,2.], V=[0.,5.,0.], I=[0.,1e-6,0.])) * mapping(; x=:t, y=:V, y2=:I, color=ydims()) begin
         visual(Lines)
-        scales(x=(;label="Time (s)"), y=(;label="Voltage (V)"), y2=(;position=:right, label="Current (A)"))
+        Axes(x=(;label="Time (s)"), y=(;label="Voltage (V)"), y2=(;position=:right, label="Current (A)"))
     end
     f = figure(p)
     axes = filter(a -> a isa Axis, f.content)
@@ -34,7 +34,7 @@ end
 @testitem "every defined yN inherits unspecified y settings" setup=[SecondaryAxisTests] begin
     p = @plot data((x=[1.,2.,3.], v=[1.,2.,3.], i=[10.,100.,1000.])) * mapping(; x=:x, y=:v, y7=:i) begin
         visual(Lines)
-        scales(y=(;label="Inherited", scale=log10, reversed=true), y7=(;position=:right, limits=(10.,1000.)))
+        Axes(y=(;label="Inherited", scale=log10, reversed=true), y7=(;position=:right, limits=(10.,1000.)))
     end
     axes = filter(a -> a isa Axis, figure(p).content)
     @test length(axes) == 2
@@ -49,7 +49,7 @@ end
 @testitem "yN defaults to the same scale as y" setup=[SecondaryAxisTests] begin
     p = @plot data((x=[1.,2.], a=[1.,10.], b=[10.,100.])) * mapping(; x=:x, y=:a, y3=:b) begin
         visual(Scatter)
-        scales(y=(;scale=log10, label="Shared"))
+        Axes(y=(;scale=log10, label="Shared"))
     end
     axes = filter(a -> a isa Axis, figure(p).content)
     @test length(axes) == 1
@@ -62,12 +62,12 @@ end
     p = @plot data((x=[0.,1.], y=[0.,1e-6])) * mapping(:x,:y) begin
         visual(Lines)
         @invisible mapping(; y2=:y) * visual(Scatter)
-        scales(y2=(;position=:right))
+        Axes(y2=(;position=:right))
     end
     @test length(filter(a -> a isa Axis, figure(p).content)) == 1
     rightonly = @plot data((x=[0.,1.], y=[0.,1e-6])) * mapping(; x=:x, y2=:y) begin
         visual(Lines)
-        scales(y2=(;position=:right))
+        Axes(y2=(;position=:right))
     end
     axes = filter(a -> a isa Axis, figure(rightonly).content)
     right = only(filter(a -> a.yaxisposition[] == :right, axes))
@@ -79,7 +79,8 @@ end
 @testitem "color guides can be hidden with independent y scales" setup=[SecondaryAxisTests] begin
     hidden = @plot data((x=[1.,2.], a=[1.,2.], b=[3.,4.])) * mapping(;x=:x,y=:a,y2=:b,color=ydims()) begin
         visual(Lines)
-        scales(y2=(;position=:right),color=(;legend=false))
+        Axes(y2=(;position=:right))
+        Theme(Legend=(;show=false))
     end
     @test !any(c -> c isa Legend, figure(hidden).content)
 end

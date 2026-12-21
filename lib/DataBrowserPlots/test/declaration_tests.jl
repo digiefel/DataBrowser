@@ -4,7 +4,7 @@ using Test, DataBrowserPlots, Grafico, Makie
 
 plotted(drawn, type) = [p for p in only(filter(c -> c isa Axis, drawn.content)).scene.plots if p isa type]
 
-export @invisible, @manipulate, @plot, Axis, ComposedFigure, Figure, Hist, LineSegments, Lines, Makie, Menu, Observable, Scatter, Slider, Theme, Toggle, apply, binned, content, coord, data, figure, legend, mapping, plot, plotted, scale, scales, series, spec, visual, dims
+export Axes, Axis, ComposedFigure, Figure, Hist, LineSegments, Lines, Makie, Menu, Observable, Scales, Scatter, Slider, Theme, Toggle, @invisible, @manipulate, @plot, apply, binned, content, data, dims, figure, mapping, plot, plotted, scale, series, spec, visual
 
 end
 
@@ -61,26 +61,18 @@ end
     end)
 end
 
-@testitem "scale limits filter the values before analyses and coordinate limits change the display" setup=[DeclarationTests] begin
+@testitem "the limits and the scale of an axis change the display and not the analyses" setup=[DeclarationTests] begin
     rows = (x=[1.0, 1, 2, 2], y=[1.0, 10, 2, 20])
-    # The positions by name, as the plot builder writes them.
-    plot = @plot data(rows) * mapping(; x=:x, y=:y) begin
-        mapping(; group=:x) * apply(:y => (y -> sum(y) / length(y))) * visual(Lines)
-        scales(y = (; limits = (nothing, 15)))
-    end
-    @test last.(only(plotted(figure(plot), Lines))[1][]) ≈ [5.5, 2.0]
-    # The limits and scale of `coord` only change the drawing.
     drawn = figure(@plot data(rows) * mapping(:x, :y) begin
         mapping(; group=:x) * apply(:y => (y -> sum(y) / length(y))) * visual(Lines)
-        coord(y = (; scale = log10, limits = (1, 15)))
+        Axes(y = (; scale = log10, limits = (1, 15)))
     end)
     @test last.(only(plotted(drawn, Lines))[1][]) ≈ [5.5, 11.0]
     @test only(filter(c -> c isa Axis, drawn.content)).yscale[] === log10
     # A function of the points moves the drawn values, after the analyses.
     swapped = figure(@plot data(rows) * mapping(:x, :y) begin
         mapping(; group=:x) * apply(:y => (y -> sum(y) / length(y))) * visual(Lines)
-        coord((x, y) -> (y, x))
-        scales(x = (; label = "mean"))
+        Axes((x, y) -> (y, x); x = (; label = "mean"))
     end)
     @test Tuple.(only(plotted(swapped, Lines))[1][]) == [(5.5, 1.0), (11.0, 2.0)]
     @test only(filter(c -> c isa Axis, swapped.content)).xlabel[] == "mean"
@@ -107,12 +99,11 @@ end
 @testitem "non-macro syntax, figure composition, and @manipulate" setup=[DeclarationTests] begin
     rows = [(V=v, I=c == "a" ? v : 2v, Chip=c) for c in ("a", "b") for v in (1.0, 2.0)]
 
-    # Non-macro algebraic composition with scales, coord, legend and a theme
+    # Non-macro algebraic composition with scales, axes and a theme
     alg = data(rows) * mapping(:V, :I; color=binned(:Chip)) * (visual(Scatter) + visual(Lines)) *
-          scales(color=(; palette=[:red, :blue])) *
-          coord(y=(; scale=log10)) *
-          legend(merge=true) *
-          Theme(Axis=(; xgridvisible=false))
+          Scales(color=(; palette=[:red, :blue])) *
+          Axes(y=(; scale=log10)) *
+          Theme(Legend=(; merge=true), Axis=(; xgridvisible=false))
     drawn_alg = figure(alg)
     @test length(plotted(drawn_alg, Scatter)) == 2
     @test length(plotted(drawn_alg, Lines)) == 2

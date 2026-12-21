@@ -21,18 +21,19 @@ A solid arrow from A to B means A depends on B to build, and an arrow to a box a
 package inside it. A dotted arrow from A to B means A calls generic functions whose methods B
 defines. A double arrow joins two programs communicating over a WebSocket. Edge labels name key types
 and functions, `@timed_dbg` marks instrumentation hooks for `DataBrowserProfiling`, and 🦆 marks
-DuckDB. Grafico and WgpuMakie live in repositories of their own, which the `[sources]` of
-`Project.toml` name. DataBrowserLive and the viewers of WgpuMakie, programs written in Julia, Rust and TypeScript, come
-prebuilt: GitHub Actions builds them for each version of their package, and Pkg
-installs them as artifacts, files that a package lists in its `Artifacts.toml`.
+DuckDB. Grafico and WgpuMakie are packages that people can also install without DataBrowser: this repository
+holds a full copy of each in `lib`, so one change can span all three. DataBrowserLive and the viewers of WgpuMakie, programs
+written in Julia, Rust and TypeScript, come prebuilt: GitHub Actions builds them for each version of
+their package, and Pkg installs them as artifacts, files that a package lists in its
+`Artifacts.toml`.
 
 ```mermaid
 flowchart TB
     live["<b>DataBrowserLive</b><br/>desktop client, a web page in a NativeWebViews window<br/>windows, commands, renderers"]
     db["<b>DataBrowser</b><br/>install target<br/>re-exports the public API<br/>serve: the runtime interface"]
     prof["<b>DataBrowserProfiling</b><br/>internal tooling"]
-    grafico["<b>Grafico</b>, own repository<br/>the grammar of @plot<br/>least-squares solver of fit"]
-    wgpu["<b>WgpuMakie</b>, own repository<br/>Makie backend drawn with wgpu<br/>viewer for windows and web pages"]
+    grafico["<b>Grafico</b>, also a package of its own<br/>the grammar of @plot<br/>least-squares solver of fit"]
+    wgpu["<b>WgpuMakie</b>, also a package of its own<br/>Makie backend drawn with wgpu<br/>viewer for windows and web pages"]
 
     subgraph projects["Project code"]
         recipes["<b>DataBrowserRecipes</b><br/>user-friendly register_*! API"]

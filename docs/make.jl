@@ -38,7 +38,9 @@ write_codemap(joinpath(GENERATED, "assets", "codemap.js"),
 
 # The Julia files that git tracks and that exist, and the new ones that it does not ignore.
 files = readlines(Cmd(`git ls-files --cached --others --exclude-standard -- '*.jl'`; dir=ROOT))
-filter!(path -> first(splitpath(path)) in FOLDERS && isfile(joinpath(ROOT, path)), files)
+# WgpuMakie and Grafico have documentation of their own.
+filter!(path -> first(splitpath(path)) in FOLDERS && isfile(joinpath(ROOT, path)) &&
+    !startswith(path, r"lib/(WgpuMakie|Grafico)/"), files)
 sort!(files; by=path -> (findfirst(==(first(splitpath(path))), FOLDERS), path))
 
 sections = Pair{String,Vector{Pair{String,String}}}[]

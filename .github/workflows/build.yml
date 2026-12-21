@@ -7,7 +7,8 @@
 #                                                                 ──▶ release v0.1.1 with the files
 #
 # Pkg downloads the files that Artifacts.toml names when it installs the package. The plots of the
-# page draw with the web viewer of the WgpuMakie that Manifest.toml pins. Run the workflow by hand to try again after a failed run.
+# page draw with the web viewer of `lib/WgpuMakie`. Run the workflow by hand to try again after a
+# failed run.
 name: build
 
 on:
@@ -64,12 +65,14 @@ jobs:
           node-version: 24
       - run: npm ci
         working-directory: lib/DataBrowserLive/web
-      # The page gets the viewer of the WgpuMakie that users install, from the environment of the
-      # package, in place of the development environment that `npm run build` uses.
-      - name: Build the page
+      - name: Build the web viewer of WgpuMakie
         run: |
-          julia --startup-file=no --project=../../.. copy-viewer.jl
-          npm run build --ignore-scripts
+          rustup target add wasm32-unknown-unknown
+          version=$(grep -A1 '^name = "wasm-bindgen"$' crates/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+          sh web/build.sh
+        working-directory: lib/WgpuMakie
+      - run: npm run build
         working-directory: lib/DataBrowserLive/web
       - name: Compile the program with juliac --trim=safe
         run: |

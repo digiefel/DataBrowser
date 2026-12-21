@@ -48,7 +48,7 @@ jobs:
           if [ "${{ github.event_name }}" = push ] && git cat-file -e "$before^{commit}" 2>/dev/null; then
             git diff --name-only "$before" HEAD
           else
-            echo Manifest.toml
+            echo Project.toml
           fi | tee /dev/stderr | julia --startup-file=no scripts/packages_to_test.jl > packages.json
           echo "packages=$(cat packages.json)" >> "$GITHUB_OUTPUT"
 
@@ -67,6 +67,8 @@ jobs:
         with:
           version: ${{ env.JULIA_VERSION }}
       - uses: julia-actions/cache@v3
+      # The root `Project.toml` says where Pkg finds each package.
+      - run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.update()'
       - run: julia --startup-file=no --project=lib/${{ matrix.package }} -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
 
   # The engine benchmark of each commit. The job saves the `status.txt` and `timeline.toml` of the
@@ -83,8 +85,9 @@ jobs:
         with:
           version: ${{ env.JULIA_VERSION }}
       # The job saves its cache itself, right after the precompilation, under a name made from the
-      # hash of Manifest.toml: so each set of packages is saved once, and a run with a new Manifest
-      # starts from the newest cache and compiles only what changed.
+      # hash of Manifest.toml, which Pkg writes first: so each set of packages is saved once, and a run
+      # with a new Manifest starts from the newest cache and compiles only what changed.
+      - run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.update()'
       - id: cache
         uses: actions/cache/restore@v6
         with:

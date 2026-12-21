@@ -34,7 +34,7 @@ result to other layers, labels and the Inspector.
     visual(Scatter; markersize=6)
     gain = fit((x; slope, offset) -> slope * x + offset, (slope=1.0, offset=0.0))
     gain * visual(Lines; linewidth=2)
-    legend(color = "$(:series): gain = $(gain.slope)")
+    Scales(color = (; labels = "$(:series): gain = $(gain.slope)"))
 end
 ```
 
@@ -83,7 +83,7 @@ them still need proposals and verification.
 
 ## Scales and legends
 
-Implemented as `scales(...)` and `legend(...)` lines of
+Implemented as `Scales(...)` and `Theme(Legend = ...)` lines of
 `@plot`; see its docstring.
 
 A scale belongs to one role. It gives each value a look, such as a color, and gives the value its

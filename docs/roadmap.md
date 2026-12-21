@@ -580,10 +580,10 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
   for each group of its categorical roles, and draws its result on the header's axes and roles.
   Each group is a `Computation` of the workspace, which computes it again when one of its items
   or the function's code changes.
-- [x] `scales(color = ...)` and `legend(color = "$(:Chip): Rc = $(contacts.Rc) Ω")` lines in
+- [x] `Scales(color = (; labels = "$(:Chip): Rc = $(contacts.Rc) Ω"))` and `Theme(Legend = ...)` lines in
   `@plot`. The legend has a section per role; roles share a section when one determines the
-  others; `legend(merge = (:color, :linestyle))` or `merge = true` merges them on request. A text
-  reads any value the entry determines, mapped or not; `legend(position = :bottom)` and Makie's
+  others; the legend setting `merge = (:color, :linestyle)` or `merge = true` merges them on request. A text
+  reads any value the entry determines, mapped or not; `position = :bottom` and Makie's
   `Legend` settings go in the same line.
 
 - [ ] Decide the open questions of the [group](plans/groupings.md),
