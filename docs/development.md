@@ -39,7 +39,7 @@ The script does four things:
    viewer into `lib/WgpuMakie/web` with `web/build.sh`.
 3. It builds DataBrowserLive into `lib/DataBrowserLive/build`, as its release workflow does. The
    web client gets the web viewer compiled from the submodule.
-4. It writes one entry for each of the three builds into `Overrides.toml` in the `artifacts`
+4. It writes one entry for each of the two builds of WgpuMakie into `Overrides.toml` in the `artifacts`
    folder of the first Julia depot, usually `~/.julia/artifacts/Overrides.toml`, and keeps the
    other entries there.
 
@@ -52,14 +52,11 @@ After the script, the file holds:
 [7c8e2f1a-4b6d-4e9a-8c3f-1d5e7a9b2c4d]          # WgpuMakie
 wgpu_makie_viewer = "/path/to/DataBrowser/lib/WgpuMakie/crates/target/release"
 wgpu_makie_web = "/path/to/DataBrowser/lib/WgpuMakie/web"
-
-[a11ddd67-7e33-4db9-a4a8-4453f6eb9e68]          # DataBrowser
-databrowser_live = "/path/to/DataBrowser/lib/DataBrowserLive/build"
 ```
 
 Run the script again after you change the Rust code of WgpuMakie or the code of DataBrowserLive,
 or after you check out a commit that changed them. To go back to the released builds, delete the
-three entries.
+two entries and the folder `lib/DataBrowserLive/build`.
 
 ## Environments
 

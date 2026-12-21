@@ -41,12 +41,12 @@ in_folder(`$JULIA --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- --out
     --trim=safe --experimental --jl-option threads=2 --bundle build .`, LIVE)
 cp(joinpath(web, "dist"), joinpath(LIVE, "build", "page"); force = true)
 
-# Point each artifact at its build. An entry names the package by its UUID, then the artifact.
+# DataBrowser finds the build of DataBrowserLive by itself. For WgpuMakie, point each artifact at its
+# build. An entry names the package by its UUID, then the artifact.
 uuid(package) = TOML.parsefile(joinpath(package, "Project.toml"))["uuid"]
 builds = [
     (uuid(WGPU_MAKIE), "wgpu_makie_viewer", joinpath(WGPU_MAKIE, "crates", "target", "release")),
     (uuid(WGPU_MAKIE), "wgpu_makie_web", joinpath(WGPU_MAKIE, "web")),
-    (uuid(ROOT), "databrowser_live", joinpath(LIVE, "build")),
 ]
 file = joinpath(first(DEPOT_PATH), "artifacts", "Overrides.toml")
 overrides = isfile(file) ? TOML.parsefile(file) : Dict{String, Any}()
