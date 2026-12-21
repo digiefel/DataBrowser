@@ -768,19 +768,24 @@ class DBTiling extends HTMLElement {
     const closing = all.filter(leaf => leaf.view === replaced).length === 1
     for (const view of this.used()) {
       const followed = Object.values(view.follows)[0]
-      if (followed) return followed
+      if (followed && this.selects(followed)) return followed
       const items = Object.values(view.selects).find(({ of }) => of === 'items')
       if (items && !(view.id === replaced && closing)) return items.id
     }
   }
 
-  // Where the view `id` takes its items from: the label of the view whose selection it follows, or
-  // `fixed` when it keeps its items.
+  // Whether a view selects items in the selection with the id `id`.
+  selects(id: string): boolean {
+    return [...this.views.values()].some(view => Object.values(view.selects).some(found => found.id === id && found.of === 'items'))
+  }
+
+  // Where the view `id` takes its items from: the label of the view whose selection or output it
+  // follows, or `fixed` when it keeps its items.
   source(id: string): string {
     const followed = Object.values(this.views.get(id)?.follows ?? {})[0]
     if (followed === undefined) return 'fixed'
     const views = [...this.views.values()].filter(view => Object.values(view.selects).some(found => found.id === followed && found.of === 'items'))
-    const owner = views.find(view => view.id === followed) ?? views[0]
+    const owner = views.find(view => view.id === followed) ?? views[0] ?? this.views.get(/^view\/([^/]+)\//.exec(followed)?.[1] ?? '')
     return owner ? (this.labels.get(owner.id) ?? owner.id) : followed
   }
 

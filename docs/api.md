@@ -139,7 +139,6 @@ DataBrowserAPI.AbstractDataView
 DataBrowserAPI.kind
 DataBrowserAPI.output
 DataBrowserAPI.ViewInput
-DataBrowserAPI.Computed
 DataBrowserAPI.SelectionOutput
 DataBrowserAPI.ViewOutput
 DataBrowserAPI.cast

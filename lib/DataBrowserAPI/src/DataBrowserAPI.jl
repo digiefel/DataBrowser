@@ -64,7 +64,6 @@ export AbstractProject,
     output,
     AbstractDataView,
     ViewInput,
-    Computed,
     ViewOutput,
     SelectionOutput
 

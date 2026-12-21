@@ -235,17 +235,37 @@ the default of each field. When the client also names a selection, each input th
 default follows it, and a view of items shares it. The client gives the id of the new view, as a
 script does to `visualize!`.
 
-## Where the items of an input come from
+## Where an input takes its value from
 
-An input takes the address that its items come from, in the same form from a script and from a
+An input takes the address of the value that it follows, in the same form from a script and from a
 client. A client writes it to the address of the input, such as `view/plot/input/items`:
 
-| What the input takes | The items of the input |
+| What the input takes | The value of the input |
 | --- | --- |
 | `"view/tree/selection"` | the items selected in the view `tree`; the input follows the selection as it changes |
-| `"item/picked"` | the members of the item `picked`, a `Selection`, as it changes |
+| `"item/picked"` | the members of the item `picked`, a `Selection`, as it changes; for an item that is no selection, that item |
+| `"view/merged/output"` | the output of the view `merged`, computed again when it changes; also a piece of it, such as `"view/merged/output/total"`, or a state of a view |
 | `["item/a.csv", "item/b.csv"]` | these items, with their latest data, whatever the selections do; `String[]` holds none |
-| `Computed(f, args...)` | the items that `f` returns; `f` can also return a value of its own, such as a table (see `Computed` in [the API reference](api.md)) |
+
+A view whose input follows the output of another view is a step after it, so views make a chain of
+steps. Each step is a view type with its own code in its method of `output`, which reads the value of
+each input with `workspace[input]`. Two runs merged into one table, which a data view then shows:
+
+```julia
+@kwdef struct Merged <: AbstractView
+    runs::ViewInput = String[]
+end
+DataBrowserAPI.kind(::Type{Merged}) = :merged
+DataBrowserAPI.output(workspace, view::Merged) = reduce(vcat, data.(workspace[view.runs]))
+
+visualize!(workspace, Merged(; runs="view/tree/selection"); id="merged")
+visualize!(workspace, TableView(); items="view/merged/output", id="table")
+```
+
+When the selection of the tree changes, the output of `merged` and then the output of `table` get a
+new revision, and a window that shows the table reads the merged table again. A view cannot follow
+its own output, directly or through other views. A data view that follows a value that holds no
+items, such as the merged table, shows that value as one entry, `value`.
 
 `item_address(id)` gives the address of the item with the id `id`, such as `"item/lab%2Frun 1"` for
 `"lab/run 1"`. In DataBrowserLive, the button beside the label of a window shows where its view takes

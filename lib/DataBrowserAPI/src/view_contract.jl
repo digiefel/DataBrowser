@@ -2,9 +2,8 @@
 Supertype for views. A *view* is a declaration of something that a client can show, such as a
 table: a struct whose fields give its inputs, its outputs and its state.
 
-- A field of type [`ViewInput`](@ref) is an *input*. It takes the address that its items come
-  from: a selection, which the input follows, or a list of items, which it keeps. A
-  [`Computed`](@ref) gives the result of a function instead.
+- A field of type [`ViewInput`](@ref) is an *input*. It takes the address of the value that it
+  follows, such as a selection or the output of another view, or a list of items, which it keeps.
 - A field of type [`SelectionOutput`](@ref) is an *output* that holds what is selected in the view.
 - A field of type [`ViewOutput`](@ref) is an output that holds any other value that the view
   writes, such as the range that a person draws in a plot.
@@ -105,35 +104,45 @@ abstract type AbstractDataView end
 label(view::AbstractDataView)::String = replace(String(nameof(typeof(view))), r"View$" => "")
 
 """
-Supertype for where an input of a view takes its items from. A field of this type is an *input*,
+Supertype for where an input of a view takes its value from. A field of this type is an *input*,
 and it takes an address, as a client writes it:
 
-- the address of a selection, such as `"view/tree/selection"`, or of an item that is a
-  [`Selection`](@ref), such as `"item/picked"`: the input follows it as it changes;
+- the address of a value, which the input follows as it changes: a selection, such as
+  `"view/tree/selection"`; an item, such as `"item/a.csv"`, or one that is a [`Selection`](@ref),
+  such as `"item/picked"`; the output of a view, such as `"view/merged/output"`, or a piece of it;
 - a list of the addresses of items, such as `["item/a.csv", "item/b.csv"]`: the input keeps these
   items, with their latest data, whatever the selections do. `String[]` holds no items.
 
-A [`Computed`](@ref) gives the result of a function of other inputs. The workspace keeps each input
-as a value of an internal subtype.
+A view that follows the output of another view runs after it, so views make a chain of steps, each
+with code of its own:
 
 ```julia
-visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
-visualize!(workspace, TableView(); items=["item/a.csv"], id="table")
+visualize!(workspace, Merged(; runs="view/tree/selection"); id="merged")   # its `output` merges the runs
+visualize!(workspace, TableView(); items="view/merged/output", id="table")  # shows the merged table
 ```
+
+The workspace keeps each input as a value of an internal subtype.
 """
 abstract type ViewInput end
 
-# Internal: the address of a selection, which the workspace turns into the `SelectedItems` of that
-# selection when the view is added.
+# Internal: an address, as a client or a script gives it. The workspace turns it into the input that
+# follows the value at that address when it adds the view.
 struct FollowedAddress <: ViewInput
     address::String
 end
 Base.convert(::Type{ViewInput}, address::AbstractString) = FollowedAddress(address)
 
-# Internal: the members of the selection with the id `id`. The input follows the selection as it
-# changes, and has no items while the workspace has no such selection.
-struct SelectedItems <: ViewInput
+# Internal: the item with the id `id`. When the item is a `Selection`, such as the selection of a
+# view, the input follows its members as they change. The input has no items while the workspace
+# has no such item.
+struct FollowedItem <: ViewInput
     id::String
+end
+
+# Internal: the value at the address `address`, such as the output of a view, which the input
+# follows as it changes.
+struct FollowedValue <: ViewInput
+    address::String
 end
 
 # Internal: the items with the ids `ids`.
@@ -166,47 +175,6 @@ function unescape_word(word::AbstractString)::String
     end
     return String(bytes)
 end
-
-# Internal: the value of the output `output` of the view with the id `view`. As an argument of a
-# `Computed`, it gives any value that the view writes. As an input of its own, it gives the items
-# whose ids the output holds.
-struct Link <: ViewInput
-    view::String
-    output::Symbol
-end
-
-"""
-    Computed(f, args...; settings...)
-    Computed(computation)
-
-The result of `Computation(f, args...; settings...)`, which the workspace computes again each time
-one of the arguments changes. An argument can be another input, and `f` then receives the value of
-that input:
-
-- for a selection such as `selection(tree)`, its items, in a vector as `workspace[ids]` gives
-  them, such as `Vector{IVCurve}`.
-
-An argument can also be a `Computation`, and any other value, which `f` receives as it is. For
-example, a table of the voltages of the selected curves:
-
-```julia
-visualize!(workspace, TableView(); items=Computed(voltages, selection(tree)), id="voltages")
-```
-
-TODO: give the arguments of a computation by address too, once computations have addresses of their
-own (see docs/plans/views.md).
-
-When `f` returns a vector of ids, the input has these items, as a list of items has. Any other result is the value of the input as it is: a table, an array, a text or any other
-Julia value, which a client reads by its kind (see `read` of DataBrowserCore).
-
-Give `f` a name: the workspace finds a named function again in the next session.
-"""
-struct Computed <: ViewInput
-    computation::Computation
-    Computed(computation::Computation) = new(computation)
-end
-Computed(f, args...; settings...) =
-    Computed(Computation(f, map(x -> x isa Selection ? SelectedItems(id(x)) : x, args)...; settings...))
 
 """
     ViewOutput()

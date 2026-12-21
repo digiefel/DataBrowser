@@ -509,8 +509,7 @@ read from `catalog.value[x]` (the deepest version that already has a result):
 The engine schedules `MISSING` and `STALE` computations across three priority levels in
 `catalog.queue` (`PriorityQueue`), popped highest-priority first and LIFO within each level:
 
-1. `INTERACTIVE` (`0x03`): computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, a view loading item data (`loaded`), or a subscribed `Computed`
-   view input;
+1. `INTERACTIVE` (`0x03`): computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, a view loading item data (`loaded`), or the output of a view;
 2. `0x02`: all `READ` computations, including the read of the whole source;
 3. `0x01`: `PROCESS`, `GROUP`, and `MEMBER` computations that take an
    `eager` value, enabled once the initial source scan finishes.
@@ -1016,7 +1015,8 @@ byte size.
 ### Views and the runtime interface
 
 A view (`AbstractView`) is a Julia struct whose fields declare its `ViewInput` inputs, which take
-the address of a selection to follow or a list of items to keep, or a `Computed`, its `SelectionOutput` and `ViewOutput` outputs, and
+the address of a value to follow, such as a selection or the output of another view, or a list of
+items to keep, its `SelectionOutput` and `ViewOutput` outputs, and
 its persisted state fields (such as `sort` or `expanded`). `visualize!(workspace, view; id)` registers the view in
 the workspace, which keeps it across sessions in `databrowser.toml` even while zero clients are
 connected ([Views](views.md)). `output(workspace, view)` returns what a view shows: each type of view that lists items
@@ -1064,9 +1064,9 @@ viewer of WgpuMakie, compiled to WebAssembly.
 
 | Page | Contents |
 | --- | --- |
-| [Views](views.md) | Declaring views, inputs, links, addresses, and `subscribe`, `read`, and `write!` |
+| [Views](views.md) | Declaring views, inputs, chains of views, addresses, and `subscribe`, `read`, and `write!` |
 | [The runtime interface](runtime-interface.md) | WebSocket messages, MessagePack, Arrow tables, terminals, and writing renderers |
-| [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `Computed`, `SelectionOutput`, and `ViewOutput` |
+| [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `SelectionOutput`, and `ViewOutput` |
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `visualize!`, `tell!`, addresses, `read`, `write!`, and `databrowser.toml` |
 | [`DataViews.jl`](code/lib/DataBrowserCore/src/Workspace/DataViews.md) | the data views, which follow a selection, and `SmartView`, which routes each value to one of them |
 | [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
