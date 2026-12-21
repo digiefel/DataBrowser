@@ -454,6 +454,13 @@ therefore shows a REPL as it shows a terminal. The requests for a REPL:
 The host keeps the output in memory, up to 64 MiB, and the REPLs end with the process. After Ctrl+D,
 the status of a REPL is `exited`, and `repl.start` starts it again, printing after its old output.
 
+`repl/main` is the REPL of the terminal where Julia started. The host has it once `open_browser` runs
+in such a REPL, on macOS and Linux, and its status is `running` until Julia ends: `repl.start` and
+`repl.stop` leave it as it is. The terminal shows the same text and also takes keys. Its
+size is the one of the side that a person uses, so a client writes `repl/main/size` only while its
+window has the keyboard focus, and follows the size that the host gives. The terminal answers the
+questions of a program, such as the place of the cursor, so a client answers none.
+
 ### Plot windows
 
 A *plot window* is a window of a client that shows a `MakieView` or a `GraficoView`, and the host

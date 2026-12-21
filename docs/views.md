@@ -712,6 +712,11 @@ REPL. The command `repl.new` (Alt+R) opens one in a new window, and closing its 
 it. What the code prints shows in the REPL, and Ctrl+C stops code that waits, such as `sleep`. The
 REPL ends with the Julia process, and `exit()` ends that process.
 
+When you call `open_browser` from a Julia REPL in a terminal, a window can show that same REPL, on
+macOS and Linux: "Open view" (Alt+O) lists it as `main REPL`. The terminal and the window show the
+same text and the same line while you type, in either of them. The REPL has the size of the one that
+you use, and goes on when you close the window.
+
 The whole example runs with:
 
 ```bash

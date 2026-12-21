@@ -21,6 +21,10 @@
 //
 // A drag selects text, a double click a word and a triple click a line. The selected text goes into
 // the text area that takes the keys, where the system copies it, as with Cmd+C.
+//
+// The REPL `repl/main` is the one of the terminal where Julia started, which shows the same text at
+// the same time and answers the questions of the process.
+//
 // TODO: send the mouse to a process that asks for it.
 // TODO: a key that copies on Linux and Windows, where Ctrl+C goes to the process.
 // TODO: text typed through an input method, such as an accent typed with two keys.
@@ -58,6 +62,8 @@ export default renderer('terminal', async (el, rt, view) => {
   const address = view.id
   // A terminal of the desktop app has a snapshot of its screen, and answers the process itself.
   const repl = address.startsWith('repl/')
+  // The REPL of the terminal where Julia started, which that terminal shows too.
+  const shared = address === 'repl/main'
   const canvas = document.createElement('canvas')
   const input = document.createElement('textarea')
   const status = document.createElement('div')
@@ -108,7 +114,7 @@ export default renderer('terminal', async (el, rt, view) => {
   let snapshotted = false
   const restart = (from: number, snapshot?: Uint8Array) => {
     emulator?.free()
-    emulator = new Emulator(size.columns, size.rows, text => repl && live && document.activeElement === input && rt.write(`${address}/input`, text), snapshot)
+    emulator = new Emulator(size.columns, size.rows, text => repl && !shared && live && document.activeElement === input && rt.write(`${address}/input`, text), snapshot)
     emulator.colors(foreground, background, dark ? undefined : LIGHT)
     if (snapshot) size = { columns: emulator.columns, rows: emulator.rows }
     first = position = from
@@ -229,11 +235,14 @@ export default renderer('terminal', async (el, rt, view) => {
   rt.subscribe(`${address}/output`, () => queue(read))
 
   // The emulator has the size of the terminal, which is the size that the last window wrote.
-  // A window gives the terminal the size that fits it when it opens, when it changes its size, and when it takes the keyboard focus.
+  // A window gives the terminal the size that fits it when it opens, when it changes its size, and
+  // when it takes the keyboard focus. The shared REPL gets the size of a window only while a person
+  // uses that window: otherwise it has the size of the terminal where Julia started.
   let known = false
   const resize = () => {
     const { rows, columns } = fit()
-    if (state === 'running' && known && (rows !== size.rows || columns !== size.columns)) rt.write(`${address}/size`, { rows, columns })
+    const using = !shared || (document.hasFocus() && document.activeElement === input)
+    if (using && state === 'running' && known && (rows !== size.rows || columns !== size.columns)) rt.write(`${address}/size`, { rows, columns })
     draw()
   }
   const sized = async () => {
@@ -294,6 +303,7 @@ export default renderer('terminal', async (el, rt, view) => {
     if (!text) return
     if (emulator.scrolled().back) emulator.scroll('bottom')
     if (input.value) (input.value = ''), emulator.deselect()
+    resize()
     rt.write(`${address}/input`, text)
     draw()
   }

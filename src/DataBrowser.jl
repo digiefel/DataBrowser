@@ -47,6 +47,7 @@ using DataBrowserPlots
 # WgpuMakie draws the figure of each plot window of a client, and gives `plot_windows` its method.
 import WgpuMakie
 
+include("SharedREPL.jl")
 include("REPLs.jl")
 include("RuntimeInterface.jl")
 include("Browser.jl")

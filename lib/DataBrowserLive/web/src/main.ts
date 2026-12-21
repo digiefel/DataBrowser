@@ -419,9 +419,13 @@ class DBTiling extends HTMLElement {
           detail: view.startsWith('repl/') ? 'REPL' : 'terminal',
           value: () => view,
         }))
+        // The REPL of the terminal where Julia started runs also when no window shows it.
+        const main = 'repl/main'
+        const shared = !shown.some(leaf => leaf.view === main) && (await rt.read(`${main}/status`).then(reply => whole(reply).state === 'running', () => false))
         const choices = [
           ...kinds,
           ...running,
+          ...(shared ? [{ label: 'main REPL', detail: '', value: () => main }] : []),
           { label: 'terminal', detail: '', value: () => `terminal/${fresh()}` },
           { label: 'REPL', detail: '', value: () => `repl/${fresh()}` },
         ]
@@ -815,7 +819,7 @@ class DBTiling extends HTMLElement {
   // that its program sets, as shells do, or else what it is.
   label(leaf: Leaf): string {
     if (!terminal(leaf.view)) return this.labels.get(leaf.view) ?? leaf.view
-    return leaf.label || this.windows.get(leaf.id)?.programTitle || (leaf.view.startsWith('repl/') ? 'julia' : 'terminal')
+    return leaf.label || this.windows.get(leaf.id)?.programTitle || (leaf.view === 'repl/main' ? 'main REPL' : leaf.view.startsWith('repl/') ? 'julia' : 'terminal')
   }
 
   // Read the views of the workspace, and show them.

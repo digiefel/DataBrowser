@@ -249,6 +249,11 @@ id `metadata`, a `MakieView` with the id `plot` and a `SmartView` with the id `d
 the table show every item and select together, and the two others show the selected items. `open_browser` then calls
 [`serve`](@ref), which the web client connects to.
 
+A call from the REPL also shows that REPL in the windows, where the command "Open view" lists it as
+`main REPL`. The terminal and the windows show the same text and the same line while you type, in
+either of them, and the REPL has the size of the one that you use. It stays when no window shows it.
+This works on macOS and Linux.
+
 `close` on the returned `Browser` closes the window and ends the server. Closing the window
 ends the server too, and the end of the Julia process closes the window. After the last window of
 this Julia process closes, the desktop app ends, and the processes of its terminals with it. The
@@ -267,6 +272,7 @@ function open_browser(workspace)::Browser
         visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
     end
     server = serve(workspace)
+    show_main!(server.repls)
     app = desktop_app()
     window = try
         ## Terminals start in the folder of the workspace.
