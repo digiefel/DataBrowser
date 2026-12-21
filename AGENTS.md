@@ -165,7 +165,7 @@ for every value that a call gives, as long as a method of the project takes it: 
 group with the values of its members, and on each member with its group. A result with the id of
 the value it took is a later version of that value, and a result `isequal` to that value ends the
 chain. If the user selects items that are still processing, that work gets higher priority.
-Full detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+How the parts fit: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); the code pages give the details.
 
 ## Testing
 
