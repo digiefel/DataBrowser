@@ -79,7 +79,7 @@ such as a file with comments and a plot, gives the value of the last one.
 function evaluate_code(code::AbstractString)
     parsed = Meta.parseall(code)
     for e in parsed.args
-        (Meta.isexpr(e, :error) || Meta.isexpr(e, :incomplete)) && error("The code does not parse: $(e.args[1])")
+        (Meta.isexpr(e, :error) || Meta.isexpr(e, :incomplete)) && error("The code does not parse: ", sprint(showerror, e.args[1]))
     end
     m = code_module()
     ## The names of `m` come from `using` in a later world than this code, so `isdefined` runs in
