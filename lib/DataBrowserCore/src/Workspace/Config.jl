@@ -67,6 +67,8 @@ function Base.show(io::IO, ::MIME"text/plain", config::ProjectConfig)
     foreach(name -> print(io, "\n  ", name, " = ", repr(getproperty(config, name))), propertynames(config))
 end
 
+Base.Docs.getdoc(::ProjectConfig) = Base.Docs.doc(ProjectConfig)
+
 # The settings by their names, as `databrowser.toml` and the clients take them.
 settings(config::ProjectConfig) = Dict{String,Any}(String(name) => getproperty(config, name) for name in propertynames(config))
 

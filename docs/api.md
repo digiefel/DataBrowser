@@ -29,9 +29,10 @@ Two packages are built on these surfaces and add functions of their own:
 | [DataBrowserRecipes](#Recipes)    | Type API    | Functions that describe a project with plain functions of data and metadata, without defining types |
 | [DataBrowserPlots](#Plots)        | Workspace, Views | Functions that define plots in Grafico syntax, drawn with Makie, and the view that shows them |
 
-`using DataBrowser` loads every package of this page, and exports the names that a project script
-of DataBrowserRecipes calls: `define_project`, `register_item!`, `register_collection!`,
-`register_csv!`, `open_workspace`, `close_workspace!`, `open_browser`, `register_plot!` and `data`.
+`using DataBrowser` loads every package of this page. It exports the functions of
+[Recipes](#Recipes), and the functions and types that you use most with a workspace: those that open
+and close it, find its items, follow its background work, and get, add and remove its views and tags.
+In the REPL, `?DataBrowser` lists them.
 For the other names, load their package by name, as in
 `using DataBrowser, DataBrowserCore`, or write the name with its package, as in
 `DataBrowserCore.select!`. Grafico also exports a function `data`, which starts a plot declaration:
@@ -152,6 +153,7 @@ DataBrowserAPI.cast
 open. You use the workspace to select items and get their data.
 
 ```@docs
+DataBrowserCore.Workspace.Workspace
 DataBrowserCore.open_workspace
 DataBrowserCore.close_workspace!
 DataBrowserCore.wait_workspace_idle!

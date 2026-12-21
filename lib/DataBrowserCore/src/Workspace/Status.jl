@@ -34,6 +34,8 @@ function Base.show(io::IO, ::MIME"text/plain", status::WorkspaceStatus)
     length(errors) > 10 && print(io, "\n    … and ", length(errors) - 10, " more in `errors`")
 end
 
+Base.Docs.getdoc(::WorkspaceStatus) = Base.Docs.doc(WorkspaceStatus)
+
 """
 Fold the work of a workspace, the failures of its sources and of its `tags.txt`, and whether some
 work `failed` into the `level`, `label`, `detail`, `busy` and `progress` of a

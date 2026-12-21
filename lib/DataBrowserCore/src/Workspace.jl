@@ -723,21 +723,55 @@ Base.@kwdef mutable struct EngineState
     const opened::Base.Event = Base.Event()
 end
 
+# A workspace has two parts. Its own fields are what a client keeps of the workspace while it runs,
+# and what a rebuild keeps: its views, its shared state with the tags, the generation of its
+# changes, and the lock that `modify_workspace!` and `close_workspace!` hold. Its `engine` is an
+# `EngineState`, which a rebuild replaces whole. `workspace.catalog`, and so on for every field of
+# `EngineState`, reads the field of the current engine state:
+#
+# ```text
+#     Workspace ── views, shared, generation, lifecycle_lock: kept by a rebuild
+#         │
+#         └─ engine::EngineState ── catalog, workers, stores, items, orders, config, …
+#                                   modify_workspace! puts a new one in place
+# ```
 """
-One open project and all package-managed state belonging to it.
+    Workspace
 
-A workspace has two parts. Its own fields are what a client keeps of the workspace while it runs,
-and what a rebuild keeps: its views, its shared state with the tags, the generation of its
-changes, and the lock that `modify_workspace!` and `close_workspace!` hold. Its `engine` is an
-[`EngineState`](@ref), which a rebuild replaces whole. `workspace.catalog`, and so on for every
-field of `EngineState`, reads the field of the current engine state:
+A project while it is open, as [`open_workspace`](@ref) returns it. The workspace reads the source
+items of the project, such as its files, and processes the data in the background. It holds the
+resulting items and the views that show them, and follows changes to the files and to the code of the
+project until [`close_workspace!`](@ref).
 
-```text
-    Workspace ── views, shared, generation, lifecycle_lock: kept by a rebuild
-        │
-        └─ engine::EngineState ── catalog, workers, stores, items, orders, config, …
-                                  modify_workspace! puts a new one in place
+Each item has an *id*, a text such as `"data/a.csv"`, and `workspace[id]` is the item with that id:
+
+```julia
+workspace = open_workspace(project)
+ids = items(workspace)        # the id of every item
+item = workspace[ids[1]]      # one item
+data(item)                    # its data
 ```
+
+# Properties
+
+| Property | Value |
+|:---|:---|
+| `workspace.project` | The project, as `open_workspace` got it. |
+| `workspace.folder` | The folder that holds the catalog and `databrowser.toml` of the project. |
+| `workspace.config` | The settings of the project, a [`ProjectConfig`](@ref). Assign to one to change it. |
+| `workspace.views` | The list of the views. [`views`](@ref) gives each view by its id. |
+
+The other fields are internal, and can change in any version.
+
+# Functions
+
+| Function | Result |
+|:---|:---|
+| `items(workspace)`, [`query`](@ref) | The ids of every item, or a table that SQL selects from the items. |
+| [`workspace_status`](@ref) | The work in progress, the number of items and the errors. |
+| [`wait_workspace_idle!`](@ref) | Returns when the background work is done. |
+| [`views`](@ref), [`visualize!`](@ref), [`unvisualize!`](@ref) | Get, add and remove views. |
+| [`tags`](@ref), [`tag!`](@ref), [`untag!`](@ref) | Get, add and remove the tags of items. |
 """
 mutable struct Workspace
     ## Held for the whole of `modify_workspace!` and `close_workspace!`, so that one waits for the
@@ -773,8 +807,9 @@ end
     own_field(name) && return swapfield!(workspace, name, convert(fieldtype(Workspace, name), x), order)
     return swapfield!(getfield(workspace, :engine, :acquire), name, convert(fieldtype(EngineState, name), x), order)
 end
-Base.propertynames(::Workspace, private::Bool=false) =
-    (filter(own_field, fieldnames(Workspace))..., fieldnames(EngineState)...)
+# Tab in the REPL lists the public properties, which the docstring of `Workspace` describes.
+Base.propertynames(::Workspace, private::Bool=false) = private ?
+    (filter(own_field, fieldnames(Workspace))..., fieldnames(EngineState)...) : (:config, :folder, :project, :views)
 
 # What a package of views, such as DataBrowserPlots, calls besides the functions that DataBrowserCore
 # exports: the project of a workspace, the readiness and the type of its items, the items of a
@@ -797,11 +832,9 @@ project(workspace::Workspace)::AbstractProject = workspace.project
 # the engine, and hashing them would read every table of the catalog.
 CodeRevisions.holds_state(::Workspace) = true
 
-"""
-Create the state of `project` with its sources `opened`, with the computations that the cache saved
-in `folder`. The lock of the project, `locked`, is held already. Nothing runs until
-[`start!`](@ref), and the bookkeeper then finishes opening (see [`finish_opening!`](@ref)).
-"""
+# Create the state of `project` with its sources `opened`, with the computations that the cache saved
+# in `folder`. The lock of the project, `locked`, is held already. Nothing runs until `start!`, and
+# the bookkeeper then finishes opening (see `finish_opening!`).
 function Workspace(
     project::AbstractProject,
     opened::Vector{AbstractDataSource},
@@ -941,14 +974,29 @@ Base.show(io::IO, workspace::Workspace) = print(
 )
 
 function Base.show(io::IO, ::MIME"text/plain", workspace::Workspace)
-    println(io, "Workspace · ", project_name(workspace.project))
-    println(io, "  folder:       ", workspace.folder)
-    println(io, "  sources:      ", join((opened.id for opened in workspace.sources), ", "))
-    println(io, "  listed:       ", sources_listed(workspace))
-    println(io, "  items:        ", length(items(workspace)))
-    print(io,   "  failures:     ", length((@atomic workspace.items.version).errors))
-    workspace.closed && print(io, "\n  (closed)")
+    ## Each part with the call that shows more of it.
+    status = workspace_status(workspace)
+    rows = [
+        ("folder", workspace.folder, ""),
+        ("sources", join((opened.id for opened in workspace.sources), ", "), ""),
+        ("status", workspace.closed ? "Closed" : status.label, "workspace_status(workspace)"),
+        ("items", string(length(items(workspace))), "items(workspace)"),
+        ("errors", string(length(status.errors)), "workspace_status(workspace).errors"),
+        ("views", string(length(views(workspace))), "workspace.views"),
+        ("tags", string(length(tags(workspace))), "tags(workspace)"),
+        ("config", "", "workspace.config"),
+    ]
+    print(io, "Workspace · ", project_name(workspace.project))
+    width = maximum(row -> isempty(row[3]) ? 0 : textwidth(row[2]), rows)
+    for (part, value, call) in rows
+        print(io, "\n  ", rpad(part, 9), isempty(call) ? value : rpad(value, width + 3))
+        printstyled(io, call; color=:light_black)
+    end
 end
+
+# In the REPL, `?workspace` shows the documentation of the type of the variable `workspace`. Without
+# this method, Julia lists the internal fields.
+Base.Docs.getdoc(::Workspace) = Base.Docs.doc(Workspace)
 
 include("Workspace/Items.jl")
 include("Workspace/Tags.jl")
