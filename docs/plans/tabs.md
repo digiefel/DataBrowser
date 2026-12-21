@@ -56,7 +56,7 @@ default, and how code gets it, remains open.
 Stable plot and analysis definitions should use clear macros matching the role of `@plot` (names
 such as `@process` are illustrative; the grammar is not chosen). One-off REPL calls and queries need
 no declaration, while a query can form part of a saved definition when it specifies that analysis's
-input; the GUI writes and edits the same macro declaration that a person or agent writes.
+input; the GUI writes and edits the same macro declaration that an agent or user writes.
 
 Four window rules are proposed:
 

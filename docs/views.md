@@ -51,7 +51,7 @@ view it is:
   parameter says what that is: `AbstractDataItem` for items, or `SubItem` for parts of their data,
   such as rows of a table.
 - A field of type `ViewOutput` is an output that holds any other value that the view writes, such
-  as the range that a person draws in a plot.
+  as the range that a user draws in a plot.
 - A field of any other type is *state*: a value that the workspace keeps for the view, such as the
   sort of a table. The field holds the first value of the state.
 
@@ -74,7 +74,7 @@ end
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 ```
 
-A client writes the states as a person scrolls the table, sorts it, or resizes, moves or hides a
+A client writes the states as a user scrolls the table, sorts it, or resizes, moves or hides a
 column.
 
 The method of `kind` gives the *kind* of the view, a name such as `:metadata`. A client draws each
@@ -199,7 +199,7 @@ replaces its views, which keep the values of the last session.
 
 However, when the script declares a state with another value than before, such as another plot,
 the state takes the new value. In the same way, a view keeps what is selected in it until the
-script starts it with other ids. In the example below, a person scrolls the table between the two
+script starts it with other ids. In the example below, a user scrolls the table between the two
 calls. The second call hides other columns, and the table stays where it was scrolled:
 
 ```julia
@@ -283,7 +283,7 @@ visualize!(workspace, MakieView(; items=item_address.(files[1:1])); id="referenc
 
 ## Selecting items
 
-Each view in which a person can select something has a *selection*: the items selected in it, or
+Each view in which a user can select something has a *selection*: the items selected in it, or
 the selected parts of their data. `selection(view)` gives what is selected now, and `select!`
 changes it:
 
@@ -296,7 +296,7 @@ select!(tree, files[1:1])                         # the table selects the first 
 
 `selection(tree)` is an item of the workspace, of type `Selection`, whose members are the selected
 ids. A view that takes it keeps its id and looks up the members, so it follows the selection,
-whether a person or a script changes it:
+whether a user or a script changes it:
 
 ```text
     a click in the tree ─────┐                                    ┌──▶ "tree"       output selection
@@ -366,7 +366,7 @@ read(workspace, "item/TASE%2Fa.csv/subitems").subitems
 # [(id = "view/table/selection/TASE/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
 ```
 
-A client writes what a person selects to the output of the view. A tree or a metadata table writes the
+A client writes what a user selects to the output of the view. A tree or a metadata table writes the
 ids of the items. A table view writes the part of each item by its id: one index for each dimension
 of the data. An index is a list of positions, `":"` for all of them, or a value with the name of its
 type under `type`, such as `Dict("type" => "Grafico.Within", "x" => "V", "from" => 0.2, "to" => 0.5)`:
@@ -625,7 +625,7 @@ show!("id IN (SELECT id FROM tags WHERE tag = 'check')")      # only the items t
 show!("pulse BETWEEN 2 AND 5")
 ```
 
-The state `search` holds words, as a person types them in the text field of the tree. The tree
+The state `search` holds words, as a user types them in the text field of the tree. The tree
 shows the items whose label or kind contains one of them, and hides those that contain a word with
 `-`:
 

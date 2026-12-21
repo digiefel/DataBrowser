@@ -162,7 +162,7 @@ The workspace is objects, relations between them, and properties:
 - **Relations:** member of, derived from, defined by, shows, shown in, used in, tagged with.
 - **Properties****:** metadata, as columns.
 
-Every object has a stable address: an id that never changes, and a name a person can change. This language shouldn't to leak to users. Documentation about DataBrowser itself may use the language, of course. But otherwise, user-facing language should be about items, metadata, and perhaps relations. User-facing concepts only, simply put.
+Every object has a stable address: an id that never changes, and a name a user can change. This language shouldn't to leak to users. Documentation about DataBrowser itself may use the language, of course. But otherwise, user-facing language should be about items, metadata, and perhaps relations. User-facing concepts only, simply put.
 
 ### A reference is a query that returns one object
 
@@ -170,7 +170,7 @@ A document embeds a figure by its address, such as `#db.figure("iv-overview")` i
 
 ### One engine, several ways to write a query
 
-1. **Filters on metadata:** SQL over the catalog. Agents write SQL; people use filters in the interface or a small Julia syntax that compiles to SQL.
+1. **Filters on metadata:** SQL over the catalog. Agents write SQL; users use filters in the interface or a small Julia syntax that compiles to SQL.
 2. **Lineage:** traversal of "derived from", by recursive queries. DBCore already keeps these edges in memory for scheduling, so the common case needs no database.
 3. **Values inside items:** a value is whatever data(item) returns; where it is a table, including nested and array columns, the same engine queries it.
 4. **Browsing and search:** full-text search and facet counts over names, metadata and notes.

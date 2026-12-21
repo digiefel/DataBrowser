@@ -632,7 +632,7 @@ rt.subscribe(view.outputs.selection, async () => {
 ```
 
 The renderer follows each state in the same way. For
-example, when a person moves a column, the renderer writes the new order with
+example, when a user moves a column, the renderer writes the new order with
 `rt.write(view.state.order, order)`: the workspace keeps it, and every window of the view shows
 it. The host sorts the items, so after a click on the name of a column, the renderer writes the state
 `sort`, which gives the output a new revision, and reads the items on screen again.
@@ -692,7 +692,7 @@ choice is a write to the piece of the state `views` for the type of the value, s
 The state `expanded` of a `StructureView` holds the keys of the open fields. In a `SmartView`, it is
 part of the data view that the state `views` keeps for the type of the value.
 
-`rows.ts` selects rows. A person selects the rows of a table with the mouse, and the view writes
+`rows.ts` selects rows. A user selects the rows of a table with the mouse, and the view writes
 them to its output `selection` once, at the release of the mouse: `{"a.csv":[[3,4,5],":"]}` for rows
 3 to 5 with every column, counted from 1, `{"a.csv":[":",":"]}` for every row, and `{}` for none. A
 view without this output selects no rows, and neither does a table that is a cast of the data or a

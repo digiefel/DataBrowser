@@ -410,7 +410,7 @@ selection model.
 - [x] Move only the items that changed, in a view with a filter too.
 - [x] Show the metadata of every item in one table, `MetadataTable`, with one column for each metadata
   key.
-  A person sorts the table, and resizes, moves and hides its columns, and the workspace keeps
+  A user sorts the table, and resizes, moves and hides its columns, and the workspace keeps
   these choices.
 
 - [ ] Define one query model over metadata and tags, with live results for views. Its conditions

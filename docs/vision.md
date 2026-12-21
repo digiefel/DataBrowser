@@ -217,8 +217,8 @@ annotations, and optional embedded data.
 plots, fits, annotations, and export definitions — captured as ordinary Julia code in
 workspace or tab files. Opening saved work restores definitions and available results without
 replaying physical effects. Tabs organize source code and windows over the shared workspace
-engine. A *layout* decides where windows go, and the workspace stores which windows exist and where,
-so the arrangement survives a restart.
+engine. A *layout* decides where windows go. Each client keeps its own layout, which survives a restart;
+where a client saves it is still open.
 
 **Annotation.** An *annotation* is user-authored metadata on an item (tags, notes, coordinates,
 spatial position), and a *figure annotation* is a visual mark on a figure (arrow, region, fit label,
@@ -239,8 +239,7 @@ illustrates that style (the newer group, recipe, and tab signatures remain subje
 plans):
 
 ```julia
-config    = ProjectConfig(sources=[DirectorySource("data")])
-project   = define_project("ruo2.toml"; config)
+project   = define_project("ruo2"; sources=["data"])
 workspace = open_workspace(project)           # one live opening
 
 ids   = query(workspace, "SELECT id FROM items WHERE polarity = 'up'").id
@@ -248,18 +247,16 @@ tree  = views(workspace)["tree"]
 select!(tree, ids)                             # every view that follows the tree updates
 items = workspace[ids]                         # the items, each as the project made it
 
-fig = Figure(workspace)
-plot!(fig, items, X(:voltage_V), Y(:polarization_uCcm2); visualizer=LinePlot)
-fit = linear_fit!(fig, items, X(:voltage_V), Y(:current_A))
-annotate!(fig, Arrow(fit; label="linear region"))
-
-save_workspace("pund_review.jl")
+sweeps = @plot mapping(:data.voltage_V, :data.current_A; color=:device) begin
+    visual(Lines)
+end
+visualize!(workspace, GraficoView(sweeps; items="view/tree/selection"); id="sweeps")
 ```
 
 A client dispatches the same kinds of actions when users click, drag, or edit plot options, so saved
 workflows store actions in package-owned terms rather than private widget state.
 
-Each view in which a person can select something has a selection, which other views can follow or
+Each view in which a user can select something has a selection, which other views can follow or
 share. `select!(tree, ids)` changes the selection of the view `tree`, and works without a client.
 The views that follow or share it update after a change from either the REPL or a client, and the
 other selections stay as they are. Public operations name the view that they change, so they never
@@ -269,9 +266,9 @@ items ahead of other work, waits for them, and throws if an item failed. Because
 holds the views and their values, REPL code and the controls of a client share the live workspace
 instead of copying its state.
 
-Calling `define_project(project_file; config)` creates or reopens the project file before
-registering callbacks and plots. Rerunning the script points at the same project file; if an
-existing file disagrees with the passed config, `define_project` fails unless asked to overwrite.
+`define_project(name; sources)` makes the project in the folder of the active Julia environment,
+where `databrowser.toml` keeps its settings and its views, so rerunning the script reopens the same
+project with them.
 
 ## 6. Near-Term Architecture: the DataBrowser package family
 
@@ -302,7 +299,7 @@ DataBrowserCore    → API, Annotations, Cache : the workspace and its commands
                    needing heavy dependencies (audio, say) live in extension packages
 DataBrowserPlots   → API, Core, Grafico : plot registration, high-level plot APIs and the plot view.
                    Registering a plot needs no Makie backend
-Grafico            (+ NonlinearSolve) : the grammar of `@plot` and the least-squares solver of `fit`,
+Grafico            the grammar of `@plot`, whose `apply` computes on each group of points,
                    in a repository of its own
 WgpuMakie          the Makie backend that draws with wgpu, in a window or, compiled to WebAssembly,
                    in a page of DataBrowserLive; in a repository of its own
@@ -522,7 +519,7 @@ that evicting store entries, editing `process`, restoring values, and reopening 
 consume an extra observation.
 
 **State ownership.** Clear ownership for each kind of state enables replayable workflows and a
-non-blocking REPL. A client holds transient rendering state only, while the workspace object owns
+non-blocking REPL. A client holds its layout and transient rendering state, while the workspace object owns
 the durable workspace data, the views and the shared state, mutated through public operations:
 
 | State | Owner | Persistence |
@@ -531,7 +528,8 @@ the durable workspace data, the views and the shared state, mutated through publ
 | Retained item values and metadata | Type-selected store, supplied by default | Project storage policy; Core mediates source/code changes. |
 | Internal metadata/index | Core and supplied storage | Rebuildable copy of stored item metadata, for queries and views. |
 | Recorded source input | Project store, coordinated through Core | Retained or removed according to project policy; kept under normal per-type storage rules. |
-| Views and layout | Workspace | The views, the values of their outputs and states, and the layout of the windows, in `databrowser.toml`, in the folder of the project. |
+| Views | Workspace | The views and the values of their outputs and states, in `databrowser.toml`, in the folder of the project. |
+| Layout | Each client | Which windows exist and where; each client keeps its own, and where it is saved is open. |
 | Client state | Each client | Transient, such as the focused window. App-wide prefs TBD with project-file persistence. |
 | Item annotations | Project storage | Hand-editable tags, notes, coordinates, spatial positions; a remote source need not have a writable root. |
 | Workflow state | Workspace, saved through public operations | Julia/tab files and result references, usable from a client or the API. |

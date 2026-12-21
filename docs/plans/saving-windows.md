@@ -18,7 +18,7 @@ write!(workspace, "layout", (; id="w-time", view="time"))
 open_browser(workspace)
 ```
 
-A person then works in the application. They split the window, close another one, make the markers
+A user then works in the application. They split the window, close another one, make the markers
 larger, rename the plot and rearrange the windows. They expect all of this to be there the next
 time that they run the script, as they left it.
 
@@ -37,16 +37,16 @@ save windows.
 
 ## What the next step has to make possible
 
-- **Reopening:** a project comes back as the person left it, including its plots, windows and links
+- **Reopening:** a project comes back as the user left it, including its plots, windows and links
   between views.
-- **Code and application:** whatever a person can do in one, they can do in the other. A change
+- **Code and application:** whatever a user can do in one, they can do in the other. A change
   made in the application is visible as code.
 - **One owner:** each setting is either in the code or in a file, so running a script never undoes a
   change made in the application. The [roadmap](../roadmap.md) already states this rule for
   project settings.
 - **Optional declarations:** a script that only calls `open_browser(workspace)` still opens useful
-  windows, which a person can change and keep.
-- **The person's code:** DataBrowser keeps their formatting, comments and variables, as the
+  windows, which a user can change and keep.
+- **The user's code:** DataBrowser keeps their formatting, comments and variables, as the
   [plot editor](../plot-editor.md#editing) requires.
 - **No repeated effects:** opening saved windows does not run an instrument command or an export
   again.
@@ -84,10 +84,10 @@ The other documents agree that work is saved as code, but differ on the windows:
    rest of the file. Revise does not run a changed top-level call such as `visualize!` again, so
    the declaration may need another form, such as a macro.
 6. **When is the code written, and how does undo work?** It could be written after each action or
-   when the person saves. Undo has to cover the windows and the file together, also after a person
+   when the user saves. Undo has to cover the windows and the file together, also after a user
    or an agent changes the file elsewhere.
 7. **What happens when code cannot be edited safely?** Examples are a view made by a function and a
-   plot that uses a local variable. The application could show the code for the person to edit, or
+   plot that uses a local variable. The application could show the code for the user to edit, or
    keep the change apart from it. Keeping it apart gives the setting two owners again.
 
 Questions 1 to 3 decide the model, and the others depend on them.
