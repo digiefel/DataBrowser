@@ -1,13 +1,12 @@
-# Set up this checkout for development: build the parts of DataBrowser that are not Julia code, and
-# make Julia use those builds instead of the released ones. Run it from anywhere, again after each
-# change to the Rust or TypeScript code:
+# Set up this checkout for development: build the parts of DataBrowser that are not Julia code. Julia
+# then uses those builds instead of the released ones: WgpuMakie loads the viewers built in the
+# submodule, and DataBrowser the build of DataBrowserLive in lib/DataBrowserLive/build. Run it from
+# anywhere, again after each change to the Rust or TypeScript code:
 #
 #     julia scripts/dev_setup.jl
 #
 # It needs git, sh, cargo with the target wasm32-unknown-unknown, wasm-bindgen-cli and npm. The
-# page "Development setup" of the documentation, docs/development.md, explains what it builds and
-# writes.
-using TOML
+# page "Development setup" of the documentation, docs/development.md, explains what it builds.
 
 const ROOT = dirname(@__DIR__)
 const WGPU_MAKIE = joinpath(ROOT, "lib", "WgpuMakie")
@@ -19,9 +18,11 @@ in_folder(cmd, folder) = run(Cmd(cmd; dir = folder))
 # A checked-out submodule stays at its commit, so that a branch of WgpuMakie can be tried there.
 isempty(readdir(WGPU_MAKIE)) && run(`git -C $ROOT submodule update --init lib/WgpuMakie`)
 
-# TODO: the workspace takes WgpuMakie from its release, so the Julia code of the submodule is not
-# used; decide how a developer works on WgpuMakie inside the workspace.
-in_folder(`$JULIA --project=bench -e 'using Pkg; Pkg.resolve()'`, ROOT)
+# The environment `examples` takes WgpuMakie from the submodule, so its Manifest.toml has to list the
+# dependencies of the commit checked out there.
+# TODO: the packages of the workspace take WgpuMakie from its release, so they don't use the submodule;
+# decide how a developer works on WgpuMakie inside the workspace.
+in_folder(`$JULIA --project=examples -e 'using Pkg; Pkg.resolve()'`, ROOT)
 
 # The viewer of WgpuMakie, which draws the plots in the windows of Julia.
 in_folder(`cargo build --release`, joinpath(WGPU_MAKIE, "crates"))
@@ -40,19 +41,3 @@ rm(joinpath(LIVE, "build"); recursive = true, force = true)
 in_folder(`$JULIA --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- --output-exe databrowser-live
     --trim=safe --experimental --jl-option threads=2 --bundle build .`, LIVE)
 cp(joinpath(web, "dist"), joinpath(LIVE, "build", "page"); force = true)
-
-# DataBrowser finds the build of DataBrowserLive by itself. For WgpuMakie, point each artifact at its
-# build. An entry names the package by its UUID, then the artifact.
-uuid(package) = TOML.parsefile(joinpath(package, "Project.toml"))["uuid"]
-builds = [
-    (uuid(WGPU_MAKIE), "wgpu_makie_viewer", joinpath(WGPU_MAKIE, "crates", "target", "release")),
-    (uuid(WGPU_MAKIE), "wgpu_makie_web", joinpath(WGPU_MAKIE, "web")),
-]
-file = joinpath(first(DEPOT_PATH), "artifacts", "Overrides.toml")
-overrides = isfile(file) ? TOML.parsefile(file) : Dict{String, Any}()
-for (package, artifact, folder) in builds
-    get!(overrides, package, Dict{String, Any}())[artifact] = folder
-end
-mkpath(dirname(file))
-open(io -> TOML.print(io, overrides; sorted = true), file, "w")
-println("Julia now uses the builds of this checkout, through $file")
