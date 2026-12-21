@@ -375,7 +375,7 @@ The address of the item with the id `id`, such as `"item/lab%2Frun 1"` for the i
 address continues into the item: `item_address(id) * "/data"` is the address of its data.
 """
 item_address(x::AbstractString)::String = "item/" * escape_word(x)
-is_item_address(base::AbstractString)::Bool = startswith(base, "item/")
+is_item_address(base::AbstractString)::Bool = startswith(base, "item/") && base != "item/"
 
 """
     Walk(workspace, base)
@@ -401,7 +401,7 @@ the data of an item, loads.
 """
 function walked(walk::Walk, value, names)
     for name in names
-        found = step(walk, value, name)
+        found = entered(walk, value, name)
         found === nothing && return nothing
         value = something(found)
     end
@@ -409,7 +409,7 @@ function walked(walk::Walk, value, names)
 end
 
 # The value that `name` reaches in `value`, or `nothing` while `value` loads.
-function step(walk::Walk, value, name::AbstractString)
+function entered(walk::Walk, value, name::AbstractString)
     found = reached(walk, value)
     found === nothing && return nothing
     return Some(field(something(found), name))
@@ -830,7 +830,8 @@ opens. The task sleeps until `views.event` wakes it, and then
    called while the workers run jobs on the default threads.
 
 The task keeps the ids of each input as a set, so one pass takes the time of the number of items
-that changed, for each input, and of the number of subscriptions, whatever the number of items in the workspace. An input that gets other ids also takes the time of their number, once.
+that changed, for each input, and of the number of subscriptions, whatever the number of items
+in the workspace. An input that gets other ids also takes the time of their number, once.
 
 An input type that a project defines gets other ids when its method of `items` returns another
 vector than before, so the method returns the same vector while the ids are the same.
@@ -1141,7 +1142,7 @@ end
 kindof(::Subitems) = :subitems
 part(x::Subitems, ::Val{:subitems}; _...) = (; kind=:subitems, x.subitems)
 # A read reaches the subitems of an item before its data loads.
-step(walk::Walk, x::ItemOf, name::AbstractString) = name == "subitems" ? Some(SubitemsOf(x.id)) : invoke(step, Tuple{Walk,Any,AbstractString}, walk, x, name)
+entered(walk::Walk, x::ItemOf, name::AbstractString) = name == "subitems" ? Some(SubitemsOf(x.id)) : invoke(entered, Tuple{Walk,Any,AbstractString}, walk, x, name)
 
 """
     subitems(workspace, id) -> NamedTuple
@@ -1864,13 +1865,15 @@ end
 # piece of it, gives that value.
 function taken_input(views::Views, address::AbstractString)::ViewInput
     base, rest = split_address(address)
-    is_item_address(base) && length(base) > 5 && isempty(rest) && return FollowedItem(item_id(base))
+    is_item_address(base) && isempty(rest) && return FollowedItem(item_id(base))
     found = isempty(rest) ? selection_at(views, base) : nothing
     found === nothing || return FollowedItem(found.id)
+    ## An input holds an address or items, which a view follows itself, so no input follows another one.
     at = view_address(base)
-    view = at === nothing ? nothing : get(views.views, at.view, nothing)
-    field = view === nothing || at.name === Symbol("") ? nothing : view_field(view, at.name)
-    is_item_address(base) && length(base) > 5 || view !== nothing && (at.part === :output && at.name === Symbol("") || field !== nothing && field.role === at.part) ||
+    whole = viewed(views, base, :output) !== nothing
+    view = at === nothing || at.part === :input ? nothing : get(views.views, at.view, nothing)
+    field = view === nothing ? nothing : view_field(view, at.name)
+    is_item_address(base) || whole || field !== nothing && field.role === at.part ||
         throw(ArgumentError("A view follows an item or a value of a view, such as 'view/tree/selection' or 'view/merged/output', and '$address' is none"))
     return FollowedValue(String(address))
 end

@@ -619,6 +619,7 @@ class DBTiling extends HTMLElement {
       ]
       pick('Take items from', choices, source => this.wire(id, source))
     })
+    this.addEventListener('pointercancel', unwire)
     document.addEventListener(
       'keydown',
       event => {

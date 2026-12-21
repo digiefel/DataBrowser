@@ -11,7 +11,7 @@
 #                                                          now, and again at each new revision
 #     {op: "unsubscribe", id}                           ─▶
 #     {op: "read", id, address: A,
-#      part: {path: [...], range: [first, last], ...}}  ─▶
+#      part: {range: [first, last], ...}}               ─▶
 #                                                       ◀─ {revision: N, working: B, kind: K, ...}
 #     {op: "write", id, address: A, value: V}           ─▶
 #                                                       ◀─ {} once the workspace has V

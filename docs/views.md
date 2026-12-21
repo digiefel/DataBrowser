@@ -45,8 +45,8 @@ files = sort(filter(endswith(".csv"), items(workspace)))    # the ids of the ite
 A view is a struct whose supertype is `AbstractView`. The type of each field says which part of the
 view it is:
 
-- A field of type `ViewInput` is an *input*: a list of items that the view shows. The field holds
-  where these items come from, for example the items selected in a tree.
+- A field of type `ViewInput` is an *input*: what the view shows. The field holds where that comes
+  from, for example the items selected in a tree, or the output of another view.
 - A field of type `SelectionOutput` is an *output* that holds what is selected in the view. Its
   parameter says what that is: `AbstractDataItem` for items, or `SubItem` for parts of their data,
   such as rows of a table.
@@ -93,8 +93,7 @@ DataBrowserAPI.kind(::Type{NoteView}) = :note
 ```
 
 The keyword constructor gives each field its default. It takes `items` of any type, because
-`selection(tree)`, which [Selecting items](#Selecting-items) describes, becomes a `ViewInput` only
-in the field. When a view was saved before its type got a
+an address, such as `"view/tree/selection"`, becomes a `ViewInput` only in the field. When a view was saved before its type got a
 new field, the workspace gives that field the value of `NoteView()` as it opens the view again.
 
 A client shows a `NoteView` once it has a renderer for the kind `note`;
@@ -475,7 +474,7 @@ What `read` returns depends on the address:
 | any other output, or a state | the kind of what was written | that value; `missing` for an output that was never written |
 | the label of a view | `:text` | `value`, the label |
 | a view, such as `view/metadata` | `:view` | `view`, the view as `databrowser.toml` keeps it: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value written to each output and state under `"output"` and `"state"` |
-| `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address, `follows`, from the name of each input that follows a selection to the id of that selection, and `selects`, from the name of each output that holds a selection to its `"id"` and to `"of"`, what it holds, `"items"` or `"parts"` |
+| `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address, `follows`, from the name of each input that follows a value to the id of the selection or item, or to the address of any other value, and `selects`, from the name of each output that holds a selection to its `"id"` and to `"of"`, what it holds, `"items"` or `"parts"` |
 | `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.MakieView"`, and `kind` |
 | `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
 | `config` | `:text` | `text`, the settings of the project as JSON text |
@@ -552,8 +551,9 @@ close(subscription)
 `write!(workspace, address, value)` gives an output, a state or `layout` a new value, with a new
 revision. `write!` returns at once, and the subscribers of the address are called afterwards. A
 selection changes shortly after `write!` returns, so a script that reads it next calls `select!`,
-which waits for the change. A state takes the value converted to the type of its field. An input takes its value from what its
-field holds, so `write!` to an input throws.
+which waits for the change. A state takes the value converted to the type of its field. An input takes
+the address that it follows, or a list of the addresses of items, as
+[Where an input takes its value from](#Where-an-input-takes-its-value-from) shows.
 
 ```julia
 write!(workspace, "view/table/state/hidden", ["id", "groups", "tags"])    # hide three columns
