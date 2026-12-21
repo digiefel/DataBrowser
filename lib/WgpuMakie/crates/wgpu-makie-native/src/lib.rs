@@ -1522,8 +1522,8 @@ impl ViewerApp {
 }
 
 /// The GPU device that every window of the process draws with, and its pipelines for each color
-/// format of a window. Making the device and compiling the pipelines takes most of the time of
-/// opening a window: 166 of 200 ms with Mesa's software driver lavapipe.
+/// format of a window. Making the device takes much of the time of opening a window, and each
+/// pipeline compiles when a window first draws with it.
 pub struct Gpu {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
@@ -1556,7 +1556,7 @@ impl Gpu {
         Some(Gpu { instance, adapter, device, queue, pipelines: Vec::new(), submitting: Arc::default() })
     }
 
-    // The pipelines that draw into textures of `format`, compiled at the first request.
+    // The pipelines that draw into textures of `format`.
     fn pipelines(&mut self, format: wgpu::TextureFormat) -> wgpu_makie_render::RenderPipelines {
         if let Some(found) = self.pipelines.iter().find(|p| p.color_format() == format) {
             return found.clone();
@@ -1602,14 +1602,11 @@ impl Hub {
 }
 
 impl ApplicationHandler<HubEvent> for Hub {
-    // Make the GPU device and compile the pipelines for the usual color format of a window as the
-    // event loop starts, so that the first window opens as fast as the next ones.
+    // Make the GPU device as the event loop starts, so that the first window opens as fast as the
+    // next ones.
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gpu.is_none() {
             self.gpu = Gpu::new(event_loop);
-            if let Some(gpu) = &mut self.gpu {
-                gpu.pipelines(wgpu::TextureFormat::Bgra8Unorm);
-            }
         }
     }
 
