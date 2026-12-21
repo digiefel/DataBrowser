@@ -243,10 +243,10 @@ function start_workers!(workspace::Workspace)::Nothing
     interactive = Threads.nthreads(:interactive) > 0
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
     pool = interactive ? :interactive : :default
-    for n in 0:WORKERS_PER_THREAD * Threads.nthreads(:default)
-        worker = new_worker(n == 0 ? INTERACTIVE : 0x01)
-        worker.task = n == 0 ? Threads.@spawn(pool, work!(workspace, worker)) : Threads.@spawn(work!(workspace, worker))
-        push!(workspace.workers, worker)
+    ## A worker that runs looks for jobs in the queues of the others, so the list is complete first.
+    append!(workspace.workers, [new_worker(n == 0 ? INTERACTIVE : 0x01) for n in 0:WORKERS_PER_THREAD * Threads.nthreads(:default)])
+    for (n, worker) in enumerate(workspace.workers)
+        worker.task = n == 1 ? Threads.@spawn(pool, work!(workspace, worker)) : Threads.@spawn(work!(workspace, worker))
     end
     @atomic workspace.stopping = false
     workspace.failure = nothing
