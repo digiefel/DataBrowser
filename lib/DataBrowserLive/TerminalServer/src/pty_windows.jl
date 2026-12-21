@@ -317,9 +317,10 @@ mutable struct Attached
     written::Int
     detached::Bool
 end
-attach(outer::String, pid::Integer)::Tuple{ConsoleProcess,Attached,String} =
+attach(outer::String, pid::Integer, rows::Int, columns::Int)::Tuple{ConsoleProcess,Attached,String} =
     error("a terminal shows a program that runs already on macOS and Linux only")
 terminal_size(::Attached)::Tuple{Int,Int} = (24, 80)
+has_outer(::Attached) = false
 forward(::Attached, ::AbstractVector{UInt8}) = nothing
 interrupted(::Attached, bytes::Vector{UInt8})::Vector{UInt8} = bytes
 read_keys!(::Attached, ::Vector{UInt8})::Int = 0

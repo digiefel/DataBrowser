@@ -72,8 +72,10 @@ errors go to the standard error of Julia. It closes its windows and ends when th
 which also happens when Julia ends.
 """
 function start_desktop_app()::DesktopApp
-    ## The folder keeps the output of terminals that name no folder of their own.
-    command = addenv(`$(desktop_command()) --folder $(mktempdir())`, "JULIA_DEPOT_PATH" => desktop_depot())
+    ## The folder keeps the output of terminals that name no folder of their own, such as the REPLs.
+    ## The desktop app still writes there as it ends, after Julia, so Julia leaves the folder to the
+    ## system, which deletes old temporary files.
+    command = addenv(`$(desktop_command()) --folder $(mktempdir(; cleanup=false))`, "JULIA_DEPOT_PATH" => desktop_depot())
     process = open(pipeline(command; stderr=stderr))
     address = readline(process)
     startswith(address, "ws://") || error("DataBrowserLive did not start")

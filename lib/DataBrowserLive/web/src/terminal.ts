@@ -14,11 +14,9 @@
 // starts again, a terminal comes back with its old screen, in the state `ended`, without a
 // process: the window shows a button that starts a new shell on that screen.
 //
-// A REPL of the workspace, which `repl.new` opens as `repl/<id>`, has the addresses other than
-// `screen` in the Julia host, which runs the REPL in the process of the workspace. Its emulator
-// holds the end of the output only: the renderer reads the last bytes when the window opens, then
-// the new bytes as they arrive, and older bytes when the user scrolls back to the first line that
-// the emulator holds.
+// A REPL of the workspace, which `repl.new` opens as `repl/<id>`, runs in the Julia host, on the
+// terminal `terminal/<id>` of the desktop app. The window shows that terminal, and asks the host
+// to start the REPL with `repl.start`, and to stop its evaluation with `repl.interrupt` at Ctrl+C.
 //
 // A drag selects text, a double click a word and a triple click a line. The selected text goes into
 // the text area that takes the keys, where the system copies it, as with Cmd+C.
@@ -32,8 +30,6 @@
 // TODO: send the mouse to a process that asks for it.
 // TODO: a key that copies on Linux and Windows, where Ctrl+C goes to the process.
 // TODO: text typed through an input method, such as an accent typed with two keys.
-// TODO: in a REPL, the emulator answers the questions of the process, such as the place of the
-// cursor, only in the window with the keyboard focus.
 // TODO: follow a change of the appearance of the system from light to dark.
 
 import { onPixels } from '../../../WgpuMakie/web/pixels.js'
@@ -49,9 +45,6 @@ const CHUNK = 1 << 19
 // The bytes of output that the terminal server keeps; beyond them, it drops the oldest. A window
 // that falls further behind starts again from a snapshot of the screen.
 const LIMIT = 16 << 20
-// In a REPL, scrolling back loads older output until the emulator holds this many bytes of it.
-// TODO: show output older than this, with a second emulator over the older bytes.
-const HISTORY = 16 << 20
 // The space around the cells, in pixels.
 const MARGIN = 6
 
@@ -61,10 +54,9 @@ const LIGHT = [0x24292e, 0xd73a49, 0x22863a, 0xb08800, 0x0366d6, 0x6f42c1, 0x1b7
 const hex = (color: number) => `#${color.toString(16).padStart(6, '0')}`
 
 export default renderer('terminal', async (el, rt, view) => {
-  // `terminal/<id>` or `repl/<id>`.
-  const address = view.id
-  // A terminal of the desktop app has a snapshot of its screen, and answers the process itself.
-  const repl = address.startsWith('repl/')
+  // The terminal of the window, also for the REPL `repl/<id>`.
+  const repl = view.id.startsWith('repl/')
+  const address = repl ? `terminal/${view.id.slice(5)}` : view.id
   const canvas = document.createElement('canvas')
   const input = document.createElement('textarea')
   const status = document.createElement('div')
@@ -100,12 +92,11 @@ export default renderer('terminal', async (el, rt, view) => {
 
   // The emulator holds the output from the position `first` to the position `position`, where
   // a position is the number of bytes printed before a byte. `kept` is the first position
-  // that the server still keeps. `live` is false while the emulator reads output again.
+  // that the server still keeps.
   let emulator: Emulator
   let first = 0
   let position = -1
   let kept = 0
-  let live = false
   // The title that the program set last.
   let title = ''
   let size = fit()
@@ -119,17 +110,16 @@ export default renderer('terminal', async (el, rt, view) => {
   let snapshotted = false
   const restart = (from: number, snapshot?: Uint8Array) => {
     emulator?.free()
-    emulator = new Emulator(size.columns, size.rows, text => repl && live && document.activeElement === input && rt.write(`${address}/input`, text), snapshot)
+    // The desktop app answers the questions of the process.
+    emulator = new Emulator(size.columns, size.rows, () => {}, snapshot)
     emulator.colors(foreground, background, dark ? undefined : LIGHT)
     if (snapshot) size = { columns: emulator.columns, rows: emulator.rows }
     first = position = from
     snapshotted = !!snapshot
-    live = false
     all = true
   }
-  // Start from the snapshot of the screen, which a REPL does not have. The result says whether it did.
+  // Start from the snapshot of the screen. The result says whether it did.
   const fromScreen = async () => {
-    if (repl) return false
     const reply = await rt.read(`${address}/screen`).catch(() => undefined)
     if (reply?.kind !== 'snapshot' || !el.isConnected) return false
     restart(Number(reply.position), reply.bytes)
@@ -209,11 +199,6 @@ export default renderer('terminal', async (el, rt, view) => {
         if (!(await fromScreen())) restart(Math.max(kept, reply.total - TAIL))
         continue
       }
-      // A REPL that printed much more than the window read skips to the last bytes. Scrolling back reads the rest.
-      if (live && !snapshotted && reply.total - position > 2 * TAIL) {
-        restart(reply.total - TAIL)
-        continue
-      }
       // A read that starts inside the output, and not at the end of a snapshot, starts after the end of a line.
       if (position === first && first > kept && !snapshotted) bytes = bytes.subarray(bytes.indexOf(10) + 1)
       // The process laid these bytes out for the size that the terminal had.
@@ -231,20 +216,9 @@ export default renderer('terminal', async (el, rt, view) => {
       const set = emulator.title()
       if (set !== title) el.dispatchEvent(new CustomEvent('db-title', { bubbles: true, detail: (title = set) }))
       if (reply.resized) continue
-      if (position >= reply.total) return (live = true)
+      if (position >= reply.total) return
       if (!reply.bytes.length) return
     }
-  }
-  // Read older output: start again from a position as far before `first` as the emulator holds
-  // output, and scroll back to the same line.
-  const older = async () => {
-    if (snapshotted || first <= kept || position - first >= HISTORY) return
-    const { back } = emulator.scrolled()
-    restart(Math.max(kept, first - Math.max(TAIL, position - first)))
-    await read()
-    emulator.scroll('bottom')
-    emulator.scroll(-back)
-    draw()
   }
   rt.subscribe(`${address}/output`, () => queue(read))
 
@@ -270,7 +244,7 @@ export default renderer('terminal', async (el, rt, view) => {
   const start = async (name: 'terminal.open' | 'terminal.start') => {
     if (address === 'terminal/main') return void (status.textContent = 'No main REPL')
     const started = repl
-      ? rt.request(address, 'repl.start', fit())
+      ? rt.request(view.id, 'repl.start', fit())
       : rt.request(address, name, { command: '', args: [], folder: window.databrowserFolder ?? '', outputs: window.databrowserTerminalOutputs ?? '', env: {}, limit: LIMIT, ...fit() })
     await started.catch(error => (status.textContent = error.message))
   }
@@ -303,6 +277,7 @@ export default renderer('terminal', async (el, rt, view) => {
     if (emulator.scrolled().back) emulator.scroll('bottom')
     if (input.value) (input.value = ''), emulator.deselect()
     resize()
+    if (repl && text.includes('\x03')) rt.request(view.id, 'repl.interrupt', {})
     rt.write(`${address}/input`, text)
     draw()
   }
@@ -369,7 +344,7 @@ export default renderer('terminal', async (el, rt, view) => {
   })
   if (document.activeElement === parent) focus()
 
-  // The wheel scrolls through the lines that the emulator holds. At the first of them, older output is read.
+  // The wheel scrolls through the lines that the emulator holds.
   let turned = 0
   el.addEventListener('wheel', event => {
     event.preventDefault()
@@ -379,6 +354,5 @@ export default renderer('terminal', async (el, rt, view) => {
     turned -= lines
     emulator.scroll(lines)
     draw()
-    if (emulator.scrolled().top && lines < 0) queue(older)
   }, { passive: false })
 })

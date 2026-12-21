@@ -26,9 +26,9 @@
 # the bytes of the part. The answers that wait take turns, one part each, so that a small answer
 # does not wait for the end of a large one.
 #
-# The addresses that start with `repl/` name the REPLs of the host, which `REPLs.jl` describes, and
-# the requests `repl.start` and `repl.stop` start and stop them. Every other address names a value of
-# the workspace. A message with a field `window`, the id of a window of the client, goes to that
+# The requests `repl.start`, `repl.stop` and `repl.interrupt` at `repl/<id>` start a REPL of the
+# host, stop it, and stop its evaluation, as `REPLs.jl` describes. Every other address names a value
+# of the workspace. A message with a field `window`, the id of a window of the client, goes to that
 # window: the host keeps a figure for each window that shows a `MakieView` or a `GraficoView`, as
 # `client_window` of DataBrowserPlots describes. Its subscription to `view/<id>/output`, whose
 # `part` holds the size of the window, opens the window, and the end of the subscription closes it.

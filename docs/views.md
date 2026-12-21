@@ -710,8 +710,9 @@ that holds the workspace. It runs code in `Main`, where the script that opened t
 defined `workspace` and its other names, and it has the help, package and shell modes of the Julia
 REPL. The command `repl.new` (Alt+R) opens one in a new window, and closing its last window stops
 it. The REPL shows what its code prints, also from the tasks and the programs that the code starts,
-and Ctrl+C stops code that waits, such as `sleep`. The REPL ends with the Julia process, and `exit()`
-ends that process.
+and Ctrl+C stops code that waits, such as `sleep`. A program of its shell mode, such as `vim`, gets
+the keys of the window. The REPL ends with the Julia process, and `exit()` ends that process. REPLs
+work on macOS and Linux.
 
 When you call `open_browser` from a Julia REPL in a terminal, a window can show that same REPL, on
 macOS and Linux: "Open view" (Alt+O) lists it as `main REPL`. The terminal and the window show the

@@ -56,7 +56,8 @@ at `terminal/` lists the terminals, and `server.stop` at `terminal/` ends the se
 A terminal can also show a program that runs already in a terminal emulator of the user, such as
 the Julia REPL: `terminal.attach` makes a PTY that the program opens, and the server passes the keys
 and the text between that emulator and the PTY, as `pty_unix.jl` describes. `terminal.detach` gives
-the emulator back to the program.
+the emulator back to the program. Without an outer terminal, only the pages show the PTY, as for the
+further REPLs of the Julia host.
 
 A program that also opens windows, such as DataBrowserLive, runs the server inside itself with
 [`start_server`](@ref) and answers the requests at the address `window/` with its own methods of
@@ -414,14 +415,18 @@ function save_output(server::Server, terminal::Terminal, process::TerminalProces
         ## The emulator answers the questions of the program, such as the place of the cursor. An
         ## outer terminal answers them itself.
         attached = terminal.attached
-        if attached !== nothing
+        outer = attached !== nothing && has_outer(attached)
+        if outer
             forward(attached, view(bytes, 1:count))
             @lock server.lock attached.written += count
         end
-        isempty(answer) || !isopen(input) || attached !== nothing || put!(input, answer)
+        isempty(answer) || !isopen(input) || outer || put!(input, answer)
         notify(server, "terminal/" * terminal.id * "/output")
     end
-    exit = exited(process)
+    ## A program without an outer terminal, such as a REPL of the Julia host, runs on: its PTY ended
+    ## when it detached.
+    attached = terminal.attached
+    exit = attached !== nothing && !has_outer(attached) ? Exit(0, nothing) : exited(process)
     while exit === nothing
         ## Julia's own `sleep` waits on a timer of libuv, Julia's event loop, which only the main
         ## thread runs. Reseau's poller has a thread of its own, so its `sleep` ends on time while
@@ -553,7 +558,8 @@ function remove(server::Server, id::String)
     @lock server.lock begin
         terminal = get(server.terminals, id, nothing)
         terminal === nothing && error("no such terminal")
-        terminal.attached === nothing || error("the terminal of a program that ran before it ends with the program")
+        terminal.attached === nothing || terminal.process === nothing ||
+            error("the terminal of a program that ran before it ends with the program")
         delete!(server.terminals, id)
         process = terminal.process
         process === nothing || hang_up(process)
@@ -641,21 +647,27 @@ end
 Answer `terminal.attach`: show the program `pid` that runs in the outer terminal at the path
 `terminal` as the terminal `id`, with `limit` and `outputs` as for `terminal.start`. The result
 gives in `device` the path of the PTY that the program opens and uses in place of the outer terminal.
+Without `terminal`, the PTY has the size `rows` and `columns`, and only the pages show it.
 """
 function attach(server::Server, id::String, arguments::Value)::Value
     return @lock server.lock begin
-        haskey(server.terminals, id) && error("the terminal " * id * " exists")
-        process, attached, device = attach(setting(arguments, "terminal", ""), setting(arguments, "pid", 0))
+        old = get(server.terminals, id, nothing)
+        (old === nothing || old.process === nothing) || error("the terminal " * id * " runs")
+        outer = setting(arguments, "terminal", "")
+        process, attached, device = attach(outer, setting(arguments, "pid", 0), setting(arguments, "rows", 24), setting(arguments, "columns", 80))
         rows, columns = terminal_size(attached)
         output = Output(joinpath(setting(arguments, "outputs", server.folder), id * ".output"), setting(arguments, "limit", 1 << 30))
         clear!(output)
         emulator = LibGhostty.Terminal(columns, rows; scrollback_bytes=SCROLLBACK)
         shown = Terminal(id, "", String[], pwd(), Dict{String,String}(), rows, columns, 0, nothing, 0, [(0, rows, columns)],
                             output, nothing, Channel{Vector{UInt8}}(0), "", emulator, -1, attached)
+        old === nothing || close(old.emulator)
         server.terminals[id] = shown
         run!(server, shown, process)
-        run_task(@noinline () -> pass_keys(server, shown, attached))
-        run_task(@noinline () -> follow_size(server, shown, attached))
+        if !isempty(outer)
+            run_task(@noinline () -> pass_keys(server, shown, attached))
+            run_task(@noinline () -> follow_size(server, shown, attached))
+        end
         map_value("device" => Value(device))
     end
 end
@@ -702,7 +714,7 @@ function detach(server::Server, id::String)
     attached === nothing && error("the terminal " * id * " shows no program that ran before it")
     ## The output that the program printed reaches the outer terminal soon after the server reads it.
     for _ in 1:100
-        @lock(server.lock, attached.written >= terminal.output.stop) && break
+        @lock(server.lock, !has_outer(attached) || attached.written >= terminal.output.stop) && break
         Reseau.IOPoll.sleep(0.01)
     end
     @lock server.lock detach(attached)

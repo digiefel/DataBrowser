@@ -19,14 +19,6 @@
 
 import REPL
 
-const O_RDWR = Cint(2)
-const O_NOCTTY = Sys.isapple() ? Cint(0x20000) : Cint(0o400)
-const F_SETFD, FD_CLOEXEC = Cint(2), Cint(1)
-# The settings of a terminal device, `struct termios`: more bytes than any system uses, the place of
-# the word of its local flags, and in it the flag with which Ctrl+C sends a signal.
-const TERMIOS_SIZE = 256
-const LOCAL_FLAGS, ISIG = Sys.isapple() ? (25, 0x80) : (13, 0x01)
-
 # The REPL of the terminal, `repl`, which uses the PTY `device` of the desktop app `app`. `streams`
 # are the streams of Julia before the sharing.
 mutable struct SharedTerminal
@@ -64,24 +56,20 @@ function share_repl!(app::DesktopApp)::Union{SharedTerminal,Nothing}
     device = try
         attached = request(app, "terminal/main", "terminal.attach",
             Dict{String,Any}("terminal" => unsafe_string(path), "pid" => getpid(), "limit" => REPL_LIMIT))
-        fd = ccall(:open, Cint, (Cstring, Cint), attached["device"], O_RDWR | O_NOCTTY)
-        fd == -1 && error("cannot open ", attached["device"])
-        fd
+        open_device(attached["device"])
     catch error
         Base.start_reading(t.in_stream)
         @warn "The REPL is not shared with the windows" exception = error
         return nothing
     end
-    ## The processes that Julia starts get the PTY through its standard streams only.
-    @ccall fcntl(device::Cint, F_SETFD::Cint; FD_CLOEXEC::Cint)::Cint
     shared = SHARED[] = SharedTerminal(repl, (t.in_stream, t.out_stream, t.err_stream), device, app, false)
-    use_streams!(repl, ntuple(_ -> Base.TTY(RawFD(ccall(:dup, Cint, (Cint,), device))), 3))
+    use_streams!(repl, tty_streams(device))
     isempty(early) || HTTP.WebSockets.send(app.socket,
         MsgPack.pack(Dict("op" => "write", "address" => "terminal/main/input", "value" => Binary(early))))
 
     ## Draw the prompt again after each change of size.
     _, sizes = start(app, Dict{String,Any}("op" => "subscribe", "address" => "terminal/main/size"))
-    errormonitor(Threads.@spawn foreach(_ -> redraw_prompt(shared), sizes))
+    errormonitor(Threads.@spawn foreach(_ -> redraw_prompt(repl, device), sizes))
     atexit(unshare_repl!)
     return shared
 end
@@ -106,24 +94,6 @@ function unshare_repl!()
         request(shared.app, "terminal/main", "terminal.detach", Dict{String,Any}())
     catch
         ## The desktop app ended, and gave the terminal back then.
-    end
-    return
-end
-
-# Draw the prompt again at the size that the PTY has now, unless the REPL evaluates. Julia knows how
-# many rows the half-typed line took at the old width, while the terminal has laid them out again
-# for the new one: Julia counts them again for the new width, in a buffer that nothing shows, before
-# it draws.
-function redraw_prompt(shared::SharedTerminal)
-    state = shared.repl.mistate
-    settings = zeros(UInt8, TERMIOS_SIZE)
-    ccall(:tcgetattr, Cint, (Cint, Ptr{UInt8}), shared.device, settings)
-    (state === nothing || settings[LOCAL_FLAGS] & ISIG != 0) && return
-    @lock state.line_modify_lock begin
-        mode = REPL.LineEdit.state(state)
-        mode isa Union{REPL.LineEdit.PromptState,REPL.LineEdit.PrefixSearchState} || return
-        REPL.LineEdit.refresh_multi_line(REPL.LineEdit.TerminalBuffer(IOBuffer()), REPL.LineEdit.terminal(mode), mode)
-        REPL.LineEdit.refresh_line(state)
     end
     return
 end
