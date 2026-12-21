@@ -14,8 +14,8 @@
 # A file that does not exist reads as an empty text. An address has one form for each file, with
 # `/` between folders: `file/plots//a.jl` and `file/plots/./a.jl` are `file/plots/a.jl`. A path that
 # leaves the folder, such as `file/../x` or a symbolic link to a folder outside, names no file. A write
-# replaces only a file, never a folder. While a function subscribes to the address of a file, a task
-# follows the changes of the folder of that file.
+# replaces only a file, never a folder. While a function subscribes to the address of a file, or a
+# `CodeView` shows it, a task follows the changes of the folder of that file.
 #
 # An address that ends in `/` names a folder of the project, such as `file/mods/`. A read gives the
 # names of the files and folders in it, sorted, each folder with a `/` at its end, such as
@@ -127,8 +127,14 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
             ## An address separates folders with `/` on every platform, also where `relpath` gives `\`, as on Windows.
             changed = one_form("file/" * join(splitpath(relpath(joinpath(folder, name), workspace.folder)), "/"))
             listed = one_form("file/" * join(splitpath(relpath(folder, workspace.folder)), "/") * "/")
-            @lock views.lock for address in (changed, listed)
-                haskey(views.subscriptions, address) && raise!(views, address)
+            @lock views.lock begin
+                for address in (changed, listed)
+                    haskey(views.subscriptions, address) && raise!(views, address)
+                end
+                ## The output of a view that shows the file, as a `CodeView` does.
+                for (x, view) in views.views
+                    changed in followed_files(view) && raise!(views, string(ViewAddress(x, :output)))
+                end
             end
             notify(views.event)
         end

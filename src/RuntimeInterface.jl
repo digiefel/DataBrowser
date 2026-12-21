@@ -11,7 +11,7 @@
 #                                                          now, and again at each new revision
 #     {op: "unsubscribe", id}                           ─▶
 #     {op: "read", id, address: A,
-#      part: {path: [...], rows: [first, last], ...}}   ─▶
+#      part: {path: [...], range: [first, last], ...}}  ─▶
 #                                                       ◀─ {revision: N, working: B, kind: K, ...}
 #     {op: "write", id, address: A, value: V}           ─▶
 #                                                       ◀─ {} once the workspace has V
@@ -31,30 +31,38 @@
 # the workspace. A message with a field `window`, the id of a window of the client, goes to that
 # window: the host keeps a figure for each window that shows a `MakieView` or a `GraficoView`, as
 # `client_window` of DataBrowserPlots describes. Its subscription to `view/<id>/output`, whose
-# `part` holds the size of the window, opens the window, and the end of the subscription closes it. The request `view.add` at `views` adds a view of a
+# `part` holds the size of the window, opens the window, and the end of the subscription closes it.
+# DEPRECATED: plot views are the only views with a protocol of their own; they will get an output
+# as every other view has, and the field `window` then goes away. The request `view.add` at `views` adds a view of a
 # type that `viewtypes` lists, or a view as `databrowser.toml` keeps it, and `view.remove` at
 # `view/<id>` removes the view `id`.
 #
-# An *address* names a value of the workspace, such as `views` or `view/metadata1/output`, and a
-# *revision* is a number that increases each time the value changes: see `subscribe`, `read` and
-# `write!` of DataBrowserCore, which answer these messages. The address `layout` holds one value
+# An *address* names a value of the workspace, such as `views`, `view/metadata1/output` or
+# `item/a.csv`, and continues into the value, as a path continues into a folder:
+# `view/data/output/a.csv` is a piece of the output of the view `data`. A *revision* is a
+# number that increases each time the value changes: see `subscribe`, `read` and `write!` of
+# DataBrowserCore, which answer these messages. A subscription to a piece hears of a revision only
+# when that piece changed. The address `layout` holds one value
 # for the client to keep which windows it shows, and where: a write gives it any value that JSON
 # can hold, and a read returns that value as JSON text.
 #
 # A read gives a part of a value of any type. `part` is an open map: its fields are the keyword
-# arguments of `read` of DataBrowserCore, which name the part: `path`, `rows`, `columns`, `sort`,
-# `ranges`, `range`, `fields` and `mime`. The answer is an open map too: beside `revision` and
-# `working`, it holds `kind`, the kind of the value, and the fields that `read` returns for that
-# kind. For the output of a view, at `view/<id>/output`, the other fields of `part` are values
-# of its states, such as `first` and `count`, for this read alone. Four things differ from Julia:
+# arguments of `read` of DataBrowserCore, which name the part: `range`, `rows`, `columns`,
+# `sort`, `ranges`, `fields`, `mime` and `as`. A list, such as `errors` or the inbox, takes `range`, and a
+# table that is the data of an item takes `rows`. The answer is an open map too: beside `revision`
+# and `working`, it holds `kind`, the kind of the value, and the fields that `read` returns for that
+# kind. For the whole output of a view, at `view/<id>/output`, the other fields of `part` are values of
+# its states, such as `range`, for this read alone. Four things differ from Julia:
 #
 # - A range is `[first, last]`, where `first` counts from 0 and `last` is left out, or
-#   `[first, last, step]`. So `rows: [0, 30]` asks for the first 30 rows.
+#   `[first, last, step]`. So `range: [0, 30]` asks for the first 30 entries.
 # - `table` is a MessagePack binary field that holds the rows as an Arrow IPC stream. A column
 #   whose cells have several types, such as numbers and strings, holds the JSON text of each cell,
 #   and its Arrow field has the metadata `json`.
 # - `output`, what `output(workspace, view)` returns, is a map for a named tuple. `tables` names the fields of this
-#   map that hold a table, each an Arrow IPC stream as above.
+#   map that hold a table, each an Arrow IPC stream as above. The output of a data view, which
+#   holds the data of an item only when a read reaches it, is a map of `total` and `items`, the `id`
+#   and the `label` of each item.
 # - `values`, the elements of an array, is an Arrow IPC stream with one column `values`, which
 #   holds the elements with the first dimension running fastest, and `shape` gives the size of
 #   that part of the array. `bytes` is a binary field.
@@ -170,6 +178,7 @@ wire(x::Vector{UInt8}, ::Wiring) = Binary(x)
 wire(x::Union{Tuple,AbstractVector}, wiring::Wiring) = Any[wire_at(entry, n - 1, wiring) for (n, entry) in enumerate(x)]
 wire(x::NamedTuple, wiring::Wiring) = Dict{String,Any}(String(name) => wire_at(value, String(name), wiring) for (name, value) in pairs(x))
 wire(x::AbstractDict, wiring::Wiring) = Dict{String,Any}(string(key) => wire_at(value, string(key), wiring) for (key, value) in x)
+wire(x::DataBrowserCore.Workspace.ShownItems, wiring::Wiring) = wire(DataBrowserCore.Workspace.brief(x), wiring)
 function wire(x::TablePart, wiring::Wiring)
     push!(wiring.tables, copy(wiring.path))
     ## The first table takes the buffer of the connection, which holds one stream at a time.
@@ -252,8 +261,8 @@ connection. `serve` opens no window: `open_browser` does.
 ```julia
 using DataBrowser, DataBrowserCore
 workspace = open_workspace(project)
-tree = visualize!(workspace, TreeView())
-visualize!(workspace, MetadataTable(; selection=selection(tree)))
+tree = visualize!(workspace, TreeView(); id="tree")
+visualize!(workspace, MetadataTable(; selection=selection(tree)); id="table")
 server = DataBrowser.serve(workspace)
 DataBrowser.address(server)  # "ws://127.0.0.1:40123/3f9c…"
 # ...
@@ -345,21 +354,21 @@ end
 
 # Add a view, as `visualize!` adds it, or remove one. `view.add` at `views` makes the view type named
 # `type`, which `viewtypes` lists, as `linked` makes it with the selection whose id is `selection`,
-# or the view `view` as `databrowser.toml` keeps it, under the id `id` when given; it gives the id
-# of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as `databrowser.toml` kept it.
+# or the view `view` as `databrowser.toml` keeps it, under the id `id`, which the client chooses;
+# with `replace` true, it replaces the view with that id. It gives the id of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as `databrowser.toml` kept it.
 # `viewtype.describe` at `viewtypes` adds the view type that a client describes, as `describe_view!`
 # adds it, with `type`, its name, `kind`, which is the name when not given, and `state`, the starting
 # value of each state by its name.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
     if name == "view.add" && address == "views" && haskey(arguments, "view")
         ## The type may come from a script that ran after this task started.
-        return (; id=Base.invokelatest(() -> DataBrowserAPI.id(visualize!(workspace, arguments["view"]; id=get(arguments, "id", nothing)))))
+        return (; id=Base.invokelatest(() -> DataBrowserAPI.id(visualize!(workspace, arguments["view"]; id=arguments["id"], replace=get(arguments, "replace", false)))))
     elseif name == "view.add" && address == "views"
         type = arguments["type"]
         type in read(workspace, "viewtypes").table.type || error("The workspace has no view type '$type' to add")
         ## The type may come from a script that ran after this task started.
         view = Base.invokelatest(() -> DataBrowserCore.Workspace.linked(workspace, DataBrowserCore.Workspace.default_view(workspace, type), get(arguments, "selection", nothing)))
-        return (; id=DataBrowserAPI.id(visualize!(workspace, view)))
+        return (; id=DataBrowserAPI.id(visualize!(workspace, view; id=arguments["id"], replace=get(arguments, "replace", false))))
     elseif name == "viewtype.describe" && address == "viewtypes"
         states = get(arguments, "state", Dict{String,Any}())
         describe_view!(workspace, arguments["type"], Symbol(get(arguments, "kind", arguments["type"])),

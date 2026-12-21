@@ -29,7 +29,11 @@ const WATCH = get(ENV, "SESSION_WATCH_TREE", "1") == "1"
 const OUT = mkpath(joinpath(@__DIR__, "..", "results", "session-$(REAL ? "real" : ITEMS)-$(THREADS)t" *
     (haskey(ENV, "SESSION_TREE_MIB") ? "-tree$(ENV["SESSION_TREE_MIB"])" : "") * (WATCH ? "" : "-unwatched") * (TRACE ? "-trace" : "")))
 const FOLDER = REAL ? dirname(PROJECT) : mktempdir()
-const TREE, DATA = "view/tree/output", "view/data/input/items"
+const TREE, DATA = "view/tree/output", "view/data/output"
+# The address of the output of the data view that shows the data of the item `x` in the view `data`:
+# the address of the output of the view continues into it, with `/` and `%` of the id written as
+# `%2F` and `%25`.
+data_of(x) = "$DATA/$(replace(x, "%" => "%25", "/" => "%2F"))"
 const PAGE = 99
 if !REAL
     cp(joinpath(@__DIR__, "smooth.jl"), joinpath(FOLDER, "smooth.jl"))
@@ -88,15 +92,15 @@ end
 
 # ## What a person does
 
-"""At most `count` items of the tree, from the item `first` on."""
-page(client, first=1, count=PAGE) = Arrow.Table(read(client, TREE; first, count)["output"]["items"])
+"""The items of the tree at the positions `[first, last)`, counted from 0."""
+page(client, first=0, last=first + PAGE) = Arrow.Table(read(client, TREE; range=[first, last])["output"]["items"])
 
 """The seconds until a window shows the data of the item `x`, which may have to be read and processed."""
 function show_data(client, x)
     started = time()
     while true
         before = revision(client, DATA)
-        reply = read(client, DATA; path=[x, "data"], rows=[0, 40])
+        reply = read(client, data_of(x); rows=[0, 40])
         if !reply["working"]
             haskey(reply, "table") || REAL || error("The data of $x is no table: $reply")
             return time() - started, reply
@@ -112,7 +116,7 @@ host answers the messages of a client in their order, so the page is of the new 
 function change_tree(client, state, value)
     started = time()
     write!(client, "view/tree/state/$state", value)
-    reply = read(client, TREE; first=1, count=PAGE)
+    reply = read(client, TREE; range=[0, PAGE])
     return time() - started, reply
 end
 
@@ -159,7 +163,7 @@ function follow(client, host, session)
     seen = -1
     while true
         if inbox === nothing
-            total = read(client, "inbox"; first=1, count=24)["total"]
+            total = read(client, "inbox"; range=[0, 24])["total"]
             total > 0 && (inbox = time() - host.started; record(session, "placeholder items listed", inbox; total))
         end
         if WATCH && revision(client, TREE) > seen
@@ -239,7 +243,7 @@ function browse(client, host, session, rng)
         reply["output"]["total"]
     end
     scroll(name, starts) = attempt(session, name) do
-        spread(session, name, [(s = time(); page(client, r + 1); time() - s) for r in starts])
+        spread(session, name, [(s = time(); page(client, r); time() - s) for r in starts])
     end
     ## Every item at the first level, as a person sees a flat list.
     kinds = table(read(client, "grouptypes"))
@@ -272,7 +276,7 @@ const RUNS = String[]
 function choose!(client, rng)
     kinds = table(read(client, "grouptypes"))
     (_, reply) = change_tree(client, "groupby", Dict(k => false for k in kinds.kind))
-    lines = page(client, 1, reply["output"]["total"])
+    lines = page(client, 0, reply["output"]["total"])
     ## An item whose code throws has no data, and no plot.
     for x in shuffle(rng, [x for (x, group) in zip(lines.id, lines.group) if !group && occursin("#pundfatigue:", x)])
         length(RUNS) == 60 && break
@@ -304,7 +308,7 @@ function follow_result(client, x, old; timeout=60)
     started, odd = time(), Ref("")
     while time() - started < timeout
         before = revision(client, DATA)
-        reply = read(client, DATA; path=[x, "data"], rows=[0, 40])
+        reply = read(client, data_of(x); rows=[0, 40])
         ## While the new version is computed, the item can have no data.
         !reply["working"] && haskey(reply, "table") && reply["table"] != old && return time() - started, reply["table"]
         reply["working"] || haskey(reply, "table") || (odd[] = string(reply))
@@ -328,7 +332,7 @@ function redefine(client, host, session, name)
     tell(host, "profile", "profiling")
     started = time()
     tell(host, "redefine src/PUND.jl $name", "redefined")
-    while !read(client, DATA; path=[x, "data"], rows=[0, 40])["working"]
+    while !read(client, data_of(x); rows=[0, 40])["working"]
         time() - started > 30 && return record(session, "edit of $name: never recomputed", nothing)
         sleep(0.005)
     end
@@ -356,7 +360,7 @@ function edit(client, host, session)
     while true
         ## A read of an item that the workspace does not have yet gives an error.
         try
-            read(client, DATA; path=["lab/run$(lpad(ITEMS + 1, 8, '0'))", "data"], rows=[0, 40])["working"] || break
+            read(client, data_of("lab/run$(lpad(ITEMS + 1, 8, '0'))"); rows=[0, 40])["working"] || break
         catch error
             error isa ErrorException && occursin("no item", error.msg) || rethrow()
         end

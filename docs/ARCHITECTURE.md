@@ -357,15 +357,25 @@ code.
 ### Views and the runtime interface
 
 A *view* is a Julia struct that says what to show: which items, through its inputs, and how, through
-its state, such as the sort order or the range on screen. `visualize!` adds a view to the workspace,
-which keeps it in `databrowser.toml` whether or not a window shows it ([Views](views.md)).
-`output(workspace, view)` gives what the view shows, and the workspace computes it like any other
-call, with the priority of what a window shows.
+its state, such as the sort order or the range on screen. An input either keeps a list of items or
+follows the address of a value, such as the selection of a tree or the output of another view, so
+views chain one after another. `visualize!` adds a view to the workspace, which keeps it in
+`databrowser.toml` whether or not a window shows it ([Views](views.md)). `output(workspace, view)`
+gives what the view shows, and the workspace computes it like any other call, with the priority of
+what a window shows.
 
-Every input, output and state of a view has an *address*, a path such as
-`view/<view id>/output`, with a revision that grows at each change. Three functions reach them:
-`subscribe` follows an address, `read` gives its value or a slice of it, such as the rows on screen,
-and `write!` changes a state or a selection.
+Every input, output and state of a view has an *address*, a path such as `view/<view id>/output`,
+with a revision that grows at each change. An address continues into its value, as the path of a
+file continues into its folder: `item/<item id>/data` is the data of an item. Three functions reach
+them: `subscribe` follows an address, `read` gives its value or the part that a window needs, such as
+the rows on screen, without waiting for an item to compute, and `write!` changes a state or a
+selection.
+
+A *data view* turns one value, such as a table or an image, into what a client draws. It follows a
+selection, and the workspace gives it the data of each selected item, the part on screen and what
+the user selects in it, so a project adds a way to look at its data with one type and one method of
+`output`. `SmartView` is a data view that routes each value to the data view that the user chose
+for its type, or to a default one.
 
 `serve(workspace)` offers these three functions to other programs over a WebSocket, through the
 *runtime interface*, a protocol of MessagePack and Arrow messages

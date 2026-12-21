@@ -88,7 +88,7 @@ struct NoteView <: AbstractView
     items::ViewInput
     text::String
 end
-NoteView(; items=FixedItems(String[]), text::AbstractString="") = NoteView(items, text)
+NoteView(; items=String[], text::AbstractString="") = NoteView(items, text)
 DataBrowserAPI.kind(::Type{NoteView}) = :note
 ```
 
@@ -110,16 +110,13 @@ DataBrowser provides these view types:
 
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
-| `MetadataTable` | `:metadata` | `items` | `selection` | `first`, `count`, `columns`, `filter`, `widths`, `order`, `hidden`, `sort` |
-| `TreeView` | `:tree` | | `selection` | `first`, `count`, `columns`, `group`, `expanded`, `failed`, `groupby`, `sort`, `filter`, `collapsed` |
+| `MetadataTable` | `:metadata` | `items` | `selection` | `range`, `columns`, `filter`, `widths`, `order`, `hidden`, `sort` |
+| `TreeView` | `:tree` | | `selection` | `range`, `columns`, `group`, `expanded`, `failed`, `groupby`, `sort`, `filter`, `collapsed` |
 | `MakieView` | `:makie` | `items` | | `plot`, `plots`, `limits` |
 | `GraficoView` | `:grafico` | `items` | | `plot`, `file`, `limits` |
-| `SmartView` | `:smart` | `items` | `selection` | `views`, `expanded` |
-| `TableView` | `:table` | `items` | `selection` | |
-| `ImageView` | `:image` | `items` | | |
-| `TextView` | `:text` | `items` | | |
-| `PageView` | `:page` | `items` | | |
-| `StructureView` | `:structure` | `items` | | `expanded` |
+| `TableView`, `ImageView`, `TextView`, `PageView` | `:data` | `items` | `selection` | `range` |
+| `StructureView` | `:data` | `items` | `selection` | `range`, `expanded` |
+| `SmartView` | `:data` | `items` | `selection` | `range`, `views` |
 | `CodeView` | `:code` | | | `file` |
 
 A `MetadataTable` shows one row for each item of the workspace, groups included, with the metadata
@@ -138,15 +135,35 @@ a plot made by `@plot` of Grafico, which the user builds in the plot editor. The
 of both keeps the zoom of each axis, so a new figure of other items, or of the same items after
 the workspace opens again, shows the same part of each axis. The state `file` of a `GraficoView`
 names a file of the project, such as `plots/grafico1.jl`, whose code makes the plot; the plot editor
-writes the code of the plot there after each edit. A `CodeView` shows the code of such a file. As for every view, `output(workspace, view)` gives what a plot view shows: its Makie figure, as
-`output(workspace, view).figure`.
+writes the code of the plot there after each edit. A `CodeView` shows the code of such a file, and
+its output is the text of the file. As for every view, `output(workspace, view)` gives what a plot
+view shows: its Makie figure, as `output(workspace, view).figure`.
 
-The other view types show the data of each item, which is a value of any type. A `TableView` shows
-it as a table, or an array as a grid, an `ImageView` as an image, a `TextView` as text, a `PageView`
-as an HTML page, and a `StructureView` as a list of fields. A `SmartView` chooses one of these views
-for each value, and a user can choose another one for the values of a type. The section
-[Showing data as another kind](#Showing-data-as-another-kind) says what happens when a value does
-not suit a view.
+A *data view* shows the data of each of its items, which is a value of any type, through a method
+`output(value, view)` that turns one value into what a client draws. DataBrowser provides five data
+views: a `TableView` shows a value as a table, or an array as a grid, an `ImageView` as an image, a
+`TextView` as text, a `PageView` as an HTML page, and a `StructureView` as a list of fields. Like
+any view, a data view follows a selection, and the workspace gives every data view its input
+`items`, its state `range` and its output `selection`, the rows that a user selects. The author of a
+data view writes only its own state, such as `expanded` of a `StructureView`.
+
+A `SmartView` is a data view that routes each value to another data view: the one that the user
+chose for the type of the value, kept in its state `views`, or else the one that
+`AbstractDataView(value)` gives. A project adds a data view of its own as a subtype of
+`AbstractDataView` with a method of `output`:
+
+```julia
+struct SpectrumView <: AbstractDataView end
+DataBrowserAPI.output(spectrum::Spectrum, ::SpectrumView) = (; spectrum.energy, spectrum.counts)
+DataBrowserAPI.AbstractDataView(::Spectrum) = SpectrumView()      # the data view chosen at first
+
+visualize!(workspace, SpectrumView(); items="view/tree/selection", id="spectra")   # every item as a spectrum
+visualize!(workspace, SmartView(); items="view/tree/selection", id="data")         # each item as what fits it
+```
+
+`SmartView(view)` starts with `view` chosen for every type of value. The
+section [Showing data as another kind](#Showing-data-as-another-kind) says what happens when a value
+does not suit a data view.
 
 ## Adding a view to a workspace
 
@@ -157,7 +174,7 @@ selects together with the tree, and the plot shows the selected items:
 ```julia
 tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
 visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
+visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
 ```
 
 `views(workspace)["tree"]` gives the view `tree` again later, such as in the REPL.
@@ -171,15 +188,14 @@ using Makie, Grafico
 plot = @plot mapping(:data.time, :data.brightness; color = binned(:star)) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, GraficoView(plot; items=selection(tree)); id="brightness")
+visualize!(workspace, GraficoView(plot; items="view/tree/selection"); id="brightness")
 ```
 
-The id names the view from then on, and it cannot hold a `/`. Without `id`, the view gets its kind
-and the smallest number that no view of that kind has, such as `metadata1`, then `metadata2`.
-
-When the workspace already has a view with the same id, the new view replaces it, and each output
-and state keeps the value that it had under the same name. A script that runs at each start
-therefore gives each of its views an id: the views then keep the values of the last session.
+Whoever adds a view gives its id, a script as a client does. The id names the view for as long as
+it exists, and it cannot hold a `/`. If the workspace already has a view with the same id, the call
+fails, unless it says `replace=true`. Then the new view replaces the old one, and each output and
+state keeps the value that it had under the same name. A script that runs at each start therefore
+replaces its views, which keep the values of the last session.
 
 However, when the script declares a state with another value than before, such as another plot,
 the state takes the new value. In the same way, a view keeps what is selected in it until the
@@ -187,8 +203,8 @@ script starts it with other ids. In the example below, a user scrolls the table 
 calls. The second call hides other columns, and the table stays where it was scrolled:
 
 ```julia
-visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata")
+visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata", replace=true)
+visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata", replace=true)
 ```
 
 The workspace saves its views in the file `databrowser.toml`, but not a plot made by `@plot`. The
@@ -208,7 +224,7 @@ A read of the address `view/<id>` gives the same form without removing the view,
 also makes a copy of a view, with the same settings, that changes on its own from then on:
 
 ```julia
-visualize!(workspace, read(workspace, "view/plot").view)    # a second plot view, under a new id
+visualize!(workspace, read(workspace, "view/plot").view; id="plot2")    # a second plot view
 ```
 
 A client adds and removes views in the same way, through the requests `view.add` and `view.remove`
@@ -216,18 +232,44 @@ of [the runtime interface](runtime-interface.md#Adding-and-removing-views). It a
 type that the address `viewtypes` lists: each type of the loaded code that has a method of `kind`
 and a keyword constructor that takes no arguments, such as `NoteView` above. The new view takes
 the default of each field. When the client also names a selection, each input that has no items by
-default follows it, and a view of items shares it. The id of the new view is its kind and a number,
-as a `visualize!` without `id` gives it.
+default follows it, and a view of items shares it. The client gives the id of the new view, as a
+script does to `visualize!`.
 
-## Where the items of an input come from
+## Where an input takes its value from
 
-The field of an input says where its items come from. It holds one of these values:
+An input takes the address of the value that it follows, in the same form from a script and from a
+client. A client writes it to the address of the input, such as `view/plot/input/items`:
 
-| Value of the field | The items of the input |
+| What the input takes | The value of the input |
 | --- | --- |
-| `selection(tree)` | the items selected in the view `tree`; the input follows the selection as it changes |
-| `FixedItems(ids)` | the items with the ids `ids` |
-| `Computed(f, args...)` | the items that `f` returns; `f` can also return a value of its own, such as a table (see `Computed` in [the API reference](api.md)) |
+| `"view/tree/selection"` | the items selected in the view `tree`; the input follows the selection as it changes |
+| `"item/picked"` | the members of the item `picked`, a `Selection`, as it changes; for an item that is no selection, that item |
+| `"view/merged/output"` | the output of the view `merged`, computed again when it changes; also a piece of it, such as `"view/merged/output/total"`, or a state of a view |
+| `["item/a.csv", "item/b.csv"]` | these items, with their latest data, whatever the selections do; `String[]` holds none |
+
+A view can follow the output of another view, forming a chain. Each view in the chain has its own
+code in its method of `output`, which reads the value of each input with `workspace[input]`. Two runs merged into one table, which a data view then shows:
+
+```julia
+@kwdef struct Merged <: AbstractView
+    runs::ViewInput = String[]
+end
+DataBrowserAPI.kind(::Type{Merged}) = :merged
+DataBrowserAPI.output(workspace, view::Merged) = reduce(vcat, data.(workspace[view.runs]))
+
+visualize!(workspace, Merged(; runs="view/tree/selection"); id="merged")
+visualize!(workspace, TableView(); items="view/merged/output", id="table")
+```
+
+When the selection of the tree changes, the output of `merged` and then the output of `table` get a
+new revision, and a window that shows the table reads the merged table again. A view cannot follow
+its own output, directly or through other views. A data view that follows a value that holds no
+items, such as the merged table, shows that value as one entry, `value`.
+
+`item_address(id)` gives the address of the item with the id `id`, such as `"item/lab%2Frun 1"` for
+`"lab/run 1"`. In DataBrowserLive, the button beside the label of a window shows where its view takes
+its items from. A drag from that button to another window makes the view follow the selection of that
+window, and a click on it lists the views to follow, and a choice that keeps the items shown now.
 
 `MakieView()` and the view types that show data take no items unless you give them some. `MetadataTable()` shows
 every item that the sources and `process` give, groups included, unless you give it some items. A `TreeView` has no input: it always
@@ -236,7 +278,7 @@ under its groups. Both leave out the source items whose read has given no result
 script or a view assigns, such as a selection.
 
 ```julia
-visualize!(workspace, MakieView(; items=FixedItems(files[1:1])); id="reference")
+visualize!(workspace, MakieView(; items=item_address.(files[1:1])); id="reference")
 ```
 
 ## Selecting items
@@ -277,23 +319,22 @@ stays until `delete!(workspace, "picked")`:
 ```julia
 workspace["picked"] = Selection(files[1:1])
 visualize!(workspace, TreeView(; selection=workspace["picked"]); id="picking")
-visualize!(workspace, MakieView(; items=workspace["picked"]); id="picked")
+visualize!(workspace, MakieView(; items="item/picked"); id="picked")
 workspace["picked"] = Selection(files)            # both views show the change
 ```
 
-`Selection(ids)` has no id, so it can only give a view the ids that are selected at first. As an
-input, it throws: use `FixedItems(ids)` for items that stay the same.
+`Selection(ids)` has no id, so it only gives a view the ids that are selected at first.
 
 ## Selecting parts of data
 
-In a `TableView` or a `SmartView`, a user selects rows of the tables that items hold. The members
+In a data view, a user selects rows of the tables that items hold. The members
 of its selection are *subitems*, one for each item with a selected part. A subitem is an item whose
 data is a view of the data of its parent, as `view(item, indices...)` makes it, and it follows the
 latest version of the parent. Here, rows 3 to 5 of the table of one file are selected, with all its
 columns:
 
 ```julia
-table = visualize!(workspace, TableView(; items=selection(tree)); id="table")
+table = visualize!(workspace, TableView(); items="view/tree/selection", id="table")
 select!(table, [view(workspace["TASE/a.csv"], 3:5, :)])
 ```
 
@@ -306,7 +347,7 @@ A view that takes `selection(table)` shows the subitems. A `TableView` shows the
 selected rows, a `MetadataTable` shows one row for each subitem, and a plot draws them with the plots registered for their parents:
 
 ```julia
-visualize!(workspace, MakieView(; items=selection(table)); id="part")
+visualize!(workspace, MakieView(; items="view/table/selection"); id="part")
 ```
 
 Each change of the selected part gives its subitem a new version, so these views update. A subitem
@@ -314,14 +355,14 @@ leaves the workspace when its part is no longer selected.
 
 Every window that shows the data of an item as a table or a grid highlights the parts that its subitems hold, whether a
 view or a script, as `workspace["peak"] = view(item, 3:5, :)`, made them. A read of
-`[id, "subitems"]` through the input of the window gives, for each subitem, its id and its
-`indices`: for each dimension of the data, the positions of the subitem as sorted ranges, from
-`parentindices` of the subitem. When the subitems of an item change, as when a subitem is
-assigned, removed or follows a new version of the item, each input that holds the item gets a new
-revision, so the window reads again:
+`item/{item}/subitems` gives, for each subitem, its id and its `indices`: for each dimension of the
+data, the positions of the subitem as sorted ranges, from `parentindices` of the subitem. A change
+of the subitems of an item, as when a subitem is assigned, removed or follows a new version of the
+item, is a change of the item, so the address `item/{item}` gets a new revision and the window
+reads again:
 
 ```julia
-read(workspace, "view/table/input/items"; path=["TASE/a.csv", "subitems"]).subitems
+read(workspace, "item/TASE%2Fa.csv/subitems").subitems
 # [(id = "view/table/selection/TASE/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
 ```
 
@@ -358,7 +399,9 @@ For the view `metadata` of the example:
 | `view/metadata/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/metadata/output` | what the view shows | an input of the view gets a new revision, or one of its states is written; for a view without inputs, any item of the workspace changes |
 | `view/metadata/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
-| `view/metadata/state/first` | the value that the view wrote last, `1` at first | the view writes it |
+| `view/metadata/state/range` | the value that the view wrote last, `1:100` at first | the view writes it |
+| `view/metadata/output/total` | one field of the output, and likewise any piece of a value | it has the revision of the output, and a subscriber is called only when the piece changed |
+| `item/a.csv` | the item `a.csv`, with its data and metadata | the item gets a new result, label, tags, metadata or subitems |
 | `view/metadata/label` | the label of the view: the one written last, else the one given to `visualize!`, else the name that `DataBrowserAPI.label` gives for the view, such as `Items` or the name of the plot that a plot view draws | a client writes it, or the default name changes with a state |
 
 A change of a selection also gives a new revision to each input that follows it: in the example,
@@ -370,12 +413,12 @@ a click in the tree gives `view/plot/input/items` a new revision.
 view say what to compute, so a script can get any part of a tree or a table, with no window:
 
 ```julia
-found = output(workspace, TreeView(; first=1, count=50, sort="label DESC"))
+found = output(workspace, TreeView(; range=1:50, sort="label DESC"))
 found.items.label    # the labels of the first 50 items of the tree, at most
 found.total          # the number of all the items that the tree shows
 
-output(workspace, MetadataTable(; count=30, columns=["id", "device"], sort="device, label DESC")).cells
-output(workspace, MetadataTable(; count=30, sort="lower(label)")).cells    # without regard to case
+output(workspace, MetadataTable(; range=1:30, columns=["id", "device"], sort="device, label DESC")).cells
+output(workspace, MetadataTable(; range=1:30, sort="lower(label)")).cells    # without regard to case
 ```
 
 `sort` is the text of a SQL `ORDER BY`, and `filter` a SQL condition, over a table of the items with the columns `id`, `label`
@@ -386,7 +429,7 @@ window, and a keyword gives another one for this call alone:
 
 ```julia
 output(tree).total                             # as the window shows the tree now
-output(tree; first=101, count=50).items        # the next items, with the same sort and filter
+output(tree; range=101:150).items             # the next items, with the same sort and filter
 ```
 
 A window reads the same output at the address `view/<id>/output`. Each output is a computation that the workspace
@@ -408,12 +451,13 @@ client does.
 
 `read(workspace, address; asked...)` reads a part of the value at an address. The value is any
 Julia value, and the reply names its *kind* in `kind`, which says what a part is. The items of an
-input have the kind `:items`: the reply holds the rows asked for as `table`, a
+input have the kind `:items`: a read takes `range`, the positions of the items, counted from 1,
+and the reply holds these items as `table`, a
 [`TablePart`](@ref) with one vector for each column, and the number of items of the input as
 `total`. Every reply also holds the revision that the part shows as `revision`.
 
 ```julia
-found = read(workspace, "view/metadata/input/items"; rows=1:30, columns=["id", "label"])
+found = read(workspace, "view/metadata/input/items"; range=1:30, columns=["id", "label"])
 found.table.label    # the labels of the first 30 items, at most
 found.total          # the number of items of the input
 ```
@@ -424,8 +468,9 @@ What `read` returns depends on the address:
 | --- | --- | --- |
 | an input | `:items` | `table`, with one row for each item and the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness`, which is `"FAILED"` for an item that failed |
 | the output of a view | `:output` | `output`, what `output(workspace, view)` returns (see [Reading what a view shows](#Reading-what-a-view-shows)) |
-| an input, with `path=[id, "data"]` | the kind of the data | a part of the data of the item with that id |
-| an input, with a `path` that starts with the id of an item that failed | `:failure` | `message`, the text of the error |
+| an item, such as `item/map 3` | `:structure` | `data` and `metadata` of its latest version |
+| the data of an item, such as `item/map 3/data` | the kind of the data | a part of the data; for an item that failed, the kind `:failure`, with `message`, the text of the error |
+| a piece of a value, such as `view/tree/output/total` | the kind of the piece | a part of that piece |
 | an output that holds a selection | `:array` or `:structure` | the ids of the selected items, or the indices of the selected part of each item, by its id |
 | any other output, or a state | the kind of what was written | that value; `missing` for an output that was never written |
 | the label of a view | `:text` | `value`, the label |
@@ -436,17 +481,28 @@ What `read` returns depends on the address:
 | `config` | `:text` | `text`, the settings of the project as JSON text |
 | `grouptypes` | `:table` | `table`, with one row for each kind of the groups of the workspace, sorted by label, and the columns `kind`, the name that the state `groupby` of a tree takes, `label`, the name that the browser shows, and `groupby`, whether the project groups by it |
 
-The data of an item is a value of any type, and a read gives a part of it in the terms of its
-kind: rows and columns of a table, a range for each dimension of an array, a range of bytes of a
-text, or a range of the fields of a struct. The names that follow `"data"` in `path` lead to a
-field, a column or an element:
+An address continues into its value, as the path of a file continues into a folder: after the
+address of an item, an output, a state or an input, each word names a field of a structure, a key
+of a dictionary, a column of a table or an element of an array, and an input continues by the id of
+one of its items. A word that holds `/` or `%` writes them as `%2F` and `%25`. The read gives that
+piece alone, and a subscriber of the address is called only when the piece changes:
 
 ```julia
-at = "view/table/input/items"
-read(workspace, at; path=["map 3", "data"], ranges=[1:30, 1:8]).values         # a 30×8 matrix
-read(workspace, at; path=["map 3", "data"], ranges=[1:10:4000, 1:10:3000])     # every tenth element
-read(workspace, at; path=["run 12", "data", "points"], rows=1:100)             # a field that is a table
-read(workspace, at; path=["fit 2", "data"], mime="text/plain").bytes           # what the REPL prints
+read(workspace, "view/tree/output/total").value         # one field of the output of the tree
+read(workspace, "view/plot/state/limits/1")             # the first element of a state
+```
+
+The address `item/{item}` holds the item with that id, and continues into its `data`, its
+`metadata` and its `subitems`. The data is a value of any type, and a read gives a part of it in the
+terms of its kind: rows and columns of a table, a range for each dimension of an array, a range of
+bytes of a text, or a range of the fields of a struct:
+
+```julia
+read(workspace, "item/map 3/data"; ranges=[1:30, 1:8]).values         # a 30×8 matrix
+read(workspace, "item/map 3/data"; ranges=[1:10:4000, 1:10:3000])     # every tenth element
+read(workspace, "item/run 12/data/points"; rows=1:100)                # a field that is a table
+read(workspace, "item/fit 2/data"; mime="text/plain").bytes           # what the REPL prints
+read(workspace, "item/map 3/metadata/pulse").value                    # one value of its metadata
 ```
 
 The docstring of `read` in [the API reference](api.md) describes each kind.
@@ -458,11 +514,11 @@ from a struct. The read then gives a part of the result. For example, the table 
 row for each field:
 
 ```julia
-read(workspace, at; path=["fit 2", "data"], as="table", rows=1:10).table    # the columns name and value
+read(workspace, "item/fit 2/data"; as="table", rows=1:10).table    # the columns name and value
 ```
 
-A view casts a value that does not have the kind it shows. A `TableView` asks for a table, and an
-`ImageView` for an array. DataBrowser casts a table to an array of its cells, and a struct or a
+A data view casts a value that does not have the kind it shows. A `TableView` gives a table, and an
+`ImageView` an array. DataBrowser casts a table to an array of its cells, and a struct or a
 dictionary to a table of its fields. Any other cast fails, and the view shows the error. A project
 adds a method of `cast` for a type of its own:
 
@@ -473,7 +529,7 @@ DataBrowserAPI.cast(::Val{:table}, spectrum::Spectrum) = (; energy=spectrum.ener
 `read` never waits for an item. An item that is not computed yet shows the label and metadata of
 its latest version that has a result, and an id that the workspace does not have shows empty
 cells. Likewise, while the data of an item is computed or read from its store, the reply holds
-`missing` with `working=true`, and the input gets a new revision when the data is there. Also,
+`missing` with `working=true`, and the address gets a new revision when the data is there. Also,
 `read` takes the time of the part that it returns, whatever the number of items and the size of
 the data. With `sort`, the first read sorts every item of the input, and the workspace keeps the
 last order of each view. After items join or leave the input, the next read goes once through all
@@ -486,7 +542,7 @@ on the returned subscription ends the calls.
 
 ```julia
 subscription = subscribe(workspace, "view/plot/input/items") do revision
-    found = read(workspace, "view/plot/input/items"; rows=1:30)
+    found = read(workspace, "view/plot/input/items"; range=1:30)
     println(found.total, " selected items at revision ", revision)
 end
 select!(tree, files[1:1])    # prints again, shortly after

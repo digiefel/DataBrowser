@@ -167,7 +167,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     let rows: Failure[]
     if (matches) rows = matches.slice(from, end)
     else {
-      const reply = await rt.read('errors', { rows: [from, end], columns: ['id', 'call', 'summary'] }).catch(() => null)
+      const reply = await rt.read('errors', { range: [from, end], columns: ['id', 'call', 'summary'] }).catch(() => null)
       if (reply?.kind !== 'table') return
       total = reply.total
       rows = reply.table.toArray().map((row, i) => ({ index: from + i, id: String(row.id), call: String(row.call), summary: String(row.summary) }))
@@ -212,7 +212,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     if (row && expand !== undefined) {
       expanded = expand ? row.index : -1
       message.hidden = !expand
-      if (expand) rt.read('errors', { rows: [row.index, row.index + 1], columns: ['message'] })
+      if (expand) rt.read('errors', { range: [row.index, row.index + 1], columns: ['message'] })
         .then(reply => (message.textContent = reply.kind === 'table' ? String(reply.table.get(0)?.message ?? '') : ''))
     }
     if (row) selectItem(row.id)

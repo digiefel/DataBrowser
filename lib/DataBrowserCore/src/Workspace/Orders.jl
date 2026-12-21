@@ -123,16 +123,16 @@ end
 const READ_VIEW = ScopedValue("")
 
 """
-    page(workspace; first=1, count=nothing, sort="", filter="", shelf="tree", groupby=nothing, expanded=String[],
+    page(workspace; range=nothing, sort="", filter="", shelf="tree", groupby=nothing, expanded=String[],
         collapsed=String[], given=nothing, group="", id=READ_VIEW[]) -> (; total, id, depth, expanded, count, passes)
 
-Internal. At most `count` items from the item `first` on, or every item for `nothing`, and the number of
-all the items. Every view that lists items of the workspace gets them from this call in its `output`:
+Internal. The items at the positions `range` of the list, counted from 1, or every item for `nothing`, and
+the number of all the items. Every view that lists items of the workspace gets them from this call in its `output`:
 
 ```julia
-page(workspace; first=1, count=40, sort="pulse DESC", shelf="all")      # a `MetadataTable`
-page(workspace; first=1, count=40, sort="label", groupby=Dict("Run" => true), expanded=["w1"])    # a `TreeView`
-page(workspace; first=1, count=40, shelf="inbox", id="/inbox")          # the address `inbox`
+page(workspace; range=1:40, sort="pulse DESC", shelf="all")      # a `MetadataTable`
+page(workspace; range=1:40, sort="label", groupby=Dict("Run" => true), expanded=["w1"])    # a `TreeView`
+page(workspace; range=1:40, shelf="inbox", id="/inbox")          # the address `inbox`
 ```
 
 - `sort` is a SQL `ORDER BY` and `filter` a SQL condition on the items (see [`TreeView`](@ref)).
@@ -150,7 +150,7 @@ show under it (`expanded`), the `count` of its members, and whether it passes th
 does (`passes`). The workspace keeps the order of the items of the view, so a page takes the time of its
 own items (see [`ordered!`](@ref)).
 """
-function page(workspace::Workspace; first::Integer=1, count::Union{Nothing,Integer}=nothing, sort::AbstractString="", filter::AbstractString="", shelf::AbstractString="tree",
+function page(workspace::Workspace; range::Union{Nothing,AbstractUnitRange{<:Integer}}=nothing, sort::AbstractString="", filter::AbstractString="", shelf::AbstractString="tree",
     groupby::Union{Nothing,AbstractDict}=nothing, expanded::Vector{String}=String[], collapsed::Vector{String}=String[],
     given::Union{Nothing,Vector{String}}=nothing, group::AbstractString="", id::String=READ_VIEW[])
     asked = OrderRequest(; sort, filter, shelf, groupby=groupby === nothing ? nothing : Dict{String,Bool}(groupby), expanded, collapsed, given)
@@ -174,8 +174,8 @@ function page(workspace::Workspace; first::Integer=1, count::Union{Nothing,Integ
                 shape = Shown(String(group), LIST_ALL, 0, length(members), Int[], Shown[], Int[], length(members), true)
                 fetch = (_, span) -> (members[span], fill(false, length(span)))
             end
-            range = span(first, count, shape.height)
-            isempty(range) || add!(found, shape, 1, range, fetch)
+            shown = within(range, shape.height)
+            isempty(shown) || add!(found, shape, 1, shown, fetch)
             return (; total=shape.height, found..., count=counted!(run, workspace, id, order, asked, version, found.id))
         catch
             ## The tables that DuckDB made in this call are gone: the next one sorts every item.
@@ -184,10 +184,6 @@ function page(workspace::Workspace; first::Integer=1, count::Union{Nothing,Integ
         end
     end
 end
-
-# The positions of at most `count` items from `first` on, among `total`.
-span(first::Integer, count::Union{Nothing,Integer}, total::Integer)::UnitRange{Int} =
-    max(first, 1):(count === nothing ? total : min(total, max(first, 1) + max(count, 0) - 1))
 
 # The number of the items that show under each item of `ids`.
 function counted!(run, workspace::Workspace, id, order::ViewOrder, asked::OrderRequest, version::Version, ids::Vector{String})::Vector{Int}

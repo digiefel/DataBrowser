@@ -1,13 +1,14 @@
 // The declaration is in Julia: kind :code, state file. The state `file` holds the path of a file
-// from the folder of `databrowser.toml`, such as `plots/plot.jl`, and the view shows the code of
-// that file, from the address `file/plots/plot.jl`, again each time the file changes:
+// from the folder of `databrowser.toml`, such as `plots/plot.jl`, and the output of the view is the
+// text of that file, which gets a new revision each time the file changes:
 //
-//     file/<path> ──▶ show ──▶ line numbers and code
+//     view/<id>/output ──▶ show ──▶ line numbers and code
 //
 // TODO: editing the code, with highlighting and the completions of the language server. The host
-// already saves a text that a client writes to the address `file/<path>`.
+// already saves a text that a client writes to the address of the file, `file/<path>`.
 
 import { renderer } from './renderer'
+import { output } from './runtime'
 
 // Show `text` in `el`, with the number of each line beside it.
 function show(el: HTMLElement, text: string) {
@@ -23,27 +24,12 @@ function show(el: HTMLElement, text: string) {
 
 export default renderer('code', (el, rt, view) => {
   el.classList.add('code')
-  // The address of the file that the view shows, and the end of its subscription.
-  let address = ''
-  let stop = () => {}
-  rt.subscribe(view.state.file, async () => {
-    const reply = await rt.read(view.state.file)
-    const file = reply.kind === 'text' ? reply.text : ''
-    if (`file/${file}` === address) return
-    stop()
-    address = `file/${file}`
-    if (!file) {
-      stop = () => {}
-      return void (el.textContent = 'No file')
+  rt.subscribe(view.output, async () => {
+    try {
+      const text = await output(rt, view.output, {})
+      show(el, typeof text === 'string' ? text : '')
+    } catch (error: any) {
+      el.textContent = String(error.message ?? error)
     }
-    const shown = address
-    stop = rt.subscribe(shown, async () => {
-      try {
-        const reply = await rt.read(shown)
-        if (shown === address && reply.kind === 'text') show(el, reply.text)
-      } catch (error: any) {
-        if (shown === address) el.textContent = String(error.message ?? error)
-      }
-    })
   })
 })

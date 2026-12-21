@@ -1,7 +1,7 @@
-using DataBrowserAPI: AbstractGroup, AbstractView, FixedItems, ViewInput, label
+using DataBrowserAPI: AbstractGroup, AbstractView, ViewInput, label
 
 """
-    MakieView(; items=FixedItems([]), plot="")
+    MakieView(; items=String[], plot="")
 
 A view of kind `:makie`: a Makie figure of the items of its input `items`, which a plot that
 [`item_plots`](@ref) gives for the type of those items makes. A [`GraficoView`](@ref) makes its
@@ -21,7 +21,7 @@ figure from a plot made by `@plot` and shows it the same way.
   axis of another group.
 
 ```julia
-visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
+visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
 write!(workspace, "view/plot/state/plot", "X–Y")
 ```
 """
@@ -31,7 +31,7 @@ struct MakieView <: AbstractView
     plots::Vector{String}
     limits::Dict{String,Vector{Float64}}
 end
-MakieView(; items=FixedItems(String[]), plot::AbstractString="", limits=Dict{String,Vector{Float64}}()) =
+MakieView(; items=String[], plot::AbstractString="", limits=Dict{String,Vector{Float64}}()) =
     MakieView(items, plot, String[], limits)
 DataBrowserAPI.kind(::Type{MakieView}) = :makie
 # The label of the plot that the view draws.
@@ -39,8 +39,8 @@ DataBrowserAPI.label(view::MakieView)::String =
     !isempty(view.plot) ? view.plot : !isempty(view.plots) ? first(view.plots) : "Plot"
 
 """
-    GraficoView(; items=FixedItems([]), file="")
-    GraficoView(plot::Graphic; items=FixedItems([]))
+    GraficoView(; items=String[], file="")
+    GraficoView(plot::Graphic; items=String[])
 
 A view of kind `:grafico`: a plot made by `@plot` of Grafico, drawn with the items of its input
 `items`. `Grafico.figure` turns the plot into a Makie figure, and the view shows that figure as a
@@ -64,7 +64,7 @@ that data in place of the items:
 plot = @plot mapping(:data.time, :data.brightness; color = binned(:star)) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, GraficoView(plot; items=selection(tree)); id="brightness")
+visualize!(workspace, GraficoView(plot; items="view/tree/selection"); id="brightness")
 ```
 """
 struct GraficoView <: AbstractView
@@ -73,9 +73,9 @@ struct GraficoView <: AbstractView
     file::String
     limits::Dict{String,Vector{Float64}}
 end
-GraficoView(; items=FixedItems(String[]), plot::Union{Nothing,Graphic}=nothing, file::AbstractString="", limits=Dict{String,Vector{Float64}}()) =
+GraficoView(; items=String[], plot::Union{Nothing,Graphic}=nothing, file::AbstractString="", limits=Dict{String,Vector{Float64}}()) =
     GraficoView(items, plot, file, limits)
-GraficoView(plot::Graphic; items=FixedItems(String[])) = GraficoView(; items, plot)
+GraficoView(plot::Graphic; items=String[]) = GraficoView(; items, plot)
 DataBrowserAPI.kind(::Type{GraficoView}) = :grafico
 # TODO: the title of the figure.
 DataBrowserAPI.label(::GraficoView)::String = "Plot"
@@ -115,7 +115,7 @@ view change. TODO: follow the file of the plot and the code of `item_plots` as w
 follows them already, and makes its own figure.
 
 ```julia
-output(workspace, MakieView(; items=FixedItems(["a.csv"]))).figure
+output(workspace, MakieView(; items=["item/a.csv"])).figure
 ```
 """
 DataBrowserAPI.output(workspace::Workspace.Workspace, view::MakieView) =
@@ -254,6 +254,11 @@ the id. The guide to the runtime interface describes the messages:
 - `write!(window, address, value)` takes a map with `confirmed`, the number of messages that the
   client has applied; `input`, the bytes of a message of the viewer, such as the axis limits after
   a zoom; or `width` and `height`, the new size of the window.
+
+!!! warning "Deprecated"
+    A plot window is the only view whose client reads its output through a protocol of its own,
+    and not as a value of the workspace. Plot views will get an output as every other view has, and
+    `client_window` then goes away. TODO: see the extension of WgpuMakie in DataBrowserPlots.
 """
 function client_window end
 

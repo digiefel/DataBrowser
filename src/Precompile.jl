@@ -33,40 +33,42 @@ function _precompile_browser(workspace, ids)::Nothing
     ## The views of `open_browser`, whose code `precompile` compiles without starting the application.
     tree = visualize!(workspace, TreeView(); id="tree")
     visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-    visualize!(workspace, MakieView(; items=selection(tree)); id="plot")
-    visualize!(workspace, SmartView(; items=selection(tree)); id="data")
+    visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
+    visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
     precompile(open_browser, (typeof(workspace),))
     first_ids = first(ids, 2)
     messages = Dict{String,Any}[
         (Dict("op" => "subscribe", "address" => address) for address in
             ("views", "layout", "status", "failed", "inbox", "view/tree/output", "view/tree/selection",
-             "view/tree/state/expanded", "view/metadata/output", "view/data/input/items"))...,
+             "view/tree/state/expanded", "view/metadata/output", "view/data/output"))...,
         (Dict("op" => "read", "address" => address) for address in
-            ("layout", "views", "status", "types", "view/tree/state/first", "view/tree/state/expanded",
-             "view/tree/state/failed", "view/tree/selection", "view/metadata/state/first",
-             "view/data/state/views", "view/data/state/expanded", "view/plot/state/plots",
+            ("layout", "views", "status", "types", "view/tree/state/range", "view/tree/state/expanded",
+             "view/tree/state/failed", "view/tree/selection", "view/metadata/state/range",
+             "view/data/state/views", "view/plot/state/plots",
              "view/plot/state/plot"))...,
         Dict("op" => "read", "address" => "timeline", "columns" => ["time", "reads"]),
-        Dict("op" => "read", "address" => "errors", "rows" => [0, 10], "columns" => ["id", "call", "summary"]),
-        Dict("op" => "read", "address" => "failed", "rows" => [0, 0]),
-        Dict("op" => "read", "address" => "inbox", "rows" => [0, 24]),
-        Dict("op" => "read", "address" => "view/tree/output", "first" => 1, "count" => 99),
+        Dict("op" => "read", "address" => "errors", "range" => [0, 10], "columns" => ["id", "call", "summary"]),
+        Dict("op" => "read", "address" => "failed", "range" => [0, 0]),
+        Dict("op" => "read", "address" => "inbox", "range" => [0, 24]),
+        Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 99]),
         Dict("op" => "write", "address" => "view/tree/state/expanded", "value" => String[]),
         Dict("op" => "write", "address" => "view/tree/selection", "value" => first_ids),
         ## A part of the data of an item that a person selects, which the other windows highlight.
         Dict("op" => "write", "address" => "view/data/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
-        Dict("op" => "read", "address" => "view/tree/output", "first" => 1, "count" => 2, "columns" => ["id"]),
-        Dict("op" => "read", "address" => "view/tree/output", "first" => 1, "count" => 20, "columns" => ["label"]),
-        Dict("op" => "write", "address" => "view/tree/state/first", "value" => 1),
-        Dict("op" => "read", "address" => "view/metadata/output", "count" => 0),
-        Dict("op" => "read", "address" => "view/metadata/output", "first" => 1, "count" => 50, "columns" => ["id", "readiness", "label"]),
+        Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 2], "columns" => ["id"]),
+        Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 20], "columns" => ["label"]),
+        Dict("op" => "write", "address" => "view/tree/state/range", "value" => [0, 40]),
+        Dict("op" => "read", "address" => "view/metadata/output", "range" => [0, 0]),
+        Dict("op" => "read", "address" => "view/metadata/output", "range" => [0, 50], "columns" => ["id", "readiness", "label"]),
         Dict("op" => "write", "address" => "view/metadata/state/sort", "value" => "label DESC"),
         Dict("op" => "read", "address" => "view/metadata/state/sort"),
-        Dict("op" => "read", "address" => "view/metadata/output", "first" => 1, "count" => 50, "columns" => ["id", "readiness", "label"], "sort" => "label DESC"),
-        Dict("op" => "read", "address" => "view/data/input/items", "rows" => [0, 20], "columns" => ["id", "label"]),
-        (Dict("op" => "read", "address" => "view/data/input/items", "path" => [id], "rows" => [0, 0],
+        Dict("op" => "read", "address" => "view/metadata/output", "range" => [0, 50], "columns" => ["id", "readiness", "label"], "sort" => "label DESC"),
+        ## The SmartView: its items, then what it shows of each item, whole and as no part.
+        Dict("op" => "read", "address" => "view/data/output"),
+        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.Workspace.escape_word(id))") for id in first_ids)...,
+        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.Workspace.escape_word(id))", "rows" => [0, 0],
             "ranges" => [[0, 0]], "range" => [0, 0], "fields" => [0, 0]) for id in first_ids)...,
-        Dict("op" => "read", "address" => "view/data/input/items", "path" => [first(filter(id -> endswith(id, ".csv"), ids)), "subitems"]),
+        Dict("op" => "read", "address" => DataBrowserCore.Workspace.item_address(first(filter(id -> endswith(id, ".csv"), ids))) * "/subitems"),
     ]
     ## A page gives each message a number, and a read the fields that name its part in `part`.
     for (id, message) in enumerate(messages)
@@ -102,7 +104,7 @@ function _precompile_plot(workspace)::Nothing
     plot = @plot mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = binned(:filename)) begin
         visual(WgpuMakie.Makie.Scatter; markersize = 4)
     end
-    visualize!(workspace, GraficoView(plot; items=selection(views(workspace)["tree"])); id="plot")
+    visualize!(workspace, GraficoView(plot; items="view/tree/selection"); id="plot", replace=true)
     windows = DataBrowserPlots.plot_windows(workspace)
     window = DataBrowserPlots.client_window(windows, "precompile")
     watch = DataBrowserCore.subscribe(_ -> nothing, window, "view/plot/output"; width=600, height=400)

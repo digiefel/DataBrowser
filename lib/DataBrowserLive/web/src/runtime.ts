@@ -15,19 +15,18 @@ import { tableFromIPC, type Table } from 'apache-arrow'
 export type Span = [number, number] | [number, number, number]
 
 /**
- * The part of a value to read, in the terms of its kind; a part left out is the whole. `path`
- * leads from the value at the address to the value to read, such as `[id, 'data']` for the data
- * of an item of an input. `mime` asks for a representation of the value in place of a part.
+ * The part of a value to read, in the terms of its kind; a part left out is the whole. `mime` asks
+ * for a representation of the value in place of a part. A piece of a value, such as the data of an
+ * item, has an address of its own: see `at`.
  */
 export type Part = {
-  path?: string[]
-  /** For a list: a table, the items of an input, the inbox or the failed reads. */
+  /** For a table that is data: a range of its rows. */
   rows?: Span
-  /** For every list above: the names of the columns. */
+  /** For a table or a list: the names of the columns. */
   columns?: string[]
   /** For an array: a range for each dimension, where null is the whole dimension. */
   ranges?: (Span | null)[]
-  /** For a text or bytes: a range of bytes. */
+  /** For a list, such as the inbox, the errors or the items of an input: the positions of the entries to give. For a text or bytes: a range of bytes. */
   range?: Span
   /** For a structure: a range of its fields. */
   fields?: Span
@@ -40,7 +39,7 @@ export type Part = {
 }
 
 /**
- * Values for states of a view, for one read of its output, such as `{ first: 1, count: 40 }` for
+ * Values for states of a view, for one read of its output, such as `{ range: [0, 40] }` for
  * the first 40 items of a tree, or `group`, the id of a group whose members a tree gives.
  */
 export type State = Record<string, unknown>
@@ -49,12 +48,21 @@ export type State = Record<string, unknown>
 export type Field = { name: string; kind: string; summary: string; value: unknown }
 
 /**
+ * How a data view shows a value, which a read of what a data view shows of an item gives beside the
+ * part: `view`, the name of the data view with its modules; `type`, the name of the type of the
+ * value; `views`, the data views that a SmartView can choose for the value; `itself`, whether the
+ * output is the value itself, so that a selected row is a row of the value; and `state`, the data
+ * view with the value of each of its states, such as `expanded`.
+ */
+export type Shown = { view: string; type: string; views: string[]; itself: boolean; state: Record<string, unknown> }
+
+/**
  * The reply to a read. `kind` says what kind of value the reply holds, and so which fields it has.
  * `working` tells that a later value is on its way, and a new revision then follows. A value
  * also has `type`, the name of its Julia type, and `representations`, the MIME types that it
  * can be shown as.
  */
-export type Reply = { revision: number; working: boolean; type?: string; representations?: string[] } & (
+export type Reply = { revision: number; working: boolean; type?: string; representations?: string[]; shown?: Shown } & (
   | { kind: 'table' | 'items' | 'views'; table: Table; total: number; columns?: string[] }
   /** The elements in `values`, the first dimension running fastest; `shape` is the size of the part, and `size` of the whole array. With `json`, each element is JSON text. */
   /** What the view shows, as the method `output(workspace, view)` of its type returns it. */
@@ -93,14 +101,19 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
   | { kind: 'view'; view: Record<string, unknown> }
 )
 
+/**
+ * The address that continues from `address` into its value by `words`, each a name of a field, a
+ * key of a dictionary, a column, the number of an element or the id of an item, such as
+ * `at('item/a.csv', 'data', 'x')`. A word may hold any character: `/` and `%` are written as `%2F`
+ * and `%25`, as `encodeURIComponent` writes them.
+ */
+export const at = (address: string, ...words: string[]) => [address, ...words.map(encodeURIComponent)].join('/')
+
 /** What the view at `address` shows, such as `view/tree/output`, with the values `state` in place of those of its states. */
 export async function output(rt: Runtime, address: string, state: State): Promise<any> {
   const reply = await rt.read(address, state as Part)
   return reply.kind === 'output' ? reply.output : undefined
 }
-
-/** The states `first` and `count` of a view that lists items, for its lines `[first, last)`, counted from 0. */
-export const firstCount = (first: number, last: number) => ({ first: first + 1, count: last - first })
 
 /**
  * The reply to a read, from the fields of the message of the host, where a binary field holds

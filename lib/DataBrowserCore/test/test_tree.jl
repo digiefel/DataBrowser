@@ -58,7 +58,7 @@ end
         @test shown.items.depth == [0, 1, 1, 2, 2]
         @test shown.items.expanded == [true, false, true, false, false]
         @test shown.items.count == [2, 0, 2, 0, 0]
-        part = lines(; first=3, count=2)
+        part = lines(; range=3:4)
         @test part.items.id == ["run", "a"] && part.total == 5
 
         W.write!(workspace, "view/tree/state/expanded", ["samples"])
@@ -147,7 +147,7 @@ end
                 workspace = W.open_workspace(TreeProject(TreeSource()))
                 try
                     W.wait_workspace_idle!(workspace; timeout=20)
-                    W.visualize!(workspace, W.TreeView(); id="tree")
+                    W.visualize!(workspace, W.TreeView(); id="tree", replace=true)
                     @test placed(workspace).items.count == [2]
                 finally
                     W.close_workspace!(workspace)

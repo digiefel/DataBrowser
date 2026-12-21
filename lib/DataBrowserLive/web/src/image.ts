@@ -1,5 +1,5 @@
-// The display `image`: an image that Julia shows for a value, or an array of two or three dimensions
-// with one pixel for each element.
+// The display of an ImageView: an image that Julia shows for a value, or an array of two or three
+// dimensions with one pixel for each element. The host casts any other value to an array.
 
 import { display, type Value } from './data'
 import type { Reply } from './runtime'
@@ -43,9 +43,7 @@ const pixels = (body: HTMLElement, { read }: Value, size: number[]) => async () 
   body.replaceChildren(canvas)
 }
 
-display('image', {
-  fits: probe => probe.kind === 'structure' && !!picture(probe),
-  as: probe => (probe.kind === 'array' || picture(probe) ? undefined : 'array'),
+display('ImageView', {
   draw(body, value) {
     const { probe, read } = value
     if (probe.kind === 'array') {

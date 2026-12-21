@@ -250,7 +250,7 @@ items = workspace[ids]                         # the items, each as the project 
 sweeps = @plot mapping(:data.voltage_V, :data.current_A; color=:device) begin
     visual(Lines)
 end
-visualize!(workspace, GraficoView(sweeps; items=selection(tree)); id="sweeps")
+visualize!(workspace, GraficoView(sweeps; items="view/tree/selection"); id="sweeps")
 ```
 
 A client dispatches the same kinds of actions when users click, drag, or edit plot options, so saved

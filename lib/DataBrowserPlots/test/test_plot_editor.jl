@@ -84,7 +84,7 @@ const windows_under_test = Ref{Any}()
     try
         DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
         workspace["shown"] = Selection(["a", "b"])
-        visualize!(workspace, GraficoView(; items=workspace["shown"]); id="plot")
+        visualize!(workspace, GraficoView(; items="item/shown"); id="plot")
         open_window()
 
         ## A view without a plot draws an empty one, which has no lines, so its figure opens with
