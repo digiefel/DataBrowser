@@ -156,9 +156,9 @@ clone has `git config core.hooksPath .githooks`. Run it yourself before you try 
 the Rust code of WgpuMakie or to DataBrowserLive, or if the clone lacks that setting. Otherwise
 DataBrowser loads the older build without a warning.
 
-**Change WgpuMakie and Grafico in `lib`, in the same branch as DataBrowser.** Don't open
-pull requests in their own repositories.
+**Change WgpuMakie and Grafico in `lib`, in the same branch as DataBrowser.** 
 [docs/development.md](docs/development.md) explains the setup.
+When making changes that span either or both, read development.md.
 
 ## Architecture
 Project scripts describe how to read source items, such as files, into items, how to process them,
