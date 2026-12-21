@@ -1411,7 +1411,7 @@ const FIXED_ADDRESSES = ("views", "viewtypes", "layout", "config", "status", "ty
 
 function read_address(workspace::Workspace, ::Val{:views}; rows=nothing, columns=nothing, _...)
     views = workspace.views
-    total, declared, from = @lock views.lock let declared = [x => views.views[x] for x in views.order]
+    total, declared, from = @lock views.lock let declared = Pair{String,AbstractView}[x => views.views[x] for x in views.order]
         shown = declared[within(rows, length(declared))]
         length(declared), shown, [label_from(views, x) for (x, _) in shown]
     end

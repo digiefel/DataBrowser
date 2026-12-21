@@ -287,9 +287,10 @@ function read_values(table::ItemDatabase, positions::AbstractVector{<:Integer}, 
             result = _execute_on_duckdb_threads(connection, "SELECT v.position, v.label" *
                 join(", v." * _quote_identifier(String(column)) for column in known.order) *
                 " FROM item_values v JOIN _keys k ON v.position = k.position AND v.value = k.value")
-            cells = try Tables.columntable(result) finally DBInterface.close!(result) end
+            cells = try _columns(result) finally DBInterface.close!(result) end
             (@atomic table.columns) === known || continue
-            for (position, label, dict) in zip(cells.position, cells.label, _metadata(cells, known))
+            positions = cells[:position]
+            for (position, label, dict) in zip(positions, cells[:label], _metadata(cells, length(positions), known))
                 found[Int(position)] = String(label) => dict
             end
             return found

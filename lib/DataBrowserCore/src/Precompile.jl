@@ -86,6 +86,8 @@ function precompile_engine()::Nothing
                 read(workspace, "view/tree/selection")
                 read(workspace, "view/metadata/output"; count=50, sort="label DESC")
                 read(workspace, "inbox"; rows=1:100)
+                read(workspace, "inbox"; count=100)
+                read(workspace, "failed"; count=0)
                 wait_workspace_idle!(workspace)
                 ## A read after a change of one item moves this item in the order of the tree.
                 changed = Workspace.idkey(Workspace.published(workspace), ids[1])
