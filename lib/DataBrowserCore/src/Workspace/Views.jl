@@ -31,8 +31,8 @@
 #
 # An input of a view follows the value at an address: a selection, an item, or a value of another
 # view, such as its output. A change of that value gives the input a new revision, and the output of
-# the view with it. So a view that follows the output of another view is a step after it, and views
-# make a chain of steps, each with its own code in its method of `output`:
+# the view with it. So a view can follow the output of another view, forming a chain, and each view
+# in it has its own code in its method of `output`:
 #
 # ```text
 #     view/tree/selection ──▶ view/merged/output ──▶ view/table/output

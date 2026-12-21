@@ -113,8 +113,8 @@ and it takes an address, as a client writes it:
 - a list of the addresses of items, such as `["item/a.csv", "item/b.csv"]`: the input keeps these
   items, with their latest data, whatever the selections do. `String[]` holds no items.
 
-A view that follows the output of another view runs after it, so views make a chain of steps, each
-with code of its own:
+A view can follow the output of another view, forming a chain, and each view in it has the code of
+its own `output`:
 
 ```julia
 visualize!(workspace, Merged(; runs="view/tree/selection"); id="merged")   # its `output` merges the runs

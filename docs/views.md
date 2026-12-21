@@ -247,9 +247,8 @@ client. A client writes it to the address of the input, such as `view/plot/input
 | `"view/merged/output"` | the output of the view `merged`, computed again when it changes; also a piece of it, such as `"view/merged/output/total"`, or a state of a view |
 | `["item/a.csv", "item/b.csv"]` | these items, with their latest data, whatever the selections do; `String[]` holds none |
 
-A view whose input follows the output of another view is a step after it, so views make a chain of
-steps. Each step is a view type with its own code in its method of `output`, which reads the value of
-each input with `workspace[input]`. Two runs merged into one table, which a data view then shows:
+A view can follow the output of another view, forming a chain. Each view in the chain has its own
+code in its method of `output`, which reads the value of each input with `workspace[input]`. Two runs merged into one table, which a data view then shows:
 
 ```julia
 @kwdef struct Merged <: AbstractView

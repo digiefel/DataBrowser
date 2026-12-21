@@ -248,12 +248,12 @@ end
     end
 end
 
-# The code of a step, in a file that Revise tracks, so that a test can change it.
+# The code of a view that others follow, in a file that Revise tracks, so that a test can change it.
 const LOTS = joinpath(mktempdir(), "lots.jl")
 write(LOTS, "lots(wafers, picked) = (; lot=[DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])\n")
 W.Revise.includet(@__MODULE__, LOTS)
 
-# A step: a view whose output runs code on the values of its inputs, for another view to follow.
+# A view whose output runs code on the values of its inputs, for another view to follow.
 Base.@kwdef struct Lots <: AbstractView
     wafers::ViewInput = ["item/w1", "item/w2"]
     picked::ViewInput = "view/table/selection"
@@ -261,14 +261,14 @@ end
 DataBrowserAPI.kind(::Type{Lots}) = :lots
 DataBrowserAPI.output(workspace::W.Workspace, view::Lots) = lots(workspace[view.wafers], W.items(workspace, view.picked))
 
-# A step whose code takes longer than the time between two changes of its input.
+# A view whose code takes longer than the time between two changes of its input.
 Base.@kwdef struct SlowCount <: AbstractView
     picked::ViewInput = "view/table/selection"
 end
 DataBrowserAPI.kind(::Type{SlowCount}) = :count
 DataBrowserAPI.output(workspace::W.Workspace, view::SlowCount) = (sleep(0.3); (; count=[length(W.items(workspace, view.picked))]))
 
-@testset "views: a chain of views, each step with its own code" begin
+@testset "views: a chain of views, each with its own code" begin
     workspace = W.open_workspace(WafersProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
@@ -279,7 +279,7 @@ DataBrowserAPI.output(workspace::W.Workspace, view::SlowCount) = (sleep(0.3); (;
         @test timedwait(() -> read(workspace, "view/lots/output").output == (; lot=["Lw1"]), 20) === :ok
         @test read(workspace, "views").table.follows[3] == Dict("items" => "view/lots/output")
 
-        # A data view that follows the output of a step shows that value, as one entry.
+        # A data view that follows the output of another view shows that value, as one entry.
         listed = read(workspace, "view/data/output").output
         @test listed.total == 1 && [entry.id for entry in listed.items] == ["value"]
         @test read(workspace, "view/data/output/value/lot").values == ["Lw1"]
@@ -298,7 +298,7 @@ DataBrowserAPI.output(workspace::W.Workspace, view::SlowCount) = (sleep(0.3); (;
         @test_throws ArgumentError W.visualize!(workspace, Lots(; picked="view/data/output"); id="lots", replace=true)
         @test read(workspace, "view/data/output/value/lot").values == ["Lw1", "Lw2"]
 
-        # While the input changes more often than the code of a step takes to run, results arrive,
+        # While the input changes more often than the code of a view takes to run, results arrive,
         # and the last one follows the last change.
         W.visualize!(workspace, SlowCount(); id="slow")
         counts = Channel{Any}(Inf)
@@ -313,7 +313,7 @@ DataBrowserAPI.output(workspace::W.Workspace, view::SlowCount) = (sleep(0.3); (;
         @test isready(counts)
         @test timedwait(() -> read(workspace, "view/slow/output").output == (; count=[40]), 20) === :ok
 
-        # A change of the code of a step computes its output again.
+        # A change of the code of a view computes its output again.
         write(LOTS, "lots(wafers, picked) = (; lot=[\"lot \" * DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])\n")
         @test timedwait(() -> read(workspace, "view/lots/output").output == (; lot=["lot Lw1"]), 20) === :ok
     finally
