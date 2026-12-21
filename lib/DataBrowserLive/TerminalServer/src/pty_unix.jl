@@ -99,7 +99,8 @@ function spawn(command::String, args::Vector{String}, folder::String, env::Dict{
             ## the process would get no signal for Ctrl+C or a new size. So a shell opens the terminal
             ## again, which makes it the one of the session, and then becomes the command.
             @static if Sys.isapple()
-                command, args = "/bin/sh", ["-c", "exec \"\$@\" <>\"\$0\" >&0 2>&0", path, command, args...]
+                args = [["-c", "exec \"\$@\" <>\"\$0\" >&0 2>&0", path, command]; args]
+                command = "/bin/sh"
             end
             arguments = [command; args]
             argv = Ptr{UInt8}[pointer.(arguments); C_NULL]
