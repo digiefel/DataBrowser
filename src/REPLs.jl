@@ -12,20 +12,21 @@
 # memory, so it ends with the process.
 #
 # The REPL reads the keys and prints through pipes in place of a terminal device, as Julia's own
-# tests of the REPL do. While it evaluates an input, the standard output and error of the process
-# go to the REPL.
+# tests of the REPL do.
 #
 # The REPL `repl/main` is the one of the terminal where Julia started, which `SharedREPL.jl` shares
 # with the windows. It runs as long as Julia does: no client starts or stops it.
 #
-# The value of an input shows in the REPL that ran it, and so does what the input gives to `display`:
+# The value of an input shows in the REPL that ran it, and so does what the input prints or gives to
+# `display`, also from the tasks and the processes that it starts:
 #
 #     an input in the REPL `a`                      ──▶ the window of `a`
 #     an input in the REPL `b`                      ──▶ the window of `b`
 #     an input in the terminal where Julia started  ──▶ that terminal
+#     any other code, such as `process` in a scan   ──▶ that terminal
 #
-# TODO: `stdout` is one for the whole process: while a REPL evaluates, what other tasks print also
-# goes there, and two REPLs that evaluate at once mix their output.
+# TODO: what a C library prints itself, without `stdout` of Julia, goes to the terminal where Julia
+# started, since the process has one standard output.
 # TODO: `exit()` ends the process that serves the workspace.
 # TODO: Ctrl+C stops an evaluation only while it waits, such as in `sleep`, and not a loop that computes.
 
@@ -57,6 +58,46 @@ Base.get(::PipeTerminal, key::Symbol, default) = key === :color ? true : default
 # The REPL that runs the input that the current task evaluates, also in the tasks that the input
 # starts, or `nothing` outside the REPLs of the host.
 const EVALUATING = ScopedValue{Union{Nothing,REPL.LineEditREPL}}(nothing)
+
+# The standard output or error of the process, for all REPLs at once: what a task prints goes to the
+# REPL that runs the task, and for other code to `usual`, the stream from before the first REPL.
+struct REPLsStream <: Base.AbstractPipe
+    usual::IO
+end
+function Base.pipe_writer(stream::REPLsStream)
+    usual = getfield(stream, :usual)
+    EVALUATING[] === nothing && return usual
+    ## A task can outlive the REPL that started it.
+    terminal = EVALUATING[].t
+    return isopen(terminal.out_stream) ? terminal : usual
+end
+Base.pipe_reader(stream::REPLsStream) = Base.pipe_writer(stream)
+Base.displaysize(stream::REPLsStream) = displaysize(Base.pipe_writer(stream))
+Base.haskey(stream::REPLsStream, key::Symbol) = get(stream, key, nothing) !== nothing
+Base.getindex(stream::REPLsStream, key::Symbol) = @something get(stream, key, nothing) throw(KeyError(key))
+Base.in((key, value)::Pair, stream::REPLsStream) = get(stream, key, nothing) === value
+function Base.get(stream::REPLsStream, key::Symbol, default)
+    writer = Base.pipe_writer(stream)
+    ## Julia draws the progress of Pkg only on a `TTY`, or where a stream asks for it.
+    key === :force_fancyprint && return writer isa Base.TTY && get(ENV, "CI", nothing) != "true"
+    return get(writer, key, default)
+end
+
+# Let `stdout`, `stderr` and the programs of `run` print in the REPL that runs the task.
+# TODO: Pkg shows no progress bar for a download from here on, as it draws one only on a `TTY`.
+function route_output!()
+    stdout isa REPLsStream || redirect_stdout(REPLsStream(stdout))
+    stderr isa REPLsStream || redirect_stderr(REPLsStream(stderr))
+    ## Without streams, `run` gives a program the standard output of the process, also in the shell
+    ## mode, so this replaces the method of Julia that chooses them. Other code gets the same as before.
+    ## TODO: `Base.spawn_opts_inherit` is internal to Julia.
+    RUN_ROUTED[] && return
+    RUN_ROUTED[] = true
+    @eval Base.spawn_opts_inherit() = $program_streams()
+    return
+end
+const RUN_ROUTED = Ref(false)
+program_streams() = EVALUATING[] === nothing ? Base.spawn_opts_inherit(RawFD(0)) : Base.spawn_opts_inherit(RawFD(0), stdout, stderr)
 
 # The display of the REPLs of the host, one for all of them in Julia's list of displays. It shows a
 # value in the REPL that runs the input. For other code it throws a `MethodError`, after which Julia
@@ -267,12 +308,13 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
     frontend = REPL.LineEditREPL(device.terminal, true)
     frontend.specialdisplay = ListedDisplays()
     REPLsDisplay() in Base.Multimedia.displays || pushdisplay(REPLsDisplay())
+    route_output!()
 
     ## The backend evaluates on a thread of its own, so that the interactive thread keeps answering
-    ## the clients. Its loop is the one of `REPL.start_repl_backend`, with the output going to the REPL.
+    ## the clients. Its loop is the one of `REPL.start_repl_backend`.
     ## TODO: `REPL.eval_user_input` is internal to Julia's REPL.
-    backend, output = device.backend, printed.in
-    logger = Logging.ConsoleLogger(IOContext(output, :color => true))
+    backend = device.backend
+    logger = Logging.ConsoleLogger(stderr)
     evaluating = @with EVALUATING => frontend Threads.@spawn :default begin
         backend.backend_task = current_task()
         while true
@@ -283,18 +325,16 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
                 error isa InterruptException ? continue : rethrow()
             end
             show_value == -1 && break
-            redirect_stdio(; stdout=output, stderr=output) do
-                Logging.with_logger(logger) do
-                    if show_value == 2
-                        ## A function that the REPL runs on the backend, as the package mode does.
-                        try
-                            put!(backend.response_channel, Pair{Any,Bool}(asked(), false))
-                        catch
-                            put!(backend.response_channel, Pair{Any,Bool}(current_exceptions(), true))
-                        end
-                    else
-                        REPL.eval_user_input(asked, backend, Main)
+            Logging.with_logger(logger) do
+                if show_value == 2
+                    ## A function that the REPL runs on the backend, as the package mode does.
+                    try
+                        put!(backend.response_channel, Pair{Any,Bool}(asked(), false))
+                    catch
+                        put!(backend.response_channel, Pair{Any,Bool}(current_exceptions(), true))
                     end
+                else
+                    REPL.eval_user_input(asked, backend, Main)
                 end
             end
         end

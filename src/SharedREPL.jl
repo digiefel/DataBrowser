@@ -199,7 +199,8 @@ function share_repl!()::Union{SharedTerminal,Nothing}
     repl = isdefined(Base, :active_repl) ? Base.active_repl : nothing
     (Sys.iswindows() || !(repl isa REPL.LineEditREPL) || !(repl.t isa REPL.Terminals.TTYTerminal)) && return nothing
     t = repl.t
-    all(stream -> stream isa Base.TTY, (t.in_stream, t.out_stream, t.err_stream, stdin, stdout, stderr)) || return nothing
+    usual(stream) = stream isa REPLsStream ? getfield(stream, :usual) : stream
+    all(stream -> usual(stream) isa Base.TTY, (t.in_stream, t.out_stream, t.err_stream, stdin, stdout, stderr)) || return nothing
 
     terminal = ccall(:open, Cint, (Cstring, Cint), "/dev/tty", O_RDWR | O_NOCTTY)
     terminal == -1 && return nothing
@@ -242,7 +243,9 @@ end
 
 # Make `streams` the standard streams of Julia and those of the REPL.
 function use_streams!(repl::REPL.LineEditREPL, streams::NTuple{3,IO})
+    routed = stdout isa REPLsStream
     redirect_stdio(; stdin=streams[1], stdout=streams[2], stderr=streams[3])
+    routed && route_output!()
     repl.t.in_stream, repl.t.out_stream, repl.t.err_stream = streams
     return
 end
