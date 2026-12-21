@@ -1,0 +1,553 @@
+# Observable inputs remain ordinary Observables. Compilation is scoped to a
+# panel; display attributes are passed to Makie without recompiling analyses.
+
+_hasobs(x) = false
+_hasobs(::Makie.Observable) = true
+_hasobs(x::Tuple) = any(_hasobs, x)
+_hasobs(x::NamedTuple) = any(_hasobs, values(x))
+_hasobs(x::Pair) = _hasobs(first(x)) || _hasobs(last(x))
+_hasobs(x::YScaleLayers) = any(p -> _hasobs(last(p)), x.layers)
+_hasobs(x::InputLine) = _hasobs(x.layer)
+_hasobs(x::Graphic) = any(line -> _hasobs(line.layers), x.lines) || any(step -> haskey(step,:points) && _hasobs(step.points),x.axes)
+
+_unobserve(x) = x
+_unobserve(x::Makie.Observable) = _unobserve(x[])
+_unobserve(x::Tuple) = map(_unobserve, x)
+_unobserve(x::NamedTuple) = map(_unobserve, x)
+_unobserve(x::Pair) = _unobserve(first(x)) => _unobserve(last(x))
+
+_sources!(out, x) = out
+function _sources!(out, x::Makie.Observable)
+    any(y -> y === x, out) || push!(out, x)
+    out
+end
+function _sources!(out, x::Union{Tuple,NamedTuple})
+    foreach(v -> _sources!(out, v), x)
+    out
+end
+_sources!(out, x::Pair) = (_sources!(out, first(x)); _sources!(out, last(x)); out)
+_sources!(out, x::YScaleLayers) = (foreach(p -> _sources!(out,last(p)),x.layers); out)
+_sources!(out, x::InputLine) = _sources!(out, x.layer)
+function _sources!(out,x::Graphic)
+    foreach(line -> _sources!(out, line.layers), x.lines)
+    foreach(step -> haskey(step,:points) && _sources!(out,step.points),x.axes)
+    out
+end
+_sources(x) = _sources!(Makie.Observable[], x)
+
+# Keep the operation and its operands, rather than closing over Observable
+# containers and reading them again in the callback. Besides avoiding hidden
+# reads, this lets exporters stage the existing grammar without a second AST.
+struct _ReactiveReference
+    index::Int
+end
+
+_reactive_template(x, sources) = x
+_reactive_template(x::Makie.Observable, sources) =
+    _ReactiveReference(only(findall(source -> source === x, sources)))
+_reactive_template(x::Union{Tuple,NamedTuple}, sources) =
+    map(value -> _reactive_template(value, sources), x)
+_reactive_template(x::Pair, sources) =
+    _reactive_template(first(x), sources) => _reactive_template(last(x), sources)
+
+_reactive_value(x, values) = x
+_reactive_value(x::_ReactiveReference, values) = values[x.index]
+_reactive_value(x::Union{Tuple,NamedTuple}, values) =
+    map(value -> _reactive_value(value, values), x)
+_reactive_value(x::Pair, values) =
+    _reactive_value(first(x), values) => _reactive_value(last(x), values)
+
+struct _ReactiveCall{F,A,K}
+    operation::F
+    positional::A
+    named::K
+end
+
+function (call::_ReactiveCall)(values...)
+    call.operation(_reactive_value(call.positional, values)...;
+                   _reactive_value(call.named, values)...)
+end
+
+function _lift_call(f, args...; kwargs...)
+    named = (; kwargs...)
+    sources = _sources((args, named))
+    isempty(sources) && return f(args...; kwargs...)
+    call = _ReactiveCall(f, _reactive_template(args, sources),
+                        _reactive_template(named, sources))
+    Makie.lift(call, sources...)
+end
+
+data(x::Makie.Observable) = Makie.lift(data,x)
+
+const ObservablePlot = Makie.Observable{<:ComposablePlot}
+const ReactiveOperand = Union{PlotSpecObject,PlotModifier,Apply}
+(header::ObservablePlot)(items...) = _lift_call((value,lines...) -> value(lines...),header,items...)
+
+for op in (:+, :*)
+    @eval begin
+        Base.$op(a::ObservablePlot,b::ObservablePlot) = Makie.lift(Base.$op,a,b)
+        Base.$op(a::ObservablePlot,b::ReactiveOperand) = _lift_call(Base.$op,a,b)
+        Base.$op(a::ReactiveOperand,b::ObservablePlot) = _lift_call(Base.$op,a,b)
+    end
+end
+
+resolve(x::ObservablePlot,items,axes,points=nothing) =
+    _lift_call(resolve,x,items,axes,points)
+inherit(a::ObservablePlot,b::ObservablePlot) = Makie.lift(inherit,a,b)
+inherit(a::ObservablePlot,b) = _lift_call(inherit,a,b)
+inherit(a::Layer,b::ObservablePlot) = _lift_call(inherit,a,b)
+
+_snapshot(x) = x
+_snapshot(x::Makie.Observable) = _snapshot(x[])
+_snapshot(x::YScaleLayers) = YScaleLayers([role => _snapshot(layer) for (role,layer) in x.layers])
+_snapshot(x::InputLine) = InputLine(_snapshot(x.layer), x.result, x.yroles)
+_snapshot(x::Graphic) = Accessors.setproperties(map_layers(_snapshot, x), axes =
+    NamedTuple[(; (key => (key === :points ? _unobserve(value) : value) for (key,value) in pairs(step))...) for step in x.axes])
+
+spec(x::Makie.Observable,args...;kwargs...) = spec(_snapshot(x),args...;kwargs...)
+spec(x::Makie.GridLayoutSpec,args...;kwargs...) = x
+
+_semantic_visual(kwargs) = any(key -> haskey(kwargs,key) && _hasobs(kwargs[key]),(:direction,:orientation))
+function _reactive_visual(f,kwargs)
+    named=(;kwargs...)
+    sources=_sources((get(named,:direction,nothing),get(named,:orientation,nothing)))
+    Makie.lift(sources...) do _...
+        f(; (key => (key in (:direction,:orientation) ? _unobserve(value) : value) for (key,value) in pairs(named))...)
+    end
+end
+visual(type::Makie.Observable;kwargs...) = Makie.lift(t -> visual(t;kwargs...),type)
+
+# SpecApi's diff updater accepts values, not new Observable inputs. A private
+# Makie recipe keeps those connections on the native child across data updates.
+Makie.@recipe_internal LiveEntry (entry,) begin
+    inspector_label = Makie.automatic
+    inspectable = true
+    visible = true
+end
+
+Makie.convert_arguments(::Type{<:LiveEntry},entry::Entry) = (entry,)
+
+function _same_entry_inputs(a::Entry,b::Entry)
+    a.plottype === b.plottype || return false
+    length(a.positional) == length(b.positional) || return false
+    all(typeof(x) === typeof(y) for (x,y) in zip(a.positional,b.positional)) || return false
+    Set(keys(a.named)) == Set(keys(b.named)) || return false
+    all(keys(a.named)) do key
+        x,y=a.named[key],b.named[key]
+        (x isa Makie.Observable || y isa Makie.Observable) ? x === y : typeof(x) === typeof(y)
+    end
+end
+
+function Makie.plot!(wrapper::LiveEntry)
+    child=Ref{Any}(nothing)
+    previous=Ref{Union{Nothing,Entry}}(nothing)
+    source=Makie.ComputePipeline.get_observable!(wrapper.entry;use_deepcopy=false)
+    Makie.on(wrapper,source;update=true) do entry
+        if previous[] !== nothing && _same_entry_inputs(previous[],entry)
+            attributes=(key=>value for (key,value) in pairs(entry.named) if !(value isa Makie.Observable))
+            Makie.update!(child[],entry.positional...;attributes...)
+        else
+            if child[] !== nothing
+                Makie.delete!(Makie.parent_scene(wrapper),child[])
+                filter!(p -> p !== child[],wrapper.plots)
+            end
+            native=entry.plottype(Tuple(entry.positional),Dict{Symbol,Any}(pairs(entry.named)))
+            c = Makie.plot!(wrapper,native)
+            lbl = wrapper.inspector_label[]
+            lbl === Makie.automatic || (c.inspector_label = lbl)
+            c.inspectable = wrapper.inspectable[]
+            c.visible = wrapper.visible[]
+            child[] = c
+        end
+        previous[]=entry
+    end
+    insp_obs = Makie.ComputePipeline.get_observable!(wrapper.inspector_label; use_deepcopy=false)
+    Makie.on(wrapper, insp_obs) do fn
+        fn === Makie.automatic && return
+        c = child[]
+        c === nothing || (c.inspector_label = fn)
+    end
+    vis_obs = Makie.ComputePipeline.get_observable!(wrapper.inspectable; use_deepcopy=false)
+    Makie.on(wrapper, vis_obs) do flag
+        c = child[]
+        c === nothing || (c.inspectable = flag)
+    end
+    vis_show_obs = Makie.ComputePipeline.get_observable!(wrapper.visible; use_deepcopy=false)
+    Makie.on(wrapper, vis_show_obs) do flag
+        c = child[]
+        c === nothing || (c.visible = flag)
+    end
+    wrapper
+end
+
+_entry_argument(value) = value
+
+function _entry_spec(entry)
+    entry = Entry(entry.plottype, map(_entry_argument, entry.positional),
+                  map(_entry_argument, entry.named))
+    if any(value -> value isa Makie.Observable,values(entry.named))
+        Makie.PlotSpec(LiveEntry,entry)
+    else
+        Makie.PlotSpec(entry.plottype,entry.positional...;pairs(entry.named)...)
+    end
+end
+
+# Keep the source of each axis connection inspectable. SpecApi owns observer
+# replacement and cleanup; exporters can identify axis effects explicitly.
+struct _AxisBinding{O} <: Function
+    key::Symbol
+    source::O
+end
+function (binding::_AxisBinding)(axis)
+    Makie.on(binding.source; update = true) do value
+        setproperty!(axis, binding.key, value)
+    end
+end
+
+function _axis_obs(value)
+    value isa Makie.Observable && return value
+    sources = _sources(value)
+    template = _reactive_template(value, sources)
+    out = Makie.Observable{Any}(_unobserve(value))
+    Makie.onany(sources...) do vals...
+        out[] = _reactive_value(template, vals)
+    end
+    return out
+end
+
+# Coordinate display settings may contain Observables inside a tuple of limits.
+function _axis_spec(axis,plots)
+    kw = Dict{Symbol, Any}()
+    for (key, value) in pairs(axis.attributes)
+        kw[key] = Makie.to_value(_unobserve(value))
+    end
+    plot_vec = plots isa Vector{Makie.PlotSpec} ? plots : Makie.PlotSpec[p for p in plots]
+    block = Makie.BlockSpec(nameof(axis.type), kw, plot_vec)
+    for (key, value) in pairs(axis.attributes)
+        _hasobs(value) || continue
+        block.then(_AxisBinding(key, _axis_obs(value)))
+    end
+    block
+end
+
+# Makie keeps disconnected blocks for reuse, but removes them from Figure.content.
+# Register reused blocks again so the returned Figure describes its visible panels.
+function _restore_block!(block)
+    block.parent isa Figure && Makie.register_in_figure!(block.parent,block)
+    nothing
+end
+function _restore_blocks!(grid::Makie.GridLayoutSpec)
+    for (_,child) in grid.content
+        child isa Makie.BlockSpec ? child.then(_restore_block!) : _restore_blocks!(child)
+    end
+    grid
+end
+
+mutable struct _CompiledPlot
+    specification::Makie.Observable{Makie.GridLayoutSpec}
+    observers::Vector{Makie.ObserverFunction}
+    children::Vector{_CompiledPlot}
+    forwarding::Vector{Makie.ObserverFunction}
+    declaration::Any
+    axes::Vector{WeakRef}
+    blocks::Vector{WeakRef}
+    figure::WeakRef
+    state::Any
+end
+
+function _CompiledPlot(specification; declaration = nothing, state = nothing)
+    node = _CompiledPlot(Makie.Observable{Makie.GridLayoutSpec}(specification),
+        Makie.ObserverFunction[], _CompiledPlot[], Makie.ObserverFunction[],
+        declaration, WeakRef[], WeakRef[], WeakRef(nothing), state)
+    finalizer(_finalize_compilation!,node)
+    node
+end
+
+_dispose_state!(::Nothing) = nothing
+
+# Scene mutation belongs to explicit replacement while the figure is alive.
+# Native Makie scenes release their own resources. In particular, a finalizer
+# must not relayout text after FreeType has finalized its fonts at process exit.
+function _finalize_compilation!(node::_CompiledPlot)
+    foreach(Makie.off,node.observers)
+    foreach(Makie.off,node.forwarding)
+    empty!(node.observers); empty!(node.forwarding)
+    nothing
+end
+
+function _dispose!(node::_CompiledPlot)
+    _dispose_state!(node.state)
+    node.state = nothing
+    foreach(Makie.off,node.observers)
+    foreach(Makie.off,node.forwarding)
+    foreach(_dispose!,node.children)
+    empty!(node.observers); empty!(node.forwarding); empty!(node.children)
+    nothing
+end
+
+_inherit_compiled_state!(replacement, current) = nothing
+
+_compile_plot(plot,args...;kwargs...) = _compile_plain_plot(plot,args...;kwargs...)
+
+function _compile_plain_plot(plot,args...;kwargs...)
+    node = _CompiledPlot(_restore_blocks!(spec(_snapshot(plot),_unobserve(args)...;kwargs...)); declaration = plot)
+    _remember_axes!(node, node.specification[])
+    weak = WeakRef(node)
+    for source in _sources(takes_input(plot) ? (plot,args) : plot)
+        push!(node.observers,Makie.on(source) do _
+            current=weak.value
+            current === nothing && return
+            current.specification[] = _remember_axes!(current,
+                _restore_blocks!(spec(_snapshot(plot),_unobserve(args)...;kwargs...)))
+        end)
+    end
+    node
+end
+
+# Whether a new value of a figure's plot sets the figure's theme. A plot between two others in a
+# morph keeps the theme of the figure, so that its axes stay as they were.
+_restyles_figure(value) = true
+
+function _compile_plot(source::Makie.Observable,args...;kwargs...)
+    child = _compile_plot(source[],args...;kwargs...)
+    node = _CompiledPlot(child.specification[]; declaration = source)
+    weak = WeakRef(node)
+    push!(node.children,child)
+    forward(child) = Makie.on(child.specification) do value
+        current=weak.value
+        current === nothing || (current.specification[]=value)
+    end
+    push!(node.forwarding,forward(child))
+    push!(node.observers,Makie.on(source) do value
+        current=weak.value
+        current === nothing && return
+        if length(current.children) == 1 && _update_compiled_state!(only(current.children), value)
+            return
+        end
+        replacement = _compile_plot(value,args...;kwargs...)
+        _inherit_compiled_state!(replacement, current)
+        foreach(Makie.off,current.forwarding)
+        foreach(_dispose!,current.children)
+        _set_figure!(replacement, current.figure.value)
+        current.children = [replacement]
+        current.forwarding = [forward(replacement)]
+        current.specification[] = replacement.specification[]
+        _render_compilation!(replacement)
+        fig = current.figure.value
+        if fig !== nothing && _restyles_figure(value)
+            th = value isa Graphic ? value.theme : value isa ComposedFigure ? value.theme : nothing
+            if th !== nothing || (haskey(fig.attributes, :_grafico_themed) && fig.attributes[:_grafico_themed][])
+                leg = _theme_legend_settings(th)
+                _apply_figure_theme!(fig, th; legend_overrides = leg)
+            end
+        end
+    end)
+    node
+end
+
+function _compile_plot(composed::ComposedFigure,args...;layout=(;),kwargs...)
+    effective_layout = _composed_layout_settings(composed, layout)
+    build_children() = [_compile_plot(child,args...;kwargs...) for (_,child) in composed.cells]
+    children = composed.theme === nothing ? build_children() : Makie.with_theme(build_children, makie_theme(composed.theme))
+    function assemble(nodes, changed = nothing)
+        # Reserve unchanged native panels before SpecAPI matches a changing
+        # child's new panels. Otherwise an identical new plot can take a sibling's
+        # axis from the shared reuse cache.
+        order = changed === nothing ? collect(eachindex(nodes)) :
+            [filter(i -> i != changed,collect(eachindex(nodes))); changed]
+        make_grid() = begin
+            grid = S.GridLayout([first(composed.cells[i]) => nodes[i].specification[] for i in order])
+            grid = _apply_composed_guides(grid, composed.theme)
+            _layout_spec(grid, effective_layout)
+        end
+        composed.theme === nothing ? make_grid() : Makie.with_theme(make_grid, makie_theme(composed.theme))
+    end
+    node = _CompiledPlot(assemble(children); declaration = composed)
+    node.children=children
+    weak=WeakRef(node)
+    for source in _sources(effective_layout)
+        push!(node.observers, Makie.on(source) do _
+            current = weak.value
+            current === nothing || (current.specification[] = assemble(current.children))
+        end)
+    end
+    for (index,child) in enumerate(children)
+        push!(node.forwarding,Makie.on(child.specification) do _
+            current=weak.value
+            current === nothing || (current.specification[]=assemble(current.children,index))
+        end)
+    end
+    node
+end
+
+# SpecAPI retains unused grids for reuse. Detach those owned grids before it
+# shrinks their parent; stale column spans otherwise break reverse layout seeks.
+function _update_native_layout!(layout, specification, reusable, current)
+    _with_chart_layouts(reusable) do
+        for (_, (child, _)) in reusable
+            child isa Makie.GridLayout || continue
+            content = child.layoutobservables.gridcontent[]
+            (content === nothing || content.parent === nothing) && continue
+            content.parent.block_updates = true
+            Makie.GridLayoutBase.remove_from_gridlayout!(content)
+        end
+        # A legend that shows the same entries as a drawn one takes the entries of its spec, which
+        # the drawn legend holds, so that Makie draws the legend again only when they change.
+        drawn = [(hook.content, old_spec.kwargs[:entrygroups]) for ((_, _, old_spec), (block, _)) in current
+            if block isa Makie.Legend && old_spec isa Makie.BlockSpec for hook in old_spec.then_funcs if hook isa _LegendBindHook]
+        _foreach_legend_spec(specification) do child_spec, hook
+            same = [entries for (content, entries) in drawn if isequal(content, hook.content)]
+            length(same) == 1 && (child_spec.kwargs[:entrygroups] = only(same))
+        end
+        _drop_plots_of_other_arguments!(specification, current)
+        Makie.update_gridlayout!(layout, specification, reusable, current)
+        for ((_, _, child_spec), (block, _)) in current
+            child_spec isa Makie.BlockSpec || continue
+            (block isa Axis || block isa Axis3) || continue
+            # Makie sets the limits before it swaps the plots, and does not fit the axis to the new
+            # plots: without this, the end of a morph keeps the limits of the plots before it.
+            # TODO: this also undoes a zoom by the reader whenever the figure changes.
+            Makie.reset_limits!(block)
+            for fn in child_spec.then_funcs
+                fn isa _InspectorHook && fn(block)
+            end
+        end
+        for ((_, _, child_spec), (block, _)) in current
+            child_spec isa Makie.BlockSpec || continue
+            block isa Makie.Legend || continue
+            for fn in child_spec.then_funcs
+                fn isa _LegendBindHook && fn(block)
+            end
+        end
+    end
+end
+
+# Makie draws a new plot spec in a drawn plot of the same type, and fails when the number of its
+# arguments differs, as when the plot editor adds y to a `Scatter` of x alone: `update_plot!` in
+# Makie's specapi.jl reads the argument of the old spec at each place of the new one (Makie 0.24).
+# The axis whose plots change their number of arguments drops its plots, so it draws them anew.
+function _drop_plots_of_other_arguments!(specification::Makie.GridLayoutSpec, current)
+    new = Tuple{Symbol,Int}[]
+    _foreach_plot_spec(plot -> push!(new, (plot.type, length(plot.args))), specification)
+    for (_, (_, plots)) in current
+        plots isa Makie.Observable{Vector{Makie.PlotSpec}} || continue
+        other(old) = any(((type, count),) -> type === old.type && count != length(old.args), new)
+        any(other, plots[]) && (plots[] = Makie.PlotSpec[])
+    end
+end
+_drop_plots_of_other_arguments!(_, _) = nothing
+
+# Calls `f(plot)` for each plot spec in the axes of `grid` and of the grids inside it.
+function _foreach_plot_spec(f, grid::Makie.GridLayoutSpec)
+    for (_, child) in grid.content
+        child isa Makie.GridLayoutSpec && _foreach_plot_spec(f, child)
+        child isa Makie.BlockSpec && foreach(f, child.plots)
+    end
+end
+
+# Calls `f(spec, hook)` for each legend of `grid` and of the grids inside it.
+function _foreach_legend_spec(f, grid::Makie.GridLayoutSpec)
+    for (_, child) in grid.content
+        child isa Makie.GridLayoutSpec && _foreach_legend_spec(f, child)
+        child isa Makie.BlockSpec && child.type === :Legend || continue
+        for hook in child.then_funcs
+            hook isa _LegendBindHook && f(child, hook)
+        end
+    end
+end
+
+function _connect_native_layout!(figure, specification)
+    entries = Pair{Makie.LayoutableKey,Tuple{Makie.Layoutable,Makie.Observable{Vector{Makie.PlotSpec}}}}[]
+    current = copy(entries)
+    layout = Makie.get_layout!(figure[1, 1])
+    Makie.on(figure.scene, specification; update = true) do value
+        _update_native_layout!(layout, _resolve_cycled!(value, figure.scene), entries, current)
+    end
+    nothing
+end
+
+# `spec` with each palette index of its plots, such as `color = Cycled(4)`, replaced by the value of
+# the palette of `scene`. Makie reads a palette index only in a plot that it creates with its cycle
+# on, and Grafico turns the cycle off where no index is given; a plot that the figure updates keeps
+# the cycle it was created with, so an index given later, as at the end of a morph, is resolved here.
+_resolve_cycled!(spec, scene) = spec
+function _resolve_cycled!(grid::Makie.GridLayoutSpec, scene)
+    foreach(((_, child),) -> _resolve_cycled!(child, scene), grid.content)
+    return grid
+end
+function _resolve_cycled!(block::Makie.BlockSpec, scene)
+    foreach(plot -> _resolve_cycled!(plot, scene), block.plots)
+    return block
+end
+function _resolve_cycled!(plot::Makie.PlotSpec, scene)
+    given = [key for (key, value) in plot.kwargs if value isa Makie.Cycled]
+    ## An index that can change, in an Observable, needs Makie's cycle, which then stays on.
+    live = any(value -> value isa Makie.Observable && Makie.Cycled <: eltype(value), values(plot.kwargs))
+    (isempty(given) || live || haskey(plot.kwargs, :cycle)) && return plot
+    cycle = Makie.convert_attribute(Makie.to_value(Makie.lookup_default(Makie.plottype(plot), nothing, :cycle)),
+        Makie.key"cycle"())
+    cycle === nothing && return plot
+    for key in given
+        plot.kwargs[key] = Makie.get_cycle_attribute(scene.theme[:palette], key, plot.kwargs[key].i, cycle)
+    end
+    plot.kwargs[:cycle] = nothing
+    return plot
+end
+
+function _reactive_figure(plot,args...;figure_kw=(;),figure=(;),kwargs...)
+    contents = Makie.Observable{Any}(plot)
+    compiled = _compile_plot(contents,args...;kwargs...)
+    fig = Figure(;figure...,figure_kw...)
+    fig.attributes[:_grafico_compilation] = compiled
+    ## The input of `figure(plot, input)`, such as the items of a workspace, for `graphic_input`.
+    isempty(args) || (fig.attributes[:_grafico_input] = first(args))
+    _set_figure!(compiled, fig)
+    _connect_native_layout!(fig, compiled.specification)
+    _render_compilation!(compiled)
+    # Keep the compilation with its output; input observers hold only WeakRefs.
+    # Dropping the figure then allows the entire graph and its observers to die.
+    Makie.on(compiled.specification) do _
+        GC.@preserve compiled nothing
+    end
+    if plot isa Makie.Observable && (plot[] isa Graphic || plot[] isa ComposedFigure) && plot[].theme !== nothing
+        _apply_figure_theme!(fig, plot[].theme; legend_overrides = _theme_legend_settings(plot[].theme))
+    end
+    fig
+end
+
+const ReactiveComposable = Union{ComposablePlot,ObservablePlot}
+Base.hcat(plots::ReactiveComposable...) = ComposedFigure([(1,j)=>p for (j,p) in enumerate(plots)])
+Base.vcat(plots::ReactiveComposable...) = ComposedFigure([(i,1)=>p for (i,p) in enumerate(plots)])
+function Base.hvcat(rows::Tuple{Vararg{Int}},plots::ReactiveComposable...)
+    cells=Pair{Tuple{Int,Int},Any}[]
+    index=1
+    for (row,ncols) in enumerate(rows), col in 1:ncols
+        push!(cells,(row,col)=>plots[index]); index+=1
+    end
+    ComposedFigure(cells)
+end
+Base.:|(a::Union{ComposablePlot,Makie.Observable},b::Union{ComposablePlot,Makie.Observable}) =
+    ComposedFigure([(1,1)=>a,(1,2)=>b])
+Base.:/(a::Union{ComposablePlot,Makie.Observable},b::Union{ComposablePlot,Makie.Observable}) =
+    ComposedFigure([(1,1)=>a,(2,1)=>b])
+Base.:|(a::Union{ComposablePlot,Makie.Observable},::Nothing) = ComposedFigure([(1,1)=>a,(1,2)=>nothing])
+Base.:|(::Nothing,b::Union{ComposablePlot,Makie.Observable}) = ComposedFigure([(1,1)=>nothing,(1,2)=>b])
+Base.:/(a::Union{ComposablePlot,Makie.Observable},::Nothing) = ComposedFigure([(1,1)=>a,(2,1)=>nothing])
+Base.:/(::Nothing,b::Union{ComposablePlot,Makie.Observable}) = ComposedFigure([(1,1)=>nothing,(2,1)=>b])
+
+function _grid(matrix::AbstractMatrix)
+    all(x -> x === nothing || x isa Union{ComposablePlot,Makie.Observable},matrix) ||
+        throw(ArgumentError("A Grafico grid contains plot declarations, Observables, or nothing."))
+    ComposedFigure(vec([Tuple(i)=>matrix[i] for i in CartesianIndices(matrix)]))
+end
+
+child_spec(::Nothing,args...;kwargs...) = S.GridLayout(Pair{Tuple{Int,Int},Any}[];tellwidth=false,tellheight=false)
+child_spec(x::Makie.Observable,args...;kwargs...) = child_spec(x[],args...;kwargs...)
+spec(::Nothing,args...;kwargs...) = child_spec(nothing)
+spec(matrix::AbstractMatrix,args...;kwargs...) = spec(_grid(matrix),args...;kwargs...)
+figure(matrix::AbstractMatrix,args...;kwargs...) = _reactive_figure(_grid(matrix),args...;kwargs...)
+_compile_plot(matrix::AbstractMatrix,args...;kwargs...) = _compile_plot(_grid(matrix),args...;kwargs...)
+
+figure(plot::Makie.GridLayoutSpec, args...; options...) = _reactive_figure(plot, args...; options...)
+
+figure(plot::Nothing, args...; options...) = _reactive_figure(plot, args...; options...)
