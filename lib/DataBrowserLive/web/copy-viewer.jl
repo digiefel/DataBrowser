@@ -8,7 +8,7 @@
 #
 #     WgpuMakie in the environment              viewer
 #     ─────────────────────────────────────     ──────────────────────────────────────────────
-#     a folder, such as the submodule           compiled from that folder's Rust code
+#     a folder, such as                         compiled from that folder's Rust code
 #       lib/WgpuMakie in `bench`                with its `web/build.sh`
 #     a version that Pkg downloaded             copied from the artifact `wgpu_makie_web`
 #

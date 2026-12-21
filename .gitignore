@@ -11,3 +11,6 @@ lib/*/test/Manifest.toml
 lib/*/*/test/Manifest.toml
 bench/status.txt
 bench/timeline.toml
+
+# WgpuMakie, which `scripts/get_wgpu_makie.jl` downloads.
+lib/WgpuMakie/

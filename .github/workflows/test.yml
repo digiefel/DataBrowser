@@ -83,20 +83,21 @@ jobs:
         with:
           version: ${{ env.JULIA_VERSION }}
       # The job saves its cache itself, right after the precompilation, under a name made from the
-      # hash of Manifest.toml: so each set of packages is saved once, and a run with a new Manifest
+      # hash of bench/Manifest.toml: so each set of packages is saved once, and a run with a new Manifest
       # starts from the newest cache and compiles only what changed.
       - id: cache
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.DEPOT }}
-          key: benchmark-${{ hashFiles('Manifest.toml') }}
+          key: benchmark-${{ hashFiles('bench/Manifest.toml') }}
           restore-keys: benchmark-
+      - run: julia --startup-file=no scripts/get_wgpu_makie.jl
       - run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ env.DEPOT }}
-          key: benchmark-${{ hashFiles('Manifest.toml') }}
+          key: benchmark-${{ hashFiles('bench/Manifest.toml') }}
       - run: julia --startup-file=no --project=bench bench/run.jl
       - name: Save the results as git notes
         # The benchmark writes status.txt only when it ran to the end. When another run pushes notes

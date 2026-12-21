@@ -25,23 +25,23 @@ cargo install wasm-bindgen-cli --version <the version of wasm-bindgen in lib/Wgp
 On Windows, run the script from Git Bash, which provides `sh`. Then:
 
 ```bash
-git clone --recurse-submodules https://github.com/digiefel/DataBrowser
+git clone https://github.com/digiefel/DataBrowser
 cd DataBrowser
 julia scripts/dev_setup.jl
 ```
 
 The script does three things:
 
-1. It checks out the git submodule `lib/WgpuMakie`, the WgpuMakie repository at the commit that
-   this commit of DataBrowser uses, unless the submodule is already checked out.
-2. It updates `examples/Manifest.toml` for the dependencies of the WgpuMakie in the submodule. Then
-   it builds the viewer library with `cargo build --release` in `lib/WgpuMakie/crates`, and the web
+1. It downloads the WgpuMakie repository into `lib/WgpuMakie`, at the commit that the root
+   `Project.toml` names. If the folder is already there, it stays as it is.
+2. It updates `bench/Manifest.toml` and `examples/Manifest.toml` for the dependencies of the
+   WgpuMakie in `lib/WgpuMakie`. Then it builds the viewer library with `cargo build --release` in `lib/WgpuMakie/crates`, and the web
    viewer into `lib/WgpuMakie/web` with `web/build.sh`.
 3. It builds DataBrowserLive into `lib/DataBrowserLive/build`, as its release workflow does. The
-   web client gets the web viewer compiled from the submodule.
+   web client gets the web viewer compiled from `lib/WgpuMakie`.
 
 DataBrowser loads the build of DataBrowserLive in its own folder before the released one, and the
-WgpuMakie of the submodule does the same with its viewers. So each checkout uses its own builds, and a fresh clone
+WgpuMakie in `lib/WgpuMakie` does the same with its viewers. So each checkout uses its own builds, and a fresh clone
 without builds uses the released ones.
 
 Run the script again after you change the Rust code of WgpuMakie or the code of DataBrowserLive,
@@ -50,10 +50,13 @@ without a warning.
 
 ## Environments
 
-The packages of this checkout share one environment, a Julia workspace: the root `Project.toml` lists
-the packages in `lib` and the benchmark in `bench`, and names the release of WgpuMakie that they use.
-The environment `examples` takes DataBrowser from this checkout and WgpuMakie from the submodule. The
-benchmark runs in `bench`, and each package tests in its own folder, as
+The packages in `lib` share one environment, a Julia workspace, whose root `Project.toml` names the
+versions of WgpuMakie and Grafico that DataBrowser needs. A project that uses DataBrowser gets the same
+versions, with `Pkg.add` or with `Pkg.develop`. To work on one of the two packages in that project,
+also run `Pkg.develop` on its folder.
+
+The environments `bench` and `examples` use the DataBrowser of this checkout and the WgpuMakie in
+`lib/WgpuMakie`. The benchmark runs in `bench`, and each package tests in its own folder, as
 [the testing guide](https://github.com/digiefel/DataBrowser/blob/main/test/README.md) shows:
 
 ```bash
@@ -61,7 +64,7 @@ julia --project=lib/DataBrowserCore --threads=auto -e 'using Pkg; Pkg.test()'
 julia --project=bench --threads=auto examples/live.jl
 ```
 
-To try a branch of WgpuMakie, check it out in the submodule and run the script again:
+To try a branch of WgpuMakie, check it out in `lib/WgpuMakie` and run the script again:
 
 ```bash
 git -C lib/WgpuMakie fetch origin <branch>

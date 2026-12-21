@@ -1,6 +1,6 @@
 # Set up this checkout for development: build the parts of DataBrowser that are not Julia code. Julia
-# then uses those builds instead of the released ones: WgpuMakie loads the viewers built in the
-# submodule, and DataBrowser the build of DataBrowserLive in lib/DataBrowserLive/build. Run it from
+# then uses those builds instead of the released ones: WgpuMakie loads the viewers built in
+# lib/WgpuMakie, and DataBrowser the build of DataBrowserLive in lib/DataBrowserLive/build. Run it from
 # anywhere, again after each change to the Rust or TypeScript code:
 #
 #     julia scripts/dev_setup.jl
@@ -15,14 +15,13 @@ const JULIA = Base.julia_cmd()
 
 in_folder(cmd, folder) = run(Cmd(cmd; dir = folder))
 
-# A checked-out submodule stays at its commit, so that a branch of WgpuMakie can be tried there.
-isempty(readdir(WGPU_MAKIE)) && run(`git -C $ROOT submodule update --init lib/WgpuMakie`)
+include("get_wgpu_makie.jl")
 
-# The environment `examples` takes WgpuMakie from the submodule, so its Manifest.toml has to list the
-# dependencies of the commit checked out there.
-# TODO: the packages of the workspace take WgpuMakie from its release, so they don't use the submodule;
-# decide how a developer works on WgpuMakie inside the workspace.
-in_folder(`$JULIA --project=examples -e 'using Pkg; Pkg.resolve()'`, ROOT)
+# The environments `bench` and `examples` take WgpuMakie from lib/WgpuMakie, so their Manifest.toml
+# files have to list the dependencies of the commit checked out there.
+for environment in ("bench", "examples")
+    in_folder(`$JULIA --project=$environment -e 'using Pkg; Pkg.resolve()'`, ROOT)
+end
 
 # The viewer of WgpuMakie, which draws the plots in the windows of Julia.
 in_folder(`cargo build --release`, joinpath(WGPU_MAKIE, "crates"))
@@ -30,7 +29,7 @@ in_folder(`cargo build --release`, joinpath(WGPU_MAKIE, "crates"))
 run(`sh $(joinpath(WGPU_MAKIE, "web", "build.sh"))`)
 
 # DataBrowserLive, as its release workflow builds it. `npm run build` also compiles the web viewer of
-# WgpuMakie from the submodule into the web client.
+# WgpuMakie from lib/WgpuMakie into the web client.
 web = joinpath(LIVE, "web")
 in_folder(`npm install`, web)
 in_folder(`npm run build`, web)

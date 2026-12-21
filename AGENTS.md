@@ -151,8 +151,8 @@ julia --project=docs docs/make.jl
 julia scripts/dev_setup.jl
 ```
 
-**Builds go stale without a warning.** The WgpuMakie of the submodule, which
-`examples` uses, loads the viewers built in `lib/WgpuMakie`, and DataBrowser the build in
+**Builds go stale without a warning.** The WgpuMakie in `lib/WgpuMakie`, which
+`bench` and `examples` use, loads the viewers built there, and DataBrowser the build in
 `lib/DataBrowserLive/build`; each falls back to the released build if there
 is none. Neither one has to match the code next to it.
 So in a new worktree, and after each change to the Rust code of WgpuMakie or to DataBrowserLive,
