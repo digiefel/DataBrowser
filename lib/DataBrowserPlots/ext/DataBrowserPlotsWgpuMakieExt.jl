@@ -302,14 +302,16 @@ function stamp(workspace, window::PlotWindow)::Tuple{Int,UInt,String}
     plot, labels = window.plot, String[]
     viewed isa MakieView && ((; plot, labels) = fitting(workspace, items(workspace, viewed.items), viewed.plot))
     return (revision(workspace, "view/$(window.view)/output"), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text),
-        join([code_revision(functions(plot)).hash; labels], '\n'))
+        join([drawing_code(plot); labels], '\n'))
 end
 
-# The functions that draw a plot, whose code the window follows.
+# The hash of the code of the functions that draw a plot, which the window follows. A plot made by
+# `@plot` has no such function and skips the hash: after each new method, as each edit in the plot
+# editor makes, `code_revision` reads the whole method table, which takes tens of milliseconds.
 # TODO: a plot made by `@plot` can hold functions too, such as one in its mapping; follow them without
-# hashing the data that the plot holds.
-functions(plot::ItemPlot) = Any[plot.setup, plot.draw]
-functions(plot) = Any[]
+# hashing the data that the plot holds, and without delaying each edit.
+drawing_code(plot::ItemPlot) = code_revision(Any[plot.setup, plot.draw]).hash
+drawing_code(plot) = ""
 
 # Make a change to the view or to the file of its plot, which the figure shows already, so that
 # the window does not read the view again for it. An edit in the plot editor makes its change on

@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 use wgpu_makie_proto::{
-    ClientMessage, EditorCommand, EditorDocumentSnapshot, EditorLayerSpec, ServerMessage,
-    TimelineState,
+    ClientMessage, EditorCommand, EditorDocumentSnapshot, EditorEntryValue, EditorInspectorSpec,
+    EditorLayerSpec, EditorMappingEntry, EditorThemeSpec, ServerMessage, TimelineState,
 };
 use wgpu_makie_scene::{BrushSummary, ToolMode};
 
@@ -402,7 +402,15 @@ impl EditorModel {
         if let Some(inv) = inverse {
             self.push_undo_pair(forward.clone(), inv);
         }
-        actions.push(EditorAction::Send(forward));
+        self.send(actions, forward);
+    }
+
+    /// Send a message to Julia, and show its edit in the panel at once.
+    fn send(&mut self, actions: &mut Vec<EditorAction>, message: ClientMessage) {
+        if let (Some(doc), ClientMessage::EditorCommand { command }) = (&mut self.doc, &message) {
+            show_edit(doc, command);
+        }
+        actions.push(EditorAction::Send(message));
     }
 
     /// Emit an editor command, optionally pushing a matching `(forward, inverse)` pair onto undo history.
@@ -462,7 +470,7 @@ impl EditorModel {
 
     pub fn undo(&mut self, actions: &mut Vec<EditorAction>) {
         if let Some((fwd, inv)) = self.undo_stack.pop() {
-            actions.push(EditorAction::Send(inv.clone()));
+            self.send(actions, inv.clone());
             match &inv {
                 ClientMessage::EditorCommand {
                     command: cmd @ EditorCommand::AddMark { .. },
@@ -487,7 +495,7 @@ impl EditorModel {
 
     pub fn redo(&mut self, actions: &mut Vec<EditorAction>) {
         if let Some((fwd, inv)) = self.redo_stack.pop() {
-            actions.push(EditorAction::Send(fwd.clone()));
+            self.send(actions, fwd.clone());
             match &fwd {
                 ClientMessage::EditorCommand {
                     command: cmd @ EditorCommand::AddMark { .. },
@@ -513,6 +521,118 @@ impl EditorModel {
                 }
             }
         }
+    }
+}
+
+/// Change in `doc` the value that `command` sets, such as the checkmark of a layer, so that the panel
+/// shows it before Julia has drawn it. After each command, Julia sends the state of the plot, which
+/// replaces `doc`: an edit that Julia rejects goes back. An edit that adds, removes or moves a layer,
+/// a mark or an inset shows only then, because Julia gives them their ids.
+// TODO: the scales, directions, labels and decorations of the axes come from the scene graph, so
+// their controls still wait for Julia.
+fn show_edit(doc: &mut EditorDocumentSnapshot, command: &EditorCommand) {
+    match command {
+        EditorCommand::SetLayerVisible { layer_id, visible } => {
+            if let Some(l) = layer_mut(doc, *layer_id) {
+                l.visible = *visible;
+            }
+            doc.marks.iter_mut().filter(|m| m.id == *layer_id).for_each(|m| m.visible = *visible);
+        }
+        EditorCommand::SetLayerPlottype { layer_id, plottype_expr } => {
+            if let Some(l) = layer_mut(doc, *layer_id) {
+                l.plottype_expr = plottype_expr.clone();
+            }
+        }
+        EditorCommand::SetAnalysis { layer_id, analysis_expr } => {
+            if let Some(l) = layer_mut(doc, *layer_id) {
+                l.analysis_expr = analysis_expr.clone();
+            }
+        }
+        EditorCommand::SetVisual { layer_id, key, expr } => {
+            if let Some(l) = layer_mut(doc, *layer_id) {
+                set_entry(&mut l.visual_kwargs, key, Some(expr));
+            }
+        }
+        EditorCommand::RemoveVisual { layer_id, key } => {
+            if let Some(l) = layer_mut(doc, *layer_id) {
+                set_entry(&mut l.visual_kwargs, key, None);
+            }
+        }
+        EditorCommand::SetMapping { layer_id, role, value_expr, label, transform_expr } => {
+            let entry = EditorMappingEntry {
+                role: role.clone(),
+                value_expr: value_expr.clone(),
+                label: label.clone(),
+                transform_expr: transform_expr.clone(),
+            };
+            if let Some(mapping) = mapping_mut(doc, *layer_id) {
+                match mapping.iter_mut().find(|e| &e.role == role) {
+                    Some(e) => *e = entry,
+                    None => mapping.push(entry),
+                }
+            }
+        }
+        EditorCommand::RemoveMapping { layer_id, role } => {
+            if let Some(mapping) = mapping_mut(doc, *layer_id) {
+                mapping.retain(|e| &e.role != role);
+            }
+        }
+        EditorCommand::SetScale { role, key, expr } => {
+            if let Some((_, entries)) = doc.scales.iter_mut().find(|(r, _)| r == role) {
+                set_entry(entries, key, Some(expr));
+            }
+        }
+        EditorCommand::RemoveScale { role, key: Some(key) } => {
+            if let Some((_, entries)) = doc.scales.iter_mut().find(|(r, _)| r == role) {
+                set_entry(entries, key, None);
+            }
+        }
+        EditorCommand::SetCoord { key, expr } => set_entry(&mut doc.coords, key, Some(expr)),
+        EditorCommand::SetLegend { key, expr } => set_entry(&mut doc.legend, key, Some(expr)),
+        EditorCommand::RemoveLegend { key } => set_entry(&mut doc.legend, key, None),
+        EditorCommand::SetColorbarAttr { key, expr } => set_entry(&mut doc.colorbar, key, Some(expr)),
+        EditorCommand::SetLayoutAttr { key, expr } => set_entry(&mut doc.layout_settings, key, Some(expr)),
+        EditorCommand::SetTheme { base, key, expr } => {
+            let theme = doc.theme.get_or_insert(EditorThemeSpec { base: None, settings: vec![] });
+            theme.base = base.clone();
+            if let Some(key) = key {
+                set_entry(&mut theme.settings, key, expr.as_ref());
+            }
+        }
+        EditorCommand::SetInspector { show, title, fields, show_coords, digits } => {
+            doc.inspector = Some(EditorInspectorSpec {
+                show: *show,
+                title: title.clone(),
+                fields: fields.clone(),
+                show_coords: *show_coords,
+                digits: *digits,
+                has_callback: false,
+            });
+        }
+        _ => {}
+    }
+}
+
+fn layer_mut(doc: &mut EditorDocumentSnapshot, id: u32) -> Option<&mut EditorLayerSpec> {
+    doc.layers.iter_mut().find(|l| l.id == id)
+}
+
+/// The mapping of a layer, or of the header, which is the layer `None` or 0.
+fn mapping_mut(doc: &mut EditorDocumentSnapshot, layer_id: Option<u32>) -> Option<&mut Vec<EditorMappingEntry>> {
+    match layer_id {
+        None | Some(0) => Some(&mut doc.header_mapping),
+        Some(id) => layer_mut(doc, id).map(|l| &mut l.mapping),
+    }
+}
+
+/// Give the setting `key` of `entries` the code `expr`, or remove it without one.
+fn set_entry(entries: &mut Vec<(String, EditorEntryValue)>, key: &str, expr: Option<&String>) {
+    let Some(expr) = expr else {
+        return entries.retain(|(k, _)| k != key);
+    };
+    match entries.iter_mut().find(|(k, _)| k == key) {
+        Some((_, value)) => value.expr = expr.clone(),
+        None => entries.push((key.to_string(), EditorEntryValue { expr: expr.clone(), is_literal: true })),
     }
 }
 
@@ -612,7 +732,7 @@ mod tests {
             );
         }
 
-        // Snapshot stays authoritative until Julia sends an updated snapshot.
+        // The panel shows the last edit before Julia sends its state.
         let ms = model
             .doc
             .as_ref()
@@ -625,7 +745,7 @@ mod tests {
             .1
             .expr
             .as_str();
-        assert_eq!(ms, "8");
+        assert_eq!(ms, "14");
         assert_eq!(actions.len(), 3);
 
         // All 3 consecutive slider ticks coalesce into one undo step whose inverse restores "8".
