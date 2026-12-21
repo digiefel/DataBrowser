@@ -1,0 +1,153 @@
+# Run the tests of the packages that a push changed, and the engine benchmark, on GitHub's Linux
+# machines, in parallel jobs:
+#
+#     packages  ──▶ one job per package to test, all at once
+#     benchmark ──▶ status.txt of the commit as a git note ──▶ page: every run, on GitHub Pages
+#
+# The job `packages` lists the packages that the push changed, and the packages that load them:
+# `scripts/packages_to_test.jl` explains which. Each test job runs `Pkg.test` for one package.
+# Each job keeps its installed packages and compiled code in the Actions cache, with
+# `julia-actions/cache`, so a later run compiles again only what changed.
+name: test
+
+on:
+  push:
+  workflow_dispatch:
+
+env:
+  JULIA_VERSION: "1.13"
+  JULIA_NUM_THREADS: auto
+  # `Pkg.instantiate` would otherwise precompile with other options than `Pkg.test`, which then
+  # compiles everything again.
+  JULIA_PKG_PRECOMPILE_AUTO: "0"
+  # What the benchmark job keeps in the Actions cache: the installed packages and their compiled code.
+  DEPOT: |
+    ~/.julia/artifacts
+    ~/.julia/packages
+    ~/.julia/registries
+    ~/.julia/compiled
+    ~/.julia/scratchspaces
+
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    outputs:
+      packages: ${{ steps.packages.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - id: packages
+        # A push compares with the commit that the branch had before it. A new branch, a forced push
+        # and a run started by hand test every package.
+        run: |
+          before=${{ github.event.before }}
+          if [ "${{ github.event_name }}" = push ] && git cat-file -e "$before^{commit}" 2>/dev/null; then
+            git diff --name-only "$before" HEAD
+          else
+            echo Manifest.toml
+          fi | tee /dev/stderr | julia --startup-file=no scripts/packages_to_test.jl > packages.json
+          echo "packages=$(cat packages.json)" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: packages
+    if: needs.packages.outputs.packages != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.packages.outputs.packages) }}
+    name: ${{ matrix.package }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - uses: julia-actions/cache@v3
+      - run: julia --startup-file=no --project=lib/${{ matrix.package }} -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
+
+  # The engine benchmark of each commit. The job saves the `status.txt` and `timeline.toml` of the
+  # run as git notes on the commit, under `refs/notes/benchmarks` and `refs/notes/timelines`, also
+  # when a measurement is above its limit, and then fails.
+  benchmark:
+    runs-on: ubuntu-24.04
+    permissions:
+      # The job pushes the notes.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      # The job saves its cache itself, right after the precompilation, under a name made from the
+      # hash of Manifest.toml: so each set of packages is saved once, and a run with a new Manifest
+      # starts from the newest cache and compiles only what changed.
+      - id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.DEPOT }}
+          key: benchmark-${{ hashFiles('Manifest.toml') }}
+          restore-keys: benchmark-
+      - run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.DEPOT }}
+          key: benchmark-${{ hashFiles('Manifest.toml') }}
+      - run: julia --startup-file=no --project=bench bench/run.jl
+      - name: Save the results as git notes
+        # The benchmark writes status.txt only when it ran to the end. When another run pushes notes
+        # at the same time, the push fails, and the job fetches the notes and tries again.
+        if: ${{ !cancelled() && hashFiles('bench/status.txt') != '' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git fetch --force origin 'refs/notes/*:refs/notes/*' || true
+            git notes --ref=benchmarks add --force --file=bench/status.txt HEAD
+            git notes --ref=timelines add --force --file=bench/timeline.toml HEAD
+            git push origin refs/notes/benchmarks refs/notes/timelines && exit 0
+            sleep $((attempt * 5))
+          done
+          exit 1
+
+  # The page of every run: `bench/timeline.jl` builds it from the notes of all commits, and the job
+  # publishes it with GitHub Pages at https://digiefel.github.io/DataBrowser/.
+  page:
+    needs: benchmark
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+      # `deploy-pages` finds the page that `upload-pages-artifact` gave through the API of the run.
+      actions: read
+    # GitHub Pages refuses a deployment while another one is in progress, so the page jobs of all runs
+    # wait for each other. Each job builds the page from the notes of every run.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The page lists the commits of every branch.
+          fetch-depth: 0
+      - run: git fetch origin 'refs/notes/*:refs/notes/*'
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - run: |
+          julia --startup-file=no bench/timeline.jl
+          mkdir -p site
+          cp bench/results/timeline.html site/index.html
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5

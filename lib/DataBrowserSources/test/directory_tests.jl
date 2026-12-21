@@ -1,3 +1,5 @@
+@testsetup module DirectoryTests
+
 using DataBrowserAPI: open_source, members, id, fingerprint, watch_source, SourceError
 using Test, DataBrowserSources, DataBrowserAPI
 using CancellationTokens: CancellationTokenSource, cancel, get_token
@@ -20,7 +22,11 @@ function watched(source)
     return listing, () -> (cancel(stop); wait(task))
 end
 
-@testset "directory discovery, members and fingerprints" begin
+export fingerprint, id, members, open_source, watched
+
+end
+
+@testitem "directory discovery, members and fingerprints" setup=[DirectoryTests] begin
     mktempdir() do dir
         mkpath(joinpath(dir, "nested"))
         mkpath(joinpath(dir, "empty"))
@@ -55,7 +61,7 @@ end
     end
 end
 
-@testset "directory changes" begin
+@testitem "directory changes" setup=[DirectoryTests] begin
     mktempdir() do dir
         mkpath(joinpath(dir, "nested"))
         write(joinpath(dir, "a.dat"), "1")

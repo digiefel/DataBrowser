@@ -1,3 +1,5 @@
+@testsetup module RecipeTests
+
 using DataBrowserAPI: AbstractDataSource, AbstractDataSourceItem, process, reconstruct, id, label, data, metadata, members
 using Test, DataBrowserRecipes, DataBrowserAPI
 using DataFrames: DataFrame
@@ -13,7 +15,11 @@ end
 DataBrowserAPI.id(f::RecipeFile) = basename(f.filepath)
 DataBrowserAPI.label(f::RecipeFile) = basename(f.filepath)
 
-@testset "metadata accepts dictionary-compatible callback results" begin
+export DataBrowserAPI, DataBrowserCache, DataBrowserSources, DataFrame, DirectorySource, RecipeFile, RecipeSource, TreeView, close_workspace!, data, eager, id, items, label, members, metadata, open_source, open_workspace, output, process, query, reconstruct, visualize!, wait_workspace_idle!, workspace_status, write!
+
+end
+
+@testitem "metadata accepts dictionary-compatible callback results" setup=[RecipeTests] begin
     for result in (Dict(:length => 5), (; length=5), :length => 5,
         [:length => 5], (:length => 5,), (("length", 5),),
         (key => value for (key, value) in ((:length, 5),)))
@@ -29,7 +35,7 @@ DataBrowserAPI.label(f::RecipeFile) = basename(f.filepath)
     end
 end
 
-@testset "registered callbacks implement the type API" begin
+@testitem "registered callbacks implement the type API" setup=[RecipeTests] begin
     project = define_project("recipe"; sources=[])
     register_item!(project, :trace;
         read=_ -> (data=[1, 2], metadata=Dict(:scale => 3)),
@@ -49,7 +55,7 @@ end
     end
 end
 
-@testset "CSV recipe reads the files of a directory source" begin
+@testitem "CSV recipe reads the files of a directory source" setup=[RecipeTests] begin
     mktempdir() do dir
         write(joinpath(dir, "sample.csv"), "x,y\n1,2\n3,4\n")
         source = open_source(DirectorySource(dir))
@@ -71,7 +77,7 @@ end
     end
 end
 
-@testset "read gives the callback value as the data of the item" begin
+@testitem "read gives the callback value as the data of the item" setup=[RecipeTests] begin
     project = define_project("native read output"; sources=[])
     signal = (signal=[1.0, 2.0],)
     register_item!(project, :trace; read=_ -> signal)
@@ -83,7 +89,7 @@ end
     @test metadata(item)[:scale] == 2
 end
 
-@testset "collection callbacks give the items below them new data and metadata" begin
+@testitem "collection callbacks give the items below them new data and metadata" setup=[RecipeTests] begin
     mktempdir() do root
         write(joinpath(root, "a.dat"), "1 2")
         mkdir(joinpath(root, "sub"))
@@ -139,7 +145,7 @@ end
     end
 end
 
-@testset "items below a level without a registration get the values of the collections above" begin
+@testitem "items below a level without a registration get the values of the collections above" setup=[RecipeTests] begin
     mktempdir() do root
         write(joinpath(root, "a.dat"), "1 2")
         project = define_project("unregistered level"; sources=[DirectorySource(root; name="files")])
@@ -161,7 +167,7 @@ end
     end
 end
 
-@testset "a collection registration that the script no longer makes leaves no methods" begin
+@testitem "a collection registration that the script no longer makes leaves no methods" setup=[RecipeTests] begin
     function registered(levels)
         # The script runs again: it defines the project anew and registers what it holds now.
         project = define_project("reloaded"; sources=[])
@@ -182,7 +188,7 @@ end
     @test !group_process(P) && !wafer_eager(P)
 end
 
-@testset "a DuckDBStore keeps items and collections in columns, as they were" begin
+@testitem "a DuckDBStore keeps items and collections in columns, as they were" setup=[RecipeTests] begin
     mktempdir() do root
         project = define_project("stored"; sources=[])
         ## The data of an item: a table and numbers.
@@ -213,7 +219,7 @@ end
     end
 end
 
-@testset "projects with different names keep their own registrations" begin
+@testitem "projects with different names keep their own registrations" setup=[RecipeTests] begin
     mktempdir() do root
         write(joinpath(root, "a.dat"), "1")
         projects = map(name -> register_item!(define_project(name; sources=[DirectorySource(root; name="files")]), :trace;
@@ -229,7 +235,7 @@ end
     end
 end
 
-@testset "the error of a callback says which callback threw, on which item" begin
+@testitem "the error of a callback says which callback threw, on which item" setup=[RecipeTests] begin
     mktempdir() do root
         write(joinpath(root, "a.dat"), "1")
         project = register_item!(define_project("failing"; sources=[root]), :pulses;
@@ -245,7 +251,7 @@ end
     end
 end
 
-@testset "a tree shows the items that expand makes without a collection" begin
+@testitem "a tree shows the items that expand makes without a collection" setup=[RecipeTests] begin
     mktempdir() do root
         write(joinpath(root, "a.dat"), "1 2")
         project = define_project("expanded"; sources=[DirectorySource(root; name="files")])

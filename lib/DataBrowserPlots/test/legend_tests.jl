@@ -1,3 +1,5 @@
+@testsetup module LegendTests
+
 using Test, DataBrowserPlots, Grafico, Makie
 
 # Each section of the figure's legend: its title and its entries' texts.
@@ -8,7 +10,11 @@ end
 
 lines(pairs) = [(V=v, I=v / R, Chip=c, Site=s) for (c, s, R) in pairs for v in (0.0, 1.0)]
 
-@testset "roles share a legend section when one of them determines the others" begin
+export Lines, R, Scales, Scatter, Theme, @plot, binned, bottom, data, figure, lines, mapping, plot, sections, visual
+
+end
+
+@testitem "roles share a legend section when one of them determines the others" setup=[LegendTests] begin
     paired = lines([("72b", "L", 1.0), ("719a", "R", 3.0)])
     plot = @plot data(paired) * mapping(:V, :I; color=binned(:Chip), linestyle=binned(:Site)) begin
         visual(Lines)
@@ -22,7 +28,7 @@ lines(pairs) = [(V=v, I=v / R, Chip=c, Site=s) for (c, s, R) in pairs for v in (
     @test sections(figure(plot)) == [("Chip", ["72b", "719a"]), ("Site", ["L", "R"])]
 end
 
-@testset "Theme(Legend = (; merge = ...)) puts roles in one section, with one entry per drawn combination" begin
+@testitem "Theme(Legend = (; merge = ...)) puts roles in one section, with one entry per drawn combination" setup=[LegendTests] begin
     crossed = lines([("72b", "L", 1.0), ("72b", "R", 1.5), ("719a", "L", 2.0), ("719a", "R", 3.0)])
     plot = @plot data(crossed) * mapping(:V, :I; color=binned(:Chip), linestyle=binned(:Site)) begin
         visual(Lines)
@@ -43,7 +49,7 @@ end
     @test sections(figure(plot)) == [("Chip", ["72b", "719a"]), ("Site", ["L", "R"])]
 end
 
-@testset "roles that each piece cannot show share entries: markers of Scatter, line styles of Lines" begin
+@testitem "roles that each piece cannot show share entries: markers of Scatter, line styles of Lines" setup=[LegendTests] begin
     rows = [(V=v, I=sign * v, Sign=sign > 0 ? "V > 0" : "V < 0") for sign in (1.0, -1.0) for v in (0.0, 1.0)]
     plot = @plot data(rows) * mapping(:V, :I; marker=binned(:Sign), linestyle=binned(:Sign)) begin
         visual(Scatter)
@@ -53,7 +59,7 @@ end
     @test sections(figure(plot)) == [("Sign", ["V < 0", "V > 0"])]
 end
 
-@testset "a legend text reads a value that no role maps, when the entry determines it" begin
+@testitem "a legend text reads a value that no role maps, when the entry determines it" setup=[LegendTests] begin
     rows = [(V=v, I=v / R, Chip=c, Wafer=w) for (c, w, R) in (("72b", "W1", 1.0), ("719a", "W2", 3.0)) for v in (0.0, 1.0)]
     plot = @plot data(rows) * mapping(:V, :I; color=binned(:Chip)) begin
         visual(Lines)

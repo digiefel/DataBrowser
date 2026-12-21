@@ -10,7 +10,7 @@ as an *artifact*, a folder that Pkg downloads from a release of the package:
 | `databrowser_live` | DataBrowser | the desktop app DataBrowserLive and its web client | `lib/DataBrowserLive` |
 
 When you change one of these parts, or work on a branch that changed one, Julia has to use a build
-of this checkout. One script builds them all and points Julia at the builds.
+of this checkout. One script builds them all.
 
 ## Steps
 
@@ -30,42 +30,34 @@ cd DataBrowser
 julia scripts/dev_setup.jl
 ```
 
-The script does four things:
+The script does three things:
 
 1. It checks out the git submodule `lib/WgpuMakie`, the WgpuMakie repository at the commit that
    this commit of DataBrowser uses, unless the submodule is already checked out.
-2. It updates `bench/Manifest.toml` for the dependencies of the WgpuMakie in the submodule. Then
+2. It updates `examples/Manifest.toml` for the dependencies of the WgpuMakie in the submodule. Then
    it builds the viewer library with `cargo build --release` in `lib/WgpuMakie/crates`, and the web
    viewer into `lib/WgpuMakie/web` with `web/build.sh`.
 3. It builds DataBrowserLive into `lib/DataBrowserLive/build`, as its release workflow does. The
    web client gets the web viewer compiled from the submodule.
-4. It writes one entry for each of the two builds of WgpuMakie into `Overrides.toml` in the `artifacts`
-   folder of the first Julia depot, usually `~/.julia/artifacts/Overrides.toml`, and keeps the
-   other entries there.
 
-An entry of `Overrides.toml` names a package by its UUID and points one of its artifacts at a
-folder. Pkg then uses that folder in place of the released build, in every environment of that
-depot. The file belongs to the depot and holds absolute paths, so a repository cannot carry it.
-After the script, the file holds:
-
-```toml
-[7c8e2f1a-4b6d-4e9a-8c3f-1d5e7a9b2c4d]          # WgpuMakie
-wgpu_makie_viewer = "/path/to/DataBrowser/lib/WgpuMakie/crates/target/release"
-wgpu_makie_web = "/path/to/DataBrowser/lib/WgpuMakie/web"
-```
+DataBrowser loads the build of DataBrowserLive in its own folder before the released one, and the
+WgpuMakie of the submodule does the same with its viewers. So each checkout uses its own builds, and a fresh clone
+without builds uses the released ones.
 
 Run the script again after you change the Rust code of WgpuMakie or the code of DataBrowserLive,
-or after you check out a commit that changed them. To go back to the released builds, delete the
-two entries and the folder `lib/DataBrowserLive/build`.
+or after you check out a commit that changed them. If you don't, Julia loads the older builds
+without a warning.
 
 ## Environments
 
-The environment `bench` uses the packages of this checkout: each package in `lib`, and WgpuMakie
-from the submodule. Tests, the benchmark and the examples run in it, as
+The packages of this checkout share one environment, a Julia workspace: the root `Project.toml` lists
+the packages in `lib` and the benchmark in `bench`, and names the release of WgpuMakie that they use.
+The environment `examples` takes DataBrowser from this checkout and WgpuMakie from the submodule. The
+benchmark runs in `bench`, and each package tests in its own folder, as
 [the testing guide](https://github.com/digiefel/DataBrowser/blob/main/test/README.md) shows:
 
 ```bash
-julia --project=bench --threads=auto test/runtests.jl
+julia --project=lib/DataBrowserCore --threads=auto -e 'using Pkg; Pkg.test()'
 julia --project=bench --threads=auto examples/live.jl
 ```
 

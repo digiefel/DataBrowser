@@ -2,7 +2,6 @@ lib/*/Manifest.toml
 
 test/*
 !test/fixtures/
-!test/runtests.jl
 !test/README.md
 
 docs/build/
@@ -10,3 +9,5 @@ docs/generated/
 lib/*/*/Manifest.toml
 lib/*/test/Manifest.toml
 lib/*/*/test/Manifest.toml
+bench/status.txt
+bench/timeline.toml

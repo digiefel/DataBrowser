@@ -914,7 +914,7 @@ const NO_DONE = remade(NO_JOB)
 One worker task, with the jobs that the bookkeeper gives it and the jobs it gives back, each in a
 [`Ring`](@ref), and the values of these jobs in `outs`. The worker sleeps on `wake` while it has no
 job. `started` is the `time_ns` at the start of its current job, 0 between jobs, and `busy` the
-nanoseconds of the jobs that it ran, for the timeline. The worker accepts jobs of the priority `lowest`
+nanoseconds of the jobs that it ran, for the timeline and the status. The worker accepts jobs of the priority `lowest`
 or a higher one. `waiting` counts the waits of its job for other results, during which its task runs
 the jobs that the wait needs (see [`nested_job!`](@ref)).
 """
@@ -931,11 +931,12 @@ mutable struct Worker
     @atomic busy::UInt64
     ## Owned by the worker: the job that it runs.
     job::Job
-    ## Whether the job in each slot of `jobs` waits, was taken by the worker or taken back by the
-    ## bookkeeper.
-    const claims::AtomicMemory{UInt8}
+    ## For each slot of `jobs`, the position in the queue of the job that it holds, times 4, plus
+    ## whether the job waits, was taken by the worker, taken back by the bookkeeper or stolen by
+    ## another worker (see `claim`).
+    const claims::AtomicMemory{UInt64}
     ## Owned by the bookkeeper: the number of jobs given and not given back, these jobs with their
-    ## slots, in their order, and the values of the job given back last, popped from `outs`.
+    ## positions, in their order, and the values of the job given back last, popped from `outs`.
     out::Int
     const sent::Vector{Tuple{Int,Job}}
     const popped_outs::Vector{Out}

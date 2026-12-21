@@ -252,7 +252,7 @@ bookkeeper appends new entries. Because a reader task can observe cells partway 
 pass, direct cell readers read each cell once, while operations requiring a consistent view across
 tables run a short closure via `onbookkeeper`.
 
-### Workers, queues, and job revocation
+### Workers, queues, and stealing
 
 `start_workers!` spawns the bookkeeper on Julia's `:interactive` thread pool when Julia has one
 (such as `--threads=auto,1`), leaving worker tasks on `:default` threads so long project calls keep
@@ -273,18 +273,10 @@ counters:
   belong to each `Done`; once `outs` fills during a job returning thousands of items, remaining
   `Out` descriptions travel in `done.more` so the worker finishes without waiting on the bookkeeper).
 
-Each slot in `worker.jobs` has an atomic state byte in `worker.claims`: `QUEUED`, `CLAIMED`, or
-`REVOKED`. On each pass, the bookkeeper walks the workers in order, refills each worker up to
-`DEPTH` jobs, and stops after the first worker whose `jobs` queue was already empty, so cheap jobs
-run on one worker while the others stay asleep, and slower jobs spill across additional workers.
-Also, when a worker's active job has been running for longer than `REVOKE_SECONDS` (`0.05` s) and
-additional jobs sit queued behind it, `revoke!` on the bookkeeper atomically transitions those
-waiting slots from `QUEUED` to `REVOKED` and moves their `Job` structs to `workspace.prepared`,
-ordered by priority and oldest-revoked first among ties. When dispatching to free workers, a
-revoked job runs ahead of bucket computations only when its priority is at least as high (`>=`),
-while the slow worker skips `REVOKED` slots once its active job ends. Thus a long `process` call or
-a visualizer waiting on another computation lets unrelated jobs queued behind it move to free
-workers.
+The bookkeeper fills the queue of one worker at a time, so cheap jobs run on one worker while the
+others sleep. A worker that has no job left steals one that waits in the queue of another worker, as
+the schedulers of Go, Tokio and Rayon do. So a long `process` call, or a visualizer that waits for
+another computation, holds up no job behind it: a free worker takes that job.
 
 Every job has a *priority*, a number. A free worker takes the waiting job with the highest one.
 What a view shows or a script asks for has the highest, `INTERACTIVE`. Background work has lower
@@ -299,13 +291,15 @@ calls run:
   worker 3, from 1     ▐ read ▌▐ long process ────────────────────▌
 ```
 
-A single worker accepts any job, so interactive work then starts when the call that runs ends. Since
-jobs wait at the workers too, `revoke!` takes back those of lower priority when an `INTERACTIVE` job
-comes.
+The first worker runs on Julia's interactive thread, where no background call runs. The other
+workers run background calls on the remaining threads, several workers for each thread: Julia never
+interrupts a running call, so while a background call waits, for a slow drive or for another
+computation, another worker runs the next job on its thread. Since jobs wait at the workers too, the
+bookkeeper takes back those of lower priority when an interactive job comes.
 
-When a view or a script needs data that left the cache, `recompute_unstored!` asks for an
-`INTERACTIVE` job of kind `REMAKE`. A job that needs such data makes it itself. Either way, a
-`Remake` holds the result while it is made, so tasks that need the same data have it made once.
+When a view or a script needs data that left the cache, the engine makes it again as interactive
+work. A job that needs such data makes it itself. Either way, tasks that need the same data have it
+made once.
 
 ## The pipeline: items, versions, and groups
 
@@ -683,7 +677,7 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
 
 | Page | Contents |
 | --- | --- |
-| [`Engine.jl`](code/lib/DataBrowserCore/src/Workspace/Engine.md) | Bookkeeper loop, worker loop, ring queues, job revocation, edges, `propagate!`, `demand!`, `decide!`, `prepare_job!`, `apply_done!`, `fail_computation!`, and the `delete_from_stores!` task |
+| [`Engine.jl`](code/lib/DataBrowserCore/src/Workspace/Engine.md) | Bookkeeper loop, worker loop, ring queues, stealing, edges, `propagate!`, `demand!`, `decide!`, `prepare_job!`, `apply_done!`, `fail_computation!`, and the `delete_from_stores!` task |
 | [`Consumers.jl`](code/lib/DataBrowserCore/src/Workspace/Consumers.md) | What stays in the cache: `needs_inputs`, `consumed`, `drop_unneeded!`, `hold!`, `release!`, and `shows!` for views |
 | [`Config.jl`](code/lib/DataBrowserCore/src/Workspace/Config.md) | `ProjectConfig`, the settings of a project, and how `databrowser.toml` keeps them |
 | [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | `Column`, `Links`, `Chain`, `IdTable`, `VersionTable`, `PriorityQueue`, `Stores`, `ComputationKey`, `ItemKey`, `State`, `Readiness`, `Job`, `Done`, `Out`, and `Catalog` |
@@ -786,7 +780,7 @@ gives it out. `safe_copy` gives the value itself when its type holds nothing tha
 as undefined behavior. Otherwise it copies the value by following the types of its fields, with code
 compiled once for each type: arrays element by element, a `Dict` value by value, and a struct field
 by field. A type whose values refer to themselves defines its own method of `safe_copy`. So no computation, and no script, can change a value that another one
-receives. `test_native_storage.jl` checks this for both stores, and `test_computations.jl` for a
+receives. `native_storage_tests.jl` checks this for both stores, and `computations_tests.jl` for a
 chain of computations whose functions change what they take and what they return.
 
 - **`MemoryCache` (`MemoryCache.jl`).** Wraps `KeyedValues{Tuple{Type,UInt64},Any}`, a hash table

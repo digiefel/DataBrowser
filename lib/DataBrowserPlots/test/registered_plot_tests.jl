@@ -1,3 +1,5 @@
+@testsetup module RegisteredPlotTests
+
 using Test, DataBrowserAPI, DataBrowserCore, DataBrowserPlots, Grafico, Makie
 
 # Two traces, each with its device in its metadata and its points as data.
@@ -40,7 +42,20 @@ DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestTrace}) = [ItemPlo
         foreach(d -> lines!(axis, d.y), data)
     end)]
 
-@testset "a plot of a type of item draws the data and the metadata of each item" begin
+struct PlotTestOther <: AbstractDataItem end
+struct PlotTestThird <: AbstractDataItem end
+shared_setup(data, metadata) = Figure()
+shared_draw(data, metadata, figure) = nothing
+DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestOther}) =
+    [ItemPlot("Traces", shared_setup, shared_draw), ItemPlot("Both", shared_setup, shared_draw)]
+DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestThird}) =
+    [ItemPlot("Both", shared_setup, shared_draw), ItemPlot("Traces", shared_setup, (data, metadata, figure) -> 1)]
+
+export @plot, Axis, DataBrowserCore, Figure, FixedItems, Grafico, Lines, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, figure, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
+
+end
+
+@testitem "a plot of a type of item draws the data and the metadata of each item" setup=[RegisteredPlotTests] begin
     traces = [PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "D2", [3.0, 4.0, 5.0])]
     project = PlotTestProject(PlotTestSource(traces))
     workspace = open_workspace(project; cache=false)
@@ -69,16 +84,7 @@ DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestTrace}) = [ItemPlo
     end
 end
 
-struct PlotTestOther <: AbstractDataItem end
-struct PlotTestThird <: AbstractDataItem end
-shared_setup(data, metadata) = Figure()
-shared_draw(data, metadata, figure) = nothing
-DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestOther}) =
-    [ItemPlot("Traces", shared_setup, shared_draw), ItemPlot("Both", shared_setup, shared_draw)]
-DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestThird}) =
-    [ItemPlot("Both", shared_setup, shared_draw), ItemPlot("Traces", shared_setup, (data, metadata, figure) -> 1)]
-
-@testset "items of several types take only the plots that every type shares" begin
+@testitem "items of several types take only the plots that every type shares" setup=[RegisteredPlotTests] begin
     project = PlotTestProject(PlotTestSource(PlotTestTrace[]))
     common(types...) = [plot.label for plot in DataBrowserPlots.common_plots(project, collect(types))]
     @test common(PlotTestOther) == ["Both", "Traces"]
@@ -87,7 +93,7 @@ DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestThird}) =
     @test common(PlotTestTrace, PlotTestThird) == String[]
 end
 
-@testset "register_plot! of DataBrowserRecipes gives the plots of a registration" begin
+@testitem "register_plot! of DataBrowserRecipes gives the plots of a registration" setup=[RegisteredPlotTests] begin
     import DataBrowserRecipes
     project = DataBrowserRecipes.define_project("registered plots"; sources=String[])
     DataBrowserRecipes.register_plot!(project, :iv; label="I–V", setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> nothing)

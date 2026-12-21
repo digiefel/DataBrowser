@@ -844,7 +844,7 @@ TODO(scale): a change of the tags takes the time of the number of items that hav
 function tell!(views::Views, workspace::Workspace)::Nothing
     told = Told()
     while true
-        wait(views.event)
+        taken = wait(views.event)
         (@atomic views.closed) && return nothing
         version, changed = changed_items!(told, workspace)
         inputs = declared_inputs(views, workspace)
@@ -855,6 +855,9 @@ function tell!(views::Views, workspace::Workspace)::Nothing
             closed = call_subscribers!(views)
             unshow!(views, workspace, version, told, inputs, moved, closed)
         end
+        ## A pass of the bookkeeper sees that this one ended, for `wait_workspace_idle!`.
+        handled!(views.event, taken)
+        wake_bookkeeper!(workspace)
     end
 end
 
@@ -901,6 +904,10 @@ function moved_inputs!(told::Told, workspace::Workspace, inputs, changed::Vector
     filter!(found -> haskey(inputs.every, found.first), followed)
     return moved
 end
+
+# The end of a task counted in `views.tasks`. The pass of `tell!` that it wakes then wakes the
+# bookkeeper, which sees the lower count.
+done_task!(views::Views) = (@atomic views.tasks -= 1; notify(views.event); nothing)
 
 # Give a new revision to each input that moved, to the output of each view that follows it, and to
 # the addresses that follow the whole workspace. Return whether a value that an input follows got a
@@ -954,6 +961,7 @@ function call_subscribers!(views::Views)::Set{String}
         for subscription in subscriptions
             (subscription.running || subscription.sent >= latest) && continue
             subscription.sent, subscription.running = latest, true
+            @atomic views.tasks += 1
             Threads.@spawn :interactive try
                 (@atomic subscription.closed) && return
                 if subscription.stamp_of !== nothing
@@ -973,7 +981,7 @@ function call_subscribers!(views::Views)::Set{String}
                 @error "A subscriber of '$address' failed" exception = (error, catch_backtrace())
             finally
                 @lock views.lock subscription.running = false
-                notify(views.event)
+                done_task!(views)
             end
         end
     end
@@ -1087,7 +1095,8 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
             kept = (; id=String(id), key=n, at, result=Ref{Any}(nothing), waiting=Set([String(address)]))
             pushfirst!(views.loaded, kept)
             ## Closing waits for the task, which reads the stores.
-            track_task!(workspace, Threads.@spawn begin
+            @atomic views.tasks += 1
+            track_task!(workspace, Threads.@spawn try
                 result = try
                     Some(only(materialize_items(workspace, [kept.id])))
                 catch error
@@ -1097,7 +1106,8 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
                     kept.result[] = result
                     foreach(x -> views.revisions[x] = get(views.revisions, x, 0) + 1, kept.waiting)
                 end
-                notify(views.event)
+            finally
+                done_task!(views)
             end)
             return nothing
         end
@@ -1401,7 +1411,7 @@ const FIXED_ADDRESSES = ("views", "viewtypes", "layout", "config", "status", "ty
 
 function read_address(workspace::Workspace, ::Val{:views}; range=nothing, columns=nothing, _...)
     views = workspace.views
-    total, declared, from = @lock views.lock let declared = [x => views.views[x] for x in views.order]
+    total, declared, from = @lock views.lock let declared = Pair{String,AbstractView}[x => views.views[x] for x in views.order]
         shown = declared[within(range, length(declared))]
         length(declared), shown, [label_from(views, x) for (x, _) in shown]
     end
@@ -2517,8 +2527,8 @@ end
 # the file keeps it as it is until a view with its id replaces it.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, nothing => ComputationKey[], Base.Event(true), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}())
+        Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing && return views

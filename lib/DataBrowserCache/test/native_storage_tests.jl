@@ -1,3 +1,5 @@
+@testsetup module StorageTests
+
 using Test, DataBrowserCache
 import DataBrowserAPI as API
 
@@ -14,7 +16,7 @@ API.reconstruct(::Type{TableItem}, id::AbstractString, data, metadata::Dict) =
 
 struct TextItem <: API.AbstractDataItem
     id::String
-    text::String
+    text::Any
     metadata::Dict
 end
 API.id(item::TextItem) = item.id
@@ -24,7 +26,39 @@ API.reconstruct(::Type{TextItem}, id::AbstractString, text, metadata::Dict) =
     TextItem(id, text, metadata)
 table(id, values) = TableItem(id, (x=values,), Dict{Symbol,Any}())
 
-@testset "native memory storage" begin
+# A module whose name is not an identifier, as the ones that a notebook or a test runner makes.
+const NOTEBOOK = Core.eval(Main, :(module $(Symbol("##notebook#1")) struct Point; x::Int; y::Int; end end))
+
+mutable struct Counter <: API.AbstractDataItem
+    id::String
+    n::Int
+end
+API.id(item::Counter) = item.id
+API.data(item::Counter) = item.n
+API.metadata(::Counter) = Dict{Symbol,Any}()
+API.reconstruct(::Type{Counter}, id::AbstractString, n, ::Dict) = Counter(id, n)
+
+mutable struct Box
+    values::Vector{Vector{Float64}}
+    note::Any
+end
+struct Holder
+    box::Box
+    table::NamedTuple
+    lookup::Dict{Symbol,Any}
+end
+
+mutable struct Node
+    name::String
+    parent::Union{Nothing,Node}
+    children::Vector{Node}
+end
+
+export API, Box, Counter, Holder, NOTEBOOK, Node, TableItem, TextItem, table
+
+end
+
+@testitem "native memory storage" setup=[StorageTests] begin
     store = MemoryCache()
     write(store, 1, table("one", zeros(1000)))
     @test read(store, TableItem, 1).data.x == zeros(1000)
@@ -45,7 +79,7 @@ table(id, values) = TableItem(id, (x=values,), Dict{Symbol,Any}())
     @test copied !== itself && copied[:itself] === copied
 end
 
-@testset "the memory cache drops first what no job needs, then what is quick to compute, then what was used longest ago" begin
+@testitem "the memory cache drops first what no job needs, then what is quick to compute, then what was used longest ago" setup=[StorageTests] begin
     cache = MemoryCache()
     for key in 1:4
         write(cache, key, table("slow", [1.0]))
@@ -62,7 +96,7 @@ end
     @test kept(TextItem) == [1] && kept(TableItem) == [1, 3, 4]
 end
 
-@testset "DuckDB storage keeps values after closing" begin
+@testitem "DuckDB storage keeps values after closing" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
         store = DuckDBStore(path)
@@ -85,7 +119,19 @@ end
     end
 end
 
-@testset "a DuckDB store writes the changes of one key in their order" begin
+@testitem "a DuckDB store reads back the data of a type from a module whose name is not an identifier" setup=[StorageTests] begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        write(store, 1, TextItem("point", NOTEBOOK.Point(1, 2), Dict()))
+        close(store)
+        store = DuckDBStore(path)
+        @test read(store, TextItem, 1).text == NOTEBOOK.Point(1, 2)
+        close(store)
+    end
+end
+
+@testitem "a DuckDB store writes the changes of one key in their order" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
         # With a small memory limit, a value of 1 MiB fills the queue of the store, so its write
@@ -107,7 +153,7 @@ end
     end
 end
 
-@testset "a DuckDB store keeps what it wrote before a large value" begin
+@testitem "a DuckDB store keeps what it wrote before a large value" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
         store = DuckDBStore(path)
@@ -128,7 +174,7 @@ end
     end
 end
 
-@testset "a reopened DuckDB store replaces, deletes and prunes values that it did not read" begin
+@testitem "a reopened DuckDB store replaces, deletes and prunes values that it did not read" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
         item(id, x) = TableItem(id, (x=[x],), Dict{Symbol,Any}(:x => x))
@@ -162,16 +208,7 @@ end
     end
 end
 
-mutable struct Counter <: API.AbstractDataItem
-    id::String
-    n::Int
-end
-API.id(item::Counter) = item.id
-API.data(item::Counter) = item.n
-API.metadata(::Counter) = Dict{Symbol,Any}()
-API.reconstruct(::Type{Counter}, id::AbstractString, n, ::Dict) = Counter(id, n)
-
-@testset "a value never changes once it is in a store" begin
+@testitem "a value never changes once it is in a store" setup=[StorageTests] begin
     mktempdir() do dir
         for store in (MemoryCache(), DuckDBStore(joinpath(dir, "values.duckdb")))
             # Changing a value after `write` leaves the stored value as it was written.
@@ -196,16 +233,7 @@ API.reconstruct(::Type{Counter}, id::AbstractString, n, ::Dict) = Counter(id, n)
     end
 end
 
-mutable struct Box
-    values::Vector{Vector{Float64}}
-    note::Any
-end
-struct Holder
-    box::Box
-    table::NamedTuple
-    lookup::Dict{Symbol,Any}
-end
-@testset "safe_copy copies everything that can change, and nothing else" begin
+@testitem "safe_copy copies everything that can change, and nothing else" setup=[StorageTests] begin
     import DataBrowserCache: safe_copy
     original = Holder(Box([[1.0], [2.0]], Dict(:a => [3])), (x=[4.0], name="t"), Dict{Symbol,Any}(:v => [5]))
     copied = safe_copy(original)
@@ -231,12 +259,7 @@ end
     @test safe_copy(keyed)[[1]] == "one"
 end
 
-mutable struct Node
-    name::String
-    parent::Union{Nothing,Node}
-    children::Vector{Node}
-end
-@testset "safe_copy and byte_size take a value that refers to itself, and a Regex" begin
+@testitem "safe_copy and byte_size take a value that refers to itself, and a Regex" setup=[StorageTests] begin
     import DataBrowserCache: safe_copy, byte_size
     root = Node("root", nothing, Node[])
     push!(root.children, Node("leaf", root, Node[]))
@@ -252,7 +275,7 @@ end
     @test occursin(pattern, "xaab") && byte_size(pattern) > 0
 end
 
-@testset "a DuckDB store reads on several tasks at once" begin
+@testitem "a DuckDB store reads on several tasks at once" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
         store = DuckDBStore(path)
@@ -266,7 +289,7 @@ end
     end
 end
 
-@testset "a ring takes the values of many tasks in their order" begin
+@testitem "a ring takes the values of many tasks in their order" setup=[StorageTests] begin
     ring = DataBrowserCache.Ring{Tuple{Int,Int}}(8)
     # Four tasks put 10,000 values each into a ring of 8 places, so they wait for room most of the time.
     taken = Tuple{Int,Int}[]
@@ -283,7 +306,7 @@ end
     @test_throws InvalidStateException put!(ring, (0, 0))
 end
 
-@testset "a ring gives every value of a put! that returned, also while it closes" begin
+@testitem "a ring gives every value of a put! that returned, also while it closes" setup=[StorageTests] begin
     # A `put!` that claims its place just before `close` fills it after: one round in many.
     lost = 0
     for _ in 1:200
@@ -311,7 +334,7 @@ end
     @test lost == 0
 end
 
-@testset "a DuckDB store reads at once what tasks write and delete" begin
+@testitem "a DuckDB store reads at once what tasks write and delete" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
         store = DuckDBStore(path)
@@ -334,7 +357,7 @@ end
     end
 end
 
-@testset "a DuckDB store keeps a value computed again when a slower read found the old copy unreadable" begin
+@testitem "a DuckDB store keeps a value computed again when a slower read found the old copy unreadable" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
         store = DuckDBStore(path)
@@ -365,7 +388,7 @@ end
     end
 end
 
-@testset "a DuckDB store deletes the data of a value that it deletes while a read looks the value up" begin
+@testitem "a DuckDB store deletes the data of a value that it deletes while a read looks the value up" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
         store = DuckDBStore(path)

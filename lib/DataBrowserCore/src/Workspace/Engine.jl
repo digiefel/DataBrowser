@@ -36,8 +36,14 @@
 # `process` on the values that the project makes [`eager`](@ref).
 #
 # Each worker also has a lowest priority that it accepts: `INTERACTIVE` for the first worker, 1 for
-# the others. So what a person selects starts at once, whatever background calls run. A single worker
-# accepts any job.
+# the others. The first worker runs on Julia's interactive thread, with the bookkeeper, where no
+# background call runs, so what a person selects starts at once, whatever background calls run.
+#
+# The other workers run background calls on the threads for project code, `WORKERS_PER_THREAD` for
+# each thread. Julia never interrupts a task, so a worker gets a thread only when a call on it waits
+# or ends: while a background call waits, for a slow network drive or for another computation,
+# another worker runs the next job on its thread. When every background worker runs a call that
+# waits, the other background work waits too.
 #
 # ```text
 #   worker 1, from INTERACTIVE           ▐ what a person selected ▌
@@ -69,15 +75,22 @@
 # TODO: a store that saves more slowly than the workers compute, as a `DuckDBStore` with large
 # tables, holds up the workers, also those that could run the jobs of what a window shows.
 #
-# When a job of a worker runs for more than `REVOKE_SECONDS`, the bookkeeper takes back the jobs
-# that wait behind it and gives them to another worker, so that a long computation holds up no
-# other one: a computation that waits for another one, as a visualizer that reads items, finds it run
-# by another worker.
+# A worker that has no job left *steals* one: it takes a job that waits in the queue of another
+# worker, as the schedulers of Go, Tokio and Rayon do. So a long computation holds up no other one:
+# the jobs behind it go to the workers that are free. The bookkeeper fills the queue of one worker
+# at a time, and wakes one more worker to steal while a queue has jobs waiting; that worker wakes the
+# next when it finds a job. So a few long calls run on every worker, and many short calls run on as
+# many workers as they keep busy, while the others sleep.
+#
+# ```text
+#   worker 2   ▐ process 1 ───────▌▐ process 3 ───────▌
+#   worker 3     ▐ steals process 2 ───────▌▐ steals process 4 ───────▌
+# ```
 
 # The jobs in the queue of a worker, at most.
 const DEPTH = 32
-# How long a job runs before the bookkeeper gives the jobs that wait behind it to another worker.
-const REVOKE_SECONDS = 0.05
+# The background workers for each thread that runs project code.
+const WORKERS_PER_THREAD = 4
 # How long a task that finds no work looks again before it sleeps.
 const SPIN_NS = 50_000
 # The longest time that the bookkeeper keeps the interactive thread while it has work (see `bookkeep!`).
@@ -113,8 +126,22 @@ end
 # The values that the queue `outs` of a worker holds.
 const OUTS = 4096
 # The states of a job in the queue of a worker: waiting, taken by the worker, taken back by the
-# bookkeeper.
-const QUEUED, CLAIMED, REVOKED = 0x00, 0x01, 0x02
+# bookkeeper, taken by another worker.
+const QUEUED, CLAIMED, REVOKED, STOLEN = 0x00, 0x01, 0x02, 0x03
+
+# The claim of the job at `position` in the queue of a worker, in the state `state`. A claim holds the
+# position, so that a worker that steals the job of a slot that has meanwhile been given another job
+# finds another claim there, and takes nothing.
+claim(position::Int, state::UInt8)::UInt64 = UInt64(position) << 2 | state
+# The claim of a slot that has held no job yet, which no position matches.
+const NO_CLAIM = typemax(UInt64)
+function no_claims(n::Int)::AtomicMemory{UInt64}
+    claims = AtomicMemory{UInt64}(undef, n)
+    for i in 1:n
+        @atomic claims[i] = NO_CLAIM
+    end
+    return claims
+end
 
 # ## The queues
 
@@ -206,18 +233,20 @@ end
 """
     start_workers!(workspace)
 
-Start the bookkeeper and the workers of the workspace: one worker for each Julia thread that runs
-project code, and at least one. With two or more, the first accepts only `INTERACTIVE` jobs. The bookkeeper runs on the interactive thread when Julia has one,
-where no project code runs, so that a long job never holds up the results of the others.
+Start the bookkeeper and the workers of the workspace: one worker that accepts only `INTERACTIVE`
+jobs, and `WORKERS_PER_THREAD` background workers for each Julia thread that runs project code. The
+bookkeeper and the first worker run on the interactive thread when Julia has one, where no
+background call runs, so that a long background job never holds up what a person selects or the
+results of the others.
 """
 function start_workers!(workspace::Workspace)::Nothing
     interactive = Threads.nthreads(:interactive) > 0
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
-    count = max(1, Threads.nthreads(:default) - !interactive)
-    for n in 1:count
-        worker = new_worker(n == 1 && count > 1 ? INTERACTIVE : 0x01)
-        worker.task = Threads.@spawn work!(workspace, worker)
-        push!(workspace.workers, worker)
+    pool = interactive ? :interactive : :default
+    ## A worker that runs looks for jobs in the queues of the others, so the list is complete first.
+    append!(workspace.workers, [new_worker(n == 0 ? INTERACTIVE : 0x01) for n in 0:WORKERS_PER_THREAD * Threads.nthreads(:default)])
+    for (n, worker) in enumerate(workspace.workers)
+        worker.task = n == 1 ? Threads.@spawn(pool, work!(workspace, worker)) : Threads.@spawn(work!(workspace, worker))
     end
     @atomic workspace.stopping = false
     workspace.failure = nothing
@@ -245,7 +274,7 @@ end
 # A worker that accepts jobs of the priority `lowest` or a higher one, with empty queues.
 new_worker(lowest::UInt8)::Worker =
     Worker(lowest, 0, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
-        Base.Event(true), false, false, 0, 0, NO_JOB, AtomicMemory{UInt8}(undef, 2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
+        Base.Event(true), false, false, 0, 0, NO_JOB, no_claims(2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
 
 # Wake a task that sleeps, or that is about to: the fence orders the push of a job before the read
 # of `sleeping`, as the sleeping task orders the write of `sleeping` before its last look.
@@ -278,32 +307,98 @@ function work!(workspace::Workspace, worker::Worker)::Nothing
         ## plot, run between two jobs, every 10 ms at most.
         time_ns() - yielded >= 10_000_000 && (yield(); yielded = time_ns())
         (@atomic worker.stop) && return nothing
-        found = trypop!(worker.jobs, NO_JOB)
-        if found === nothing
-            now = time_ns()
-            idle == 0 && (idle = now)
-            now - idle < SPIN_NS && (yield(); continue)
-            @atomic worker.sleeping = true
-            Threads.atomic_fence()
-            isempty(worker.jobs) && !(@atomic worker.stop) && wait(worker.wake)
-            @atomic worker.sleeping = false
-            idle = UInt64(0)
-            continue
+        if isempty(worker.jobs)
+            job = steal!(workspace, worker)
+            if job === NO_JOB
+                now = time_ns()
+                idle == 0 && (idle = now)
+                now - idle < SPIN_NS && (yield(); continue)
+                ## The worker looks again once `sleeping` is set: a job given meanwhile wakes it.
+                @atomic worker.sleeping = true
+                Threads.atomic_fence()
+                if isempty(worker.jobs) && !(@atomic worker.stop)
+                    job = steal!(workspace, worker)
+                    job === NO_JOB && wait(worker.wake)
+                end
+                @atomic worker.sleeping = false
+                idle = UInt64(0)
+                job === NO_JOB && continue
+            end
+        else
+            job = take_job!(worker)
+            job === NO_JOB && continue
         end
         idle = UInt64(0)
-        job, slot = found
-        (@atomicreplace worker.claims[slot] QUEUED => CLAIMED).success || continue
         started = time_ns()
         @atomic worker.started = started
         ## The latest world, so that a job runs the code defined after the worker started. The job
         ## goes in the worker, since an argument of `invokelatest` would be allocated on the heap.
-        ## Fewer than `DEPTH` jobs of the worker are out, so its queue of jobs given back has room.
+        ## The queue of jobs given back has room: at most `DEPTH` jobs of the worker are out, and it
+        ## steals only while the queue is at most half full.
         worker.job = job
         Base.invokelatest(run!, workspace, worker) == 0 && error("The queue of a worker is full")
         @atomic :monotonic worker.busy += time_ns() - started
         @atomic worker.started = UInt64(0)
         wake_bookkeeper!(workspace)
     end
+end
+
+# The next job of the queue of `worker`, which leaves the queue, or `NO_JOB` when the bookkeeper took
+# it back or another worker stole it. The worker claims the job before the slot is emptied, so that a
+# worker that steals reads the slot only while it still holds the job.
+function take_job!(worker::Worker)::Job
+    ring = worker.jobs
+    position = @atomic :monotonic ring.tail.value
+    slot = (position & ring.mask) + 1
+    job = @inbounds ring.buffer[slot]
+    taken = (@atomicreplace worker.claims[slot] claim(position, QUEUED) => claim(position, CLAIMED)).success
+    @inbounds ring.buffer[slot] = NO_JOB
+    @atomic :release ring.tail.value = position + 1
+    return taken ? job : NO_JOB
+end
+
+"""
+    steal!(workspace, worker) -> Job
+
+Take a job that waits in the queue of another worker, the one that waited longest, or `NO_JOB`. When it
+finds one, it wakes another worker that sleeps, which looks for the next. The first worker of two or
+more, which runs only what a person asks for, steals nothing; and a worker whose queue of jobs given
+back is half full steals nothing either, until the bookkeeper empties it.
+"""
+function steal!(workspace::Workspace, worker::Worker)::Job
+    workers = workspace.workers
+    worker.lowest == INTERACTIVE && length(workers) > 1 && return NO_JOB
+    done = worker.done
+    (@atomic :monotonic done.head.value) - (@atomic :acquire done.tail.value) > (done.mask + 1) ÷ 2 && return NO_JOB
+    job = NO_JOB
+    for other in workers
+        other === worker && continue
+        ring = other.jobs
+        head = @atomic :acquire ring.head.value
+        for position in (@atomic :acquire ring.tail.value):head-1
+            slot = (position & ring.mask) + 1
+            (@atomic other.claims[slot]) == claim(position, QUEUED) || continue
+            found = @inbounds ring.buffer[slot]
+            if (@atomicreplace other.claims[slot] claim(position, QUEUED) => claim(position, STOLEN)).success
+                job = found
+                break
+            end
+        end
+        job === NO_JOB || break
+    end
+    job === NO_JOB || wake_thief!(workspace)
+    return job
+end
+
+# Wake one worker that sleeps and may steal.
+function wake_thief!(workspace::Workspace)::Nothing
+    for worker in workspace.workers
+        worker.lowest == INTERACTIVE && length(workspace.workers) > 1 && continue
+        (@atomic :monotonic worker.sleeping) || continue
+        wake!(worker)
+        return nothing
+    end
+    return nothing
 end
 
 # Run the job of the worker and give its end back to the bookkeeper, in the queue `done` of the
@@ -496,9 +591,8 @@ function bookkeep!(workspace::Workspace)::Nothing
             Threads.atomic_fence()
             if all(worker -> isempty(worker.done), workspace.workers) && isempty(workspace.inbox) && !(@atomic workspace.stopping)
                 release_memory!(workspace)
-                ## Items that changed are published after `PUBLISH_INTERVAL`, and a job that waits behind
-                ## a long one goes to another worker after `REVOKE_SECONDS`.
-                delay = !isempty(workspace.changed) ? PUBLISH_INTERVAL : any(worker -> worker.out > 1, workspace.workers) ? REVOKE_SECONDS : 0.0
+                ## Items that changed are published after `PUBLISH_INTERVAL`.
+                delay = !isempty(workspace.changed) ? PUBLISH_INTERVAL : 0.0
                 timer = delay > 0 ? Timer(_ -> notify(workspace.wake), delay) : nothing
                 wait(workspace.wake)
                 timer === nothing || close(timer)
@@ -566,9 +660,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     for worker in workspace.workers
         while (found = trypop!(worker.done, NO_DONE)) !== nothing
             done = first(found)
-            worker.out -= 1
-            ## The jobs taken back left `sent`, so this is the first one.
-            popfirst!(worker.sent)
+            given_back!(workspace, worker, done.job)
             apply_done!(workspace, worker, done, reports)
             busy = true
         end
@@ -580,12 +672,10 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
         busy |= revoke!(workspace)
         for worker in workspace.workers
             given = false
-            started = @atomic worker.started
-            ## A worker whose job runs for long, or waits for other results, gets no other job.
-            started != 0 && time_ns() - started > REVOKE_SECONDS * 1e9 && continue
+            ## A worker whose job waits for other results gets no other job.
             (@atomic worker.waiting) > 0 && continue
             ## A worker that ran every job of its queue keeps up: the next workers get jobs only
-            ## while the ones before them do not, and the others sleep.
+            ## while the ones before them do not, and the others steal the jobs that wait.
             drained = isempty(worker.jobs)
             while worker.out < DEPTH
                 job = next_job!(workspace, reports, worker.lowest)
@@ -598,13 +688,15 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
                     push!(workspace.prepared, job)
                     break
                 end
-                @atomic worker.claims[slot] = QUEUED
+                @atomic worker.claims[slot] = claim(head, QUEUED)
                 trypush!(ring, job)
-                push!(worker.sent, (slot, job))
+                push!(worker.sent, (head, job))
                 worker.out += 1
                 given = true
             end
             given && (wake!(worker); busy = true)
+            ## A job waits behind the one that runs: another worker may steal it.
+            worker.out > 1 && wake_thief!(workspace)
             drained && worker.lowest < INTERACTIVE && break
         end
         ## A computation that failed as it started is followed in the next pass.
@@ -621,6 +713,19 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     foreach(report -> DataBrowserAPI.report_error(report...), reports)
     record_pass!(workspace, busy)
     return busy
+end
+
+# Count `job`, which `worker` gave back, as no longer out: in the queue of `worker`, or of the worker
+# that it was stolen from.
+function given_back!(workspace::Workspace, worker::Worker, job::Job)::Nothing
+    for owner in Iterators.flatten(((worker,), workspace.workers))
+        i = findfirst(sent -> last(sent) === job, owner.sent)
+        i === nothing && continue
+        deleteat!(owner.sent, i)
+        owner.out -= 1
+        return nothing
+    end
+    return nothing
 end
 
 # The priority of a job.
@@ -646,17 +751,14 @@ function next_job!(workspace::Workspace, reports::Vector{Any}, lowest::UInt8)::J
     end
 end
 
-# Take back the jobs that wait behind a job that runs for longer than `REVOKE_SECONDS`, to give
-# them to another worker. When an `INTERACTIVE` job came, take back all jobs of lower priority that
-# wait, so that none runs before it. A worker skips a job taken back.
+# When an `INTERACTIVE` job came, take back all jobs of lower priority that wait, so that none runs
+# before it. A worker skips a job taken back.
 function revoke!(workspace::Workspace)::Bool
-    revoked, rush = false, workspace.catalog.queue.rush
+    workspace.catalog.queue.rush || return false
     workspace.catalog.queue.rush = false
+    revoked = false
     for worker in workspace.workers
-        started = @atomic worker.started
-        stuck = started != 0 && worker.out > 1 && time_ns() - started > REVOKE_SECONDS * 1e9
-        stuck || rush || continue
-        revoked |= take_back!(workspace, worker; all=stuck)
+        revoked |= take_back!(workspace, worker; all=false)
     end
     return revoked
 end
@@ -665,9 +767,10 @@ end
 # than `INTERACTIVE`. Return whether it took any.
 function take_back!(workspace::Workspace, worker::Worker; all::Bool=true)::Bool
     revoked = false
-    filter!(worker.sent) do (slot, job)
+    filter!(worker.sent) do (position, job)
         all || priority(workspace, job) < INTERACTIVE || return true
-        (@atomicreplace worker.claims[slot] QUEUED => REVOKED).success || return true
+        slot = (position & worker.jobs.mask) + 1
+        (@atomicreplace worker.claims[slot] claim(position, QUEUED) => claim(position, REVOKED)).success || return true
         pushfirst!(workspace.prepared, job)
         worker.out -= 1
         revoked = true
@@ -699,8 +802,7 @@ back to the others when its wait starts (see [`waiting!`](@ref)).
 function nested_job!(workspace::Workspace, worker::Worker)::Job
     reports = Any[]
     while (found = trypop!(worker.done, NO_DONE)) !== nothing
-        worker.out -= 1
-        popfirst!(worker.sent)
+        given_back!(workspace, worker, first(found).job)
         apply_done!(workspace, worker, first(found), reports)
     end
     propagate!(workspace)
@@ -790,6 +892,7 @@ function relieve_memory!(workspace::Workspace)::Nothing
         @error "The workspace could not drop values from memory" exception=(error, catch_backtrace())
     finally
         @atomic workspace.dropping = false
+        wake_bookkeeper!(workspace)
     end)
     return nothing
 end
@@ -824,7 +927,8 @@ end
 function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     items = workspace.items
     quiet = !busy && workspace.running == 0 && isempty(workspace.catalog.queue) && isempty(workspace.forgotten) &&
-        (@atomic workspace.deleting) == 0 && sources_listed(workspace) && (@atomic items.checked)
+        (@atomic workspace.deleting) == 0 && !(@atomic workspace.dropping) && sources_listed(workspace) &&
+        (@atomic items.checked) && handled(workspace.views.event) && (@atomic workspace.views.tasks) == 0
     ## Without a reader that waits, a pass takes no lock.
     (quiet || busy) || return nothing
     @lock items.lock begin

@@ -1,3 +1,5 @@
+@testsetup module PlotEditorTests
+
 using Test, DataBrowserAPI, DataBrowserCore, DataBrowserPlots, Grafico, MsgPack, WgpuMakie
 
 # Two sweeps, each with its device in its metadata and its points as data. No plot is registered
@@ -69,7 +71,21 @@ function viewer_input(windows, message)
 end
 const windows_under_test = Ref{Any}()
 
-@testset "a plot built in the plot editor draws the items of its view, and its file keeps it" begin
+# The plot of the file of a new plot, read in a workspace that is closed and no longer used.
+function plot_of_closed_workspace(folder::AbstractString)::Grafico.Graphic
+    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), folder); cache=false)
+    mkpath(joinpath(folder, "plots"))
+    write(joinpath(folder, "plots", "a.jl"), "@plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end\n")
+    plot = DataBrowserPlots.read_plot_file(workspace, "plots/a.jl")
+    close_workspace!(workspace)
+    return plot
+end
+
+export @plot, DataBrowserCore, EditorTestProject, EditorTestSource, EditorTestSweep, Grafico, Graphic, Lines, OUTPUT, Selection, close_workspace!, data, editor_command, editor_messages, editor_visible_becomes, figure, height, id, items, mapping, open_workspace, plot_of_closed_workspace, subscribe, text, viewer_input, views, visual, visualize!, wait_workspace_idle!, width, windows_under_test
+
+end
+
+@testitem "a plot built in the plot editor draws the items of its view, and its file keeps it" setup=[PlotEditorTests] begin
     sweeps = [EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0]), EditorTestSweep("b", "D2", [0.0, 1.0, 2.0], [3.0, 4.0, 5.0])]
     project = EditorTestProject(EditorTestSource(sweeps), mktempdir())
     workspace = open_workspace(project; cache=false)
@@ -118,7 +134,9 @@ const windows_under_test = Ref{Any}()
         editor_command(Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "y", "value_expr" => ":data.y"))
         editor_command(Dict("cmd" => "add_layer", "plottype_expr" => "Scatter"))
         ## The first edit writes the code to a new file.
-        @test timedwait(() -> file() == "plots/plot.jl" && occursin("visual(Scatter)", code()), 60) === :ok
+        ## The code names the plot type as `repr` does in the module `Main`: `Scatter` when `Main`
+        ## has `using Makie`, else `Makie.Scatter`.
+        @test timedwait(() -> file() == "plots/plot.jl" && occursin(r"visual\((Makie\.)?Scatter\)", code()), 60) === :ok
         @test DataBrowserPlots.read_plot_file(workspace, file()) isa Grafico.Graphic
         @test occursin("mapping(x = :data.x, y = :data.y)", code())
         sleep(1)
@@ -162,24 +180,14 @@ const windows_under_test = Ref{Any}()
     end
 end
 
-@testset "only a plot that its code gives again is saved as a file" begin
+@testitem "only a plot that its code gives again is saved as a file" setup=[PlotEditorTests] begin
     @test DataBrowserPlots.faithful_code(@plot mapping(:data.V, :data.I) * visual(Lines)) isa String
     # A table made outside `@plot` prints as a comment, so its code gives another plot.
     table = (; x=[1, 2], y=[3, 4])
     @test DataBrowserPlots.faithful_code(@plot data(table) * mapping(:x, :y) * visual(Lines)) === nothing
 end
 
-# The plot of the file of a new plot, read in a workspace that is closed and no longer used.
-function plot_of_closed_workspace(folder::AbstractString)::Grafico.Graphic
-    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), folder); cache=false)
-    mkpath(joinpath(folder, "plots"))
-    write(joinpath(folder, "plots", "a.jl"), "@plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end\n")
-    plot = DataBrowserPlots.read_plot_file(workspace, "plots/a.jl")
-    close_workspace!(workspace)
-    return plot
-end
-
-@testset "a closed workspace takes the plots of its files with it" begin
+@testitem "a closed workspace takes the plots of its files with it" setup=[PlotEditorTests] begin
     kept = length(DataBrowserPlots.PLOT_FILES)
     @test plot_of_closed_workspace(mktempdir()) isa Grafico.Graphic
     GC.gc(true)

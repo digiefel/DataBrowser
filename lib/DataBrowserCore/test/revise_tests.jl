@@ -1,4 +1,4 @@
-module SavedCodeTests
+@testsetup module SavedCodeTests
 
 using Test, Revise, DataBrowserCore, DataBrowserRecipes
 import DataBrowserAPI as API
@@ -11,7 +11,11 @@ API.label(source::Union{Source,SourceItem}) = API.id(source)
 API.watch_source(::Source, on_change; cancel_token) = on_change(API.SourceChanges([SourceItem()]; complete=true))
 API.fingerprint(::SourceItem) = 1
 
-@testset "saved process edits update registered results while the REPL is idle" begin
+export API, Revise, Source, SourceItem, define_project, register_item!
+
+end
+
+@testitem "saved process edits update registered results while the REPL is idle" setup=[SavedCodeTests] begin
     mktempdir() do root
         path = joinpath(root, "process.jl")
         write(path, "saved_process(data) = (x=data.x .* 2,)\n")
@@ -44,6 +48,4 @@ API.fingerprint(::SourceItem) = 1
             close_workspace!(workspace)
         end
     end
-end
-
 end

@@ -49,6 +49,10 @@ or in memory when `path` is `nothing`, for [`query`](@ref) and for any DuckDB to
   after `-` when it does not;
 - `items`: a view with one row for each item, with the columns `id` and `label`, and one column for
   each metadata name other than `id` and `label`, from the row of `item_values` of the item;
+- `items_at(placed)`: the rows of `items` of the items at the positions in the column `_position`
+  of the table named `placed`, as `items_at('_placed')`. DuckDB joins the two tables of `items`
+  for each item before it filters, so a query that needs a few items reads them much faster
+  from `items_at`: 1,000 of 1 million items in 33 ms, against 250 ms through `items`;
 - `members`: one row for each member of each group, with the columns `group_id` and `member_id`, and
   `nearest`, which is false when another group of the member is in the group too, as the group of a
   source that holds the folder of a file, and the file;
@@ -129,7 +133,7 @@ function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractStrin
     known = _read_columns(writer, schema, "item_values")
     ## A query names the tables without their schema.
     foreach(connection -> _run(connection, "USE $quoted"), (writer, reader))
-    _run(writer, _items_view_sql(known))
+    foreach(sql -> _run(writer, sql), _items_view_sql(known))
     return ItemDatabase(database, writer, reader, ReentrantLock(), known, kept, stamp,
         kept ? last.generation : -1, kept ? last.since : -1, recent)
 end
@@ -137,11 +141,16 @@ end
 # The metadata names that are columns of the tables themselves.
 const RESERVED_NAMES = (:position, :value, :label, :id)
 
-# The statement that makes the view `items`: the id and the label of each item, and one column for
-# each metadata name.
-_items_view_sql(known::Columns)::String = "CREATE OR REPLACE VIEW items AS SELECT s.id, coalesce(v.label, s.id) AS label" *
-    join(", v." * _quote_identifier(String(name)) for name in known.order) *
-    " FROM states s LEFT JOIN item_values v ON v.position = s.position AND v.value = coalesce(s.value, 0)"
+# The statements that make the view `items`, with the id and the label of each item and one column
+# for each metadata name, and the macro `items_at`, with the same columns for the items at some
+# positions only.
+function _items_view_sql(known::Columns)::Vector{String}
+    columns = "s.id, coalesce(v.label, s.id) AS label" * join(", v." * _quote_identifier(String(name)) for name in known.order)
+    joined(states, values) = "FROM $states s LEFT JOIN $values v ON v.position = s.position AND v.value = coalesce(s.value, 0)"
+    at(table) = "(FROM $table WHERE position IN (SELECT _position FROM query_table(placed)))"
+    return ["CREATE OR REPLACE VIEW items AS SELECT $columns $(joined("states", "item_values"))",
+        "CREATE OR REPLACE MACRO items_at(placed) AS TABLE SELECT $columns $(joined(at("states"), at("item_values")))"]
+end
 
 # Add to `item_values` a column for each metadata name of `values` that it has no column for, or
 # has with another type, in a transaction of its own, and make the view `items` again. A name whose
@@ -155,7 +164,7 @@ function _add_value_columns!(table::ItemDatabase, values, generation::Int)::Colu
         any(name -> haskey(found.columns, name), known.pending) && _run(connection, "UPDATE written SET since = $generation")
     end
     known = Columns(known.columns, known.typed, known.order, Symbol[])
-    _run(connection, _items_view_sql(known))
+    foreach(sql -> _run(connection, sql), _items_view_sql(known))
     @atomic table.columns = known
     return known
 end
@@ -278,9 +287,10 @@ function read_values(table::ItemDatabase, positions::AbstractVector{<:Integer}, 
             result = _execute_on_duckdb_threads(connection, "SELECT v.position, v.label" *
                 join(", v." * _quote_identifier(String(column)) for column in known.order) *
                 " FROM item_values v JOIN _keys k ON v.position = k.position AND v.value = k.value")
-            cells = try Tables.columntable(result) finally DBInterface.close!(result) end
+            cells = try _columns(result) finally DBInterface.close!(result) end
             (@atomic table.columns) === known || continue
-            for (position, label, dict) in zip(cells.position, cells.label, _metadata(cells, known))
+            positions = cells[:position]
+            for (position, label, dict) in zip(positions, cells[:label], _metadata(cells, length(positions), known))
                 found[Int(position)] = String(label) => dict
             end
             return found

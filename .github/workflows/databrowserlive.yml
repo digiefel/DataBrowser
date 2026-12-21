@@ -1,13 +1,13 @@
-# Test the desktop window, NativeWebViews, on macOS, Linux and Windows: open a window with the
-# system's web view on each, and compile the program with `juliac --trim=safe`, which fails if any
+# Test DataBrowserLive and its parts on macOS, Linux and Windows. First NativeWebViews: open a window
+# with the system's web view, and compile the program with `juliac --trim=safe`, which fails if any
 # function call is dynamic. Then compile the program DataBrowserLive, which holds the windows and the
 # terminals, the same way, and start it without a display. Last, test how messages travel
 # (RuntimeTransport) and the terminals alone, run by Julia and compiled.
-name: window
+name: DataBrowserLive
 
 on:
   push:
-    paths: ["lib/DataBrowserLive/**", "lib/RuntimeTransport/**", ".github/workflows/window.yml"]
+    paths: ["lib/DataBrowserLive/**", "lib/RuntimeTransport/**", ".github/workflows/databrowserlive.yml"]
   workflow_dispatch:
 
 jobs:
@@ -18,13 +18,13 @@ jobs:
         runner: [macos-latest, ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install WebKitGTK and a virtual display on Linux
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb
-      - uses: julia-actions/setup-julia@v2
+      - uses: julia-actions/setup-julia@v3
         with:
           version: "1.13"
       - name: Test
@@ -63,8 +63,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: julia-actions/setup-julia@v2
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
         with:
           version: "1.13"
       - name: Compile DataBrowserLive with juliac --trim=safe
@@ -93,14 +93,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: julia-actions/setup-julia@v2
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
         with:
           version: "1.13"
       - name: Test RuntimeTransport
         run: |
-          julia --startup-file=no --project=lib/RuntimeTransport/test -e 'using Pkg; Pkg.instantiate()'
-          julia --startup-file=no --project=lib/RuntimeTransport/test lib/RuntimeTransport/test/runtests.jl
+          julia --startup-file=no --project=lib/RuntimeTransport -e 'using Pkg; Pkg.test()'
       - name: Test TerminalServer
         run: |
           julia --startup-file=no --project=lib/DataBrowserLive/TerminalServer -e 'using Pkg; Pkg.instantiate()'

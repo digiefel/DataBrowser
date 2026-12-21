@@ -1,3 +1,5 @@
+@testsetup module ViewTests
+
 using Test
 import DataBrowserAPI, JSON
 using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, AbstractView, ViewInput, id
@@ -46,11 +48,53 @@ function DataBrowserAPI.label(view::ReadingView)
     return timedwait(() -> istaskdone(reading), 5) === :ok ? view.name : "waited for the workspace"
 end
 
-# The workspace keeps its views in `databrowser.toml`, in the folder of the active environment: a
-# temporary one for these tests.
-Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
+# The code of a view that others follow, which a test defines again.
+lots(wafers, picked) = (; lot=[DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])
 
-@testset "views: subscribe, read and write" begin
+# A view whose output runs code on the values of its inputs, for another view to follow.
+Base.@kwdef struct Lots <: AbstractView
+    wafers::ViewInput = ["item/w1", "item/w2"]
+    picked::ViewInput = "view/table/selection"
+end
+DataBrowserAPI.kind(::Type{Lots}) = :lots
+DataBrowserAPI.output(workspace::W.Workspace, view::Lots) = lots(workspace[view.wafers], W.items(workspace, view.picked))
+
+# A view whose code takes longer than the time between two changes of its input.
+Base.@kwdef struct SlowCount <: AbstractView
+    picked::ViewInput = "view/table/selection"
+end
+DataBrowserAPI.kind(::Type{SlowCount}) = :count
+DataBrowserAPI.output(workspace::W.Workspace, view::SlowCount) = (sleep(0.3); (; count=[length(W.items(workspace, view.picked))]))
+
+# A project whose `process` fails on `w2`, and runs without being asked.
+struct FlakyProject <: AbstractProject end
+DataBrowserAPI.project_name(::FlakyProject) = "flaky"
+DataBrowserAPI.sources(::FlakyProject) = [WafersSource()]
+DataBrowserAPI.read(::FlakyProject, ::WafersSource, file::WaferFile) = Wafer(file.name)
+DataBrowserAPI.eager(::FlakyProject, ::Wafer) = true
+DataBrowserAPI.process(::FlakyProject, wafer::Wafer) = wafer.name == "w2" ? error("w2 cracked") : MeasuredWafer(wafer.name)
+
+# The workspace keeps its views in `databrowser.toml`, in the folder of its project: a temporary one
+# for these tests.
+const FOLDER = mktempdir()
+DataBrowserAPI.project_folder(::Union{WafersProject,FlakyProject}) = FOLDER
+
+struct NotesProject <: AbstractProject
+    folder::String
+end
+DataBrowserAPI.project_name(::NotesProject) = "notes"
+DataBrowserAPI.project_folder(project::NotesProject) = project.folder
+DataBrowserAPI.sources(::NotesProject) = AbstractDataSource[]
+
+# A workspace keeps its catalog and its settings in the folder of the active environment. A test
+# that needs them of its own makes a temporary folder the active environment, then this one again.
+const ENVIRONMENT = Base.active_project()
+
+export ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, JSON, Lots, NotesProject, READ_WORKSPACE, ReadingView, SlowCount, W, WafersProject, id
+
+end
+
+@testitem "views: subscribe, read and write" setup=[ViewTests] begin
     workspace = W.open_workspace(WafersProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
@@ -150,11 +194,11 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         @test id(W.visualize!(workspace, W.MetadataTable(); id="other")) == "other"
     finally
         W.close_workspace!(workspace)
-        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"))
+        rm(joinpath(FOLDER, "databrowser.toml"))
     end
 end
 
-@testset "views: the files of the project" begin
+@testitem "views: the files of the project" setup=[ViewTests] begin
     workspace = W.open_workspace(WafersProject(); cache=false)
     try
         # A file that does not exist reads as an empty text, and a write makes it, with its folder.
@@ -168,7 +212,6 @@ end
         subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots/a.jl")
         first = take!(revisions)
         write(joinpath(workspace.folder, "plots", "a.jl"), "2 + 2\n")
-        @test timedwait(() -> isready(revisions), 10) === :ok
         @test take!(revisions) > first
         @test read(workspace, "file/plots/a.jl").text == "2 + 2\n"
         close(subscription)
@@ -177,7 +220,6 @@ end
         subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots//./a.jl")
         first = take!(revisions)
         write(joinpath(workspace.folder, "plots", "a.jl"), "3 + 3\n")
-        @test timedwait(() -> isready(revisions), 10) === :ok
         @test take!(revisions) > first
         @test read(workspace, "file/plots/./a.jl").text == "3 + 3\n"
         close(subscription)
@@ -198,7 +240,6 @@ end
         subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots/")
         first = take!(revisions)
         write(joinpath(workspace.folder, "plots", "c.jl"), "")
-        @test timedwait(() -> isready(revisions), 10) === :ok
         @test take!(revisions) > first
         @test read(workspace, "file/plots/").values == ["a.jl", "b.jl", "c.jl", "folder/"]
         close(subscription)
@@ -243,32 +284,12 @@ end
         @test labels()["reading"] == "Reading b" && read(workspace, "view/reading/label").text == "Reading b"
     finally
         W.close_workspace!(workspace)
-        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"))
-        rm(joinpath(dirname(Base.active_project()), "plots"); recursive=true)
+        rm(joinpath(FOLDER, "databrowser.toml"))
+        rm(joinpath(FOLDER, "plots"); recursive=true)
     end
 end
 
-# The code of a view that others follow, in a file that Revise tracks, so that a test can change it.
-const LOTS = joinpath(mktempdir(), "lots.jl")
-write(LOTS, "lots(wafers, picked) = (; lot=[DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])\n")
-W.Revise.includet(@__MODULE__, LOTS)
-
-# A view whose output runs code on the values of its inputs, for another view to follow.
-Base.@kwdef struct Lots <: AbstractView
-    wafers::ViewInput = ["item/w1", "item/w2"]
-    picked::ViewInput = "view/table/selection"
-end
-DataBrowserAPI.kind(::Type{Lots}) = :lots
-DataBrowserAPI.output(workspace::W.Workspace, view::Lots) = lots(workspace[view.wafers], W.items(workspace, view.picked))
-
-# A view whose code takes longer than the time between two changes of its input.
-Base.@kwdef struct SlowCount <: AbstractView
-    picked::ViewInput = "view/table/selection"
-end
-DataBrowserAPI.kind(::Type{SlowCount}) = :count
-DataBrowserAPI.output(workspace::W.Workspace, view::SlowCount) = (sleep(0.3); (; count=[length(W.items(workspace, view.picked))]))
-
-@testset "views: a chain of views, each with its own code" begin
+@testitem "views: a chain of views, each with its own code" setup=[ViewTests] begin
     workspace = W.open_workspace(WafersProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
@@ -314,30 +335,26 @@ DataBrowserAPI.output(workspace::W.Workspace, view::SlowCount) = (sleep(0.3); (;
         @test timedwait(() -> read(workspace, "view/slow/output").output == (; count=[40]), 20) === :ok
 
         # A change of the code of a view computes its output again.
-        write(LOTS, "lots(wafers, picked) = (; lot=[\"lot \" * DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])\n")
+        @eval ViewTests lots(wafers, picked) = (; lot=["lot " * DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])
+        Base.invokelatest(W.check_code!, workspace)
+        W.wait_workspace_idle!(workspace; timeout=20)
         @test timedwait(() -> read(workspace, "view/lots/output").output == (; lot=["lot Lw1"]), 20) === :ok
     finally
         W.close_workspace!(workspace)
-        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"))
+        rm(joinpath(FOLDER, "databrowser.toml"))
     end
 end
 
-# A project whose `process` fails on `w2`, and runs without being asked.
-struct FlakyProject <: AbstractProject end
-DataBrowserAPI.project_name(::FlakyProject) = "flaky"
-DataBrowserAPI.sources(::FlakyProject) = [WafersSource()]
-DataBrowserAPI.read(::FlakyProject, ::WafersSource, file::WaferFile) = Wafer(file.name)
-DataBrowserAPI.eager(::FlakyProject, ::Wafer) = true
-DataBrowserAPI.process(::FlakyProject, wafer::Wafer) = wafer.name == "w2" ? error("w2 cracked") : MeasuredWafer(wafer.name)
-
-@testset "views: the work by type, and the errors" begin
+@testitem "views: the work by type, and the errors" setup=[ViewTests] begin
     workspace = W.open_workspace(FlakyProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         # One row for each type that a computation takes: the source, its files and their items.
         types = read(workspace, "types").table
         rows = Dict(zip(types.type, zip(types.read, types.reads, types.processed, types.processes, types.failed, types.jobs)))
-        @test rows == Dict("WafersSource" => (1, 1, 0, 0, 0, 1), "WaferFile" => (2, 2, 0, 0, 0, 2), "Wafer" => (0, 0, 2, 2, 1, 2))
+        # A type shows with the path of its module from `Main`.
+        @test rows == Dict(chopprefix(string(ViewTests.WafersSource), "Main.") => (1, 1, 0, 0, 0, 1), chopprefix(string(ViewTests.WaferFile), "Main.") => (2, 2, 0, 0, 0, 2),
+            "Wafer" => (0, 0, 2, 2, 1, 2))
 
         errors = read(workspace, "errors"; range=1:1, columns=["id", "call", "summary"])
         @test errors.total == 1
@@ -349,7 +366,7 @@ DataBrowserAPI.process(::FlakyProject, wafer::Wafer) = wafer.name == "w2" ? erro
     end
 end
 
-@testset "views: a workspace that opens again has its views and their values" begin
+@testitem "views: a workspace that opens again has its views and their values" setup=[ViewTests] begin
     workspace = W.open_workspace(WafersProject(); cache=false)
     try
         W.visualize!(workspace, W.MetadataTable(; items="item/w2"); id="table", replace=true)
@@ -386,14 +403,7 @@ end
     end
 end
 
-struct NotesProject <: AbstractProject
-    folder::String
-end
-DataBrowserAPI.project_name(::NotesProject) = "notes"
-DataBrowserAPI.project_folder(project::NotesProject) = project.folder
-DataBrowserAPI.sources(::NotesProject) = AbstractDataSource[]
-
-@testset "views: a view type that a client describes" begin
+@testitem "views: a view type that a client describes" setup=[ViewTests] begin
     folder = mktempdir()
     workspace = W.open_workspace(NotesProject(folder); cache=false)
     try
