@@ -14,14 +14,21 @@
 # The REPL reads the keys and prints through pipes in place of a terminal device, as Julia's own
 # tests of the REPL do. While it evaluates an input, the standard output and error of the process
 # go to the REPL.
+#
+# The value of an input shows in the REPL that ran it, and so does what the input gives to `display`:
+#
+#     an input in the REPL `a`                      ──▶ the window of `a`
+#     an input in the REPL `b`                      ──▶ the window of `b`
+#     an input in the terminal where Julia started  ──▶ that terminal
+#
 # TODO: `stdout` is one for the whole process: while a REPL evaluates, what other tasks print also
 # goes there, and two REPLs that evaluate at once mix their output.
-# TODO: `display` shows a value in the REPL opened last, also for code that a REPL did not run.
 # TODO: `exit()` ends the process that serves the workspace.
 # TODO: Ctrl+C stops an evaluation only while it waits, such as in `sleep`, and not a loop that computes.
 
 import REPL
 import Logging
+using Base.ScopedValues: ScopedValue, @with
 import DataBrowserCore: request
 
 # The output that a REPL keeps; beyond it, the oldest half goes.
@@ -40,6 +47,31 @@ REPL.Terminals.hascolor(::PipeTerminal) = true
 # The client sends each key as the bytes that a terminal in raw mode sends.
 REPL.Terminals.raw!(::PipeTerminal, ::Bool) = true
 Base.displaysize(terminal::PipeTerminal) = terminal.size
+# `printstyled` prints colors only where the property `:color` is true, as the gray of the end of a
+# name that Tab completes.
+Base.get(::PipeTerminal, key::Symbol, default) = key === :color ? true : default
+
+# The REPL that runs the input that the current task evaluates, also in the tasks that the input
+# starts, or `nothing` outside the REPLs of the host.
+const EVALUATING = ScopedValue{Union{Nothing,REPL.LineEditREPL}}(nothing)
+
+# The display of the REPLs of the host, one for all of them in Julia's list of displays. It shows a
+# value in the REPL that runs the input. For other code it throws a `MethodError`, after which Julia
+# tries the next display of its list, such as the terminal where Julia started.
+struct REPLsDisplay <: AbstractDisplay end
+function Base.display(d::REPLsDisplay, x)
+    EVALUATING[] === nothing && throw(MethodError(display, (d, x)))
+    return display(REPL.REPLDisplay(EVALUATING[]), x)
+end
+function Base.display(d::REPLsDisplay, mime::MIME"text/plain", x)
+    EVALUATING[] === nothing && throw(MethodError(display, (d, mime, x)))
+    return display(REPL.REPLDisplay(EVALUATING[]), mime, x)
+end
+
+# What a REPL of the host shows the value of an input with: Julia's list of displays. A REPL without
+# a display of its own would add one to that list, which takes the values of every other REPL.
+struct ListedDisplays <: AbstractDisplay end
+Base.display(::ListedDisplays, x) = display(x)
 
 # One REPL. The output stays from one start to the next, and its positions keep increasing.
 mutable struct HostREPL
@@ -191,12 +223,16 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
         changed(repls, "repl/$id/output")
     end)
 
+    frontend = REPL.LineEditREPL(repl.terminal, true)
+    frontend.specialdisplay = ListedDisplays()
+    REPLsDisplay() in Base.Multimedia.displays || pushdisplay(REPLsDisplay())
+
     ## The backend evaluates on a thread of its own, so that the interactive thread keeps answering
     ## the clients. Its loop is the one of `REPL.start_repl_backend`, with the output going to the REPL.
     ## TODO: `REPL.eval_user_input` is internal to Julia's REPL.
     backend, output = repl.backend, printed.in
     logger = Logging.ConsoleLogger(IOContext(output, :color => true))
-    evaluating = Threads.@spawn :default begin
+    evaluating = @with EVALUATING => frontend Threads.@spawn :default begin
         backend.backend_task = current_task()
         while true
             task_local_storage()[:SOURCE_PATH] = nothing
@@ -227,7 +263,6 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
     ## The frontend reads the keys and draws the prompt. It ends with Ctrl+D, or when `repl.stop` closes the keys.
     errormonitor(@async begin
         try
-            frontend = REPL.LineEditREPL(repl.terminal, true)
             ## Pkg gives its mode to the REPL that the process started with only, so this REPL asks for it as Pkg does.
             ## TODO: `REPL.load_pkg` and `repl_init` are internal to Julia's REPL and to Pkg.
             frontend.interface = REPL.setup_interface(frontend)
