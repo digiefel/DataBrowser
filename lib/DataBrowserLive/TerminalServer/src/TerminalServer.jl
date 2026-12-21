@@ -627,7 +627,7 @@ function type!(terminal::Terminal, bytes::Vector{UInt8})
 end
 
 # Give `terminal` the size `rows` by `columns`.
-function resize!(server::Server, terminal::Terminal, rows::Int, columns::Int)
+function resize(server::Server, terminal::Terminal, rows::Int, columns::Int)
     @lock server.lock begin
         (rows, columns) == (terminal.rows, terminal.columns) && return nothing
         terminal.rows, terminal.columns = rows, columns
@@ -661,7 +661,7 @@ function attach(server::Server, id::String, arguments::Value)::Value
         shown, restored = hold(server, id, arguments)
         restored && shown.starts == 0 && show_output(shown, codeunits(BELOW_OLD_SCREEN))
         shown.attached = attached
-        resize!(server, shown, terminal_size(attached)...)
+        resize(server, shown, terminal_size(attached)...)
         run!(server, shown, process)
         if !isempty(outer)
             run_task(@noinline () -> pass_keys(server, shown, attached))
@@ -681,7 +681,7 @@ function pass_keys(server::Server, terminal::Terminal, attached::Attached)
         count == 0 && return nothing
         keys = String(bytes[1:count])
         attached.in_use = !endswith(keys, UNFOCUSED)
-        attached.in_use && resize!(server, terminal, terminal_size(attached)...)
+        attached.in_use && resize(server, terminal, terminal_size(attached)...)
         keys = replace(keys, FOCUSED => "", UNFOCUSED => "")
         isempty(keys) && continue
         try
@@ -696,7 +696,7 @@ end
 function follow_size(server::Server, terminal::Terminal, attached::Attached)
     while !attached.detached
         Reseau.IOPoll.sleep(0.2)
-        attached.in_use && !attached.detached && resize!(server, terminal, terminal_size(attached)...)
+        attached.in_use && !attached.detached && resize(server, terminal, terminal_size(attached)...)
     end
     return nothing
 end
@@ -731,7 +731,7 @@ function write_value(server::Server, address::String, value::Value)
         ## A page takes the size from the outer terminal.
         attached = terminal.attached
         attached === nothing || (attached.in_use = false)
-        resize!(server, terminal, integer(field(value, "rows"), terminal.rows), integer(field(value, "columns"), terminal.columns))
+        resize(server, terminal, integer(field(value, "rows"), terminal.rows), integer(field(value, "columns"), terminal.columns))
     else
         error(address * " cannot be written")
     end
