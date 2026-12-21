@@ -509,8 +509,7 @@ read from `catalog.value[x]` (the deepest version that already has a result):
 The engine schedules `MISSING` and `STALE` computations across three priority levels in
 `catalog.queue` (`PriorityQueue`), popped highest-priority first and LIFO within each level:
 
-1. `INTERACTIVE` (`0x03`): computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, a view loading item data (`loaded`), or a subscribed `Computed`
-   view input;
+1. `INTERACTIVE` (`0x03`): computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, a view loading item data (`loaded`), or the output of a view;
 2. `0x02`: all `READ` computations, including the read of the whole source;
 3. `0x01`: `PROCESS`, `GROUP`, and `MEMBER` computations that take an
    `eager` value, enabled once the initial source scan finishes.
@@ -1015,23 +1014,29 @@ byte size.
 
 ### Views and the runtime interface
 
-A view (`AbstractView`) is a Julia struct whose fields declare its `ViewInput` inputs (`SelectedItems`,
-`FixedItems`, `Link`, or `Computed`), its `SelectionOutput` and `ViewOutput` outputs, and
-its persisted state fields (such as `first` or `expanded`). `visualize!(workspace, view; id)` registers the view in
+A view (`AbstractView`) is a Julia struct whose fields declare its `ViewInput` inputs, which take
+the address of a value to follow, such as a selection or the output of another view, or a list of
+items to keep, its `SelectionOutput` and `ViewOutput` outputs, and
+its persisted state fields (such as `sort` or `expanded`). `visualize!(workspace, view; id)` registers the view in
 the workspace, which keeps it across sessions in `databrowser.toml` even while zero clients are
 connected ([Views](views.md)). `output(workspace, view)` returns what a view shows: each type of view that lists items
 has a method of it, which takes its items from one internal function, `page`.
 
-Every input, output, and state of a view has an *address*, a path string such as
-`view/metadata/input/items`, and an integer revision counter incremented on each change. Three
-functions access them: `subscribe(f, workspace, address)` runs `f(revision)` on the `:interactive`
-thread initially and whenever the revision advances (coalescing intermediate updates while `f`
-runs), `read(workspace, address; path, asked...)` returns a slice of the value (such as visible
-table rows, strided array ranges, or `path=[id, "data"]` for an item's payload, returning `missing`
-with `working=true` while an item computes or loads from its store and caching the 16 most recently
-loaded items in `views.loaded`), and `write!(workspace, address, value)` updates an output, a
-state, or `layout`. A background task (`tell!`) wakes on `Version` publishes, `Shared` updates, and
-`write!` calls, advancing only the inputs whose items or linked outputs changed.
+Every input, output, and state of a view has an *address*, a string such as
+`view/metadata/input/items`, and a revision that increases on each change. An address continues
+into its value, as the path of a file continues into a folder: `view/metadata/output/total` is one
+field of the output, and `item/{item}/data` is the data of an item. Three functions access them:
+`subscribe(f, workspace, address)` calls `f` whenever the value at the address changes, a piece of
+a value included; `read(workspace, address; asked...)` returns the part of the value that a window
+needs, and never waits for an item to compute or load; and `write!(workspace, address, value)`
+updates an output, a state, or `layout`. A background task (`tell!`) follows the workspace and the
+writes, and gives a new revision only to the values that changed.
+
+A data view (`AbstractDataView`) turns one value into what a client draws, such as a table or an
+image. Like any view, it follows a selection and shows the data of each of its items; the workspace
+gives every data view its items, the part on screen and the rows that a user selects, so a project
+adds a way to look at its data with one type and one method of `output`. A `SmartView` is a data
+view that routes each value to the data view that the user chose for its type, or a default one.
 
 `serve(workspace)` in `DataBrowser` exposes `subscribe`, `read`, and `write!` over a WebSocket
 through the *runtime interface*, a MessagePack and Arrow IPC protocol
@@ -1059,10 +1064,11 @@ viewer of WgpuMakie, compiled to WebAssembly.
 
 | Page | Contents |
 | --- | --- |
-| [Views](views.md) | Declaring views, inputs, links, addresses, and `subscribe`, `read`, and `write!` |
+| [Views](views.md) | Declaring views, inputs, chains of views, addresses, and `subscribe`, `read`, and `write!` |
 | [The runtime interface](runtime-interface.md) | WebSocket messages, MessagePack, Arrow tables, terminals, and writing renderers |
-| [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `SelectedItems`, `FixedItems`, `Link`, `Computed`, `SelectionOutput`, and `ViewOutput` |
-| [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `SmartView` and the other view types that show data, `visualize!`, `tell!`, `loaded`, `read`, `write!`, and `databrowser.toml` |
+| [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `SelectionOutput`, and `ViewOutput` |
+| [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `visualize!`, `tell!`, addresses, `read`, `write!`, and `databrowser.toml` |
+| [`DataViews.jl`](code/lib/DataBrowserCore/src/Workspace/DataViews.md) | the data views, which follow a selection, and `SmartView`, which routes each value to one of them |
 | [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and the answers to each WebSocket client |
 

@@ -56,13 +56,13 @@ export type List = {
 
 /**
  * Make a scrolled list in `options.scroller`. The list starts from the scroll position kept in the
- * state `first` of the view, writes its own once a scroll stops, and follows the output `selection`,
+ * state `range` of the view, writes its own once a scroll stops, and follows the output `selection`,
  * which can also change in the host or in another view that shares it.
  */
 export function scrolledList(options: ListOptions): List {
   const { el, scroller, spacer, rt, view, height, header = 0 } = options
   let top = 0 // the scroll position to draw
-  let written = 1 // the position of the first item on screen last written to the view's state
+  let written = 0 // the first line on screen last written to the view's state, counted from 0
   let settling = 0 // the timer that writes the scroll position once the scroll stops
   let selected: string[] = [] // the ids of the selected lines, as the view's output holds them
   let cursor = -1
@@ -124,8 +124,8 @@ export function scrolledList(options: ListOptions): List {
     // event would reach the host 60 times a second, and delay its answers to the reads.
     clearTimeout(settling)
     settling = window.setTimeout(() => {
-      const item = Math.floor(top / height) + 1
-      if (item !== written) rt.write(view.state.first, (written = item))
+      const line = Math.floor(top / height)
+      if (line !== written) rt.write(view.state.range, [(written = line), line + Math.ceil(scroller.clientHeight / height)])
     }, 300)
     if (options.moved?.() || around(scroller, top, height, drawn, total) !== drawn) draw()
   })
@@ -149,8 +149,9 @@ export function scrolledList(options: ListOptions): List {
     draw()
   })
   // TODO: two windows of one view should each keep their own scroll position.
-  rt.read(view.state.first)
-    .then(batch => (top = ((written = Number(whole(batch) ?? 1)) - 1) * height))
+  // The state holds the positions of the items on screen, counted from 1.
+  rt.read(view.state.range)
+    .then(batch => (top = (written = Number((whole(batch) as ArrayLike<number> | null)?.[0] ?? 1) - 1) * height))
     .catch(() => {})
     .finally(() => {
       started = true

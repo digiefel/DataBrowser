@@ -19,12 +19,22 @@
 # it, and the host then drops the messages of the figure before it.
 # While the client has messages to confirm, WgpuMakie combines the changes of the figure into one
 # update, and sends it after the client confirmed them all.
+#
+# DEPRECATED: a plot window is the one place where a view has an address protocol of its own. Every
+# other view gives its output at `view/<id>/output`, and a client reads that output, and any piece of
+# it at the address that continues into it, with the same `read`, `subscribe` and `write!` as any
+# value of the workspace. A plot window instead names itself with `window`, opens with a subscription
+# whose `part` holds its size, and reads and writes messages that only this file understands.
+# TODO: give plots an output as every other view has: the figure, or what a client needs to draw it,
+# with the size of the window as a state of the read, and the messages of the viewer as a value of
+# the workspace that a client writes. Then remove `client_window`, the field `window` of the
+# messages of the runtime interface, and this protocol.
 module DataBrowserPlotsWgpuMakieExt
 
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: subscribe, views, write!
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserCore.Workspace: CODE_CHANGED, current_view, label, revision, shows!
+using DataBrowserCore.Workspace: CODE_CHANGED, current_view, item_address, label, revision, shows!
 using DataBrowserPlots: MakieView, GraficoView, faithful_code, unused_plot_file
 using DataBrowserPlots.Grafico: graphic
 using WgpuMakie: Makie
@@ -263,7 +273,7 @@ first_line(error) = String(first(split(sprint(showerror, error), '\n')))
 # Give the window a new status, and a new revision. `failed` holds the ids of the items that failed.
 function status!(windows::PlotWindows, window::PlotWindow, state::String; message="", failed=String[])
     workspace = windows.workspace
-    explain(x) = (label(workspace, x), String(first(split(read(workspace, "view/$(window.view)/input/items"; path=[x]).message, '\n'))))
+    explain(x) = (label(workspace, x), String(first(split(read(workspace, item_address(x) * "/data").message, '\n'))))
     status = (; state, message, failed=Tuple{String,String}[explain(x) for x in first(failed, 100)], failures=length(failed))
     status == window.status && return
     @lock windows.lock window.status = status

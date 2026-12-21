@@ -1,6 +1,6 @@
 using Test
 import DataBrowserAPI, JSON
-using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, Computed, FixedItems, Link, id
+using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, AbstractView, ViewInput, id
 import DataBrowserCore.Workspace as W
 
 struct WafersProject <: AbstractProject end
@@ -55,18 +55,18 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         tree = W.visualize!(workspace, W.TreeView(); id="tree")
-        table = W.visualize!(workspace, W.MetadataTable(; items=W.selection(tree)); id="table")
-        W.visualize!(workspace, W.MetadataTable(; items=W.selection(table)); id="linked")
+        table = W.visualize!(workspace, W.MetadataTable(; items="view/tree/selection"); id="table")
+        W.visualize!(workspace, W.MetadataTable(; items="view/table/selection"); id="linked")
         @test read(workspace, "views").table.id == ["tree", "table", "linked"]
 
         # A subscriber of the input gets a new revision when the selection changes.
-        rows = read(workspace, "views").table.inputs[2]["items"]
+        input = read(workspace, "views").table.inputs[2]["items"]
         revisions = Channel{Int}(Inf)
-        W.subscribe(revision -> put!(revisions, revision), workspace, rows)
+        W.subscribe(revision -> put!(revisions, revision), workspace, input)
         first = take!(revisions)
         W.select!(tree, ["w2", "w1"])
         @test take!(revisions) > first
-        found = read(workspace, rows; rows=1:1, columns=[:id, :lot])
+        found = read(workspace, input; range=1:1, columns=[:id, :lot])
         @test W.Tables.columntable(found.table) == (id=["w2"], lot=["Lw2"])
         @test found.total == 2
 
@@ -77,12 +77,28 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         W.write!(workspace, "view/table/selection", ["w1"])
         @test take!(woken) > first
         @test read(workspace, "view/linked/input/items").table.id == ["w1"]
-        @test read(workspace, "view/table/state/first").value == 1
+        @test read(workspace, "view/table/state/range").values == 1:100
+
+        # A client chooses where an input takes its items from: the selection of another view, which
+        # the input then follows, or items by their addresses, which it keeps whatever the selections do.
+        W.write!(workspace, "view/linked/input/items", "view/tree/selection")
+        @test read(workspace, "views").table.follows[3] == Dict("items" => "view/tree/selection")
+        @test sort(read(workspace, "view/linked/input/items").table.id) == ["w1", "w2"]
+        W.write!(workspace, "view/linked/input/items", ["item/w2"])
+        @test isempty(read(workspace, "views").table.follows[3])
+        W.select!(tree, ["w1"])
+        @test read(workspace, "view/linked/input/items").table.id == ["w2"]
+        @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", "view/nowhere/output")
+        @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", "layout")
+        @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", ["w1"])
+        W.select!(tree, ["w2", "w1"])
+        W.write!(workspace, "view/linked/input/items", "view/table/selection")
+        @test read(workspace, "view/linked/input/items").table.id == ["w1"]
 
         # A new result of `w2` gives a new revision to the input that holds `w2`, and none to the
         # input that holds `w1` alone.
-        W.visualize!(workspace, W.MetadataTable(; items=FixedItems(["w1"])); id="one")
-        W.visualize!(workspace, W.MetadataTable(; items=FixedItems(["w2"])); id="two")
+        W.visualize!(workspace, W.MetadataTable(; items=["item/w1"]); id="one")
+        W.visualize!(workspace, W.MetadataTable(; items=["item/w2"]); id="two")
         one, two = Channel{Int}(Inf), Channel{Int}(Inf)
         W.subscribe(revision -> put!(one, revision), workspace, "view/one/input/items")
         W.subscribe(revision -> put!(two, revision), workspace, "view/two/input/items")
@@ -93,21 +109,45 @@ Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
         @test read(workspace, "view/two/output"; columns=["measured"]).output.cells.measured == [true]
 
         # A read with `sort`, a SQL ORDER BY, gives the items in its order.
-        sorted = W.visualize!(workspace, W.MetadataTable(; items=FixedItems(["w2", "w1"])); id="sorted")
-        @test DataBrowserAPI.output(sorted; count=1, sort="lot").cells.id == ["w1"]
+        sorted = W.visualize!(workspace, W.MetadataTable(; items=["item/w2", "item/w1"]); id="sorted")
+        @test DataBrowserAPI.output(sorted; range=1:1, sort="lot").cells.id == ["w1"]
         @test DataBrowserAPI.output(sorted; sort="lot DESC").cells.id == ["w2", "w1"]
 
         # A view without an id gets an id that no view has.
         metadata = W.visualize!(workspace, W.MetadataTable(); id="metadata7")
         # Every item, sorted, a page at a time.
         all_items = DataBrowserAPI.output(metadata; columns=["label"])
-        page = DataBrowserAPI.output(metadata; first=2, count=2, columns=["label"], sort="label DESC")
+        page = DataBrowserAPI.output(metadata; range=2:3, columns=["label"], sort="label DESC")
         @test page.total == all_items.total && page.cells.label == sort(all_items.cells.label; rev=true)[2:3]
-        # Its kind and the smallest number free among the views of that kind; a view removed in
-        # this session keeps its id, for a client that adds it again.
-        @test id(W.visualize!(workspace, W.MetadataTable())) == "metadata1"
-        W.unvisualize!(workspace, "metadata1")
-        @test id(W.visualize!(workspace, W.MetadataTable())) == "metadata2"
+
+        # An address continues into its value: a piece of an output, of a state and of an item.
+        @test read(workspace, "view/metadata7/output/total").value == all_items.total
+        @test read(workspace, "view/metadata7/output/names/2").text == "label"
+        @test W.split_address("item/lab%2Frun 1/data/x") == ("item/lab%2Frun 1", ["data", "x"])
+        @test timedwait(() -> !read(workspace, "item/w1/data").working, 20) === :ok
+        @test read(workspace, "item/w1/data").text == "w1"
+        @test read(workspace, "item/w1/metadata/lot").text == "Lw1"
+        @test read(workspace, "view/linked/input/items/w1/metadata/lot").text == "Lw1"
+        @test_throws Exception read(workspace, "item/w9")
+        # A subscriber of a piece wakes only when the piece changes, not at each revision of the value.
+        W.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
+        pieces = Channel{Int}(Inf)
+        W.subscribe(revision -> put!(pieces, revision), workspace, "view/table/state/widths/lot")
+        take!(pieces)
+        W.write!(workspace, "view/table/state/widths", Dict("lot" => 200, "id" => 50))
+        W.write!(workspace, "view/table/state/widths", Dict("lot" => 300))
+        @test take!(pieces) == W.revision(workspace, "view/table/state/widths")
+        @test read(workspace, "view/table/state/widths/lot").value == 300
+        sleep(0.5)
+        @test !isready(pieces)
+        # Whoever adds a view gives its id. A taken id fails unless the view replaces the one
+        # there, and the id of a removed view can be given again.
+        @test id(W.visualize!(workspace, W.MetadataTable(); id="other")) == "other"
+        @test_throws ErrorException W.visualize!(workspace, W.MetadataTable(); id="other")
+        @test id(W.visualize!(workspace, W.MetadataTable(; range=1:10); id="other", replace=true)) == "other"
+        @test read(workspace, "view/other/state/range").values == 1:10
+        W.unvisualize!(workspace, "other")
+        @test id(W.visualize!(workspace, W.MetadataTable(); id="other")) == "other"
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"))
@@ -175,6 +215,13 @@ end
         @test isempty(readdir(outside))
         W.visualize!(workspace, W.CodeView(; file="plots/a.jl"); id="code")
         @test read(workspace, "view/code/state/file").text == "plots/a.jl"
+        # The output of the code view is the text of its file, and follows the changes of the file.
+        @test read(workspace, "view/code/output").output == "3 + 3\n"
+        shown = Channel{String}(Inf)
+        W.subscribe(_ -> put!(shown, read(workspace, "view/code/output").output), workspace, "view/code/output")
+        @test take!(shown) == "3 + 3\n"
+        W.write!(workspace, "file/plots/a.jl", "4 + 4\n")
+        @test timedwait(() -> isready(shown) && take!(shown) == "4 + 4\n", 10) === :ok
 
         # A view without a label shows the name that its type gives, which follows its states; a
         # written label replaces it, and an empty label brings it back.
@@ -201,45 +248,62 @@ end
     end
 end
 
-# The function of a `Computed` input, in a file that Revise tracks, so that a test can change it.
+# The code of a view that others follow, in a file that Revise tracks, so that a test can change it.
 const LOTS = joinpath(mktempdir(), "lots.jl")
 write(LOTS, "lots(wafers, picked) = (; lot=[DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])\n")
 W.Revise.includet(@__MODULE__, LOTS)
 
-slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
+# A view whose output runs code on the values of its inputs, for another view to follow.
+Base.@kwdef struct Lots <: AbstractView
+    wafers::ViewInput = ["item/w1", "item/w2"]
+    picked::ViewInput = "view/table/selection"
+end
+DataBrowserAPI.kind(::Type{Lots}) = :lots
+DataBrowserAPI.output(workspace::W.Workspace, view::Lots) = lots(workspace[view.wafers], W.items(workspace, view.picked))
 
-@testset "views: an input that is the result of a computation" begin
+# A view whose code takes longer than the time between two changes of its input.
+Base.@kwdef struct SlowCount <: AbstractView
+    picked::ViewInput = "view/table/selection"
+end
+DataBrowserAPI.kind(::Type{SlowCount}) = :count
+DataBrowserAPI.output(workspace::W.Workspace, view::SlowCount) = (sleep(0.3); (; count=[length(W.items(workspace, view.picked))]))
+
+@testset "views: a chain of views, each with its own code" begin
     workspace = W.open_workspace(WafersProject(); cache=false)
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.MetadataTable(); id="table")
-        W.visualize!(workspace, W.TableView(; items=Computed(lots, FixedItems(["w1", "w2"]), Link("table", :selection))); id="lots")
+        W.visualize!(workspace, Lots(); id="lots")
+        W.visualize!(workspace, W.SmartView(); items="view/lots/output", id="data")
         W.write!(workspace, "view/table/selection", ["w1"])
-        # Each time the subscriber wakes, it keeps the result that is ready.
-        results = Channel{Any}(Inf)
-        W.subscribe(workspace, "view/lots/input/items") do _
-            found = read(workspace, "view/lots/input/items")
-            found.working || put!(results, W.Tables.columntable(found.table))
-        end
-        @test take!(results) == (; lot=["Lw1"])
+        @test timedwait(() -> read(workspace, "view/lots/output").output == (; lot=["Lw1"]), 20) === :ok
+        @test read(workspace, "views").table.follows[3] == Dict("items" => "view/lots/output")
 
-        # After several writes, the results end with the result of the last write.
-        foreach(picked -> W.write!(workspace, "view/table/selection", picked), (["w2"], ["w1"], ["w1", "w2"]))
-        @test timedwait(() -> W.Tables.columntable(read(workspace, "view/lots/input/items").table) == (; lot=["Lw1", "Lw2"]), 20) === :ok
-        W.wait_workspace_idle!(workspace; timeout=20)
-        sleep(0.5)
-        last = nothing
-        while isready(results)
-            last = take!(results)
-        end
-        @test last == (; lot=["Lw1", "Lw2"])
+        # A data view that follows the output of another view shows that value, as one entry.
+        listed = read(workspace, "view/data/output").output
+        @test listed.total == 1 && [entry.id for entry in listed.items] == ["value"]
+        @test read(workspace, "view/data/output/value/lot").values == ["Lw1"]
+        @test W.items(workspace, W.current_view(workspace, "data").items) == String[]
 
-        # While the output is written more often than the function takes to run, results arrive.
-        W.visualize!(workspace, W.TableView(; items=Computed(slow_count, Link("table", :selection))); id="slow")
+        # A change at the start of the chain reaches its end: each view after it gets a new revision.
+        revisions = Channel{Int}(Inf)
+        W.subscribe(revision -> put!(revisions, revision), workspace, "view/data/output")
+        first = take!(revisions)
+        W.write!(workspace, "view/table/selection", ["w1", "w2"])
+        @test take!(revisions) > first
+        @test read(workspace, "view/data/output/value/lot").values == ["Lw1", "Lw2"]
+
+        # A view cannot follow its own output, directly or through other views.
+        @test_throws ArgumentError W.visualize!(workspace, W.SmartView(); items="view/data/output", id="data", replace=true)
+        @test_throws ArgumentError W.visualize!(workspace, Lots(; picked="view/data/output"); id="lots", replace=true)
+        @test read(workspace, "view/data/output/value/lot").values == ["Lw1", "Lw2"]
+
+        # While the input changes more often than the code of a view takes to run, results arrive,
+        # and the last one follows the last change.
+        W.visualize!(workspace, SlowCount(); id="slow")
         counts = Channel{Any}(Inf)
-        W.subscribe(workspace, "view/slow/input/items") do _
-            found = read(workspace, "view/slow/input/items")
-            haskey(found.table, :count) && put!(counts, found.table.count)
+        W.subscribe(workspace, "view/slow/output") do _
+            put!(counts, read(workspace, "view/slow/output").output.count)
         end
         take!(counts)
         for n in 1:40
@@ -247,11 +311,11 @@ slow_count(picked) = (sleep(0.3); (; count=[length(picked)]))
             sleep(0.05)
         end
         @test isready(counts)
-        @test timedwait(() -> W.Tables.columntable(read(workspace, "view/slow/input/items").table) == (; count=[40]), 20) === :ok
+        @test timedwait(() -> read(workspace, "view/slow/output").output == (; count=[40]), 20) === :ok
 
-        # A change of the code of the function computes the input again.
+        # A change of the code of a view computes its output again.
         write(LOTS, "lots(wafers, picked) = (; lot=[\"lot \" * DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])\n")
-        @test timedwait(() -> isready(results) && take!(results) == (; lot=["lot Lw1"]), 20) === :ok
+        @test timedwait(() -> read(workspace, "view/lots/output").output == (; lot=["lot Lw1"]), 20) === :ok
     finally
         W.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"))
@@ -275,7 +339,7 @@ DataBrowserAPI.process(::FlakyProject, wafer::Wafer) = wafer.name == "w2" ? erro
         rows = Dict(zip(types.type, zip(types.read, types.reads, types.processed, types.processes, types.failed, types.jobs)))
         @test rows == Dict("WafersSource" => (1, 1, 0, 0, 0, 1), "WaferFile" => (2, 2, 0, 0, 0, 2), "Wafer" => (0, 0, 2, 2, 1, 2))
 
-        errors = read(workspace, "errors"; rows=1:1, columns=["id", "call", "summary"])
+        errors = read(workspace, "errors"; range=1:1, columns=["id", "call", "summary"])
         @test errors.total == 1
         @test errors.table.id == ["w2"]
         @test errors.table.call == ["process"]
@@ -288,10 +352,10 @@ end
 @testset "views: a workspace that opens again has its views and their values" begin
     workspace = W.open_workspace(WafersProject(); cache=false)
     try
-        W.visualize!(workspace, W.MetadataTable(; items=Link("other", :selection)); id="table")
+        W.visualize!(workspace, W.MetadataTable(; items="item/w2"); id="table", replace=true)
         W.write!(workspace, "view/table/selection", ["w1"])
-        W.write!(workspace, "view/table/state/first", 120)
-        W.visualize!(workspace, W.TableView(; items=Computed(lots, FixedItems(["w1"]), Link("table", :selection))); id="lots")
+        W.write!(workspace, "view/table/state/range", 120:219)
+        W.visualize!(workspace, Lots(; wafers=["item/w1"]); id="lots", replace=true)
         W.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
         # The layout has a revision for each write.
         told = Channel{Int}(Inf)
@@ -309,13 +373,13 @@ end
         @test views.id == ["table", "lots"]
         @test views.inputs[1]["items"] == "view/table/input/items"
         @test read(workspace, "view/table/selection").values == ["w1"]
-        @test read(workspace, "view/table/state/first").value == 120
+        @test read(workspace, "view/table/state/range").values == 120:219
         @test only(read(workspace, "view/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Float64", value=200.0)
         @test read(workspace, "view/table/state/hidden").values == ["id", "readiness"]
         @test JSON.parse(read(workspace, "layout").text) == Dict("split" => "row", "windows" => ["table", nothing])
         # A view declared again under its id keeps the values.
-        W.visualize!(workspace, W.MetadataTable(); id="table")
-        @test read(workspace, "view/table/state/first").value == 120
+        W.visualize!(workspace, W.MetadataTable(); id="table", replace=true)
+        @test read(workspace, "view/table/state/range").values == 120:219
     finally
         W.close_workspace!(workspace)
         Base.set_active_project(ENVIRONMENT)

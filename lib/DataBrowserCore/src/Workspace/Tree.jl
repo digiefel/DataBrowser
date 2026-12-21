@@ -71,7 +71,7 @@
 # ```
 
 """
-    TreeView(; first=1, count=100, columns=String[], group="", groupby=Dict(), expanded=String[],
+    TreeView(; range=1:100, columns=String[], group="", groupby=Dict(), expanded=String[],
         collapsed=String[], failed="hide", filter="", search="", sort="label", selection=Selection([]))
 
 A view of kind `:tree`: a tree of every item that the sources and `process` give, in which a group holds
@@ -88,8 +88,8 @@ shows collapsed inside itself.
   members show under their own nearest groups. A project groups by no kind unless it says
   otherwise, so by default the tree is a flat list of every item, the groups among them. The
   address `grouptypes` lists the kinds of the groups of the workspace.
-- The states `first` and `count` say which part of the tree to read: at most `count` items, from the
-  item at the position `first`. A window writes the first item on screen to `first` once a scroll stops.
+- The state `range` says which part of the tree to read: the items at these positions, counted from 1
+  at the top. A window writes the range of the items on screen to `range` once a scroll stops.
 - The state `columns` holds the names of the columns to read, and every column when it is empty.
 - The state `group`, the id of a group, gives the members of this group instead of the tree, whatever the
   filter.
@@ -121,7 +121,7 @@ shows collapsed inside itself.
 - The output `selection` holds the ids of the items selected in the tree, as a [`Selection`](@ref).
   `TreeView(; selection=Selection(ids))` gives the ids that are selected at first.
 
-`output(workspace, tree)` gives `(; first, total, items)`. `items` is a table of the items from `first` on, from
+`output(workspace, tree)` gives `(; total, items)`. `items` is a table of the items in `range`, from
 the top of the tree down: an item that shows under two groups is there twice. Its columns are
 `id`; `label`; `depth`, which is 0 at the first level; `group`, whether ids show under the item, as under a
 group that the tree groups by; `expanded`; `count`, the number of the ids that show under the item;
@@ -131,14 +131,14 @@ tag of the item with the highest priority, as `"#rrggbb"`, or `""`. `total` is t
 the tree shows, which counts the members of the opened groups only.
 
 ```julia
-output(workspace, TreeView(; first=101, count=50, sort="pulse DESC")) # 50 items, with no window
+output(workspace, TreeView(; range=101:150, sort="pulse DESC"))      # 50 items, with no window
 tree = visualize!(workspace, TreeView(; sort="pulse DESC"); id="tree")
 write!(workspace, "view/tree/state/expanded", ["run"])
 write!(workspace, "view/tree/state/filter", "pulse BETWEEN 2 AND 5 AND NOT contains(label, 'old')")
 write!(workspace, "view/tree/state/search", "run, -old")
 write!(workspace, "view/tree/state/groupby", Dict("Folder" => true))
-output(tree; first=1, count=40).items                                 # what a window shows
-output(tree; group="w1", count=1000, columns=["id"]).items.id         # the members of `w1`
+output(tree; range=1:40).items                                        # what a window shows
+output(tree; group="w1", range=1:1000, columns=["id"]).items.id       # the members of `w1`
 ```
 
 An item keeps its place while its computations run, finish or fail. A read waits until
@@ -150,8 +150,7 @@ filter compares an item with others, as `pulse > (SELECT avg(pulse) FROM items)`
 """
 Base.@kwdef struct TreeView <: AbstractView
     selection::SelectionOutput{AbstractDataItem} = SelectionOutput{AbstractDataItem}()
-    first::Int = 1
-    count::Int = 100
+    range::UnitRange{Int} = 1:100
     columns::Vector{String} = String[]
     group::String = ""
     groupby::Dict{String,Bool} = Dict{String,Bool}()
@@ -236,9 +235,9 @@ end
 
 function DataBrowserAPI.output(workspace::Workspace, tree::TreeView)
     (; failed) = tree
-    found = page(workspace; tree.first, tree.count, tree.sort, filter=search_filter(tree.filter, tree.search), tree.expanded, tree.collapsed, tree.group,
+    found = page(workspace; tree.range, tree.sort, filter=search_filter(tree.filter, tree.search), tree.expanded, tree.collapsed, tree.group,
         shelf=failed == "only" ? "failed" : failed == "show" ? "all" : "tree", groupby=failed == "only" ? nothing : tree.groupby)
-    return (; tree.first, found.total, items=tree_items(workspace, found, tree.columns))
+    return (; found.total, items=tree_items(workspace, found, tree.columns))
 end
 
 # The text of each readiness, so that an item takes no new string for it.
