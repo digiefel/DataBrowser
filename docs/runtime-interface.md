@@ -199,7 +199,7 @@ The name `subitems` in place of `data` reads the subitems of the item, whose par
 window highlights. The reply has the kind `subitems`, and holds `subitems`, one entry for each
 subitem: its `id`, and its `indices`, which hold for each dimension of the data the positions of
 the subitem, as a list of ranges `[first, last, step]` that are sorted and do not overlap. A
-subitem is made by the output of a view when a person selects a part of the data (see
+subitem is made by the output of a view when a user selects a part of the data (see
 [Writing](#Writing)), or by a script, as `workspace["peak"] = view(item, 3:5, :)` in Julia. The
 read takes the time of the number of subitems and of their ranges, whatever the size of the data.
 When the subitems of an item change, every input that holds the item gets a new revision, so a
@@ -619,7 +619,7 @@ rt.subscribe(view.outputs.selection, async () => {
 ```
 
 The renderer follows each state in the same way. For
-example, when a person moves a column, the renderer writes the new order with
+example, when a user moves a column, the renderer writes the new order with
 `rt.write(view.state.order, order)`: the workspace keeps it, and every window of the view shows
 it. The host sorts the items, so after a click on the name of a column, the renderer writes the state
 `sort`, which gives the output a new revision, and reads the items on screen again.
@@ -658,14 +658,14 @@ display('json', {
 
 `draw` returns the function that draws the value again after a new revision. The call also adds a
 renderer for the views of the kind `json`, and adds `json` to the displays offered by a `SmartView`.
-For each value, a `SmartView` (`smart.ts`) uses the display that the person chose for its type, from
+For each value, a `SmartView` (`smart.ts`) uses the display that the user chose for its type, from
 the state `views`. Otherwise, it uses a display whose `fits` returns true for the value. When
 several do, it uses the one added last, so `main.ts` imports `structure`, which fits every value,
 before the other displays.
 
 The state `expanded` holds the paths of the open fields.
 
-`rows.ts` selects rows. A person selects the rows of a table with the mouse, and the view writes
+`rows.ts` selects rows. A user selects the rows of a table with the mouse, and the view writes
 them to its output `selection` once, at the release of the mouse: `{"a.csv":[[3,4,5],":"]}` for rows
 3 to 5 with every column, counted from 1, `{"a.csv":[":",":"]}` for every row, and `{}` for none. A
 view without this output selects no rows, and neither does a table that is a cast of the data or a

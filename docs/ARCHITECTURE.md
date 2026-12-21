@@ -290,11 +290,11 @@ Every job has a *priority*, a number. A free worker takes the waiting job with t
 What a view shows or a script asks for has the highest, `INTERACTIVE`. Background work has lower
 numbers: 2 for the reads of source items, which all other work needs, and 1 for the `process` calls
 of [`eager`](api.md) items. Each worker also has a lowest priority that it accepts: `INTERACTIVE` for
-the first worker, 1 for the others. So what a person selects starts at once, whatever background
+the first worker, 1 for the others. So what a user selects starts at once, whatever background
 calls run:
 
 ```text
-  worker 1, from INTERACTIVE           ▐ what a person selected ▌
+  worker 1, from INTERACTIVE           ▐ what a user selected ▌
   worker 2, from 1     ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
   worker 3, from 1     ▐ read ▌▐ long process ────────────────────▌
 ```
@@ -854,7 +854,7 @@ Julia: the stores then go over every value to delete the old versions that the k
 
 The catalog holds only what the engine can compute again, and the stores keep the values. So when a
 catalog cannot be read, as after an update of DataBrowser, the workspace empties it and runs every
-computation again. The selections are the exception, since they record what a person did: emptying
+computation again. The selections are the exception, since they record what a user did: emptying
 the catalog keeps them.
 
 Opening reads nothing for each item. The catalog stays in its file, and a task reads a page of it

@@ -259,7 +259,7 @@ save_workspace("pund_review.jl")
 A client dispatches the same kinds of actions when users click, drag, or edit plot options, so saved
 workflows store actions in package-owned terms rather than private widget state.
 
-Each view in which a person can select something has a selection, which other views can follow or
+Each view in which a user can select something has a selection, which other views can follow or
 share. `select!(tree, ids)` changes the selection of the view `tree`, and works without a client.
 The views that follow or share it update after a change from either the REPL or a client, and the
 other selections stay as they are. Public operations name the view that they change, so they never
