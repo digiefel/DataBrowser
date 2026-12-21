@@ -95,6 +95,12 @@ function spawn(command::String, args::Vector{String}, folder::String, env::Dict{
 
             variables = merge(Dict{String,String}(ENV), Dict("TERM" => "xterm-256color"), env)
             environment = [key * "=" * value for (key, value) in variables]
+            ## On macOS a terminal that `posix_spawn` opens does not become the one of the session, and
+            ## the process would get no signal for Ctrl+C or a new size. So a shell opens the terminal
+            ## again, which makes it the one of the session, and then becomes the command.
+            @static if Sys.isapple()
+                command, args = "/bin/sh", ["-c", "exec \"\$@\" <>\"\$0\" >&0 2>&0", path, command, args...]
+            end
             arguments = [command; args]
             argv = Ptr{UInt8}[pointer.(arguments); C_NULL]
             envp = Ptr{UInt8}[pointer.(environment); C_NULL]

@@ -59,6 +59,17 @@ function next(page::Page, id; timeout=10)
 end
 ask(page::Page, id, message) = (send(page, merge(message, Dict("id" => id))); next(page, id))
 
+# The text of the output of terminal `id` so far. Each answer holds output of one size of the terminal.
+function output_text(page, id, number)
+    bytes, position = UInt8[], 0
+    while true
+        answer = ask(page, number, Dict("op" => "read", "address" => "terminal/$id/output", "part" => Dict("range" => [position, position + 1000000])))
+        append!(bytes, answer["bytes"])
+        position = answer["range"][2]
+        answer["resized"] || return String(bytes)
+    end
+end
+
 # What the test types into a shell, and what the shell then prints. Windows runs cmd.exe on a pseudo
 # console; macOS and Linux run sh on a PTY.
 const SHELL = Sys.iswindows() ? "cmd.exe" : "sh"
@@ -119,7 +130,7 @@ shows_size(text) = Sys.iswindows() ? occursin(Regex("Lines:" * GAP * "33"), text
         send(page, Dict("op" => "write", "address" => "terminal/b/input", "value" => SIZE))
         found = false
         for _ in 1:200
-            found = shows_size(String(ask(page, 7, Dict("op" => "read", "address" => "terminal/b/output", "part" => Dict("range" => [0, 100000])))["bytes"]))
+            found = shows_size(output_text(page, "b", 7))
             found && break
             sleep(0.05)
         end
@@ -138,8 +149,6 @@ shows_size(text) = Sys.iswindows() ? occursin(Regex("Lines:" * GAP * "33"), text
     end
 end
 
-# The text of the output of terminal `id` so far.
-output_text(page, id, number) = String(ask(page, number, Dict("op" => "read", "address" => "terminal/$id/output", "part" => Dict("range" => [0, 1000000])))["bytes"])
 
 # The text of the screen of terminal `id`, from the snapshot that the server sends.
 screen_text(page, id, number) = text(restore(ask(page, number, Dict("op" => "read", "address" => "terminal/$id/screen"))["bytes"]))

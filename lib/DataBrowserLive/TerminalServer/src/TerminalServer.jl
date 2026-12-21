@@ -98,7 +98,8 @@ end
 
 The settings and the state of one terminal. `starts` counts the processes that it started,
 `exit` says how the last one ended, or is `nothing` while it runs or before the first start, and
-`resizes` counts the changes of size. `input` holds the bytes that wait for the process to read
+`resizes` counts the changes of size. `sizes` holds the position of the output at which each size
+starts, with its rows and columns, from the oldest that the kept output needs. `input` holds the bytes that wait for the process to read
 them. `current` is the folder that the process was last seen in, or "" before the server knows it.
 
 `emulator` reads all the output, as the page does, and so always holds the screen and the
@@ -116,6 +117,7 @@ mutable struct Terminal
     starts::Int
     exit::Union{Exit,Nothing}
     resizes::Int
+    const sizes::Vector{Tuple{Int,Int,Int}}
     const output::Output
     process::Union{TerminalProcess,Nothing}
     # TODO: the queue has no limit, so it grows while a process reads nothing.
@@ -479,7 +481,7 @@ function hold(server::Server, id::String, arguments::Value)::Tuple{Terminal,Bool
         ## The page reads the screen from the snapshot, so the old output is of no use.
         clear!(output)
     end
-    terminal = Terminal(id, command, args, folder, env, rows, columns, 0, nothing, 0,
+    terminal = Terminal(id, command, args, folder, env, rows, columns, 0, nothing, 0, [(0, rows, columns)],
                         output, nothing, Channel{Vector{UInt8}}(0), current, emulator, restored ? 0 : -1)
     server.terminals[id] = terminal
     return terminal, restored
@@ -551,9 +553,14 @@ function read_value(server::Server, address::String, part::Value)::Value
             output = terminal.output
             range = field(part, "range").items
             from = clamp(isempty(range) ? 0 : integer(range[1], 0), output.start, output.stop)
-            bytes = read(output, from, length(range) < 2 ? typemax(Int) : integer(range[2], typemax(Int)))
+            ## One answer holds bytes of one size, so that a page changes its size where the terminal did.
+            at = something(findlast(size -> size[1] <= from, terminal.sizes), 1)
+            _, rows, columns = terminal.sizes[at]
+            to = at < length(terminal.sizes) ? terminal.sizes[at+1][1] : typemax(Int)
+            ## More follows when the answer ends where the size changes, even at the end of the output.
+            bytes = read(output, from, min(to, length(range) < 2 ? typemax(Int) : integer(range[2], typemax(Int))))
             return map_value("kind" => Value("bytes"), "revision" => Value(output.stop), "range" => Value(Value[Value(from), Value(from + length(bytes))]),
-                             "total" => Value(output.stop), "start" => Value(output.start), "bytes" => Value(bytes))
+                             "total" => Value(output.stop), "start" => Value(output.start), "rows" => Value(rows), "columns" => Value(columns), "resized" => Value(from + length(bytes) == to), "bytes" => Value(bytes))
         elseif terminal !== nothing && name == "screen"
             ## The snapshot and the position of the output where it ends belong together.
             return map_value("kind" => Value("snapshot"), "revision" => Value(terminal.output.stop),
@@ -565,6 +572,18 @@ function read_value(server::Server, address::String, part::Value)::Value
         end
         error(address * " cannot be read")
     end
+end
+
+# Note that the output of `terminal` has its new size from here on. The server holds its lock.
+function sized!(terminal::Terminal)
+    sizes, output = terminal.sizes, terminal.output
+    last(sizes)[1] == output.stop && pop!(sizes)
+    push!(sizes, (output.stop, terminal.rows, terminal.columns))
+    ## The sizes of output that was dropped go, except the one of the first byte kept.
+    while length(sizes) > 1 && sizes[2][1] <= output.start
+        popfirst!(sizes)
+    end
+    return nothing
 end
 
 # Write `value` to `address`: bytes to an input, or a size.
@@ -580,11 +599,13 @@ function write_value(server::Server, address::String, value::Value)
         @lock server.lock begin
             terminal.rows, terminal.columns = integer(field(value, "rows"), terminal.rows), integer(field(value, "columns"), terminal.columns)
             terminal.resizes += 1
+            sized!(terminal)
             LibGhostty.resize(terminal.emulator, terminal.columns, terminal.rows)
             process = terminal.process
             process === nothing || resize(process, terminal.rows, terminal.columns)
         end
         notify(server, "terminal/" * terminal.id * "/size")
+        notify(server, "terminal/" * terminal.id * "/output")
     else
         error(address * " cannot be written")
     end

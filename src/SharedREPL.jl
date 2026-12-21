@@ -266,8 +266,8 @@ function unshare_repl!()
 end
 
 # Draw the prompt again at the size that the PTY has now.
-# TODO: when the line that a person types takes more rows at one size than at the other, the prompt
-# can take a line of the text above it, and the cursor of a window can lie at a wrong place until the next key.
+# TODO: Julia counts the rows of the line at the old size. When a half-typed line takes more rows at
+# the new one, its first row stays above the prompt; when it takes fewer, a line above can go.
 function redraw_prompt(shared::SharedTerminal)
     state = shared.repl.mistate
     (state === nothing || sends_signals(shared)) && return

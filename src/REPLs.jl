@@ -103,11 +103,24 @@ end
 # One REPL. The output stays from one start to the next, and its positions keep increasing.
 mutable struct HostREPL
     const output::Vector{UInt8}
+    # The position of the output at which each size starts, with its rows and columns.
+    const sizes::Vector{Tuple{Int,Int,Int}}
     # The position of the first byte that `output` keeps.
     start::Int
     state::String
     device::Union{PipeDevice,SharedTerminal}
-    HostREPL() = new(UInt8[], 0, "absent")
+    HostREPL() = new(UInt8[], Tuple{Int,Int,Int}[], 0, "absent")
+end
+
+# Note that what the REPL prints from here on has the size of its device.
+function sized!(repl::HostREPL)
+    position = repl.start + length(repl.output)
+    filter!(size -> size[1] < position, repl.sizes)
+    push!(repl.sizes, (position, size(repl.device)...))
+    ## The sizes of output that was dropped go, except the one of the first byte kept.
+    while length(repl.sizes) > 1 && repl.sizes[2][1] <= repl.start
+        popfirst!(repl.sizes)
+    end
 end
 
 # Keep `bytes`, which the REPL printed. Beyond the limit, the oldest half of the output goes.
@@ -184,9 +197,13 @@ function Base.read(repls::REPLs, address::AbstractString; range=nothing, _...)
             ## A range counts positions from 1, as a read request gives it.
             total = repl.start + length(repl.output)
             first = clamp(range === nothing ? repl.start : Base.first(range) - 1, repl.start, total)
-            last = clamp(range === nothing ? total : Base.last(range), first, min(total, first + REPL_CHUNK))
+            ## One reply holds bytes of one size.
+            at = something(findlast(size -> size[1] <= first, repl.sizes), 1)
+            _, rows, columns = repl.sizes[at]
+            to = at < length(repl.sizes) ? repl.sizes[at+1][1] : typemax(Int)
+            last = clamp(range === nothing ? total : Base.last(range), first, min(total, first + REPL_CHUNK, to))
             bytes = repl.output[first-repl.start+1:last-repl.start]
-            return (; kind="bytes", revision=total, working=false, bytes, range=first+1:last, total, start=repl.start)
+            return (; kind="bytes", revision=total, working=false, bytes, range=first+1:last, total, start=repl.start, rows, columns, resized=last == to)
         end
         error("A REPL has no address '$address'")
     end
@@ -201,7 +218,11 @@ function DataBrowserCore.write!(repls::REPLs, address::AbstractString, value)
     elseif what == "size"
         resize!(repl.device, Int(value["rows"]), Int(value["columns"]))
         ## The shared REPL tells its new size itself, since its terminal changes it too.
-        id == "main" || changed(repls, address; bump=true)
+        if id != "main"
+            @lock REPLS_LOCK sized!(repl)
+            changed(repls, address; bump=true)
+            changed(repls, "repl/$id/output")
+        end
     else
         error("A REPL has no address '$address' to write")
     end
@@ -231,6 +252,7 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
     Base.link_pipe!(keys; reader_supports_async=true, writer_supports_async=true)
     Base.link_pipe!(printed; reader_supports_async=true, writer_supports_async=true)
     repl.device = device = PipeDevice(PipeTerminal(keys.out, printed.in, printed.in, (rows, columns)), keys.in, REPL.REPLBackend())
+    @lock REPLS_LOCK sized!(repl)
     repl.state = "running"
     changed(repls, "repl/$id/status"; bump=true)
     changed(repls, "repl/$id/size"; bump=true)
@@ -313,6 +335,7 @@ function show_main!(repls::REPLs)
         repls.repls["main"] = MAIN
         MAIN.state == "running" && return nothing
         MAIN.device, MAIN.state = shared, "running"
+        sized!(MAIN)
     end
     ## Tell the windows what the shared REPL prints, also while it computes.
     errormonitor(Threads.@spawn :interactive while true
@@ -330,9 +353,10 @@ end
 function tell_windows(shared::SharedTerminal, printed::Vector{UInt8}, resized::Bool)
     servers = @lock REPLS_LOCK begin
         keep!(MAIN, printed)
+        resized && sized!(MAIN)
         collect(SHOWING)
     end
-    isempty(printed) || foreach(server -> changed(server, "repl/main/output"), servers)
+    foreach(server -> changed(server, "repl/main/output"), servers)
     if resized
         foreach(server -> changed(server, "repl/main/size"; bump=true), servers)
         redraw_prompt(shared)

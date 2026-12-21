@@ -359,7 +359,10 @@ Every byte of an output has a *position*, the number of bytes printed before it,
 only increase. A read of an output names the positions to read in `range`, and one reply holds at
 most 4 MiB. In the reply, `range` holds the positions of the bytes that it carries, `total` is
 the position after the last byte printed, and `start` is the first position that the server
-still keeps: beyond the limit of the terminal, the server drops the oldest bytes. A client
+still keeps: beyond the limit of the terminal, the server drops the oldest bytes. A program lays its
+text out for the size of the terminal, so the reply also gives `rows` and `columns`, the size when the
+process printed these bytes, and ends where the size changes, with `resized` true. A client gives its emulator that size
+before it adds the bytes. A change of size gives the output a new revision, with the same number. A client
 therefore follows a terminal by reading, at each new revision, the bytes from the last position
 that it read.
 
