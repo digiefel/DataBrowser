@@ -34,8 +34,8 @@ The script does three things:
 
 1. It checks out the git submodule `lib/WgpuMakie`, the WgpuMakie repository at the commit that
    this commit of DataBrowser uses, unless the submodule is already checked out.
-2. It updates `examples/Manifest.toml` for the dependencies of the WgpuMakie in the submodule. Then
-   it builds the viewer library with `cargo build --release` in `lib/WgpuMakie/crates`, and the web
+2. It updates `Manifest.toml` and `examples/Manifest.toml` for the dependencies of the WgpuMakie in
+   the submodule. Then it builds the viewer library with `cargo build --release` in `lib/WgpuMakie/crates`, and the web
    viewer into `lib/WgpuMakie/web` with `web/build.sh`.
 3. It builds DataBrowserLive into `lib/DataBrowserLive/build`, as its release workflow does. The
    web client gets the web viewer compiled from the submodule.
@@ -51,9 +51,10 @@ without a warning.
 ## Environments
 
 The packages of this checkout share one environment, a Julia workspace: the root `Project.toml` lists
-the packages in `lib` and the benchmark in `bench`, and names the release of WgpuMakie that they use.
-The environment `examples` takes DataBrowser from this checkout and WgpuMakie from the submodule. The
-benchmark runs in `bench`, and each package tests in its own folder, as
+the packages in `lib` and the benchmark in `bench`, and takes WgpuMakie from the submodule. The
+environment `examples` does the same. A project that adds DataBrowser with `Pkg.develop` also gets the
+WgpuMakie of the submodule, with the viewers built there. `Pkg.add` with the address of the
+repository fails, because Pkg downloads no submodules. The benchmark runs in `bench`, and each package tests in its own folder, as
 [the testing guide](https://github.com/digiefel/DataBrowser/blob/main/test/README.md) shows:
 
 ```bash
