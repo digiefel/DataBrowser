@@ -239,8 +239,7 @@ illustrates that style (the newer group, recipe, and tab signatures remain subje
 plans):
 
 ```julia
-config    = ProjectConfig(sources=[DirectorySource("data")])
-project   = define_project("ruo2.toml"; config)
+project   = define_project("ruo2"; sources=["data"])
 workspace = open_workspace(project)           # one live opening
 
 ids   = query(workspace, "SELECT id FROM items WHERE polarity = 'up'").id
@@ -248,12 +247,10 @@ tree  = views(workspace)["tree"]
 select!(tree, ids)                             # every view that follows the tree updates
 items = workspace[ids]                         # the items, each as the project made it
 
-fig = Figure(workspace)
-plot!(fig, items, X(:voltage_V), Y(:polarization_uCcm2); visualizer=LinePlot)
-fit = linear_fit!(fig, items, X(:voltage_V), Y(:current_A))
-annotate!(fig, Arrow(fit; label="linear region"))
-
-save_workspace("pund_review.jl")
+sweeps = @plot mapping(:data.voltage_V, :data.current_A; color=:device) begin
+    visual(Lines)
+end
+visualize!(workspace, GraficoView(sweeps; items=selection(tree)); id="sweeps")
 ```
 
 A client dispatches the same kinds of actions when users click, drag, or edit plot options, so saved
@@ -269,9 +266,9 @@ items ahead of other work, waits for them, and throws if an item failed. Because
 holds the views and their values, REPL code and the controls of a client share the live workspace
 instead of copying its state.
 
-Calling `define_project(project_file; config)` creates or reopens the project file before
-registering callbacks and plots. Rerunning the script points at the same project file; if an
-existing file disagrees with the passed config, `define_project` fails unless asked to overwrite.
+`define_project(name; sources)` makes the project in the folder of the active Julia environment,
+where `databrowser.toml` keeps its settings and its views, so rerunning the script reopens the same
+project with them.
 
 ## 6. Near-Term Architecture: the DataBrowser package family
 
