@@ -59,6 +59,8 @@ end
 function tty_streams(device::Cint)::NTuple{3,Base.TTY}
     return ntuple(3) do _
         fd = ccall(:dup, Cint, (Cint,), device)
+        ## The processes that Julia starts get the PTY through their standard streams only.
+        @ccall fcntl(fd::Cint, F_SETFD::Cint; FD_CLOEXEC::Cint)::Cint
         stream = Base.TTY(RawFD(fd))
         Base._fd(stream) == RawFD(fd) || ccall(:close, Cint, (Cint,), fd)
         stream
