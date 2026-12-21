@@ -1,0 +1,123 @@
+# The roles of a layer that read values in another space than the data: `scaled(...)` reads a value
+# inside its scale, or an element that the plot type makes, such as a bar of `Hist`, and
+# `pixels(...)` reads a value as it is drawn. A layer passes through `prepared` before Grafico
+# processes it.
+
+# The plot type of the last `visual` of a layer, or `nothing`.
+function plottype_of(layer::Layer)
+    visuals = [step for step in steps(layer.transformation) if step isa Visual && step.plottype !== Plot{plot}]
+    return isempty(visuals) ? nothing : last(visuals).plottype
+end
+
+# The layer that Grafico processes for `layer`: the `text` role gives each row its value as text,
+# the `weights` role gives each row its value as it is, for plot types that weigh rows, such as `Hist`,
+# a role that reads the elements of the plot type draws those elements, and a role in `pixels`
+# waits for the other roles to be drawn.
+function prepared(layer::Layer)
+    named = layer.named
+    if haskey(named, :text) && !(named[:text] isa Pixels)
+        named = copy(named)
+        named[:text] = as_text(named[:text])
+    end
+    if haskey(named, :weights)
+        named = copy(named)
+        named[:weights] = as_given(named[:weights], identity)
+    end
+    layer = Layer(layer.transformation, layer.data, layer.positional, named, layer.inherited)
+    any(v -> v isa Scaled, values(named)) && return elements_layer(layer)
+    pixel_roles = [key => value for (key, value) in pairs(named) if value isa Pixels]
+    isempty(pixel_roles) && return layer
+    kept = NamedArguments(Symbol[k for (k, v) in pairs(named) if !(v isa Pixels)], Any[v for v in named if !(v isa Pixels)])
+    computations = [(key, pixel_source(p.channel)...) for (key, p) in pixel_roles]
+    return Layer(layer.transformation ⨟ Visual(; _grafico_pixels = computations), layer.data, layer.positional, kept, layer.inherited)
+end
+prepared(layer) = layer
+
+# The text of a value: each row's value as a string, drawn as it is, without a scale.
+as_text(value) = as_given(value, string)
+
+# A value that reaches the plot type as `g` of each row's value, without a scale.
+as_given(value::Pair, g) = last(value) isa Union{AbstractString,Symbol} ? as_given(first(value), g) :
+    last(value) isa Pair ? first(value) => (x -> verbatim(g(first(last(value))(x)))) :
+    first(value) => (x -> verbatim(g(last(value)(x))))
+as_given(value, g) = value => (x -> verbatim(g(x)))
+
+# The channel that a `pixels` role reads and the function of its drawn value.
+pixel_source(source::Pair) = (first(source), last(source))
+pixel_source(source::Symbol) = (source, identity)
+
+# The drawn values of the `pixels` roles of an entry, from the values of the channels they read.
+function with_pixels(entry::Entry)
+    haskey(entry.named, :_grafico_pixels) || return entry
+    named = copy(entry.named)
+    computations = named[:_grafico_pixels]
+    delete!(named, :_grafico_pixels)
+    for (key, channel, f) in computations
+        haskey(named, channel) || error("pixels(:$channel) reads the channel $channel, which the layer does not map")
+        drawn = drawn_values(channel, named[channel], named)
+        set!(named, key, drawn isa AbstractVector ? map(f, drawn) : f(drawn))
+    end
+    return Entry(entry.plottype, entry.positional, named)
+end
+
+# The values of a channel as Makie draws them: a colour as `RGBAf`, through the colour map for a
+# number.
+function drawn_values(channel::Symbol, value, named)
+    channel in (:color, :strokecolor) || return value
+    if value isa AbstractVector{<:Real}
+        colormap = Makie.to_colormap(get(named, :colormap, default_colormap()))
+        low, high = get(named, :colorrange, extrema(value))
+        return [Makie.interpolated_getindex(colormap, Float64(v), (low, high)) for v in value]
+    end
+    value isa AbstractVector && return [Makie.to_color(v) for v in value]
+    return Makie.to_color(value)
+end
+
+# The elements that a plot type makes from its rows, as a table, and the plot type that draws them:
+# for `Hist`, its bars, with `x` the bin of each bar, `y` its height and `width` its width.
+function elements(::Type{<:Makie.Hist}, values::AbstractVector, attributes::Dict{Symbol,Any})
+    p = Makie.plot!(Makie.Scene(), Makie.Hist((values,), attributes))
+    points = p.points[]
+    bins = [Bin(Float64(x), Float64(x - w / 2), Float64(x + w / 2)) for (x, w) in zip(first.(points), p.widths[])]
+    return (; x = bins, y = last.(points), width = p.widths[]), Makie.BarPlot
+end
+elements(P, _, _) = error("scaled(...) in a named role reads the elements of the plot type, and Grafico does not know those of $P")
+
+# Settings of a plot type that only shape its elements, such as the bins of `Hist`.
+element_settings(::Type{<:Makie.Hist}) = (:bins, :normalization, :weights, :scale_to)
+element_settings(_) = ()
+
+# A layer whose named roles read the elements of its plot type, such as `color = scaled(:y)` with
+# `visual(Hist)`: the elements of each group of rows, drawn by the plot type of the elements, with
+# each such role reading a column of the elements.
+function elements_layer(layer::Layer)
+    P = plottype_of(layer)
+    P === nothing && error("scaled(...) in a named role reads the elements of the plot type, so it needs a visual")
+    layer.data isa Columns || error("scaled(...) in a named role needs rows: data and a mapping")
+    visuals = [step for step in steps(layer.transformation) if step isa Visual]
+    attributes = Dict{Symbol,Any}(k => v for v in visuals for (k, v) in pairs(v.attributes))
+    shaping = Dict{Symbol,Any}(k => v for (k, v) in attributes if k in element_settings(P))
+    drawing = (; (k => v for (k, v) in attributes if !(k in element_settings(P)))...)
+    columns = Tables.columntable(layer.data.columns)
+    length(layer.positional) == 1 || error("scaled(...) reads the elements of $P, which takes one column of values")
+    value = only(layer.positional)
+    named = Pair{Symbol,Any}[role => v for (role, v) in pairs(layer.named)]
+    roles = grouping([r => v for (r, v) in named if !(v isa Scaled)], columns)
+    keyed = unique(Symbol[column(v) for (_, v) in roles])
+    count = length(first(columns))
+    row_keys = [Tuple(columns[k][row] for k in keyed) for row in 1:count]
+    parts = map(group_rows(row_keys)) do rows
+        key = row_keys[first(rows)]
+        values = category.(Ref(value), columns[column(value)][rows])
+        table, drawn_by = elements(P, values, shaping)
+        n = length(first(table))
+        with_keys = merge(table, (; (k => fill(v, n) for (k, v) in zip(keyed, key))...))
+        mapped = [role => (v isa Scaled ? v.channel => title_of_element(v.channel, value) : v) for (role, v) in named
+                  if v isa Scaled || column(v) in keyed]
+        data(with_keys) * mapping(:x => title(value), :y => "count"; mapped...) *
+            visual(drawn_by; gap = 0, width = table.width, drawing...)
+    end
+    return length(parts) == 1 ? only(parts) : reduce(+, parts)
+end
+
+title_of_element(channel, value) = channel === :x ? title(value) : "count"
