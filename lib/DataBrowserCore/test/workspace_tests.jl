@@ -692,6 +692,14 @@ end
     end
 end
 
+@testitem "a function that notes something about live objects keeps its code revision" setup=[WorkspaceTests] begin
+    using DataBrowserCore.CodeRevisions: code_revision
+    ## A new table each time: a table keeps the hash that it had when first seen.
+    revision(notes) = code_revision(Any[x -> notes[x]]).hash
+    figure = Ref(1)
+    @test revision(WeakKeyDict{Any,String}(figure => "on screen")) == revision(WeakKeyDict{Any,String}())
+end
+
 @testitem "a function that holds a method keeps its code revision while Julia compiles the method" setup=[WorkspaceTests] begin
     held = first(methods(compiled_helper))
     # The revision keeps the hash of a mutable value from the first time it saw it; forgetting it
