@@ -47,9 +47,10 @@
 # `view/data/output/a.csv` is a piece of the output of the view `data`. A *revision* is a
 # number that increases each time the value changes: see `subscribe`, `read` and `write!` of
 # DataBrowserCore, which answer these messages. A subscription to a piece hears of a revision only
-# when that piece changed. The address `layout` holds one value
-# for the client to keep which windows it shows, and where: a write gives it any value that JSON
-# can hold, and a read returns that value as JSON text.
+# when that piece changed. The address `client/<client name>/<setting>` holds a
+# setting of a client: a write gives it any value that JSON can hold, and a read returns that value
+# as JSON text. For example, DataBrowserLive keeps the layout of its windows at
+# `client/DataBrowserLive/layout`.
 #
 # A read gives a part of a value of any type. `part` is an open map: its fields are the keyword
 # arguments of `read` of DataBrowserCore, which name the part: `range`, `rows`, `columns`,

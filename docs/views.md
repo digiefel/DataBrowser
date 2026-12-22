@@ -382,9 +382,10 @@ Each view that shares a selection gives the same value.
 
 Each input, output and state of a view is a value with an *address*, a string that names it, and
 a *revision*, a number that increases each time the value changes. The address is made of the id
-of the view, the part of the view and the name of the field. Besides, the workspace has two
-addresses of its own: `views` is the list of the views, and `layout` holds one value in which a
-client keeps which windows it shows, and where.
+of the view, the part of the view and the name of the field. Besides, `views` is the address of the
+list of the views, and each client keeps its own settings at the addresses
+`client/<client name>/<setting>`. For example, DataBrowserLive keeps which windows it shows, and where,
+at `client/DataBrowserLive/layout`.
 
 For the view `metadata` of the example:
 
@@ -393,7 +394,7 @@ For the view `metadata` of the example:
 | `views` | one row for each view | `visualize!` adds or replaces a view, `unvisualize!` removes one, or a view gets a new label |
 | `view/metadata` | the view as saved in `databrowser.toml` | `visualize!` adds it, or one of its values is written |
 | `viewtypes` | one row for each view type that a client can add | a method is defined, such as by a package that loads |
-| `layout` | the value that a client wrote last | a client writes it |
+| `client/<client name>/<setting>` | a setting of a client | the client or a script writes it |
 | `config` | the settings of the project | a client or a script changes one |
 | `view/metadata/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/metadata/output` | what the view shows | an input of the view gets a new revision, or one of its states is written; for a view without inputs, any item of the workspace changes |
@@ -476,7 +477,7 @@ What `read` returns depends on the address:
 | a view, such as `view/metadata` | `:view` | `view`, the view as saved in `databrowser.toml`: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value written to each output and state under `"output"` and `"state"` |
 | `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address, `follows`, from the name of each input that follows a value to the id of the selection or item, or to the address of any other value, and `selects`, from the name of each output that holds a selection to its `"id"` and to `"of"`, what it holds, `"items"` or `"parts"` |
 | `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.MakieView"`, and `kind` |
-| `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
+| `client/<client name>/<setting>` | `:text` | `text`, the setting as JSON text; `missing` before the first write |
 | `config` | `:text` | `text`, the settings of the project as JSON text |
 | `grouptypes` | `:table` | `table`, with one row for each kind of the groups of the workspace, sorted by label, and the columns `kind`, the name that the state `groupby` of a tree takes, `label`, the name that the browser shows, and `groupby`, whether the project groups by it |
 
@@ -548,8 +549,8 @@ select!(tree, files[1:1])    # prints again, shortly after
 close(subscription)
 ```
 
-`write!(workspace, address, value)` gives an output, a state or `layout` a new value, with a new
-revision. `write!` returns at once, and the subscribers of the address are called afterwards. A
+`write!(workspace, address, value)` gives an output, a state or a setting of a client a new value,
+with a new revision. `write!` returns at once, and the subscribers of the address are called afterwards. A
 selection changes shortly after `write!` returns, so a script that reads it next calls `select!`,
 which waits for the change. A state takes the value converted to the type of its field. An input takes
 the address that it follows, or a list of the addresses of items, as
@@ -641,10 +642,11 @@ file is in the folder of the Julia environment that is active when the workspace
 
 - the views in the order in which they were added, each with its id, its type and the fields
   that differ from the defaults of the type;
-- the value written last to `layout`, to each state whose value differs from the declared one,
-  and to each output that holds no selection;
+- the value written last to each state whose value differs from the declared one, and to each output
+  that holds no selection;
 - for each output that holds a selection, the id of the selection;
-- the settings of the project that differ from their defaults.
+- the settings of the project that differ from their defaults;
+- for each client, a section with its own settings, such as its layout.
 
 A workspace reads the file when it opens, so it has the same views with the same values as when
 it closed. The catalog of the workspace keeps each selection with its subitems, and the output gets
@@ -696,8 +698,8 @@ both back as they were. Splitting a window gives the new window a copy of the vi
 choice of plot, columns and sort. The command `window.open-view` (Alt+O) replaces the view of a
 window with a new one: choosing `plot` adds a plot view. The client offers each kind
 that a view type of the workspace declares and that the client has a renderer for, so a view type
-that a script defines while the client runs joins the list. The client keeps the arrangement of
-its windows at the address `layout`, so the arrangement is the same after a restart.
+that a script defines while the client runs joins the list. DataBrowserLive keeps the arrangement of
+its windows at the address `client/DataBrowserLive/layout`, so the arrangement is the same after a restart.
 `lib/DataBrowserLive/README.md` lists the commands and the keys of the client.
 
 A window can also show a *terminal*, a shell of the user that starts in the folder of the

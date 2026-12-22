@@ -43,10 +43,10 @@ function _precompile_browser(workspace, ids)::Nothing
     first_ids = first(ids, 2)
     messages = Dict{String,Any}[
         (Dict("op" => "subscribe", "address" => address) for address in
-            ("views", "layout", "status", "failed", "inbox", "view/tree/output", "view/tree/selection",
+            ("views", "client/DataBrowserLive/layout", "status", "failed", "inbox", "view/tree/output", "view/tree/selection",
              "view/tree/state/expanded", "view/metadata/output", "view/data/output"))...,
         (Dict("op" => "read", "address" => address) for address in
-            ("layout", "views", "status", "types", "view/tree/state/range", "view/tree/state/expanded",
+            ("client/DataBrowserLive/layout", "views", "status", "types", "view/tree/state/range", "view/tree/state/expanded",
              "view/tree/state/failed", "view/tree/selection", "view/metadata/state/range",
              "view/data/state/views", "view/plot/state/plots",
              "view/plot/state/plot"))...,

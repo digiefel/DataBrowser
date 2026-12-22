@@ -107,11 +107,11 @@ visualize!(workspace, GraficoView(over_time; items="view/tree/selection"); id="t
 visualize!(workspace, GraficoView(one_orbit; items="view/tree/selection"); id="orbit", replace=true, label="One orbit")
 visualize!(workspace, GraficoView(planets; items=item_address.(all_stars)); id="planets", replace=true, label="All planets")
 
-# How the windows of the application divide the screen. Each window has an id of its own, and
-# `ratio` is the share of the first part of a split.
+# How the windows of DataBrowserLive, the desktop client, divide the screen. Each window has an id
+# of its own, and `ratio` is the share of the first part of a split.
 window(view) = (; id="w-$view", view)
 split(direction, ratio, first, second) = (; split=direction, ratio, first, second)
-write!(workspace, "layout", split("right", 0.16, window("tree"),
+write!(workspace, "client/DataBrowserLive/layout", split("right", 0.16, window("tree"),
     split("down", 0.5, window("time"), split("right", 0.5, window("orbit"), window("planets")))))
 
 browser = open_browser(workspace)

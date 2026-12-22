@@ -22,7 +22,7 @@ DataBrowserAPI.project_folder(::ModsProject) = @__DIR__
 workspace = open_workspace(ModsProject(); cache=false)
 if isempty(read(workspace, "views").table.id)
     visualize!(workspace, Counter(); id="counter")
-    write!(workspace, "layout", (; split="right", ratio=0.5, first=(; id="w-counter", view="counter"), second=(; id="w-counter2", view="counter")))
+    write!(workspace, "client/DataBrowserLive/layout", (; split="right", ratio=0.5, first=(; id="w-counter", view="counter"), second=(; id="w-counter2", view="counter")))
 end
 
 browser = open_browser(workspace)

@@ -44,7 +44,7 @@ end
 DataBrowserAPI.kind(::Type{ReadingView}) = :reading
 const READ_WORKSPACE = Ref{Any}(nothing)
 function DataBrowserAPI.label(view::ReadingView)
-    reading = Threads.@spawn read(READ_WORKSPACE[], "layout")
+    reading = Threads.@spawn read(READ_WORKSPACE[], "config")
     return timedwait(() -> istaskdone(reading), 5) === :ok ? view.name : "waited for the workspace"
 end
 
@@ -133,7 +133,7 @@ end
         W.select!(tree, ["w1"])
         @test read(workspace, "view/linked/input/items").table.id == ["w2"]
         @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", "view/nowhere/output")
-        @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", "layout")
+        @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", "status")
         @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", ["w1"])
         W.select!(tree, ["w2", "w1"])
         W.write!(workspace, "view/linked/input/items", "view/table/selection")
@@ -374,13 +374,15 @@ end
         W.write!(workspace, "view/table/state/range", 120:219)
         W.visualize!(workspace, Lots(; wafers=["item/w1"]); id="lots", replace=true)
         W.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
-        # The layout has a revision for each write.
+        # Each client has its own layout, which has a revision for each write.
         told = Channel{Int}(Inf)
-        W.subscribe(revision -> put!(told, revision), workspace, "layout")
+        W.subscribe(revision -> put!(told, revision), workspace, "client/DataBrowserLive/layout")
         first = take!(told)
-        @test read(workspace, "layout").value === missing
-        W.write!(workspace, "layout", Dict("split" => "row", "windows" => ["table", nothing]))
+        @test read(workspace, "client/DataBrowserLive/layout").value === missing
+        W.write!(workspace, "client/DataBrowserLive/layout", Dict("split" => "row", "windows" => ["table", nothing]))
         @test take!(told) > first
+        W.write!(workspace, "client/terminal/layout", "one window")
+        W.write!(workspace, "client/terminal/colors", ["red", "blue"])
     finally
         W.close_workspace!(workspace)
     end
@@ -394,7 +396,9 @@ end
         @test only(read(workspace, "view/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Float64", value=200.0)
         @test read(workspace, "view/table/state/hidden").values == ["id", "readiness"]
         # TOML has no null, so the layout comes back without it.
-        @test JSON.parse(read(workspace, "layout").text) == Dict("split" => "row", "windows" => ["table"])
+        @test JSON.parse(read(workspace, "client/DataBrowserLive/layout").text) == Dict("split" => "row", "windows" => ["table"])
+        @test JSON.parse(read(workspace, "client/terminal/layout").text) == "one window"
+        @test JSON.parse(read(workspace, "client/terminal/colors").text) == ["red", "blue"]
         # A view declared again under its id keeps the values.
         W.visualize!(workspace, W.MetadataTable(); id="table", replace=true)
         @test read(workspace, "view/table/state/range").values == 120:219

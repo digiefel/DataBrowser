@@ -54,8 +54,8 @@ end
             ## The number of the next answer, and the answer. Every answer here fits in one part.
             next() = (part = HTTP.WebSockets.receive(socket); (Int(only(reinterpret(UInt32, part[1:4]))), MsgPack.unpack(part[6:end])))
             send(Dict("op" => "read", "id" => 1, "address" => "view/held/output"))
-            send(Dict("op" => "write", "id" => 2, "address" => "layout", "value" => "left"))
-            send(Dict("op" => "read", "id" => 3, "address" => "layout"))
+            send(Dict("op" => "write", "id" => 2, "address" => "client/DataBrowserLive/layout", "value" => "left"))
+            send(Dict("op" => "read", "id" => 3, "address" => "client/DataBrowserLive/layout"))
             answers = Dict(next() for _ in 1:2)
             @test keys(answers) == Set([2, 3])
             ## The read gives the value written just before it.
@@ -66,7 +66,7 @@ end
             send(Dict("op" => "read", "id" => 4, "address" => "views", "part" => Dict("range" => 5)))
             id, reply = next()
             @test id == 4 && reply["op"] == "error"
-            send(Dict("op" => "read", "id" => 5, "address" => "layout"))
+            send(Dict("op" => "read", "id" => 5, "address" => "client/DataBrowserLive/layout"))
             @test first(next()) == 5
         end
     finally
