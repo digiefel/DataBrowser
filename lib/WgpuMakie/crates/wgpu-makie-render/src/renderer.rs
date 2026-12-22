@@ -5,6 +5,7 @@ use crate::gpu_resources::{
     create_dummy_storage, decode_atlas_patch_f16_bytes, pad_vec3_to_vec4, screen_lengths,
     CachedPlotGpu, GpuPlotRecord, GpuResourceCache,
 };
+use crate::oit::{self, OitPipelines, OitTargets};
 use crate::cull::{CullPipelines, Culled, Farthest, PieceKind, Pieces, FEWEST_PIECES};
 use crate::uniforms::{
     LinesUniforms, MeshScatterUniforms, MeshScatterVertex, MeshUniforms, MeshVertex,
@@ -62,15 +63,12 @@ pub struct RenderPipelines {
     meshscatter: PipelinePair,
     opaque_meshscatter: wgpu::RenderPipeline,
     volume: PipelinePair,
-    oit_composite_pipeline: wgpu::RenderPipeline,
-    oit_composite_bgl: wgpu::BindGroupLayout,
+    oit: OitPipelines,
 }
 
 impl RenderPipelines {
     /// Compile the shaders and make the pipelines that draw into textures of `color_format`.
     pub fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> Self {
-        let (oit_composite_pipeline, oit_composite_bgl) =
-            create_oit_composite_pipeline(device, color_format);
         let lines = create_lines_pipelines(device, color_format);
         let sprites = create_sprites_pipelines(device, color_format);
         let mesh = create_mesh_pipelines(device, color_format);
@@ -95,8 +93,7 @@ impl RenderPipelines {
             opaque_meshscatter: create_opaque_pipeline(device, "opaque_meshscatter", MESHSCATTER_WGSL, &meshscatter.bgl, color_format, &[Some(meshscatter_vertex_layout()), Some(piece_layout(&PIECE_AT_3))], wgpu::PrimitiveTopology::TriangleList),
             meshscatter,
             volume: create_volume_pipelines(device, color_format),
-            oit_composite_pipeline,
-            oit_composite_bgl,
+            oit: OitPipelines::new(device, color_format, MSAA_SAMPLES),
         }
     }
 
@@ -108,9 +105,8 @@ impl RenderPipelines {
 
 pub struct WgpuRenderer {
     pipelines: RenderPipelines,
-    oit_accum_tex: Option<(u32, u32, wgpu::Texture, wgpu::TextureView)>,
-    oit_reveal_tex: Option<(u32, u32, wgpu::Texture, wgpu::TextureView)>,
-    oit_composite_bg: Option<wgpu::BindGroup>,
+    /// The textures that transparent plots add up in, while the figure has any.
+    oit: Option<OitTargets>,
     linear_sampler: wgpu::Sampler,
     nearest_sampler: wgpu::Sampler,
     dummy_storage: wgpu::Buffer,
@@ -160,8 +156,6 @@ impl WgpuRenderer {
         }
         self.all_pieces.destroy();
         for texture in [
-            self.oit_accum_tex.take(),
-            self.oit_reveal_tex.take(),
             self.msaa_color_tex.take(),
             self.depth_tex.take(),
             self.pick_color_tex.take(),
@@ -172,7 +166,9 @@ impl WgpuRenderer {
         {
             texture.2.destroy();
         }
-        self.oit_composite_bg = None;
+        if let Some(oit) = self.oit.take() {
+            oit.destroy();
+        }
         self.atlas_tex.0.destroy();
         self.dummy_rgba_tex.0.destroy();
         self.dummy_storage.destroy();
@@ -208,9 +204,7 @@ impl WgpuRenderer {
 
         Self {
             pipelines,
-            oit_accum_tex: None,
-            oit_reveal_tex: None,
-            oit_composite_bg: None,
+            oit: None,
             linear_sampler,
             nearest_sampler,
             dummy_storage,
@@ -444,61 +438,12 @@ impl WgpuRenderer {
             self.depth_tex = Some((w, h, tex, view));
         }
 
-        // The targets of transparent plots take 48 bytes for each pixel, so a figure without such plots does without.
-        let transparent = graph.plots.values().any(|entry| entry.payload.visible && entry.payload.transparency);
-        if transparent
-            && self
-                .oit_accum_tex
-                .as_ref()
-                .is_none_or(|(aw, ah, _, _)| *aw != w || *ah != h)
-        {
-            let accum_tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("wboit_accum"),
-                size: wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: MSAA_SAMPLES,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba16Float,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            let accum_view = accum_tex.create_view(&Default::default());
-            let reveal_tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("wboit_reveal"),
-                size: wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: MSAA_SAMPLES,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            let reveal_view = reveal_tex.create_view(&Default::default());
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("wboit_composite_bg"),
-                layout: &self.pipelines.oit_composite_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&accum_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&reveal_view),
-                    },
-                ],
-            });
-            self.oit_accum_tex = Some((w, h, accum_tex, accum_view));
-            self.oit_reveal_tex = Some((w, h, reveal_tex, reveal_view));
-            self.oit_composite_bg = Some(bg);
+        // A figure without transparent plots does without their textures, which take up to 64 bytes for each pixel.
+        let mut transparent = graph.plots.values().filter(|entry| entry.payload.visible && entry.payload.transparency).peekable();
+        if transparent.peek().is_some() {
+            let has_meshes = transparent.any(|entry| !is_flat(&entry.payload.primitive));
+            let depth = &self.depth_tex.as_ref().unwrap().3;
+            self.oit = Some(OitTargets::update(self.oit.take(), device, &self.pipelines.oit, depth, [w, h], MSAA_SAMPLES, has_meshes));
         }
 
         // Update per-plot uniforms & bind groups
@@ -648,7 +593,7 @@ impl WgpuRenderer {
             }
             match mode {
                 RenderMode::Opaque if entry.payload.transparency => return false,
-                RenderMode::Oit if !entry.payload.transparency => return false,
+                RenderMode::OitFlat | RenderMode::OitMeshes if !mode.draws_transparent(entry) => return false,
                 RenderMode::Pick if !entry.payload.inspectable => return false,
                 _ => {}
             }
@@ -706,9 +651,6 @@ impl WgpuRenderer {
         let Some((_, _, _, depth_view)) = &self.depth_tex else {
             return;
         };
-        let oit_ready = self.oit_accum_tex.is_some()
-            && self.oit_reveal_tex.is_some()
-            && self.oit_composite_bg.is_some();
         let groups: Vec<(Vec<u64>, bool)> = graph
             .scene_render_groups()
             .into_iter()
@@ -716,10 +658,11 @@ impl WgpuRenderer {
                 let has_opaque = group
                     .iter()
                     .any(|&sid| self.scene_draws_mode(graph, sid, fb_width, fb_height, RenderMode::Opaque));
-                let has_oit = oit_ready
+                let has_oit = self.oit.is_some()
                     && group
                         .iter()
-                        .any(|&sid| self.scene_draws_mode(graph, sid, fb_width, fb_height, RenderMode::Oit));
+                        .any(|&sid| self.scene_draws_mode(graph, sid, fb_width, fb_height, RenderMode::OitFlat)
+                            || self.scene_draws_mode(graph, sid, fb_width, fb_height, RenderMode::OitMeshes));
                 (has_opaque || has_oit).then_some((group, has_oit))
             })
             .collect();
@@ -814,54 +757,13 @@ impl WgpuRenderer {
                 self.draw_scene_list(&mut rpass, graph, group, fb_width, fb_height, RenderMode::MissingPieces);
             }
 
-            if !can_oit {
-                continue;
-            }
-            let (
-                Some((_, _, _, accum_view)),
-                Some((_, _, _, reveal_view)),
-                Some(comp_bg),
-            ) = (
-                &self.oit_accum_tex,
-                &self.oit_reveal_tex,
-                &self.oit_composite_bg,
-            ) else {
-                continue;
-            };
+            let Some(oit) = self.oit.as_ref().filter(|_| can_oit) else { continue };
             {
-                let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("wgpu_makie_oit_pass"),
-                    color_attachments: &[
-                        Some(wgpu::RenderPassColorAttachment {
-                            view: accum_view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Store,
-                            },
-                        }),
-                        Some(wgpu::RenderPassColorAttachment {
-                            view: reveal_view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                                store: wgpu::StoreOp::Store,
-                            },
-                        }),
-                    ],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: depth_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Discard,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    ..Default::default()
-                });
-                self.draw_scene_list(&mut rpass, graph, group, fb_width, fb_height, RenderMode::Oit);
+                let mut rpass = oit.flat_pass(encoder, &self.pipelines.oit);
+                self.draw_scene_list(&mut rpass, graph, group, fb_width, fb_height, RenderMode::OitFlat);
+            }
+            if let Some(mut rpass) = oit.mesh_pass(encoder, depth_view) {
+                self.draw_scene_list(&mut rpass, graph, group, fb_width, fb_height, RenderMode::OitMeshes);
             }
             {
                 let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -880,9 +782,7 @@ impl WgpuRenderer {
                 });
                 rpass.set_viewport(0.0, 0.0, fb_width.max(1) as f32, fb_height.max(1) as f32, 0.0, 1.0);
                 rpass.set_scissor_rect(0, 0, fb_width.max(1), fb_height.max(1));
-                rpass.set_pipeline(&self.pipelines.oit_composite_pipeline);
-                rpass.set_bind_group(0, comp_bg, &[]);
-                rpass.draw(0..3, 0..1);
+                oit.mix(&mut rpass, &self.pipelines.oit);
             }
         }
     }
@@ -919,7 +819,7 @@ impl WgpuRenderer {
                 match mode {
                     RenderMode::Opaque if entry.payload.transparency => continue,
                     RenderMode::MissingPieces if !self.culled.get(&pid).is_some_and(|culled| !culled.transparent()) => continue,
-                    RenderMode::Oit if !entry.payload.transparency => continue,
+                    RenderMode::OitFlat | RenderMode::OitMeshes if !mode.draws_transparent(entry) => continue,
                     RenderMode::Pick if !entry.payload.inspectable => continue,
                     _ => {}
                 }
@@ -1003,7 +903,7 @@ impl WgpuRenderer {
     /// `vertices` vertices, or indices if it is a mesh. The vertex buffer in `slot` tells the shader which piece it draws.
     fn draw_pieces(&self, rpass: &mut wgpu::RenderPass<'_>, pid: u64, mode: RenderMode, slot: u32, vertices: u32, count: u32) {
         let is_mesh = slot == 1;
-        let missing = matches!(mode, RenderMode::MissingPieces | RenderMode::Oit);
+        let missing = matches!(mode, RenderMode::MissingPieces | RenderMode::OitFlat | RenderMode::OitMeshes);
         match self.culled.get(&pid).filter(|_| !matches!(mode, RenderMode::Pick)) {
             Some(culled) => {
                 let (pieces, draws, at) = culled.list(missing);
@@ -2332,12 +2232,19 @@ fn bgl_storage_culled(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::COMPUTE, ..bgl_storage(binding) }
 }
 
+/// Whether the shader of a plot works out itself how much of a pixel it covers.
+fn is_flat(primitive: &PrimitiveKind) -> bool {
+    matches!(primitive, PrimitiveKind::Scatter(_) | PrimitiveKind::Text(_) | PrimitiveKind::Lines(_))
+}
+
 #[derive(Clone, Copy)]
 enum RenderMode {
     Opaque,
     /// The pieces of opaque plots that `cull.rs` finds missing in the picture.
     MissingPieces,
-    Oit,
+    /// Transparent markers, lines and text, and then other transparent plots, as `oit.rs` describes.
+    OitFlat,
+    OitMeshes,
     Pick,
 }
 
@@ -2345,9 +2252,13 @@ impl RenderMode {
     fn select<'a>(self, pair: &'a PipelinePair) -> &'a wgpu::RenderPipeline {
         match self {
             RenderMode::Opaque | RenderMode::MissingPieces => &pair.color,
-            RenderMode::Oit => &pair.oit,
+            RenderMode::OitFlat | RenderMode::OitMeshes => &pair.oit,
             RenderMode::Pick => &pair.pick,
         }
+    }
+
+    fn draws_transparent(self, entry: &PlotEntry) -> bool {
+        entry.payload.transparency && is_flat(&entry.payload.primitive) == matches!(self, RenderMode::OitFlat)
     }
 }
 
@@ -2377,19 +2288,6 @@ fn bgl_tex2d(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn bgl_tex2d_ms(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: true,
-        },
-        count: None,
-    }
-}
-
 fn bgl_sampler(binding: u32, filtering: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -2412,6 +2310,7 @@ fn build_pair(
     vertex_layouts: &[Option<wgpu::VertexBufferLayout<'_>>],
     topology: wgpu::PrimitiveTopology,
     cull_mode: Option<wgpu::Face>,
+    oit_samples: u32,
 ) -> PipelinePair {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -2485,45 +2384,12 @@ fn build_pair(
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_oit"),
-            targets: &[
-                Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                }),
-                Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::Zero,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::Zero,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                }),
-            ],
+            targets: &oit::targets(wgpu::ColorWrites::ALL),
             compilation_options: Default::default(),
         }),
         primitive: prim_state,
         depth_stencil: oit_depth_state,
-        multisample: msaa_state,
+        multisample: wgpu::MultisampleState { count: oit_samples, ..msaa_state },
         multiview_mask: None,
         cache: None,
     });
@@ -2586,6 +2452,7 @@ fn create_lines_pipelines(device: &wgpu::Device, color_format: wgpu::TextureForm
         &[Some(piece_layout(&PIECE_AT_0))],
         wgpu::PrimitiveTopology::TriangleStrip,
         None,
+        1,
     )
 }
 
@@ -2613,6 +2480,7 @@ fn create_sprites_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFo
         &[Some(piece_layout(&PIECE_AT_0))],
         wgpu::PrimitiveTopology::TriangleStrip,
         None,
+        1,
     )
 }
 
@@ -2706,6 +2574,7 @@ fn create_mesh_pipelines(device: &wgpu::Device, color_format: wgpu::TextureForma
         &[Some(mesh_vertex_layout())],
         wgpu::PrimitiveTopology::TriangleList,
         None,
+        MSAA_SAMPLES,
     )
 }
 
@@ -2744,6 +2613,7 @@ fn create_meshscatter_pipelines(
         &[Some(meshscatter_vertex_layout()), Some(piece_layout(&PIECE_AT_3))],
         wgpu::PrimitiveTopology::TriangleList,
         None,
+        MSAA_SAMPLES,
     )
 }
 
@@ -2769,54 +2639,7 @@ fn create_volume_pipelines(
         &[],
         wgpu::PrimitiveTopology::TriangleList,
         Some(wgpu::Face::Front),
+        MSAA_SAMPLES,
     )
 }
 
-fn create_oit_composite_pipeline(
-    device: &wgpu::Device,
-    color_format: wgpu::TextureFormat,
-) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
-    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("oit_composite_bgl"),
-        entries: &[bgl_tex2d_ms(0), bgl_tex2d_ms(1)],
-    });
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("oit_composite"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/oit_composite.wgsl").into()),
-    });
-    let pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("oit_composite"),
-        bind_group_layouts: &[Some(&bgl)],
-        immediate_size: 0,
-    });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("oit_composite_pipeline"),
-        layout: Some(&pl_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: color_format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState {
-            count: MSAA_SAMPLES,
-            mask: !0,
-            alpha_to_coverage_enabled: false,
-        },
-        multiview_mask: None,
-        cache: None,
-    });
-    (pipeline, bgl)
-}

@@ -1,5 +1,6 @@
 pub mod gpu_resources;
 mod cull;
+mod oit;
 pub mod renderer;
 pub mod uniforms;
 
@@ -745,7 +746,8 @@ mod tests {
                 let drawn = expected.chunks_exact(4).filter(|pixel| pixel[..3] != [255; 3]).count();
                 assert!(drawn > 2_000, "{name} fill only {drawn} pixels");
                 let different = picture.chunks_exact(4).zip(expected.chunks_exact(4)).filter(|(p, q)| p != q).count();
-                assert_eq!(different, 0, "{name}, turned by {angle}: pixels that differ");
+                // Of two meshes with the same depth in a pixel, the one drawn last shows, which may be another one here.
+                assert!(200 * different < drawn, "{name}, turned by {angle}: {different} pixels differ");
             }
         }
     }
