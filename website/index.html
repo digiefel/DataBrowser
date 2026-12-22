@@ -9,10 +9,10 @@
 <head>
 <meta charset="utf-8">
 <title>DataBrowser</title>
-<meta name="description" content="An app for scientific data, written in Julia. Look through your data in tables and plots, and analyse it with your own code.">
+<meta name="description" content="An app for scientific data exploration, written in Julia. Look through your data in tables and plots, and analyse it with your own code.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta property="og:title" content="DataBrowser">
-<meta property="og:description" content="An app for scientific data, written in Julia. Look through your data in tables and plots, and analyse it with your own code.">
+<meta property="og:description" content="An app for scientific data exploration, written in Julia. Look through your data in tables and plots, and analyse it with your own code.">
 <meta property="og:image" content="https://digiefel.github.io/DataBrowser/figs/share.jpg">
 <meta property="og:url" content="https://digiefel.github.io/DataBrowser/">
 <meta name="twitter:card" content="summary_large_image">
@@ -30,7 +30,7 @@
 <main>
   <div class="hero" id="planets">
     <div class="intro"><h1>DataBrowser</h1>
-      <p class="lead">DataBrowser is an app for scientific data, written in Julia. <span class="more">Look through your data in tables and plots, and analyse it with your own code.</span></p>
+      <p class="lead">DataBrowser is an app for scientific data exploration, written in Julia. <span class="more">Look through your data in tables and plots, and analyse it with your own code.</span></p>
       <div class="buttons"><a class="button" href="#install">Install</a><a class="button quiet" href="https://github.com/digiefel/DataBrowser/tree/main/docs">Documentation</a></div></div>
     <div class="stage"><canvas aria-hidden="true"></canvas></div>
     <div class="status"><span></span><small>Drawn by <a href="https://digiefel.github.io/WgpuMakie/">WgpuMakie</a></small></div>
@@ -80,7 +80,7 @@ register_item!(project, :star; eager = true,
 
   <section class="beside flip">
     <div class="text"><h2>Work seamlessly between the REPL and the app</h2>
-      <p>The REPL stays free while the app is open. Select data or open a plot from the REPL, and it appears in the app. Click on data in the app, and you can use it in the REPL. Scripts and coding agents can control the app too.</p></div>
+      <p>The REPL stays free while the app is open. Select data or open a plot from the REPL, and it appears in the app. Select any data in the app, and the REPL is notified about it. Scripts and coding agents can control the app too, under your supervision, with instant feedback.</p></div>
     <div class="panes" id="prompt">
       <div class="pane"><header><b>REPL</b></header>
 <pre data-code="julia"><b>julia&gt;</b> using DataBrowser.DataBrowserCore: views, select!
