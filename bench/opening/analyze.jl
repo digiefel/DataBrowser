@@ -58,6 +58,15 @@ function analyze(out; long=0.05)
     println("by stack:")
     foreach(((k, n),) -> println("  ", share(n), k), first(sort!(collect(stacks); by=last, rev=true), 25))
     println("other threads, samples: ", h["others"])
+    allocs = h["allocs"]
+    if allocs !== nothing
+        total = sum(last, values(allocs["functions"]))
+        println("\nallocated: ", round(allocs["bytes"] / 2^30; digits=2), " GiB since Julia started; live at the end: ", round(allocs["live"] / 2^30; digits=2), " GiB. Share of the bytes recorded:")
+        for (name, (count, bytes)) in first(sort!(collect(allocs["functions"]); by=x -> -last(last(x))), 40)
+            println(lpad(round(100bytes / total; digits=1), 6), " %  ", lpad(count, 7), "  ", name)
+        end
+        println("by type: ", join(("$(first(name, 60)) $(round(100bytes / total; digits=1)) %" for (name, bytes) in first(sort!(collect(allocs["types"]); by=last, rev=true), 12)), ", "))
+    end
     t = h["timeline"]
     println("\ntimeline: time reads processes bookkeeper pass gc safepoint compile late queued")
     for i in eachindex(t["time"])

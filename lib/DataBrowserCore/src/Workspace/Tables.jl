@@ -916,7 +916,9 @@ One worker task, with the jobs that the bookkeeper gives it and the jobs it give
 job. `started` is the `time_ns` at the start of its current job, 0 between jobs, and `busy` the
 nanoseconds of the jobs that it ran, for the timeline and the status. The worker accepts jobs of the priority `lowest`
 or a higher one. `waiting` counts the waits of its job for other results, during which its task runs
-the jobs that the wait needs (see [`nested_job!`](@ref)).
+the jobs that the wait needs (see [`nested_job!`](@ref)). `called` holds the [`call_types`](@ref) of
+the calls that the worker of the interactive thread made, each with the number of code changes before
+it.
 """
 mutable struct Worker
     const lowest::UInt8
@@ -941,6 +943,8 @@ mutable struct Worker
     const sent::Vector{Tuple{Int,Job}}
     const popped_outs::Vector{Out}
     task::Union{Nothing,Task}
+    ## Owned by the worker.
+    const called::Set{Tuple{Int,Vector{Any}}}
 end
 
 """

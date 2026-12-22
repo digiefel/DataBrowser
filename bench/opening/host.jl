@@ -11,7 +11,9 @@ using DataBrowser: JSON, visualize!, selection, TreeView, MetadataTable, SmartVi
 import Profile, Libdl
 const Workspace = DataBrowser.DataBrowserCore.Workspace
 const CLOCK = Libdl.dlopen(LIBRARY)
-const PROFILE = get(ENV, "PROBE_PROFILE", "1") == "1"
+# The share of the allocations to record, such as 0.0002, in place of the samples of the threads.
+const ALLOCS = parse(Float64, get(ENV, "PROBE_ALLOCS", "0"))
+const PROFILE = ALLOCS == 0 && get(ENV, "PROBE_PROFILE", "1") == "1"
 cycles() = ccall(Libdl.dlsym(CLOCK, :cycles), UInt64, ())
 marks = Tuple{Float64,UInt64}[]
 mark() = push!(marks, (time(), cycles()))
@@ -19,6 +21,7 @@ function begin_record()
     ccall(:jl_gc_set_cb_pre_gc, Cvoid, (Ptr{Cvoid}, Cint), Libdl.dlsym(CLOCK, :pre_gc), 1)
     ccall(:jl_gc_set_cb_post_gc, Cvoid, (Ptr{Cvoid}, Cint), Libdl.dlsym(CLOCK, :post_gc), 1)
     mark()
+    ALLOCS > 0 && Profile.Allocs.start(; sample_rate=ALLOCS)
     PROFILE && (Profile.init(; n=60_000_000, delay=0.002); Profile.clear(); Profile.start_timer())
 end
 say("loaded")
@@ -89,14 +92,46 @@ function thread_samples()
     end
     return found, others
 end
+# The bytes allocated until now, and the share of them that each function allocated: of the project,
+# when one of its functions is on the stack, with the package that it called, else of DataBrowser.
+# Only a share of the allocations is recorded, so a few large arrays can weigh too much or too little.
+function allocated()
+    totals, of_type = Dict{String,NTuple{2,Int}}(), Dict{String,Int}()
+    folder, owners = dirname(abspath(SCRIPT)), Dict{Base.StackTraces.StackFrame,Tuple{Symbol,String}}()
+    owner(f) = get!(owners, f) do
+        file = String(f.file)
+        startswith(file, folder) && return (:project, String(f.func))
+        startswith(file, REPOSITORY) && return endswith(file, "host.jl") ? (:none, "") : (:databrowser, "$(f.func) ($(basename(file)))")
+        package = match(r"packages/([^/]+)/", file)
+        return package === nothing ? (:none, "") : (:package, String(package[1]))
+    end
+    for x in Profile.Allocs.fetch().allocs
+        found = [o for f in x.stacktrace for o in (owner(f),) if first(o) != :none]
+        at(kind) = findfirst(o -> first(o) == kind, found)
+        name = if at(:project) !== nothing
+            called = findfirst(o -> first(o) == :package, view(found, 1:at(:project)))
+            "project: $(last(found[findlast(o -> first(o) == :project, found)]))" * (called === nothing ? "" : " > $(last(found[called]))")
+        elseif at(:databrowser) !== nothing
+            "DataBrowser: " * join(reverse(last.(first(filter(o -> first(o) == :databrowser, found), 3))), " > ")
+        else
+            isempty(found) ? "Julia" : "package $(last(found[1]))"
+        end
+        count, bytes = get(totals, name, (0, 0))
+        totals[name] = (count + 1, bytes + x.size)
+        of_type[string(x.type)] = get(of_type, string(x.type), 0) + x.size
+    end
+    return (; bytes=Base.gc_num().total_allocd + Base.gc_num().allocd, live=Base.gc_live_bytes(), functions=totals, types=of_type)
+end
 function save()
     PROFILE && Profile.stop_timer()
+    ALLOCS > 0 && Profile.Allocs.stop()
     mark()
     n = ccall(Libdl.dlsym(CLOCK, :gc_count), Cint, ())
     gcs = [(ccall(Libdl.dlsym(CLOCK, :gc_begin), UInt64, (Cint,), i) / 1e9, ccall(Libdl.dlsym(CLOCK, :gc_end), UInt64, (Cint,), i) / 1e9) for i in 0:n-1]
     timeline = read(workspace, "timeline").table
     found, others = PROFILE ? thread_samples() : (Tuple{Float64,Int,String}[], Dict{String,Int}())
-    write(OUT, JSON.json((; gcs, samples=found, others, started=first(marks)[1],
+    allocs = ALLOCS > 0 ? allocated() : nothing
+    write(OUT, JSON.json((; gcs, samples=found, others, allocs, started=first(marks)[1],
         timeline=Dict(String(k) => collect(getproperty(timeline, k)) for k in propertynames(timeline)))))
 end
 for line in eachline(stdin)

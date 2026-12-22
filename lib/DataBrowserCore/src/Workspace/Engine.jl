@@ -38,6 +38,9 @@
 # Each worker also has a lowest priority that it accepts: `INTERACTIVE` for the first worker, 1 for
 # the others. The first worker runs on Julia's interactive thread, with the bookkeeper, where no
 # background call runs, so what a person selects starts at once, whatever background calls run.
+# However, Julia compiles a function at its first call, which can take seconds, and the interactive
+# thread also answers the windows. So the first worker makes the first call of each function on the
+# threads for project code (see `do_job!`), and waits for it while the interactive thread goes on.
 #
 # The other workers run background calls on the threads for project code, `WORKERS_PER_THREAD` for
 # each thread. Julia never interrupts a task, so a worker gets a thread only when a call on it waits
@@ -274,7 +277,7 @@ end
 # A worker that accepts jobs of the priority `lowest` or a higher one, with empty queues.
 new_worker(lowest::UInt8)::Worker =
     Worker(lowest, 0, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
-        Base.Event(true), false, false, 0, 0, NO_JOB, no_claims(2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
+        Base.Event(true), false, false, 0, 0, NO_JOB, no_claims(2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing, Set{Tuple{Int,Vector{Any}}}())
 
 # Wake a task that sleeps, or that is about to: the fence orders the push of a job before the read
 # of `sleeping`, as the sleeping task orders the write of `sleeping` before its last look.
@@ -404,7 +407,38 @@ end
 # Run the job of the worker and give its end back to the bookkeeper, in the queue `done` of the
 # worker: the slot, or 0 when the queue is full. The `Done` is pushed here, since a `Done` that
 # `invokelatest` returned would be allocated on the heap.
-run!(workspace::Workspace, worker::Worker)::Int = trypush!(worker.done, run_job!(workspace, worker, worker.job))
+run!(workspace::Workspace, worker::Worker)::Int = trypush!(worker.done, do_job!(workspace, worker, worker.job))
+
+"""
+    do_job!(workspace, worker, job) -> Done
+
+Run `job` for `worker` with [`run_job!`](@ref). When the interactive thread would call a function
+for the first time with arguments of these types, or for the first time since the code changed, a task
+of the threads for project code makes the call, since Julia compiles the function then. The worker waits for
+that task, and the interactive thread answers the windows meanwhile. The task starts once one of
+these threads is free, so this first call can wait for a background call to end.
+"""
+function do_job!(workspace::Workspace, worker::Worker, job::Job)::Done
+    Threads.threadpool() === :interactive || return run_job!(workspace, worker, job)
+    call = (@atomic(workspace.code_changes), call_types(job.kind == REMAKE ? job.f.job : job))
+    call in worker.called && return run_job!(workspace, worker, job)
+    push!(worker.called, call)
+    return fetch(Threads.@spawn :default begin
+        task_local_storage(:databrowser_worker, (workspace, worker))
+        run_job!(workspace, worker, job)
+    end)::Done
+end
+
+# What Julia compiles the function of `job` for: the function, the types of its arguments, and the
+# types of the values that it gave last. One `read` of a project can call another function for each
+# kind of file, and only the types of its values tell these files apart.
+function call_types(job::Job)::Vector{Any}
+    found = Any[typeof(job.f)]
+    add!(x) = x isa Stored ? append!(found, (first(part) for part in x.parts)) : push!(found, typeof(x))
+    foreach(n -> add!(job.arguments[n]), 1:job.arguments.count)
+    job.previous === nothing || add!(job.previous)
+    return unique!(found)
+end
 
 """
     run_job!(workspace, worker, job) -> Done

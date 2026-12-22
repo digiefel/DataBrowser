@@ -547,7 +547,7 @@ script, a worker makes it, in an `INTERACTIVE` job. A part of an item, as `view`
 is made at once, as it takes no time.
 """
 function recompute_unstored!(workspace::Workspace, c::ComputationKey)
-    on_worker = any(worker -> worker.task === current_task(), workspace.workers)
+    on_worker = this_worker(workspace) !== nothing
     ## `here` says whether this task makes the result itself: a job of a worker, or a part of an item.
     remake, here = onbookkeeper(workspace) do
         catalog = workspace.catalog
@@ -558,7 +558,7 @@ function recompute_unstored!(workspace::Workspace, c::ComputationKey)
             return found, on_worker
         end
         places = Dict{String,UInt64}(catalog.ids[catalog.idkey[v]] => catalog.value_revision[v] for v in values_of(catalog, c))
-        new = workspace.remaking[(c, at)] = Remake(Job(workspace, c, catalog.kind[c], nothing, at), places, false, Base.Event(), Base.Event(), 1, nothing)
+        new = workspace.remaking[(c, at)] = Remake(Job(workspace, c, catalog.kind[c], Stored(workspace, c), at), places, false, Base.Event(), Base.Event(), 1, nothing)
         makes = on_worker || new.job.f in (view, pick, SubItem)
         if !makes
             push!(workspace.prepared, Job(c, REMAKE, new, Arguments(), (;), nothing, at, at))
@@ -770,6 +770,7 @@ function check_code!(workspace::Workspace)::Nothing
             end
         end
         isempty(changed) && return nothing
+        @atomic workspace.code_changes = @atomic(workspace.code_changes) + 1
         described_by = Set{Type}(fieldtypes(signature)[3] for signature in changed if signature <: Tuple{typeof(label),Any,Any})
         for c in eachkey(ComputationKey, catalog.computations)
             catalog.state[c] == REMOVED && continue
@@ -1012,21 +1013,26 @@ public(workspace::Workspace, x::AbstractVector{T}) where {T} =
     isconcretetype(T) && !(T <: Union{ComputationKey,ItemKey,Tuple,AbstractVector}) ? x : map(v -> public(workspace, v), x)
 public(::Workspace, x) = x
 
+# The worker of `workspace` whose job this task runs, or `nothing`.
+function this_worker(workspace::Workspace)::Union{Nothing,Worker}
+    found = get(task_local_storage(), :databrowser_worker, nothing)
+    return found !== nothing && first(found) === workspace ? last(found) : nothing
+end
+
 # Wait until `ready()` is true, between two passes of the bookkeeper. A job of a worker that waits runs
 # the jobs that the wait needs on its own task (see `nested_job!`), and sleeps only while other
 # workers run them.
 function waited(ready, workspace::Workspace)::Nothing
     items = workspace.items
     @lock(items.lock, ready()) && return nothing
-    found = get(task_local_storage(), :databrowser_worker, nothing)
-    worker = found !== nothing && first(found) === workspace ? last(found) : nothing
+    worker = this_worker(workspace)
     worker === nothing || onbookkeeper(() -> waiting!(workspace, worker, 1), workspace)
     try
         while true
             if worker !== nothing
                 job = onbookkeeper(() -> nested_job!(workspace, worker), workspace)
                 if job !== NO_JOB
-                    done = run_job!(workspace, worker, job)
+                    done = do_job!(workspace, worker, job)
                     onbookkeeper(() -> apply_nested!(workspace, worker, done), workspace)
                     @lock(items.lock, ready()) && return nothing
                     continue

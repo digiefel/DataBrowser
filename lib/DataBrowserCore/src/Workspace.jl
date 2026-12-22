@@ -668,6 +668,8 @@ Base.@kwdef mutable struct EngineState
     const inbox::Vector{Any} = Any[]
     const inbox_lock::Threads.SpinLock = Threads.SpinLock()
     @atomic stopping::Bool
+    ## How many times the code of the project changed (see `check_code!`).
+    @atomic code_changes::Int
     failure::Union{Nothing,Exception} = nothing
     ## The jobs that wait for a worker outside the queue, by their priorities: those that the
     ## bookkeeper took back from a worker, and those that make a result again.
@@ -840,7 +842,7 @@ function EngineState(
     ## `@kwdef` gives no defaults to atomic fields.
     return EngineState(;
         project, folder, locked, catalog, config,
-        sleeping=false, stopping=false, work=(0, 0, 0), deleting=0, dropping=false, status=-1 => WorkspaceStatus(),
+        sleeping=false, stopping=false, code_changes=0, work=(0, 0, 0), deleting=0, dropping=false, status=-1 => WorkspaceStatus(),
         cache_limit=byte_count(config.cache_memory_limit),
         stores=Stores(project, cache_state, config),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
