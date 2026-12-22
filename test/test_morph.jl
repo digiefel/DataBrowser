@@ -189,7 +189,7 @@ end
 @testset "Empty views and changed panel layouts remain reversible" begin
     source = data((x=[1.,2.,3.],y=[2.,3.,4.])) * mapping(:x,:y) * visual(Lines)
     points = data((x=[1.,2.,3.],y=[4.,2.,3.])) * mapping(:x,:y) * visual(Scatter)
-    for (a,b) in ((nothing,source),(source,nothing),(source,source | points))
+    for (a,b) in ((nothing,source),(source,nothing),(source,Graphic([source points])))
         view = Observable{Any}(a)
         fig = figure(view)
         plan = Grafico.plan(to(view => b; duration=2, ease=identity))
@@ -242,8 +242,8 @@ end
     x = collect(range(-2,2;length=31))
     curve = data((;x,y=sin.(3x))) * mapping(:x,:y) * visual(Lines;color=Cycled(1))
     dots = data((;x,y=cos.(3x))) * mapping(:x,:y) * visual(Scatter;color=Cycled(2))
-    for (source,target) in ((curve,curve | dots),(curve,curve / dots),
-                             (curve | dots,dots | curve),(curve | dots,curve))
+    for (source,target) in ((curve,Graphic([curve dots])),(curve,Graphic([curve; dots])),
+                             (Graphic([curve dots]),Graphic([dots curve])),(Graphic([curve dots]),curve))
         fig = figure(source;figure_kw=(size=(960,540),))
         axes = filter(block -> block isa Axis,fig.content)
         curve_axis = only(filter(axis -> !isempty(visible_plots(axis,Lines)),axes))
@@ -268,18 +268,18 @@ end
     end
 end
 
-@testset "A composed child morph survives a reactive neighbour update" begin
+@testset "The morph of a plot in a grid survives a reactive neighbour update" begin
     x = collect(1.:7.)
     curve = data((; x, y = sin.(x))) * mapping(:x, :y) * visual(Lines)
     dots = data((; x, y = cos.(x))) * mapping(:x, :y) * visual(Scatter)
     rows = Observable((; x, y = cos.(x)))
     neighbour_plot = data(rows) * mapping(:x, :y) * visual(Scatter)
     child = Observable{Any}(curve)
-    fig = figure(child | neighbour_plot; figure_kw = (size = (1100,550),))
+    fig = figure([child neighbour_plot]; figure_kw = (size = (1100,550),))
     curve_axis, neighbour = filter(block -> block isa Axis, fig.content)
     neighbour_box = neighbour.layoutobservables.computedbbox[]
 
-    plan = Grafico.plan(to(child => curve / dots; duration = 2, ease = identity))
+    plan = Grafico.plan(to(child => Graphic([curve; dots]); duration = 2, ease = identity))
     Grafico.seek!(plan, 1)
     @test neighbour.layoutobservables.computedbbox[] == neighbour_box
     @test length(filter(block -> block isa Axis, fig.content)) == 3

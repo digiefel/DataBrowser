@@ -76,8 +76,8 @@ const core_recipes = [
     (
         slug = "scales_layout",
         title = "Scales, Axes, Annotations & Layout",
-        desc = "Palettes, faceting, dashboards, callouts, insets, and theming.",
-        thumb = :pick_6,
+        desc = "Palettes, separate legends, faceting, dashboards, callouts, insets, and theming.",
+        thumb = :pick_7,
         dark = false,
     ),
     (
@@ -172,8 +172,8 @@ function choose_thumb(result, rule::Symbol)
         return last(result.pngs)
     elseif rule === :pick_3 && length(result.pngs) >= 3
         return result.pngs[3]
-    elseif rule === :pick_6 && length(result.pngs) >= 6
-        return result.pngs[6]
+    elseif rule === :pick_7 && length(result.pngs) >= 7
+        return result.pngs[7]
     elseif !isempty(result.gifs)
         return first(result.gifs)
     elseif !isempty(result.pngs)

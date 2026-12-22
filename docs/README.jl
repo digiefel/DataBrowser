@@ -171,18 +171,17 @@ tallest =
 data(items) * tallest
 #-
 #
-# ### Multiple Series and Secondary Axes
+# ### Several Columns and Axes
 #
-# Pass `y`, `y2`, `y3`, and so on in `mapping` to plot multiple columns against the vertical axis,
-# and map `ydims()` to a visual role such as `color`, `marker`, or `linestyle` to distinguish them:
+# A list in `mapping` draws several columns on one axis. Map `ydims()` to a visual role such as `color`,
+# `linestyle`, or `row` to tell them apart:
 #
 #-
 oslo = filter(row -> row.city == "Oslo", weather)
 
-feels = @plot data(oslo) * mapping(;
-    x = :month => "Month",
-    y = :temperature => "Air",
-    y2 = (:temperature => t -> t - 4) => "Wind chill",
+feels = @plot data(oslo) * mapping(
+    :month => "Month",
+    [:temperature => "Air", :temperature .- 4 => "Wind chill"];
     color = ydims(),
 ) begin
     visual(Lines; linewidth = 2)
@@ -192,26 +191,25 @@ end
 feels
 #-
 #
-# Configuring `y2` in `Axes(...)` attaches it to an independent right-hand vertical axis with its
-# own scale and label:
+# `y2`, `y3`, ... and `x2`, `x3`, ... each draw on an axis of their own. `Axes` sets each axis by its name:
 #
 #-
-two_axes = @plot data(oslo) * mapping(;
-    x = :month => "Month",
-    y = :temperature => "Temperature",
-    y2 = :rainfall => "Rainfall",
-    color = ydims(),
-) begin
-    visual(Lines; linewidth = 2)
+two_axes = @plot data(oslo) * mapping(:month => "Month") begin
+    mapping(y2 = :rainfall) * visual(Lines; color = :steelblue, linewidth = 2)
+    mapping(y = :temperature) * visual(Lines; color = :firebrick, linewidth = 2)
     Axes(
         x = (; ticks = month_ticks),
-        y = (; label = "Temperature (°C)"),
-        y2 = (; label = "Rainfall (mm)"),
+        y = (; label = "Temperature (°C)", color = :firebrick),
+        y2 = (; label = "Rainfall (mm)", color = :steelblue, position = :right),
     )
 end
 
 two_axes
 #-
+#
+# Each axis has its own limits. Zooming moves all axes of a panel together, and `Axes(link = (:y, :y2))`
+# gives two axes the same limits. To show the same values in two units, such as °C and °F, use
+# `link = (scaled(:y), scaled(:y2))`, as in the [gallery](examples/gallery/README.md).
 #
 # ## Computing on Groups with `apply`
 #
@@ -353,17 +351,7 @@ microscopy =
     T(210.0, 16.0) * scale_bar
 
 microscopy *
-    Axes(
-        aspect = DataAspect(),
-        xgridvisible = false,
-        ygridvisible = false,
-        xticksvisible = false,
-        yticksvisible = false,
-        xticklabelsvisible = false,
-        yticklabelsvisible = false,
-        xlabelvisible = false,
-        ylabelvisible = false,
-    )
+    Axes(aspect = DataAspect()) * theme_blank()
 #-
 #
 # To define a custom mark, declare a Julia struct and implement `Grafico.visual(m::MyMark)`
@@ -478,9 +466,9 @@ end
 #
 # ## Composing Multi-Panel Figures
 #
-# Any two plots or shapes compose side by side with `|`, vertically with `/`, or in a 2D grid with
-# `[a b; c d]`. Setting `Theme(Legend = (; merge = true, ...))` merges matching legends into a
-# single shared legend:
+# `Graphic([a b; c d])` draws plots or shapes in a grid, which is a plot too, so grids can hold grids. To
+# let a plot span several cells, give its rows and columns. `Layout(sharelegend = true)` draws one legend
+# for all plots, `legendposition` says where, and `Theme(Legend = ...)` sets its style:
 #
 #-
 left_panel =
@@ -505,8 +493,8 @@ bottom_bar =
     apply(:rainfall => mean) *
     visual(BarPlot)
 
-((left_panel | right_panel) / bottom_bar) *
-    Theme(Legend = (; merge = true, position = :bottom))
+Graphic([(1, 1) => left_panel, (1, 2) => right_panel, (2, 1:2) => bottom_bar]) *
+    Layout(sharelegend = true, legendposition = :bottom)
 #-
 #
 # ## Reactive Figures and `@manipulate`
@@ -620,7 +608,7 @@ readings = Observable((t = [0.0, 1.0, 2.0, 3.0, 4.0], y = [1.0, 2.4, 1.8, 3.1, 2
 colour = Observable(:navy)
 signal_panel = data(readings) * mapping(:t => "t", :y => "y") * visual(ScatterLines; color = colour)
 side_panel = Observable{Any}(signal_panel * Axes(x = (; limits = (0.0, 2.5))))
-fig = figure(signal_panel | side_panel)
+fig = figure([signal_panel side_panel])
 
 readings[] = (t = [0.0, 1.0, 2.0, 3.0, 4.0], y = [1.5, 3.6, 2.1, 4.0, 2.9])
 colour[] = :crimson
@@ -683,7 +671,7 @@ animation(fig, playback, "morph.gif") #hide
 #
 #-
 child = Observable{Any}(first_plot)
-fig = figure(child | signal_panel)
+fig = figure([child signal_panel])
 playback = Grafico.plan(to(child => next_plot))
 animation(fig, playback, "child.gif") #hide
 # ![The left panel morphs while the right panel stays fixed](docs/readme/child.gif)
