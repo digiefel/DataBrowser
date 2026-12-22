@@ -994,6 +994,10 @@ body {
   box-shadow: 0 0 0 4000px color-mix(in srgb, var(--ground) 62%, transparent);
   animation: appear 0.25s;
 }
+.point.song {
+  pointer-events: auto;
+  cursor: pointer;
+}
 #examples .links {
   stroke-width: 2;
   stroke-dasharray: 1;

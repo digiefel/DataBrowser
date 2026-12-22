@@ -1,8 +1,9 @@
-// The section "Look through your data": pictures of the application with three projects. Some words in the text point at a part of
-// the picture, one bird sings, and the 3D view of the wafer runs on the page.
+// The section "Look through your data": pictures of the application with three projects. When the mouse is on one of the underlined
+// words, the word points at a part of the picture. A click on the name of a bird plays its song, and the 3D view of the wafer runs
+// on the page.
 //
 //     a word with data-at="17 3 41 50" ──▶ the part of the picture 17 % from the left, 3 % from the top, 41 % wide, 50 % high
-import { seen, still } from './pieces.js'
+import { still } from './pieces.js'
 import { frame } from './frame.js'
 import { DIES, WAFER } from './wafer.js'
 
@@ -42,7 +43,8 @@ const EXAMPLES = [
 
 export function examples(el) {
   const [tabs, text, picture] = el.children
-  let shown, stop
+  // The word that points now, the word that the mouse asks for, and the wait before the second becomes the first.
+  let pointed, wanted, timer
 
   /** Return the place nearest to the middle of the box `word` where a line down passes between the words of the lines below. */
   const gap = word => {
@@ -63,13 +65,15 @@ export function examples(el) {
 
   /** Point at the part of the picture that belongs to the word `link`, or at nothing. */
   const point = link => {
+    if (link === pointed) return
+    pointed = link
     for (const old of el.querySelectorAll('.point, .links')) old.remove()
     text.querySelector('.pointing')?.classList.remove('pointing')
     if (!link) return
     link.classList.add('pointing')
     const [x, y, w, h] = link.dataset.at.split(' ').map(Number),
       box = document.createElement('div')
-    box.className = 'point'
+    box.className = link.dataset.song ? 'point song' : 'point'
     box.style.cssText = `left:${x}%;top:${y}%;width:${w}%;height:${h}%`
     picture.firstChild.append(box)
     // On a phone, the picture is wider than the screen.
@@ -89,25 +93,47 @@ export function examples(el) {
     )
   }
 
-  /** Point at one word after the other, once for each example, until the visitor does something. */
-  const tour = async example => {
-    if (still.matches || example.toured || !text.isConnected) return
-    example.toured = true
-    let going = true
-    stop = () => (going = false)
-    await wait(700)
-    for (const link of text.querySelectorAll('a')) {
-      if (!going) return
-      point(link)
-      await wait(2300)
-    }
-    if (going) point()
+  // The mouse can leave the word and go to the part of the picture. So the word also points while the mouse is on that part, or on
+  // the way there:
+  //
+  //           ┌──────┐
+  //           │ word │
+  //          ╱└──────┘ ╲
+  //         ╱           ╲
+  //     ┌──────────────────┐
+  //     │ part             │
+  //     └──────────────────┘
+  const reaches = (x, y) => {
+    const part = picture.querySelector('.point').getBoundingClientRect()
+    // A word that starts on one line and ends on the next has two boxes.
+    for (const word of pointed.getClientRects())
+      for (let t = 0; t <= 1; t += 0.02) {
+        const between = side => word[side] + (part[side] - word[side]) * t
+        if (x > between('left') - 5 && x < between('right') + 5 && y > between('top') - 5 && y < between('bottom') + 5) return true
+      }
+    return false
+  }
+
+  /** Point at the word `link`, or at nothing, if the mouse still asks for it after a moment. A song keeps its word until it ends. */
+  const ask = link => {
+    if (link === wanted) return
+    wanted = link
+    clearTimeout(timer)
+    timer = setTimeout(settle, pointed ? 150 : 50)
+  }
+  const settle = () => playing || point(wanted)
+  const choose = link => {
+    clearTimeout(timer)
+    wanted = link
+    if (link.dataset.song) return sing(link, picture, () => point(link), settle)
+    silence()
+    point(link)
   }
 
   const show = example => {
-    stop?.()
     silence()
-    shown = example
+    ask()
+    point()
     tabs.innerHTML =
       EXAMPLES.map(e => `<button type="button" data-id="${e.id}" aria-pressed="${e === example}">${e.name}</button>`).join('') +
       `<span>${example.note}</span>`
@@ -133,32 +159,22 @@ export function examples(el) {
     if (!example) return
     show(example)
     tabs.querySelector('[aria-pressed="true"]').focus({ preventScroll: true })
-    tour(example)
   }
-  const over = e => {
-    const link = e.target.closest?.('a')
-    if (!link) return
-    stop?.()
-    point(link)
-  }
-  text.onpointerover = over
-  text.addEventListener('focusin', over)
-  text.onpointerleave = e => e.pointerType === 'mouse' && point(text.querySelector('.playing'))
-  text.onclick = e => {
-    const link = e.target.closest('a')
-    if (!link) return
-    over(e)
-    if (link.dataset.song) sing(link, picture, () => point(link))
-  }
+  el.onpointermove = el.onpointerover = e => ask(e.target.closest('#examples a') ?? (pointed && reaches(e.clientX, e.clientY) ? pointed : undefined))
+  el.onpointerleave = e => e.pointerType === 'mouse' && ask()
+  text.addEventListener('focusin', e => ask(e.target))
+  text.addEventListener('focusout', () => el.matches(':hover') || ask())
+  el.addEventListener('click', e => {
+    const link = e.target.closest('.point') ? pointed : e.target.closest('#examples a')
+    if (link) choose(link)
+  })
   text.onkeydown = e => {
     if (e.key !== 'Enter' && e.key !== ' ') return
     e.preventDefault()
     e.target.click()
   }
   show(EXAMPLES[0])
-  seen(el, () => tour(shown), '0px 0px -40% 0px')
 }
-const wait = ms => new Promise(done => setTimeout(done, ms))
 
 /* ---------- The songs ---------- */
 // Each note of a song: when it starts and how long it takes, in seconds, its pitch at the start and at the end, in Hz, how loud it is,
@@ -186,11 +202,12 @@ const silence = () => {
   if (!playing) return
   playing.sound.onended = null
   playing.sound.stop()
+  playing.line.remove()
   playing.link.classList.remove('playing')
   playing = undefined
 }
-/** Play the song of the word `link`, with a line that moves over its spectrogram. A second click stops it. */
-function sing(link, picture, point) {
+/** Play the song of the word `link`, with a line that moves over its spectrogram, and call `ended` when it ends. A second call stops it. */
+function sing(link, picture, point, ended) {
   const again = playing?.link === link
   silence()
   point()
@@ -217,9 +234,9 @@ function sing(link, picture, point) {
   const line = document.createElement('i')
   picture.querySelector('.point').append(line)
   line.animate({ left: ['0%', '100%'] }, { duration: 1000 * SECONDS, fill: 'forwards' })
-  playing = { link, sound }
+  playing = { link, sound, line }
   sound.onended = () => {
     silence()
-    line.remove()
+    ended()
   }
 }
