@@ -1041,7 +1041,8 @@ body {
 #examples span {
   margin-left: auto;
   padding: 0 14px;
-  color: var(--dim);
+  color: color-mix(in srgb, var(--dim) 75%, transparent);
+  font-size: 12px;
 }
 .pane > .tabs {
   height: 34px;

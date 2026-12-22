@@ -12,31 +12,34 @@ const EXAMPLES = [
   {
     id: 'wafer',
     name: 'Wafer',
-    note: '97 files, read and analysed in 0.1 s',
-    alt: 'A list of chips, a map of the wafer coloured by threshold voltage, the wafer in 3D, all chips in one plot, and the current of four chips',
-    text: `Each file has <a data-at="58.6 56.6 41.3 40.4">the current through one chip</a> at different voltages. The script finds
-      <a data-at="17.1 3.4 41.3 49.7">the voltage at which the chip turns on</a>, and how much current leaks while it is off.
-      <a data-at="58.6 3.4 41.3 49.7">Six chips leak</a>, all in one line, which shows best in a view written in HTML.`,
-    live: { at: [58.55, 3.29, 41.45, 49.87], title: 'The wafer in 3D: the chips that leak are higher' }
+    note: '97 files, analysed in 0.1 s',
+    alt: 'A list of transistors, a map of the wafer coloured by threshold voltage, the wafer in 3D, all transistors in one plot, and the current through four of them',
+    text: `Select some of the transistors on this wafer <a data-at="0.1 3.4 16.8 93.6">in the list</a>, and
+      <a data-at="58.6 56.6 41.3 40.4">one plot</a> shows the current through each. Your script finds the voltage at which each transistor
+      turns on, and <a data-at="17.1 3.4 41.3 49.7">a map</a> shows it for the whole wafer.
+      <a data-at="58.6 3.4 41.3 49.7">A view in 3D</a>, written in HTML, shows the six transistors that leak.`,
+    live: { at: [58.55, 3.29, 41.45, 49.87], title: 'The wafer in 3D: the transistors that leak are higher' }
   },
   {
     id: 'planets',
     name: 'Planets',
-    note: '12 files, read and analysed in 0.5 s',
+    note: '12 files, analysed in 0.5 s',
     alt: 'A list of 12 stars, the brightness of two of them over time and over one orbit, and all planets',
-    text: `Each file has <a data-at="17.1 3.4 82.8 44.9">the brightness of one star</a>, which drops a little each time a planet passes in
-      front of it. The script finds how long an orbit takes, and lays <a data-at="17.1 51.9 41.3 45.1">all orbits on top of each other</a>.
-      The depth of the dip gives <a data-at="58.6 51.9 41.3 45.1">the size of the planet</a>.`
+    text: `Select some of the stars <a data-at="0.1 3.4 16.8 93.6">in the list</a>, and <a data-at="17.1 3.4 82.8 44.9">one plot</a> shows how their
+      brightness drops each time a planet passes in front. Your script finds how long an orbit takes, and
+      <a data-at="17.1 51.9 41.3 45.1">a second plot</a> lays all orbits on top of each other.
+      <a data-at="58.6 51.9 41.3 45.1">A third plot</a> compares the planets of all stars.`
   },
   {
     id: 'birdsong',
     name: 'Birdsong',
-    note: '25 files, read and analysed in 0.7 s',
+    note: '25 files, analysed in 0.7 s',
     alt: 'A list of recordings, the spectrograms of three songs, and all recordings by pitch and speed',
-    text: `Each file is a recording of one bird. Listen to a <a data-at="21.3 8.9 37.5 25.1" data-song="blackbird">blackbird</a>, a
-      <a data-at="21.3 36.5 37.5 25.1" data-song="tit">great tit</a> or a <a data-at="21.3 64.1 37.5 25.1" data-song="robin">robin</a>.
-      The script finds the pitch and the speed of each song, and <a data-at="66.8 3.4 33.1 93.6">the two together</a> tell the birds
-      apart.`
+    text: `Select some of the recordings <a data-at="0.1 3.4 16.8 93.6">in the list</a>, and <a data-at="17.1 3.4 49.5 93.6">one plot</a> shows their
+      songs. Click to hear the <a data-at="21.3 8.9 37.5 25.1" data-song="blackbird">blackbird</a>, the
+      <a data-at="21.3 36.5 37.5 25.1" data-song="tit">great tit</a> or the
+      <a data-at="21.3 64.1 37.5 25.1" data-song="robin">robin</a>. Your script finds the pitch and the speed of each song, and
+      <a data-at="66.8 3.4 33.1 93.6">a second plot</a> compares all recordings.`
   }
 ]
 

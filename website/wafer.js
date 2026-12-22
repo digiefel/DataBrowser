@@ -1,7 +1,7 @@
 // The 3D view of the example "Wafer". `WAFER` is the file mods/wafer.html of that project, which draws the view in DataBrowserLive and
 // on this page.
 
-/** The chips on the wafer, or dies: the column, the row, the threshold voltage, and log10 of the current while the chip is off. */
+/** The dies on the wafer: the column, the row, the threshold voltage of the transistor, and log10 of its current while it is off. */
 export const DIES = [
   [1, 4, 0.631, -12.07], [1, 5, 0.63, -12.47], [1, 6, 0.633, -12.53], [1, 7, 0.648, -12.55], [1, 8, 0.672, -12.76],
   [2, 3, 0.613, -12.31], [2, 4, 0.599, -12.48], [2, 5, 0.57, -11.96], [2, 6, 0.57, -12.46], [2, 7, 0.589, -12.12],
