@@ -480,8 +480,8 @@ impl WgpuRenderer {
             let scene = graph.scenes.get(&entry.payload.scene_id).map(|node| &node.state);
             let Some(scene) = scene.filter(|scene| scene.visible && entry.payload.visible) else { continue };
             let Some(CachedPlotGpu::Sprites { opaque, raw_point_count, .. }) = self.cache.plots.get(&pid).map(|rec| &rec.gpu) else { continue };
-            let Some(radius) = splat_radius(&entry.payload, *opaque, graph.px_per_unit) else { continue };
             let Some((viewport, _)) = self.scene_viewport_and_scissor(graph, scene, w, h) else { continue };
+            let Some(radius) = splat_radius(&entry.payload, *opaque, graph.px_per_unit, [viewport[2], viewport[3]]) else { continue };
             let splat = Splat::update(old.remove(&pid), device, queue, &self.pipelines.splat, viewport, *raw_point_count as u32, radius);
             self.splats.insert(pid, splat);
         }

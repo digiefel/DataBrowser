@@ -5,9 +5,11 @@ use crate::gpu_resources::create_buffer_with_data;
 use bytemuck::{Pod, Zeroable};
 use wgpu_makie_proto::{ColorSource, CoordSpace, PlotPayload, PrimitiveKind, ScalarOrBuffer, ScatterData};
 
-/// From this number of points on, a scatter plot is drawn this way. The work for each pixel takes
-/// longer than drawing the markers of a small plot one by one.
-const MANY_POINTS: usize = 100_000;
+/// A plot is drawn this way if it has more points than this number times the pixels of its viewport times
+/// the size of a marker in pixels. The time to draw each marker grows with the number of points. The time
+/// for this way grows with the pixels that the markers fill, and with how far each pixel has to look. On an
+/// M1 Pro, the attractor of the WgpuMakie website takes the same time both ways at 0.040 to 0.046.
+const POINTS_PER_PIXEL: f32 = 0.042;
 /// How far a marker may reach from the pixel of its centre. `splat.wgsl` keeps the pixels on both sides in 32 bits.
 const LARGEST_RADIUS: f32 = 15.0;
 /// The pixels along a side of a tile, as in `splat.wgsl`.
@@ -216,27 +218,30 @@ impl Splat {
 }
 
 /// For a scatter plot of many points, how far each marker reaches from the pixel of its centre, in
-/// pixels. `None` for a plot that needs a marker drawn for each point: a small one, one whose markers
-/// are large or differ in shape or size, or one where a marker lets those behind it show.
-pub fn splat_radius(payload: &PlotPayload, opaque: bool, px_per_unit: f32) -> Option<u32> {
+/// pixels. `None` for a plot that is drawn marker by marker: one where that is faster, one whose markers
+/// are large or differ in shape or size, or one where a marker lets those behind it show. `width` and
+/// `height` are the size of the viewport in pixels.
+pub fn splat_radius(payload: &PlotPayload, opaque: bool, px_per_unit: f32, [width, height]: [f32; 2]) -> Option<u32> {
     let PrimitiveKind::Scatter(d) = &payload.primitive else { return None };
     let same = |value: &ScalarOrBuffer| !matches!(value, ScalarOrBuffer::Buffer { .. });
     let alike = [&d.quad_scale, &d.quad_offset, &d.marker_offset, &d.rotation, &d.sdf_uv].into_iter().all(same);
     let flat = payload.markerspace == CoordSpace::Pixel && !d.transform_marker;
-    if d.positions.len as usize / 3 < MANY_POINTS || payload.transparency || !opaque || !alike || !flat {
+    if payload.transparency || !opaque || !alike || !flat {
         return None;
     }
-    let [width, height] = match &d.quad_scale {
+    let [marker_width, marker_height] = match &d.quad_scale {
         ScalarOrBuffer::Scalar1(side) => [*side; 2],
         ScalarOrBuffer::Scalar2(sides) => *sides,
         _ => return None,
     };
-    // Half a diagonal, for a marker that is rotated. The smooth edge and the place of the centre in its pixel add 1.3.
-    let half = 0.5 * (width * d.f32c_scale[0]).hypot(height * d.f32c_scale[1]);
+    // Half a diagonal, for a marker that is rotated. The samples of a pixel and the place of the centre in its pixel add 1.3.
+    let half = 0.5 * (marker_width * d.f32c_scale[0]).hypot(marker_height * d.f32c_scale[1]);
     let turned = !matches!(&d.rotation, ScalarOrBuffer::Scalar4([x, y, z, _]) if *x == 0.0 && *y == 0.0 && *z == 0.0);
-    let half = if turned { half } else { 0.5 * (width * d.f32c_scale[0]).abs().max((height * d.f32c_scale[1]).abs()) };
-    let radius = ((half + d.strokewidth.max(0.0)) * px_per_unit + 1.3).ceil();
-    (radius <= LARGEST_RADIUS).then_some(radius as u32)
+    let half = if turned { half } else { 0.5 * (marker_width * d.f32c_scale[0]).abs().max((marker_height * d.f32c_scale[1]).abs()) };
+    let half = (half + d.strokewidth.max(0.0)) * px_per_unit;
+    let radius = (half + 1.3).ceil();
+    let points = d.positions.len as f32 / 3.0;
+    (points > POINTS_PER_PIXEL * width * height * 2.0 * half && radius <= LARGEST_RADIUS).then_some(radius as u32)
 }
 
 /// Whether each marker of a scatter plot hides what is behind it. A colour that is fully transparent,
