@@ -185,8 +185,7 @@ click with Shift to select every row from the last one clicked, and click with C
 rows to the selection or remove one. Cmd-A or Ctrl-A selects every row of every table of the view,
 and Escape or a click beside the rows clears the selection. The view writes the selection
 once, when you release the mouse. A data view that follows the selection then shows the selected
-rows, and every window that shows the data of the item as a table tints them. In
-`examples/live.jl`, the views `data` and `part` show this.
+rows, and every window that shows the data of the item as a table tints them.
 
 A `SmartView` shows each value through a data view: as a table, an image, text, an HTML page or a
 list of fields. The button at the right of the title of an item shows which one, and a click on it
@@ -204,7 +203,7 @@ artifact that the workflow `.github/workflows/build.yml` builds for macOS on App
 Linux and for Windows, each time the version in `Project.toml` is raised. The example of the repository opens it:
 
 ```bash
-julia --project=examples --threads=auto examples/live.jl    # from the repository
+julia --project=examples --threads=auto examples/transistors/transistors.jl    # from the repository
 ```
 
 The artifact holds the desktop app in `bin` and the web client in `page`. To work on either, build

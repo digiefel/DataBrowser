@@ -2,7 +2,7 @@
 #
 #     julia --project=examples --threads=auto lib/DataBrowserLive/web/test/host.jl FOLDER
 #
-# The workspace reads the CSV files of `test/fixtures/TASE`. It holds a tree of every item, where
+# The workspace reads the CSV files of `test/fixtures/measurements`. It holds a tree of every item, where
 # the files are selected, with a table and a plot of the selected items. With `julia -i`, the checks then run
 # code in the REPL.
 using DataBrowser
@@ -16,7 +16,7 @@ using Makie
 folder = only(ARGS)
 Base.set_active_project(joinpath(folder, "Project.toml"))
 
-project = define_project("Live"; sources=[joinpath(@__DIR__, "..", "..", "..", "..", "test", "fixtures", "TASE")])
+project = define_project("Live"; sources=[joinpath(@__DIR__, "..", "..", "..", "..", "test", "fixtures", "measurements")])
 register_item!(project, :iv;
     detect=file -> endswith(file.filename, ".csv"),
     read=file -> DataFrame(CSV.File(file.filepath)),
