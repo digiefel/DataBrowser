@@ -10,10 +10,15 @@
 //! Adding a colour costs the graphics card time for each sample. The shaders of markers, lines and text
 //! work out how much of a pixel they cover, so their edges are smooth with a single sample. The edge of a
 //! triangle is smooth only with several.
+//!
+//! An opaque line in front of transparent markers may cover only some of the four samples of a pixel, and
+//! the markers must not cover those. So each marker, line and letter compares its depth with that of all
+//! four samples, and the texture for how much shows through has a number for each of them.
 
 use wgpu::{BlendComponent, BlendFactor, BlendOperation, BlendState, ColorTargetState, ColorWrites, TextureFormat};
 
 const ACCUM: TextureFormat = TextureFormat::Rgba16Float;
+/// Its four numbers belong to the four samples of a pixel.
 const REVEAL: TextureFormat = TextureFormat::Rgba8Unorm;
 
 /// How a transparent plot adds to the two textures: its colour to the sum, and how much it lets through as a factor.
@@ -30,6 +35,25 @@ pub fn targets(write_mask: ColorWrites) -> [Option<ColorTargetState>; 2] {
     ]
 }
 
+/// The second group of what the shaders of markers, lines and text read: the depth of the opaque plots.
+pub fn depth_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    textures_layout(device, &[(wgpu::TextureSampleType::Depth, true)])
+}
+
+fn textures_layout(device: &wgpu::Device, textures: &[(wgpu::TextureSampleType, bool)]) -> wgpu::BindGroupLayout {
+    let entries: Vec<_> = textures
+        .iter()
+        .zip(0..)
+        .map(|(&(sample_type, multisampled), binding)| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture { sample_type, view_dimension: wgpu::TextureViewDimension::D2, multisampled },
+            count: None,
+        })
+        .collect();
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("oit"), entries: &entries })
+}
+
 #[derive(Clone)]
 pub struct OitPipelines {
     mix_bgl: wgpu::BindGroupLayout,
@@ -41,22 +65,9 @@ pub struct OitPipelines {
 
 impl OitPipelines {
     pub fn new(device: &wgpu::Device, color_format: TextureFormat, samples: u32) -> Self {
-        let layout = |entries: &[(wgpu::TextureSampleType, bool)]| {
-            let entries: Vec<_> = entries
-                .iter()
-                .zip(0..)
-                .map(|(&(sample_type, multisampled), binding)| wgpu::BindGroupLayoutEntry {
-                    binding,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture { sample_type, view_dimension: wgpu::TextureViewDimension::D2, multisampled },
-                    count: None,
-                })
-                .collect();
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("oit"), entries: &entries })
-        };
         let color = wgpu::TextureSampleType::Float { filterable: false };
-        let mix_bgl = layout(&[(color, false), (color, false), (color, true), (color, true)]);
-        let depth_bgl = layout(&[(wgpu::TextureSampleType::Depth, true)]);
+        let mix_bgl = textures_layout(device, &[(color, false), (color, false), (color, true), (color, true)]);
+        let depth_bgl = depth_layout(device);
         let pipeline = |code: &str, entry_point, bgl, targets: &[Option<ColorTargetState>], depth_stencil, count| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("oit"), source: wgpu::ShaderSource::Wgsl(code.into()) });
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("oit"), bind_group_layouts: &[Some(bgl)], immediate_size: 0 });
@@ -176,6 +187,7 @@ impl OitTargets {
         pass.set_pipeline(&pipelines.copy_depth);
         pass.set_bind_group(0, &self.depth, &[]);
         pass.draw(0..3, 0..1);
+        pass.set_bind_group(1, &self.depth, &[]);
         pass
     }
 

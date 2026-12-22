@@ -384,6 +384,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return col;
 }
 
+// The depth of the opaque plots, in the four samples of each pixel.
+@group(1) @binding(0) var opaque_depth: texture_depth_multisampled_2d;
+
 @fragment
 fn fs_oit(in: VsOut) -> OitOut {
     let a = line_alpha(in);
@@ -400,9 +403,11 @@ fn fs_oit(in: VsOut) -> OitOut {
     }
     let z = clamp(in.clip_pos.z, 0.0, 1.0);
     let w = clamp(col.a * max(1e-2, 3e3 * pow(1.0 - z, 3.0)), 1e-2, 3e3);
+    let at = vec2<u32>(in.clip_pos.xy);
+    let opaque_z = vec4<f32>(textureLoad(opaque_depth, at, 0), textureLoad(opaque_depth, at, 1), textureLoad(opaque_depth, at, 2), textureLoad(opaque_depth, at, 3));
     return OitOut(
         vec4<f32>(col.rgb * col.a * w, col.a * w),
-        vec4<f32>(col.a, col.a, col.a, col.a),
+        select(vec4<f32>(0.0), vec4<f32>(col.a), vec4<f32>(in.clip_pos.z) <= opaque_z),
     );
 }
 

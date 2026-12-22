@@ -2401,9 +2401,16 @@ fn build_pair(
         cache: None,
     });
 
+    let depth_bgl = oit::depth_layout(device);
+    let with_depth = [Some(&bgl), Some(&depth_bgl)];
+    let oit_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: if oit_samples == 1 { &with_depth } else { &with_depth[..1] },
+        immediate_size: 0,
+    });
     let oit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(&format!("{label}_oit")),
-        layout: Some(&pl_layout),
+        layout: Some(&oit_layout),
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),

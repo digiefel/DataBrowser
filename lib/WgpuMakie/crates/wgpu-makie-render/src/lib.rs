@@ -649,6 +649,69 @@ mod tests {
         }
     }
 
+    /// A black line in front of a red marker that is drawn as a transparent plot. The pixels at the edge of the
+    /// line belong to both, so they must be dark red.
+    #[test]
+    fn a_line_in_front_of_a_transparent_marker_has_smooth_edges() {
+        let plot = |id: u64, transparency: bool, primitive: PrimitiveKind| PlotPayload {
+            id,
+            scene_id: 1,
+            z_order: id as i32,
+            visible: true,
+            inspectable: true,
+            overdraw: false,
+            transparency,
+            depth_shift: 0.0,
+            space: CoordSpace::Data,
+            markerspace: CoordSpace::Pixel,
+            model: Mat4::IDENTITY.to_cols_array(),
+            world_normal_matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            clip_planes: vec![],
+            primitive,
+            inspector: None,
+        };
+        let marker = PrimitiveKind::Scatter(ScatterData {
+            positions: TypedBuffer::from_f32(&[0.0; 3]),
+            colors: ColorSource::Uniform { rgba: [1.0, 0.0, 0.0, 1.0] },
+            quad_scale: ScalarOrBuffer::Scalar2([120.0; 2]),
+            quad_offset: ScalarOrBuffer::Scalar2([-60.0; 2]),
+            marker_offset: ScalarOrBuffer::Scalar3([0.0; 3]),
+            rotation: ScalarOrBuffer::Scalar4([0.0, 0.0, 0.0, 1.0]),
+            sdf_uv: ScalarOrBuffer::Scalar4([0.0, 0.0, 1.0, 1.0]),
+            sdf_shape: 1,
+            strokewidth: 0.0,
+            strokecolor: ColorSource::Uniform { rgba: [0.0; 4] },
+            glowwidth: 0.0,
+            glowcolor: [0.0; 4],
+            billboard: true,
+            transform_marker: false,
+            f32c_scale: [1.0; 3],
+            colormap: None,
+        });
+        let line = PrimitiveKind::Lines(LinesData {
+            is_segments: false,
+            positions: TypedBuffer::from_f32(&[0.46, 0.02, 0.31, 0.06, 0.46, 0.11]),
+            colors: ColorSource::Uniform { rgba: [0.0, 0.0, 0.0, 1.0] },
+            linewidth: ScalarOrBuffer::Scalar1(5.0),
+            linecap: 0,
+            joinstyle: 0,
+            miter_limit: 4.0,
+            pattern: None,
+            pattern_length: 1.0,
+            colormap: None,
+        });
+        let mut graph = SceneGraph::default();
+        graph.apply(ServerMessage::Hello { protocol_version: 1, title: "".into(), size: [160, 160], px_per_unit: 1.0 });
+        graph.apply(ServerMessage::UpsertScene { scene: make_3d_scene(vec![]) });
+        graph.apply(ServerMessage::UpsertPlot { plot: plot(1, false, line) });
+        graph.apply(ServerMessage::UpsertPlot { plot: plot(2, true, marker) });
+        let picture = HeadlessRenderer::new().expect("headless wgpu init").render_rgba8(&mut graph, 160, 160).unwrap();
+        let count = |matches: fn(&[u8]) -> bool| picture.chunks_exact(4).filter(|pixel| matches(pixel)).count();
+        assert!(count(|pixel| pixel[0] < 10) > 40, "the line is missing");
+        let dark_red = count(|pixel| (30..225).contains(&pixel[0]) && pixel[1] < 10);
+        assert!(dark_red > 20, "only {dark_red} pixels at the edge of the line are dark red");
+    }
+
     #[test]
     fn leaving_out_hidden_pieces_keeps_the_picture() {
         let n = 60_000usize;
