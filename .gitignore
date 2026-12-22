@@ -11,5 +11,6 @@ test/*
 
 docs/build/
 docs/generated/
+website/viewer/
 bench/status.txt
 bench/timeline.toml

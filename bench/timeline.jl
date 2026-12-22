@@ -3,7 +3,7 @@
 # each run as git notes on the commit it measured, under `refs/notes/benchmarks` and
 # `refs/notes/timelines`; older runs are versions of `bench/status.txt` and `bench/timeline.toml` in
 # the git history. A run in the working tree shows too. Each run of the engine benchmark rebuilds the
-# page, and the workflow publishes it at https://digiefel.github.io/DataBrowser/.
+# page, and the workflow `website` publishes it at https://digiefel.github.io/DataBrowser/benchmarks/.
 #
 # - On top, the commit log, newest first, with its graph as `git log --graph` draws it. Commits
 #   without a run fold into one row.

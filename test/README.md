@@ -119,8 +119,8 @@ measured: notes that git keeps beside the commit without changing it, under
 brings them, and `git notes --ref=benchmarks show <commit>` prints the `status.txt` of a commit.
 Compare timings of the same machine, Julia version, thread count and workload.
 
-The page of every run is at https://digiefel.github.io/DataBrowser/: the workflow builds it with
-`bench/timeline.jl` after each benchmark. Locally, each run of the engine benchmark builds
+The page of every run is at https://digiefel.github.io/DataBrowser/benchmarks/: the workflow `website`
+builds it with `bench/timeline.jl` after each benchmark. Locally, each run of the engine benchmark builds
 `bench/results/timeline.html`; `julia bench/timeline.jl` builds it alone, in about 5 s. The page
 lists the commits of all branches with their runs. It compares each measurement of one run, the
 *head*, with another run, the *base*, next to a chart of its last 20 runs. At first the head is the

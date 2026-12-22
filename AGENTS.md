@@ -198,10 +198,11 @@ never the user's full data on all threads.
 ## Performance
 
 **The benchmark on GitHub is how we track optimizations.** The workflow benchmarks each push and
-saves its `status.txt` as a git note on the commit, and https://digiefel.github.io/DataBrowser/
-shows every run, so each optimization shows its effect once it is pushed. Run
-`bench/run.jl` locally only to check a change before pushing, and use scratch scripts only to break
-down where the time goes. If the benchmark takes too long to run for each push, make it smaller.
+saves its `status.txt` as a git note on the commit, and
+https://digiefel.github.io/DataBrowser/benchmarks/ shows every run, so each optimization shows its
+effect once it is pushed. Run `bench/run.jl` locally only to check a change before pushing, and use
+scratch scripts only to break down where the time goes. If the benchmark takes too long to run for
+each push, make it smaller.
 
 **Gains must carry over to real projects.** Check them on a real project as well as in the
 benchmark. Ask the user which project to use, unless they already said so for this task. Run the
