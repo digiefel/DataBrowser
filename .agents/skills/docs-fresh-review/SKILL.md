@@ -107,6 +107,8 @@ rule justifies a sentence that sounds unnatural.
      a field, use the default."
    - "The files opened by the user are locked." → "When the user opens a file, the server locks
      it."
+   - "the file keeps the draft" → "the draft stays in the file", or "the editor saves the draft in
+     the file"
 4. **Let each word mean one thing at first reading.** Use one term for each thing, the same one the
    code uses. Beyond that, three things make a word ambiguous: a noun used as a verb, above all
    when the text also uses it as a thing; a short word before the context makes it clear; and a

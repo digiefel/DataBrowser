@@ -255,7 +255,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `failed` | `items` | one entry for each source item whose read failed, in the same form |
 | `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key`; `number`, whether its values are numbers; and `range`, whether Julia reads them from text and compares them, as numbers and dates |
-| a view, such as `view/metadata` | `view` | `view`, the view as `databrowser.toml` keeps it: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
+| a view, such as `view/metadata` | `view` | `view`, the view as saved in `databrowser.toml`: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
 | an input, such as `view/metadata/input/items` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the output of a view, such as `view/tree/output` | `output` | `output`, what the view shows, whose tables `tables` lists as for any reply. See [The output of a view](#The-output-of-a-view) |
 | an item, such as `item/a.csv` | `structure` | `data` and `metadata` of the latest version of the item |

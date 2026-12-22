@@ -393,7 +393,8 @@ end
         @test read(workspace, "view/table/state/range").values == 120:219
         @test only(read(workspace, "view/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Float64", value=200.0)
         @test read(workspace, "view/table/state/hidden").values == ["id", "readiness"]
-        @test JSON.parse(read(workspace, "layout").text) == Dict("split" => "row", "windows" => ["table", nothing])
+        # TOML has no null, so the layout comes back without it.
+        @test JSON.parse(read(workspace, "layout").text) == Dict("split" => "row", "windows" => ["table"])
         # A view declared again under its id keeps the values.
         W.visualize!(workspace, W.MetadataTable(); id="table", replace=true)
         @test read(workspace, "view/table/state/range").values == 120:219
@@ -428,7 +429,7 @@ end
     finally
         W.close_workspace!(workspace)
     end
-    # The file keeps the view, which comes back with its values once the type is described again.
+    # The view stays in the file, and comes back with its values once the type is described again.
     workspace = W.open_workspace(NotesProject(folder); cache=false)
     try
         @test isempty(read(workspace, "views").table.id)

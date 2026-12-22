@@ -85,7 +85,7 @@ export @plot, DataBrowserCore, EditorTestProject, EditorTestSource, EditorTestSw
 
 end
 
-@testitem "a plot built in the plot editor draws the items of its view, and its file keeps it" setup=[PlotEditorTests] begin
+@testitem "a plot built in the plot editor draws the items of its view, and is saved in its file" setup=[PlotEditorTests] begin
     sweeps = [EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0]), EditorTestSweep("b", "D2", [0.0, 1.0, 2.0], [3.0, 4.0, 5.0])]
     project = EditorTestProject(EditorTestSource(sweeps), mktempdir())
     workspace = open_workspace(project; cache=false)
@@ -128,7 +128,7 @@ end
         @test timedwait(() -> figure() != drawn && state() == "drawn", 60) === :ok
         @test editor_visible_becomes(windows, true)
 
-        ## Each edit draws in the same figure, and the file keeps the code of the edited plot.
+        ## Each edit draws in the same figure, and the code of the edited plot goes to the file.
         drawn = figure()
         editor_command(Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "x", "value_expr" => ":data.x"))
         editor_command(Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "y", "value_expr" => ":data.y"))

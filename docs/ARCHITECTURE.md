@@ -680,7 +680,7 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
 | --- | --- |
 | [`Engine.jl`](code/lib/DataBrowserCore/src/Workspace/Engine.md) | Bookkeeper loop, worker loop, ring queues, stealing, edges, `propagate!`, `demand!`, `decide!`, `prepare_job!`, `apply_done!`, `fail_computation!`, and the `delete_from_stores!` task |
 | [`Consumers.jl`](code/lib/DataBrowserCore/src/Workspace/Consumers.md) | What stays in the cache: `needs_inputs`, `consumed`, `drop_unneeded!`, `hold!`, `release!`, and `shows!` for views |
-| [`Config.jl`](code/lib/DataBrowserCore/src/Workspace/Config.md) | `ProjectConfig`, the settings of a project, and how `databrowser.toml` keeps them |
+| [`Config.jl`](code/lib/DataBrowserCore/src/Workspace/Config.md) | `ProjectConfig`, the settings of a project, and how the workspace saves them in `databrowser.toml` |
 | [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | `Column`, `Links`, `Chain`, `IdTable`, `VersionTable`, `PriorityQueue`, `Stores`, `ComputationKey`, `ItemKey`, `State`, `Readiness`, `Job`, `Done`, `Out`, and `Catalog` |
 | [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | Source items, `SourceGroup`, versions, group member resolution, conflict detection, and metadata columns |
 | [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | Revisions, `reuse_if_unchanged!`, `DESCRIBE` jobs, `Stored`, `Members`, `recompute_unstored!`, stores, `check_code!`, and `evaluate` |
@@ -756,7 +756,7 @@ matters only when the consumers together need more, such as 100 selected items o
 workspace then drops some of the data, and makes it again when its consumer takes it.
 The setting is part of the config of the project, `workspace.config`, a [`ProjectConfig`](api.md#Project-config).
 Change it there, as in `workspace.config.cache_memory_limit = "2 GB"`, or in the Status window of the
-browser. The workspace follows it at once, and `databrowser.toml` keeps it:
+browser. The workspace follows it at once, and saves it in `databrowser.toml`:
 
 ```toml
 [wafers.config]

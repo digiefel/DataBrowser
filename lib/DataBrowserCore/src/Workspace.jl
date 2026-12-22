@@ -430,7 +430,7 @@ end
 
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
-values written to their outputs and states. The file `databrowser.toml` keeps them between sessions. See
+values written to their outputs and states. The workspace saves them in the file `databrowser.toml` between sessions. See
 [`Views.jl`](Workspace/Views.md).
 """
 mutable struct Views
@@ -880,7 +880,7 @@ function finish_opening!(workspace::Workspace)::Nothing
         return nothing
     end
     isempty(left) ? save_sources!() : post!(() -> in_slices!(leave, workspace, 1, () -> length(catalog.ids), save_sources!), workspace)
-    ## Each view that `databrowser.toml` kept follows its states.
+    ## Each view saved in `databrowser.toml` follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
     catalog_file === nothing || restore_selections!(workspace)
     restore_outputs!(workspace)

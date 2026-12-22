@@ -39,7 +39,7 @@ DataBrowser
 Check it out in any worktree:
 
 ```bash
-gh pr checkout 113
+gh pr checkout {X}
 ```
 
 Then either run the examples of that worktree, or use the worktree in a Julia project of your own:
@@ -67,7 +67,7 @@ compiled ahead of time, so `scripts/build.sh` builds them:
 ```text
  you change                           the script builds           to see the change
 ┌──────────────────────────────┐     ┌──────────────────┐     ┌────────────────────────────┐
-│ lib/WgpuMakie/crates    │──┬─▶│ native viewer    │────▶│ restart Julia              │
+│ lib/WgpuMakie/crates         │──┬─▶│ native viewer    │────▶│ restart Julia              │
 │                              │  │  └──────────────────┘     └────────────────────────────┘
 │                              │  │  ┌──────────────────┐     ┌────────────────────────────┐
 │                              │  └─▶│ web viewer, page │──┬─▶│ close and reopen the       │
@@ -101,23 +101,49 @@ the released one if there is none, and either can be older than the code next to
 
 ## The repositories of WgpuMakie and Grafico
 
-Make changes to WgpuMakie and Grafico in DataBrowser, in `lib`. If someone changes one of their own
-repositories, for example with a pull request from outside, bring that change into DataBrowser:
+WgpuMakie and Grafico have repositories of their own, and `lib` holds a copy of each. Open the pull
+request for a change to one of them only in its own repository. After the merge, bring its `main` into
+DataBrowser:
 
-```bash
-git subtree pull --squash --prefix=lib/Grafico https://github.com/digiefel/Grafico main
+```text
+┌─────────────────────────┐ push the folder ┌───────────────────────────┐
+│ your branch: edit lib,  │────────────────▶│ pull request in WgpuMakie │
+│ and try it              │                 └─────────────┬─────────────┘
+└─────────────────────────┘                               │ merge
+┌─────────────────────────┐ git subtree pull┌─────────────▼─────────────┐
+│ DataBrowser: lib has    │◀────────────────│ main of WgpuMakie         │
+│ the change              │                 └───────────────────────────┘
+└─────────────────────────┘
 ```
 
-When you merge the pull request that contains this commit, choose *Create a merge commit*, because the
+Edit the package in `lib`, on a branch of DataBrowser, so that you can try the change with the code
+that uses it. Before you send the folder, bring in what `lib` lacks from the package's `main`. The pull
+request contains the whole folder, so it would undo those changes otherwise:
+
+```bash
+git subtree pull --squash --prefix=lib/WgpuMakie https://github.com/digiefel/WgpuMakie main
+```
+
+Commit your changes, and push the folder to a new branch of the other repository, as one commit on top
+of its `main`. `git subtree push` would send the history of DataBrowser too:
+
+```bash
+git fetch https://github.com/digiefel/WgpuMakie main
+git push https://github.com/digiefel/WgpuMakie \
+    $(git commit-tree HEAD:lib/WgpuMakie -p FETCH_HEAD -m "Describe the change"):refs/heads/my-change
+```
+
+After the merge in WgpuMakie, run the same `git subtree pull` on the `main` of DataBrowser. If the code
+of DataBrowser has to change too, run it on a new branch instead, add those changes, and open a pull
+request in DataBrowser. When you merge that pull request, choose *Create a merge commit*, because the
 next pull needs the history that the command recorded. For the same reason, never rebase the branch.
 
-TODO: send the changes made here to the two repositories with `git subtree push`. First remove the
-folders `lib/WgpuMakie` and `lib/Grafico` of earlier commits from the history of DataBrowser, because
-the command would otherwise send that whole history too.
+The tests of DataBrowser on GitHub see the change only after the pull, so run the tests of the packages
+that load WgpuMakie or Grafico before you open the pull request.
 
-People who install DataBrowser with `add` get the released viewers of WgpuMakie, which the repository
-of WgpuMakie builds. So after a change to its Rust code, their plots can fail until WgpuMakie has a new
-release and `lib/WgpuMakie/Artifacts.toml` names it.
+Only the repository of WgpuMakie builds its released viewers, which people who install DataBrowser with
+`add` get. So after a change to its Rust code, their plots can fail until WgpuMakie has a new release and
+`lib/WgpuMakie/Artifacts.toml` names it.
 
 ## Environments
 

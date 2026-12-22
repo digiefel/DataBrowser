@@ -39,7 +39,7 @@
 # `part` holds the size of the window, opens the window, and the end of the subscription closes it.
 # DEPRECATED: plot views are the only views with a protocol of their own; they will get an output
 # as every other view has, and the field `window` then goes away. The request `view.add` at `views` adds a view of a
-# type that `viewtypes` lists, or a view as `databrowser.toml` keeps it, and `view.remove` at
+# type that `viewtypes` lists, or a view as saved in `databrowser.toml`, and `view.remove` at
 # `view/<id>` removes the view `id`.
 #
 # An *address* names a value of the workspace, such as `views`, `view/metadata1/output` or
@@ -399,8 +399,8 @@ end
 
 # Add a view, as `visualize!` adds it, or remove one. `view.add` at `views` makes the view type named
 # `type`, which `viewtypes` lists, as `linked` makes it with the selection whose id is `selection`,
-# or the view `view` as `databrowser.toml` keeps it, under the id `id`, which the client chooses;
-# with `replace` true, it replaces the view with that id. It gives the id of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as `databrowser.toml` kept it.
+# or the view `view` as saved in `databrowser.toml`, under the id `id`, which the client chooses;
+# with `replace` true, it replaces the view with that id. It gives the id of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as it was saved in `databrowser.toml`.
 # `viewtype.describe` at `viewtypes` adds the view type that a client describes, as `describe_view!`
 # adds it, with `type`, its name, `kind`, which is the name when not given, and `state`, the starting
 # value of each state by its name.
