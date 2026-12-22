@@ -464,7 +464,7 @@ Ctrl+D, the status of the terminal is `exited`. The requests for a REPL go to th
 | --- | --- | --- |
 | `repl.start` | `repl/x` | starts the REPL `x`, with the size `rows` and `columns`; a REPL that runs stays as it is |
 | `repl.stop` | `repl/x` | stops the REPL at its next prompt, and stops its terminal |
-| `repl.interrupt` | `repl/x` | stops the evaluation that runs, as Ctrl+C does in a terminal |
+| `repl.interrupt` | `repl/x` | stops the evaluation that runs at its next wait, such as `sleep` or `println` |
 
 A client sends `repl.interrupt` along with the key Ctrl+C. The REPL of the terminal where Julia
 started is the terminal `terminal/main` of [Terminals](#Terminals).

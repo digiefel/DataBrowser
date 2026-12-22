@@ -12,7 +12,9 @@
 #
 # The host answers three requests at `repl/<id>`: `repl.start` starts the REPL, `repl.stop` stops it
 # at its next prompt, and `repl.interrupt` stops the evaluation that runs, which a window asks for at
-# Ctrl+C. Julia stops it itself, since a signal would reach the whole process.
+# Ctrl+C. Each REPL evaluates on a thread of its own, so the REPLs run side by side. Julia can stop
+# code on another thread only while it waits: the evaluation stops at its next wait, such as `sleep`,
+# reading a file or printing, and a computation that never waits runs to its end.
 #
 # The value of an input shows in the REPL that ran it, and so does what the input prints or gives to
 # `display`, also from the tasks and the processes that it starts:
@@ -150,12 +152,14 @@ struct ListedDisplays <: AbstractDisplay end
 Base.display(::ListedDisplays, x) = display(x)
 
 # One REPL of the host: the frontend, which reads the keys and draws the prompt, the backend, which
-# evaluates, and the PTY. `ended` is notified once the REPL ended and gave back its PTY.
+# evaluates, and the PTY. `ended` is notified once the REPL ended and gave back its PTY, and
+# `interrupting` holds while a Ctrl+C waits to stop the evaluation.
 struct HostREPL
     frontend::REPL.LineEditREPL
     backend::REPL.REPLBackend
     device::Cint
     ended::Base.Event
+    interrupting::Threads.Atomic{Bool}
 end
 
 # The REPLs of one server, by their id, and the folder where the desktop app saves their screens.
@@ -184,11 +188,24 @@ function request(repls::REPLs, address::AbstractString, name::AbstractString, ar
             end
         end)
     elseif name == "repl.interrupt"
-        if repl !== nothing && repl.backend.in_eval
-            try
-                schedule(repl.backend.backend_task, InterruptException(); error=true)
-            catch
-            end
+        ## Julia can throw into a task of another thread only while the task waits: a task that runs
+        ## would be scheduled twice, and Julia would hang. So the interrupt waits for the evaluation
+        ## to wait.
+        ## FIXME: if the task wakes between the check and `schedule`, the queue of its wait changes
+        ## under the lock of the code that wakes it.
+        if repl !== nothing && repl.backend.in_eval && !Threads.atomic_xchg!(repl.interrupting, true)
+            errormonitor(@async try
+                while repl.backend.in_eval
+                    task = repl.backend.backend_task
+                    if task.queue isa Base.IntrusiveLinkedList{Task}
+                        schedule(task, InterruptException(); error=true)
+                        break
+                    end
+                    sleep(0.05)
+                end
+            finally
+                repl.interrupting[] = false
+            end)
         end
     else
         error("The host has no request '$name'")
@@ -209,7 +226,7 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
     REPLsDisplay() in Base.Multimedia.displays || pushdisplay(REPLsDisplay())
     route_output!()
     backend = REPL.REPLBackend()
-    repl = HostREPL(frontend, backend, device, Base.Event())
+    repl = HostREPL(frontend, backend, device, Base.Event(), Threads.Atomic{Bool}(false))
     @lock REPLS_LOCK repls.repls[id] = repl
 
     ## The backend evaluates on a thread of its own, so that the interactive thread keeps answering
