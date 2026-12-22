@@ -131,6 +131,10 @@ Bin(value) = Bin(value, value, value)
 Base.print(io::IO, b::Bin) = isequal(b.low, b.high) ? print(io, b.value) : print(io, b.low, "–", b.high)
 Base.show(io::IO, b::Bin) = print(io, "Bin(", repr(b.value), ")")
 Base.isless(a::Bin, b::Bin) = natural_lt(a.value, b.value)
+# Two bins are the same when their values are equal. Without these methods Julia compares the bins with
+# `===`, which tells apart two equal texts that lie at different places in memory, as `split` gives.
+Base.:(==)(a::Bin, b::Bin) = isequal(a.value, b.value) && isequal(a.low, b.low) && isequal(a.high, b.high)
+Base.hash(b::Bin, h::UInt) = hash(b.value, hash(b.low, hash(b.high, hash(:Bin, h))))
 
 # Whether a bin holds a range of values, rather than one value.
 isrange(b::Bin) = !isequal(b.low, b.high)
