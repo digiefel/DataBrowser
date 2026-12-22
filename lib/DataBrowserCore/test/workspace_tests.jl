@@ -572,6 +572,8 @@ end
         check_code(ws)
         @test W.label(ws, "only") == "only · total 7"
         @test W.metadata(ws, "only")[:total] == 7
+        ## `items` has a column for `total` once a query has seen the item with it.
+        @test found(ws, "total = 7") == ["only"]
         Base.delete_method(which(DataBrowserAPI.process, Tuple{FallbackProject,EngineItem{:read}}))
         check_code(ws)
         @test W.label(ws, "only") == "only · total ?"
