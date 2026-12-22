@@ -41,7 +41,7 @@ WgpuMakie = {path = "lib/WgpuMakie"}
 [compat]
 Arrow = "3"
 HTTP = "2.17.1"
-JSON = "1.13.4"
+JSON = "1.14"
 Logging = "1.11.0"
 MsgPack = "1.2.1"
 PrecompileTools = "1.2.1"

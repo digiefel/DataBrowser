@@ -83,17 +83,40 @@ using RuntimeTransport: new_token, allowed, send_in_parts, Parts, receive!
 # the JSON text of the list of its two values, as `databrowser.toml` holds it, and any other value,
 # such as a dictionary or a struct, becomes its JSON text.
 # TODO: the stores will give each value a type that Arrow holds.
-held(cell::Union{Missing,Real}) = cell
-held(cell::Union{AbstractString,Symbol}) = valid(String(cell))
-# An empty list has no entry to take its type from.
+held(cell::Union{Missing,Real,AbstractString}) = cell
+held(cell::Symbol) = String(cell)
+# An empty list has no entry to take its type from. A list of numbers of one type goes as it is.
 held(cell::AbstractVector) = isempty(cell) ? String[] : map(held, cell)
-held(cell::Pair) = JSON.json([held(cell.first), held(cell.second)])
-held(cell) = valid(JSON.json(cell))
-# Arrow holds only text that is valid UTF-8. In other text, such as that of a file in Latin-1, the
-# replacement character stands for each character that is not valid.
-valid(text::String) = isvalid(text) ? text : map(c -> isvalid(c) ? c : '\ufffd', text)
+held(cell::AbstractVector{<:Base.BitInteger}) = cell
+held(cell::AbstractVector{<:Base.IEEEFloat}) = cell
+held(cell) = JSON.json(stated(cell))
+# The value whose JSON text stands for `cell`.
+stated(cell::Pair) = [held(cell.first), held(cell.second)]
+stated(cell) = encoded(cell) ? cell : held(cell)
 # Whether `held` gives the JSON text of `cell`.
 encoded(cell) = !(cell isa Union{Missing,Real,AbstractString,Symbol,AbstractVector})
+
+# The JSON text of each cell of `column`, and `missing` for a missing cell. The texts stand one after
+# the other in the one string `text`, so a column of a million cells needs no string for each cell.
+struct JSONCells <: AbstractVector{Union{Missing,SubString{String}}}
+    text::String
+    # The text of cell `i` starts at `starts[i]` and ends before `starts[i+1]`. JSON text is never
+    # empty, so a cell without text is a missing one.
+    starts::Vector{Int}
+end
+function JSONCells(column::AbstractVector)
+    bytes, starts, next = UInt8[], sizehint!([1], length(column) + 1), 1
+    for cell in column
+        cell === missing || (next = JSON.json_into!(bytes, next, stated(cell)))
+        push!(starts, next)
+    end
+    return JSONCells(String(resize!(bytes, next - 1)), starts)
+end
+Base.size(cells::JSONCells) = (length(cells.starts) - 1,)
+Base.@propagate_inbounds function Base.getindex(cells::JSONCells, i::Int)
+    first, next = cells.starts[i], cells.starts[i+1]
+    return first == next ? missing : SubString(cells.text, first, next - 1)
+end
 
 # Bytes that MessagePack writes as one binary field: a vector, or the bytes of an `IOBuffer` from its
 # start, which an answer takes with no copy. A `Vector{UInt8}` alone would become a list of numbers.
@@ -117,20 +140,19 @@ function batch(table::TablePart, stream::IOBuffer=IOBuffer())::Binary
     names, columns, marked = Tables.columnnames(table), AbstractVector[], Dict{Symbol,Vector{Pair{String,String}}}()
     for name in names
         given = Tables.getcolumn(table, name)
-        ## A column of numbers or of valid strings is written as it is, with no copy.
-        plain = eltype(given) <: Union{Missing,Real} ||
-            eltype(given) <: Union{Missing,Real,AbstractString} && all(cell -> !(cell isa AbstractString) || isvalid(cell), given)
-        column = plain ? given : map(held, given)
-        if !isconcretetype(nonmissingtype(eltype(column))) || column !== given && any(encoded, given)
-            ## A cell that `held` gave as JSON text stays as it is.
-            column = Union{Missing,String}[cell === missing ? missing : encoded(value) ? cell : JSON.json(cell) for (cell, value) in zip(column, given)]
+        ## A column of numbers or of strings is written as it is, with no copy. Arrow.jl throws an
+        ## error for text that is not valid UTF-8, such as that of a file in Latin-1.
+        plain = eltype(given) <: Union{Missing,Real,AbstractString}
+        column = plain ? given : any(encoded, given) ? nothing : map(held, given)
+        if column === nothing || !isconcretetype(nonmissingtype(eltype(column)))
+            column = JSONCells(given)
             marked[name] = ["json" => "true"]
         end
         push!(columns, column)
     end
     truncate(stream, 0)
-    ## With `ntasks=1`, Arrow.jl writes on this task: waking the thread of another task takes
-    ## longer than writing a small table.
+    ## With `ntasks=1`, Arrow.jl writes on this task. Its other tasks would wait for the threads that
+    ## run the code of the project, and a person who scrolls a table must not wait for these.
     Arrow.write(stream, TablePart(names, columns); ntasks=1, colmetadata=marked)
     return Binary(stream)
 end

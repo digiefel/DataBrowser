@@ -17,11 +17,11 @@
     read = written(:mixed => Any[1, "a", missing], :settings => [Dict("gain" => n) for n in 1:3], :plain => [1, 2, 3])
     @test isequal(read.mixed, ["1", "\"a\"", missing]) && read.settings[1] == "{\"gain\":1}"
     @test sort(json(read)) == [:mixed, :settings]
-    ## Text that is not valid UTF-8, such as that of a file in Latin-1, does not stop the table. The
-    ## buffer keeps nothing of the longer table before it.
-    read = written(:text => ["caf\xe9", "ok"])
-    @test read.text == ["caf\ufffd", "ok"] && propertynames(read) == [:text]
-    @test collect(only(written(:list => [["caf\xe9"]]).list)) == ["caf\ufffd"]
-    @test first(written(:mixed => Any["caf\xe9", 1]).mixed) == "\"caf\ufffd\""
+    ## The buffer keeps nothing of the longer table before it.
+    @test propertynames(written(:n => [1])) == [:n]
+    ## Text that is not valid UTF-8, such as that of a file in Latin-1, is an error, in every kind of column.
+    for cells in (["caf\xe9"], [["caf\xe9"]], Any["caf\xe9", 1], [Dict("name" => "caf\xe9")])
+        @test_throws ArgumentError written(:text => cells)
+    end
     @test isempty(written(:none => String[]).none)
 end
