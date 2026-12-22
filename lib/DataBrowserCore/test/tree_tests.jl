@@ -213,21 +213,23 @@ end
         put!(source.batches, API.SourceChanges(TreeFile.(["run", "a"])))
         put!(source.batches, API.SourceChanges(TreeFile.(["b"])))
         W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
-        # The workspace is not idle before the source reports every source item, so the test waits
-        # for each new revision of the tree, as a client does.
-        revisions = Channel{Int}(Inf)
-        subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "view/tree/output")
-        while !(lines().id == ["samples", "run", "a", "b"] && all(==("CURRENT"), lines().readiness))
-            take!(revisions)
+        # The workspace may take a batch of the source later than `put!` returns, and it can be idle
+        # until then, so the test waits for each new revision of the tree, as a client does.
+        function wait_for_lines(ids)
+            revisions = Channel{Int}(Inf)
+            subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "view/tree/output")
+            while !(lines().id == ids && all(==("CURRENT"), lines().readiness))
+                take!(revisions)
+            end
+            close(subscription)
         end
-        close(subscription)
+        wait_for_lines(["samples", "run", "a", "b"])
         before = lines()
         put!(source.batches, API.SourceChanges(TreeFile[]; complete=true))
         W.wait_workspace_idle!(workspace; timeout=20)
         @test lines() == before
         put!(source.batches, API.SourceChanges(TreeFile.(["c"])))
-        W.wait_workspace_idle!(workspace; timeout=20)
-        @test lines().id == ["samples", "run", "a", "b", "c"]
+        wait_for_lines(["samples", "run", "a", "b", "c"])
         @test lines().expanded == [true, true, false, false, false]
     finally
         close(source.batches)
