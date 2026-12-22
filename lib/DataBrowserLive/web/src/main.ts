@@ -219,6 +219,8 @@ class DBTiling extends HTMLElement {
     this.blank.dataset.command = 'window.open-view'
     this.blank.append('Open view', Object.assign(document.createElement('kbd'), { textContent: keyOf('window.open-view') ?? '' }))
     this.screen.append(this.preview, this.blank)
+    // The status bar shows a failure even when the views can't be read, as after a failed opening.
+    this.status.append(this.work)
     this.append(this.screen, this.status)
     new ResizeObserver(() => this.render()).observe(this.screen)
 
@@ -256,21 +258,29 @@ class DBTiling extends HTMLElement {
         if (found) return rt.write(view.outputs[found[0]], [id])
       }
     }
-    this.work.onclick = () => toggleStatus(rt, selectItem, this.work.classList.contains('failed'))
+    // Whether computations failed, which the list of errors in the status window shows.
+    let errors = false
+    this.work.onclick = () => toggleStatus(rt, selectItem, errors)
     commands.set('status.open', { title: 'Status', run: () => toggleStatus(rt, selectItem) })
     rt.subscribe('status', async () => {
       const text = await rt.read('status').then(whole, () => null)
       if (typeof text !== 'string') return
       const s = JSON.parse(text)
+      const failed = s.level === 'error'
+      errors = failed && s.label === 'Errors'
       const [word, done, all] =
+        errors ? ['Errors', s.errors, 0] :
+        // Another failure, such as that of a source.
+        failed ? [s.label, '', 0] :
         s.finding ? ['Finding', s.sources, 0] :
         s.busy && s.read < s.sources ? ['Reading', s.read, s.sources] :
         s.busy ? ['Processing', s.completed, s.total] :
-        s.errors ? ['Errors', s.errors, 0] : ['Ready', s.items, 0]
-      words.textContent = all ? `${word} ${done}/${all}` : `${word} ${done}`
+        ['Ready', s.items, 0]
+      words.textContent = all ? `${word} ${done}/${all}` : `${word} ${done}`.trimEnd()
+      this.work.title = failed ? s.detail : ''
       bar.hidden = !all
       if (all) Object.assign(bar, { max: all, value: done })
-      this.work.classList.toggle('failed', !s.busy && s.errors > 0)
+      this.work.classList.toggle('failed', failed)
     })
 
     // Change the layout around the focused window, as `f` gives it from a copy of the layout and of

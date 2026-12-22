@@ -108,14 +108,14 @@ WorkspaceCounts()::WorkspaceCounts = WorkspaceCounts(0, 0, 0, 0)
 """
 A single snapshot of everything a watcher needs to show about a workspace's background work.
 
-This is the stable contract between the engine and any watcher (the GUI today, scripts and workflows
-later): watchers read `WorkspaceStatus` and nothing else about jobs, progress, or the cache. It is
-recomputed only after the engine publishes a version and after discovery progress, so an idle render loop reads a
-cached value instead of rebuilding strings every frame.
+A script gets it from [`workspace_status`](@ref). A client reads the address `status`, which gives the
+same `level`, `label`, `detail` and `busy`, with the number of the errors and other counts. The status is
+computed again only after the workspace changed.
 
 - `level` drives the watcher's color/emphasis: `:busy`, `:fresh` or `:error`.
 - `label` is a short word for a button or chip ("Working", "Ready", "Errors").
-- `detail` is the one merged human line: the live activity while `busy`, otherwise a short state.
+- `detail` is a sentence: the live activity while `busy`, otherwise the state. When a source failed,
+  `tags.txt` could not be read or the engine stopped, it says why.
 - `busy` is true until each source reported every source item, and while any work runs.
 - `progress` is a determinate fraction when counts are known, or `nothing` for an indeterminate or
   absent bar.

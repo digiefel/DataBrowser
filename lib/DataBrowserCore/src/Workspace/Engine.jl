@@ -662,7 +662,11 @@ function bookkeep!(workspace::Workspace)::Nothing
         @lock workspace.inbox_lock workspace.failure = failure
         ## Windows and scripts that wait for the opening learn that it failed (see `published`).
         notify(workspace.opened)
-        failure isa CapturedException && changed!(workspace)
+        if failure isa CapturedException
+            changed!(workspace)
+            ## When the opening failed, `tell!` never started.
+            workspace.pending_sources === nothing || track_task!(workspace, Threads.@spawn :interactive tell_status!(workspace.views, workspace))
+        end
         try
             pass!(workspace; dispatch=false)
         catch error
