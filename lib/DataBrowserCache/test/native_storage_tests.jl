@@ -119,6 +119,40 @@ end
     end
 end
 
+@testitem "a store gives back lists, dictionaries and named tuples in the metadata, also empty ones" setup=[StorageTests] begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        full = Dict{Symbol,Any}(:units => ["µm", "Ω cm"], :levels => [1.5, missing], :gains => Dict("µ" => 2.5), :probe => (tip="W", angles=[45.0]))
+        empty = Dict{Symbol,Any}(:units => String[], :levels => Union{Missing,Float64}[], :gains => Dict{String,Float64}(), :probe => (tip="", angles=Float64[]))
+        store = DuckDBStore(path)
+        write(store, 1, TextItem("one", "text", empty))
+        write(store, 2, TextItem("two", "text", full))
+        # The first reads take the values that wait to be written.
+        waiting = [read(store, TextItem, key).metadata for key in 1:2]
+        close(store)
+        store = DuckDBStore(path)
+        saved = [read(store, TextItem, key).metadata for key in 1:2]
+        close(store)
+        @test isequal(waiting, [empty, full]) && isequal(saved, [empty, full])
+    end
+end
+
+@testitem "a DuckDB store refuses metadata that its column cannot hold, and keeps the other values" setup=[StorageTests] begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        write(store, 1, TextItem("one", "text", Dict(:limits => Any[1.0])))
+        # The first list of this type gave the column its type.
+        write(store, 2, TextItem("two", "text", Dict(:limits => Any["high"])))
+        write(store, 3, TextItem("three", "text", Dict(:limits => Any[3.0])))
+        close(store)
+        store = DuckDBStore(path)
+        @test !haskey(store, TextItem, 2)
+        @test [read(store, TextItem, key).metadata[:limits] for key in (1, 3)] == [[1.0], [3.0]]
+        close(store)
+    end
+end
+
 @testitem "a DuckDB store reads back the data of a type from a module whose name is not an identifier" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
@@ -222,6 +256,12 @@ end
             given = read(store, TableItem, 1)
             given.data.x[2] = 99.0
             @test read(store, TableItem, 1).data.x == [1.0, 2.0]
+            # The same holds for a list in the metadata.
+            limits = [1, 2]
+            write(store, 3, TextItem("three", "text", Dict(:limits => limits)))
+            limits[1] = 99
+            read(store, TextItem, 3).metadata[:limits][2] = 99
+            @test read(store, TextItem, 3).metadata[:limits] == [1, 2]
             # The same holds for a mutable value.
             counter = Counter("two", 1)
             write(store, 2, counter)
@@ -259,20 +299,19 @@ end
     @test safe_copy(keyed)[[1]] == "one"
 end
 
-@testitem "safe_copy and byte_size take a value that refers to itself, and a Regex" setup=[StorageTests] begin
-    import DataBrowserCache: safe_copy, byte_size
+@testitem "safe_copy takes a value that refers to itself, and a Regex" setup=[StorageTests] begin
+    import DataBrowserCache: safe_copy
     root = Node("root", nothing, Node[])
     push!(root.children, Node("leaf", root, Node[]))
     copied = safe_copy(root)
     @test copied.children[1].parent === copied && copied.children[1].name == "leaf"
     copied.children[1].name = "changed"
     @test root.children[1].name == "leaf"
-    @test byte_size(root) > 0
     # The copy of a Regex still matches once the original is gone.
     copy_of_regex() = safe_copy(Regex("a+b"))
     pattern = copy_of_regex()
     GC.gc(true)
-    @test occursin(pattern, "xaab") && byte_size(pattern) > 0
+    @test occursin(pattern, "xaab")
 end
 
 @testitem "a DuckDB store reads on several tasks at once" setup=[StorageTests] begin

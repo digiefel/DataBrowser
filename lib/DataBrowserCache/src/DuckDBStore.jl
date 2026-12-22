@@ -46,10 +46,7 @@ end
 _weight(row)::Int = isbits(row) ? sizeof(row) : Base.summarysize(row)
 _weight(row::Union{String,Array})::Int = isbitstype(eltype(row)) ? sizeof(row) + 32 : Base.summarysize(row)
 _weight(row::Union{Tuple,NamedTuple})::Int = sum(_weight, row; init=0)
-## A value of any other type counts as 64 bytes, which spares a dynamic dispatch for each entry.
-_weight(row::AbstractDict)::Int = sum(row; init=0) do (_, value)
-    64 + (value isa String || value isa Array{Float64} || value isa Array{Int} ? sizeof(value) : 64)
-end
+_weight(row::SavedMetadata)::Int = row.bytes
 # Encoding helpers
 
 """The bytes of `value`, as Julia's `Serialization` writes it."""
@@ -122,16 +119,14 @@ _fixed_parts(::Type{S}) where {S<:AbstractDict} = _fixed_shape(keytype(S)) && _f
 _fixed_parts(::Type{<:AbstractArray}) = false
 _fixed_parts(::Type{S}) where {S} = all(_fixed_shape, fieldtypes(S))
 
-# Whether `value`, under the name `name` of a part row, is a cell: its saved form has a DuckDB type,
-# the same as the column of its type, or for a new type, the saved form builds the value again.
+# Whether `value`, under the name `name` of a part row, is a cell: DuckDB columns can hold its saved
+# form, which builds it again, and its type gives the type of the column.
 function _cell(rows::WideRowStore, name::Symbol, value)::Bool
     _fixed_shape(typeof(value)) || return false
-    ## `_saved` fails only for a type that `StructUtils` cannot lower.
-    sql = try _saved_sql(_saved(value)) catch; return false end
-    sql === nothing && return false
+    ## `_checked_saved` fails for a type that `StructUtils` cannot lower, or a number that is too big.
+    sql = try _saved_sql(_checked_saved(value), typeof(value)) catch; return false end
     known = column_sql(rows, name, typeof(value))
-    known === nothing || return known == sql
-    return _new_column(name, value) isa MetadataColumn
+    return known === nothing || known == sql
 end
 
 # Add the parts of `value` to `rows`: the part `parent` holds it under `key`.
@@ -719,9 +714,7 @@ _weight(row::SerializedRow)::Int = length(row.value)
 function _rebuilt(shell::StoredShell, data, given)
     given === nothing && return nothing
     try
-        ## A copy of the metadata, so that a reader that changes the item never changes the store.
-        return DataBrowserAPI.reconstruct(_deserialize_type(shell.type_hex), shell.id, data,
-            safe_copy(given))
+        return DataBrowserAPI.reconstruct(_deserialize_type(shell.type_hex), shell.id, data, given)
     catch
         ## Written by another Julia or package version: compute it again.
         return nothing

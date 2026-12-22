@@ -14,18 +14,24 @@ const ItemRow = @NamedTuple{id::String, value::Int, type::String, state::String,
     groups::Union{Nothing,Vector{Pair{String,Bool}}}, group_kinds::Union{Missing,String}, inputs::Union{Nothing,Vector{String}}}
 
 """
-The label and the metadata of one value, as the worker described it: one row of the table
-`item_values` of an [`ItemDatabase`](@ref).
+The label and the metadata of one value: a row of the table `item_values` of an
+[`ItemDatabase`](@ref), as a reader gets it.
 """
 const ValueRow = Pair{String,Dict{Symbol,Any}}
 
 """
+The label and the metadata of one value, as the worker described it for the table `item_values` of
+an [`ItemDatabase`](@ref), which holds the same saved forms (see [`SavedMetadata`](@ref)).
+"""
+const SavedRow = Pair{String,SavedMetadata}
+
+"""
 A change of the table `item_values` of an [`ItemDatabase`](@ref): the position of an item (see
 [`ItemRow`](@ref)), the key of its latest value, or 0 while it has none, and the
-[`ValueRow`](@ref) of that value, or the label of the item without metadata while it has none,
+[`SavedRow`](@ref) of that value, or the label of the item without metadata while it has none,
 which replaces the row of the item.
 """
-const ValueEdit = Tuple{Int,Int,ValueRow}
+const ValueEdit = Tuple{Int,Int,SavedRow}
 
 """
     ItemDatabase(path, schema, stamp=UInt64(0), before=typemax(Int))
@@ -184,9 +190,8 @@ function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit},
         rows::AbstractVector{<:Pair{String,<:Union{Nothing,ItemRow}}}; generation::Int, kept::Int=typemax(Int))::Nothing
     connection = table.writer
     known = _add_value_columns!(table, values, generation)
-    ## The appender writes only to the tables of the connection, and no lists, structs or maps: the
-    ## rows go to such tables first, where those columns are text, and then to the tables of the
-    ## schema.
+    ## The appender writes only to the tables of the connection: the rows go to such tables first,
+    ## and then to the tables of the schema.
     _run(connection, "CREATE OR REPLACE TEMP TABLE edited (id VARCHAR, linked BOOLEAN)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_members ($MEMBERS_COLUMNS)")
     _run(connection, "CREATE OR REPLACE TEMP TABLE staged_inputs (id VARCHAR, input_id VARCHAR)")
@@ -198,13 +203,18 @@ function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit},
             DuckDB.end_row(appender)
         end
     end
-    fixed = (:position, :value, :label)
-    _stage!(connection, "staged_values", "item_values", fixed, known) do appender
-        text = IOBuffer()
-        for (position, value, row) in values
-            foreach(x -> DuckDB.append(appender, x), (position, value, first(row)))
-            _append_cells!(appender, known, last(row), text)
-            DuckDB.end_row(appender)
+    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_values AS SELECT " *
+        join(["position"; "value"; "label"; [_quote_identifier(String(name)) for name in known.order]], ", ") * " FROM item_values LIMIT 0")
+    _append_table!(connection, "staged_values") do appender
+        cells = MetadataAppender(appender, known, 3)
+        try
+            for (position, value, row) in values
+                foreach(x -> DuckDB.append(appender, x), (position, value, first(row)))
+                _append_cells!(cells, last(row))
+                DuckDB.end_row(appender)
+            end
+        finally
+            close(cells)
         end
     end
     ## The rows of `members` and `inputs`: a group and its member, an item and its input.
@@ -240,7 +250,7 @@ function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit},
         _run(connection, "DELETE FROM item_values WHERE position IN (SELECT position FROM staged_values)")
         removed == 0 || _run(connection, "DELETE FROM item_values WHERE position IN " *
             "(SELECT position FROM states WHERE id IN (SELECT id FROM edited EXCEPT SELECT id FROM staged_states))")
-        _run(connection, _staged_sql("item_values", "staged_values", fixed, known))
+        _run(connection, "INSERT INTO item_values BY NAME SELECT * FROM staged_values")
         _run(connection, "DELETE FROM states WHERE id IN (SELECT id FROM edited)")
         _run(connection, "DELETE FROM members WHERE member_id IN (SELECT id FROM edited WHERE linked)")
         _run(connection, "DELETE FROM inputs WHERE id IN (SELECT id FROM edited WHERE linked)")

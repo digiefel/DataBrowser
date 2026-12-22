@@ -481,8 +481,9 @@ function replace_outputs!(workspace::Workspace, c::ComputationKey, outs::Union{N
         catalog.value_groups[v] = out.groups
         catalog.value_eager[v] = out.eager
         set_parent!(workspace, v, isempty(out.parent) ? NO_ID : get!(catalog.ids, out.parent), out.parentindices)
-        set_signature!(catalog, v, out.metadata)
-        row!(catalog, x, v, out.label, out.metadata)
+        ## The row shares the list of names and types with every value that has the same ones.
+        signature = set_signature!(catalog, v, out.metadata.types)
+        row!(catalog, x, v, out.label, SavedMetadata(signature, out.metadata.values, out.metadata.bytes))
         push!(catalog.hashed, v.index)
         if at === nothing || catalog.value_hash[v] != out.hash
             at === nothing || count_root!(workspace, v, false)
@@ -819,7 +820,7 @@ function free_value!(workspace::Workspace, v::ItemKey)::Nothing
         end
     end
     set_parent!(workspace, v, NO_ID, NO_PARENTINDICES)
-    set_signature!(catalog, v, NO_METADATA)
+    set_signature!(catalog, v, NO_METADATA.types)
     forget!(workspace, catalog.value_type[v], catalog.value_revision[v])
     catalog.value_hash[v] = 0
     push!(catalog.hashed, v.index)
@@ -988,7 +989,7 @@ end
 
 # Make the row of `catalog.duckdb` of the item `x`: the label and the metadata of its value `v`, or
 # for `NO_ITEM` its label while it has no value (see `hand_rows!`).
-function row!(catalog::Catalog, x::IdKey, v::ItemKey, text::AbstractString, metadata::Dict{Symbol,Any}=NO_METADATA)::Nothing
+function row!(catalog::Catalog, x::IdKey, v::ItemKey, text::AbstractString, metadata::SavedMetadata=NO_METADATA)::Nothing
     push!(catalog.value_rows, x => (v => (String(text) => column_metadata(catalog, metadata))))
     catalog.row_value[x] = v
     return nothing
@@ -1001,12 +1002,13 @@ end
 # the error. The values stay versions, and the calls that take them run: if the error took them
 # away, a value and one that a `process` gives from it could take turns removing each other.
 
-# The number of the signature `signature`, a list of names and types sorted by name.
+# The number of the signature `signature`, a list of names and types sorted by name, which no one
+# changes.
 function signature_number!(catalog::Catalog, signature::Vector{Pair{Symbol,Type}})::Int32
     isempty(signature) && return Int32(0)
     n = get(catalog.signature_numbers, signature, Int32(0))
     n == 0 || return n
-    push!(catalog.metadata_signatures, copy(signature))
+    push!(catalog.metadata_signatures, signature)
     push!(catalog.signature_counts, 0)
     return catalog.signature_numbers[last(catalog.metadata_signatures)] = Int32(length(catalog.metadata_signatures))
 end
@@ -1027,16 +1029,16 @@ function count_signature!(catalog::Catalog, s::Int32, n::Int)::Nothing
     return nothing
 end
 
-# Give the value `v` the names and types of `metadata`, without its missing values.
-function set_signature!(catalog::Catalog, v::ItemKey, metadata::Dict{Symbol,Any})::Nothing
-    signature = empty!(catalog.signature)
-    foreach(((name, x),) -> x === missing || push!(signature, name => typeof(x)), metadata)
-    s, before = signature_number!(catalog, sort!(signature; by=first, alg=InsertionSort)), catalog.value_signature[v]
-    s == before && return nothing
-    count_signature!(catalog, before, -1)
-    count_signature!(catalog, s, 1)
-    catalog.value_signature[v] = s
-    return nothing
+# Give the value `v` the metadata names and types `signature`, sorted by name, and return the same
+# list as `catalog.metadata_signatures` has it.
+function set_signature!(catalog::Catalog, v::ItemKey, signature::Vector{Pair{Symbol,Type}})::Vector{Pair{Symbol,Type}}
+    s, before = signature_number!(catalog, signature), catalog.value_signature[v]
+    if s != before
+        count_signature!(catalog, before, -1)
+        count_signature!(catalog, s, 1)
+        catalog.value_signature[v] = s
+    end
+    return s == 0 ? signature : catalog.metadata_signatures[s]
 end
 
 # The message of the conflict of the value `v` when one of its metadata names has values of
@@ -1057,18 +1059,18 @@ end
 # The metadata of a row of `catalog.duckdb`: each name has the type of its column there, which its
 # first value gives, or a value of a name with one type gives once the values of the type of the
 # column are gone. A value of another type, of a name in conflict, is left out.
-function column_metadata(catalog::Catalog, metadata::Dict{Symbol,Any})::Dict{Symbol,Any}
-    kept = metadata
-    for (name, x) in metadata
-        (x === missing || (T = typeof(x)) === (U = get(catalog.column_types, name, nothing))) && continue
+function column_metadata(catalog::Catalog, metadata::SavedMetadata)::SavedMetadata
+    kept = nothing
+    for (i, (name, T)) in enumerate(metadata.types)
+        T === (U = get(catalog.column_types, name, nothing)) && continue
         if U === nothing || !(name in catalog.changed_names) && length(get(catalog.name_types, name, ())) == 1
             catalog.column_types[name] = T
         else
-            kept === metadata && (kept = copy(metadata))
-            delete!(kept, name)
+            kept === nothing && (kept = trues(length(metadata.types)))
+            kept[i] = false
         end
     end
-    return kept
+    return kept === nothing ? metadata : SavedMetadata(metadata.types[kept], metadata.values[kept], metadata.bytes)
 end
 
 # Make the errors of the computations whose values have a name whose conflict started or ended

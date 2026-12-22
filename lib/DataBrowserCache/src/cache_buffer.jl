@@ -491,110 +491,256 @@ end
 
 # A metadata table, which gets a new column for each new metadata name
 
-# A metadata value is saved as `StructUtils.lower` gives it: numbers, strings, symbols and dates as
-# they are, vectors element by element, a dictionary whose values have one type as a DuckDB map, so
-# that each item has keys of its own, and any other value as the named tuple of its fields. It is
-# read back with `StructUtils.make` and the type the value had.
+# A metadata value is saved as `StructUtils.lower` gives it, in the few types that DuckDB columns
+# hold: `Bool`, `Int64`, `Float64`, `String`, `Date` and `DateTime`, vectors of saved forms, a
+# dictionary whose values have one type as a DuckDB map, so that each item has keys of its own, and
+# any other value as the named tuple of its fields. It is read back with `StructUtils.make` and the
+# type the value had.
 
-"""The saved form of one metadata value, which a DuckDB column of [`_saved_sql`](@ref) holds."""
+"""
+The saved form of one metadata value, which a DuckDB column of [`_saved_sql`](@ref) holds exactly. An
+integer that `Int64` cannot hold is an error.
+"""
 _saved(value) = _saved_lowered(StructUtils.lower(value))
 
-_saved_lowered(lowered::Symbol)::String = String(lowered)
-_saved_lowered(lowered::Union{Missing,Nothing,Bool,Integer,AbstractFloat,AbstractString,Date,DateTime}) = lowered
-_saved_lowered(lowered::Union{AbstractVector,Tuple})::Vector = [_saved(element) for element in lowered]
-## A dictionary whose values have one type is a DuckDB map; any other is saved as a struct.
+_saved_lowered(lowered::Union{Missing,Nothing,Bool,Date,DateTime}) = lowered
+_saved_lowered(lowered::Integer)::Int64 = Int64(lowered)
+_saved_lowered(lowered::AbstractFloat)::Float64 = Float64(lowered)
+_saved_lowered(lowered::Union{AbstractString,Symbol})::String = String(lowered)
+_saved_lowered(lowered::AbstractVector)::Vector = _saved_elements(lowered, _saved_type(eltype(lowered)))
+_saved_lowered(lowered::Tuple)::Vector = [_saved(element) for element in lowered]
+_saved_elements(lowered, ::Type{S}) where {S} = S[_saved(element) for element in lowered]
+_saved_elements(lowered, ::Nothing) = [_saved(element) for element in lowered]
+## A dictionary whose values have one type is a DuckDB map; any other is saved as a struct, with its
+## fields in the order of their names, which two dictionaries with the same keys share.
 _saved_lowered(lowered::AbstractDict) = _saved_dict(lowered, Val(isconcretetype(valtype(lowered))))
 _saved_dict(lowered::AbstractDict, ::Val{true})::Dict = Dict(_saved(key) => _saved(element) for (key, element) in lowered)
-_saved_dict(lowered::AbstractDict, ::Val{false})::NamedTuple = _saved_fields(lowered)
-_saved_lowered(lowered)::NamedTuple = _saved_fields(lowered)
+_saved_dict(lowered::AbstractDict, ::Val{false})::NamedTuple = _saved_fields(sort!(StructUtils.make(OrderedDict{Symbol,Any}, lowered)))
+_saved_lowered(lowered)::NamedTuple = _saved_fields(StructUtils.make(OrderedDict{Symbol,Any}, lowered))
 
 # The saved form of a struct: the named tuple of the saved forms of its fields.
-function _saved_fields(lowered)::NamedTuple
-    fields = StructUtils.make(OrderedDict{Symbol,Any}, lowered)
-    return NamedTuple{Tuple(keys(fields))}(Tuple(_saved(field) for field in values(fields)))
-end
+_saved_fields(fields::OrderedDict{Symbol,Any})::NamedTuple =
+    NamedTuple{Tuple(keys(fields))}(Tuple(_saved(field) for field in values(fields)))
+
+# The type of the saved forms of the values of type `T`, when `T` alone tells it, or `nothing`. A
+# vector without elements gets the type of its column from it.
+_saved_type(::Type)::Nothing = nothing
+_saved_type(::Type{Union{}})::Nothing = nothing
+_saved_type(::Type{Any})::Nothing = nothing
+_saved_type(::Type{Missing})::Nothing = nothing
+_saved_type(::Type{T}) where {T<:Union{Bool,Date,DateTime}} = T
+_saved_type(::Type{T}) where {T<:Integer} = isconcretetype(T) ? Int64 : nothing
+_saved_type(::Type{T}) where {T<:AbstractFloat} = Float64
+_saved_type(::Type{T}) where {T<:Union{AbstractString,Symbol}} = String
+_saved_type(::Type{T}) where {E,T<:AbstractVector{E}} = _vector_type(_saved_type(E))
+_saved_type(::Type{Union{Missing,T}}) where {T} = _missing_type(_saved_type(T))
+_vector_type(::Nothing) = nothing
+_vector_type(::Type{S}) where {S} = Vector{S}
+_missing_type(::Nothing) = nothing
+_missing_type(::Type{S}) where {S} = Union{Missing,S}
 
 """
-The DuckDB column type that holds the saved form `saved`, or `nothing` when a part of it has no
-type: an empty vector or dictionary, a vector or dictionary that holds values of different column
-types, a struct without fields, or a field that is `nothing`.
+The DuckDB column type that holds the saved form `saved` of a value of type `T`, or `nothing` when a
+part of it has no type: a vector or dictionary that holds values of different column types, or none
+and whose type does not say which, a struct without fields, or a field that is `nothing`.
 """
-_saved_sql(_)::Nothing = nothing
-_saved_sql(::Bool)::String = "BOOLEAN"
-_saved_sql(::Integer)::String = "BIGINT"
-_saved_sql(::AbstractFloat)::String = "DOUBLE"
-_saved_sql(::AbstractString)::String = "VARCHAR"
-_saved_sql(::Date)::String = "DATE"
-_saved_sql(::DateTime)::String = "TIMESTAMP"
+_saved_sql(saved, ::Type)::Union{Nothing,String} = _type_sql(typeof(saved))
+## A missing part has the type that the values in its place have.
+_saved_sql(::Missing, T::Type)::Union{Nothing,String} = _type_sql(_saved_type(T))
 
-function _saved_sql(saved::AbstractVector)::Union{Nothing,String}
-    type = _one_sql(saved)
-    return type === nothing ? nothing : type * "[]"
-end
+_type_sql(_)::Nothing = nothing
+_type_sql(::Type{Union{}})::Nothing = nothing
+_type_sql(::Type{Any})::Nothing = nothing
+_type_sql(::Type{Missing})::Nothing = nothing
+_type_sql(::Type{Bool})::String = "BOOLEAN"
+_type_sql(::Type{Int64})::String = "BIGINT"
+_type_sql(::Type{Float64})::String = "DOUBLE"
+_type_sql(::Type{String})::String = "VARCHAR"
+_type_sql(::Type{Date})::String = "DATE"
+_type_sql(::Type{DateTime})::String = "TIMESTAMP"
+_type_sql(::Type{Union{Missing,T}}) where {T} = _type_sql(T)
+_type_sql(::Type{Vector{T}}) where {T} = _list_sql(_type_sql(T))
+_list_sql(::Nothing)::Nothing = nothing
+_list_sql(type::String)::String = type * "[]"
 
-function _saved_sql(saved::AbstractDict)::Union{Nothing,String}
-    key, value = _one_sql(keys(saved)), _one_sql(values(saved))
+_saved_sql(saved::AbstractVector, ::Type{T}) where {T} = _list_sql(_one_sql(saved, _element_type(T)))
+_element_type(::Type) = Any
+_element_type(::Type{<:AbstractVector{E}}) where {E} = E
+
+function _saved_sql(saved::AbstractDict, ::Type{T})::Union{Nothing,String} where {T}
+    K, V = _entry_types(T)
+    key, value = _one_sql(keys(saved), K), _one_sql(values(saved), V)
     return key === nothing || value === nothing ? nothing : "MAP($key, $value)"
 end
+_entry_types(::Type) = (Any, Any)
+_entry_types(::Type{<:AbstractDict{K,V}}) where {K,V} = (K, V)
 
-function _saved_sql(saved::NamedTuple)::Union{Nothing,String}
-    fields = map(_saved_sql, values(saved))
+function _saved_sql(saved::NamedTuple, ::Type{T})::Union{Nothing,String} where {T}
+    fields = [_saved_sql(field, hasfield(T, name) ? fieldtype(T, name) : Any) for (name, field) in pairs(saved)]
     (isempty(fields) || any(isnothing, fields)) && return nothing
     return "STRUCT(" * join(["$(_quote_identifier(String(name))) $field" for (name, field) in zip(keys(saved), fields)], ", ") * ")"
 end
 
-# The one column type of all the saved forms `parts`, or `nothing` when they have none or several;
-# a missing element is a `NULL` of any type.
-function _one_sql(parts)::Union{Nothing,String}
-    types = unique(_saved_sql(x) for x in parts if !ismissing(x))
+# The one column type of all the saved forms `parts` of values of type `E`, or `nothing` when they
+# have several, or none that `E` tells; a missing element is a `NULL` of any type.
+function _one_sql(parts, E::Type)::Union{Nothing,String}
+    known = _type_sql(eltype(parts))
+    known === nothing || return known
+    types = unique(_saved_sql(x, E) for x in parts if !ismissing(x))
+    isempty(types) && return _type_sql(_saved_type(E))
     return length(types) == 1 ? only(types) : nothing
 end
 
+# Writing saved forms to DuckDB
+#
+# The appender of DuckDB.jl writes numbers, strings and dates. Its lists cut strings that are not
+# ASCII and lose empty lists, and it takes no structs and no maps, so those cells are made here, with
+# the same functions of DuckDB's C interface, and the types of the columns that take them.
+
+"""A DuckDB type, with those of its parts: the elements of a list, the fields of a struct, or the keys
+and the values of a map."""
+mutable struct ColumnType
+    const handle::DuckDB.duckdb_logical_type
+    const parts::Vector{ColumnType}
+    const names::Vector{Symbol}
+end
+
+function ColumnType(handle::DuckDB.duckdb_logical_type)::ColumnType
+    kind, names = DuckDB.duckdb_get_type_id(handle), Symbol[]
+    parts = if kind == DuckDB.DUCKDB_TYPE_LIST
+        [DuckDB.duckdb_list_type_child_type(handle)]
+    elseif kind == DuckDB.DUCKDB_TYPE_MAP
+        [DuckDB.duckdb_map_type_key_type(handle), DuckDB.duckdb_map_type_value_type(handle)]
+    elseif kind == DuckDB.DUCKDB_TYPE_STRUCT
+        count = Int(DuckDB.duckdb_struct_type_child_count(handle))
+        append!(names, (_struct_field_name(handle, i) for i in 1:count))
+        [DuckDB.duckdb_struct_type_child_type(handle, i) for i in 1:count]
+    else
+        DuckDB.duckdb_logical_type[]
+    end
+    return ColumnType(handle, ColumnType[ColumnType(part) for part in parts], names)
+end
+
+function _struct_field_name(handle::DuckDB.duckdb_logical_type, i::Int)::Symbol
+    text = DuckDB.duckdb_struct_type_child_name(handle, i)
+    name = Symbol(unsafe_string(text))
+    DuckDB.duckdb_free(Ptr{Cvoid}(pointer(text)))
+    return name
+end
+
+function _destroy!(type::ColumnType)::Nothing
+    foreach(_destroy!, type.parts)
+    DuckDB.duckdb_destroy_logical_type(Ref(type.handle))
+    return nothing
+end
+
+# The DuckDB value of the saved form `saved`, for a column or a part of the type `type`. `made` gets
+# every value made, which the caller destroys. An error when a part does not have the type.
+function _duckdb_value!(made::Vector{DuckDB.duckdb_value}, saved, type::ColumnType)::DuckDB.duckdb_value
+    value = _new_value!(made, saved, type)
+    value == C_NULL && error("a part of it does not have the type of the column, which its first value gave")
+    push!(made, value)
+    return value
+end
+
+_new_value!(_, ::Union{Missing,Nothing}, ::ColumnType) = DuckDB.duckdb_create_null_value()
+_new_value!(_, saved::Bool, ::ColumnType) = DuckDB.duckdb_create_bool(saved)
+_new_value!(_, saved::Int64, ::ColumnType) = DuckDB.duckdb_create_int64(saved)
+_new_value!(_, saved::Float64, ::ColumnType) = DuckDB.duckdb_create_double(saved)
+_new_value!(_, saved::String, ::ColumnType) = DuckDB.duckdb_create_varchar_length(saved, ncodeunits(saved))
+_new_value!(_, saved::Date, ::ColumnType) = DuckDB.duckdb_create_date(Dates.value(saved - Date(1970)))
+_new_value!(_, saved::DateTime, ::ColumnType) = DuckDB.duckdb_create_timestamp(Dates.value(saved - DateTime(1970)) * 1000)
+
+function _new_value!(made, saved::AbstractVector, type::ColumnType)
+    element = _part(type, 1, 1)
+    elements = DuckDB.duckdb_value[_duckdb_value!(made, x, element) for x in saved]
+    return DuckDB.duckdb_create_list_value(element.handle, elements, length(elements))
+end
+
+function _new_value!(made, saved::AbstractDict, type::ColumnType)
+    key, value = _part(type, 1, 2), _part(type, 2, 2)
+    entries = collect(saved)
+    return DuckDB.duckdb_create_map_value(type.handle, DuckDB.duckdb_value[_duckdb_value!(made, first(x), key) for x in entries],
+        DuckDB.duckdb_value[_duckdb_value!(made, last(x), value) for x in entries], length(entries))
+end
+
+function _new_value!(made, saved::NamedTuple, type::ColumnType)
+    issubset(keys(saved), type.names) || return C_NULL
+    return DuckDB.duckdb_create_struct_value(type.handle,
+        DuckDB.duckdb_value[_duckdb_value!(made, get(saved, name, missing), part) for (name, part) in zip(type.names, type.parts)])
+end
+
+# The part `i` of a type that has `count` parts.
+_part(type::ColumnType, i::Int, count::Int)::ColumnType = length(type.parts) == count ? type.parts[i] :
+    error("a part of it does not have the type of the column, which its first value gave")
+
 """
-Write the saved form as DuckDB text that a cast to its column type reads, for a column that holds
-a list, a `STRUCT` or a `MAP`, which the appender cannot write.
+    SavedMetadata(metadata::AbstractDict{Symbol})
+
+The metadata of one value as the stores and `catalog.duckdb` keep it: the metadata names with the
+types of their values, sorted by name; the saved form of each value, in the same order (see
+[`_saved`](@ref)); and about the bytes that these take in memory. It leaves out missing values, and
+shares nothing with `metadata` that can change. An error when a value cannot be saved in a column and built again.
+[`rebuilt`](@ref) gives the metadata back.
 """
-_saved_text(io::IO, ::Union{Missing,Nothing})::Nothing = print(io, "NULL")
-_saved_text(io::IO, saved::Union{Bool,Integer})::Nothing = print(io, saved)
-_saved_text(io::IO, saved::AbstractFloat)::Nothing =
-    print(io, isnan(saved) ? "nan" : isinf(saved) ? (saved > 0 ? "inf" : "-inf") : Float64(saved))
-
-function _saved_text(io::IO, saved::Union{AbstractString,Date,DateTime})::Nothing
-    print(io, '\'')
-    foreach(c -> (c in ('\\', '\'') && print(io, '\\'); print(io, c)), string(saved))
-    print(io, '\'')
-    return nothing
+struct SavedMetadata
+    types::Vector{Pair{Symbol,Type}}
+    values::Vector{Any}
+    bytes::Int
 end
 
-function _saved_text(io::IO, saved::AbstractVector)::Nothing
-    print(io, '[')
-    for (i, element) in enumerate(saved)
-        i == 1 || print(io, ", ")
-        _saved_text(io, element)
+SavedMetadata() = SavedMetadata(Pair{Symbol,Type}[], Any[], 0)
+
+function SavedMetadata(metadata::AbstractDict{Symbol})::SavedMetadata
+    names = sort!(collect(keys(metadata)))
+    filter!(name -> metadata[name] !== missing, names)
+    types, values, bytes = Vector{Pair{Symbol,Type}}(undef, length(names)), Vector{Any}(undef, length(names)), 0
+    for (i, name) in enumerate(names)
+        value = metadata[name]
+        types[i] = name => typeof(value)
+        values[i] = saved = try
+            _checked_saved(value)
+        catch error
+            throw(ArgumentError("the metadata :$name cannot be saved: a $(typeof(value)), and " * first(split(sprint(showerror, error), '\n'))))
+        end
+        bytes += _saved_bytes(saved)::Int
     end
-    print(io, ']')
-    return nothing
+    return SavedMetadata(types, values, bytes)
 end
 
-function _saved_text(io::IO, saved::AbstractDict)::Nothing
-    print(io, '{')
-    for (i, (key, element)) in enumerate(saved)
-        i == 1 || print(io, ", ")
-        _saved_text(io, key); print(io, '='); _saved_text(io, element)
-    end
-    print(io, '}')
-    return nothing
+# Whether two values have the same metadata.
+Base.isequal(a::SavedMetadata, b::SavedMetadata)::Bool = a.types == b.types && isequal(a.values, b.values)
+
+"""
+    rebuilt(row::SavedMetadata) -> Dict{Symbol,Any}
+
+The metadata that `row` holds, in a new dictionary that shares nothing with `row` that can change.
+"""
+rebuilt(row::SavedMetadata)::Dict{Symbol,Any} =
+    Dict{Symbol,Any}(name => _rebuilt(T, safe_copy(saved)) for ((name, T), saved) in zip(row.types, row.values))
+
+# The types whose values `StructUtils.make` builds again from their saved forms, as the first value
+# of each showed.
+const REBUILT_TYPES = OncePerThread{Base.IdSet{Type}}(() -> Base.IdSet{Type}())
+
+# The saved form of `value`, or an error with the reason why it has none, when it has no column type,
+# or when `StructUtils.make` does not build it again from its saved form.
+function _checked_saved(value::T) where {T}
+    saved = _saved(value)
+    _saved_sql(saved, T) === nothing && error("a part of it has no column type, as an empty dictionary, " *
+        "values of different types in one vector or dictionary, or `nothing`")
+    T in REBUILT_TYPES() && return saved
+    isequal(_saved(_rebuilt(T, saved)), saved) || error("its saved form builds a different value")
+    push!(REBUILT_TYPES(), T)
+    return saved
 end
 
-function _saved_text(io::IO, saved::NamedTuple)::Nothing
-    print(io, '{')
-    for (i, (name, field)) in enumerate(pairs(saved))
-        i == 1 || print(io, ", ")
-        print(io, _quote_identifier(String(name)), ": "); _saved_text(io, field)
-    end
-    print(io, '}')
-    return nothing
-end
+# About the bytes that a saved form takes in memory.
+_saved_bytes(::Union{Missing,Nothing,Bool,Int64,Float64,Date,DateTime})::Int = 16
+_saved_bytes(saved::String)::Int = 16 + ncodeunits(saved)
+_saved_bytes(saved::Vector{T}) where {T} = isbitstype(T) ? 40 + sizeof(saved) : 40 + sum(_saved_bytes, saved; init=0)
+_saved_bytes(saved::AbstractDict)::Int = sum(((key, value),) -> _saved_bytes(key) + _saved_bytes(value), saved; init=64)
+_saved_bytes(saved::NamedTuple)::Int = sum(_saved_bytes, values(saved); init=0)
 
 """
 One metadata column: the metadata name of its values, the name of the Julia type they have (see
@@ -705,37 +851,40 @@ function _read_columns(connection, schema::AbstractString, table::AbstractString
 end
 
 """
-The columns `found` with a column for each metadata name and type of the metadata `rows`, other
-than the names `reserved`, that it has no column for yet, or `found` itself. `column_name(name, T)` names the
-column of the values of type `T` under `name`. A column that already has that name but another
-type is an error, or with `retype`, takes the new type, and the table loses its values. An error
-too when a value cannot be saved and built again.
+The columns `found` with a column for each metadata name and type of `rows`, the metadata of some
+values, other than the names `reserved`, that it has no column for yet, or `found` itself.
+`column_name(name, T)` names the column of the values of type `T` under `name`. A column that already
+has that name but another type is an error, or with `retype`, takes the new type, and the table
+loses its values.
 """
 function _with_columns(found::Columns, rows, column_name::Function; retype::Bool=false, reserved=())::Columns
     columns, typed, order, pending = found.columns, found.typed, found.order, found.pending
-    for row in rows, (name, value) in row
-        T = typeof(value)
-        (value === missing || name in reserved || haskey(typed, (name, T))) && continue
-        if columns === found.columns
-            columns, typed, order, pending = copy(columns), copy(typed), copy(order), copy(pending)
+    ## The values of one read mostly share their names and types, which are looked at once.
+    seen = Base.IdSet{Vector{Pair{Symbol,Type}}}()
+    for row in rows
+        row.types in seen && continue
+        push!(seen, row.types)
+        for ((name, T), saved) in zip(row.types, row.values)
+            (name in reserved || haskey(typed, (name, T))) && continue
+            if columns === found.columns
+                columns, typed, order, pending = copy(columns), copy(typed), copy(order), copy(pending)
+            end
+            column = column_name(name, T)
+            known = get(columns, column, nothing)
+            if known !== nothing && known.name == _type_name(T)
+                ## The column of a type that was not loaded when the table opened.
+                columns[column] = MetadataColumn(name, known.name, T, known.sql)
+            elseif known !== nothing && !retype
+                error("metadata :$name has the types $(something(known.type, known.name)) and $T, which the " *
+                    "cache cannot tell apart: give it other types")
+            else
+                known === nothing || (delete!(typed, (name, known.type)); filter!(!=(column), order))
+                columns[column] = MetadataColumn(name, _type_name(T), T, _saved_sql(saved, T))
+                push!(order, column)
+                push!(pending, column)
+            end
+            typed[(name, T)] = column
         end
-        column = column_name(name, T)
-        known = get(columns, column, nothing)
-        if known !== nothing && known.name == _type_name(T)
-            ## The column of a type that was not loaded when the table opened.
-            columns[column] = MetadataColumn(name, known.name, T, known.sql)
-        elseif known !== nothing && !retype
-            error("metadata :$name has the types $(something(known.type, known.name)) and $T, which the " *
-                "cache cannot tell apart: give it other types")
-        else
-            made = _new_column(name, value)
-            made isa String && error("metadata :$name cannot be saved: a $T, and $made")
-            known === nothing || (delete!(typed, (name, known.type)); filter!(!=(column), order))
-            columns[column] = made
-            push!(order, column)
-            push!(pending, column)
-        end
-        typed[(name, T)] = column
     end
     return columns === found.columns ? found : Columns(columns, typed, order, pending)
 end
@@ -754,42 +903,60 @@ function _add_columns!(connection, table::AbstractString, known::Columns)::Nothi
     return nothing
 end
 
-# Whether the DuckDB column type `sql` holds lists, structs or maps, which the appender cannot write.
-_nested_sql(sql::AbstractString) = occursin(r"\[|STRUCT|MAP", sql)
+"""
+    MetadataAppender(appender, known::Columns, fixed::Int)
 
-# Make the temporary table `staging`, with the columns `fixed` of `table` and the metadata columns
-# of `known`, where those that hold lists, structs or maps hold their DuckDB text, and append to it
-# with `emit`. [`_staged_sql`](@ref) then copies its rows to `table`.
-function _stage!(emit::Function, connection, staging::AbstractString, table::AbstractString, fixed, known::Columns)::Nothing
-    cells = ["CAST(NULL AS $(_nested_sql(known.columns[name].sql) ? "VARCHAR" : known.columns[name].sql)) AS $(_quote_identifier(String(name)))"
-        for name in known.order]
-    _run(connection, "CREATE OR REPLACE TEMP TABLE $(_quote_identifier(staging)) AS SELECT " *
-        join([[_quote_identifier(String(name)) for name in fixed]; cells], ", ") * " FROM $(_quote_identifier(table)) LIMIT 0")
-    _append_table!(emit, connection, staging)
+Writes the metadata of rows to the columns of `known`, which come after the `fixed` first columns of
+the table of `appender`. `close` it after the last row.
+
+The first value of a type such as `Vector{Any}` gives its column the type of its elements. When a
+later value of that type has elements that the column cannot hold, its cell stays empty, with a
+warning. A [`WideRowStore`](@ref) refuses such a value before.
+"""
+mutable struct MetadataAppender
+    ## The struct and `ColumnType` are mutable, since passing an immutable struct to a method chosen
+    ## for each cell would allocate a copy of it.
+    const appender::DuckDB.Appender
+    const known::Columns
+    const types::Vector{ColumnType}
+    ## For each list of names and types that a row had, where its values for each column are, or 0.
+    const places::Dict{Vector{Pair{Symbol,Type}},Vector{Int}}
+    ## The DuckDB values made for the cell written now.
+    const made::Vector{DuckDB.duckdb_value}
+end
+
+MetadataAppender(appender::DuckDB.Appender, known::Columns, fixed::Int) = MetadataAppender(appender, known,
+    ColumnType[ColumnType(DuckDB.duckdb_appender_column_type(appender.handle, fixed + i)) for i in eachindex(known.order)],
+    Dict{Vector{Pair{Symbol,Type}},Vector{Int}}(), DuckDB.duckdb_value[])
+
+Base.close(cells::MetadataAppender)::Nothing = foreach(_destroy!, cells.types)
+
+# Append the cell of each metadata column for the metadata `row`: the saved form of its value under the
+# metadata name of the column, when the value has the type of the column, else `NULL`.
+function _append_cells!(cells::MetadataAppender, row::SavedMetadata)::Nothing
+    places = get!(cells.places, row.types) do
+        Int[something(findfirst(==(column.metadata => column.type), row.types), 0)
+            for column in (cells.known.columns[name] for name in cells.known.order)]
+    end
+    for (place, type) in zip(places, cells.types)
+        _append_cell!(cells, place == 0 ? missing : row.values[place], type)
+    end
     return nothing
 end
 
-# The statement that copies the rows of `staging` to `table`, by the names of their columns.
-function _staged_sql(table::AbstractString, staging::AbstractString, fixed, known::Columns)::String
-    cast(name) = (quoted = _quote_identifier(String(name));
-        _nested_sql(known.columns[name].sql) ? "CAST($quoted AS $(known.columns[name].sql)) AS $quoted" : quoted)
-    return "INSERT INTO $(_quote_identifier(table)) BY NAME SELECT " *
-        join([[_quote_identifier(String(name)) for name in fixed]; cast.(known.order)], ", ") * " FROM $(_quote_identifier(staging))"
-end
-
-# Append to `appender` the cell of each metadata column of `known` for the metadata `dict`: its
-# value under the metadata name of the column, when it has the type of the column, else `NULL`.
-function _append_cells!(appender, known::Columns, dict::AbstractDict{Symbol}, text::IOBuffer)::Nothing
-    for name in known.order
-        column = known.columns[name]
-        value = get(dict, column.metadata, missing)
-        saved = typeof(value) === column.type ? _saved(value) : missing
-        if saved !== missing && _nested_sql(column.sql)
-            _saved_text(text, saved)
-            DuckDB.append(appender, String(take!(text)))
-        else
-            DuckDB.append(appender, saved)
-        end
+_append_cell!(cells::MetadataAppender, saved, ::ColumnType)::Nothing = (DuckDB.append(cells.appender, saved); nothing)
+function _append_cell!(cells::MetadataAppender, saved::Union{AbstractVector,AbstractDict,NamedTuple}, type::ColumnType)::Nothing
+    value = try
+        _duckdb_value!(cells.made, saved, type)
+    catch error
+        @warn "A metadata value has elements of other types than the values before it: queries show it as missing" value=saved exception=error maxlog=1
+        C_NULL
+    end
+    try
+        value == C_NULL ? DuckDB.append(cells.appender, missing) : DuckDB.duckdb_append_value(cells.appender.handle, value)
+    finally
+        foreach(value -> DuckDB.duckdb_destroy_value(Ref(value)), cells.made)
+        empty!(cells.made)
     end
     return nothing
 end
@@ -850,20 +1017,21 @@ entity, and `temperature = 300.5`, a `Float64`, for another. Each type has its o
 `temperature::Core.Int64` and `temperature::Core.Float64` in the table, which holds the saved form
 of the values in a DuckDB type, so that queries can read it. Rows come back with one value under
 each name, whatever its column. `edit!` throws, and changes nothing, when a value cannot be saved
-and built again. New columns are added with `ALTER TABLE ADD COLUMN` when the buffered rows are
+and built again, or when its saved form has another DuckDB type than the column of its Julia type, as
+`Any["a"]` has after `Any[1.0]`. New columns are added with `ALTER TABLE ADD COLUMN` when the buffered rows are
 written.
 """
-mutable struct WideRowStore{K} <: AbstractDatabaseStore{K,Dict{Symbol,Any}}
+mutable struct WideRowStore{K} <: AbstractDatabaseStore{K,SavedMetadata}
     const writer::Writer
     const table::KeyedTable
-    @atomic buffers::Buffers{K,Dict{Symbol,Any}}
+    @atomic buffers::Buffers{K,SavedMetadata}
     @atomic columns::Columns
 end
 
 function WideRowStore{K}(writer::Writer, table::AbstractString, key_columns::Tuple{Vararg{AbstractString}}) where {K<:Tuple}
     read_connection = _take!(writer.readers)
     columns = try _read_columns(read_connection, "main", table) finally _give_back!(writer.readers, read_connection) end
-    store = WideRowStore{K}(writer, KeyedTable(table, key_columns), Buffers{K,Dict{Symbol,Any}}(), columns)
+    store = WideRowStore{K}(writer, KeyedTable(table, key_columns), Buffers{K,SavedMetadata}(), columns)
     _register!(writer, store)
     return store
 end
@@ -872,57 +1040,14 @@ end
 _typed_column(name::Symbol, T::Type)::Symbol = Symbol(name, "::", _type_name(T))
 
 """
-The column that `value` under `name` starts, or the reason why the value cannot be saved: it has no
-DuckDB type, or `StructUtils.make` does not build it again from its saved form.
-"""
-function _new_column(name::Symbol, value)::Union{MetadataColumn,String}
-    T = typeof(value)
-    saved = try _saved(value) catch error; return first(split(sprint(showerror, error), '\n')) end
-    sql = _saved_sql(saved)
-    sql === nothing && return "a part of it has no column type, as an empty vector or dictionary, " *
-        "values of different types in one vector or dictionary, or `nothing`"
-    built = try _saved(_rebuilt(T, saved)) catch error; return first(split(sprint(showerror, error), '\n')) end
-    isequal(built, saved) || return "its saved form builds a different value"
-    return MetadataColumn(name, _type_name(T), T, sql)
-end
-
-# The types whose values `StructUtils.make` builds again from their saved forms, as `_new_column`
-# found with the first value of each.
-const REBUILT_TYPES = OncePerThread{IdDict{Type,Union{Nothing,String}}}(() -> IdDict{Type,Union{Nothing,String}}())
-
-"""
-    check_metadata(metadata::AbstractDict{Symbol})
-
-Throw when a value of `metadata` cannot be saved in a column and built again: every place that keeps
-metadata saves it so (see [`_saved`](@ref)).
-"""
-function check_metadata(metadata::AbstractDict{Symbol})::Nothing
-    for (name, value) in metadata
-        value isa Union{Missing,Real,AbstractString,Symbol,Date,DateTime} && continue
-        T = typeof(value)
-        problem = get(REBUILT_TYPES(), T, false)
-        problem === false && (problem = REBUILT_TYPES()[T] = (made = _new_column(name, value); made isa String ? made : nothing))
-        ## Each value of a type of fixed shape has the column type of the first one, unless it is
-        ## empty.
-        problem === nothing && (_fixed_shape(T) ? value isa Union{AbstractVector,AbstractDict} && isempty(value) :
-            _saved_sql(_saved(value)) === nothing) && (problem = "a part of it has no column type, " *
-            "as an empty vector or dictionary, values of different types in one vector or dictionary, or `nothing`")
-        problem === nothing || error("the metadata :$name cannot be saved: a $T, and $problem")
-    end
-    return nothing
-end
-
-"""
-Buffer whole-row metadata replacements, one for each pair `key => row` of `rows`. An error, which
+Buffer whole-row metadata replacements, one for each pair `key => metadata` of `given`. An error, which
 changes nothing, when a value cannot be saved. The first value of a new name or type gives its
 column, at once, in memory. The keys in `fresh`, which the table does not have, are written without
 deleting them from the table first.
 """
-function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}}; fresh=())::Nothing where {K}
+function edit!(store::WideRowStore{K}, given::AbstractVector{<:Pair{K}}; fresh=())::Nothing where {K}
     _wait_for_room(store) || return nothing
-    ## The rows are kept as they are, unless they have missing values: no one changes them later.
-    rows = [key => (any(ismissing, values(row)) ? Dict{Symbol,Any}(name => value for (name, value) in row if value !== missing) : row)
-        for (key, row) in rows]
+    rows = Pair{K,SavedMetadata}[key => SavedMetadata(metadata) for (key, metadata) in given]
     ## Every value is checked before anything changes, so that an error changes nothing. The new
     ## columns come before the rows that need them, so the writer finds them when it takes the rows.
     ## The writer may mark pending columns written meanwhile: the new ones are found again.
@@ -933,11 +1058,15 @@ function edit!(store::WideRowStore{K}, rows::AbstractVector{<:Pair{K}}; fresh=()
         found, done = @atomicreplace store.columns found => new
         done && break
     end
+    for (_, row) in rows, ((name, T), saved) in zip(row.types, row.values)
+        _fixed_shape(T) || column_sql(store, name, T) == _saved_sql(saved, T) || throw(ArgumentError(
+            "the metadata :$name cannot be saved: a $T whose parts have other types than those of the first $T under that name"))
+    end
     _change!(store) do queue, buffers
         for (key, row) in rows
             writing = get(buffers.writing, key, nothing)
             _queued!(store, queue, key) do previous
-                BufferMutation{Dict{Symbol,Any}}(_replacing(previous, writing, key in fresh), row)
+                BufferMutation{SavedMetadata}(_replacing(previous, writing, key in fresh), row)
             end
         end
     end
@@ -974,22 +1103,24 @@ function _flush!(store::WideRowStore{K}, taken::Queue)::Nothing where {K}
     known, batch = (@atomic store.columns), Dict(taken)
     connection = store.writer.connection
     table = store.table
-    staging = table.name * "_staging"
     _transaction(connection) do
         _add_columns!(connection, table.name, known)
         _delete_keys!(connection, table.quoted, table.quoted_key_columns,
             K[key for (key, mutation) in batch if mutation.kind !== BUFFER_APPEND])
         all(mutation -> mutation.kind === BUFFER_DELETE, values(batch)) && return
-        _stage!(connection, staging, table.name, table.key_columns, known) do appender
-            text = IOBuffer()
-            for (key, mutation) in batch
-                mutation.kind === BUFFER_DELETE && continue
-                foreach(value -> DuckDB.append(appender, value), key)
-                _append_cells!(appender, known, something(mutation.row), text)
-                DuckDB.end_row(appender)
+        _append_table!(connection, table.name) do appender
+            cells = MetadataAppender(appender, known, length(table.key_columns))
+            try
+                for (key, mutation) in batch
+                    mutation.kind === BUFFER_DELETE && continue
+                    foreach(value -> DuckDB.append(appender, value), key)
+                    _append_cells!(cells, something(mutation.row))
+                    DuckDB.end_row(appender)
+                end
+            finally
+                close(cells)
             end
         end
-        _run(connection, _staged_sql(table.name, staging, table.key_columns, known))
     end
     found = @atomic store.columns
     while true
@@ -1001,54 +1132,77 @@ end
 
 """
     safe_copy(value)
+    safe_copy(value, bytes::Ref{Int})
 
 A copy of `value` that no later change of `value` reaches, and whose changes don't reach `value`.
 Every store passes each value through `safe_copy` when it takes it and when it gives it out, so a
-value that went into a store never changes.
+value that went into a store never changes. With `bytes`, it also adds to `bytes` the bytes of memory
+that the copy holds, where two fields that hold the same array count it twice.
 
-`safe_copy` follows the types of the fields, and the code for each type is compiled once. A value
-that holds nothing that can change, such as a number, a string or an immutable struct of them, is
-its own safe copy: Julia treats changing it, through `unsafe_*` functions, pointers or `ccall`, as
-undefined behavior. An array copies its elements, a `Dict` its values, and a struct each of its
-fields. Two fields that hold the same array get one copy each. A struct whose field types lead back
-to its own type, as a tree node with a field `parent` that holds another node, goes to `deepcopy`,
-which copies each object once. A `Regex` compiles its pattern again. Any other type that holds
-handles to memory outside Julia, or whose values refer to themselves through fields of an abstract
-type such as `Any`, defines its own method of `safe_copy` and of [`byte_size`](@ref).
+`safe_copy` follows the types of the fields, and the code for each type is compiled once. A number, a
+string, a symbol or a type is its own safe copy: Julia treats changing it, through `unsafe_*`
+functions, pointers or `ccall`, as undefined behavior. An array copies its elements, a `Dict` its
+values, and a struct each of its fields. Two fields that hold the same array get one copy each. A
+struct whose field types lead back to its own type, as a tree node with a field `parent` that holds
+another node, goes to `deepcopy`, which copies each object once, and its bytes come from
+`Base.summarysize`. A `Regex` compiles its pattern again. Any other type that holds handles to memory
+outside Julia, or whose values refer to themselves through fields of an abstract type such as `Any`,
+defines its own method of `safe_copy(value, bytes)`.
 """
-safe_copy(value::T) where {T} = unchangeable(T) ? value : refers_to_itself(T) ? deepcopy(value) : copy_fields(value)
+safe_copy(value) = safe_copy(value, Ref(0))
+
+safe_copy(value::T, bytes::Ref{Int}) where {T} = isbitstype(T) ? _counted(value, bytes, sizeof(T)) :
+    refers_to_itself(T) ? _deep_copy(value, bytes) : copy_fields(value, bytes)
+safe_copy(value::Union{Number,AbstractChar}, bytes::Ref{Int}) = _counted(value, bytes, sizeof(value))
+safe_copy(value::String, bytes::Ref{Int}) = _counted(value, bytes, ncodeunits(value))
+safe_copy(value::Union{Symbol,Type,Module,Method,Core.SimpleVector}, bytes::Ref{Int}) = _counted(value, bytes, sizeof(Int))
 ## The copy holds its own compiled pattern, which its finalizer frees.
-safe_copy(value::Regex) = Regex(value.pattern, value.compile_options, value.match_options)
-safe_copy(value::Union{Tuple,NamedTuple}) = unchangeable(typeof(value)) ? value : map(safe_copy, value)
-safe_copy(value::Union{Array{T},Memory{T}}) where {T} = unchangeable(T) ? copy(value) : copy_elements(value)
-function safe_copy(value::Dict{K,V}) where {K,V}
+safe_copy(value::Regex, bytes::Ref{Int}) =
+    _counted(Regex(value.pattern, value.compile_options, value.match_options), bytes, sizeof(Regex) + ncodeunits(value.pattern))
+safe_copy(value::Union{Array{T},Memory{T}}, bytes::Ref{Int}) where {T} =
+    isbitstype(T) || Base.isbitsunion(T) ? _counted(copy(value), bytes, sizeof(value)) : copy_elements(value, bytes)
+function safe_copy(value::Dict{K,V}, bytes::Ref{Int}) where {K,V}
+    bytes[] += sizeof(value) + sizeof(value.slots) + sizeof(value.keys) + sizeof(value.vals)
     ## A key that can change has a hash that the copy may not keep: the copy hashes its keys again.
-    unchangeable(K) || return Dict{K,V}(safe_copy(k) => safe_copy(v) for (k, v) in value)
+    unchangeable(K) || return Dict{K,V}(safe_copy(k, bytes) => safe_copy(v, bytes) for (k, v) in value)
     copied = copy(value)
-    unchangeable(V) || map!(safe_copy, values(copied))
+    isbitstype(K) || K === Symbol || foreach(k -> safe_copy(k, bytes), keys(copied))
+    isbitstype(V) || map!(v -> _part_copy(v, bytes), values(copied))
     return copied
 end
-## Other dictionaries, such as `IdDict`, hash their keys by identity: `deepcopy` builds them again.
-safe_copy(value::AbstractDict) = deepcopy(value)
+## Other dictionaries, such as `IdDict`, hash their keys by identity or have a layout of their own.
+safe_copy(value::AbstractDict, bytes::Ref{Int}) = _deep_copy(value, bytes)
+
+# `safe_copy` for a part of a dictionary or an array, whose type is mostly known only when it runs. A
+# number is returned as it is, since a call of a method chosen then would allocate it again.
+_part_copy(value, bytes::Ref{Int}) = isbits(value) ? (bytes[] += sizeof(value); value) : safe_copy(value, bytes)
+
+# `value`, with its `count` bytes added to `bytes`.
+_counted(value, bytes::Ref{Int}, count::Int) = (bytes[] += count; value)
+_deep_copy(value, bytes::Ref{Int}) = _counted(deepcopy(value), bytes, Base.summarysize(value))
 
 # A copy of an array whose elements can change, with an unassigned element left unassigned.
-function copy_elements(value::Union{Array,Memory})
+function copy_elements(value::Union{Array,Memory}, bytes::Ref{Int})
+    bytes[] += sizeof(Int) * length(value)
     copied = similar(value)
     for i in eachindex(value)
-        isassigned(value, i) && (copied[i] = safe_copy(value[i]))
+        isassigned(value, i) && (copied[i] = _part_copy(value[i], bytes))
     end
     return copied
 end
 
 # A struct with a safe copy of each of its fields, built without its constructors, as `deepcopy`
 # builds it. A struct with a field that has no value yet goes to `deepcopy`.
-@generated function copy_fields(value::T) where {T}
+@generated function copy_fields(value::T, bytes::Ref{Int}) where {T}
     count = fieldcount(T)
-    count == 0 && return :(deepcopy(value))
+    count == 0 && return :(_deep_copy(value, bytes))
     defined = foldl((a, b) -> :($a && $b), [:(isdefined(value, $i)) for i in 1:count])
+    ## `sizeof(T)` counts the fields that hold their value in place.
+    field(i) = isbitstype(fieldtype(T, i)) ? :(getfield(value, $i)) : :(safe_copy(getfield(value, $i), bytes))
     return quote
-        $defined || return deepcopy(value)
-        $(Expr(:new, T, [:(safe_copy(getfield(value, $i))) for i in 1:count]...))
+        $defined || return _deep_copy(value, bytes)
+        bytes[] += $(sizeof(T))
+        $(Expr(:new, T, [field(i) for i in 1:count]...))
     end
 end
 
@@ -1076,31 +1230,6 @@ end
 # The types of the values that a value of type `T` holds.
 held_types(T::Type) = T <: Union{Array,Memory} ? (eltype(T),) :
     T <: Union{Number,AbstractChar,String,Symbol,Ptr,Type,Module} ? () : fieldtypes(T)
-
-"""
-    byte_size(value) -> Int
-
-The bytes of memory that `value` holds. `byte_size` follows the types of the fields, as
-[`safe_copy`](@ref) does, with code compiled once for each type, so it takes less time than
-`Base.summarysize`. Two fields that hold the same array count it twice. The values that `safe_copy`
-passes to `deepcopy`, which can refer to themselves, go to `Base.summarysize`. A type with its own
-method of `safe_copy` defines its own method of `byte_size` too.
-"""
-byte_size(value::T) where {T} = isbitstype(T) ? sizeof(T) : refers_to_itself(T) ? Base.summarysize(value) : field_bytes(value)
-byte_size(value::Regex) = sizeof(Regex) + ncodeunits(value.pattern)
-byte_size(value::AbstractString) = ncodeunits(value)
-byte_size(value::AbstractDict) = Base.summarysize(value)
-byte_size(value::Dict) = field_bytes(value)
-byte_size(::Union{Symbol,Type,Module,Method,Core.SimpleVector}) = sizeof(Int)
-byte_size(value::Union{Array{T},Memory{T}}) where {T} = isbitstype(T) || Base.isbitsunion(T) ? sizeof(value) :
-    sizeof(Int) * length(value) + sum(i -> isassigned(value, i) ? byte_size(value[i]) : 0, eachindex(value); init=0)
-
-@generated function field_bytes(value::T) where {T}
-    count = fieldcount(T)
-    defined = foldl((a, b) -> :($a && $b), [:(isdefined(value, $i)) for i in 1:count]; init=count > 0)
-    held = [:(byte_size(getfield(value, $i))) for i in 1:count if !isbitstype(fieldtype(T, i))]
-    return :($defined ? +($(sizeof(T)), $(held...)) : Base.summarysize(value))
-end
 
 # The queue of the values given to `write`
 
@@ -1785,18 +1914,22 @@ end
 
 _overlay!(rows::Dict, ::Nothing, wanted=Returns(true))::Nothing = nothing
 
+# What a read gives for a row that waits: as one read from the file.
+_read_row(row) = row
+_read_row(row::SavedMetadata)::Dict{Symbol,Any} = rebuilt(row)
+
 function _overlay!(
-    rows::Dict{K,R},
-    queue::Queue{K,R},
+    rows::Dict{K},
+    queue::Queue{K},
     wanted=Returns(true),
-)::Nothing where {K,R}
+)::Nothing where {K}
     each_entry(queue.changes) do entry
         key, mutation = entry.key, current(entry)
         (mutation === nothing || !wanted(key)) && return
         if mutation.kind === BUFFER_DELETE
             delete!(rows, key)
         else
-            rows[key] = something(mutation.row)
+            rows[key] = _read_row(something(mutation.row))
         end
     end
     return nothing

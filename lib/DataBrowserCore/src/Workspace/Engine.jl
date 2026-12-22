@@ -487,8 +487,7 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
                 "", NO_PARENTINDICES
             end : ("", NO_PARENTINDICES)
             out = Out(x, value_id, String(label(workspace.project, x)), listed, distinct_ids(groups(x)), shared,
-                metadata_dict(metadata(x))::Dict{Symbol,Any}, eager(workspace.project, x)::Bool, within, indices)
-            DataBrowserCache.check_metadata(out.metadata)
+                SavedMetadata(metadata_dict(metadata(x))), eager(workspace.project, x)::Bool, within, indices)
             ## The value goes to its store before the bookkeeper learns of it, so every job that
             ## takes it reads it there.
             if writes && (!same || x isa AbstractGroup || described_otherwise(get(last_versions, value_id, nothing), out))
@@ -525,7 +524,7 @@ values_of_output(job::Job, @nospecialize(output)) =
 # that `out` describes, or there is no last version.
 described_otherwise(::Nothing, ::Out)::Bool = true
 described_otherwise(last::AbstractDataItem, out::Out)::Bool =
-    !isequal(metadata_dict(metadata(last)), out.metadata) || !isequal(distinct_ids(groups(last)), out.groups)
+    !isequal(SavedMetadata(metadata_dict(metadata(last))), out.metadata) || !isequal(distinct_ids(groups(last)), out.groups)
 
 # Write `value` to the store of its type under `revision`. Return the errors when the store refuses
 # it, as a `DuckDBStore` refuses metadata that it cannot save.
