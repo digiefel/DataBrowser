@@ -330,6 +330,45 @@ fn check_clip(in: VsOut) {
     }
 }
 
+// How far beyond the end of the segment each place lies, as a distance to the segment: round where the line
+// goes on, and else as `linecap` says.
+fn distance_past_end(beyond: vec4<f32>, y: vec4<f32>, joined: bool, halfwidth: f32) -> vec4<f32> {
+    if (joined || u.linecap == 2u) {
+        return sqrt(beyond * beyond + y * y);
+    } else if (u.linecap == 1u) {
+        return max(beyond, y);
+    }
+    return max(beyond + halfwidth, y);
+}
+
+// Segments that join may both cover a place: nothing is blended, so it makes no difference.
+@fragment
+fn fs_opaque(in: VsOut) -> OpaqueOut {
+    check_clip(in);
+    let to_right = dpdx(in.quad_sdf);
+    let down = dpdy(in.quad_sdf);
+    let x = in.quad_sdf.x + to_right.x * SAMPLES_X + down.x * SAMPLES_Y;
+    let y = abs(in.quad_sdf.y + to_right.y * SAMPLES_X + down.y * SAMPLES_Y);
+    var dist = select(y, distance_past_end(-x, y, in.join_caps.x > 0.5, in.halfwidth), x < vec4<f32>(0.0));
+    dist = select(dist, distance_past_end(x - in.seg_len, y, in.join_caps.y > 0.5, in.halfwidth), x > vec4<f32>(in.seg_len));
+    if (u.has_pattern != 0u) {
+        let width = 2.0 * in.halfwidth;
+        let along = in.start_length + x;
+        dist = max(dist, in.halfwidth + vec4<f32>(
+            pattern_distance(along.x, width), pattern_distance(along.y, width),
+            pattern_distance(along.z, width), pattern_distance(along.w, width)));
+    }
+    let covers = dist < vec4<f32>(in.halfwidth);
+    var color = in.color;
+    if (u.color_mode == 2u) {
+        color = eval_cmap(color.x);
+    }
+    if (!any(covers) || color.a <= 0.0) {
+        discard;
+    }
+    return OpaqueOut(vec4<f32>(color.rgb, 1.0), sample_mask(covers));
+}
+
 struct OitOut {
     @location(0) accum: vec4<f32>,
     @location(1) reveal: vec4<f32>,

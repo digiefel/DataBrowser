@@ -280,6 +280,8 @@ pub enum CachedPlotGpu {
         lengths_buf: wgpu::Buffer,
         /// The revision of the plot and the view that `lengths_buf` was computed for.
         lengths_for: Option<(u64, LengthsView)>,
+        /// Whether the line hides what is behind it.
+        opaque: bool,
     },
     Sprites {
         uniform_buf: wgpu::Buffer,
@@ -397,6 +399,20 @@ impl Default for GpuResourceCache {
     }
 }
 
+/// Whether every colour of a plot is opaque. A colour that is fully transparent, such as Makie's default
+/// for missing values, also counts: what has it is left out.
+pub fn opaque_colors(colors: &ColorSource, colormap: Option<&ColormapData>) -> bool {
+    let shown_or_hidden = |color: &[f32; 4]| color[3] >= 1.0 || color[3] <= 0.0;
+    match colors {
+        ColorSource::Uniform { rgba } => rgba[3] >= 1.0,
+        ColorSource::PerVertexRgba { data } => data.as_f32().is_ok_and(|c| c.chunks_exact(4).all(|c| c[3] >= 1.0)),
+        ColorSource::PerVertexScalar { .. } => colormap.is_some_and(|map| {
+            map.rgba.bytes.chunks_exact(4).all(|c| c[3] == 255) && [&map.lowclip, &map.highclip, &map.nan_color].into_iter().all(shown_or_hidden)
+        }),
+        ColorSource::Texture2D { .. } => false,
+    }
+}
+
 pub fn build_lines_gpu(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -449,6 +465,7 @@ pub fn build_lines_gpu(
         pattern_buf: create_dummy_storage(device, "lines_pattern"),
         lengths_buf: create_dummy_storage(device, "lines_lengths"),
         lengths_for: None,
+        opaque: opaque_colors(&data.colors, data.colormap.as_ref()),
     }
 }
 

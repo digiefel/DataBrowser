@@ -28,6 +28,20 @@ change('attractor.js',
   ("    glide(dt)\n", "    if (!bench.n) glide(dt)\n"),
   ("export async function attractor(hero) {", "const T = globalThis.T = {}\nexport async function attractor(hero) {"),
 )
+# With ?lines=w, the trajectories are lines of width w instead of points.
+change('attractor.js',
+  ("  const clones = [points]\n", "  const clones = [points], asLines = +Q.get('lines')\n"),
+  ("    const size = CHUNK || count\n", '''    if (asLines) { // the trajectories as lines, with a gap after each, instead of the points
+      const each = COUNT / 100, xyz = new Float32Array(3 * (count + 100)), speed = new Float32Array(count + 100)
+      for (let k = 0, n = 0; k < 100; k++, n++) for (let i = 0; i <= each; i++, n += i <= each) { const last = i === each, from = Math.floor(k * each) + i; for (let c = 0; c < 3; c++) xyz[3 * n + c] = last ? NaN : shape.points[3 * from + c]; speed[n] = last ? NaN : shape.speed[from] }
+      const box = figure.plots.get(ids.box)
+      clones[1] = { ...box, id: box.id + 5000n, primitive: { ...box.primitive, is_segments: false, positions: floats(xyz), colors: { kind: 'per_vertex_scalar', data: floats(speed) }, colormap: points.primitive.colormap, linewidth: { ...box.primitive.linewidth, value: +Q.get('lines') } } }
+      points.primitive.positions = floats(shape.points.subarray(0, 3)); points.primitive.colors = { kind: 'per_vertex_scalar', data: floats(shape.speed.subarray(0, 1)) }
+      return
+    }
+    const size = CHUNK || count
+'''),
+)
 change('figure.js',
   ("if (messages.length) drawing.apply_message_bytes(encode({ op: 'batch', messages }))",
    "const t0 = performance.now(), bytes = encode({ op: 'batch', messages }), t1 = performance.now(); drawing.apply_message_bytes(bytes); T.encode = t1 - t0; T.apply = performance.now() - t1; T.bytes = bytes.length"),

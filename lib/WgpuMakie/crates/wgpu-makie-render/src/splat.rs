@@ -1,7 +1,7 @@
 //! Scatter plots of many points: compute shaders put every point into its pixel, and each pixel is
 //! then drawn once. `shaders/splat.wgsl` explains the two steps and holds the shaders.
 
-use crate::gpu_resources::create_buffer_with_data;
+use crate::gpu_resources::{create_buffer_with_data, opaque_colors};
 use bytemuck::{Pod, Zeroable};
 use wgpu_makie_proto::{ColorSource, CoordSpace, PlotPayload, PrimitiveKind, ScalarOrBuffer, ScatterData};
 
@@ -65,7 +65,7 @@ impl SplatPipelines {
         let draw_bgl = layout("splat_draw_bgl", wgpu::ShaderStages::VERTEX_FRAGMENT, true);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("splat"),
-            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/sprites.wgsl"), include_str!("shaders/splat.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/samples.wgsl"), include_str!("shaders/sprites.wgsl"), include_str!("shaders/splat.wgsl")).into()),
         });
         let pipeline_layout = |bgl| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -244,18 +244,8 @@ pub fn splat_radius(payload: &PlotPayload, opaque: bool, px_per_unit: f32, [widt
     (points > POINTS_PER_PIXEL * width * height * 2.0 * half && radius <= LARGEST_RADIUS).then_some(radius as u32)
 }
 
-/// Whether each marker of a scatter plot hides what is behind it. A colour that is fully transparent,
-/// such as Makie's default for missing values, also counts: its points are left out.
+/// Whether each marker of a scatter plot hides what is behind it.
 pub fn is_opaque(d: &ScatterData) -> bool {
-    let shown_or_hidden = |color: &[f32; 4]| color[3] >= 1.0 || color[3] <= 0.0;
-    let colors = match &d.colors {
-        ColorSource::Uniform { rgba } => rgba[3] >= 1.0,
-        ColorSource::PerVertexRgba { data } => data.as_f32().is_ok_and(|c| c.chunks_exact(4).all(|c| c[3] >= 1.0)),
-        ColorSource::PerVertexScalar { .. } => d.colormap.as_ref().is_some_and(|map| {
-            map.rgba.bytes.chunks_exact(4).all(|c| c[3] == 255) && [&map.lowclip, &map.highclip, &map.nan_color].into_iter().all(shown_or_hidden)
-        }),
-        ColorSource::Texture2D { .. } => false,
-    };
     let stroke = d.strokewidth == 0.0 || matches!(&d.strokecolor, ColorSource::Uniform { rgba } if rgba[3] >= 1.0);
-    colors && stroke && d.glowwidth <= 0.0
+    opaque_colors(&d.colors, d.colormap.as_ref()) && stroke && d.glowwidth <= 0.0
 }

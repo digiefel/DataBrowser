@@ -290,13 +290,6 @@ fn sample_sdf(uv: vec2<f32>) -> f32 {
     return textureSampleLevel(atlas_tex, atlas_samp, uv, 0.0).r;
 }
 
-// Opaque markers have exact edges: at each of the four places in a pixel where the graphics card keeps a
-// colour and a depth, a marker covers the place or it doesn't. So where markers overlap, the background never
-// shows between them, whatever their order. These are the four places, in pixels from the centre of the pixel.
-const SAMPLES_X = vec4<f32>(-0.125, 0.375, -0.375, 0.125);
-const SAMPLES_Y = vec4<f32>(-0.375, -0.125, 0.125, 0.375);
-const SAMPLES_REACH: f32 = 0.4; // the distance of the farthest place from the centre
-
 // How far `uv` lies inside the shape of a marker, in pixels, and negative outside. The stroke isn't part of
 // the shape. `ms` is the size of the marker, and `sdf_uv` its place in the atlas.
 fn inside_shape(uv: vec2<f32>, ms: vec2<f32>, uvscale: f32, sdf_uv: vec4<f32>) -> f32 {
@@ -407,11 +400,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return col;
 }
 
-struct OpaqueOut {
-    @location(0) color: vec4<f32>,
-    @builtin(sample_mask) covered: u32,
-};
-
 @fragment
 fn fs_opaque(in: VsOut) -> OpaqueOut {
     check_clip(in);
@@ -425,7 +413,7 @@ fn fs_opaque(in: VsOut) -> OpaqueOut {
     let one = select(vec4<f32>(0.0), vec4<f32>(1.0), covers);
     let on_stroke = select(vec4<f32>(0.0), one, inside < vec4<f32>(max(-stroke, 0.0)));
     let color = mix(in.color.rgb, in.strokecolor.rgb, dot(on_stroke, vec4<f32>(1.0)) / dot(one, vec4<f32>(1.0)));
-    return OpaqueOut(vec4<f32>(color, 1.0), u32(dot(one, vec4<f32>(1.0, 2.0, 4.0, 8.0))));
+    return OpaqueOut(vec4<f32>(color, 1.0), sample_mask(covers));
 }
 
 @fragment

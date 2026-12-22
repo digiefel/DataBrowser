@@ -27,6 +27,8 @@ pub enum RenderError {
 }
 
 const MSAA_SAMPLES: u32 = 4;
+const SPRITES_WGSL: &str = concat!(include_str!("shaders/samples.wgsl"), include_str!("shaders/sprites.wgsl"));
+const LINES_WGSL: &str = concat!(include_str!("shaders/samples.wgsl"), include_str!("shaders/lines.wgsl"));
 
 #[derive(Clone)]
 struct PipelinePair {
@@ -46,6 +48,8 @@ struct PipelinePair {
 pub struct RenderPipelines {
     color_format: wgpu::TextureFormat,
     lines: PipelinePair,
+    /// Draws lines whose colours are opaque.
+    opaque_lines: wgpu::RenderPipeline,
     sprites: PipelinePair,
     /// Draws a marker for each point of a scatter plot whose markers are opaque.
     opaque_sprites: wgpu::RenderPipeline,
@@ -62,12 +66,14 @@ impl RenderPipelines {
     pub fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> Self {
         let (oit_composite_pipeline, oit_composite_bgl) =
             create_oit_composite_pipeline(device, color_format);
+        let lines = create_lines_pipelines(device, color_format);
         let sprites = create_sprites_pipelines(device, color_format);
         let splat = SplatPipelines::new(device, &sprites.bgl, color_format, MSAA_SAMPLES);
         Self {
             color_format,
-            lines: create_lines_pipelines(device, color_format),
-            opaque_sprites: create_opaque_sprites_pipeline(device, &sprites.bgl, color_format),
+            opaque_lines: create_opaque_pipeline(device, "opaque_lines", LINES_WGSL, &lines.bgl, color_format, wgpu::PrimitiveTopology::TriangleList),
+            lines,
+            opaque_sprites: create_opaque_pipeline(device, "opaque_sprites", SPRITES_WGSL, &sprites.bgl, color_format, wgpu::PrimitiveTopology::TriangleStrip),
             sprites,
             splat,
             mesh: create_mesh_pipelines(device, color_format),
@@ -831,6 +837,7 @@ impl WgpuRenderer {
                     CachedPlotGpu::Lines {
                         bind_group: Some(bg),
                         uploaded_idx_count,
+                        opaque,
                         ..
                     } => {
                         let is_seg = matches!(
@@ -843,7 +850,7 @@ impl WgpuRenderer {
                             uploaded_idx_count.saturating_sub(1)
                         };
                         if instances > 0 {
-                            rpass.set_pipeline(mode.select(&self.pipelines.lines));
+                            rpass.set_pipeline(if *opaque && matches!(mode, RenderMode::Opaque) { &self.pipelines.opaque_lines } else { mode.select(&self.pipelines.lines) });
                             rpass.set_bind_group(0, bg, &[]);
                             rpass.draw(0..6, 0..instances as u32);
                         }
@@ -1433,6 +1440,7 @@ fn update_one_plot(
                 pattern_buf,
                 lengths_buf,
                 lengths_for,
+                ..
             },
         ) => {
             // Choose the points to draw again when the plot or its view changes.
@@ -2471,7 +2479,7 @@ fn create_lines_pipelines(device: &wgpu::Device, color_format: wgpu::TextureForm
     build_pair(
         device,
         "lines",
-        include_str!("shaders/lines.wgsl"),
+        LINES_WGSL,
         bgl,
         color_format,
         &[],
@@ -2501,7 +2509,7 @@ fn create_sprites_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFo
     build_pair(
         device,
         "sprites",
-        include_str!("shaders/sprites.wgsl"),
+        SPRITES_WGSL,
         bgl,
         color_format,
         &[],
@@ -2510,20 +2518,27 @@ fn create_sprites_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFo
     )
 }
 
-/// The pipeline for scatter plots whose markers are opaque. A marker covers each sample of a pixel or
-/// leaves it, so nothing is blended and the markers may be drawn in any order.
-fn create_opaque_sprites_pipeline(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout, color_format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+/// The pipeline for opaque markers or lines. They cover each sample of a pixel or leave it, so nothing is
+/// blended and they may be drawn in any order.
+fn create_opaque_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    wgsl: &str,
+    bgl: &wgpu::BindGroupLayout,
+    color_format: wgpu::TextureFormat,
+    topology: wgpu::PrimitiveTopology,
+) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("opaque_sprites"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/sprites.wgsl").into()),
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("opaque_sprites"),
+        label: Some(label),
         bind_group_layouts: &[Some(bgl)],
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("opaque_sprites"),
+        label: Some(label),
         layout: Some(&layout),
         vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
         fragment: Some(wgpu::FragmentState {
@@ -2532,7 +2547,7 @@ fn create_opaque_sprites_pipeline(device: &wgpu::Device, bgl: &wgpu::BindGroupLa
             targets: &[Some(wgpu::ColorTargetState { format: color_format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             compilation_options: Default::default(),
         }),
-        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+        primitive: wgpu::PrimitiveState { topology, ..Default::default() },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(true),
