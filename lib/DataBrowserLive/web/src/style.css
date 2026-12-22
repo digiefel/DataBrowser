@@ -362,9 +362,27 @@ db-picker li.current {
 }
 
 db-picker .detail {
-  flex: 1;
+  margin-left: auto;
   color: var(--dim);
   font: 11px var(--mono);
+}
+
+/* Choices that share a label: one line with ›, which turns down when the line lists them. */
+db-picker .open {
+  margin-left: auto;
+  color: var(--dim);
+}
+
+db-picker li.opened .open {
+  transform: rotate(90deg);
+}
+
+db-picker li.opened {
+  color: var(--dim);
+}
+
+db-picker li.member {
+  padding-left: 24px;
 }
 
 db-picker b {
