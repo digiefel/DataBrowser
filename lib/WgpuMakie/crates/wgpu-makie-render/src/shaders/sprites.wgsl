@@ -290,6 +290,41 @@ fn sample_sdf(uv: vec2<f32>) -> f32 {
     return textureSampleLevel(atlas_tex, atlas_samp, uv, 0.0).r;
 }
 
+// Opaque markers have exact edges: at each of the four places in a pixel where the graphics card keeps a
+// colour and a depth, a marker covers the place or it doesn't. So where markers overlap, the background never
+// shows between them, whatever their order. These are the four places, in pixels from the centre of the pixel.
+const SAMPLES_X = vec4<f32>(-0.125, 0.375, -0.375, 0.125);
+const SAMPLES_Y = vec4<f32>(-0.375, -0.125, 0.125, 0.375);
+const SAMPLES_REACH: f32 = 0.4; // the distance of the farthest place from the centre
+
+// How far `uv` lies inside the shape of a marker, in pixels, and negative outside. The stroke isn't part of
+// the shape. `ms` is the size of the marker, and `sdf_uv` its place in the atlas.
+fn inside_shape(uv: vec2<f32>, ms: vec2<f32>, uvscale: f32, sdf_uv: vec4<f32>) -> f32 {
+    if (u.sdf_shape == 3u) {
+        let in_marker = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+        let distance = -sample_sdf(mix(sdf_uv.xy, sdf_uv.zw, in_marker)) / max((sdf_uv.z - sdf_uv.x) * u.atlas_size, 1e-4);
+        return (distance - length(uv - in_marker)) * uvscale;
+    }
+    return shape_distance(uv, ms) * uvscale;
+}
+
+// `inside_shape` at the four places of the pixel whose centre is at `uv`.
+fn inside_shape_4(uv: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>, ms: vec2<f32>, uvscale: f32, sdf_uv: vec4<f32>) -> vec4<f32> {
+    let x = uv.x + uv_dx.x * SAMPLES_X + uv_dy.x * SAMPLES_Y;
+    let y = uv.y + uv_dx.y * SAMPLES_X + uv_dy.y * SAMPLES_Y;
+    if (u.sdf_shape == 0u) {
+        let dx = x - 0.5;
+        let dy = y - 0.5;
+        return (0.5 - sqrt(dx * dx + dy * dy)) * uvscale;
+    }
+    return vec4<f32>(
+        inside_shape(vec2<f32>(x.x, y.x), ms, uvscale, sdf_uv),
+        inside_shape(vec2<f32>(x.y, y.y), ms, uvscale, sdf_uv),
+        inside_shape(vec2<f32>(x.z, y.z), ms, uvscale, sdf_uv),
+        inside_shape(vec2<f32>(x.w, y.w), ms, uvscale, sdf_uv),
+    );
+}
+
 // `uv_dx` and `uv_dy` are the changes of `in.uv` from one pixel to the next.
 fn sprite_color(in: VsOut, uv_dx: vec2<f32>, uv_dy: vec2<f32>) -> vec4<f32> {
     let tex_uv = mix(in.sdf_uv.xy, in.sdf_uv.zw, clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0)));
@@ -370,6 +405,27 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
     return col;
+}
+
+struct OpaqueOut {
+    @location(0) color: vec4<f32>,
+    @builtin(sample_mask) covered: u32,
+};
+
+@fragment
+fn fs_opaque(in: VsOut) -> OpaqueOut {
+    check_clip(in);
+    // The stroke lies outside the shape, or inside it if its width is negative.
+    let stroke = u.strokewidth * u.px_per_unit;
+    let inside = inside_shape_4(in.uv, dpdx(in.uv), dpdy(in.uv), in.sprite_scale, in.uvscale, in.sdf_uv);
+    let covers = inside > vec4<f32>(-max(stroke, 0.0));
+    if (!any(covers) || in.color.a <= 0.0) {
+        discard;
+    }
+    let one = select(vec4<f32>(0.0), vec4<f32>(1.0), covers);
+    let on_stroke = select(vec4<f32>(0.0), one, inside < vec4<f32>(max(-stroke, 0.0)));
+    let color = mix(in.color.rgb, in.strokecolor.rgb, dot(on_stroke, vec4<f32>(1.0)) / dot(one, vec4<f32>(1.0)));
+    return OpaqueOut(vec4<f32>(color, 1.0), u32(dot(one, vec4<f32>(1.0, 2.0, 4.0, 8.0))));
 }
 
 @fragment

@@ -11,7 +11,7 @@ const MANY_POINTS: usize = 100_000;
 /// How far a marker may reach from the pixel of its centre. `splat.wgsl` keeps the pixels on both sides in 32 bits.
 const LARGEST_RADIUS: f32 = 15.0;
 /// The pixels along a side of a tile, as in `splat.wgsl`.
-const TILE: u32 = 8;
+const TILE: u32 = 16;
 /// The number of points in a workgroup, as in `splat.wgsl`.
 const WORKGROUP: u32 = 256;
 /// The workgroups in a row of a dispatch. WebGPU allows at most 65,535.
@@ -56,7 +56,7 @@ impl SplatPipelines {
             let storage = wgpu::BufferBindingType::Storage { read_only };
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some(label),
-                entries: &[entry(0, wgpu::BufferBindingType::Uniform), entry(1, storage), entry(2, storage), entry(3, storage)],
+                entries: &[entry(0, wgpu::BufferBindingType::Uniform), entry(1, storage), entry(2, storage)],
             })
         };
         let compute_bgl = layout("splat_compute_bgl", wgpu::ShaderStages::COMPUTE, false);
@@ -129,8 +129,8 @@ pub struct Splat {
     /// The number of tiles, each drawn as one instance of a square.
     pub tiles: u32,
     uniform_buf: wgpu::Buffer,
-    /// `nearest`, `index` and `filled` of `splat.wgsl`.
-    grid: [wgpu::Buffer; 3],
+    /// `cells` and `filled` of `splat.wgsl`.
+    grid: [wgpu::Buffer; 2],
     compute: wgpu::BindGroup,
     pub draw: wgpu::BindGroup,
 }
@@ -160,7 +160,7 @@ impl Splat {
             place_bits: ((count + 1).leading_zeros() / 2).min(4),
             tiles_at: filled_pixels,
         };
-        let pixels = 4 * columns as u64 * rows as u64;
+        let pixels = 8 * columns as u64 * rows as u64;
         if let Some(mut old) = old {
             if old.grid[0].size() == pixels && old.uniforms.columns == columns {
                 if old.uniforms != uniforms {
@@ -180,10 +180,10 @@ impl Splat {
             })
         };
         let filled = 4 * (filled_pixels + tiles) as u64;
-        let grid = [buffer("splat_nearest", pixels), buffer("splat_index", pixels), buffer("splat_filled", filled)];
+        let grid = [buffer("splat_cells", pixels), buffer("splat_filled", filled)];
         let uniform_buf = create_buffer_with_data(device, "splat_uniform", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniforms));
         let bind = |layout| {
-            let buffers = [&uniform_buf, &grid[0], &grid[1], &grid[2]];
+            let buffers = [&uniform_buf, &grid[0], &grid[1]];
             let entries: Vec<_> = (0..)
                 .zip(buffers)
                 .map(|(binding, buffer)| wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() })
