@@ -478,7 +478,7 @@ function open_duckdb_store(path::String)
     return store
 end
 
-# The key under which the file keeps the item of type `T` and revision `key`. Each
+# The key in the file of the item of type `T` and revision `key`. Each
 # thread keeps the name of each type in `TYPE_TEXTS`: printing a type can take hundreds of
 # microseconds, and one lock for all threads would make them wait for each other.
 # FIXME: `string(T)` depends on the modules that Main uses ("DataFrame" after `using DataFrames`,
@@ -564,7 +564,7 @@ function _save!(store::DuckDBStore, stored::StoredKey, item::DataBrowserAPI.Abst
     ## is kept whole, as a value that is not an item: all of it is data, with no metadata.
     DataBrowserAPI.reconstruct(typeof(item), id(item), data, given) === nothing &&
         return _save_whole!(store, stored, item, String(id(item)))
-    ## The layout is chosen first: when it fails, the file keeps what it had.
+    ## The layout is chosen first: when it fails, the file stays as it was.
     layout, content = _data_layout(store, data)
     ## After this deletion, `append!` writes a new key to the file without first deleting it there.
     fresh = held(store, stored).item ? () : (stored,)

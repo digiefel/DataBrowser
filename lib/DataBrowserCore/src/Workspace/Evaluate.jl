@@ -174,7 +174,7 @@ again after a code change.
 code!(workspace::Workspace, signature::Type, f)::Code = get!(workspace.catalog.code, signature) do
     roots = code_roots(workspace.project, signature, f)
     code = Code(f, Base.invokelatest(function_name, f), roots, Base.get_world_counter(), code_revision(roots))
-    warn_untracked(signature, code)
+    warn_untracked(code, values(workspace.catalog.code))
     code
 end
 
@@ -731,18 +731,22 @@ function check_code!(workspace::Workspace)::Nothing
     current = IdDict{Type,Code}()
     for (signature, code) in known
         roots = code_roots(workspace.project, signature, code.f)
-        current[signature] = Code(code.f, code.name, roots, world, code_revision(roots))
-        warn_untracked(signature, current[signature], code)
+        checked = Code(code.f, code.name, roots, world, code_revision(roots))
+        warn_untracked(checked, Iterators.flatten((values(known), values(current))))
+        current[signature] = checked
     end
     answers = ProcessMethods[ProcessMethods(workspace.project, found.T) for found in asked]
     foreach(((found, answer),) -> foreach(G -> takes(answer, G), keys(found.groups)), zip(asked, answers))
     onbookkeeper(workspace) do
         catalog = workspace.catalog
         changed = Set{Type}(signature for (signature, code) in current if code.revision.hash != catalog.code[signature].revision.hash)
-        for signature in changed
-            before, after = catalog.code[signature].revision.parts, current[signature].revision.parts
-            @info("The code of a computation changed: its results are computed again",
-                signature, changes=sort!(unique!(first.(symdiff(before, after)))))
+        ## One message for each function, with the names of the methods and types that changed.
+        for name in unique(current[signature].name for signature in changed)
+            parts = [first(part) for signature in changed if current[signature].name == name
+                     for part in symdiff(catalog.code[signature].revision.parts, current[signature].revision.parts)]
+            filter!(!startswith("package "), parts)
+            changes = sort!(unique!([startswith(part, r"type |captured by ") ? part : String(first(split(part, ' '))) for part in parts]))
+            @info("The code that `$name` runs changed, so DataBrowser computes its results again", changes)
         end
         merge!(catalog.code, current)
         empty!(catalog.codes)
@@ -833,15 +837,14 @@ function confirm_code!(workspace::Workspace)::Nothing
 end
 
 """
-Warn when code that a computation runs may change without the workspace noticing, once for each
-new reason.
+Warn when code that a computation runs may change without the workspace noticing. The reasons that
+the codes `known` have were in an earlier warning.
 
 TODO: show this in the browser, next to the computation.
 """
-function warn_untracked(signature::Type, code::Code, previous=nothing)::Nothing
-    reasons = setdiff(code.revision.untracked, previous === nothing ? String[] : previous.revision.untracked)
-    isempty(reasons) || @warn("Some code of a computation is not tracked: after changing it, reopen the workspace",
-        signature, reasons)
+function warn_untracked(code::Code, known)::Nothing
+    because = setdiff(code.revision.untracked, (other.revision.untracked for other in known)...)
+    isempty(because) || @warn("`$(code.name)` uses something that can change without DataBrowser noticing. After changing it, reopen the workspace.", because)
     return nothing
 end
 

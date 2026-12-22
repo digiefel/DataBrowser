@@ -30,10 +30,10 @@
 # an update of DataBrowser, is emptied, and every computation runs again.
 #
 # The *selections* are the exception: what a person did, which nothing computes again. For each
-# item that `workspace[id] = view(item, indices...)` gives, the file keeps its computation in a
+# item that `workspace[id] = view(item, indices...)` gives, its computation is saved in a
 # database of its own, `selections`, under the id: the function and the arguments, each with the
 # name of its type (see `encode_call`). The rest of the computation is saved as for any other.
-# Emptying the file keeps the selections, and opening assigns each computation to its item again, as
+# The selections stay when the file is emptied, and opening assigns each computation to its item again, as
 # the source gives each source item again (see `restore_selections!`). A selection is lost when the
 # version of the layout of its entry changes, when its entry cannot be read, as when the type of an
 # argument is no longer defined, and when the folder `catalog.lmdb` is deleted.
