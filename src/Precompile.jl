@@ -32,10 +32,13 @@ const PRECOMPILE_FIXTURES = joinpath(@__DIR__, "..", "test", "fixtures", "TASE")
 # `ids` are the items of the workspace.
 function _precompile_browser(workspace, ids)::Nothing
     ## The views of `open_browser`, whose code `precompile` compiles without starting the application.
-    tree = visualize!(workspace, TreeView(); id="tree")
-    visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-    visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
-    visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
+    ## A workspace that opens again already has them.
+    if isempty(read(workspace, "views").table.id)
+        tree = visualize!(workspace, TreeView(); id="tree")
+        visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
+        visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
+        visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
+    end
     precompile(open_browser, (typeof(workspace),))
     first_ids = first(ids, 2)
     messages = Dict{String,Any}[
