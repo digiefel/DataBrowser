@@ -1,4 +1,5 @@
 pub mod gpu_resources;
+mod splat;
 pub mod renderer;
 pub mod uniforms;
 
@@ -471,9 +472,9 @@ mod tests {
         assert!(elapsed_ms / 60.0 < 8.0, "streaming prepare avg {:.2} ms", elapsed_ms / 60.0);
     }
 
-    // Above 200,000 points the viewer draws a part of them: each must keep its own place, colour and size.
+    // Each of many points must keep its own place, colour and size.
     #[test]
-    fn a_thinned_out_scatter_keeps_the_colour_and_size_of_each_point() {
+    fn a_scatter_of_many_points_keeps_the_colour_and_size_of_each_point() {
         let mut hr = HeadlessRenderer::new().expect("headless wgpu init");
         let mut graph = SceneGraph::default();
         graph.apply(ServerMessage::Hello { protocol_version: 1, title: "".into(), size: [160, 160], px_per_unit: 1.0 });

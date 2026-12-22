@@ -116,6 +116,25 @@ struct Corner {
     visible: bool,
 };
 
+// From the directions of a marker to clip space.
+fn marker_transform(rot: vec4<f32>) -> mat4x4<f32> {
+    if (u.transform_marker != 0u) {
+        return u.proj_view * qmat(rot) * u.model;
+    }
+    return u.proj_view * qmat(rot);
+}
+
+// The centre of the marker of the point `p`, in clip space.
+fn sprite_centre(p: vec3<f32>, qs: vec2<f32>, qo: vec2<f32>, mo: vec3<f32>, rot: vec4<f32>) -> vec4<f32> {
+    var marker_offset = u.f32c_scale * mo;
+    if (u.transform_marker != 0u) {
+        marker_offset = mat3x3<f32>(u.model[0].xyz, u.model[1].xyz, u.model[2].xyz) * marker_offset;
+    }
+    let pre = u.preprojection * (u.model * vec4<f32>(p, 1.0));
+    let bbox_centre = u.f32c_scale.xy * (qo + 0.5 * qs);
+    return u.proj_view * vec4<f32>(pre.xyz / pre.w + marker_offset, 1.0) + marker_transform(rot) * vec4<f32>(bbox_centre, 0.0, 0.0);
+}
+
 fn sprite_corner(vid: u32, src_idx: u32, qs: vec2<f32>, qo: vec2<f32>, mo: vec3<f32>, rot: vec4<f32>) -> Corner {
     var out: Corner;
     out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
@@ -130,32 +149,13 @@ fn sprite_corner(vid: u32, src_idx: u32, qs: vec2<f32>, qo: vec2<f32>, mo: vec3<
     let base_uv = vec2<f32>(side.x, 1.0 - side.y);
 
     let ms = u.f32c_scale.xy * qs;
-    let quad_offset = u.f32c_scale.xy * qo;
-    let marker_offset = u.f32c_scale * mo;
     let bbox_radius = 0.5 * ms;
     if (abs(bbox_radius.x) < 1e-9 || abs(bbox_radius.y) < 1e-9) {
         return out;
     }
 
-    let sprite_bbox_centre = quad_offset + bbox_radius;
-    var m_trans = mat4x4<f32>(
-        vec4<f32>(1.0, 0.0, 0.0, 0.0),
-        vec4<f32>(0.0, 1.0, 0.0, 0.0),
-        vec4<f32>(0.0, 0.0, 1.0, 0.0),
-        vec4<f32>(0.0, 0.0, 0.0, 1.0)
-    );
-    if (u.transform_marker != 0u) {
-        m_trans = u.model;
-    }
-
-    let pos_world = u.model * vec4<f32>(p_raw, 1.0);
-    let pre = u.preprojection * pos_world;
-    let m3 = mat3x3<f32>(m_trans[0].xyz, m_trans[1].xyz, m_trans[2].xyz);
-    let data_pt = u.proj_view * vec4<f32>(pre.xyz / pre.w + m3 * marker_offset, 1.0);
-
-    let trans = u.proj_view * qmat(rot) * m_trans;
-    let sprite_center = trans * vec4<f32>(sprite_bbox_centre, 0.0, 0.0);
-    let vclip = data_pt + sprite_center;
+    let trans = marker_transform(rot);
+    let vclip = sprite_centre(p_raw, qs, qo, mo, rot);
 
     let d_ndc_d_clip = mat4x4<f32>(
         vec4<f32>(1.0 / vclip.w, 0.0, 0.0, 0.0),
@@ -180,7 +180,7 @@ fn sprite_corner(vid: u32, src_idx: u32, qs: vec2<f32>, qo: vec2<f32>, mo: vec3<
     final_clip.z = final_clip.z * 0.5 + final_clip.w * 0.5 + final_clip.w * u.depth_shift;
 
     out.clip_pos = final_clip;
-    out.pos_world = pos_world;
+    out.pos_world = u.model * vec4<f32>(p_raw, 1.0);
     out.uv = vec2<f32>(0.5) + (base_uv - vec2<f32>(0.5)) * (padded_bbox_size / bbox_radius);
     out.uvscale = viewport_from_sprite_scale * min(abs(ms.x), abs(ms.y));
     out.sprite_scale = ms;
@@ -240,43 +240,6 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
     return out;
 }
 
-// A plot whose points differ only in position and colour, without stroke, glow, clip planes or a
-// marker from the atlas, looks the same with these shaders. They pass 7 numbers from each corner to
-// the pixels instead of 32, which is most of the work for a plot of many small points.
-// `is_plain` in renderer.rs decides which plots use them.
-struct PlainOut {
-    @builtin(position) clip_pos: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-    @location(1) @interpolate(flat) uvscale: f32,
-    @location(2) @interpolate(flat) color: vec4<f32>,
-};
-
-@vertex
-fn vs_plain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> PlainOut {
-    var out: PlainOut;
-    let src_idx = orig_indices[iid];
-    let corner = sprite_corner(vid, src_idx, u.uniform_quad_scale, u.uniform_quad_offset, u.uniform_marker_offset.xyz, u.uniform_rotation);
-    out.clip_pos = corner.clip_pos;
-    if (!corner.visible) {
-        return out;
-    }
-    out.uv = corner.uv;
-    out.uvscale = corner.uvscale;
-    out.color = point_color(src_idx);
-    return out;
-}
-
-@fragment
-fn fs_plain(in: PlainOut) -> @location(0) vec4<f32> {
-    let sd = shape_distance(in.uv, u.f32c_scale.xy * u.uniform_quad_scale) * in.uvscale;
-    var col = in.color;
-    col.a *= aastep(0.0, sd, 0.70710678);
-    if (col.a <= 0.001) {
-        discard;
-    }
-    return col;
-}
-
 fn aastep(t1: f32, dist: f32, aa: f32) -> f32 {
     return smoothstep(t1 - aa, t1 + aa, dist);
 }
@@ -327,9 +290,8 @@ fn sample_sdf(uv: vec2<f32>) -> f32 {
     return textureSampleLevel(atlas_tex, atlas_samp, uv, 0.0).r;
 }
 
-fn sprite_color(in: VsOut) -> vec4<f32> {
-    let uv_dx = dpdx(in.uv);
-    let uv_dy = dpdy(in.uv);
+// `uv_dx` and `uv_dy` are the changes of `in.uv` from one pixel to the next.
+fn sprite_color(in: VsOut, uv_dx: vec2<f32>, uv_dy: vec2<f32>) -> vec4<f32> {
     let tex_uv = mix(in.sdf_uv.xy, in.sdf_uv.zw, clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0)));
 
     var sd: f32 = 0.0;
@@ -403,7 +365,7 @@ struct OitOut {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     check_clip(in);
-    let col = sprite_color(in);
+    let col = sprite_color(in, dpdx(in.uv), dpdy(in.uv));
     if (col.a <= 0.001) {
         discard;
     }
@@ -413,7 +375,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_oit(in: VsOut) -> OitOut {
     check_clip(in);
-    let col = sprite_color(in);
+    let col = sprite_color(in, dpdx(in.uv), dpdy(in.uv));
     if (col.a <= 0.001) {
         discard;
     }
@@ -428,7 +390,7 @@ fn fs_oit(in: VsOut) -> OitOut {
 @fragment
 fn fs_pick(in: VsOut) -> @location(0) vec2<u32> {
     check_clip(in);
-    let col = sprite_color(in);
+    let col = sprite_color(in, dpdx(in.uv), dpdy(in.uv));
     if (col.a <= 0.1) {
         discard;
     }

@@ -1,6 +1,6 @@
 //! Retained scene graph, coordinate space transforms, and incremental updates.
 
-use crate::decimate::{LineLod, ScatterLod};
+use crate::decimate::LineLod;
 use glam::{Mat3, Mat4, Vec3};
 use std::collections::HashMap;
 use wgpu_makie_proto::{
@@ -20,7 +20,6 @@ pub struct SceneNode {
 pub struct PlotEntry {
     pub payload: PlotPayload,
     pub line_lod: Option<LineLod>,
-    pub scatter_lod: Option<ScatterLod>,
     pub revision: u64,
 }
 
@@ -151,18 +150,17 @@ impl SceneGraph {
                 let id = plot.id;
                 let rev = self.revision + 1;
                 self.revision = rev;
-                let (line_lod, scatter_lod) = self
+                let line_lod = self
                     .plots
                     .get_mut(&id)
                     .and_then(|old| take_points(&mut plot.primitive, old))
-                    .unwrap_or_else(|| build_lods(&plot.primitive));
+                    .unwrap_or_else(|| build_line_lod(&plot.primitive));
                 let is_new = !self.plots.contains_key(&id);
                 self.plots.insert(
                     id,
                     PlotEntry {
                         payload: plot,
                         line_lod,
-                        scatter_lod,
                         revision: rev,
                     },
                 );
@@ -179,9 +177,7 @@ impl SceneGraph {
             } => {
                 if let Some(entry) = self.plots.get_mut(&id) {
                     if apply_buffer_patch(&mut entry.payload.primitive, &field, offset_elems, total_elems, data) {
-                        let (ll, sl) = build_lods(&entry.payload.primitive);
-                        entry.line_lod = ll;
-                        entry.scatter_lod = sl;
+                        entry.line_lod = build_line_lod(&entry.payload.primitive);
                         self.revision += 1;
                         entry.revision = self.revision;
                     }
@@ -300,34 +296,20 @@ fn positions_mut(primitive: &mut PrimitiveKind) -> Option<&mut TypedBuffer> {
 
 /// When `new` gives the id of the points of `old` without the points, move them from `old` into
 /// `new`, and return the simplified versions made from them.
-fn take_points(new: &mut PrimitiveKind, old: &mut PlotEntry) -> Option<(Option<LineLod>, Option<ScatterLod>)> {
+fn take_points(new: &mut PrimitiveKind, old: &mut PlotEntry) -> Option<Option<LineLod>> {
     let new_points = positions_mut(new)?;
     let old_points = positions_mut(&mut old.payload.primitive)?;
     if new_points.id == 0 || new_points.id != old_points.id || !new_points.bytes.is_empty() {
         return None;
     }
     std::mem::swap(new_points, old_points);
-    Some((old.line_lod.take(), old.scatter_lod.take()))
+    Some(old.line_lod.take())
 }
 
-fn build_lods(primitive: &PrimitiveKind) -> (Option<LineLod>, Option<ScatterLod>) {
+fn build_line_lod(primitive: &PrimitiveKind) -> Option<LineLod> {
     match primitive {
-        PrimitiveKind::Lines(lines) if !lines.is_segments => {
-            if let Ok(pos) = lines.positions.as_f32() {
-                return (Some(LineLod::build(&pos)), None);
-            }
-            (None, None)
-        }
-        PrimitiveKind::Scatter(scatter) => {
-            if let Ok(pos) = scatter.positions.as_f32() {
-                let lod = ScatterLod::build(&pos);
-                if !lod.levels.is_empty() {
-                    return (None, Some(lod));
-                }
-            }
-            (None, None)
-        }
-        _ => (None, None),
+        PrimitiveKind::Lines(lines) if !lines.is_segments => lines.positions.as_f32().ok().map(|points| LineLod::build(&points)),
+        _ => None,
     }
 }
 

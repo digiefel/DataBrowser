@@ -5,6 +5,7 @@ use crate::gpu_resources::{
     create_dummy_storage, decode_atlas_patch_f16_bytes, pad_vec3_to_vec4, screen_lengths,
     CachedPlotGpu, GpuPlotRecord, GpuResourceCache,
 };
+use crate::splat::{splat_radius, Splat, SplatPipelines};
 use crate::uniforms::{
     LinesUniforms, MeshScatterUniforms, MeshScatterVertex, MeshUniforms, MeshVertex,
     SpritesUniforms, VolumeUniforms,
@@ -12,7 +13,7 @@ use crate::uniforms::{
 use glam::{Mat3, Mat4};
 use std::collections::HashMap;
 use thiserror::Error;
-use wgpu_makie_proto::{ColorSource, LinesData, PlotPayload, PrimitiveKind, ScalarOrBuffer};
+use wgpu_makie_proto::{ColorSource, LinesData, PrimitiveKind, ScalarOrBuffer};
 use wgpu_makie_scene::{resolve_scene_lights, space_matrices, LineView, PlotEntry, SceneGraph};
 
 #[derive(Debug, Error)]
@@ -33,8 +34,6 @@ struct PipelinePair {
     oit: wgpu::RenderPipeline,
     pick: wgpu::RenderPipeline,
     bgl: wgpu::BindGroupLayout,
-    layout: wgpu::PipelineLayout,
-    shader: wgpu::ShaderModule,
 }
 
 /// The shader modules and render pipelines of a [`WgpuRenderer`], for one device and one color
@@ -48,8 +47,7 @@ pub struct RenderPipelines {
     color_format: wgpu::TextureFormat,
     lines: PipelinePair,
     sprites: PipelinePair,
-    /// Draws the scatter plots that `is_plain` describes, with less work.
-    plain_sprites: wgpu::RenderPipeline,
+    splat: SplatPipelines,
     mesh: PipelinePair,
     meshscatter: PipelinePair,
     volume: PipelinePair,
@@ -62,12 +60,13 @@ impl RenderPipelines {
     pub fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> Self {
         let (oit_composite_pipeline, oit_composite_bgl) =
             create_oit_composite_pipeline(device, color_format);
-        let (sprites, plain_sprites) = create_sprites_pipelines(device, color_format);
+        let sprites = create_sprites_pipelines(device, color_format);
+        let splat = SplatPipelines::new(device, &sprites.bgl, color_format, MSAA_SAMPLES);
         Self {
             color_format,
             lines: create_lines_pipelines(device, color_format),
             sprites,
-            plain_sprites,
+            splat,
             mesh: create_mesh_pipelines(device, color_format),
             meshscatter: create_meshscatter_pipelines(device, color_format),
             volume: create_volume_pipelines(device, color_format),
@@ -100,6 +99,8 @@ pub struct WgpuRenderer {
     pick_color_tex: Option<(u32, u32, wgpu::Texture, wgpu::TextureView)>,
     pick_depth_tex: Option<(u32, u32, wgpu::Texture, wgpu::TextureView)>,
     cache: GpuResourceCache,
+    /// The plots that are drawn as `splat.rs` describes.
+    splats: HashMap<u64, Splat>,
     /// Maps `(plot_id -> object_id)` (`1..=N`) and back for GPU picking.
     id_to_obj: HashMap<u64, u32>,
     obj_to_id: Vec<u64>,
@@ -121,6 +122,9 @@ impl WgpuRenderer {
     pub fn destroy(&mut self) {
         for (_, record) in self.cache.plots.drain() {
             record.gpu.destroy();
+        }
+        for (_, splat) in self.splats.drain() {
+            splat.destroy();
         }
         for texture in [
             self.oit_accum_tex.take(),
@@ -187,6 +191,7 @@ impl WgpuRenderer {
             pick_color_tex: None,
             pick_depth_tex: None,
             cache: GpuResourceCache::default(),
+            splats: HashMap::new(),
             id_to_obj: HashMap::new(),
             obj_to_id: Vec::new(),
         }
@@ -463,6 +468,32 @@ impl WgpuRenderer {
 
         // Update per-plot uniforms & bind groups
         self.update_plot_uniforms(device, queue, graph);
+        self.update_splats(device, queue, graph, w, h);
+    }
+
+    fn update_splats(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, graph: &SceneGraph, w: u32, h: u32) {
+        let mut old = std::mem::take(&mut self.splats);
+        for (&pid, entry) in &graph.plots {
+            let scene = graph.scenes.get(&entry.payload.scene_id).map(|node| &node.state);
+            let Some(scene) = scene.filter(|scene| scene.visible && entry.payload.visible) else { continue };
+            let Some(CachedPlotGpu::Sprites { opaque, raw_point_count, .. }) = self.cache.plots.get(&pid).map(|rec| &rec.gpu) else { continue };
+            let Some(radius) = splat_radius(&entry.payload, *opaque, graph.px_per_unit) else { continue };
+            let Some((viewport, _)) = self.scene_viewport_and_scissor(graph, scene, w, h) else { continue };
+            let splat = Splat::update(old.remove(&pid), device, queue, &self.pipelines.splat, viewport, *raw_point_count as u32, radius);
+            self.splats.insert(pid, splat);
+        }
+        for splat in old.values() {
+            splat.destroy();
+        }
+    }
+
+    /// Put the points of each large scatter plot into their pixels, before the pass that draws them.
+    fn encode_splats(&self, encoder: &mut wgpu::CommandEncoder) {
+        for (pid, splat) in &self.splats {
+            if let Some(CachedPlotGpu::Sprites { bind_group: Some(points), .. }) = self.cache.plots.get(pid).map(|rec| &rec.gpu) {
+                splat.encode(encoder, &self.pipelines.splat, points);
+            }
+        }
     }
 
     fn update_plot_uniforms(
@@ -471,11 +502,6 @@ impl WgpuRenderer {
         queue: &wgpu::Queue,
         graph: &SceneGraph,
     ) {
-        let mut axis_by_scene: HashMap<u64, ([f64; 4], [f64; 4])> = HashMap::new();
-        for ax in graph.axes.values() {
-            axis_by_scene.insert(ax.data_scene_id, (ax.limits, ax.reset_limits));
-        }
-
         for &pid in &graph.plot_order {
             let entry = &graph.plots[&pid];
             let Some(scene_node) = graph.scenes.get(&entry.payload.scene_id) else {
@@ -489,7 +515,6 @@ impl WgpuRenderer {
                 queue,
                 entry,
                 scene,
-                axis_by_scene.get(&scene.id).copied(),
                 obj_id,
                 graph.px_per_unit,
                 self.atlas_size,
@@ -595,6 +620,7 @@ impl WgpuRenderer {
         fb_height: u32,
         clear_bg: [f32; 4],
     ) {
+        self.encode_splats(encoder);
         let Some((_, _, _, msaa_color_view)) = &self.msaa_color_tex else {
             return;
         };
@@ -824,13 +850,15 @@ impl WgpuRenderer {
                         instance_count,
                         ..
                     } if *instance_count > 0 => {
-                        let pipeline = match mode {
-                            RenderMode::Opaque if is_plain(&entry.payload) => &self.pipelines.plain_sprites,
-                            _ => mode.select(&self.pipelines.sprites),
-                        };
-                        rpass.set_pipeline(pipeline);
                         rpass.set_bind_group(0, bg, &[]);
-                        rpass.draw(0..4, 0..*instance_count);
+                        if let Some(splat) = self.splats.get(&pid) {
+                            rpass.set_pipeline(if matches!(mode, RenderMode::Pick) { &self.pipelines.splat.pick } else { &self.pipelines.splat.color });
+                            rpass.set_bind_group(1, &splat.draw, &[]);
+                            rpass.draw(0..3, 0..1);
+                        } else {
+                            rpass.set_pipeline(mode.select(&self.pipelines.sprites));
+                            rpass.draw(0..4, 0..*instance_count);
+                        }
                     }
                     CachedPlotGpu::Mesh {
                         vertex_buf,
@@ -1034,6 +1062,7 @@ impl WgpuRenderer {
         let (_, _, _, pick_depth_view) = self.pick_depth_tex.as_ref().unwrap();
 
         let mut encoder = device.create_command_encoder(&Default::default());
+        self.encode_splats(&mut encoder);
         let groups = graph.scene_render_groups();
         if groups.is_empty() {
             let _rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1299,23 +1328,6 @@ fn only_shape_matters(line: &LinesData) -> bool {
         && pattern.is_none()
 }
 
-/// Whether the points of a scatter plot differ only in position and colour, and need no stroke, glow,
-/// clip plane or marker from the atlas: the shaders `vs_plain` and `fs_plain` then draw the same picture.
-fn is_plain(payload: &PlotPayload) -> bool {
-    const ATLAS_MARKER: u32 = 3;
-    let same = |value: &ScalarOrBuffer| !matches!(value, ScalarOrBuffer::Buffer { .. });
-    match &payload.primitive {
-        PrimitiveKind::Scatter(d) => {
-            payload.clip_planes.is_empty()
-                && d.sdf_shape != ATLAS_MARKER
-                && d.strokewidth == 0.0
-                && d.glowwidth <= 0.0
-                && [&d.quad_scale, &d.quad_offset, &d.marker_offset, &d.rotation].into_iter().all(same)
-        }
-        _ => false,
-    }
-}
-
 fn try_stream_update_in_place(
     queue: &wgpu::Queue,
     rec: &mut GpuPlotRecord,
@@ -1338,8 +1350,7 @@ fn try_stream_update_in_place(
                 is_text: false,
                 ..
             },
-        ) if entry.scatter_lod.is_none()
-            && *raw_point_count > 0
+        ) if *raw_point_count > 0
             && matches!(d.colors, ColorSource::Uniform { .. })
             && matches!(d.quad_scale, ScalarOrBuffer::Scalar2(_))
             && matches!(d.quad_offset, ScalarOrBuffer::Scalar2(_))
@@ -1368,7 +1379,6 @@ fn update_one_plot(
     queue: &wgpu::Queue,
     entry: &PlotEntry,
     scene: &wgpu_makie_proto::SceneState,
-    axis_limits_pair: Option<([f64; 4], [f64; 4])>,
     obj_id: u32,
     px_per_unit: f32,
     atlas_size: u32,
@@ -1563,45 +1573,9 @@ fn update_one_plot(
                 cmap_tex,
                 cmap_nearest,
                 bind_group,
-                instance_count,
-                raw_point_count,
-                last_lod_key,
                 ..
             },
         ) => {
-            if let Some(slod) = &entry.scatter_lod {
-                let zoom_frac = if let Some((lims, rlims)) = axis_limits_pair {
-                    let rx = (rlims[2] - rlims[0]).abs().max(1e-12);
-                    let ry = (rlims[3] - rlims[1]).abs().max(1e-12);
-                    (((lims[2] - lims[0]).abs() / rx) * ((lims[3] - lims[1]).abs() / ry))
-                        .clamp(0.0001, 1.0)
-                } else {
-                    1.0
-                };
-                // `pos_buf` holds every point, so a new zoom level changes only the list of points to draw.
-                let indices = slod.select_indices(zoom_frac);
-                let count = indices.map_or(*raw_point_count, <[u32]>::len) as u32;
-                let key = (entry.revision, count);
-                if *last_lod_key != key {
-                    let all: Vec<u32>;
-                    let indices = match indices {
-                        Some(chosen) => chosen,
-                        None => {
-                            all = (0..count).collect();
-                            &all
-                        }
-                    };
-                    *orig_idx_buf = create_buffer_with_data(
-                        device,
-                        "scatter_lod_idx",
-                        wgpu::BufferUsages::STORAGE,
-                        bytemuck::cast_slice(indices),
-                    );
-                    *instance_count = count;
-                    *last_lod_key = key;
-                    *bind_group = None;
-                }
-            }
             let (color_mode, uniform_color) = color_mode_and_rgba(&d.colors);
             let (stroke_color_mode, uniform_strokecolor) = color_mode_and_rgba(&d.strokecolor);
             let (lowclip, highclip, nan_c, crange) = cmap_uniforms(d.colormap.as_ref());
@@ -2312,51 +2286,6 @@ fn bgl_sampler(binding: u32, filtering: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// The pipeline that draws opaque plots into the multisampled picture.
-#[allow(clippy::too_many_arguments)]
-fn color_pipeline(
-    device: &wgpu::Device,
-    label: &str,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
-    [vertex, fragment]: [&str; 2],
-    vertex_layouts: &[Option<wgpu::VertexBufferLayout<'_>>],
-    color_format: wgpu::TextureFormat,
-    primitive: wgpu::PrimitiveState,
-) -> wgpu::RenderPipeline {
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(label),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some(vertex),
-            buffers: vertex_layouts,
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: shader,
-            entry_point: Some(fragment),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: color_format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        primitive,
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
-        multisample: wgpu::MultisampleState { count: MSAA_SAMPLES, mask: !0, alpha_to_coverage_enabled: false },
-        multiview_mask: None,
-        cache: None,
-    })
-}
-
 fn build_pair(
     device: &wgpu::Device,
     label: &str,
@@ -2401,16 +2330,31 @@ fn build_pair(
         mask: !0,
         alpha_to_coverage_enabled: false,
     };
-    let color = color_pipeline(
-        device,
-        &format!("{label}_color"),
-        &pl_layout,
-        &shader,
-        ["vs_main", "fs_main"],
-        vertex_layouts,
-        color_format,
-        prim_state,
-    );
+    let color = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(&format!("{label}_color")),
+        layout: Some(&pl_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: vertex_layouts,
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: prim_state,
+        depth_stencil: depth_state.clone(),
+        multisample: msaa_state,
+        multiview_mask: None,
+        cache: None,
+    });
 
     let oit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(&format!("{label}_oit")),
@@ -2493,7 +2437,7 @@ fn build_pair(
         cache: None,
     });
 
-    PipelinePair { color, oit, pick, bgl, layout: pl_layout, shader }
+    PipelinePair { color, oit, pick, bgl }
 }
 
 fn create_lines_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> PipelinePair {
@@ -2528,9 +2472,10 @@ fn create_lines_pipelines(device: &wgpu::Device, color_format: wgpu::TextureForm
     )
 }
 
-fn create_sprites_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> (PipelinePair, wgpu::RenderPipeline) {
+fn create_sprites_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> PipelinePair {
     let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("sprites_bgl"),
+        // The compute and fragment shaders of `splat.wgsl` read the same buffers.
         entries: &[
             bgl_uniform(0),
             bgl_storage(1),
@@ -2542,30 +2487,19 @@ fn create_sprites_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFo
             bgl_sampler(7, true),
             bgl_tex2d(8, true),
             bgl_sampler(9, true),
-        ],
+        ]
+        .map(|entry| wgpu::BindGroupLayoutEntry { visibility: entry.visibility | wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE, ..entry }),
     });
-    let topology = wgpu::PrimitiveTopology::TriangleStrip;
-    let pair = build_pair(
+    build_pair(
         device,
         "sprites",
         include_str!("shaders/sprites.wgsl"),
         bgl,
         color_format,
         &[],
-        topology,
+        wgpu::PrimitiveTopology::TriangleStrip,
         None,
-    );
-    let plain = color_pipeline(
-        device,
-        "plain_sprites_color",
-        &pair.layout,
-        &pair.shader,
-        ["vs_plain", "fs_plain"],
-        &[],
-        color_format,
-        wgpu::PrimitiveState { topology, ..Default::default() },
-    );
-    (pair, plain)
+    )
 }
 
 fn create_mesh_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> PipelinePair {

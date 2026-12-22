@@ -294,7 +294,8 @@ pub enum CachedPlotGpu {
         instance_count: u32,
         is_text: bool,
         raw_point_count: usize,
-        last_lod_key: (u64, u32),
+        /// Whether each marker hides what is behind it.
+        opaque: bool,
     },
     Mesh {
         uniform_buf: wgpu::Buffer,
@@ -600,7 +601,6 @@ pub fn build_scatter_gpu(
     linear_samp: &wgpu::Sampler,
     nearest_samp: &wgpu::Sampler,
     data: &ScatterData,
-    has_lod: bool,
 ) -> CachedPlotGpu {
     let positions = data.positions.as_f32().unwrap_or_default();
     let count = positions.len() / 3;
@@ -610,19 +610,13 @@ pub fn build_scatter_gpu(
         wgpu::BufferUsages::STORAGE,
         bytemuck::cast_slice(&pad_vec3_to_vec4(&positions)),
     );
-    // For a large plot, `update_one_plot` lists the points to draw once it knows the zoom.
-    let (orig_idx_buf, instance_count) = if has_lod {
-        (create_dummy_storage(device, "scatter_lod_placeholder_idx"), 0u32)
-    } else {
-        let orig_indices: Vec<u32> = (0..count as u32).collect();
-        let buf = create_buffer_with_data(
-            device,
-            "scatter_orig_idx",
-            wgpu::BufferUsages::STORAGE,
-            bytemuck::cast_slice(&orig_indices),
-        );
-        (buf, count as u32)
-    };
+    let orig_indices: Vec<u32> = (0..count as u32).collect();
+    let orig_idx_buf = create_buffer_with_data(
+        device,
+        "scatter_orig_idx",
+        wgpu::BufferUsages::STORAGE,
+        bytemuck::cast_slice(&orig_indices),
+    );
     let (_, _, col_rgba_buf, col_scalar_buf) =
         color_source_buffers(device, dummy, &data.colors);
     let attrs_buf = pack_sprite_attrs(
@@ -659,10 +653,10 @@ pub fn build_scatter_gpu(
         cmap_tex,
         cmap_nearest,
         bind_group: None,
-        instance_count,
+        instance_count: count as u32,
         is_text: false,
         raw_point_count: count,
-        last_lod_key: (0, 0),
+        opaque: crate::splat::is_opaque(data),
     }
 }
 
@@ -730,7 +724,7 @@ pub fn build_text_gpu(
         instance_count: count as u32,
         is_text: true,
         raw_point_count: count,
-        last_lod_key: (0, 0),
+        opaque: false,
     }
 }
 
@@ -1014,7 +1008,6 @@ pub fn build_plot_gpu(
             linear_samp,
             nearest_samp,
             d,
-            entry.scatter_lod.is_some(),
         ),
         PrimitiveKind::Text(d) => build_text_gpu(
             device,
