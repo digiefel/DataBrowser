@@ -1,5 +1,5 @@
 # Opens a project as its script does, serves it without a window, and saves what the interactive
-# thread did at each moment: `probe.jl` starts it, and is the client.
+# thread did at each moment: `probe.mjs` starts it, and is the client.
 #     julia --project=... --threads=... host.jl <script> <folder> <out> <library> <seconds>
 const SCRIPT, FOLDER, OUT, LIBRARY, SECONDS = ARGS
 say(name, value="null") = (println("@ ", time(), " ", name, " ", value); flush(stdout))
@@ -34,12 +34,11 @@ else
     workspace = open_workspace(project)
 end
 say("opened")
-if isempty(read(workspace, "views").table.id)
-    tree = visualize!(workspace, TreeView(); id="tree")
-    visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-    visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
-    visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
-end
+# The views that `open_browser` adds to a workspace without views; a project that keeps others gets the missing ones.
+const VIEWS = read(workspace, "views").table.id
+"tree" in VIEWS || visualize!(workspace, TreeView(); id="tree")
+"metadata" in VIEWS || visualize!(workspace, MetadataTable(; selection=selection(Workspace.ViewHandle(workspace, "tree"))); id="metadata")
+"data" in VIEWS || visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
 const server = DataBrowser.serve(workspace)
 say("served", JSON.json((; address=DataBrowser.address(server), threads=(Threads.nthreads(:default), Threads.nthreads(:interactive)), gcthreads=Threads.ngcthreads())))
 

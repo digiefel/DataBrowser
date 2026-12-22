@@ -1,4 +1,4 @@
-# Print the waits that `probe.jl` measured, second by second, and what the interactive thread did in them.
+# Print the waits that `probe.mjs` measured, second by second, and what the interactive thread did in them.
 using DataBrowser: JSON
 using Statistics
 # What the interactive thread did at a sample, from its stack.
@@ -25,11 +25,26 @@ function analyze(out; long=0.05)
         s = sort([w[2] for w in waits if w[3] == name]) .* 1e3
         println(rpad(name, 32), lpad(length(s), 5), lpad(round(median(s); digits=1), 12), lpad(round(s[ceil(Int, 0.95length(s))]; digits=1), 8), lpad(round(s[end]; digits=1), 8))
     end
+    ## The host answers the messages of one connection one after another, so a message waits for those
+    ## before it. The windows share a connection: what each message took once its turn came.
+    line = sort!([(w[1], w[1] + w[2], w[3]) for w in waits if w[3] != "status" && !startswith(w[3], "data of") && w[3] != "click"]; by=x -> x[2])
+    held, turn = Dict{String,Vector{Float64}}(), 0.0
+    longest = Tuple{Float64,Float64,String}[]
+    for (a, b, name) in line
+        own = b - max(a, turn)
+        push!(get!(held, name, Float64[]), own)
+        push!(longest, (own, b - own, name))
+        turn = b
+    end
+    println("\nthe windows: seconds in all that each message waited for its turn or an answer, and that it held the turn")
+    for name in sort!(collect(keys(held)); by=name -> -sum(held[name]))
+        println(rpad(name, 32), lpad(round(sum(w[2] for w in waits if w[3] == name); digits=2), 8), lpad(round(sum(held[name]); digits=2), 8))
+    end
+    println("the longest turns: ", join(("$name $(round(own; digits=2)) s at $(round(a; digits=1)) s" for (own, a, name) in first(sort!(longest; rev=true), 12)), ", "))
     samples = [(s[1] - t0, group(s[3]), s[3]) for s in h["samples"]]
     in_gc(t) = any(((a, b),) -> a <= t <= b, gcs)
     samples = [(t, in_gc(t) ? "GC" : g, s) for (t, g, s) in samples]
-    dt = 0.002
-    println("\nsecond by second: longest status read, GC, and the interactive thread, in ms (samples of 2 ms)")
+    println("\nsecond by second: longest status read, GC, and the share of the samples of the interactive thread, in %")
     kinds = sort!(unique(getindex.(samples, 2)))
     for second in 0:ceil(Int, c["idle"])
         inside(t) = second <= t < second + 1
@@ -37,8 +52,9 @@ function analyze(out; long=0.05)
         isempty(own) && !any(s -> inside(s[1]), samples) && continue
         tally = Dict{String,Int}()
         foreach(s -> inside(s[1]) && (tally[s[2]] = get(tally, s[2], 0) + 1), samples)
+        all = max(1, sum(values(tally); init=0))
         println(lpad(second, 3), " s  max ", lpad(isempty(own) ? "-" : round(Int, 1e3maximum(own)), 5), "  median ", lpad(isempty(own) ? "-" : round(1e3median(own); digits=1), 6), "  | ",
-            join(("$k $(round(Int, 1e3dt*n))" for (k, n) in sort!(collect(tally); by=last, rev=true)), ", "))
+            join(("$k $(round(Int, 100n/all))" for (k, n) in sort!(collect(tally); by=last, rev=true)), ", "))
     end
     println("\nIn the status reads longer than $(round(Int, 1e3long)) ms, the interactive thread did:")
     slow = [(w[1], w[1] + w[2]) for w in waits if w[3] == "status" && w[2] > long]
@@ -51,9 +67,11 @@ function analyze(out; long=0.05)
     end
     total = sum(b - a for (a, b) in slow; init=0.0)
     println(length(slow), " reads, ", round(total; digits=2), " s in all")
-    foreach(((k, n),) -> println("  ", lpad(round(Int, 1e3dt*n), 6), " ms  ", k), sort!(collect(tally); by=last, rev=true))
+    ## The profiler misses some samples, so each share is of the samples it took.
+    share(n) = lpad(round(1e2n / max(1, sum(values(tally); init=0)); digits=1), 6) * " %  "
+    foreach(((k, n),) -> println("  ", share(n), k), sort!(collect(tally); by=last, rev=true))
     println("by stack:")
-    foreach(((k, n),) -> println("  ", lpad(round(Int, 1e3dt*n), 6), " ms  ", k), first(sort!(collect(stacks); by=last, rev=true), 25))
+    foreach(((k, n),) -> println("  ", share(n), k), first(sort!(collect(stacks); by=last, rev=true), 25))
     println("other threads, samples: ", h["others"])
     t = h["timeline"]
     println("\ntimeline: time reads processes bookkeeper pass gc safepoint compile late queued")
