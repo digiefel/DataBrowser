@@ -294,8 +294,6 @@ pub enum CachedPlotGpu {
         instance_count: u32,
         is_text: bool,
         raw_point_count: usize,
-        // The positions of the points, as the scene holds them: a clone shares their bytes.
-        raw_positions: TypedBuffer,
         last_lod_key: (u64, u32),
     },
     Mesh {
@@ -507,7 +505,11 @@ fn pack_sprite_attrs(
     sdf_uv: &ScalarOrBuffer,
     strokecolor: &ColorSource,
 ) -> wgpu::Buffer {
-    let n = count.max(1);
+    // A plot whose points all look the same needs one record, which the shader reads for every point.
+    let buffer = |value: &ScalarOrBuffer| matches!(value, ScalarOrBuffer::Buffer { .. });
+    let varies = [quad_scale, quad_offset, marker_offset, rotation, sdf_uv].into_iter().any(buffer)
+        || matches!(strokecolor, ColorSource::PerVertexRgba { .. });
+    let n = if varies { count.max(1) } else { 1 };
     let qs_vec = match quad_scale {
         ScalarOrBuffer::Buffer { stride, data } => {
             pad_stride_to_vec2(&data.as_f32().unwrap_or_default(), *stride)
@@ -600,37 +602,32 @@ pub fn build_scatter_gpu(
     data: &ScatterData,
     has_lod: bool,
 ) -> CachedPlotGpu {
-    let raw_positions = data.positions.clone();
-    let positions = raw_positions.as_f32().unwrap_or_default();
+    let positions = data.positions.as_f32().unwrap_or_default();
     let count = positions.len() / 3;
-    let (pos_buf, orig_idx_buf, instance_count) = if has_lod {
-        (
-            create_dummy_storage(device, "scatter_lod_placeholder_pos"),
-            create_dummy_storage(device, "scatter_lod_placeholder_idx"),
-            0u32,
-        )
+    let pos_buf = create_buffer_with_data(
+        device,
+        "scatter_pos",
+        wgpu::BufferUsages::STORAGE,
+        bytemuck::cast_slice(&pad_vec3_to_vec4(&positions)),
+    );
+    // For a large plot, `update_one_plot` lists the points to draw once it knows the zoom.
+    let (orig_idx_buf, instance_count) = if has_lod {
+        (create_dummy_storage(device, "scatter_lod_placeholder_idx"), 0u32)
     } else {
-        let pos4 = pad_vec3_to_vec4(&positions);
-        let pbuf = create_buffer_with_data(
-            device,
-            "scatter_pos",
-            wgpu::BufferUsages::STORAGE,
-            bytemuck::cast_slice(&pos4),
-        );
         let orig_indices: Vec<u32> = (0..count as u32).collect();
-        let ibuf = create_buffer_with_data(
+        let buf = create_buffer_with_data(
             device,
             "scatter_orig_idx",
             wgpu::BufferUsages::STORAGE,
             bytemuck::cast_slice(&orig_indices),
         );
-        (pbuf, ibuf, count as u32)
+        (buf, count as u32)
     };
     let (_, _, col_rgba_buf, col_scalar_buf) =
         color_source_buffers(device, dummy, &data.colors);
     let attrs_buf = pack_sprite_attrs(
         device,
-        if has_lod { 1 } else { count },
+        count,
         &data.quad_scale,
         &data.quad_offset,
         &data.marker_offset,
@@ -665,7 +662,6 @@ pub fn build_scatter_gpu(
         instance_count,
         is_text: false,
         raw_point_count: count,
-        raw_positions,
         last_lod_key: (0, 0),
     }
 }
@@ -679,8 +675,7 @@ pub fn build_text_gpu(
     nearest_samp: &wgpu::Sampler,
     data: &TextData,
 ) -> CachedPlotGpu {
-    let raw_positions = data.positions.clone();
-    let positions = raw_positions.as_f32().unwrap_or_default();
+    let positions = data.positions.as_f32().unwrap_or_default();
     let count = positions.len() / 3;
     let pos4 = pad_vec3_to_vec4(&positions);
     let pos_buf = create_buffer_with_data(
@@ -735,7 +730,6 @@ pub fn build_text_gpu(
         instance_count: count as u32,
         is_text: true,
         raw_point_count: count,
-        raw_positions,
         last_lod_key: (0, 0),
     }
 }

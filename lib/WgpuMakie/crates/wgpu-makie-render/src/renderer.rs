@@ -1303,7 +1303,6 @@ fn try_stream_update_in_place(
             CachedPlotGpu::Sprites {
                 pos_buf,
                 raw_point_count,
-                raw_positions,
                 is_text: false,
                 ..
             },
@@ -1324,8 +1323,6 @@ fn try_stream_update_in_place(
             }
             let pos4 = pad_vec3_to_vec4(&new_pos);
             queue.write_buffer(pos_buf, 0, bytemuck::cast_slice(&pos4));
-            drop(new_pos);
-            *raw_positions = d.positions.clone();
             rec.revision = entry.revision;
             true
         }
@@ -1536,7 +1533,6 @@ fn update_one_plot(
                 bind_group,
                 instance_count,
                 raw_point_count,
-                raw_positions,
                 last_lod_key,
                 ..
             },
@@ -1550,55 +1546,28 @@ fn update_one_plot(
                 } else {
                     1.0
                 };
-                if let Some(indices) = slod.select_indices(zoom_frac) {
-                    let key = (entry.revision, indices.len() as u32);
-                    if *last_lod_key != key {
-                        let raw_positions = raw_positions.as_f32().unwrap_or_default();
-                        let mut sub = Vec::with_capacity(indices.len() * 3);
-                        for &orig in indices {
-                            let i = orig as usize;
-                            sub.push(raw_positions[i * 3]);
-                            sub.push(raw_positions[i * 3 + 1]);
-                            sub.push(raw_positions[i * 3 + 2]);
+                // `pos_buf` holds every point, so a new zoom level changes only the list of points to draw.
+                let indices = slod.select_indices(zoom_frac);
+                let count = indices.map_or(*raw_point_count, <[u32]>::len) as u32;
+                let key = (entry.revision, count);
+                if *last_lod_key != key {
+                    let all: Vec<u32>;
+                    let indices = match indices {
+                        Some(chosen) => chosen,
+                        None => {
+                            all = (0..count).collect();
+                            &all
                         }
-                        let pos4 = pad_vec3_to_vec4(&sub);
-                        *pos_buf = create_buffer_with_data(
-                            device,
-                            "scatter_lod_pos",
-                            wgpu::BufferUsages::STORAGE,
-                            bytemuck::cast_slice(&pos4),
-                        );
-                        *orig_idx_buf = create_buffer_with_data(
-                            device,
-                            "scatter_lod_idx",
-                            wgpu::BufferUsages::STORAGE,
-                            bytemuck::cast_slice(indices),
-                        );
-                        *instance_count = indices.len() as u32;
-                        *last_lod_key = key;
-                        *bind_group = None;
-                    }
-                } else {
-                    let key = (entry.revision, *raw_point_count as u32);
-                    if *last_lod_key != key {
-                        let pos4 = pad_vec3_to_vec4(&raw_positions.as_f32().unwrap_or_default());
-                        *pos_buf = create_buffer_with_data(
-                            device,
-                            "scatter_raw_pos",
-                            wgpu::BufferUsages::STORAGE,
-                            bytemuck::cast_slice(&pos4),
-                        );
-                        let idxs: Vec<u32> = (0..*raw_point_count as u32).collect();
-                        *orig_idx_buf = create_buffer_with_data(
-                            device,
-                            "scatter_raw_idx",
-                            wgpu::BufferUsages::STORAGE,
-                            bytemuck::cast_slice(&idxs),
-                        );
-                        *instance_count = *raw_point_count as u32;
-                        *last_lod_key = key;
-                        *bind_group = None;
-                    }
+                    };
+                    *orig_idx_buf = create_buffer_with_data(
+                        device,
+                        "scatter_lod_idx",
+                        wgpu::BufferUsages::STORAGE,
+                        bytemuck::cast_slice(indices),
+                    );
+                    *instance_count = count;
+                    *last_lod_key = key;
+                    *bind_group = None;
                 }
             }
             let (color_mode, uniform_color) = color_mode_and_rgba(&d.colors);

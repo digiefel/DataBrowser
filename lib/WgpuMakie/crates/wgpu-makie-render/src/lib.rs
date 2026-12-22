@@ -471,6 +471,77 @@ mod tests {
         assert!(elapsed_ms / 60.0 < 8.0, "streaming prepare avg {:.2} ms", elapsed_ms / 60.0);
     }
 
+    // Above 200,000 points the viewer draws a part of them: each must keep its own place, colour and size.
+    #[test]
+    fn a_thinned_out_scatter_keeps_the_colour_and_size_of_each_point() {
+        let mut hr = HeadlessRenderer::new().expect("headless wgpu init");
+        let mut graph = SceneGraph::default();
+        graph.apply(ServerMessage::Hello { protocol_version: 1, title: "".into(), size: [160, 160], px_per_unit: 1.0 });
+        let mut scene = make_3d_scene(vec![]);
+        let flat = Mat4::orthographic_rh_gl(0.0, 160.0, 0.0, 160.0, -10.0, 10.0).to_cols_array();
+        (scene.camera.view, scene.camera.projection, scene.camera.projectionview) = (Mat4::IDENTITY.to_cols_array(), flat, flat);
+        graph.apply(ServerMessage::UpsertScene { scene });
+        // The first half of the points covers the left part in red, the second half the right part in blue, and the
+        // points of the band between them have no size.
+        let n = 400_000usize;
+        let (mut positions, mut colors, mut sizes) = (vec![], vec![], vec![]);
+        for i in 0..n {
+            let left = i < n / 2;
+            let k = i % (n / 2);
+            let in_band = k % 8 >= 4;
+            let across = (k / 8 % 60) as f32 + 0.5;
+            let x = if in_band { 80.0 } else if left { 5.0 + across } else { 95.0 + across };
+            positions.extend_from_slice(&[x, (k / 480 % 160) as f32 + 0.5, 0.0]);
+            colors.extend_from_slice(if left { &[1.0f32, 0.0, 0.0, 1.0] } else { &[0.0, 0.0, 1.0, 1.0] });
+            sizes.extend_from_slice(if in_band { &[0.0f32, 0.0] } else { &[2.0, 2.0] });
+        }
+        graph.apply(ServerMessage::UpsertPlot {
+            plot: PlotPayload {
+                id: 7,
+                scene_id: 1,
+                z_order: 1,
+                visible: true,
+                inspectable: true,
+                overdraw: false,
+                transparency: false,
+                depth_shift: 0.0,
+                space: CoordSpace::Data,
+                markerspace: CoordSpace::Data,
+                model: Mat4::IDENTITY.to_cols_array(),
+                world_normal_matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                clip_planes: vec![],
+                primitive: PrimitiveKind::Scatter(ScatterData {
+                    positions: TypedBuffer::from_f32(&positions),
+                    colors: ColorSource::PerVertexRgba { data: TypedBuffer::from_f32(&colors) },
+                    quad_scale: ScalarOrBuffer::Buffer { stride: 2, data: TypedBuffer::from_f32(&sizes) },
+                    quad_offset: ScalarOrBuffer::Scalar2([-1.0, -1.0]),
+                    marker_offset: ScalarOrBuffer::Scalar3([0.0; 3]),
+                    rotation: ScalarOrBuffer::Scalar4([0.0, 0.0, 0.0, 1.0]),
+                    sdf_uv: ScalarOrBuffer::Scalar4([0.0, 0.0, 1.0, 1.0]),
+                    sdf_shape: 1,
+                    strokewidth: 0.0,
+                    strokecolor: ColorSource::Uniform { rgba: [0.0, 0.0, 0.0, 1.0] },
+                    glowwidth: 0.0,
+                    glowcolor: [0.0; 4],
+                    billboard: false,
+                    transform_marker: false,
+                    f32c_scale: [1.0; 3],
+                    colormap: None,
+                }),
+                inspector: None,
+            },
+        });
+        let rgba = hr.render_rgba8(&mut graph, 160, 160).unwrap();
+        let pixel = |x: usize, y: usize| &rgba[4 * (y * 160 + x)..][..3];
+        for y in [20, 80, 140] {
+            for x in [20, 35, 50] {
+                assert_eq!(pixel(x, y), [255, 0, 0], "left, at {x}, {y}");
+                assert_eq!(pixel(x + 90, y), [0, 0, 255], "right, at {}, {y}", x + 90);
+            }
+            assert_eq!(pixel(80, y), [255; 3], "the points without a size, at 80, {y}");
+        }
+    }
+
     fn make_3d_scene(point_lights: Vec<PointLightState>) -> SceneState {
         let eye = glam::Vec3::new(2.4, 2.2, 2.0);
         let look = glam::Vec3::ZERO;

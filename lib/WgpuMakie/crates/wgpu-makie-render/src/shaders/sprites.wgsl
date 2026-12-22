@@ -127,7 +127,8 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
         default: { local_pos = vec2<f32>(-0.5,  0.5); base_uv = vec2<f32>(0.0, 0.0); }
     }
 
-    let inst_attr = attrs[src_idx];
+    // `attrs` holds one record for each point, or a single one when no point has its own.
+    let inst_attr = attrs[min(src_idx, arrayLength(&attrs) - 1u)];
     let qs = select(u.uniform_quad_scale, inst_attr.quad_scale_offset.xy, u.has_quad_scale_buf != 0u);
     let qo = select(u.uniform_quad_offset, inst_attr.quad_scale_offset.zw, u.has_quad_offset_buf != 0u);
     let mo = select(u.uniform_marker_offset.xyz, inst_attr.marker_offset.xyz, u.has_marker_offset_buf != 0u);
