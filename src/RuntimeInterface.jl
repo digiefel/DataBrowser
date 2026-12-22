@@ -348,18 +348,22 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
             window = get(message, "window", nothing)
             target = window !== nothing ? DataBrowserPlots.client_window(windows, window) : startswith(address, "repl/") ? repls : workspace
             if op == "read"
-                part = something(get(message, "part", nothing), Dict{String,Any}())
-                ## The fields that name the part are the keyword arguments of `read`.
-                asked = [Symbol(name) => name in ("rows", "range", "fields") ? span(value) : name == "ranges" ? map(span, value) : value
-                    for (name, value) in part]
                 ## A read can wait, for the opening of the workspace, for the writer of `catalog.duckdb` or
                 ## for a computation, so it runs in a task of its own: the messages after it, such as a
                 ## click or a read of `status`, get their answers meanwhile.
-                errormonitor(Threads.@spawn :interactive answered(id) do
+                errormonitor(Threads.@spawn :interactive begin
                     stream = @lock streams_lock isempty(streams) ? IOBuffer() : pop!(streams)
                     try
-                        wire_reply(read(target, address; asked...), stream)
+                        answered(id) do
+                            part = something(get(message, "part", nothing), Dict{String,Any}())
+                            ## The fields that name the part are the keyword arguments of `read`.
+                            asked = [Symbol(name) => name in ("rows", "range", "fields") ? span(value) : name == "ranges" ? map(span, value) : value
+                                for (name, value) in part]
+                            wire_reply(read(target, address; asked...), stream)
+                        end
                     finally
+                        ## `answered` has copied the bytes of the buffer into the answer, so another read
+                        ## can take it.
                         @lock streams_lock push!(streams, stream)
                     end
                 end)
