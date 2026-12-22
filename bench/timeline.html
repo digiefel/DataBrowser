@@ -35,38 +35,47 @@
   /* A word or number with an explanation under the mouse. */
   .tipped { cursor: help; text-decoration: underline dotted color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 3px; }
 
-  #controls { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 12px 0; margin-top: 20px;
-    background: var(--ground); border-bottom: 1px solid var(--line); }
+  #controls { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 12px 0 16px; }
   #controls label { display: flex; align-items: center; gap: 8px; color: var(--dim); }
   select { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 5px 8px; max-width: min(100%, 400px); color: var(--text); }
 
-  #tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 16px; }
-  .tile { text-align: left; background: var(--panel); border: 1px solid transparent; border-radius: 4px; padding: 12px 14px; cursor: pointer; }
-  .tile:hover { border-color: var(--line); } .tile.chosen { border-color: var(--accent); }
-  .tile b { display: block; font-size: 26px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; }
-  .tile span { display: block; } .tile small { display: block; font-size: 13px; color: var(--dim); }
-
   #chart { position: relative; margin-top: 12px; } #chart svg { display: block; width: 100%; touch-action: pan-y; }
-  #chart text { fill: var(--dim); font-size: 12px; } #chart text.better { fill: var(--good); } #chart text.worse { fill: var(--bad); }
+  #chart text { fill: var(--dim); font-size: 12px; } #chart text.name { fill: var(--text); font-weight: 600; } #chart text.better { fill: var(--good); } #chart text.worse { fill: var(--bad); }
   .legend, .chips { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; font-size: 13px; color: var(--dim); }
   .legend svg { vertical-align: -2px; margin-right: 5px; }
   .chips { gap: 6px; margin: 10px 0; }
   .chip { background: var(--panel); border: 1px solid transparent; border-radius: 4px; padding: 3px 9px; cursor: pointer; font-size: 13px; color: var(--text); }
+  .chip { text-align: left; }
   .chip:hover { border-color: var(--dim); } .chip.chosen { border-color: var(--accent); }
   .chip.better { background: var(--good-wash); color: var(--good); } .chip.worse { background: var(--bad-wash); color: var(--bad); }
 
+  .item { display: grid; grid-template-columns: 1fr 1fr; gap: 0 44px; margin: 4px 0 20px; }
+  .item table { font-size: 13px; } .item .data { margin-top: 12px; font-family: var(--mono); }
+  .steps { margin: 0; padding-left: 20px; } .steps li { margin-bottom: 6px; } .steps b { font-weight: 600; }
   .scroll { overflow-x: auto; }
   table { border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 14px; width: 100%; }
   th { text-align: left; font-weight: 500; color: var(--dim); font-size: 13px; vertical-align: bottom; }
   th, td { padding: 6px 14px 6px 0; border-bottom: 1px solid var(--line); }
   .number { text-align: right; white-space: nowrap; }
   td.bar { min-width: 120px; } td.bar i { display: block; height: 4px; border-radius: 2px; background: var(--accent); margin-top: 3px; }
+  /* A button that looks like text. */
+  .plain { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; font-weight: inherit; }
+  .plain:hover { text-decoration: underline; } .plain.chosen { color: var(--accent); font-weight: 600; }
+  .machine { white-space: nowrap; } td .dim { font-size: 13px; font-weight: normal; }
   .group td { font-weight: 600; padding-top: 18px; }
 
-  .change { display: grid; grid-template-columns: 92px 1fr; gap: 4px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
-  .change .chips { margin: 4px 0 0; } .change details { font-size: 13px; color: var(--dim); } .change summary { cursor: pointer; }
-  .tag { font-size: 12px; border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; color: var(--dim); white-space: nowrap; }
-  .workloads { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px 36px; }
+  #changes td { vertical-align: top; } #changes td:first-child { min-width: 260px; } #changes .chip { padding: 2px 7px; }
+  .opens { cursor: pointer; } .opens:hover { background: var(--panel); } .opens .plain { font-weight: 500; display: block; padding-left: 16px; text-indent: -16px; }
+  .opens .plain::before { content: "▸"; display: inline-block; width: 16px; text-indent: 0; color: var(--dim); } .opens .plain[aria-expanded=true]::before { content: "▾"; }
+  .opens td .dim { padding-left: 16px; } .detail td { padding: 4px 0 16px 16px; } .detail td > div { position: sticky; left: 16px; max-width: calc(100vw - 72px); }
+  .commit { margin-top: 14px; font-size: 14px; } .commit .chips { margin: 4px 0; } summary { cursor: pointer; }
+
+  .one-run { display: flex; justify-content: space-between; gap: 8px 32px; flex-wrap: wrap; } .one-run > div:first-child { flex: 1 1 480px; } .one-run h3 { margin-top: 8px; }
+  .one-run .chips { align-self: start; } .chip:disabled { opacity: .4; cursor: default; }
+  .tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin: 8px 0 16px; }
+  .tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 0; margin-bottom: -1px; cursor: pointer; color: var(--dim); }
+  .tabs button[aria-selected=true] { color: var(--text); border-color: var(--accent); font-weight: 500; }
+  #more { margin-top: 14px; } [hidden] { display: none !important; }
 
   #log { position: relative; max-height: 40vh; overflow: auto; border: 1px solid var(--line); border-radius: 4px; font-size: 13px; }
   #graph { position: absolute; left: 0; top: 0; }
@@ -82,69 +91,99 @@
   #tip { position: fixed; z-index: 10; display: none; pointer-events: none; max-width: min(360px, calc(100vw - 24px)); background: light-dark(#1b1e24, #e4e7ec);
     color: light-dark(#fff, #15161a); padding: 8px 11px; border-radius: 4px; font-size: 13px; line-height: 1.45; white-space: pre-line; }
   #tip b { display: block; font-size: 15px; }
+  .vis-panel, .vis-group, .vis-labelset .vis-label { border-color: var(--line) !important; } .vis-time-axis .vis-grid { border-color: var(--line) !important; }
   .vis-item { font-size: 12px; } .vis-timeline { border-color: var(--line) !important; }
   .vis-text, .vis-label, .vis-labelset .vis-label { color: var(--dim) !important; }
   .vis-item.vis-range { background: light-dark(#dde9fc, #1d3357); border-color: var(--accent); color: var(--text); }
   @media (max-width: 720px) {
-    #tiles { grid-template-columns: 1fr 1fr; } .tile b { font-size: 21px; } .workloads { grid-template-columns: 1fr; }
-    .change { grid-template-columns: 1fr; } #controls { position: static; }
+    .item { grid-template-columns: 1fr; }
+    .projects tr { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--line); } .projects th, .projects td { border: 0; padding: 4px 14px 4px 0; }
+    .projects :first-child { flex: 1; } .projects :last-child { flex: 0 0 100%; color: var(--dim); } .projects th:last-child { display: none; }
   }
 </style>
 
 <h1>DataBrowser benchmark</h1>
-<p>DataBrowser is a Julia app for browsing data. It finds the <em>items</em> of a project, such as the files of a
-  folder, calls the project's own functions on each of them, and saves the results, so that the project opens
-  at once the next time. This benchmark measures how fast it does that, on generated projects of up to
-  1 million items. It runs after every push to the repository.</p>
-<p id="summary" class="dim"></p>
+<p>After every push, a program opens generated projects with DataBrowser and times what you would wait for. The largest
+  project stands for a folder of a million measurement files. Each file becomes an <em>item</em>: a table of data, with
+  values that describe it.</p>
 
+<div class="item">
+  <div>
+    <h3>One item of the project</h3>
+    <div class="scroll"><table>
+      <tr><th>sample</th><td>RuO2-17</td><th>operator</th><td>davide</td></tr>
+      <tr><th>device</th><td>D097</td><th>started</th><td>2025-03-12 22:59</td></tr>
+      <tr><th>temperature_K</th><td>324.25</td><th>gate_V</th><td>-1.5</td></tr>
+      <tr><th>annealed</th><td>false</td><th class="dim" colspan="2">and 17 more values</th></tr>
+    </table></div>
+    <div class="scroll"><table class="data">
+      <tr><th class="number">time</th><th class="number">voltage</th><th class="number">current</th><th class="number">charge</th></tr>
+      <tr><td class="number">1.0</td><td class="number">0.841</td><td class="number">0.540</td><td class="number">0.0</td></tr>
+    </table></div>
+  </div>
+  <div>
+    <h3>What DataBrowser does with each item</h3>
+    <ol class="steps">
+      <li><b>Find it</b>, as in a folder of files.</li>
+      <li><b>Call <code>read</code></b>, the project's function that loads a file. Here it returns an item made in advance, such as this one.</li>
+      <li><b>Call <code>process</code></b>, the project's function that analyses the data. Here it returns the same data.</li>
+      <li><b>Save</b> the data and the values that describe it in databases on disk, so that it need not be read again.</li>
+      <li><b>Show it</b> in the list of the window, where it can be sorted, filtered and selected.</li>
+    </ol>
+  </div>
+</div>
+<p>The two functions take almost no time, so the results show what DataBrowser adds to your own code. The benchmark
+  uses projects of different shapes, because a project can be slow for different reasons:</p>
+<div class="scroll"><table class="projects">
+  <tr><th>Project</th><th class="number">Items</th><th class="number">Rows in each</th><th>What it shows</th></tr>
+  <tr><td>Large project</td><td class="number">1,000,000</td><td class="number">1</td><td>the wait when a project has very many files</td></tr>
+  <tr><td>Growing project</td><td class="number">2,500 to 40,000</td><td class="number">1</td><td>the cost of one more item, and whether it rises with their number</td></tr>
+  <tr><td>Project of tables</td><td class="number">200</td><td class="number">10,000</td><td>how fast the data itself is saved and read, 64 MB in all</td></tr>
+  <tr><td>Slow functions</td><td class="number">20,000 and 25</td><td class="number">1</td><td>whether all threads stay busy when <code>process</code> takes 0.1 ms or 100 ms</td></tr>
+</table></div>
+
+<h2>The code in main now</h2>
+<p id="machines-text"></p>
+<div class="scroll"><table id="machines"></table></div>
+<p id="machines-note" class="dim" style="margin-top:12px"></p>
+
+<h2>How it changed over time</h2>
 <div id="controls">
   <label>Measurement <select id="measure"></select></label>
-  <label>Machine <select id="pool"></select></label>
+  <label>Threads <select id="threads"></select></label>
 </div>
-
-<h2 id="tiles-title">Now</h2>
-<p id="tiles-text" class="dim"></p>
-<div id="tiles"></div>
-
-<h2 id="chart-title"></h2>
 <p id="explanation"></p>
 <div class="chips" id="speeds"></div>
 <div id="chart"></div>
 <div class="legend" id="legend"></div>
 
 <h2>What made it faster or slower</h2>
-<div id="open"></div>
-<h3>Every change that the benchmark noticed</h3>
-<p id="changes-text" class="dim"></p>
-<div id="changes"></div>
+<p id="changes-text"></p>
+<div class="scroll"><table id="changes"></table></div>
+<p id="quiet" class="dim" style="margin-top:12px"></p>
 
-<h2>Machines</h2>
-<p id="machines-text"></p>
-<div class="scroll"><table id="machines"></table></div>
-<p id="machines-note" class="dim" style="margin-top:12px"></p>
+<h2 id="look">Look into one run</h2>
+<div class="one-run">
+  <div><h3 id="heading"></h3><p id="run-text" class="dim"></p></div>
+  <div class="chips"><button class="chip" id="older">Older run</button><button class="chip" id="newer">Newer run</button></div>
+</div>
+<div class="tabs" role="tablist">
+  <button role="tab" id="tab-results">Results</button><button role="tab" id="tab-times">Timeline</button><button role="tab" id="tab-commits">All commits</button>
+</div>
+<div id="results"><div class="scroll"><table id="compare"></table></div><button class="chip" id="more"></button></div>
+<div id="times"><p id="title" class="dim"></p><div id="timeline"></div></div>
+<div id="commits">
+  <p class="dim">Commits in bold have a run. Click one to compare with it (blue), and click it again to look into it (yellow).</p>
+  <div id="log"><svg id="graph"></svg><div id="rows"></div></div>
+</div>
 
-<h2>What one run does</h2>
-<p>A run takes about five minutes and goes through the workloads below. The functions of the generated projects
-  return data that is already prepared, so the times show the work of DataBrowser itself. Each item
-  carries 24 values of metadata, such as its sample, its date and a temperature.</p>
-<div class="workloads" id="workloads"></div>
-<h3>Run it on your computer</h3>
+<h2>Run it on your computer</h2>
 <pre>git clone https://github.com/digiefel/DataBrowser
 cd DataBrowser
 sh scripts/build.sh
 julia --project=bench --threads=auto bench/run.jl</pre>
-<p>It needs about 10 GB of free memory. At the end it prints the results, and writes this page with your run in it to
-  <code>bench/results/timeline.html</code>.</p>
-
-<h2>Look into one run</h2>
-<p>Every commit, newest first; those in bold have a run. Click a run to compare with it (blue), and click it again to
-  look into it (yellow).</p>
-<div id="log"><svg id="graph"></svg><div id="rows"></div></div>
-<h3 id="heading"></h3>
-<div class="scroll"><table id="compare"></table></div>
-<h3 id="title"></h3>
-<div id="timeline"></div>
+<p>It takes five to ten minutes and needs about 10 GB of free memory. At the end it prints the results, and writes this
+  page with your run in it to <code>bench/results/timeline.html</code>.</p>
 <div id="tip" role="tooltip"></div>
 
 <script>
@@ -158,26 +197,26 @@ const CLOCK = ["s", 1], MILLI = ["ms", 1], MICRO = ["µs", 1], MIB = ["MB/s", 1.
 // pattern whose group is the number of threads. `watch` marks the measurements in which the page looks
 // for changes: the others repeat one of them, or vary too much from run to run.
 const WORKLOADS = [
-  {title: "Large tables", text: "200 items, each a table of 10,000 rows and four columns, 64 MB in all. DataBrowser saves them to a DuckDB file and reads them again.", measures: [
-    {name: "write_mib_s", title: "Writing tables to disk", unit: MIB, higher: true, watch: true,
+  {title: "Project of tables", text: "200 items, each a table of 10,000 rows and four columns, 64 MB in all. DataBrowser saves them to a DuckDB file and reads them again.", measures: [
+    {name: "write_mib_s", short: "Writing tables", title: "Writing tables to disk", unit: MIB, higher: true, watch: true,
       text: "How much data per second DataBrowser saves to its DuckDB file, until the file is closed."},
-    {name: "read_mib_s", title: "Reading tables from disk", unit: MIB, higher: true, watch: true,
+    {name: "read_mib_s", short: "Reading tables", title: "Reading tables from disk", unit: MIB, higher: true, watch: true,
       text: "How much data per second DataBrowser reads back from its DuckDB file after the project opened again."},
     {name: "cached_materialize_ms", title: "Showing 10 items again", unit: MILLI, watch: true,
       text: "The wait for the tables of 10 items that were read before, as when you select them a second time."},
     {name: "concurrent_materialize_ms", title: "Showing 10 items during other work", unit: MILLI, watch: true,
       text: "The wait for the tables of 10 items while DataBrowser processes and saves the other 190."},
-    {name: "reopen_ms", title: "Reopening the 200 items", unit: MILLI, watch: true,
+    {name: "reopen_ms", title: "Reopening, project of tables", unit: MILLI, watch: true,
       text: "The time to open the project of these 200 items again, until nothing is left to do."}]},
-  {title: "Many small items", text: "Projects of 2,500, 10,000 and 40,000 items with one row each, opened, closed and opened again. Everything runs twice: once with the results only in memory, and once with the results saved to disk.", measures:
+  {title: "Growing project", text: "The same project with 2,500, 10,000 and 40,000 items of one row each, opened, closed and opened again. Everything runs twice: once with the results only in memory, and once with the results saved to disk.", measures:
     [["memory", "in memory"], ["duckdb", "on disk"]].flatMap(([store, where]) => [
-    {name: `process0_us_per_item_${store}`, title: `Time per item, results ${where}`, unit: MICRO, watch: true,
+    {name: `process0_us_per_item_${store}`, title: `Time per item, results ${where}`, short: "Time per item", unit: MICRO, watch: true,
       text: `The time that DataBrowser adds for each item when a project of 40,000 items opens for the first time, with the results kept ${where}. The project's functions return at once, so all of it is DataBrowser's own work.`},
     {name: `process0_bytes_per_item_${store}`, title: `Memory allocated per item, results ${where}`, unit: BYTES, watch: true,
       text: "All the memory that DataBrowser requests for each item during the first opening, including what it frees again soon after. More of it means more work for Julia's garbage collector. It barely depends on the machine."},
     {name: `process0_exponent_${store}`, title: `Growth with the number of items, results ${where}`, unit: ["", 1],
       text: "How the time of the first opening grows from 2,500 to 40,000 items. At 1, twice the items take twice the time; at 2, they take four times as long."},
-    {name: `close_s_${store}`, title: `Closing 40,000 items, results ${where}`, unit: CLOCK, watch: store === "duckdb",
+    {name: `close_s_${store}`, title: `Closing, results ${where}`, unit: CLOCK, watch: store === "duckdb",
       text: "The time to close a project of 40,000 items, which writes what is not on disk yet."},
     {name: `reopen_us_per_item_${store}`, title: `Reopening, per item, results ${where}`, unit: MICRO,
       text: "The time to open the project of 40,000 items again until nothing is left to do, divided by the number of items."},
@@ -185,14 +224,14 @@ const WORKLOADS = [
       text: "The memory that DataBrowser requests for each item while the project opens again."},
     {name: `reopen_exponent_${store}`, title: `Growth of the reopening, results ${where}`, unit: ["", 1],
       text: "How the time to reopen grows with the number of items. At 0 it would take the same time for any number of items, and at 1 twice the items take twice the time."}])},
-  {title: "1 million items", text: "A project of 1 million items is opened for the first time, closed, and opened again with the item tree and the plots that a window shows.", measures: [
-    {name: "reopen_scan_s", title: "First opening of 1 million items", unit: CLOCK, watch: true,
-      text: "DataBrowser finds 1 million items for the first time, calls the project's functions on each, saves the results and closes. The functions return at once, so this is the time that DataBrowser itself needs."},
-    {name: "reopen_open_s", title: "Reopening 1 million items: listed", unit: CLOCK,
-      text: "The time until the project is open again and every item is listed."},
-    {name: "reopen_usable_s", title: "Reopening 1 million items: window ready", unit: CLOCK, watch: true,
-      text: "The time until a window has everything it shows first: the item tree, the tags, the errors, and the data of two plots. This is how long you wait for a project that you opened before."},
-    {name: "reopen_idle_s", title: "Reopening 1 million items: all checked", unit: CLOCK, watch: true,
+  {title: "Large project", text: "1 million items, each with one row of data and 24 values that describe it. The project is opened for the first time, closed, and opened again with the list and the plots that a window shows.", measures: [
+    {name: "reopen_scan_s", short: "First opening", title: "First opening, large project", unit: CLOCK, watch: true,
+      text: "From an empty start until the work on all 1 million items is done: find each one, call read and process on it, save its data and its 24 values, and close. The two functions take almost no time, so this is DataBrowser's own work. Divided by a million, the seconds are microseconds per item."},
+    {name: "reopen_open_s", title: "Reopening, large project: list ready", unit: CLOCK,
+      text: "The time until the project is open again and all of its 1 million items are listed."},
+    {name: "reopen_usable_s", short: "Reopening", title: "Reopening, large project: window ready", unit: CLOCK, watch: true,
+      text: "The time until a window has everything it shows first: the list of items, the tags, the errors, and the data of two plots. Nothing is computed again, because the results of the first opening are on disk. This is how long you wait for a project that you opened before."},
+    {name: "reopen_idle_s", title: "Reopening, large project: all checked", unit: CLOCK, watch: true,
       text: "The time until DataBrowser has also checked, in the background, that every saved result is up to date."}]},
   {title: "Slow functions", text: "Projects whose function works for a while on each item: 20,000 items of 0.1 ms, and 25 items of 100 ms. A plain loop calls the same functions on the same threads, and the benchmark compares the two.", measures: [
     {name: /^process100us_us_per_item_(\d+)t$/, title: "Time per item beyond a plain loop, # threads", unit: MICRO, watch: true,
@@ -202,8 +241,8 @@ const WORKLOADS = [
   {title: "Memory", text: "A new Julia process opens a project of 200,000 items, and the memory of the process is read all the time. The memory of the whole run is measured too.", measures: [
     {name: "process0_memory_bytes_per_item", title: "Memory in use per item", unit: BYTES, watch: true,
       text: "How much the memory of the process grows for each item while a project of 200,000 items opens for the first time."},
-    {name: "peak_memory_mib", title: "Most memory in use", unit: ["GB", 1.048576e-3], watch: true,
-      text: "The most memory that the benchmark uses at any time, reached during the first opening of 1 million items."}]},
+    {name: "peak_memory_mib", short: "Most memory", title: "Most memory in use", unit: ["GB", 1.048576e-3], watch: true,
+      text: "The most memory that the benchmark uses at any time, reached during the first opening of the large project."}]},
   {title: "Compiling", text: "Julia compiles code when it first runs. Two new Julia processes open the same small project one after the other, and answer the messages that a window sends.", measures: [
     {name: "open_compile_s", title: "Compiling, first opening", unit: CLOCK, watch: true,
       text: "The time that Julia spends compiling when a project opens for the first time in a new Julia process."},
@@ -225,6 +264,7 @@ function describe(name) {
   DESCRIBED.set(name, found);
   return found;
 }
+// The main measurements: the columns of both tables and the menu above the charts. Their titles there are shorter.
 const TILES = ["reopen_scan_s", "reopen_usable_s", "process0_us_per_item_duckdb", "read_mib_s", "write_mib_s", "peak_memory_mib"];
 
 // The processors that Julia only gives a code name.
@@ -235,7 +275,8 @@ const processor = machine => PROCESSORS[machine.cpu] ?? (machine.model || machin
 // ---- Statistics -------------------------------------------------------------------------------------
 
 const median = values => { const s = [...values].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
-const machineKey = machine => `${machine.cpu} ${machine.model} ${machine.threads}`;
+// Runs on GitHub's machines before 22 December 2026 did not save the model, so there the processor's generation counts.
+const machineKey = machine => [machine.place, machine.cpu, machine.place === "GitHub" ? "" : machine.model, machine.cores, machine.memory, machine.threads].join(" ");
 
 // What the runs of one pool say about one measurement. The runs of GitHub's machines are one pool, and
 // those of each other machine are a pool of their own.
@@ -364,7 +405,7 @@ function format(name, value) {
   return digits(value * factor) + (unit === "×" ? unit : unit && " " + unit);
 }
 // A difference of logarithms as a percentage: "−33 %".
-const percent = size => { const p = Math.round((Math.exp(size) - 1) * 100); return `${p > 0 ? "+" : p < 0 ? "−" : ""}${Math.abs(p)} %`; };
+const percent = size => { const p = Math.round((Math.exp(size) - 1) * 100); return `${p > 0 ? "+" : p < 0 ? "−" : ""}${Math.abs(p)}\u00a0%`; };
 const verdict = (name, size) => (size < 0) === !describe(name).higher ? "better" : "worse";
 const plural = (count, noun) => `${count.toLocaleString("en")} ${noun}${count === 1 ? "" : "s"}`;
 const day = text => new Date(text.slice(0, 10) + "T12:00").toLocaleDateString("en", {day: "numeric", month: "short"});
@@ -381,11 +422,16 @@ const refs = commit => commit.refs.split(", ").filter(ref => ref && !/^(origin|p
 const pools = [...new Set(RUNS.map(run => run.pool))].map(name => ({name, runs: RUNS.filter(run => run.pool === name)}))
   .sort((a, b) => b.runs.length - a.runs.length).sort((a, b) => (b.name === "github") - (a.name === "github"));
 const machineName = machine => `${processor(machine)}, ${plural(machine.threads, "thread")}`;
-const poolName = pool => pool.name === "github" ? "GitHub's machines" : machineName(pool.runs[0].machine);
+// The machines of a pool, fastest first in the first opening.
+const machinesOf = p => [...new Set(p.runs.map(run => machineKey(run.machine)))].map(key => ({key, pool: p.name, runs: p.runs.filter(run => machineKey(run.machine) === key)}))
+  .map(m => ({...m, machine: newest(m.runs).machine})).sort((a, b) => (analysis(TILES[0], p.name).speed.get(a.key) ?? 0) - (analysis(TILES[0], p.name).speed.get(b.key) ?? 0));
 
-let measure = TILES[0], pool = pools[0].name, highlighted = null, adjusted = true;
+// The charts show the runs with the chosen number of threads. The changes come from the pool with most of these runs.
+let measure = TILES[0], threads = pools[0].runs[0].machine.threads, together = false;
+const shownPools = () => pools.filter(p => p.runs[0].machine.threads === threads);
+const pool = () => shownPools().reduce((a, b) => b.runs.length > a.runs.length ? b : a).name;
 const analyses = new Map();
-function analysis(name, of = pool) {
+function analysis(name, of = pool()) {
   const key = name + " " + of;
   if (!analyses.has(key)) analyses.set(key, analyze(name, of));
   return analyses.get(key);
@@ -402,194 +448,224 @@ function mainRun(name) {
 // The size of a change that counts, for a difference between two states of the code.
 const counts = (size, ...errors) => Math.abs(size) > Math.max(3 * Math.hypot(...errors), SMALLEST);
 
-function choose(name) { measure = name; highlighted = null; drawAll(); }
+function showHistory(name) { measure = name; drawAll(); byId("controls").scrollIntoView({behavior: "smooth"}); }
 
+// The menu of measurements holds the main ones, and the chosen one if a click elsewhere on the page chose another.
 function drawControls() {
-  const select = byId("measure");
-  select.replaceChildren();
-  for (const {title, measures} of WORKLOADS) {
-    const group = Object.assign(document.createElement("optgroup"), {label: title});
-    for (const name of names) if (analysis(name).runs.length && measures.some(m => m.name === name || (m.name instanceof RegExp && m.name.test(name))))
-      group.append(new Option(describe(name).title, name));
-    if (group.childElementCount) select.append(group);
-  }
+  const select = byId("measure"), menu = byId("threads");
+  select.replaceChildren(...[...new Set([...TILES, measure])].map(name => new Option(describe(name).title, name)));
   select.value = measure;
-  select.onchange = () => choose(select.value);
-  const machines = byId("pool");
-  machines.replaceChildren(...pools.map(p => new Option(`${poolName(p)} (${plural(p.runs.length, "run")})`, p.name)));
-  machines.value = pool;
-  machines.onchange = () => {
-    pool = machines.value; highlighted = null;
-    if (!analysis(measure).runs.length) measure = TILES.find(name => analysis(name).runs.length) ?? names.find(name => analysis(name).runs.length);
-    drawAll();
-  };
+  select.onchange = () => { measure = select.value; drawAll(); };
+  const counts = [...new Set(pools.map(p => p.runs[0].machine.threads))].sort((a, b) => a - b);
+  menu.replaceChildren(...counts.map(count => new Option(`${count} (${plural(RUNS.filter(run => run.machine.threads === count).length, "run")})`, count)));
+  menu.value = threads;
+  menu.onchange = () => { threads = +menu.value; drawAll(); };
 }
 
-function drawSummary() {
-  const machines = new Set(RUNS.map(run => processor(run.machine))), first = RUNS.reduce((a, b) => a.time < b.time ? a : b), last = RUNS.reduce((a, b) => a.time > b.time ? a : b);
-  byId("summary").textContent = `${plural(RUNS.length, "run")} on ${plural(machines.size, "kind")} of processor, from ${day(first.time)} to ${day(last.time)} ${last.time.slice(0, 4)}.`;
-}
-
-// The value that the code of `state` has on a machine of average speed.
-const typical = state => Math.exp(state.level);
-
-function drawTiles() {
-  const names = TILES.filter(name => analysis(name).runs.length);
-  const shown = names.length && mainRun(names[0]);
-  const commit = shown && COMMITS[shown.commit];
-  byId("tiles-title").textContent = commit?.main ? "The code in main now" : "The newest code measured on this machine";
-  byId("tiles-text").textContent = !commit ? "" : `Median of up to three runs, the last one on ${day(shown.time)}`
-    + (pool === "github" ? ", for a machine of average speed among those that GitHub gives us." : ".") + " Click one for its history.";
-  byId("tiles").replaceChildren(...names.map(name => {
-    const about = describe(name), state = stateAt(analysis(name), mainRun(name));
-    const tile = make("button", "tile" + (name === measure ? " chosen" : ""), make("span", "", about.title),
-      make("b", "", format(name, typical(state))), make("small", "", about.higher ? "higher is better" : "lower is better"));
-    tile.onclick = () => choose(name);
-    return explain(tile, about.title, about.text);
-  }));
-}
-
-// The history of the chosen measurement: one dot for each run, in the order of time.
+// The history of the chosen measurement. Each machine has a chart of its own, so that its results are
+// compared only with each other. GitHub's machines share one scale, and a machine with a single run has no
+// history to draw, unless no other machine has the chosen number of threads. The line is what the code in main takes on that machine,
+// estimated from the runs on all of them.
 function drawChart() {
-  const about = describe(measure), a = analysis(measure);
-  byId("chart-title").textContent = about.title + " over time";
+  const about = describe(measure);
   byId("explanation").textContent = `${about.text} ${about.higher ? "Higher is better." : /exponent/.test(measure) ? "" : "Lower is better."}`;
-
-  const machines = [...a.speed.keys()].map(key => ({key, runs: a.runs.filter(run => machineKey(run.machine) === key)}))
-    .sort((x, y) => a.speed.get(x.key) - a.speed.get(y.key));
-  if (about.higher) machines.reverse();
-  const several = machines.length > 1;
-  if (!several) adjusted = true;
-  const speeds = byId("speeds");
-  speeds.replaceChildren();
-  if (several) {
-    const box = Object.assign(document.createElement("input"), {type: "checkbox", checked: adjusted});
-    box.onchange = () => { adjusted = box.checked; drawChart(); };
-    const toggle = make("label", "tipped", box, " Correct for the speed of the machine");
-    explain(toggle, "Correct for the speed of the machine", "GitHub gives each run one of several processors, and we can't choose it. The page estimates the speed of each from consecutive runs of nearly the same code on different processors, and divides it out. Without this, most of the difference between two runs is the machine.");
-    speeds.append(toggle);
-    for (const {key, runs} of machines) {
-      const factor = Math.exp(a.speed.get(key));
-      const chip = make("button", "chip" + (highlighted === key ? " chosen" : ""), `${processor(runs[0].machine)} ${factor.toFixed(2)}×`);
-      chip.onclick = () => { highlighted = highlighted === key ? null : key; drawChart(); };
-      explain(chip, machineName(runs[0].machine), `Gives ${factor.toFixed(2)} times the average value of this measurement, estimated from ${plural(runs.length, "run")}.\nClick to show only its runs.`);
-      speeds.append(chip);
-    }
+  const every = shownPools().flatMap(p => machinesOf(p).map(m => ({...m, a: analysis(measure, p.name)}))).filter(m => m.runs.some(run => m.a.level.has(run)));
+  const repeated = every.filter(m => m.runs.filter(run => m.a.level.has(run)).length > 1), shown = repeated.length ? repeated : every;
+  const biggest = shown.filter(m => m.pool === pool()), several = biggest.length > 1;
+  const switches = byId("speeds");
+  switches.replaceChildren();
+  if (several) for (const [value, title, text] of [
+    [false, "One chart for each machine", "The results as measured. GitHub gives each run one of these machines, and nobody can choose it."],
+    [true, "All of GitHub's machines in one chart", "Each result divided by the speed of its machine, so that runs on different machines can be compared. The page estimates the speeds from consecutive runs of nearly the same code."]]) {
+    const button = make("button", "chip" + (together === value ? " chosen" : ""), title);
+    button.onclick = () => { together = value; drawChart(); };
+    switches.append(explain(button, title, text));
   }
+  const corrected = several && together;
+  const of = new Map(shown.map(m => [m.key, m.a])), a = run => of.get(machineKey(run.machine));
+  const value = run => corrected ? Math.exp(a(run).level.get(run)) : run.values[measure];
+  const runs = (corrected ? biggest : shown).flatMap(m => m.runs.filter(run => m.a.level.has(run))).sort((x, y) => x.time < y.time ? -1 : 1);
+  const panels = corrected ? [{runs, name: "", factor: 1, pool: pool()}] : shown.map(m => ({pool: m.pool, name: processor(m.machine), place: m.machine.place,
+    factor: Math.exp(m.a.speed.get(m.key) ?? 0), runs: runs.filter(run => machineKey(run.machine) === m.key)}));
 
-  const runs = [...a.runs].sort((x, y) => x.time < y.time ? -1 : 1);
-  const value = run => adjusted ? Math.exp(a.level.get(run)) : run.values[measure];
   const chart = byId("chart");
-  const W = Math.max(300, chart.clientWidth), H = 340, left = 62, right = 14, top = 52, bottom = 26;
   chart.replaceChildren();
+  if (!runs.length) { byId("legend").replaceChildren("No run with this number of threads has this measurement."); return; }
+  const W = Math.max(300, chart.clientWidth), left = 78, right = 14, top = 58, bottom = 26, gap = 40;
+  const height = panels.length > 1 ? 96 : 250, H = top + panels.length * (height + gap) - gap + bottom;
   const svg = element("svg", {viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": `${about.title}, one dot for each run`}, chart);
-  const most = Math.max(...runs.map(value)) * 1.06;
-  const x = i => left + (runs.length > 1 ? i / (runs.length - 1) : .5) * (W - left - right), y = v => H - bottom - v / most * (H - top - bottom);
+  const most = panels.map(panel => Math.max(...runs.filter(run => run.pool === panel.pool).map(value)) * 1.06), place = new Map(runs.map((run, i) => [run, i]));
+  const x = run => left + (runs.length > 1 ? place.get(run) / (runs.length - 1) : .5) * (W - left - right);
+  const floor = k => top + k * (height + gap) + height, y = (v, k) => floor(k) - v / most[k] * height;
   // Round steps of the axis, in the unit that the page shows.
-  const factor = about.unit[1], range = most * factor, power = 10 ** Math.floor(Math.log10(range / 4));
-  const step = [1, 2, 5, 10].map(m => m * power).find(s => range / s <= 5.5);
-  for (let v = 0; v <= range; v += step) {
-    element("line", {x1: left, x2: W - right, y1: y(v / factor), y2: y(v / factor), stroke: "var(--line)"}, svg);
-    element("text", {x: left - 8, y: y(v / factor) + 4, "text-anchor": "end"}, svg).textContent = +v.toPrecision(6);
-  }
-  element("text", {x: left - 8, y: top - 14, "text-anchor": "end"}, svg).textContent = about.unit[0];
+  const factor = about.unit[1];
+  panels.forEach((panel, k) => {
+    const range = most[k] * factor, power = 10 ** Math.floor(Math.log10(range / 4));
+    const step = [1, 2, 5, 10, 20, 50].map(m => m * power).find(s => range / s <= (panels.length > 1 ? 2.6 : 5.5));
+    for (let v = 0; v <= range; v += step) {
+      element("line", {x1: left, x2: W - right, y1: y(v / factor, k), y2: y(v / factor, k), stroke: "var(--line)"}, svg);
+      element("text", {x: left - 8, y: y(v / factor, k) + 4, "text-anchor": "end"}, svg).textContent = +v.toPrecision(6) + (v + step > range && about.unit[0] ? " " + about.unit[0] : "");
+    }
+    if (panel.name) element("text", {x: left, y: floor(k) - height - 12, class: "name"}, svg).textContent = `${panel.name}${panel.place ? ", " + panel.place : ""}`;
+  });
   let lastDate = -99;
   runs.forEach((run, i) => {
     if (i && run.time.slice(0, 10) === runs[i - 1].time.slice(0, 10)) return;
-    if (x(i) - lastDate < 56 || x(i) > W - 50) return;
-    lastDate = x(i);
-    element("text", {x: x(i), y: H - 6}, svg).textContent = day(run.time);
-    element("line", {x1: x(i), x2: x(i), y1: H - bottom, y2: H - bottom + 5, stroke: "var(--dim)"}, svg);
+    if (x(run) - lastDate < 56 || x(run) > W - 50) return;
+    lastDate = x(run);
+    element("text", {x: x(run), y: H - 6}, svg).textContent = day(run.time);
+    element("line", {x1: x(run), x2: x(run), y1: floor(panels.length - 1), y2: floor(panels.length - 1) + 5, stroke: "var(--dim)"}, svg);
   });
 
-  // The code in main: the median of its last three runs.
-  const inMain = runs.map((run, i) => [run, i]).filter(([run]) => COMMITS[run.commit].main);
-  if (adjusted && inMain.length > 2) {
-    const points = inMain.map(([, i], k) => [x(i), y(median(inMain.slice(Math.max(0, k - 2), k + 1).map(([run]) => value(run))))]);
-    element("path", {d: points.map(([px, py], k) => k ? `H${px}V${py}` : `M${px},${py}`).join(""), fill: "none", stroke: "var(--accent)", "stroke-width": 2, opacity: .45}, svg);
-  }
-  // The changes, each as a line down to its run, with its size above. Labels take the first free line.
-  const ends = [-99, -99, -99];
-  runs.forEach((run, i) => {
-    const change = a.steps.get(run);
-    if (!change) return;
-    const pull = pullOf(COMMITS[run.commit]), text = `${pull ? "#" + pull.number + " " : ""}${percent(change.size)}`;
-    const width = text.length * 6.6, start = Math.min(x(i) - 4, W - right - width), line = ends.findIndex(end => end < start - 8);
-    element("line", {x1: x(i), x2: x(i), y1: line < 0 ? top - 8 : 16 + line * 14, y2: y(value(run)) - 6, stroke: "var(--dim)", opacity: .5}, svg);
-    if (line < 0) return;
-    ends[line] = start + width;
-    element("text", {x: start, y: 12 + line * 14, class: verdict(measure, change.size)}, svg).textContent = text;
+  // The code in main: the median of its last three runs on any machine of the pool, at the speed of each.
+  let enough = false;
+  panels.forEach((panel, k) => {
+    const inMain = runs.filter(run => run.pool === panel.pool && COMMITS[run.commit].main);
+    if (inMain.length < 3) return;
+    enough = true;
+    const points = inMain.map((run, i) => [x(run), y(panel.factor * Math.exp(median(inMain.slice(Math.max(0, i - 2), i + 1).map(r => a(r).level.get(r)))), k)]);
+    element("path", {d: points.map(([px, py], i) => i ? `H${px}V${py}` : `M${px},${py}`).join(""), fill: "none", stroke: "var(--accent)", "stroke-width": 2, opacity: .4}, svg);
   });
-  const dots = runs.map((run, i) => element("circle", {cx: x(i), cy: y(value(run)), r: 4,
-    fill: COMMITS[run.commit].main ? "var(--accent)" : "var(--ground)", stroke: COMMITS[run.commit].main ? "var(--ground)" : "var(--dim)", "stroke-width": 1.5,
-    opacity: highlighted && machineKey(run.machine) !== highlighted ? .12 : 1}, svg));
+  // The changes, each as a line through all charts, with its size above. Labels take the first free line.
+  const ends = [-99, -99, -99];
+  for (const run of runs) {
+    const change = a(run).steps.get(run);
+    if (!change) continue;
+    const pull = pullOf(COMMITS[run.commit]), text = `${pull ? "#" + pull.number + " " : ""}${percent(change.size)}`;
+    const width = text.length * 6.6, start = Math.min(x(run) - 4, W - right - width), line = ends.findIndex(end => end < start - 8);
+    element("line", {x1: x(run), x2: x(run), y1: line < 0 ? top - 14 : 14 + line * 13, y2: floor(panels.length - 1), stroke: "var(--dim)", opacity: .3}, svg);
+    if (line < 0) continue;
+    ends[line] = start + width;
+    element("text", {x: start, y: 11 + line * 13, class: verdict(measure, change.size)}, svg).textContent = text;
+  }
+  const dots = panels.flatMap((panel, k) => panel.runs.map(run => ({run, x: x(run), y: y(value(run), k)})));
+  for (const dot of dots) dot.mark = element("circle", {cx: dot.x, cy: dot.y, r: 4, fill: COMMITS[dot.run.commit].main ? "var(--accent)" : "var(--ground)",
+    stroke: COMMITS[dot.run.commit].main ? "var(--ground)" : "var(--dim)", "stroke-width": 1.5}, svg);
 
   // The nearest dot shows its run, and a click opens it below.
   const nearest = event => {
     const box = svg.getBoundingClientRect(), scale = W / box.width, px = (event.clientX - box.left) * scale, py = (event.clientY - box.top) * scale;
-    let best = 0, distance = Infinity;
-    runs.forEach((run, i) => {
-      if (highlighted && machineKey(run.machine) !== highlighted) return;
-      const d = Math.hypot((x(i) - px) * 2, y(value(run)) - py);
-      if (d < distance) { best = i; distance = d; }
-    });
-    return best;
+    return dots.reduce((best, dot) => Math.hypot(dot.x - px, dot.y - py) < Math.hypot(best.x - px, best.y - py) ? dot : best);
   };
   let marked = null;
-  const unmark = () => { marked?.setAttribute("r", 4); hideTip(); };
   svg.style.cursor = "pointer";
   svg.addEventListener("pointermove", event => {
-    const i = nearest(event), run = runs[i], commit = COMMITS[run.commit], pull = pullOf(commit), change = a.steps.get(run);
+    const dot = nearest(event), {run} = dot, commit = COMMITS[run.commit], pull = pullOf(commit), change = a(run).steps.get(run);
     marked?.setAttribute("r", 4);
-    marked = dots[i];
+    marked = dot.mark;
     marked.setAttribute("r", 6.5);
     showTip(event.clientX, event.clientY, format(measure, value(run)), [
-      several && adjusted ? `Measured ${format(measure, run.values[measure])} on ${processor(run.machine)}` : `On ${machineName(run.machine)}`,
+      corrected ? `Measured ${format(measure, run.values[measure])} on ${processor(run.machine)}` : `On ${machineName(run.machine)}`,
       `${commit.short} ${commit.subject}`, pull && `Pull request #${pull.number}: ${pull.title}`,
       `${day(run.time)}, ${run.time.slice(11, 16)}, ${commit.main ? "in main" : "not in main"}`,
       change && `Changed this measurement by ${percent(change.size)}`].filter(Boolean).join("\n"));
   });
-  svg.addEventListener("pointerleave", unmark);
-  svg.addEventListener("click", event => { current = RUNS.indexOf(runs[nearest(event)]); chosen = null; drawRun(); byId("heading").scrollIntoView({behavior: "smooth", block: "center"}); });
+  svg.addEventListener("pointerleave", () => { marked?.setAttribute("r", 4); hideTip(); });
+  svg.addEventListener("click", event => { lookInto(RUNS.indexOf(nearest(event).run)); byId("look").scrollIntoView({behavior: "smooth", block: "center"}); });
 
   const key = (text, draw) => { const node = make("span", ""), mark = element("svg", {width: 14, height: 12}, node); draw(mark); node.append(text); return node; };
   byId("legend").replaceChildren(
     key("run of code that is in main", s => element("circle", {cx: 7, cy: 6, r: 4, fill: "var(--accent)"}, s)),
     key("run of a branch", s => element("circle", {cx: 7, cy: 6, r: 4, fill: "none", stroke: "var(--dim)", "stroke-width": 1.5}, s)),
-    ...(adjusted && inMain.length > 2 ? [key("main, median of 3 runs", s => element("path", {d: "M0,6H14", stroke: "var(--accent)", "stroke-width": 2, opacity: .45}, s))] : []),
-    explain(make("span", "tipped", `chance alone: ±${(a.noise * 100).toFixed(1)} %`), "How much a result varies by chance",
-      "Two runs of the same code on the same machine never take exactly the same time. This is the usual distance of a run from the true value. A percentage above the chart marks a change that is too large for chance."));
+    ...(enough ? [explain(key("main, estimated", s => element("path", {d: "M0,6H14", stroke: "var(--accent)", "stroke-width": 2, opacity: .4}, s)), "What the code in main takes",
+      several ? "The median of the last three runs of code in main, on whichever machine they ran, converted to the speed of this machine." : "The median of the last three runs of code in main.")] : []),
+    ...(isFinite(analysis(measure).noise) ? [explain(make("span", "tipped", `chance alone: ±${(analysis(measure).noise * 100).toFixed(1)} %`), "How much a result varies by chance",
+      "Two runs of the same code on the same machine never take exactly the same time. This is the usual distance of a run from the true value. A percentage above the chart marks a change that is too large for chance.")] : []));
 }
 
-// A colored percentage that opens the history of its measurement.
-function chip(name, size, text) {
-  const about = describe(name), node = make("button", "chip " + verdict(name, size), `${about.title} ${percent(size)}`);
-  node.onclick = () => { choose(name); byId("chart-title").scrollIntoView({behavior: "smooth"}); };
-  return explain(node, `${percent(size)}, ${verdict(name, size)}`, `${about.text}\n${text}`);
+// The table of changes: one row for each pull request, or commit without one, and one column for each main
+// measurement. Open pull requests come first, compared with main. In the other rows, the changes that the
+// benchmark noticed in the commits of the pull request are added up. A click on a row lists these commits.
+function drawChanges() {
+  const steps = new Map();
+  for (const name of watched()) for (const [run, change] of analysis(name).steps) steps.set(run, [...(steps.get(run) ?? []), {name, ...change}]);
+  const rows = [], quiet = [], rowOf = new Map();
+  for (const pull of PULLS.filter(pull => pull.open)) {
+    const effects = openEffects(pull);
+    if (!effects) continue;
+    if (!effects.length) { quiet.push(pull); continue; }
+    const row = {pull, time: "9", status: "open", effects: new Map(effects.map(e => [e.name, e])), steps: []};
+    rowOf.set(pull.number, row);
+    rows.push(row);
+  }
+  for (const [run, changes] of steps) {
+    const commit = COMMITS[run.commit], pull = pullOf(commit), key = pull ? pull.number : commit.short;
+    if (!rowOf.has(key)) { rowOf.set(key, {pull, commit, time: "", effects: new Map(), steps: []}); rows.push(rowOf.get(key)); }
+    const row = rowOf.get(key);
+    row.steps.push([run, changes]);
+    if (row.status === "open") continue;
+    row.status = commit.main || row.status === "in main" ? "in main" : "branch";
+    if (run.time > row.time) row.time = run.time;
+    for (const {name, size} of changes) {
+      const before = row.effects.get(name);
+      row.effects.set(name, {name, size: size + (before?.size ?? 0), count: 1 + (before?.count ?? 0)});
+    }
+  }
+  rows.sort((a, b) => a.time < b.time ? 1 : -1);
+
+  const table = byId("changes"), header = document.createElement("tr");
+  header.append(make("th", "", "Change"), ...TILES.map(name => make("th", "number", explain(make("span", "tipped", describe(name).short), describe(name).title, describe(name).text))), make("th", "number", "Others"));
+  const body = rows.flatMap(row => {
+    const {pull, commit, effects, steps} = row, line = make("tr", "opens"), detail = make("tr", "detail");
+    const title = make("button", "plain", pull ? `#${pull.number} ${pull.title}` : commit.subject);
+    title.setAttribute("aria-expanded", "false");
+    line.append(make("td", "", title, make("div", "dim", row.status === "open" ? "open pull request, compared with main" : `${day(row.time)}, ${row.status === "in main" ? "in main" : "on a branch, not in main"}`, steps.some(([run]) => run.changes.some(i => COMMITS[i].benchmark)) ? ", and the benchmark changed too" : null)));
+    for (const name of TILES) line.append(make("td", "number", effects.has(name) ? percentage(effects.get(name)) : null));
+    const others = [...effects.values()].filter(e => !TILES.includes(e.name)).sort(bySize);
+    line.append(make("td", "number dim", others.length ? explain(make("span", "tipped", String(others.length)), "Other measurements that changed", others.map(e => `${describe(e.name).title}: ${percent(e.size)}`).join("\n")) : null));
+    detail.hidden = true;
+    line.onclick = () => {
+      if (detail.hidden && !detail.childElementCount) detail.append(Object.assign(make("td", "", make("div", "", ...changeDetail(row, others))), {colSpan: TILES.length + 2}));
+      detail.hidden = !detail.hidden;
+      title.setAttribute("aria-expanded", String(!detail.hidden));
+    };
+    return [line, detail];
+  });
+  table.replaceChildren(header, ...body);
+  byId("changes-text").textContent = rows.length ? "A percentage appears when the difference is too large for chance. Click it for the history of that measurement, or click a row for its commits." : "No change larger than chance yet.";
+  byId("quiet").replaceChildren(...(quiet.length ? ["Open pull requests without a difference larger than chance: ", ...quiet.flatMap((pull, i) => [i ? ", " : "", link(`${REPOSITORY}/pull/${pull.number}`, `#${pull.number}`)]), "."] : []));
+}
+
+// What an open pull request would change: its newest run against the newest run of main. Nothing if it has no run.
+function openEffects(pull) {
+  const commit = Math.max(-1, ...(pull.runs?.[pool()] ?? []).filter(c => !COMMITS[c].main));
+  if (commit < 0) return null;
+  const effects = [];
+  for (const name of watched()) {
+    const a = analysis(name), run = a.at.get(commit)?.at(-1), main = mainRun(name);
+    if (!run || !COMMITS[main.commit].main) continue;
+    const now = stateAt(a, main), then = stateAt(a, run, r => !COMMITS[r.commit].main), size = then.level - now.level;
+    // One run alone can be far off by chance, so it has to differ more.
+    if (counts(size, now.error, then.error) && (then.runs.length > 1 || Math.abs(size) > .15))
+      effects.push({name, size, text: `Main: ${format(name, Math.exp(now.level))}. This pull request: ${format(name, Math.exp(then.level))}, from ${plural(then.runs.length, "run")}.`});
+  }
+  return effects;
+}
+
+// A colored percentage that opens the history of its measurement; `title` stands before it.
+function percentage({name, size, text, count}, title = "") {
+  const node = make("button", "chip " + (Math.abs(size) < SMALLEST ? "" : verdict(name, size)), title && title + " ", percent(size));
+  node.onclick = event => { event.stopPropagation(); showHistory(name); };
+  return explain(node, `${describe(name).title}: ${percent(size)}, ${Math.abs(size) < SMALLEST ? "about the same" : verdict(name, size)}`,
+    text ?? (count > 1 ? `The sum of ${count} changes in its commits.` : "The median of up to three runs from this change on, against up to three runs before it."));
 }
 const bySize = (a, b) => Math.abs(b.size) - Math.abs(a.size);
 
-// What each open pull request would change: its newest run against the newest run of main.
-function drawOpen() {
-  const rows = [], quiet = [];
-  for (const pull of PULLS.filter(pull => pull.open)) {
-    const commit = Math.max(-1, ...(pull.runs?.[pool] ?? []).filter(c => !COMMITS[c].main));
-    if (commit < 0) continue;
-    const effects = [];
-    for (const name of watched()) {
-      const a = analysis(name), run = a.at.get(commit)?.at(-1), main = mainRun(name);
-      if (!run || !COMMITS[main.commit].main) continue;
-      const now = stateAt(a, main), then = stateAt(a, run, r => !COMMITS[r.commit].main), size = then.level - now.level;
-      // One run alone can be far off by chance, so it has to differ more.
-      if (counts(size, now.error, then.error) && (then.runs.length > 1 || Math.abs(size) > .15)) effects.push({name, size, text: `Main: ${format(name, typical(now))}. This pull request: ${format(name, typical(then))}, from ${plural(then.runs.length, "run")}.`});
-    }
-    if (effects.length) rows.push(make("div", "change", make("span", "dim", "open"), make("div", "", pullLink(pull),
-      make("div", "chips", ...effects.sort(bySize).map(e => chip(e.name, e.size, e.text))))));
-    else quiet.push(pull);
+// What a click on a row of the changes shows: the other measurements, then the commits with what each changed.
+function changeDetail({pull, steps}, others) {
+  const nodes = [];
+  if (others.length && steps.length !== 1) nodes.push(make("div", "chips", ...others.map(e => percentage(e, describe(e.name).title))));
+  for (const [run, changes] of [...steps].sort(([a], [b]) => a.time < b.time ? 1 : -1)) {
+    const commit = COMMITS[run.commit], earlier = run.changes.filter(i => i !== run.commit), versions = newVersions(run);
+    nodes.push(make("div", "commit", commitLink(commit), " ", commit.subject,
+      make("div", "chips", ...changes.sort(bySize).map(c => percentage(c, describe(c.name).title))),
+      run.changes.some(i => COMMITS[i].benchmark) ? make("div", "dim", "The benchmark itself changed too, so the difference may come from what is measured.") : null,
+      versions.length ? make("div", "dim", "New versions of packages: " + versions.join(", ")) : null,
+      earlier.length ? make("details", "dim", make("summary", "", `It may also come from ${plural(earlier.length, "earlier commit")} without a run`),
+        ...earlier.slice(0, 40).map(i => make("div", "", commitLink(COMMITS[i]), " ", COMMITS[i].subject)), earlier.length > 40 ? `and ${earlier.length - 40} more` : null) : null));
   }
-  const parts = [make("h3", "", "Open pull requests, compared with main"), ...rows];
-  if (quiet.length) parts.push(make("p", "dim", "No difference larger than chance: ", ...quiet.flatMap((pull, i) => [i ? ", " : "", link(`${REPOSITORY}/pull/${pull.number}`, `#${pull.number}`)]), "."));
-  byId("open").replaceChildren(...(rows.length || quiet.length ? parts : []));
+  if (pull) nodes.push(make("p", "", link(`${REPOSITORY}/pull/${pull.number}`, `Pull request #${pull.number} on GitHub`)));
+  return nodes;
 }
 
 // The versions of packages that differ between a run and the one before it.
@@ -599,89 +675,69 @@ function newVersions(run) {
   return before.size ? [...now].filter(([name, version]) => before.has(name) && before.get(name) !== version).map(([name, version]) => `${name} ${before.get(name)} → ${version}`) : [];
 }
 
-function drawChanges() {
-  const found = new Map();
-  for (const name of watched()) for (const [run, change] of analysis(name).steps) found.set(run, [...(found.get(run) ?? []), {name, ...change}]);
-  byId("changes-text").textContent = found.size ? "A change is listed when it is far larger than chance, and at least one more run confirms it. Click a percentage for the history of that measurement." : "No change larger than chance on this machine yet.";
-  const rows = [...found].sort(([a], [b]) => a.time < b.time ? 1 : -1).map(([run, changes]) => {
-    const commit = COMMITS[run.commit], pull = pullOf(commit), others = run.changes.filter(i => i !== run.commit), versions = newVersions(run);
-    const tags = [make("span", "tag", commit.main ? "in main" : "not in main")];
-    if (run.changes.some(i => COMMITS[i].benchmark)) tags.push(explain(make("span", "tag tipped", "the benchmark changed too"), "The benchmark changed too",
-      "One of these commits also changed the workloads of the benchmark, so the difference may come from what is measured instead of from DataBrowser."));
-    const body = make("div", "", make("div", "", commitLink(commit), " ", commit.subject, " ", ...tags.flatMap(tag => [tag, " "])));
-    if (pull) body.append(make("div", "dim", pullLink(pull)));
-    body.append(make("div", "chips", ...changes.sort(bySize).map(c => chip(c.name, c.size, `Median of ${c.runs} runs from this commit on, against the runs before.`))));
-    if (versions.length) body.append(make("div", "dim", "New versions of packages: " + versions.join(", ")));
-    if (others.length) {
-      const list = others.slice(0, 40).map(i => make("div", "", commitLink(COMMITS[i]), " ", COMMITS[i].subject));
-      body.append(make("details", "", make("summary", "", `or one of ${plural(others.length, "commit")} before it without a run of ${others.length === 1 ? "its" : "their"} own`), ...list, others.length > 40 ? `and ${others.length - 40} more` : null));
-    }
-    return make("div", "change", make("span", "dim", day(run.time)), body);
-  });
-  const older = rows.splice(12);
-  if (older.length) rows.push(make("details", "", make("summary", "dim", `${plural(older.length, "older change")}`), ...older));
-  byId("changes").replaceChildren(...rows);
-}
-
-// One row for each machine: what the code in main takes on it, for the measurements of the tiles.
+// One row for each machine: what the code in main takes on it. A click on a title chooses the measurement of
+// the charts.
 function drawMachines() {
-  const shown = TILES.filter(name => name !== "peak_memory_mib"), rows = [];
-  for (const p of pools) for (const key of new Set(p.runs.map(run => machineKey(run.machine)))) {
-    const runs = p.runs.filter(run => machineKey(run.machine) === key);
-    const values = shown.map(name => {
-      const a = analysis(name, p.name), main = a.runs.filter(run => COMMITS[run.commit].main);
-      if (!a.runs.length) return null;
-      const run = newest(main.length ? main : a.runs);
-      return {value: Math.exp(stateAt(a, run).level + a.speed.get(key)), run};
-    });
-    rows.push({p, runs, machine: newest(runs).machine, values});
+  const rows = pools.flatMap(p => machinesOf(p).map(m => ({...m, values: TILES.map(name => {
+    const a = analysis(name, p.name), main = a.runs.filter(run => COMMITS[run.commit].main);
+    if (!a.runs.length) return null;
+    const run = newest(main.length ? main : a.runs);
+    return {value: Math.exp(stateAt(a, run).level + (a.speed.get(m.key) ?? 0)), run};
+  })})));
+  const table = byId("machines"), header = make("tr", "", make("th", "", "Machine"), make("th", "number", "Threads"), make("th", "number", "Runs"));
+  for (const name of TILES) {
+    const about = describe(name), button = make("button", "plain" + (name === measure ? " chosen" : ""), about.short);
+    button.onclick = () => showHistory(name);
+    header.append(make("th", "", explain(button, about.title, `${about.text}\n${about.higher ? "Higher is better." : "Lower is better."}`)));
   }
-  const table = byId("machines");
-  table.replaceChildren();
-  const header = table.insertRow();
-  for (const text of ["Processor", "Cores", "Memory", "Threads", "Runs"]) header.append(make("th", text === "Processor" ? "" : "number", text));
-  shown.forEach(name => header.append(make("th", "", explain(make("span", "tipped", describe(name).title), describe(name).title, describe(name).text))));
-  const most = shown.map((_, k) => Math.max(...rows.map(row => row.values[k]?.value ?? 0)));
-  rows.sort((a, b) => (b.p.name === "github") - (a.p.name === "github") || (a.values[0]?.value ?? Infinity) - (b.values[0]?.value ?? Infinity));
-  for (const {p, runs, machine, values} of rows) {
-    const row = table.insertRow();
-    row.insertCell().append(processor(machine), make("div", "dim", p.name === "github" ? "GitHub" : machine.system));
-    for (const text of [machine.cores, `${machine.memory} GB`, machine.threads, runs.length]) Object.assign(row.insertCell(), {textContent: text, className: "number"});
-    values.forEach((found, k) => {
-      const cell = row.insertCell();
-      cell.className = "bar";
-      if (!found) return;
-      cell.append(format(shown[k], found.value), Object.assign(document.createElement("i"), {style: `width:${100 * found.value / most[k]}%`}));
-      explain(cell, format(shown[k], found.value), p.name === "github" ? "Estimated for the code in main, from all runs on GitHub's machines and the speed of this processor." : `The newest runs on this machine, of ${day(found.run.time)}. The code may be older than in the other rows.`);
-    });
-  }
-  const github = rows.filter(row => row.p.name === "github"), first = github[0], last = github.at(-1);
-  byId("machines-text").textContent = github.length < 2 ? "" : `The processor decides more than most changes of the code: the first opening of 1 million items takes ${(last.values[0].value / first.values[0].value).toFixed(1)} times as long on ${processor(last.machine)} as on ${processor(first.machine)}, although both machines have ${first.machine.cores} cores and ${first.machine.memory} GB of memory.`;
-  byId("machines-note").textContent = "To learn how much cores and memory matter, compare rows with the same processor. The runs so far on GitHub's machines all have the same number of cores and the same memory, so they can't tell.";
-}
-
-function drawWorkloads() {
-  byId("workloads").replaceChildren(...WORKLOADS.filter(({text}) => text).map(({title, text, measures}) => make("div", "", make("h3", "", title), make("p", "", text),
-    make("div", "chips", ...measures.flatMap(m => names.filter(name => m.name === name || (m.name instanceof RegExp && m.name.test(name)))).map(name => {
-      const node = make("button", "chip", describe(name).title);
-      node.onclick = () => { if (!analysis(name).runs.length) return; choose(name); byId("chart-title").scrollIntoView({behavior: "smooth"}); };
-      return explain(node, describe(name).title, describe(name).text);
-    })))));
+  const most = TILES.map((_, k) => Math.max(...rows.map(row => row.values[k]?.value ?? 0)));
+  table.replaceChildren(header, ...rows.map(({pool, runs, machine: m, values}) => make("tr", "",
+    make("td", "machine", explain(make("span", "", processor(m)), processor(m), `${m.model && m.model !== processor(m) ? m.model + "\n" : ""}${m.system}`),
+      make("div", "dim", `${m.place ? m.place + ", " : ""}${plural(m.cores, "core")}, ${m.memory} GB`)),
+    make("td", "number", String(m.threads)), make("td", "number", String(runs.length)),
+    ...values.map((found, k) => !found ? make("td", "") : explain(make("td", "bar", format(TILES[k], found.value),
+      Object.assign(document.createElement("i"), {style: `width:${100 * found.value / most[k]}%`})), format(TILES[k], found.value),
+      pool === "github" ? "Estimated for the code in main now, from the runs on all of GitHub's machines and the speed of this one." : `From the newest runs on this machine, the last on ${day(found.run.time)}. The code can be older than in the other rows.`)))));
+  const github = rows.filter(row => row.pool === "github"), first = github[0], last = github.at(-1);
+  byId("machines-text").textContent = github.length < 2 ? "" : `GitHub gives each run one of ${github.length} machines, all with ${first.machine.cores} cores and ${first.machine.memory} GB of memory. The slowest takes ${(last.values[0].value / first.values[0].value).toFixed(1)} times as long as the fastest to open the large project, so compare results only within one machine.`;
+  // One processor measured with several numbers of cores, on the same commit.
+  const alike = Map.groupBy(rows.filter(row => row.pool !== "github" && row.values[0]), ({machine: m, values}) => [m.cpu, m.model, m.memory, values[0].run.commit].join());
+  const cores = [...alike.values()].find(group => new Set(group.map(row => row.machine.cores)).size > 1)?.sort((a, b) => a.machine.cores - b.machine.cores);
+  const list = cores?.map(({machine: m, values}) => `${format(TILES[0], values[0].value)} with ${plural(m.cores, "core")}`);
+  byId("machines-note").textContent = (cores ? `More cores help: on the same ${processor(cores[0].machine)}, the first opening takes ${list.slice(0, -1).join(", ")} and ${list.at(-1)}. ` : "")
+    + "No processor has been measured with two amounts of memory yet, so these runs can't tell how much memory matters.";
 }
 
 // ---- One run ----------------------------------------------------------------------------------------
 
-// The table shows the head run, at first the newest, compared with the base run, at first the run
-// before the head. A click on a run makes it the base; a second click makes it the head.
-let current = RUNS.length - 1, chosen = null;
+// The section shows the head run, at first the newest, compared with the base run, at first the run before the
+// head. In the list of commits, a click on a run makes it the base, and a second click makes it the head.
+// One of three tabs is open: the results, the timeline, or the list of commits.
+let current = RUNS.length - 1, chosen = null, tab = "results", everything = false;
 const compared = () => chosen ?? Math.max(0, runAt.get(RUNS[current].previous.at(-1)) ?? current - 1);
+function lookInto(run) { current = run; chosen = null; drawRun(); }
 function compareWith(run) {
   if (run === current) return;
-  if (run === compared()) { current = run; chosen = null; }
-  else chosen = run;
+  if (run === compared()) return lookInto(run);
+  chosen = run;
   drawRun();
 }
-function drawRun() { drawLog(); drawTable(); drawTimeline(); }
+function drawRun() {
+  const run = RUNS[current], other = RUNS[compared()];
+  byId("heading").replaceChildren(commitLink(COMMITS[run.commit]), " ", COMMITS[run.commit].subject);
+  byId("run-text").textContent = `${day(run.time)}, ${run.time.slice(11, 16)}, on ${processor(run.machine)}. Compared with ${label(COMMITS[other.commit])}, on ${processor(other.machine)}.`;
+  byId("older").disabled = current === 0;
+  byId("newer").disabled = current === RUNS.length - 1;
+  byId("older").onclick = () => lookInto(current - 1);
+  byId("newer").onclick = () => lookInto(current + 1);
+  for (const name of ["results", "times", "commits"]) {
+    const button = byId("tab-" + name);
+    button.setAttribute("aria-selected", String(tab === name));
+    button.onclick = () => { tab = name; drawRun(); };
+    byId(name).hidden = tab !== name;
+  }
+  ({results: drawTable, times: drawTimeline, commits: drawLog})[tab]();
+}
 
 // The log, newest commit first. Commits without a run, branch or tag fold into one row, which a click
 // opens.
@@ -742,49 +798,48 @@ function drawLog() {
   }));
 }
 
-// Each measurement of the head run and of the base run, by workload. When both ran on GitHub's machines, the
-// difference leaves out the speeds of their processors.
+// The measurements of the head run and of the base run. At first only the main ones, those that differ by more
+// than chance and those above their limit; a button shows all of them, by workload. When both runs are of one
+// pool, the difference leaves out the speeds of their machines.
 function drawTable() {
   const run = RUNS[current], other = RUNS[compared()], table = byId("compare");
-  byId("heading").textContent = label(COMMITS[run.commit]);
   table.replaceChildren();
   const header = table.insertRow(), same = run.pool === other.pool;
-  const columns = [["Measurement"], [`This run\n${processor(run.machine)}`], [`${COMMITS[other.commit].short}\n${processor(other.machine)}`],
+  for (const [title, text] of [["Measurement"], ["This run"], ["Compared run"],
     ["Difference", same ? "The difference without the part that comes from the machine. It has a color only when it is larger than chance." : "These runs come from different kinds of machine, so their difference says little about the code."],
-    ["Limit", "The benchmark fails when a measurement is above its limit."]];
-  for (const [title, text] of columns) {
-    const cell = make("th", title === "Measurement" ? "" : "number", text ? explain(make("span", "tipped", title), title, text) : title);
-    cell.style.whiteSpace = "pre-line";
-    header.append(cell);
-  }
-  const groups = [...WORKLOADS, {title: "No longer measured", measures: null}];
-  for (const {title, measures} of groups) {
-    const rows = run.names.filter(name => measures ? measures.some(m => m.name === name || (m.name instanceof RegExp && m.name.test(name))) : describe(name).old);
-    if (!rows.length) continue;
-    const group = table.insertRow();
-    group.className = "group";
-    Object.assign(group.insertCell(), {textContent: title, colSpan: 5});
-    for (const name of rows) {
-      const row = table.insertRow(), value = run.values[name], before = other.values[name], about = describe(name);
-      row.insertCell().append(explain(make("span", "tipped", about.title), about.title, `${about.text}\nIn status.txt: ${name}`));
-      for (const text of [format(name, value), before === undefined ? "" : format(name, before), "", run.limits[name] === undefined ? "" : format(name, run.limits[name])])
-        Object.assign(row.insertCell(), {textContent: text, className: "number"});
-      if (run.failed.includes(name)) { row.cells[1].className += " worse"; row.cells[1].append(" above the limit"); }
-      if (!(value > 0 && before > 0)) continue;
-      const a = analysis(name, run.pool);
-      const size = same ? a.level.get(run) - a.level.get(other) : Math.log(value / before);
-      row.cells[3].textContent = percent(size);
-      row.cells[3].className += same && counts(size, a.noise, a.noise) ? " " + verdict(name, size) : " dim";
+    ["Limit", "The benchmark fails when a measurement is above its limit."]])
+    header.append(make("th", title === "Measurement" ? "" : "number", text ? explain(make("span", "tipped", title), title, text) : title));
+  let hidden = 0;
+  for (const {title, text, measures} of [...WORKLOADS, {title: "No longer measured", measures: null}]) {
+    const rows = [];
+    for (const name of run.names.filter(name => measures ? measures.some(m => m.name === name || (m.name instanceof RegExp && m.name.test(name))) : describe(name).old)) {
+      const value = run.values[name], before = other.values[name], both = value > 0 && before > 0, a = both && analysis(name, run.pool);
+      const size = !both ? null : same ? a.level.get(run) - a.level.get(other) : Math.log(value / before);
+      const differs = both && same && counts(size, a.noise, a.noise), failed = run.failed.includes(name);
+      if (!everything && !TILES.includes(name) && !differs && !failed) { hidden++; continue; }
+      const button = make("button", "plain", describe(name).title);
+      button.onclick = () => showHistory(name);
+      rows.push(make("tr", "", make("td", "", explain(button, describe(name).title, `${describe(name).text}\nIn status.txt: ${name}`)),
+        make("td", "number" + (failed ? " worse" : ""), format(name, value), failed ? " above the limit" : null),
+        make("td", "number", before === undefined ? null : format(name, before)),
+        make("td", "number " + (differs ? verdict(name, size) : "dim"), both ? percent(size) : null),
+        make("td", "number", run.limits[name] === undefined ? null : format(name, run.limits[name]))));
     }
+    if (everything && rows.length) table.append(make("tr", "group", Object.assign(make("td", "", title, text ? make("div", "dim", text) : null), {colSpan: 5})));
+    table.append(...rows);
   }
+  const more = byId("more");
+  more.hidden = !everything && !hidden;
+  more.textContent = everything ? "Show fewer measurements" : `Show the other ${hidden} measurements`;
+  more.onclick = () => { everything = !everything; drawTable(); };
 }
 
 // The timeline of the head run: its spans, if it saved them. The axis shows seconds since the start
 // of the run.
 const ORDER = ["benchmark", "run", "cache", "scaling memory", "scaling duckdb", "work 10t", "work 4t", "work 1t", "processes"];
 // What the page calls each row.
-const PARTS = {benchmark: "Whole benchmark", run: "Part of the run", cache: "Large tables", "scaling memory": "Many small items, in memory",
-  "scaling duckdb": "Many small items, on disk", "work 10t": "Slow functions, 10 threads", "work 4t": "Slow functions, 4 threads",
+const PARTS = {benchmark: "Whole benchmark", run: "Part of the run", cache: "Project of tables", "scaling memory": "Growing project, in memory",
+  "scaling duckdb": "Growing project, on disk", "work 10t": "Slow functions, 10 threads", "work 4t": "Slow functions, 4 threads",
   "work 1t": "Slow functions, 1 thread", processes: "New Julia processes"};
 const spanItems = new vis.DataSet(), groups = new vis.DataSet();
 let started = 0;
@@ -804,11 +859,12 @@ function drawTimeline() {
   groups.add(names.map(name => ({id: name, content: PARTS[name] ?? name})));
   spanItems.add(spans.map((s, i) => ({id: i, group: s.row, content: s.name, start: s.start * 1000, end: s.stop * 1000,
     title: `${s.name}: ${(s.stop - s.start).toFixed(3)} s, from ${(s.start - started / 1000).toFixed(3)} s`})));
-  timeline.fit();
+  timeline.redraw();
+  timeline.fit({animation: false});
 }
 
-function drawAll() { drawControls(); drawTiles(); drawChart(); drawOpen(); drawChanges(); }
-drawSummary(); drawAll(); drawMachines(); drawWorkloads(); drawRun();
+function drawAll() { drawControls(); drawMachines(); drawChart(); drawChanges(); }
+drawAll(); drawRun();
 let width = innerWidth;
 addEventListener("resize", () => { if (innerWidth !== width) { width = innerWidth; drawChart(); } });
 </script>

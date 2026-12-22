@@ -3,13 +3,15 @@ import Pkg
 
 """
 The machine of a run, as `Intel(R) Xeon(R) Processor @ 2.10GHz; 4 cores; 16 GB; GitHub`: the name that
-its processor gives itself, the logical cores, the memory, and `GitHub` for a machine of GitHub Actions.
+its processor gives itself, the logical cores, the memory, and where it is, for a machine of GitHub Actions
+or of Claude Code's cloud.
 """
 function machine()
     ## The name comes from the processor, and `;` separates the parts of the line.
     model = replace(strip(first(Sys.cpu_info()).model), ';' => ',')
     parts = [model, "$(Sys.CPU_THREADS) cores", "$(round(Int, Sys.total_memory() / 2^30)) GB"]
     haskey(ENV, "GITHUB_ACTIONS") && push!(parts, "GitHub")
+    haskey(ENV, "CLAUDE_CODE_REMOTE") && push!(parts, "Claude Code")
     return join(parts, "; ")
 end
 

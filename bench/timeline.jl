@@ -84,8 +84,8 @@ function contained(tip::Int, excluded::Vector{Int})
     return [i - 1 for i in length(commits):-1:1 if marks[i] == 1]
 end
 
-# The commits that `main` contains.
-main = index[only(git("rev-parse", exists("origin/main") ? "origin/main" : "main"))]
+# The commits that `main` contains. The benchmark's job on GitHub clones only the pushed commit, which then stands in.
+main = index[only(git("rev-parse", first(filter(exists, ["origin/main", "main", "HEAD"]))))]
 for commit in contained(main, Int[])
     commits[commit + 1]["main"] = true
 end
@@ -134,11 +134,11 @@ end
 function machine(text)
     header = match(r"^# Julia (\S+); (\d+) threads; ([^;]+); (\S+)"m, text)
     threads, cpu, system = parse(Int, header[2]), String(header[3]), String(header[4])
-    line = match(r"^# machine: ([^;]+); (\d+) cores; (\d+) GB(; GitHub)?$"m, text)
-    model, cores, memory, github = line !== nothing ? (String(line[1]), parse(Int, line[2]), parse(Int, line[3]), line[4] !== nothing) :
-        startswith(system, "Linux") ? ("", 4, 16, true) : ("Apple M1 Pro", 10, 16, false)
+    line = match(r"^# machine: ([^;]+); (\d+) cores; (\d+) GB(?:; (.+))?$"m, text)
+    model, cores, memory, place = line !== nothing ? (String(line[1]), parse(Int, line[2]), parse(Int, line[3]), something(line[4], "")) :
+        startswith(system, "Linux") ? ("", 4, 16, "GitHub") : ("Apple M1 Pro", 10, 16, "MacBook Pro")
     return Dict{String,Any}("cpu" => cpu, "model" => model, "system" => system, "cores" => cores,
-        "memory" => memory, "threads" => threads, "github" => github)
+        "memory" => memory, "threads" => threads, "place" => place)
 end
 
 # One run for each date of the engine section of status.txt, at the oldest commit that recorded it,
@@ -184,7 +184,7 @@ end
 # The runs that came before each run: the newest measured commits that its commit contains. The runs
 # of GitHub's machines follow one another, whichever processor they got, and so do the runs of each other
 # machine. `reached` also gives them for the commits without a run, such as the last one of a pull request.
-pool(run) = run["machine"]["github"] ? "github" : string(run["machine"]["cpu"], run["machine"]["model"], run["machine"]["threads"])
+pool(run) = run["machine"]["place"] == "GitHub" ? "github" : join((run["machine"][part] for part in ("cpu", "model", "cores", "memory", "threads")), " ")
 function previous_runs(measured::Set{Int})
     reached = Vector{Int}[]
     ## All measured commits that a measured commit contains, to drop the older ones of a branch.

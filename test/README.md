@@ -122,13 +122,14 @@ Compare timings of the same machine, Julia version, thread count and workload.
 The page of every run is at https://digiefel.github.io/DataBrowser/: the workflow builds it with
 `bench/timeline.jl` after each benchmark. Locally, each run of the engine benchmark builds
 `bench/results/timeline.html`; `julia bench/timeline.jl` builds it alone, in about 20 s. The page explains
-each measurement, shows its history, and lists the commits and pull requests that changed it.
+the generated projects, shows each measurement on each machine and over time, and lists the pull requests
+and commits that changed it.
 
 GitHub gives each run one of several processors, and the slowest takes up to 1.6 times as long as the
 fastest. So the page estimates the speed of each processor from consecutive runs of nearly the same
-code, and compares runs only after dividing it out. It also estimates how much a measurement varies by
-chance, and reports a change only when it is much larger than that and a second run confirms it. The
-comments in `bench/timeline.html` explain the calculation.
+code, and divides it out before it compares runs of different processors. It also estimates how much a
+measurement varies by chance, and reports a change only when it is much larger than that and a second
+run confirms it. The comments in `bench/timeline.html` explain the calculation.
 
 `status.txt` also holds the machine of the run, with its processor, cores and memory, and the versions
 of the packages. To add runs on another computer to the page, attach their `status.txt` to the commit
