@@ -6,6 +6,8 @@ Manifest.toml
 test/*
 !test/fixtures/
 !test/README.md
+!test/runtests.jl
+!test/*_tests.jl
 
 docs/build/
 docs/generated/

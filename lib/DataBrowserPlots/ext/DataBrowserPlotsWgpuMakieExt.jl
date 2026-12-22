@@ -34,8 +34,8 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: subscribe, views, write!
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserCore.Workspace: CODE_CHANGED, current_view, item_address, items, label, revision, shows!
-using DataBrowserPlots: ItemPlot, MakieView, GraficoView, faithful_code, fitting, unused_plot_file
+using DataBrowserCore.Workspace: CODE_CHANGED, current_view, items, label, revision, shows!
+using DataBrowserPlots: ItemPlot, MakieView, GraficoView, faithful_code, fitting, item_error, unused_plot_file
 using DataBrowserPlots.Grafico: graphic
 using WgpuMakie: Makie
 
@@ -273,7 +273,7 @@ first_line(error) = String(first(split(sprint(showerror, error), '\n')))
 # Give the window a new status, and a new revision. `failed` holds the ids of the items that failed.
 function status!(windows::PlotWindows, window::PlotWindow, state::String; message="", failed=String[])
     workspace = windows.workspace
-    explain(x) = (label(workspace, x), String(first(split(read(workspace, item_address(x) * "/data").message, '\n'))))
+    explain(x) = (label(workspace, x), item_error(workspace, x))
     status = (; state, message, failed=Tuple{String,String}[explain(x) for x in first(failed, 100)], failures=length(failed))
     status == window.status && return
     @lock windows.lock window.status = status
@@ -359,7 +359,7 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     shows!(workspace, place(window), [found.drawn; found.waiting])
     offer!(workspace, window, viewed, found.labels)
     clear!(windows, window)
-    found.figure === nothing && return status!(windows, window, isempty(found.waiting) ? "no plot" : "loading"; found.failed)
+    found.figure === nothing && return status!(windows, window, isempty(found.waiting) ? "no plot" : "loading"; found.message, found.failed)
     screen = display!(windows, window, found.figure)
     restore_limits!(workspace, window, found.figure)
     attach_editor!(workspace, window, screen, found)

@@ -69,7 +69,8 @@ jobs:
       - uses: julia-actions/cache@v3
       # The root `Project.toml` says where Pkg finds each package.
       - run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.update()'
-      - run: julia --startup-file=no --project=lib/${{ matrix.package }} -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
+      # The package DataBrowser is the root of the repository.
+      - run: julia --startup-file=no --project=${{ matrix.package == 'DataBrowser' && '.' || format('lib/{0}', matrix.package) }} -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
 
   # The engine benchmark of each commit. The job saves the `status.txt` and `timeline.toml` of the
   # run as git notes on the commit, under `refs/notes/benchmarks` and `refs/notes/timelines`, also

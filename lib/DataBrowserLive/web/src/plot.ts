@@ -126,7 +126,9 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
     const reply = await rt.read(output, { from: applied, opened }, window).catch(() => undefined)
     if (reply?.kind !== 'messages' || !el.isConnected) return
     loading.hidden = reply.state !== 'loading'
-    status.textContent = reply.state === 'failed' ? reply.message : reply.state === 'drawn' && reply.failures ? `${reply.failures} failed` : ''
+    // The message says why there is no figure. A long one is cut off, so the tooltip shows all of it.
+    status.textContent = reply.message || (reply.state === 'drawn' && reply.failures ? `${reply.failures} failed` : '')
+    status.title = reply.message
     if (reply.state === 'no plot' || reply.state === 'failed') clear()
     if (!reply.messages.length) return
     const same = reply.opened === opened && reply.start === start

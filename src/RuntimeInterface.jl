@@ -85,12 +85,38 @@ using RuntimeTransport: new_token, allowed, send_in_parts, Parts, receive!
 # TODO: the stores will give each value a type that Arrow holds.
 held(cell::Union{Missing,Real,AbstractString}) = cell
 held(cell::Symbol) = String(cell)
-# An empty list has no entry to take its type from.
+# An empty list has no entry to take its type from. A list of numbers of one type goes as it is.
 held(cell::AbstractVector) = isempty(cell) ? String[] : map(held, cell)
-held(cell::Pair) = JSON.json([held(cell.first), held(cell.second)])
-held(cell) = JSON.json(cell)
+held(cell::AbstractVector{<:Base.BitInteger}) = cell
+held(cell::AbstractVector{<:Base.IEEEFloat}) = cell
+held(cell) = JSON.json(stated(cell))
+# The value whose JSON text stands for `cell`.
+stated(cell::Pair) = [held(cell.first), held(cell.second)]
+stated(cell) = encoded(cell) ? cell : held(cell)
 # Whether `held` gives the JSON text of `cell`.
 encoded(cell) = !(cell isa Union{Missing,Real,AbstractString,Symbol,AbstractVector})
+
+# The JSON text of each cell of `column`, and `missing` for a missing cell. The texts stand one after
+# the other in the one string `text`, so a column of a million cells needs no string for each cell.
+struct JSONCells <: AbstractVector{Union{Missing,SubString{String}}}
+    text::String
+    # The text of cell `i` starts at `starts[i]` and ends before `starts[i+1]`. JSON text is never
+    # empty, so a cell without text is a missing one.
+    starts::Vector{Int}
+end
+function JSONCells(column::AbstractVector)
+    bytes, starts, next = UInt8[], sizehint!([1], length(column) + 1), 1
+    for cell in column
+        cell === missing || (next = JSON.json_into!(bytes, next, stated(cell)))
+        push!(starts, next)
+    end
+    return JSONCells(String(resize!(bytes, next - 1)), starts)
+end
+Base.size(cells::JSONCells) = (length(cells.starts) - 1,)
+Base.@propagate_inbounds function Base.getindex(cells::JSONCells, i::Int)
+    first, next = cells.starts[i], cells.starts[i+1]
+    return first == next ? missing : SubString(cells.text, first, next - 1)
+end
 
 # Bytes that MessagePack writes as one binary field: a vector, or the bytes of an `IOBuffer` from its
 # start, which an answer takes with no copy. A `Vector{UInt8}` alone would become a list of numbers.
@@ -114,37 +140,20 @@ function batch(table::TablePart, stream::IOBuffer=IOBuffer())::Binary
     names, columns, marked = Tables.columnnames(table), AbstractVector[], Dict{Symbol,Vector{Pair{String,String}}}()
     for name in names
         given = Tables.getcolumn(table, name)
-        ## A column of numbers or of strings is written as it is, with no copy.
-        column = eltype(given) <: Union{Missing,Real,AbstractString} ? given : map(held, given)
-        if !isconcretetype(nonmissingtype(eltype(column))) || column !== given && any(encoded, given)
-            ## A cell that `held` gave as JSON text stays as it is.
-            column = Union{Missing,String}[cell === missing ? missing : encoded(value) ? cell : JSON.json(cell) for (cell, value) in zip(column, given)]
+        ## A column of numbers or of strings is written as it is, with no copy. Arrow.jl throws an
+        ## error for text that is not valid UTF-8, such as that of a file in Latin-1.
+        plain = eltype(given) <: Union{Missing,Real,AbstractString}
+        column = plain ? given : any(encoded, given) ? nothing : map(held, given)
+        if column === nothing || !isconcretetype(nonmissingtype(eltype(column)))
+            column = JSONCells(given)
             marked[name] = ["json" => "true"]
         end
         push!(columns, column)
     end
-    ## The messages of the stream, as `Arrow.write` writes them: the schema, the values of each
-    ## dictionary-encoded column, the rows, and the end. `Arrow.write` gives each message to a
-    ## second task, and waking the thread of that task takes longer than writing a small table.
-    ## TODO: these functions are internal to Arrow.jl; ask Arrow.jl for a writer on the calling task.
-    ## TODO: Arrow.jl allocates about 8 KB for each stream, and copies of the columns: about 40 KB
-    ## for 200 lines of a tree. A writer of our own for columns of strings, numbers and booleans
-    ## would write them with no copy.
-    encodings, blocks = Dict{Int64,Any}(), (Arrow.Block[], Arrow.Block[])
     truncate(stream, 0)
-    rows = Arrow.toarrowtable(TablePart(names, columns), encodings, false, nothing, true, false, false, Arrow.DEFAULT_MAX_DEPTH, nothing,
-        Arrow._normalizecolmeta(isempty(marked) ? nothing : marked))
-    ## Arrow.jl gives its table a schema with the names in its type, for which Julia compiles the
-    ## functions that write the messages again; a stored schema keeps them out of the type.
-    schema = Ref(Tables.Schema(names, map(eltype, rows.cols); stored=true))
-    rows = Arrow.ToArrowTable(schema[], rows.cols, rows.metadata, rows.dictencodingdeltas)
-    write(stream, Arrow.makeschemamsg(schema[], rows), blocks, schema, 8)
-    for (id, encoding) in sort!(collect(encodings); by=first, rev=true)
-        values = encoding.value.data
-        write(stream, Arrow.makedictionarybatchmsg(Tables.Schema((:col,), (eltype(values),)), (col=values,), id, false, 8), blocks, schema, 8)
-    end
-    write(stream, Arrow.makerecordbatchmsg(schema[], rows, 8), blocks, schema, 8)
-    write(stream, Arrow.Message(UInt8[], nothing, 0, true, false, Arrow.Meta.Schema), blocks, schema, 8)
+    ## With `ntasks=1`, Arrow.jl writes on this task. Its other tasks would wait for the threads that
+    ## run the code of the project, and a person who scrolls a table must not wait for these.
+    Arrow.write(stream, TablePart(names, columns); ntasks=1, colmetadata=marked)
     return Binary(stream)
 end
 
