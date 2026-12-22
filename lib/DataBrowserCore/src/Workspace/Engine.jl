@@ -643,6 +643,7 @@ that deletes them from their stores, and publish a version when something change
 """
 function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     catalog, reports = workspace.catalog, Any[]
+    @atomic workspace.items.passes += 1
     busy = false
     if !isempty(workspace.inbox)
         functions = @lock workspace.inbox_lock (found = copy(workspace.inbox); empty!(workspace.inbox); found)
@@ -922,7 +923,8 @@ function needed_values(workspace::Workspace)::Set{UInt64}
     return needed
 end
 
-# Count one more pass of the bookkeeper, idle or not, for `wait_workspace_idle!`.
+# At the end of a pass of the bookkeeper: when it found no work and none is left, keep its number for
+# `wait_workspace_idle!`.
 function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     items = workspace.items
     quiet = !busy && workspace.running == 0 && isempty(workspace.catalog.queue) && isempty(workspace.forgotten) &&
@@ -931,8 +933,7 @@ function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     ## Without a reader that waits, a pass takes no lock.
     (quiet || busy) || return nothing
     @lock items.lock begin
-        items.passes += 1
-        quiet && (items.idle = items.passes)
+        quiet && (items.idle = @atomic items.passes)
         notify(items.published)
     end
     return nothing

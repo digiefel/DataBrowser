@@ -344,9 +344,9 @@ mutable struct Items
     const published::Threads.Condition
     ## Under `lock`: the items that changed in the versions that `tell!` has not told the views of.
     untold::Set{IdKey}
-    ## Under `lock`: the passes of the bookkeeper that found no work, and the number of the last
-    ## pass; see `wait_workspace_idle!`.
-    passes::Int
+    ## The number of passes that the bookkeeper started, which only the bookkeeper changes, and under
+    ## `lock`, the number of the last pass that found no work; see `wait_workspace_idle!`.
+    @atomic passes::Int
     idle::Int
     closed::Bool
     ## Owned by the bookkeeper: the `time()` of the last publish, and whether work ran then.
