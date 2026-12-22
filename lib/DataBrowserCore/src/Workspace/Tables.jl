@@ -158,6 +158,13 @@ function Saved(pages::Integer, read)
     return Saved(unread, ReentrantLock(), read, Int[])
 end
 
+# Whether no task has read the page of the cell `key` of `column` from `catalog.lmdb` yet, so that
+# the file holds the cell as it is.
+function is_unread(column::AbstractVector, key::Integer)::Bool
+    saved, page = column.saved, (Int(key) - 1) >> PAGE_BITS + 1
+    return saved !== nothing && page <= length(saved.unread) && @atomic(:acquire, saved.unread[page])
+end
+
 # Read the page `page` of the table of `saved` unless a task read it already.
 @inline function read_page!(saved::Saved, page::Int)::Nothing
     (1 <= page <= length(saved.unread) && @atomic(:acquire, saved.unread[page])) || return nothing
@@ -1323,10 +1330,9 @@ mutable struct CatalogFile
     ## killed Julia.
     const closed::Bool
     const type_numbers::IdDict{Type,UInt32}
-    const numbered_types::Vector{Type}
-    ## Held to add a type to `numbered_types`, and to read it from another task than the
-    ## bookkeeper, as when a window reads a page of items (see `Saved`).
-    const types_lock::ReentrantLock
+    ## A column, as any task can read a type while the bookkeeper adds another, when it reads a page
+    ## of items (see `Saved`).
+    numbered_types::Column{Type,UInt32}
     const batch::Batch
     @atomic writing::Bool
     ## When the bookkeeper last took a batch (see `save_changes!`).

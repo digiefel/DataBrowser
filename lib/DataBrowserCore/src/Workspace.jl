@@ -894,6 +894,9 @@ function finish_opening!(workspace::Workspace)::Nothing
     notify(workspace.opened)
     ## A sorted read of a window waits for `catalog.duckdb`, so its writer starts first.
     track_task!(workspace, Threads.@spawn write_items!(workspace.items, workspace))
+    ## Each source starts to report, and its task to compare what it reports with `catalog.lmdb`, on
+    ## the default threads. What these tasks ask of the bookkeeper runs once it finished opening.
+    foreach(opened -> track_task!(workspace, Threads.@spawn watch!(workspace, opened)), workspace.sources)
     ## Comparing the code of every computation with the saved code takes the time of the number of
     ## computations, and only turns results stale: windows read meanwhile, and a later version
     ## shows the stale results. The bookkeeper shares its thread with the tasks that waited for
@@ -939,9 +942,12 @@ end
 # Pretty printing
 # ---------------------------------------------------------------------------
 
+# The number of items that `items(workspace)` lists, which would read all of their ids from disk.
+items_count(workspace::Workspace)::Int = length(published(workspace).catalog.versions)
+
 Base.show(io::IO, workspace::Workspace) = print(
     io,
-    "Workspace(", project_name(workspace.project), ", ", length(items(workspace)), " items)",
+    "Workspace(", project_name(workspace.project), ", ", items_count(workspace), " items)",
 )
 
 function Base.show(io::IO, ::MIME"text/plain", workspace::Workspace)
@@ -949,7 +955,7 @@ function Base.show(io::IO, ::MIME"text/plain", workspace::Workspace)
     println(io, "  folder:       ", workspace.folder)
     println(io, "  sources:      ", join((opened.id for opened in workspace.sources), ", "))
     println(io, "  listed:       ", sources_listed(workspace))
-    println(io, "  items:        ", length(items(workspace)))
+    println(io, "  items:        ", items_count(workspace))
     print(io,   "  failures:     ", length((@atomic workspace.items.version).errors))
     workspace.closed && print(io, "\n  (closed)")
 end

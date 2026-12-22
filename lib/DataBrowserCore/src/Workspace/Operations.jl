@@ -157,14 +157,13 @@ function start!(workspace::Workspace)::Nothing
     return nothing
 end
 
-# Start the tasks that serve windows and scripts, and those that watch the sources and the code of
-# the project, once the bookkeeper has finished opening (see `finish_opening!`).
+# Start the tasks that serve windows and scripts, and the one that watches the code of the project,
+# once the bookkeeper has finished opening (see `finish_opening!`).
 function start_tasks!(workspace::Workspace)::Nothing
     @atomic workspace.views.closed = false
     track_task!(workspace, Threads.@spawn :interactive tell!(workspace.views, workspace))
     track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
     track_task!(workspace, Threads.@spawn :interactive record!(workspace.timeline, workspace))
-    foreach(opened -> track_task!(workspace, Threads.@spawn watch!(workspace, opened)), workspace.sources)
     track_task!(workspace, watch_code(workspace))
     return nothing
 end
@@ -303,7 +302,7 @@ bookkeeper applies each batch with [`apply!`](@ref), the batches found when the 
 those that come later alike. A failure of the source shows in the status of the workspace.
 
 Until its first complete batch, a source reports again the source items that `catalog.lmdb` saved.
-This task compares them with the file, on its own thread, and the bookkeeper gets only those that
+This task compares them with the file, on the default threads, and the bookkeeper gets only those that
 are new or changed; it only counts the others as reported. The bookkeeper applies the
 rest of a large batch in slices of at most `SLICE_NS`, so that between two slices it serves windows
 and scripts, as when a source with a million files opens.
@@ -391,12 +390,13 @@ function take_changes!(watch::SourceWatch, changes)
     upserts, unchanged, upserted, gone = changes.upserts, empty(changes.upserts), String[], String[]
     ## The removals come first, as when an id is both removed and upserted in one batch.
     watch.comparing && union!(watch.handed, changes.removals)
+    upserts, keys, found = watch.comparing ? compare_saved!(watch, upserts) : (upserts, Int32[], unchanged)
     ## A session that ended before the list of the source was complete left no fingerprint.
     watch.comparing && (watch.incomplete |= report(() -> catalog.fingerprint[opened.idkey] == 0, watch, false))
     isempty(changes.removals) || report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), changes.removals, false)), watch)
     if watch.comparing
-        upserts, found = compare_saved!(watch, upserts)
-        opened.gives_again || append!(unchanged, values(found))
+        keep!(watch, upserts, keys, found)
+        opened.gives_again || append!(unchanged, found)
     end
     store_source_items!(workspace, upserts, unchanged)
     ## The source items of the batch, 64 at a time until the slice ends.
@@ -424,40 +424,88 @@ function take_changes!(watch::SourceWatch, changes)
     report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), String[], changes.complete); upserted, gone), watch)
 end
 
+# The source items that one task compares at a time with those that `catalog.lmdb` saved.
+const COMPARED = 4096
+
 # Compare the source items `upserts` with those that `catalog.lmdb` saved. A source item is
 # unchanged when the file gives it to this source, with the same fingerprint: its read keeps the
 # result that it has, and the bookkeeper never sees it. Return the other source items, and the
-# unchanged ones by their keys.
+# unchanged ones with their keys. The tasks of all default threads share the work, as each call of
+# `read` does: a source can report a million source items at once when the workspace opens.
 function compare_saved!(watch::SourceWatch, upserts::AbstractVector)
-    catalog, catalog_file, opened, handed = watch.workspace.catalog, watch.workspace.catalog_file, watch.opened, watch.handed
-    found = Dict{Int,eltype(upserts)}()
-    changed = transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
-        filter(upserts) do source_item
+    known = Vector{Int32}(undef, length(upserts))
+    parts = collect(Iterators.partition(eachindex(upserts), COMPARED))
+    taken = Threads.Atomic{Int}(0)
+    compare() = while (n = Threads.atomic_add!(taken, 1) + 1) <= length(parts)
+        compare_part!(known, watch, upserts, parts[n])
+    end
+    helpers = [Threads.@spawn(:default, compare()) for _ in 2:min(Threads.nthreads(:default), length(parts))]
+    try
+        compare()
+        foreach(wait, helpers)
+    catch error
+        ## The other tasks stop after their part.
+        taken[] = length(parts)
+        foreach(task -> wait(task; throw=false), helpers)
+        throw(error isa TaskFailedException ? error.task.result : error)
+    end
+    ## An id that the batch holds again after a change goes to the bookkeeper again.
+    changed, others = Int[], BitSet()
+    keys, unchanged = Int32[], empty(upserts)
+    for (i, k) in zip(eachindex(upserts), known)
+        if k > 0 && !(k in others)
+            push!(keys, k)
+            push!(unchanged, upserts[i])
+        else
+            k == 0 || push!(others, abs(k))
+            push!(changed, i)
+            push!(watch.handed, String(project_call(id, upserts[i])))
+        end
+    end
+    return upserts[changed], keys, unchanged
+end
+
+# Set `known[i]` for each `i` of `part` to the key of the source item `upserts[i]`: positive when
+# the source item is unchanged, negative when it changed, and 0 when the file does not have its id.
+function compare_part!(known::Vector{Int32}, watch::SourceWatch, upserts::AbstractVector, part)::Nothing
+    catalog_file, owner = watch.workspace.catalog_file, watch.opened.idkey.index
+    transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+        for i in part
+            source_item = upserts[i]
             x = String(project_call(id, source_item))
-            k = x in handed ? Int32(0) : LMDB.get(txn, catalog_file.ids, x, Int32, Int32(0))
-            saved = k == 0 ? UInt128(0) : LMDB.get(txn, catalog_file.listed, Ref(UInt32(k)), UInt128, UInt128(0))
-            saved == listed_entry(opened.idkey.index, stable_hash(repr(project_call(fingerprint, source_item)))) || return (push!(handed, x); true)
-            found[k] = source_item
-            return false
+            k = LMDB.get(txn, catalog_file.ids, x, Int32, Int32(0))
+            same = k != 0 && !(x in watch.handed) &&
+                LMDB.get(txn, catalog_file.listed, Ref(UInt32(k)), UInt128, UInt128(0)) == listed_entry(owner, stable_hash(repr(project_call(fingerprint, source_item))))
+            known[i] = same ? k : -k
         end
     end
-    ## The bookkeeper may have given a source item to another source that reported its id in this
-    ## session, before the file has it: such a source item goes to the bookkeeper too, which shows
-    ## that two sources give one id.
-    moved = report(watch, Int[]) do
-        others = Int[]
-        for k in keys(found)
-            catalog.owner[IdKey(k)] == opened.idkey ? (push!(opened.reported, k); push!(opened.seen, k)) : push!(others, k)
+    return nothing
+end
+
+# Count the unchanged source items, with the keys `keys`, as reported. The bookkeeper may have given
+# one to another source that reported its id in this session, before the file has it: such a source
+# item joins `upserts`, as the bookkeeper shows that two sources give one id.
+function keep!(watch::SourceWatch, upserts::AbstractVector, keys::Vector{Int32}, unchanged::AbstractVector)::Nothing
+    catalog, opened, moved = watch.workspace.catalog, watch.opened, Int[]
+    parts = collect(Iterators.partition(eachindex(keys), COMPARED))
+    in_slices(watch, () -> length(parts)) do n
+        for i in parts[n]
+            k = keys[i]
+            ## An item whose page no task read yet has the owner that the file gives it.
+            if is_unread(catalog.owner, k) || catalog.owner[IdKey(k)] == opened.idkey
+                push!(opened.reported, k)
+                push!(opened.seen, k)
+            else
+                push!(moved, i)
+            end
         end
-        others
     end
-    for k in moved
-        source_item = pop!(found, k)
-        push!(changed, source_item)
-        push!(handed, String(project_call(id, source_item)))
-    end
-    union!(watch.kept, keys(found))
-    return changed, found
+    append!(upserts, unchanged[moved])
+    foreach(source_item -> push!(watch.handed, String(project_call(id, source_item))), unchanged[moved])
+    deleteat!(unchanged, moved)
+    deleteat!(keys, moved)
+    union!(watch.kept, keys)
+    return nothing
 end
 
 # Write each source item that the bookkeeper gets to the store of its type, where its read finds it
