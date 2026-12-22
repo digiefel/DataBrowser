@@ -2518,8 +2518,8 @@ fn create_sprites_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFo
     )
 }
 
-/// The pipeline for opaque markers or lines. They cover each sample of a pixel or leave it, so nothing is
-/// blended and they may be drawn in any order.
+/// The pipeline for opaque markers or lines. The shader says which samples of a pixel they cover, so they
+/// may be drawn in any order. Only the edges of lines are blended.
 fn create_opaque_pipeline(
     device: &wgpu::Device,
     label: &str,
@@ -2543,7 +2543,7 @@ fn create_opaque_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_opaque"),
-            targets: &[Some(wgpu::ColorTargetState { format: color_format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            targets: &[Some(wgpu::ColorTargetState { format: color_format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
             compilation_options: Default::default(),
         }),
         primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },

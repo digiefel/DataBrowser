@@ -279,6 +279,11 @@ fn line_alpha(in: VsOut) -> f32 {
     if (neighbor_draws(in)) {
         return 0.0;
     }
+    return coverage(in);
+}
+
+// How much of a pixel the segment covers, from 0 to 1.
+fn coverage(in: VsOut) -> f32 {
     let x = in.quad_sdf.x;
     let y = abs(in.quad_sdf.y);
     var dist: f32;
@@ -325,31 +330,34 @@ fn distance_past_end(beyond: vec4<f32>, y: vec4<f32>, joined: bool, halfwidth: f
     return max(beyond + halfwidth, y);
 }
 
-// Segments that join may both cover a place: nothing is blended, so it makes no difference.
+// An opaque line covers a part of the four places in a pixel. To keep its edge smooth, it covers as many of
+// them as come nearest to its coverage, and mixes its colour there with what is behind to make up the
+// difference. The other places keep showing what is behind the line, so it leaves no pale gap in another
+// line. Segments that join may both cover a place, because they have the same colour there.
 @fragment
 fn fs_opaque(in: VsOut) -> OpaqueOut {
-    let to_right = dpdx(in.quad_sdf);
-    let down = dpdy(in.quad_sdf);
-    let x = in.quad_sdf.x + to_right.x * SAMPLES_X + down.x * SAMPLES_Y;
-    let y = abs(in.quad_sdf.y + to_right.y * SAMPLES_X + down.y * SAMPLES_Y);
-    var dist = select(y, distance_past_end(-x, y, in.join_caps.x > 0.5, in.halfwidth), x < vec4<f32>(0.0));
-    dist = select(dist, distance_past_end(x - in.seg_len, y, in.join_caps.y > 0.5, in.halfwidth), x > vec4<f32>(in.seg_len));
-    if (u.has_pattern != 0u) {
-        let width = 2.0 * in.halfwidth;
-        let along = in.start_length + x;
-        dist = max(dist, in.halfwidth + vec4<f32>(
-            pattern_distance(along.x, width), pattern_distance(along.y, width),
-            pattern_distance(along.z, width), pattern_distance(along.w, width)));
-    }
-    let covers = dist < vec4<f32>(in.halfwidth);
     var color = in.color;
     if (u.color_mode == 2u) {
         color = eval_cmap(color.x);
     }
-    if (!any(covers) || color.a <= 0.0) {
+    let to_right = dpdx(in.quad_sdf);
+    let down = dpdy(in.quad_sdf);
+    let covered = coverage(in);
+    if (covered < 0.06 || color.a <= 0.0) {
         discard;
     }
-    return OpaqueOut(vec4<f32>(color.rgb, 1.0), sample_mask(covers));
+    let count = clamp(round(4.0 * covered), 1.0, 4.0);
+
+    let x = in.quad_sdf.x + to_right.x * SAMPLES_X + down.x * SAMPLES_Y;
+    let y = abs(in.quad_sdf.y + to_right.y * SAMPLES_X + down.y * SAMPLES_Y);
+    var dist = select(y, distance_past_end(-x, y, in.join_caps.x > 0.5, in.halfwidth), x < vec4<f32>(0.0));
+    dist = select(dist, distance_past_end(x - in.seg_len, y, in.join_caps.y > 0.5, in.halfwidth), x > vec4<f32>(in.seg_len));
+    // The rank of each place, from 0 for the one nearest to the line. The small numbers decide between equal ones.
+    dist += vec4<f32>(0.0, 1e-4, 2e-4, 3e-4);
+    let zero = vec4<f32>(0.0);
+    let one = vec4<f32>(1.0);
+    let rank = select(zero, one, dist.yxxx < dist) + select(zero, one, dist.zzyy < dist) + select(zero, one, dist.wwwz < dist);
+    return OpaqueOut(vec4<f32>(color.rgb, min(1.0, 4.0 * covered / count)), sample_mask(rank < vec4<f32>(count)));
 }
 
 struct OitOut {

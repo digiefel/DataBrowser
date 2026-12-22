@@ -1,7 +1,7 @@
 // The four places in a pixel where the graphics card keeps a colour and a depth, in pixels from its centre.
 //
-// Opaque markers and lines have exact edges: they cover each of these places or they don't. So where they
-// overlap, the background never shows between them, whatever the order they are drawn in.
+// An opaque marker or line covers some of these places and leaves the others. So where they overlap, the
+// background doesn't show between them, whatever the order they are drawn in.
 const SAMPLES_X = vec4<f32>(-0.125, 0.375, -0.375, 0.125);
 const SAMPLES_Y = vec4<f32>(-0.375, -0.125, 0.125, 0.375);
 const SAMPLES_REACH: f32 = 0.4; // the distance of the farthest place from the centre
