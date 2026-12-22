@@ -1,5 +1,6 @@
 // The working pieces of the page. Each function gets the element that it fills, and knows nothing of the rest of the page.
 // The text around a piece is in index.html.
+import { scaleOf } from './fit.js'
 import { frame } from './frame.js'
 import { widen } from './zoom.js'
 import { makePlot } from './plots.js'
@@ -314,7 +315,8 @@ const TRANSIT = `<!doctype html>
     const angle = 2 * Math.PI * (still ? 0.1 : time / 1000 / period)
     planet.setAttribute('cx', 2.6 * Math.sin(angle))
     planet.setAttribute('cy', 0.4 * Math.cos(angle))
-    planet.parentNode.append(Math.cos(angle) > 0 ? planet : star)   // the last one is in front
+    // The last one is in front.
+    planet.parentNode.append(Math.cos(angle) > 0 ? planet : star)
     requestAnimationFrame(move)
   })
 </script>
@@ -405,7 +407,7 @@ export function connected(el, stars, selected) {
   // The visitor moves the selected days, moves one end of them, or selects others.
   let touched = false
   const pad = brush.parentNode,
-    dayAt = e => Math.min(27, Math.max(0, allDays.value(e.clientX - pad.getBoundingClientRect().left)))
+    dayAt = e => Math.min(27, Math.max(0, allDays.value((e.clientX - pad.getBoundingClientRect().left) / scaleOf(pad))))
   pad.onpointerdown = e => {
     e.preventDefault()
     touched = true
@@ -414,6 +416,7 @@ export function connected(el, stars, selected) {
       old = range,
       near = 8 / (allDays.at(1) - allDays.at(0)),
       end = [0, 1].find(i => Math.abs(day - old[i]) < near)
+    pad.onpointercancel = () => show(old) // the finger scrolls or zooms the page
     pad.onpointermove =
       end === undefined && day > old[0] && day < old[1]
         ? e => show(old.map(v => v + dayAt(e) - day))
@@ -474,8 +477,35 @@ function camera(canvas, stars) {
   }
   c.putImageData(image, 0, 0)
 }
-/** The code of the page `TRANSIT`, for the view that shows it. */
+/** The code of the page `TRANSIT`, for the window that shows it. */
 export const transitCode = TRANSIT.trimEnd()
+
+/** Show the window `file` beside the path `link` while the mouse is on one of them, or after a click on the path. */
+export function preview(link, file) {
+  let timer
+  const show = () => {
+    clearTimeout(timer)
+    if (file.matches(':popover-open')) return
+    file.showPopover()
+    // Above the path, or below it if there is more room.
+    const at = link.getBoundingClientRect(),
+      above = at.top - 20,
+      below = innerHeight - at.bottom - 20,
+      room = Math.max(above, below)
+    file.style.maxHeight = `${room}px`
+    file.style.left = `${scrollX + Math.max(12, Math.min(at.left, document.documentElement.clientWidth - file.offsetWidth - 12))}px`
+    file.style.top = `${scrollY + (room === above ? at.top - 8 - file.offsetHeight : at.bottom + 8)}px`
+  }
+  const hide = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => file.hidePopover(), 200) // the mouse needs a moment from the path to the window
+  }
+  link.onclick = show
+  for (const el of [link, file]) {
+    el.onpointerenter = e => e.pointerType === 'mouse' && show()
+    el.onpointerleave = e => e.pointerType === 'mouse' && hide()
+  }
+}
 
 /* ---------- Pictures made of squares, as large as the squares of the page ---------- */
 const PIXELS = {

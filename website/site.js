@@ -1,7 +1,8 @@
 // Fills and starts the parts of the page. The text is in index.html.
 import { planets } from './planets.js'
-import { connected, packages, pixels, script, seen, selected, transitCode } from './pieces.js'
+import { connected, packages, pixels, preview, script, seen, selected, transitCode } from './pieces.js'
 import { examples } from './examples.js'
+import { fit } from './fit.js'
 import { highlight } from './highlight.js'
 const $ = id => document.getElementById(id),
   root = document.documentElement
@@ -56,9 +57,12 @@ const words = (node, k = 0) => {
 }
 words(document.querySelector('.lead'))
 
-document.querySelector('.source pre').textContent = transitCode
+$('source').querySelector('pre').textContent = transitCode
 for (const code of document.querySelectorAll('[data-code]')) highlight(code)
 for (const icon of document.querySelectorAll('[data-pixels]')) pixels(icon)
+for (const box of document.querySelectorAll('.fit')) fit(box)
+visualViewport?.addEventListener('resize', () => root.toggleAttribute('data-zoomed', visualViewport.scale > 1.02))
+preview(document.querySelector('.path'), $('source'))
 seen($('packages'), () => packages($('packages')))
 
 // The sections below the opening show the same stars.

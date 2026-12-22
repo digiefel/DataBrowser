@@ -32,7 +32,7 @@ export const WAFER = `<!doctype html>
 <style>
   :root { color-scheme: light dark }
   body { margin: 0; overflow: hidden; background: light-dark(#ffffff, #15161a) }
-  canvas { display: block; width: 100vw; height: 100vh; cursor: grab; touch-action: pan-y }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: grab; touch-action: pan-y pinch-zoom }
 </style>
 
 <canvas id="canvas"></canvas>

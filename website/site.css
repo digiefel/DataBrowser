@@ -472,7 +472,7 @@ body {
 }
 [data-layout='phone'] .stage {
   flex: none;
-  height: clamp(560px, 100svh - 26px, 860px);
+  height: clamp(460px, 80svh, 700px);
 }
 [data-layout='phone'] > .intro {
   grid-template-columns: minmax(0, 1fr);
@@ -486,6 +486,16 @@ body {
 [data-layout='phone'] > .intro .lead {
   font-size: 16px;
   line-height: 1.36;
+}
+[data-layout='phone'] :is(.tile > header, .status, .status small) {
+  height: 20px;
+  min-height: 20px;
+  padding-block: 0;
+  font-size: 11px;
+  line-height: 20px;
+}
+[data-layout='phone'] .tile table {
+  font-size: 12px;
 }
 [data-layout='phone'] .more {
   display: none;
@@ -551,7 +561,7 @@ body {
   position: relative;
   min-height: 0;
   background: var(--ground);
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
@@ -672,7 +682,7 @@ body {
 .split {
   position: absolute;
   z-index: 5;
-  touch-action: none;
+  touch-action: pinch-zoom;
   background: var(--line);
 }
 .split::before {
@@ -700,7 +710,7 @@ body {
   height: 7px;
   margin: -3px;
   background: var(--accent);
-  touch-action: none;
+  touch-action: pinch-zoom;
   cursor: move;
 }
 .corner::before {
@@ -717,7 +727,7 @@ body {
 /* A finger moves a vertical line sideways, and the squares in all directions. On a horizontal line, or at the side of the screen, it scrolls the page. */
 @media (pointer: coarse) {
   .split.x {
-    touch-action: pan-y;
+    touch-action: pan-y pinch-zoom;
   }
   .split.x::before {
     inset: 0 -11px;
@@ -813,8 +823,8 @@ body {
 /* Below the opening, the text stands on the graph paper, and the views of DataBrowser have title bars and squares at their
    corners. The space between two sections separates them. */
 .sheet {
-  --gap: clamp(96px, 13vw, 216px);
-  --side: clamp(16px, 6vw, 96px);
+  --gap: clamp(64px, 13vw, 216px);
+  --side: clamp(14px, 5vw, 96px);
   display: flex;
   flex-direction: column;
   gap: var(--gap);
@@ -1028,11 +1038,6 @@ body {
     stroke-dashoffset: 1;
   }
 }
-@media (max-width: 559px) {
-  #examples .links {
-    display: none;
-  }
-}
 #examples span {
   margin-left: auto;
   padding: 0 14px;
@@ -1054,15 +1059,70 @@ body {
   display: grid;
   gap: 1px;
 }
+/* The least widths at which each line of code fits. */
+#prompt {
+  --fit: 660px;
+}
+#editor {
+  --fit: 940px;
+}
+#packages {
+  --fit: 710px;
+}
+/* While the page is zoomed in, a finger moves it in all directions, also from a plot that a finger otherwise drags in. */
+:root[data-zoomed] * {
+  touch-action: auto !important;
+}
+/* fit.js scales these groups of views. */
+.fit > * {
+  transform-origin: 0 0;
+}
+/* A path in the terminal, and the window that shows the file. */
+.path {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  text-decoration: underline var(--dim) 1px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+.path:hover {
+  text-decoration-color: currentColor;
+}
+.source {
+  position: absolute;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  width: min(620px, 100vw - 24px);
+  overflow: visible;
+  color: inherit;
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 16px 48px rgb(0 0 0 / 0.35);
+}
+.source:not(:popover-open) {
+  display: none;
+}
+.source pre {
+  overflow: auto;
+  padding-block: 10px;
+  font-size: min(11px, 1.75vw);
+  line-height: 1.42;
+  scrollbar-width: thin;
+}
 /* The list, the script, and a plot for each of its two functions, as in a window of DataBrowser. */
 .loop {
   position: relative;
   display: grid;
   gap: 1px;
   grid-template:
-    'stars code one' auto
-    'stars code two' 1fr
-    'stars repl two' auto / 116px minmax(0, 1.12fr) minmax(0, 1fr);
+    'stars code one' 1fr
+    'stars code two' 1fr / 116px minmax(0, 1.12fr) minmax(0, 1fr);
+  --fit: 1240px;
 }
 .loop > :nth-child(1) {
   grid-area: stars;
@@ -1076,25 +1136,21 @@ body {
 .loop > :nth-child(4) {
   grid-area: two;
 }
-.loop > :nth-child(5) {
-  grid-area: repl;
-}
 .loop pre {
   font-size: 13px;
   line-height: 1.75;
 }
 .loop > .pane canvas {
-  flex: 1;
+  flex: 1 1 0px; /* with a basis of 0%, the height of the drawing would count, and the plot would grow */
   height: 0;
-  min-height: 300px;
+  min-height: 250px;
 }
-@media (max-width: 1099px) {
+@media (max-width: 599px) {
   .loop {
     grid-template:
-      'code code' auto
-      'stars one' auto
-      'two two' auto
-      'repl repl' auto / 116px minmax(0, 1fr);
+      'code code code' auto
+      'stars one two' auto / 116px minmax(0, 1fr) minmax(0, 1fr);
+    --fit: 760px;
   }
 }
 .pair {
@@ -1115,7 +1171,7 @@ canvas {
   --faint: light-dark(#b9c0cc, #4d5360);
 }
 .pair canvas {
-  flex: 1;
+  flex: 1 1 0px;
   height: 0;
   min-height: 300px;
 }
@@ -1188,7 +1244,7 @@ canvas {
   text-align: center;
   color: var(--number);
   cursor: ew-resize;
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
   user-select: none;
 }
 .step button {
@@ -1210,46 +1266,35 @@ canvas {
   opacity: 0.35;
   cursor: default;
 }
-/* On a phone, a picture of the application is as large as it needs to be read, and scrolls sideways. */
-@media (max-width: 559px) {
-  .view:not(#examples),
-  #examples > div {
-    overflow-x: auto;
-  }
-  #examples header {
-    flex-wrap: wrap;
+@media (max-width: 599px) {
+  .tabs {
+    font-size: 13px;
   }
   #examples button {
-    flex: 1 0 auto;
-    padding-inline: 12px;
+    height: 32px;
+    padding: 0 2.4vw;
   }
   #examples span {
-    flex: 1 0 100%;
-    padding-block: 7px;
-    border-top: 1px solid var(--line);
+    padding: 0 2vw;
+    font-size: min(11px, 2.6vw);
+    letter-spacing: -0.02em;
+    white-space: nowrap;
   }
-  #examples > div > div {
-    width: 880px;
-  }
-  .view:not(#examples) img {
-    width: 880px;
-    max-width: none;
-  }
-  #editor {
-    direction: rtl; /* starts at the right, where the editor is */
-  }
-  .pane pre {
-    font-size: 12.5px;
+  #examples > p {
+    padding: 10px 12px 12px;
+    font-size: 14px;
+    line-height: 1.55;
   }
 }
 
-/* A window with nine views. The numbers are columns and rows of a grid of 12 columns. */
+/* A window with eight views. The numbers are columns and rows of a grid of 12 columns. */
 .grid {
   position: relative;
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   grid-auto-rows: 56px;
   gap: 1px;
+  --fit: 1180px;
 }
 .grid .stars {
   grid-area: 1 / 1 / 7 / 3;
@@ -1267,47 +1312,41 @@ canvas {
   grid-area: 1 / 10 / 10 / 13;
 }
 .grid .terminal {
-  grid-area: 10 / 1 / 16 / 4;
+  grid-area: 10 / 1 / 15 / 5;
 }
 .grid .page {
-  grid-area: 10 / 4 / 16 / 7;
+  grid-area: 10 / 5 / 15 / 8;
 }
 .grid .script {
-  grid-area: 10 / 7 / 13 / 13;
+  grid-area: 10 / 8 / 15 / 13;
 }
-.grid .source {
-  grid-area: 13 / 7 / 16 / 13;
-}
-@media (max-width: 899px) {
+@media (max-width: 599px) {
   .grid {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    --fit: 760px;
   }
   .grid .stars {
     grid-area: 1 / 1 / 7 / 3;
   }
+  .grid .camera {
+    grid-area: 7 / 1 / 9 / 3;
+  }
   .grid .days {
-    grid-area: 1 / 3 / 7 / 7;
+    grid-area: 1 / 3 / 5 / 13;
   }
   .grid .part {
-    grid-area: 7 / 1 / 12 / 7;
-  }
-  .grid .script {
-    grid-area: 12 / 1 / 15 / 7;
-  }
-  .grid .camera {
-    grid-area: 15 / 1 / 18 / 4;
-  }
-  .grid .rows {
-    grid-area: 15 / 4 / 18 / 7;
+    grid-area: 5 / 3 / 9 / 13;
   }
   .grid .terminal {
-    grid-area: 18 / 1 / 22 / 7;
+    grid-area: 9 / 1 / 14 / 7;
   }
   .grid .page {
-    grid-area: 22 / 1 / 26 / 4;
+    grid-area: 9 / 7 / 14 / 13;
   }
-  .grid .source {
-    grid-area: 22 / 4 / 26 / 7;
+  .grid .script {
+    grid-area: 14 / 1 / 18 / 9;
+  }
+  .grid .rows {
+    grid-area: 14 / 9 / 18 / 13;
   }
 }
 .grid pre {
@@ -1346,11 +1385,6 @@ canvas {
 .grid .names p:hover:not([aria-selected]) {
   background: var(--grid);
 }
-@media (max-width: 559px) {
-  .rows :is(th, td):nth-child(3) {
-    display: none;
-  }
-}
 .camera canvas {
   image-rendering: pixelated;
   object-fit: cover;
@@ -1361,7 +1395,7 @@ canvas {
   flex: 1;
   display: flex;
   cursor: crosshair;
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
 }
 .brush {
   position: absolute;
@@ -1550,8 +1584,13 @@ canvas {
 /* What is planned: a picture made of squares, with a few words under it. */
 .plans {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
-  gap: 40px clamp(24px, 4vw, 56px);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 32px clamp(20px, 4vw, 56px);
+}
+@media (max-width: 899px) {
+  .plans {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .plans svg {
   display: block;
@@ -1566,6 +1605,65 @@ canvas {
   margin-top: 20px;
   background: var(--ground);
   box-shadow: 0 0 12px 12px var(--ground);
+}
+/* On a phone, the text is as small as in the title bars and buttons of an app, and the sections stand closer together. */
+@media (max-width: 599px) {
+  .sheet h2 {
+    font-size: 25px;
+  }
+  :is(.two, .text, .narrow) > p {
+    font-size: 15px;
+    line-height: 1.45;
+  }
+  .wide,
+  .beside {
+    gap: 20px;
+  }
+  .two,
+  .text,
+  .narrow {
+    gap: 10px;
+  }
+  .plans {
+    gap: 26px 20px;
+  }
+  .plans svg {
+    width: 84px;
+  }
+  .plans p {
+    margin-top: 12px;
+    font-size: 14px;
+    line-height: 1.4;
+  }
+  .questions summary {
+    min-height: 46px;
+    padding-block: 8px;
+    font-size: 15.5px;
+  }
+  .questions p {
+    font-size: 14px;
+    padding-bottom: 14px;
+  }
+  .pane.code pre {
+    padding: 12px 10px;
+    font-size: 2.3vw;
+  }
+  .pane .copy {
+    top: 0;
+    right: 0;
+    min-height: 26px;
+    font-size: 12px;
+  }
+  footer {
+    display: grid;
+    grid-template-columns: 2fr 3fr;
+    gap: 18px;
+    padding: 22px clamp(14px, 5vw, 96px);
+    font-size: 13px;
+  }
+  footer a {
+    padding-block: 3px;
+  }
 }
 .github {
   white-space: nowrap;

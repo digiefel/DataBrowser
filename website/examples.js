@@ -3,7 +3,6 @@
 // on the page.
 //
 //     a word with data-at="17 3 41 50" ──▶ the part of the picture 17 % from the left, 3 % from the top, 41 % wide, 50 % high
-import { still } from './pieces.js'
 import { frame } from './frame.js'
 import { DIES, WAFER } from './wafer.js'
 
@@ -76,9 +75,6 @@ export function examples(el) {
     box.className = link.dataset.song ? 'point song' : 'point'
     box.style.cssText = `left:${x}%;top:${y}%;width:${w}%;height:${h}%`
     picture.firstChild.append(box)
-    // On a phone, the picture is wider than the screen.
-    if (picture.scrollWidth > picture.clientWidth)
-      picture.scrollTo({ left: ((x + w / 2) / 100) * picture.scrollWidth - picture.clientWidth / 2, behavior: still.matches ? 'auto' : 'smooth' })
     // The line goes from the word down to the picture, along the top of the picture, and down to the part.
     const at = el.getBoundingClientRect(),
       word = [...link.getClientRects()].at(-1),

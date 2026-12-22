@@ -1,5 +1,7 @@
 // A plot of points on a canvas, with the axes of a Makie figure. The plots below the opening use it, because they are small and
 // stand still between two clicks.
+import { scaleOf } from './fit.js'
+
 const PAD = { left: 76, right: 18, top: 16, bottom: 54 }
 const ticks = ([a, b], most) => {
   const raw = (b - a) / most,
@@ -106,8 +108,9 @@ export function makePlot(canvas, { x: xs, y: ys, xlabel, ylabel, fill }) {
   }
   plot.at = v => PAD.left + (width() * (v - xs[0])) / (xs[1] - xs[0])
   plot.frame = () => {
-    const r = canvas.getBoundingClientRect()
-    return { left: r.left + PAD.left, right: r.right - PAD.right, top: r.top + PAD.top, bottom: r.bottom - under }
+    const r = canvas.getBoundingClientRect(),
+      s = scaleOf(canvas)
+    return { left: r.left + s * PAD.left, right: r.right - s * PAD.right, top: r.top + s * PAD.top, bottom: r.bottom - s * under }
   }
   plot.value = px => xs[0] + ((xs[1] - xs[0]) * (px - PAD.left)) / width()
   return plot
