@@ -118,7 +118,7 @@ function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractStrin
     _run(writer, _memory_limit_sql(256))
     quoted = _quote_identifier(schema)
     found = only(_execute_on_duckdb_threads(writer,
-        "SELECT count(*) AS n FROM information_schema.tables WHERE table_schema = ? AND table_name = 'written'", (String(schema),))).n
+        "SELECT count(*) AS n FROM information_schema.tables WHERE table_schema = $(sql_text(schema)) AND table_name = 'written'")).n
     last = found == 0 ? nothing : only(_execute_on_duckdb_threads(writer, "SELECT generation, since, stamp FROM $quoted.written"))
     kept = last !== nothing && last.stamp == stamp ⊻ TABLES_FORMAT && 0 <= last.generation < before
     if kept
@@ -324,9 +324,9 @@ end
     read_tables(f, table::ItemDatabase)
 
 Call `f(run, stage)` with the reader of `table`, in one transaction, so that every query of `f`
-sees the same commit; when `f` throws, nothing that it made stays. `run(sql, parameters=())` runs a
-statement and gives its rows as a named tuple of columns, and `stage(name, columns)` fills a temporary table `name` with `columns`, a
-named tuple of vectors of text or of integers. Temporary tables stay with the reader
+sees the same commit; when `f` throws, nothing that it made stays. `run(sql)` runs a
+statement and gives its rows as a named tuple of columns, and `stage(name, columns)` fills a
+temporary table `name` with `columns`, a named tuple of vectors of text or of integers. Temporary tables stay with the reader
 until a later call replaces them, so a later call of `f` can read what an earlier one made.
 """
 function read_tables(f, table::ItemDatabase)
@@ -336,8 +336,8 @@ function read_tables(f, table::ItemDatabase)
         isopen(connection) || error("The tables of the items are closed, as their workspace is")
         ## Close each result at once: until then DuckDB keeps the memory of its statement, which counts
         ## towards the memory limit of the next ones.
-        function run(sql, parameters=())
-            result = _execute_on_duckdb_threads(connection, sql, parameters)
+        function run(sql)
+            result = _execute_on_duckdb_threads(connection, sql)
             try
                 return Tables.columntable(result)
             finally

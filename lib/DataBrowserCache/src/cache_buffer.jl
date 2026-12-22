@@ -18,6 +18,9 @@ function _quote_identifier(identifier::AbstractString)::String
     return "\"" * replace(String(identifier), "\"" => "\"\"") * "\""
 end
 
+"""`text` as a value in a SQL statement: in single quotes, with each quote inside it doubled."""
+sql_text(text::AbstractString)::String = "'" * replace(text, "'" => "''") * "'"
+
 """The DuckDB column type storing Julia element type `T`, or `nothing` when none does."""
 function _duckdb_sql_type_maybe(T::Type)::Union{Nothing,String}
     candidates = Type[m for m in Base.uniontypes(T) if m !== Nothing && m !== Missing]
@@ -72,7 +75,12 @@ function create_table_sql(
 end
 
 """
-Run a statement with the values `parameters` for its `?` placeholders, and return its rows.
+Run the SQL statement `sql`, which holds its values in its text (see `sql_text`), and return its rows.
+
+DuckDB plans a statement that it gets this way with the values known, so it can choose the blocks of
+rows to read, and collects the rows on all threads. It would plan a prepared statement with `?`
+placeholders a second time for its values, and collect its rows on one thread
+(https://github.com/duckdb/duckdb/issues/29027), so a read would take about twice as long.
 
 DuckDB runs the statement on the calling thread and on its own threads, since each database opens
 with `external_threads = 1`, and the garbage collector may run meanwhile. DuckDB.jl's `execute`
@@ -80,35 +88,23 @@ runs a statement on one Julia task per Julia thread instead. These tasks wait fo
 in a loop, which takes the threads from other work, and the garbage collector waits for the
 statement to end.
 """
-function _execute_on_duckdb_threads(connection::DuckDB.Connection, sql::AbstractString, parameters=())
-    ## TODO(maintenance): uses DuckDB.jl internals (`Stmt`, `bind_parameters`, `QueryResult`).
-    ## A statement that DuckDB cannot prepare fails as one that it cannot run.
-    statement = try
-        DuckDB.Stmt(connection, sql, DuckDB.MaterializedResult)
-    catch failure
-        failure isa DuckDB.QueryException || rethrow()
-        error("DuckDB could not run `$sql`: $(failure.var)")
+function _execute_on_duckdb_threads(connection::DuckDB.Connection, sql::AbstractString)
+    ## TODO(maintenance): uses DuckDB.jl internals (`QueryResult` and the handle of the connection).
+    result = Ref{DuckDB.duckdb_result}()
+    state = @ccall gc_safe=true DuckDB.libduckdb.duckdb_query(
+        connection.handle::DuckDB.duckdb_connection, sql::Cstring,
+        result::Ref{DuckDB.duckdb_result})::DuckDB.duckdb_state
+    if state != DuckDB.DuckDBSuccess
+        message = unsafe_string(DuckDB.duckdb_result_error(result))
+        DuckDB.duckdb_destroy_result(result)
+        error("DuckDB could not run `$sql`: $message")
     end
-    try
-        DuckDB.bind_parameters(statement, parameters)
-        result = Ref{DuckDB.duckdb_result}()
-        state = @ccall gc_safe=true DuckDB.libduckdb.duckdb_execute_prepared(
-            statement.handle::DuckDB.duckdb_prepared_statement,
-            result::Ref{DuckDB.duckdb_result})::DuckDB.duckdb_state
-        if state != DuckDB.DuckDBSuccess
-            message = unsafe_string(DuckDB.duckdb_result_error(result))
-            DuckDB.duckdb_destroy_result(result)
-            error("DuckDB could not run `$sql`: $message")
-        end
-        return DuckDB.QueryResult(result)
-    finally
-        DuckDB._close_stmt(statement)
-    end
+    return DuckDB.QueryResult(result)
 end
 
 """Run a statement that returns no rows, as [`_execute_on_duckdb_threads`](@ref) does."""
-_run(connection::DuckDB.Connection, sql::AbstractString, parameters=())::Nothing =
-    DBInterface.close!(_execute_on_duckdb_threads(connection, sql, parameters))
+_run(connection::DuckDB.Connection, sql::AbstractString)::Nothing =
+    DBInterface.close!(_execute_on_duckdb_threads(connection, sql))
 
 """
 Commit the transaction of `connection`. DuckDB writes the commit to its log on its own threads, a few
@@ -700,14 +696,14 @@ end
 function _read_columns(connection, schema::AbstractString, table::AbstractString)::Columns
     columns = Dict{Symbol,MetadataColumn}()
     for row in _execute_on_duckdb_threads(connection, "SELECT column_name, metadata_name, julia_type, sql_type " *
-            "FROM $(_quote_identifier(schema)).wide_columns WHERE table_name = ?", (String(table),))
+            "FROM $(_quote_identifier(schema)).wide_columns WHERE table_name = $(sql_text(table))")
         name = String(row.julia_type)
         columns[Symbol(String(row.column_name))] =
             MetadataColumn(Symbol(String(row.metadata_name)), name, _named_type(name), String(row.sql_type))
     end
     order = Symbol[]
     for row in _execute_on_duckdb_threads(connection, "SELECT column_name FROM information_schema.columns " *
-            "WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position", (String(schema), String(table)))
+            "WHERE table_schema = $(sql_text(schema)) AND table_name = $(sql_text(table)) ORDER BY ordinal_position")
         name = Symbol(String(row.column_name))
         haskey(columns, name) && push!(order, name)
     end
@@ -762,9 +758,9 @@ function _add_columns!(connection, table::AbstractString, known::Columns)::Nothi
         quoted = _quote_identifier(String(name))
         _run(connection, "ALTER TABLE $(_quote_identifier(table)) DROP COLUMN IF EXISTS $quoted")
         _run(connection, "ALTER TABLE $(_quote_identifier(table)) ADD COLUMN $quoted $(column.sql)")
-        _run(connection, "DELETE FROM wide_columns WHERE table_name = ? AND column_name = ?", (String(table), String(name)))
-        _run(connection, "INSERT INTO wide_columns VALUES (?, ?, ?, ?, ?)",
-            (String(table), String(name), String(column.metadata), column.name, column.sql))
+        _run(connection, "DELETE FROM wide_columns WHERE table_name = $(sql_text(table)) AND column_name = $(sql_text(String(name)))")
+        listed = map(sql_text, (table, String(name), String(column.metadata), column.name, column.sql))
+        _run(connection, "INSERT INTO wide_columns VALUES ($(join(listed, ", ")))")
     end
     return nothing
 end
@@ -917,15 +913,15 @@ function column_sql(store::WideRowStore, name::Symbol, T::Type)::Union{Nothing,S
     return column === nothing ? nothing : found.columns[column].sql
 end
 
-# The rows of the table, or with `condition`, a SQL `WHERE` clause with the `parameters` it takes,
-# only the rows that it selects; `wanted` then selects the same keys among the rows not written yet.
-function Base.read(store::WideRowStore{K}, condition::String="", parameters=(); wanted=Returns(true))::Dict{K,Dict{Symbol,Any}} where {K}
+# The rows of the table, or with `condition`, a SQL `WHERE` clause, only the rows that it selects;
+# `wanted` then selects the same keys among the rows not written yet.
+function Base.read(store::WideRowStore{K}, condition::String=""; wanted=Returns(true))::Dict{K,Dict{Symbol,Any}} where {K}
     return _read_consistent(store, wanted) do connection
         known = @atomic store.columns
         ## Columns not written yet are only in `queued` and `writing`.
         stored = Columns(known.columns, known.typed, setdiff(known.order, known.pending), Symbol[])
         table = _columns(_execute_on_duckdb_threads(
-            connection, "SELECT * FROM $(store.table.quoted) $condition", parameters))
+            connection, "SELECT * FROM $(store.table.quoted) $condition"))
         keys = K[convert(K, key) for key in zip((table[column] for column in store.table.key_columns)...)]
         return Dict{K,Dict{Symbol,Any}}(zip(keys, isempty(keys) ? Dict{Symbol,Any}[] : _metadata(table, length(keys), stored)))
     end
@@ -1282,15 +1278,13 @@ const StoredKey = Tuple{String,UInt64}
 const READ_BATCH_IDS = 1_000
 
 """
-Keys of one type that one query selects: the SQL `WHERE` clause `condition` takes the type and the
-revisions as its `parameters`. Called with a key, a `KeyBatch` says whether it selects that key, as
-the `wanted` argument of a read of a `RowStore` or a `WideRowStore` expects.
+Keys of one type that one query selects, with the SQL `WHERE` clause `condition`. Called with a key,
+a `KeyBatch` says whether it selects that key, as the `wanted` argument of a read of a `RowStore` or a `WideRowStore` expects.
 """
 struct KeyBatch
     type::String
     revisions::Set{UInt64}
     condition::String
-    parameters::Vector{Any}
 end
 
 (batch::KeyBatch)(key::Tuple)::Bool = key[1] == batch.type && key[2] in batch.revisions
@@ -1299,7 +1293,7 @@ end
     key_batches(keys) -> Vector{KeyBatch}
 
 The batches that select `keys`, one for each type and at most `READ_BATCH_IDS` revisions, so that a
-read of many keys makes few queries, each with a bounded list of parameters.
+read of many keys makes few queries, each with a bounded list of revisions.
 """
 function key_batches(keys::AbstractVector{StoredKey})::Vector{KeyBatch}
     by_type = Dict{String,Set{UInt64}}()
@@ -1308,8 +1302,8 @@ function key_batches(keys::AbstractVector{StoredKey})::Vector{KeyBatch}
     end
     batches = KeyBatch[]
     for (type, revisions) in by_type, batch in Iterators.partition(collect(revisions), READ_BATCH_IDS)
-        condition = "WHERE type = ? AND revision IN (" * join(fill("?", length(batch)), ", ") * ")"
-        push!(batches, KeyBatch(type, Set(batch), condition, Any[type; batch]))
+        condition = "WHERE type = $(sql_text(type)) AND revision IN ($(join(batch, ", ")))"
+        push!(batches, KeyBatch(type, Set(batch), condition))
     end
     return batches
 end
@@ -1597,7 +1591,7 @@ function read_locations(store::TabularFamilyStore, keys::AbstractVector{StoredKe
         _require_open(store)
         for batch in key_batches(keys)
             for row in _execute_on_duckdb_threads(connection,
-                    "SELECT revision, storage_id, seq, container, rows FROM item_data $(batch.condition)", batch.parameters)
+                    "SELECT revision, storage_id, seq, container, rows FROM item_data $(batch.condition)")
                 push!(found, ((batch.type, UInt64(row.revision)), (UInt16(row.storage_id), UInt32(row.seq)), String(row.container), Int(row.rows)))
             end
         end
@@ -1771,12 +1765,12 @@ function _rows!(rows::Dict{K,R}, table::NamedTuple, key_columns::Tuple)::Nothing
     return nothing
 end
 
-# The rows of the table, or with `condition`, a SQL `WHERE` clause with the `parameters` it takes,
-# only the rows that it selects; `wanted` then selects the same keys among the rows not written yet.
-function Base.read(store::RowStore{K,R}, condition::String="", parameters=(); wanted=Returns(true))::Dict{K,R} where {K,R}
+# The rows of the table, or with `condition`, a SQL `WHERE` clause, only the rows that it selects;
+# `wanted` then selects the same keys among the rows not written yet.
+function Base.read(store::RowStore{K,R}, condition::String=""; wanted=Returns(true))::Dict{K,R} where {K,R}
     return _read_consistent(store, wanted) do connection
         table = Tables.columntable(_execute_on_duckdb_threads(
-            connection, "SELECT * FROM $(store.table.quoted) $condition", parameters))
+            connection, "SELECT * FROM $(store.table.quoted) $condition"))
         rows = Dict{K,R}()
         _rows!(rows, table, store.table.key_columns)
         return rows
@@ -1881,13 +1875,12 @@ function _read_direct(store::TabularFamilyStore, table::String, rows::Dict{UInt3
     columns = Dict{UInt32,Vector{AbstractVector}}(
         seq => AbstractVector[Vector{T}(undef, count) for T in element_types] for (seq, count) in rows)
     selected = join([MB_SEQ_COLUMN; MB_ROW_COLUMN; _quote_identifier.(names)], ", ")
-    placeholders = join(fill("?", length(seqs)), ", ")
     runs = Run[]
     complete = _with_reader(store.writer) do connection
         ## The file may have closed since the read started.
         _require_open(store)
         result = _execute_on_duckdb_threads(connection,
-            "SELECT $selected FROM $table WHERE $MB_SEQ_COLUMN IN ($placeholders)", seqs)
+            "SELECT $selected FROM $table WHERE $MB_SEQ_COLUMN IN ($(join(seqs, ", ")))")
         try
             while (chunk = DuckDB.nextDataChunk(result)) !== missing
                 try
@@ -1923,14 +1916,13 @@ Julia columns, which handles every column type and missing values.
 function _read_converted(store::TabularFamilyStore, table::String, rows::Dict{UInt32,Int})
     seqs = collect(keys(rows))
     seq_name, row_name = Symbol(MB_SEQ_COLUMN), Symbol(MB_ROW_COLUMN)
-    placeholders = join(fill("?", length(seqs)), ", ")
     ## One materialized query, which DuckDB runs on all threads. Its rows come in no order; each
     ## value goes to its place from the seq and row columns.
     result = _with_reader(store.writer) do connection
         ## The file may have closed since the read started.
         _require_open(store)
         Tables.columntable(_execute_on_duckdb_threads(connection,
-            "SELECT * FROM $table WHERE $MB_SEQ_COLUMN IN ($placeholders)", seqs))
+            "SELECT * FROM $table WHERE $MB_SEQ_COLUMN IN ($(join(seqs, ", ")))"))
     end
     data_names = Tuple(name for name in keys(result) if name ∉ (seq_name, row_name))
     seq_column, row_column = result[seq_name], result[row_name]
@@ -2128,9 +2120,8 @@ function _flush_to_db!(
             table = _quote_identifier(_payload_table_name(storage_id))
             _run(store.writer.connection, "CREATE TABLE IF NOT EXISTS $table (" *
                 "$MB_SEQ_COLUMN UINTEGER, $MB_ROW_COLUMN UBIGINT, $definitions)")
-            _run(store.writer.connection,
-                "INSERT INTO payload_schemas VALUES (?, ?, ?) ON CONFLICT (storage_id) DO NOTHING",
-                (storage_id, collect(columns), collect(types)))
+            _run(store.writer.connection, "INSERT INTO payload_schemas VALUES ($storage_id, " *
+                "[$(join(sql_text.(columns), ", "))], [$(join(sql_text.(types), ", "))]) ON CONFLICT (storage_id) DO NOTHING")
         end
     end
     isempty(groups) && return nothing

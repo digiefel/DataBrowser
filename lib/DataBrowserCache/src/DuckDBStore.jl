@@ -427,9 +427,6 @@ function open_duckdb_store(path::String)
     ## (see `_execute_on_duckdb_threads`).
     _run(serialized, "SET external_threads = 1")
     _run(serialized, "SET threads = $(Sys.CPU_THREADS)")
-    ## DuckDB collects the rows of a query on one thread when it has to keep their order. Each row of
-    ## a table says where it belongs, so the reads need no order and use all threads.
-    _run(serialized, "SET preserve_insertion_order = false")
     ## The buffer of the pages that DuckDB read has the limit of the cache: without it, DuckDB keeps
     ## them up to most of the memory of the computer.
     _run(serialized, _memory_limit_sql(CACHE_MEMORY_LIMIT_MIB[]))
@@ -502,15 +499,15 @@ function learn!(store::DuckDBStore, keys::AbstractVector{StoredKey})::Nothing
     _with_reader(store.writer) do lookup
         _require_open(store.tables)
         for batch in key_batches(unknown)
-            (; type, condition, parameters) = batch
-            for row in _execute_on_duckdb_threads(lookup, "SELECT revision FROM stored_item_types $condition", parameters)
+            (; type, condition) = batch
+            for row in _execute_on_duckdb_threads(lookup, "SELECT revision FROM stored_item_types $condition")
                 push!(items, (type, UInt64(row.revision)))
             end
-            for row in _execute_on_duckdb_threads(lookup, "SELECT revision FROM stored_values $condition", parameters)
+            for row in _execute_on_duckdb_threads(lookup, "SELECT revision FROM stored_values $condition")
                 push!(serialized, (type, UInt64(row.revision)))
             end
             for row in _execute_on_duckdb_threads(lookup,
-                    "SELECT revision, count(*) AS parts FROM stored_value_parts $condition GROUP BY revision", parameters)
+                    "SELECT revision, count(*) AS parts FROM stored_value_parts $condition GROUP BY revision")
                 parts[(type, UInt64(row.revision))] = Int(row.parts)
             end
         end
@@ -658,8 +655,8 @@ function _read_values(store::DuckDBStore, @nospecialize(T::Type), keys::Abstract
     ## What the store knew of each key when the read started.
     known_keys = Dict(stored[position] => held(store, stored[position]) for position in remaining)
     for batch in key_batches([stored[position] for position in remaining if known_keys[stored[position]].item])
-        merge!(shells, read(store.shell_rows, batch.condition, batch.parameters; wanted=batch))
-        merge!(metadata, read(store.metadata_rows, batch.condition, batch.parameters; wanted=batch))
+        merge!(shells, read(store.shell_rows, batch.condition; wanted=batch))
+        merge!(metadata, read(store.metadata_rows, batch.condition; wanted=batch))
     end
     ## The positions of the rest by the layout of their values. An item without its shell was
     ## deleted meanwhile.
@@ -737,7 +734,7 @@ function _read_serialized(store::DuckDBStore, keys::Vector{StoredKey}, ::Dict{St
         _require_open(store.serialized_rows)
         for batch in key_batches(written)
             for row in _execute_on_duckdb_threads(connection,
-                    "SELECT revision, value FROM stored_values $(batch.condition)", batch.parameters)
+                    "SELECT revision, value FROM stored_values $(batch.condition)")
                 bytes[(batch.type, UInt64(row.revision))] = row.value
             end
         end
@@ -754,7 +751,7 @@ function _read_parts(store::DuckDBStore, keys::Vector{StoredKey}, known_keys::Di
     found = Dict{StoredKey,Any}()
     rows = Dict{PartKey,Dict{Symbol,Any}}()
     for batch in key_batches(keys)
-        merge!(rows, read(store.part_rows, batch.condition, batch.parameters; wanted=batch))
+        merge!(rows, read(store.part_rows, batch.condition; wanted=batch))
     end
     for key in keys
         parts = [get(rows, (key..., UInt32(part)), nothing) for part in 1:known_keys[key].layout.parts]
