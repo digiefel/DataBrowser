@@ -220,12 +220,16 @@ end
         while !(lines().id == ["samples", "run", "a", "b"] && all(==("CURRENT"), lines().readiness))
             take!(revisions)
         end
-        close(subscription)
         before = lines()
         put!(source.batches, API.SourceChanges(TreeFile[]; complete=true))
         W.wait_workspace_idle!(workspace; timeout=20)
         @test lines() == before
+        # The task of the source takes the batch from the channel later, and until then the workspace is idle.
         put!(source.batches, API.SourceChanges(TreeFile.(["c"])))
+        while !("c" in lines().id)
+            take!(revisions)
+        end
+        close(subscription)
         W.wait_workspace_idle!(workspace; timeout=20)
         @test lines().id == ["samples", "run", "a", "b", "c"]
         @test lines().expanded == [true, true, false, false, false]
