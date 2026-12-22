@@ -35,6 +35,13 @@ end
     end
 end
 
+@testitem "a project keeps the folder that its script gives" setup=[RecipeTests] begin
+    mktempdir() do folder
+        @test DataBrowserAPI.project_folder(define_project("own folder"; sources=[], folder)) == folder
+    end
+    @test DataBrowserAPI.project_folder(define_project("default folder"; sources=[])) == dirname(Base.active_project())
+end
+
 @testitem "registered callbacks implement the type API" setup=[RecipeTests] begin
     project = define_project("recipe"; sources=[])
     register_item!(project, :trace;

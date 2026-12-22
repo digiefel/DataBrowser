@@ -31,7 +31,7 @@ function Base.show(io::IO, ::MIME"text/plain", project::Project)
 end
 
 """
-    define_project(name; sources, description="", config=ProjectConfig()) -> project
+    define_project(name; sources, description="", folder, config=ProjectConfig()) -> project
 
 Create the project `name`, which reads its source items from `sources`. Each of them is the path of
 a folder, or any other source, such as a [`DirectorySource`](@ref DataBrowserSources.DirectorySource)
@@ -44,9 +44,10 @@ register_item!(project, :trace; read=read_trace)
 workspace = open_workspace(project)
 ```
 
-The saved data of the project stays in the folder of the Julia environment that is active when the
-project is defined, whichever environment is active later. Each project of that folder has a name of
-its own.
+The project has a `folder`, which holds its saved data, and the files that change how a client draws
+its views, in the folder `mods` in it. A script that brings such files gives its own folder, with
+`folder=@__DIR__`. The default is the folder of the Julia environment that is active when the project
+is defined, whichever environment is active later. Each project of a folder has a name of its own.
 
 The values of the project are kept there in the file `<name>.values.duckdb`, so they stay available
 when the workspace opens again. An item that `read` gives is not kept, unless the `process` or `analyze` of an `eager`
@@ -62,14 +63,13 @@ function that registers and then calls these methods itself needs `@invokelatest
 method defined while the function runs.
 """
 function define_project(name::AbstractString; sources::AbstractVector, description::AbstractString="",
-        config::ProjectConfig=ProjectConfig())::Project
+        folder::AbstractString=dirname(Base.active_project()), config::ProjectConfig=ProjectConfig())::Project
     (isempty(name) || occursin(r"[/\\\0]", name)) &&
         throw(ArgumentError("The name of a project is part of the name of its file of values, so it cannot be $(repr(name))"))
-    folder = dirname(Base.active_project())
     return Project{Symbol(name)}(
         String(name),
         String(description),
-        folder,
+        abspath(folder),
         AbstractDataSource[source isa AbstractString ? DirectorySource(source) : source for source in sources],
         ItemRecipe[],
         CollectionRecipe[],

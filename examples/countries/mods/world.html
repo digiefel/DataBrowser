@@ -1,0 +1,140 @@
+<!doctype html>
+<!-- The page that draws the view type `World` of countries.jl: one disk for each country. It reaches the
+     workspace through `databrowser`, which DataBrowserLive adds: it reads the output of the view, keeps
+     the year in the state of the view, and selects the country that the user clicks on. -->
+<meta name="databrowser-view" content="World" />
+<style>
+  :root { color-scheme: light dark; --Africa: #e4572e; --Americas: #2e9e5b; --Asia: #d9a300; --Europe: #3b6fd4; --Oceania: #9b51c9; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; font: 13px system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 10px; padding: 8px 12px; }
+  button { font: inherit; width: 64px; padding: 4px 0; }
+  input { flex: 1; min-width: 60px; max-width: 320px; }
+  .continent::before { content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 4px; border-radius: 50%; background: var(--color); }
+  svg { flex: 1; min-height: 0; }
+  text { fill: currentColor; font-size: 12px; }
+  .grid { stroke: currentColor; opacity: 0.12; }
+  .year { font-size: 110px; font-weight: 700; opacity: 0.1; text-anchor: middle; }
+  circle { fill-opacity: 0.6; stroke: Canvas; cursor: pointer; }
+  circle.selected { fill-opacity: 1; stroke: currentColor; stroke-width: 2; }
+  .name { font-weight: 600; pointer-events: none; }
+</style>
+<header>
+  <button id="play">Play</button>
+  <input id="slider" type="range" min="1952" max="2007" step="any" aria-label="Year" />
+  <span id="legend" style="display: flex; flex-wrap: wrap; gap: 4px 12px"></span>
+</header>
+<svg id="map"></svg>
+<script>
+  const { view, read, write, subscribe } = databrowser
+  const FIRST = 1952, LAST = 2007, STEP = 5
+  const map = document.getElementById('map'), slider = document.getElementById('slider'), play = document.getElementById('play')
+  let countries = []     // one entry for each country, with its table and its disk
+  let selected = []      // the ids of the selected countries
+  let year = FIRST       // the year on the screen, which passes between two years of the data as the page plays
+  let playing = false
+
+  const add = (name, attributes, text = '') => {
+    const element = map.appendChild(document.createElementNS('http://www.w3.org/2000/svg', name))
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value)
+    element.textContent = text
+    return element
+  }
+
+  // The place of an income, on a logarithmic scale, and of a life expectancy, in pixels.
+  const x = income => 45 + (map.clientWidth - 65) * Math.log(income / 230) / Math.log(120000 / 230)
+  const y = age => map.clientHeight - 38 - (map.clientHeight - 48) * (age - 22) / (85 - 22)
+
+  // Build the axes and one disk for each country, the largest countries first so that the small ones
+  // stay on top.
+  function build() {
+    map.replaceChildren()
+    for (const income of [500, 1000, 5000, 10000, 50000]) {
+      add('line', { class: 'grid', x1: x(income), x2: x(income), y1: y(85), y2: y(22) })
+      add('text', { x: x(income), y: y(22) + 15, 'text-anchor': 'middle' }, income.toLocaleString('en'))
+    }
+    for (const age of [30, 40, 50, 60, 70, 80]) {
+      add('line', { class: 'grid', x1: x(230), x2: x(120000), y1: y(age), y2: y(age) })
+      add('text', { x: x(230) - 6, y: y(age) + 4, 'text-anchor': 'end' }, age)
+    }
+    add('text', { x: x(120000), y: y(22) + 31, 'text-anchor': 'end' }, 'Income per person and year (dollars)')
+    add('text', { x: x(230) + 6, y: y(85) + 10 }, 'Life expectancy (years)')
+    build.year = add('text', { class: 'year', x: map.clientWidth / 2, y: map.clientHeight / 2 + 30 })
+    for (const country of countries) {
+      country.disk = add('circle', { fill: `var(--${country.continent})` })
+      country.disk.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'title')).textContent = country.name
+      country.disk.onclick = event => write(view.outputs.selection, !event.shiftKey ? [country.id] :
+        selected.includes(country.id) ? selected.filter(id => id !== country.id) : [...selected, country.id])
+    }
+    for (const country of countries) country.text = add('text', { class: 'name' }, country.name)
+    draw()
+  }
+
+  // Move each disk to its place in `year`. Between two years of the data, the disk moves in a line.
+  function draw() {
+    if (!countries.length) return
+    const before = Math.min(Math.floor((year - FIRST) / STEP), (LAST - FIRST) / STEP - 1)
+    const part = (year - FIRST) / STEP - before
+    const between = values => values[before] + part * (values[before + 1] - values[before])
+    for (const { id, disk, text, income, age, people } of countries) {
+      const place = { cx: x(between(income)), cy: y(between(age)), r: 2 + Math.sqrt(between(people)) / 900 }
+      for (const key in place) disk.setAttribute(key, place[key])
+      disk.classList.toggle('selected', selected.includes(id))
+      text.setAttribute('x', place.cx + place.r + 4)
+      text.setAttribute('y', place.cy + 4)
+      text.style.display = selected.includes(id) ? '' : 'none'
+    }
+    build.year.textContent = nearest()
+    slider.value = year
+  }
+
+  // The year of the data that is nearest to the one on the screen, and which the view keeps.
+  const nearest = () => FIRST + STEP * Math.round((year - FIRST) / STEP)
+  let kept = FIRST
+  function show(next) {
+    year = next
+    draw()
+    if (nearest() !== kept) write(view.state.year, kept = nearest())
+  }
+
+  play.onclick = () => {
+    playing = !playing
+    play.textContent = playing ? 'Pause' : 'Play'
+    if (playing && year >= LAST) show(FIRST)
+    let last = performance.now()
+    requestAnimationFrame(function step(now) {
+      if (!playing) return
+      show(Math.min(year + (now - last) / 200, LAST))      // five years in one second
+      last = now
+      year < LAST ? requestAnimationFrame(step) : play.click()
+    })
+  }
+  slider.oninput = () => show(Number(slider.value))
+
+  // Read the table `countries` of the output, whose rows go through the years of one country after the
+  // other. It is the same for every year, so this runs once.
+  const table = `view/${view.id}/output/countries`
+  subscribe(table, async () => {
+    const found = new Map()
+    for (const row of (await read(table)).table) {
+      if (!found.has(row.id)) found.set(row.id, { id: row.id, name: row.country, continent: row.continent, income: [], age: [], people: [] })
+      const country = found.get(row.id)
+      country.income.push(row.income), country.age.push(row.life_expectancy), country.people.push(Number(row.population))
+    }
+    countries = [...found.values()].sort((a, b) => b.people.at(-1) - a.people.at(-1))
+    document.getElementById('legend').innerHTML = [...new Set(countries.map(country => country.continent))].sort()
+      .map(name => `<span class="continent" style="--color: var(--${name})">${name}</span>`).join('')
+    build()
+  })
+  // Another window of the view, or a script, can also change the year and the selection.
+  subscribe(view.state.year, async () => {
+    const written = Number((await read(view.state.year)).value)
+    if (playing || written === kept) return
+    kept = year = written
+    draw()
+  })
+  subscribe(view.outputs.selection, async () => {
+    selected = Array.from((await read(view.outputs.selection)).values ?? [], String)
+    draw()
+  })
+  addEventListener('resize', () => countries.length && build())
+</script>
