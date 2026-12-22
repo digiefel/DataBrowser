@@ -53,10 +53,8 @@ struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) world_pos: vec3<f32>,
-    @location(2) color: vec4<f32>,
+    @location(2) @interpolate(flat) color: u32,
     @location(3) @interpolate(flat) instance_id: u32,
-    @location(4) clip_d0: vec4<f32>,
-    @location(5) clip_d1: vec4<f32>,
 };
 
 struct OitOut {
@@ -112,26 +110,18 @@ fn vs_main(in: VsIn, @builtin(instance_index) iid: u32) -> VsOut {
     out.world_pos = pos_world.xyz / pos_world.w;
     out.instance_id = iid;
 
+    var color = u.uniform_color;
     if (u.color_mode == 1u) {
-        out.color = colors[iid];
+        color = colors[iid];
     } else if (u.color_mode == 2u) {
-        out.color = eval_cmap(scalar_colors[iid]);
-    } else {
-        out.color = u.uniform_color;
+        color = eval_cmap(scalar_colors[iid]);
+    }
+    out.color = pack4x8unorm(color);
+    // A marker without a colour, such as one for a missing value, goes outside the picture.
+    if (color.a <= 0.0) {
+        out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
 
-    var cd0 = vec4<f32>(1.0);
-    var cd1 = vec4<f32>(1.0);
-    if (u.num_clip_planes > 0u) { cd0.x = dot(pos_world.xyz, u.clip_planes[0].xyz) - u.clip_planes[0].w; }
-    if (u.num_clip_planes > 1u) { cd0.y = dot(pos_world.xyz, u.clip_planes[1].xyz) - u.clip_planes[1].w; }
-    if (u.num_clip_planes > 2u) { cd0.z = dot(pos_world.xyz, u.clip_planes[2].xyz) - u.clip_planes[2].w; }
-    if (u.num_clip_planes > 3u) { cd0.w = dot(pos_world.xyz, u.clip_planes[3].xyz) - u.clip_planes[3].w; }
-    if (u.num_clip_planes > 4u) { cd1.x = dot(pos_world.xyz, u.clip_planes[4].xyz) - u.clip_planes[4].w; }
-    if (u.num_clip_planes > 5u) { cd1.y = dot(pos_world.xyz, u.clip_planes[5].xyz) - u.clip_planes[5].w; }
-    if (u.num_clip_planes > 6u) { cd1.z = dot(pos_world.xyz, u.clip_planes[6].xyz) - u.clip_planes[6].w; }
-    if (u.num_clip_planes > 7u) { cd1.w = dot(pos_world.xyz, u.clip_planes[7].xyz) - u.clip_planes[7].w; }
-    out.clip_d0 = cd0;
-    out.clip_d1 = cd1;
     return out;
 }
 
@@ -187,33 +177,38 @@ fn shade_color(base: vec3<f32>, world_pos: vec3<f32>, raw_normal: vec3<f32>) -> 
     return rgb;
 }
 
-fn check_clip(in: VsOut) {
-    if (u.num_clip_planes > 0u) {
-        if (in.clip_d0.x < 0.0 || in.clip_d0.y < 0.0 || in.clip_d0.z < 0.0 || in.clip_d0.w < 0.0 ||
-            in.clip_d1.x < 0.0 || in.clip_d1.y < 0.0 || in.clip_d1.z < 0.0 || in.clip_d1.w < 0.0) {
-            discard;
-        }
+// Leave out the pixel if a clip plane cuts off its point of the mesh. The point comes from `world_pos`,
+// because each value more that a triangle passes to its pixels costs time.
+fn check_clip(world_pos: vec3<f32>) {
+    for (var k = 0u; k < u.num_clip_planes; k++) {
+        if (dot(world_pos, u.clip_planes[k].xyz) < u.clip_planes[k].w) { discard; }
     }
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    check_clip(in);
-    if (in.color.a <= 0.0) {
-        discard;
-    }
-    let rgb = shade_color(in.color.rgb, in.world_pos, in.normal);
-    return vec4<f32>(rgb, in.color.a);
+    check_clip(in.world_pos);
+    let color = unpack4x8unorm(in.color);
+    let rgb = shade_color(color.rgb, in.world_pos, in.normal);
+    return vec4<f32>(rgb, color.a);
+}
+
+// For opaque plots without clip planes. This shader never leaves out a pixel, so the graphics card can
+// find the nearest triangle of each pixel first and shade only that one.
+@fragment
+fn fs_opaque(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(shade_color(unpack4x8unorm(in.color).rgb, in.world_pos, in.normal), 1.0);
 }
 
 @fragment
 fn fs_oit(in: VsOut) -> OitOut {
-    check_clip(in);
-    if (in.color.a <= 0.001) {
+    check_clip(in.world_pos);
+    let color = unpack4x8unorm(in.color);
+    if (color.a <= 0.001) {
         discard;
     }
-    let rgb = shade_color(in.color.rgb, in.world_pos, in.normal);
-    let a = in.color.a;
+    let rgb = shade_color(color.rgb, in.world_pos, in.normal);
+    let a = color.a;
     let z = clamp(in.clip_pos.z, 0.0, 1.0);
     let w = clamp(a * max(1e-2, 3e3 * pow(1.0 - z, 3.0)), 1e-2, 3e3);
     return OitOut(
@@ -224,8 +219,9 @@ fn fs_oit(in: VsOut) -> OitOut {
 
 @fragment
 fn fs_pick(in: VsOut) -> @location(0) vec2<u32> {
-    check_clip(in);
-    if (in.color.a <= 0.1) {
+    check_clip(in.world_pos);
+    let color = unpack4x8unorm(in.color);
+    if (color.a <= 0.1) {
         discard;
     }
     return vec2<u32>(u.object_id, in.instance_id);

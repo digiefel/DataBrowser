@@ -310,6 +310,8 @@ pub enum CachedPlotGpu {
         cmap_nearest: bool,
         bind_group: Option<wgpu::BindGroup>,
         pick_from_uv: bool,
+        /// Whether the mesh hides what is behind it.
+        opaque: bool,
     },
     MeshScatter {
         uniform_buf: wgpu::Buffer,
@@ -325,6 +327,8 @@ pub enum CachedPlotGpu {
         cmap_nearest: bool,
         bind_group: Option<wgpu::BindGroup>,
         instance_count: u32,
+        /// Whether each mesh hides what is behind it.
+        opaque: bool,
     },
     Volume {
         uniform_buf: wgpu::Buffer,
@@ -411,6 +415,19 @@ pub fn opaque_colors(colors: &ColorSource, colormap: Option<&ColormapData>) -> b
         }),
         ColorSource::Texture2D { .. } => false,
     }
+}
+
+/// Whether a mesh hides what is behind it everywhere. The colours of its corners are blended across a triangle,
+/// so a corner without a colour, such as one with a missing value, leaves a hole.
+fn opaque_mesh(data: &MeshData) -> bool {
+    let holes = match (&data.colors, &data.colormap) {
+        (ColorSource::PerVertexScalar { data }, Some(map)) => {
+            [&map.lowclip, &map.highclip].into_iter().any(|color| color[3] < 1.0)
+                || (map.nan_color[3] < 1.0 && data.as_f32().is_ok_and(|values| values.iter().any(|value| value.is_nan())))
+        }
+        _ => false,
+    };
+    !holes && opaque_colors(&data.colors, data.colormap.as_ref())
 }
 
 pub fn build_lines_gpu(
@@ -898,6 +915,7 @@ pub fn build_mesh_gpu(
         cmap_nearest,
         bind_group: None,
         pick_from_uv,
+        opaque: opaque_mesh(data),
     }
 }
 
@@ -995,6 +1013,7 @@ pub fn build_meshscatter_gpu(
         cmap_nearest,
         bind_group: None,
         instance_count,
+        opaque: opaque_colors(&data.colors, data.colormap.as_ref()),
     }
 }
 
@@ -1288,6 +1307,7 @@ pub fn build_voxels_gpu(
         cmap_nearest: false,
         bind_group: None,
         pick_from_uv: false,
+        opaque: verts.iter().all(|vertex| vertex.color[3] >= 1.0),
     }
 }
 

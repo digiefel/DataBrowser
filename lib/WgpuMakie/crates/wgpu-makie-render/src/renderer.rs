@@ -29,6 +29,8 @@ pub enum RenderError {
 const MSAA_SAMPLES: u32 = 4;
 const SPRITES_WGSL: &str = concat!(include_str!("shaders/samples.wgsl"), include_str!("shaders/sprites.wgsl"));
 const LINES_WGSL: &str = concat!(include_str!("shaders/samples.wgsl"), include_str!("shaders/lines.wgsl"));
+const MESH_WGSL: &str = include_str!("shaders/mesh.wgsl");
+const MESHSCATTER_WGSL: &str = include_str!("shaders/meshscatter.wgsl");
 
 #[derive(Clone)]
 struct PipelinePair {
@@ -55,7 +57,10 @@ pub struct RenderPipelines {
     opaque_sprites: wgpu::RenderPipeline,
     splat: SplatPipelines,
     mesh: PipelinePair,
+    /// Draws meshes whose colours are opaque and that no clip plane cuts. `opaque_meshscatter` does the same for mesh scatter plots.
+    opaque_mesh: wgpu::RenderPipeline,
     meshscatter: PipelinePair,
+    opaque_meshscatter: wgpu::RenderPipeline,
     volume: PipelinePair,
     oit_composite_pipeline: wgpu::RenderPipeline,
     oit_composite_bgl: wgpu::BindGroupLayout,
@@ -68,16 +73,20 @@ impl RenderPipelines {
             create_oit_composite_pipeline(device, color_format);
         let lines = create_lines_pipelines(device, color_format);
         let sprites = create_sprites_pipelines(device, color_format);
+        let mesh = create_mesh_pipelines(device, color_format);
+        let meshscatter = create_meshscatter_pipelines(device, color_format);
         let splat = SplatPipelines::new(device, &sprites.bgl, color_format, MSAA_SAMPLES);
         Self {
             color_format,
-            opaque_lines: create_opaque_pipeline(device, "opaque_lines", LINES_WGSL, &lines.bgl, color_format),
+            opaque_lines: create_opaque_pipeline(device, "opaque_lines", LINES_WGSL, &lines.bgl, color_format, &[]),
             lines,
-            opaque_sprites: create_opaque_pipeline(device, "opaque_sprites", SPRITES_WGSL, &sprites.bgl, color_format),
+            opaque_sprites: create_opaque_pipeline(device, "opaque_sprites", SPRITES_WGSL, &sprites.bgl, color_format, &[]),
             sprites,
             splat,
-            mesh: create_mesh_pipelines(device, color_format),
-            meshscatter: create_meshscatter_pipelines(device, color_format),
+            opaque_mesh: create_opaque_pipeline(device, "opaque_mesh", MESH_WGSL, &mesh.bgl, color_format, &[Some(mesh_vertex_layout())]),
+            mesh,
+            opaque_meshscatter: create_opaque_pipeline(device, "opaque_meshscatter", MESHSCATTER_WGSL, &meshscatter.bgl, color_format, &[Some(meshscatter_vertex_layout())]),
+            meshscatter,
             volume: create_volume_pipelines(device, color_format),
             oit_composite_pipeline,
             oit_composite_bgl,
@@ -833,6 +842,7 @@ impl WgpuRenderer {
                 let Some(rec) = self.cache.plots.get(&pid) else {
                     continue;
                 };
+                let uncut = matches!(mode, RenderMode::Opaque) && entry.payload.clip_planes.is_empty();
                 match &rec.gpu {
                     CachedPlotGpu::Lines {
                         bind_group: Some(bg),
@@ -880,9 +890,10 @@ impl WgpuRenderer {
                         index_buf,
                         index_count,
                         bind_group: Some(bg),
+                        opaque,
                         ..
                     } if *index_count > 0 => {
-                        rpass.set_pipeline(mode.select(&self.pipelines.mesh));
+                        rpass.set_pipeline(if *opaque && uncut { &self.pipelines.opaque_mesh } else { mode.select(&self.pipelines.mesh) });
                         rpass.set_bind_group(0, bg, &[]);
                         rpass.set_vertex_buffer(0, vertex_buf.slice(..));
                         rpass.set_index_buffer(index_buf.slice(..), wgpu::IndexFormat::Uint32);
@@ -894,9 +905,10 @@ impl WgpuRenderer {
                         index_count,
                         bind_group: Some(bg),
                         instance_count,
+                        opaque,
                         ..
                     } if *index_count > 0 && *instance_count > 0 => {
-                        rpass.set_pipeline(mode.select(&self.pipelines.meshscatter));
+                        rpass.set_pipeline(if *opaque && uncut { &self.pipelines.opaque_meshscatter } else { mode.select(&self.pipelines.meshscatter) });
                         rpass.set_bind_group(0, bg, &[]);
                         rpass.set_vertex_buffer(0, vertex_buf.slice(..));
                         rpass.set_index_buffer(index_buf.slice(..), wgpu::IndexFormat::Uint32);
@@ -2518,14 +2530,15 @@ fn create_sprites_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFo
     )
 }
 
-/// The pipeline for opaque markers or lines. The shader says which samples of a pixel they cover, so
-/// nothing is blended and they may be drawn in any order.
+/// The pipeline for opaque plots. Nothing is blended, so the parts of a plot may be drawn in any order. For
+/// markers and lines, which have no vertex buffer, the shader says which samples of a pixel they cover.
 fn create_opaque_pipeline(
     device: &wgpu::Device,
     label: &str,
     wgsl: &str,
     bgl: &wgpu::BindGroupLayout,
     color_format: wgpu::TextureFormat,
+    vertex_layouts: &[Option<wgpu::VertexBufferLayout<'_>>],
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -2539,14 +2552,17 @@ fn create_opaque_pipeline(
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(&layout),
-        vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
+        vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), buffers: vertex_layouts, compilation_options: Default::default() },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_opaque"),
             targets: &[Some(wgpu::ColorTargetState { format: color_format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             compilation_options: Default::default(),
         }),
-        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+        primitive: wgpu::PrimitiveState {
+            topology: if vertex_layouts.is_empty() { wgpu::PrimitiveTopology::TriangleStrip } else { wgpu::PrimitiveTopology::TriangleList },
+            ..Default::default()
+        },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(true),
@@ -2560,6 +2576,15 @@ fn create_opaque_pipeline(
     })
 }
 
+fn mesh_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4, 4 => Float32];
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<MeshVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &ATTRIBUTES,
+    }
+}
+
 fn create_mesh_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> PipelinePair {
     let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("mesh_bgl"),
@@ -2571,47 +2596,25 @@ fn create_mesh_pipelines(device: &wgpu::Device, color_format: wgpu::TextureForma
             bgl_sampler(4, true),
         ],
     });
-    let vbl = wgpu::VertexBufferLayout {
-        array_stride: std::mem::size_of::<MeshVertex>() as u64,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &[
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 0,
-                shader_location: 0,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 12,
-                shader_location: 1,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 24,
-                shader_location: 2,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 32,
-                shader_location: 3,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32,
-                offset: 48,
-                shader_location: 4,
-            },
-        ],
-    };
     build_pair(
         device,
         "mesh",
-        include_str!("shaders/mesh.wgsl"),
+        MESH_WGSL,
         bgl,
         color_format,
-        &[Some(vbl)],
+        &[Some(mesh_vertex_layout())],
         wgpu::PrimitiveTopology::TriangleList,
         None,
     )
+}
+
+fn meshscatter_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<MeshScatterVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &ATTRIBUTES,
+    }
 }
 
 fn create_meshscatter_pipelines(
@@ -2631,34 +2634,13 @@ fn create_meshscatter_pipelines(
             bgl_sampler(7, true),
         ],
     });
-    let vbl = wgpu::VertexBufferLayout {
-        array_stride: std::mem::size_of::<MeshScatterVertex>() as u64,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &[
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 0,
-                shader_location: 0,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 12,
-                shader_location: 1,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 24,
-                shader_location: 2,
-            },
-        ],
-    };
     build_pair(
         device,
         "meshscatter",
-        include_str!("shaders/meshscatter.wgsl"),
+        MESHSCATTER_WGSL,
         bgl,
         color_format,
-        &[Some(vbl)],
+        &[Some(meshscatter_vertex_layout())],
         wgpu::PrimitiveTopology::TriangleList,
         None,
     )

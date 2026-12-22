@@ -10,7 +10,7 @@ mod tests {
     use super::*;
     use glam::Mat4;
     use wgpu_makie_proto::{
-        CameraState, ColorSource, ColormapData, CoordSpace, LightState, LinesData, MeshData,
+        CameraState, ColorSource, ColormapData, CoordSpace, LightState, LinesData, MeshData, MeshScatterData,
         PlotPayload, PointLightState, PrimitiveKind, ScalarOrBuffer, ScatterData, SceneState,
         ServerMessage, TypedBuffer, VolumeData, VoxelsData,
     };
@@ -474,7 +474,7 @@ mod tests {
 
     // Two planes keep the part of the plots with x from 3 to 6, whether transparent or not.
     #[test]
-    fn clip_planes_cut_lines_and_leave_out_markers() {
+    fn clip_planes_cut_lines_and_meshes_and_leave_out_markers() {
         for alpha in [1.0, 0.99] {
             let mut hr = HeadlessRenderer::new().expect("headless wgpu init");
             let mut graph = SceneGraph::default();
@@ -510,7 +510,43 @@ mod tests {
                 f32c_scale: [1.0; 3],
                 colormap: None,
             });
-            for (id, primitive) in [(100, line), (101, markers)] {
+            // A strip of two triangles from x = 1 to x = 9, drawn once as a mesh and once by a mesh scatter plot.
+            let strip = |y: f32| TypedBuffer::from_f32(&[1.0, y - 0.4, 0.0, 9.0, y - 0.4, 0.0, 9.0, y + 0.4, 0.0, 1.0, y + 0.4, 0.0]);
+            let faces = TypedBuffer::from_u32(&[0, 1, 2, 0, 2, 3]);
+            let mesh = PrimitiveKind::Mesh(MeshData {
+                positions: strip(9.0),
+                faces: faces.clone(),
+                normals: None,
+                uvs: None,
+                colors: ColorSource::Uniform { rgba: [0.0, 0.0, 1.0, alpha] },
+                colormap: None,
+                uv_transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                shading: false,
+                diffuse: [1.0; 3],
+                specular: [0.0; 3],
+                shininess: 32.0,
+                backlight: 0.0,
+                interpolate_in_fragment: false,
+            });
+            let meshes = PrimitiveKind::MeshScatter(MeshScatterData {
+                mesh_positions: strip(0.0),
+                mesh_faces: faces,
+                mesh_normals: None,
+                mesh_uvs: None,
+                instance_positions: TypedBuffer::from_f32(&[0.0, 1.0, 0.0]),
+                instance_scales: ScalarOrBuffer::Scalar3([1.0; 3]),
+                instance_rotations: ScalarOrBuffer::Scalar4([0.0, 0.0, 0.0, 1.0]),
+                colors: ColorSource::Uniform { rgba: [0.0, 0.0, 1.0, alpha] },
+                colormap: None,
+                shading: false,
+                diffuse: [1.0; 3],
+                specular: [0.0; 3],
+                shininess: 32.0,
+                backlight: 0.0,
+                transform_marker: false,
+                f32c_scale: [1.0; 3],
+            });
+            for (id, primitive) in [(100, line), (101, markers), (102, mesh), (103, meshes)] {
                 graph.apply(ServerMessage::UpsertPlot {
                     plot: PlotPayload {
                         id,
@@ -534,7 +570,9 @@ mod tests {
             let rgba = hr.render_rgba8(&mut graph, 200, 200).unwrap();
             // The scene shows x and y from 0 to 10, with y upwards.
             let blue = |x: f32, y: f32| rgba[4 * ((200.0 - 20.0 * y) as usize * 200 + (20.0 * x) as usize)] < 64;
-            assert_eq!([1.5, 2.8, 3.2, 4.5, 5.8, 6.2, 8.5].map(|x| blue(x, 7.0)), [false, false, true, true, true, false, false], "the line");
+            for (y, plot) in [(7.0, "the line"), (9.0, "the mesh"), (1.0, "the mesh scatter plot")] {
+                assert_eq!([1.5, 2.8, 3.2, 4.5, 5.8, 6.2, 8.5].map(|x| blue(x, y)), [false, false, true, true, true, false, false], "{plot}");
+            }
             assert_eq!([2.0, 4.5, 8.0].map(|x| blue(x, 3.0)), [false, true, false], "the markers");
         }
     }
