@@ -1,33 +1,33 @@
 # Julia 1.13.5; 4 threads; znver3; Linux/x86_64
-# engine: 2026-12-22T09:47:26.742; commit 068f684
-concurrent_materialize_ms           13.7603
-write_mib_s                         69.4381
-reopen_ms                           42.5413
-read_mib_s                         259.2798
-cached_materialize_ms               11.2092
-process0_exponent_memory             1.0503   limit 1.3
-process0_us_per_item_memory         75.3363   limit 80.0
-process0_bytes_per_item_memory   21833.6684   limit 30000.0
-close_s_memory                       0.9629   limit 5.0
-reopen_exponent_memory               0.2772
-reopen_us_per_item_memory            2.4465
-reopen_bytes_per_item_memory      1412.5422
-process0_exponent_duckdb             1.0163   limit 1.3
-process0_us_per_item_duckdb         91.5729   FAILED: limit 80.0
-process0_bytes_per_item_duckdb   27023.3360   limit 30000.0
-close_s_duckdb                       0.8883   limit 5.0
-reopen_exponent_duckdb               0.2222
-reopen_us_per_item_duckdb            2.6444
-reopen_bytes_per_item_duckdb      1410.4338
-reopen_scan_s                      173.0200
-reopen_open_s                        0.0390   limit 1.0
-reopen_usable_s                      2.0999   FAILED: limit 2.0
-reopen_idle_s                        3.1430
-process100ms_ratio_4t                1.0344   limit 1.2
-process100us_us_per_item_4t         78.2506   limit 80.0
-process100ms_ratio_1t                1.0778   limit 1.2
-process0_memory_bytes_per_item    9022.5459
-open_compile_s                       6.4385
-reopen_compile_s                     3.7130
-benchmark_s                        398.4232
-peak_memory_mib                   8748.0586
+# engine: 2026-12-22T09:47:52.857; commit 068f684
+concurrent_materialize_ms           13.9577
+write_mib_s                         69.1084
+reopen_ms                           40.7549
+read_mib_s                         248.9857
+cached_materialize_ms               10.3873
+process0_exponent_memory             1.0447   limit 1.3
+process0_us_per_item_memory         72.3783   limit 80.0
+process0_bytes_per_item_memory   21910.6654   limit 30000.0
+close_s_memory                       0.9484   limit 5.0
+reopen_exponent_memory               0.3315
+reopen_us_per_item_memory            2.4619
+reopen_bytes_per_item_memory      1411.3546
+process0_exponent_duckdb             1.0290   limit 1.3
+process0_us_per_item_duckdb         91.6318   FAILED: limit 80.0
+process0_bytes_per_item_duckdb   26345.6848   limit 30000.0
+close_s_duckdb                       0.9838   limit 5.0
+reopen_exponent_duckdb               0.2927
+reopen_us_per_item_duckdb            2.3160
+reopen_bytes_per_item_duckdb      1411.2264
+reopen_scan_s                      169.0635
+reopen_open_s                        0.0358   limit 1.0
+reopen_usable_s                      2.0872   FAILED: limit 2.0
+reopen_idle_s                        2.8243
+process100ms_ratio_4t                1.0224   limit 1.2
+process100us_us_per_item_4t         81.5073   FAILED: limit 80.0
+process100ms_ratio_1t                1.0809   limit 1.2
+process0_memory_bytes_per_item    9641.6154
+open_compile_s                       6.5229
+reopen_compile_s                     3.9246
+benchmark_s                        394.8814
+peak_memory_mib                   8434.7812
