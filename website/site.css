@@ -189,12 +189,6 @@ pre em {
   color: var(--text);
 }
 
-/* Graph paper: lines 24 pixels apart. */
-.panes {
-  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-  background-size: 24px 24px;
-}
-
 /* When the page opens, its text comes after its drawings, from the time --words on: the name of the package from left to right,
    the first sentences word by word, and the text of the buttons at the end. opening.js sets --words. */
 :root {
@@ -771,36 +765,98 @@ body {
   }
 }
 
-/* The rest of the page: rows of panes, edge to edge, with the same one-pixel lines between them. The panes of a row share its
-   width, by --w if they have one, and go below each other when the window is too narrow. So a pane can be added or
-   taken out without a change here. */
-.panes {
-  padding: 48px max(var(--side), 50% - 660px) 72px;
-  background-position: 50% -1px;
-  --side: clamp(10px, 6vw, 96px);
-}
-/* Between two groups of rows, the graph paper shows through a gap as high as a title bar. */
-.row {
+/* Below the opening, the text stands on the graph paper, and the views of DataBrowser have title bars and squares at their
+   corners. The space between two sections separates them. */
+.sheet {
+  --gap: clamp(96px, 13vw, 216px);
+  --side: clamp(16px, 6vw, 96px);
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: var(--gap);
+  padding: var(--gap) max(var(--side), 50% - 624px);
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+  background-position: 50% -1px;
 }
-.group + .group {
-  margin-top: 26px;
+/* The graph paper fades out behind the text. */
+.two,
+.text,
+.narrow {
+  isolation: isolate;
 }
-.row.small {
-  --least: 200px;
+:is(.two, .text, .narrow) > :not(.pane) {
+  position: relative;
 }
+:is(.two, .text, .narrow) > :not(.pane)::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: var(--ground);
+  box-shadow: 0 0 20px 20px var(--ground);
+}
+:is(.two, .text, .narrow) > p {
+  font-size: clamp(17px, 1.4vw, 19px);
+  line-height: 1.5;
+}
+/* The three forms of a section. */
+.wide {
+  display: grid;
+  gap: clamp(28px, 3.4vw, 48px);
+}
+.two {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 14px clamp(24px, 6vw, 96px);
+  align-items: end;
+}
+.beside {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+  gap: 28px clamp(28px, 5vw, 72px);
+  align-items: center;
+}
+.beside.flip {
+  grid-template-columns: minmax(0, 7fr) minmax(0, 4fr);
+}
+.beside.flip .text {
+  order: 1;
+}
+.text,
+.narrow {
+  display: grid;
+  gap: 20px;
+}
+.narrow {
+  width: min(100%, 720px);
+  margin-inline: auto;
+}
+.narrow + .narrow {
+  margin-top: calc(var(--gap) / -2.4);
+}
+@media (max-width: 899px) {
+  .two,
+  .beside,
+  .beside.flip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .beside.flip .text {
+    order: 0;
+  }
+}
+
+/* A view of DataBrowser. The squares are at its corners, where the lines meet. */
+.view,
 .pane {
   position: relative;
   background: var(--ground);
-  flex: var(--w, 1) 1 0;
-  min-width: min(100%, var(--least, 290px));
+  box-shadow: 0 0 0 1px var(--line);
+}
+.pane {
   display: flex;
   flex-direction: column;
-  box-shadow: 0 0 0 1px var(--line);
-  margin: 0 1px 1px 0;
 }
-/* The squares at the corners of a pane, where the lines meet. */
+.view::before,
 .pane::before {
   content: '';
   position: absolute;
@@ -814,101 +870,137 @@ body {
     no-repeat 100% 100% / 7px 7px var(--square);
   --square: linear-gradient(var(--accent) 0 0);
 }
-.pane > div {
-  flex: 1;
-  padding: clamp(20px, 2.4vw, 36px);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.pane > div.say {
-  padding-block: clamp(40px, 5.4vw, 84px);
-}
-.pane pre {
-  padding: clamp(16px, 1.8vw, 26px);
-  flex: 1;
-}
-.say p {
-  max-width: 58ch;
-}
-
-.pane .copy {
-  top: 34px;
-}
-.tabs + .copy {
-  top: 40px !important;
-}
-.pane > header.tabs {
-  gap: 0;
-  padding: 0;
-  height: 32px;
-}
-.tabs button {
-  height: 32px;
-  padding: 0 16px;
-  border: 0;
-  border-right: 1px solid var(--line);
-  background: none;
-  color: var(--dim);
-  font-size: 14px;
-  cursor: pointer;
-}
-.tabs button:hover {
-  color: var(--text);
-}
-.tabs button[aria-pressed='true'] {
-  background: var(--ground);
-  color: var(--text);
-  font-weight: 550;
-  box-shadow: 0 1px var(--ground);
-}
-.pane > #project-picture {
-  padding: 0;
-}
-#project-picture img {
+.view img {
   width: 100%;
   height: auto;
 }
-/* On a phone, the picture of the application is as large as it needs to be read, and scrolls sideways. */
+.pane pre {
+  padding: clamp(14px, 1.6vw, 22px);
+}
+.pane .copy {
+  top: 34px;
+}
+.panes {
+  display: grid;
+  gap: 1px;
+}
+.pair {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr);
+  gap: 1px;
+}
+canvas {
+  display: block;
+  width: 100%;
+}
+.pane canvas {
+  height: 300px;
+  --series-1: var(--accent);
+  --series-2: light-dark(#d2570a, #ff9a4d);
+  --series-3: light-dark(#1f8a5b, #4cc38a);
+  --series-4: light-dark(#a83279, #e07bbd);
+  --faint: light-dark(#b9c0cc, #4d5360);
+}
+.pair canvas {
+  flex: 1;
+  height: 0;
+  min-height: 300px;
+}
+.pane .names {
+  height: auto;
+  flex: 1;
+  border: 0;
+  padding-block: 6px;
+  line-height: 24px;
+}
+/* The value in the script that the visitor changes. */
+.step {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  background: var(--selected);
+  border-radius: var(--round);
+}
+.step output {
+  min-width: 2.6em;
+  text-align: center;
+}
+.step button {
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: 17px/1 var(--mono);
+  cursor: pointer;
+  border-radius: var(--round);
+}
+.step button:hover:enabled {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.step button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+/* On a phone, a picture of the application is as large as it needs to be read, and scrolls sideways. */
 @media (max-width: 559px) {
-  #project-picture {
+  .view {
     overflow-x: auto;
   }
-  #project-picture img {
+  .view img {
     width: 880px;
     max-width: none;
   }
-  .pane pre,
-  .slab pre {
+  .pane pre {
     font-size: 12.5px;
   }
-  .pane > div.say {
-    padding-block: 30px;
+}
+
+/* The kinds of views, one tile for each. */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: 228px;
+  gap: 1px;
+}
+.grid .large {
+  grid-area: span 2 / span 2;
+}
+.grid .broad {
+  grid-column: span 2;
+}
+@media (max-width: 899px) {
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+@media (max-width: 559px) {
+  .grid {
+    grid-auto-rows: 180px;
+  }
+  .mini :is(th, td):nth-child(3) {
+    display: none;
+  }
+}
+.transit {
+  flex: 1;
+  position: relative;
+  background:
+    radial-gradient(circle at 78% 46%, #6aa5ff 2.4%, transparent 2.7%),
+    radial-gradient(circle at 50% 50%, #ffa43d 24%, #15161a 24.4%);
+}
+.transit iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
 }
 
 /* ---------- Pieces of the page ---------- */
 
-[hidden] {
-  display: none !important;
-}
-/* A heading on the left and its text on the right. */
-.two {
-  display: grid !important;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-  gap: 14px clamp(24px, 4vw, 64px) !important;
-  align-items: end;
-}
-.two p {
-  font-size: clamp(18px, 1.5vw, 21px);
-  line-height: 1.42;
-  letter-spacing: -0.018em;
-}
-@media (max-width: 799px) {
-  .two {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 /* Questions that open where they are. */
 .questions details {
   border-bottom: 1px solid var(--rule, var(--line));
@@ -962,241 +1054,12 @@ body {
   color: var(--text);
 }
 
-/* The bar stays at the bottom of the window from the end of the first screen on. */
-.bar {
-  position: sticky;
-  bottom: 0;
-  z-index: 15;
-  border-bottom: 0;
-  align-items: center;
-  padding-block: 0;
-  min-height: 28px;
-}
-.bar > * {
-  animation: none !important;
-}
-.bar button {
-  flex: none;
-  border: 0;
-  background: none;
-  color: inherit;
-  padding: 0 2px;
-  min-height: 28px;
-  font-size: 13px;
-  cursor: pointer;
-}
-.bar button:hover {
-  color: var(--text);
-}
-kbd {
-  font: 12px var(--mono);
-  margin-left: 6px;
-}
-@media (pointer: coarse) {
-  kbd {
-    display: none;
-  }
-  .bar,
-  .bar button {
-    min-height: 40px;
-    font-size: 14px;
-  }
-}
-.palette {
-  width: min(560px, 100% - 24px);
-  max-height: min(520px, 76svh);
-  margin: 14svh auto auto;
-  padding: 0;
-  color: var(--text);
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  box-shadow: 0 18px 60px rgb(0 0 0 / 0.3);
-  overflow: hidden;
-}
-.palette[open] {
-  display: flex;
-  flex-direction: column;
-}
-.palette::backdrop {
-  background: rgb(0 0 0 / 0.25);
-}
-.palette input {
-  flex: none;
-  font: 16px var(--sans);
-  color: inherit;
-  background: var(--ground);
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  padding: 13px 14px;
-  outline: 0;
-}
-.palette ul {
-  margin: 0;
-  padding: 4px;
-  list-style: none;
-  overflow-y: auto;
-}
-.palette li {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 16px;
-  padding: 7px 10px;
-  font-size: 15px;
-  cursor: pointer;
-  border-radius: 3px;
-}
-.palette li:hover {
-  background: var(--ground);
-}
-.palette li[aria-selected='true'] {
-  background: var(--selected);
-}
-.palette small {
-  font-size: 13px;
-}
-
-.stack {
-  flex: var(--w, 1) 1 0;
-  min-width: min(100%, 290px);
-  display: flex;
-  flex-direction: column;
-}
-.stack .pane {
-  flex: 0 0 auto;
-}
-.stack .pane:last-child {
-  flex: 1 0 auto;
-}
-.row.tiles {
-  --least: 240px;
-}
-.row.tiles > .pane {
-  flex-basis: 24%;
-}
-@media (max-width: 1100px) {
-  .row.tiles > .pane {
-    flex-basis: 40%;
-  }
-}
-@media (max-width: 559px) {
-  .row.tiles {
-    --least: 150px;
-  }
-}
-
-.runs {
-  justify-content: center;
-  gap: clamp(20px, 2.4vw, 34px) !important;
-}
-.calls {
-  display: grid;
-  grid-template-columns: auto repeat(var(--n), minmax(0, 1fr));
-  gap: clamp(2px, 0.5vw, 6px);
-  align-items: center;
-  font: 13px var(--mono);
-}
-.calls b {
-  font-weight: 400;
-  padding-right: 12px;
-  color: var(--dim);
-}
-.calls button {
-  border: 0;
-  background: none;
-  padding: 0;
-  min-height: 30px;
-  font: inherit;
-  letter-spacing: -0.04em;
-  color: var(--dim);
-  cursor: pointer;
-}
-.calls button:hover,
-.calls [data-first] {
-  color: var(--text);
-}
-.calls button[data-first] {
-  box-shadow: inset 0 -2px var(--accent);
-}
-.calls i {
-  aspect-ratio: 1;
-  cursor: pointer;
-  box-shadow: inset 0 0 0 1px var(--line);
-  transition: background 0.15s;
-}
-.calls .run {
-  background: var(--star);
-  box-shadow: none;
-  animation: breathe 0.5s infinite alternate;
-}
-.calls .done,
-.calls .kept {
-  background: color-mix(in oklab, var(--accent) 62%, var(--ground));
-  box-shadow: none;
-}
-.calls .kept {
-  animation: appear 0.2s var(--wait, 0s) backwards;
-}
-@keyframes breathe {
-  from {
-    opacity: 0.55;
-  }
-}
-.runs .button {
-  min-height: 38px;
-  padding-inline: 14px;
-  font-size: 14.5px;
-  font-weight: 500;
-}
-.runs .state {
-  font-size: 15px;
-  color: var(--dim);
-  min-height: 3em;
-}
-
-.asks {
-  display: flex;
-  flex-direction: column;
-  margin-top: 10px;
-  border-top: 1px solid var(--line);
-}
-.asks button {
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  background: none;
-  text-align: left;
-  padding: 11px 0 11px 18px;
-  min-height: 44px;
-  font-size: 16px;
-  color: var(--dim);
-  cursor: pointer;
-  position: relative;
-}
-.asks button::before {
-  content: '';
-  position: absolute;
-  left: 1px;
-  top: calc(50% - 3px);
-  width: 7px;
-  height: 7px;
-  background: var(--line);
-}
-.asks button:hover,
-.asks [aria-pressed='true'] {
-  color: var(--text);
-}
-.asks [aria-pressed='true']::before {
-  background: var(--accent);
-}
-
 .pane > .mini {
-  flex: none;
-  height: 190px;
+  flex: 1;
+  min-height: 0;
   padding: 14px;
   gap: 0;
   overflow: hidden;
-  border-bottom: 1px solid var(--line);
   font-size: 13.5px;
   line-height: 27px;
   letter-spacing: 0;
@@ -1285,242 +1148,6 @@ kbd {
   stroke-linecap: round;
   opacity: 0.75;
 }
-.under {
-  padding: 12px 14px 16px;
-  font-size: 15px;
-  line-height: 1.4;
-  color: var(--dim);
-}
-.under code {
-  font-size: 13px;
-}
-
-.edit {
-  position: relative;
-  padding: 0 !important;
-  min-height: clamp(420px, 78svh, 760px);
-}
-.edit > pre,
-.edit > textarea {
-  position: absolute;
-  inset: 0;
-  margin: 0;
-  padding: 18px 20px;
-  font: 13px/1.62 var(--mono);
-  letter-spacing: -0.02em;
-  font-variant-ligatures: none;
-  white-space: pre;
-  overflow: auto;
-  tab-size: 2;
-}
-.edit > pre {
-  overflow: hidden;
-}
-.edit > textarea {
-  scrollbar-width: thin;
-  scrollbar-color: var(--line) transparent;
-  width: 100%;
-  height: 100%;
-  border: 0;
-  resize: none;
-  background: none;
-  color: transparent;
-  caret-color: var(--text);
-  outline-offset: -2px;
-}
-.edit > textarea::selection {
-  background: color-mix(in srgb, var(--accent) 30%, transparent);
-}
-#mod-state {
-  color: var(--star);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.mod {
-  padding: 0 !important;
-  gap: 0 !important;
-  display: grid !important;
-  grid-template-columns: 104px minmax(0, 1fr);
-  min-height: 300px;
-}
-.mod .names {
-  border-right: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  padding-block: 4px;
-}
-.mod .names button {
-  flex: 1;
-  border: 0;
-  background: none;
-  text-align: left;
-  padding: 0 12px;
-  min-height: 24px;
-  font-size: 14px;
-  letter-spacing: 0;
-  cursor: pointer;
-}
-.mod .names button:hover {
-  background: var(--panel);
-}
-.mod .names [aria-pressed='true'] {
-  background: var(--selected);
-}
-.mod .frame {
-  position: relative;
-  background:
-    radial-gradient(circle at 78% 46%, #6aa5ff 2.4%, transparent 2.7%),
-    radial-gradient(circle at 50% 50%, #ffa43d 24%, #15161a 24.4%);
-}
-.mod iframe {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  border: 0;
-}
-@media (pointer: coarse) {
-  .mod .names button {
-    min-height: 34px;
-  }
-}
-/* On a narrow screen, the text comes first, then the code, then what it draws. */
-@media (max-width: 760px) {
-  .stack {
-    display: contents;
-  }
-  .stack .pane:first-child {
-    order: -1;
-  }
-  .stack .pane {
-    flex: 1 0 100% !important;
-  }
-  .edit {
-    min-height: 380px;
-  }
-  .mini :is(th, td):nth-child(3) {
-    display: none;
-  }
-}
-
-.folder {
-  padding-inline: 0 !important;
-  justify-content: center;
-  font-size: 15px;
-}
-.folder table {
-  border-collapse: collapse;
-  width: 100%;
-  letter-spacing: 0;
-}
-.folder td {
-  padding: 6px clamp(14px, 1.8vw, 26px);
-  vertical-align: baseline;
-}
-.folder td:first-child {
-  font: 14px var(--mono);
-  letter-spacing: -0.02em;
-  white-space: nowrap;
-  width: 1%;
-}
-.folder td:last-child {
-  color: var(--dim);
-}
-.folder .own td:first-child {
-  color: var(--accent);
-}
-.folder td.in {
-  padding-left: calc(clamp(14px, 1.8vw, 26px) + 26px);
-}
-.folder tr:hover {
-  background: var(--panel);
-}
-@media (max-width: 559px) {
-  .folder td {
-    display: block;
-    padding-block: 5px 0;
-  }
-  .folder td:last-child {
-    padding-bottom: 6px;
-    font-size: 14px;
-  }
-  .folder td:first-child {
-    width: auto;
-  }
-  .folder td:empty {
-    display: none;
-  }
-}
-
-.times {
-  padding: clamp(20px, 2.4vw, 36px);
-  display: flex;
-  flex-direction: column;
-  gap: 22px;
-  justify-content: center;
-  flex: 1;
-}
-.times > div {
-  position: relative;
-  padding-bottom: 20px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 14px;
-}
-.times b {
-  font-size: 30px;
-  font-weight: 550;
-  letter-spacing: -0.04em;
-  font-variant-numeric: tabular-nums;
-}
-.times span {
-  font-size: 16px;
-}
-.times > div::before,
-.times > div::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  height: 12px;
-  width: 100%;
-  background: var(--panel);
-}
-.times > div::after {
-  width: max(4px, calc(var(--t) / var(--full) * 100%));
-  background: var(--accent);
-}
-.times figcaption {
-  font-size: 14px;
-  line-height: 1.5;
-  color: var(--dim);
-  max-width: 70ch;
-}
-
-.pane.plan {
-  padding: clamp(18px, 1.8vw, 26px);
-  gap: 8px;
-}
-.pane.plan > div {
-  flex: none;
-  padding: 0;
-  margin-bottom: 14px;
-}
-.plan svg {
-  width: 128px;
-  max-width: 100%;
-  height: auto;
-  fill: var(--dim);
-}
-.plan .hot {
-  fill: var(--star);
-}
-.pane > .questions {
-  padding-block: clamp(14px, 1.6vw, 24px);
-  gap: 0;
-}
-
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;

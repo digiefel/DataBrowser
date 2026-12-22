@@ -1,7 +1,7 @@
 <!DOCTYPE html>
-<!-- The home page of DataBrowser. The page is made of rows of sections. You can add, move or take out a section without a
-     change elsewhere, because site.css divides the width of a row between its sections. Rows that belong together are in one
-     group, and there is a gap between two groups. The views at the top are in views.js, and their layouts in planets.js.
+<!-- The home page of DataBrowser. Each section has one of three forms, set by its class: `wide` is text above a picture,
+     `beside` is text next to a picture, and `narrow` is a column of text or code. So a section can be added, moved or taken out
+     without a change elsewhere. The views at the top are in views.js, and their layouts in planets.js.
      To see the page on your computer, download the viewer of the live figure once, and start a web server:
        sh website/viewer.sh
        python3 -m http.server --directory website -->
@@ -9,10 +9,10 @@
 <head>
 <meta charset="utf-8">
 <title>DataBrowser</title>
-<meta name="description" content="A working environment for scientific data in Julia: it reads your measurements, runs your code on them in the background, and shows the results in views that you arrange and link.">
+<meta name="description" content="An app for scientific data, written in Julia. Open a folder of measurements, look through them in tables and plots, and analyse them with your own code.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta property="og:title" content="DataBrowser">
-<meta property="og:description" content="A working environment for scientific data in Julia: it reads your measurements, runs your code on them in the background, and shows the results in views that you arrange and link.">
+<meta property="og:description" content="An app for scientific data, written in Julia. Open a folder of measurements, look through them in tables and plots, and analyse them with your own code.">
 <meta property="og:image" content="https://digiefel.github.io/DataBrowser/figs/share.jpg">
 <meta property="og:url" content="https://digiefel.github.io/DataBrowser/">
 <meta name="twitter:card" content="summary_large_image">
@@ -30,189 +30,109 @@
 <main>
   <div class="hero" id="planets">
     <div class="intro"><h1>DataBrowser</h1>
-      <p class="lead">A working environment for scientific data in Julia. <span class="more">It reads your measurements, runs your code on them in the background, and shows the results in views that you arrange and link.</span></p>
+      <p class="lead">DataBrowser is an app for scientific data, written in Julia. <span class="more">Open a folder of measurements, look through them in tables and plots, and analyse them with your own code.</span></p>
       <div class="buttons"><a class="button" href="#install">Install</a><a class="button quiet" href="https://github.com/digiefel/DataBrowser/tree/main/docs">Documentation</a></div></div>
     <div class="stage"><canvas aria-hidden="true"></canvas></div>
     <div class="status"><span></span><small>Drawn by <a href="https://digiefel.github.io/WgpuMakie/">WgpuMakie</a></small></div>
   </div>
   <div class="rest">
-  <div class="panes">
-    <div class="group">
-    <div class="row">
-    <section class="pane" style="--w:5"><div class="say"><h2>Say once how to read your data</h2>
-      <p>A project is a Julia file. For each kind of measurement it says how to find the files, how to read one, how to process its data, and what to compute from it.</p>
-      <p>DataBrowser finds the files and calls your functions, on several threads. With <code>eager = true</code> it goes through every file at once. Without it, only through the files that you select.</p>
-      <p class="dim" id="project-text"></p></div></section>
-    <section class="pane code" style="--w:7"><header class="tabs" data-names="file"></header><button class="copy" type="button">Copy</button><pre id="project-code"></pre></section>
-    </div>
-    <div class="row">
-    <section class="pane"><header class="tabs" data-names="project"></header><div id="project-picture"></div></section>
-    </div>
-    </div>
-    <div class="group" id="b-runs">
-    <div class="row">
-    <section class="pane" style="--w:5"><div class="say"><h2>Change a file, and only its results change</h2>
-      <p>DataBrowser knows which file and which functions each result came from. When you save one of them, it calls again only the functions whose results depend on it.</p>
-      <p class="dim">Here is the project Planets at work: each square is one call, for one star. Click a star while the calls run. Its calls go first, because you are looking at it.</p></div></section>
-    <section class="pane" style="--w:7"><header><b>Calls of your functions</b></header><div class="runs" id="runs"></div></section>
-    </div>
-    </div>
-    <div class="group">
-    <div class="row small">
-    <section class="pane"><div><h3>Select in one view, see it in the others</h3><p class="dim">In each project above, some plots show the items that are selected in the list. Any view can take its items from another one.</p></div></section>
-    <section class="pane"><div><h3>Close it and come back</h3><p class="dim">Results, views and the layout of the windows stay on disk. The project opens again as you left it, without computing everything again.</p></div></section>
-    <section class="pane"><div><h3>Your code can’t freeze the window</h3><p class="dim">The window runs in a process of its own. It answers while Julia compiles, collects garbage, or runs a long function of yours.</p></div></section>
-    </div>
-    <div class="row">
-    <section class="pane" style="--w:5"><div class="say"><h2>The REPL sees what the window sees</h2>
-      <p>The Julia prompt stays free while the window is open. What you do there shows in the window at once, and scripts and coding agents call the same functions.</p>
-      <div class="asks"><button type="button" data-show="ask-workspace" aria-pressed="true">What is in the workspace?</button><button type="button" data-show="ask-sql" aria-pressed="false">Which planets orbit in less than two days?</button><button type="button" data-show="ask-data" aria-pressed="false">What does the data of one star look like?</button><button type="button" data-show="ask-select" aria-pressed="false">Select the stars with a large planet</button><button type="button" data-show="ask-plot" aria-pressed="false">Open a plot in the window</button></div></div></section>
-    <section class="pane code" style="--w:7"><header><b>REPL</b></header>
-<pre id="ask-workspace"><b>julia&gt;</b> workspace
-Workspace · Planets
-  folder:       /home/slartibartfast/planets
-  sources:      stars
-  listed:       true
-  items:        13
-  failures:     0
+  <div class="sheet">
 
-<b>julia&gt;</b> items(workspace)
-13-element Vector{String}:
- "stars"
- "stars/Star 01.csv"
- "stars/Star 02.csv"
- "stars/Star 03.csv"
- ⋮
- "stars/Star 12.csv"</pre>
-<pre id="ask-sql" hidden><b>julia&gt;</b> query(workspace, "SELECT label, period, radius FROM items
-                          WHERE period &lt; 2 ORDER BY radius DESC")
-5×3 DataFrame
-<em> Row │ label    period   radius
-     │ String   Float64  Float64
-─────┼─────────────────────────────</em>
-   1 │ Star 04    1.932  0.124884
-   2 │ Star 06    1.41   0.113622
-   3 │ Star 11    1.52   0.0870645
-   4 │ Star 02    1.624  0.0795602
-   5 │ Star 09    1.772  0.0514883</pre>
-<pre id="ask-data" hidden><b>julia&gt;</b> data(workspace["stars/Star 04.csv"])
-1296×4 DataFrame
-<em>  Row │ time        brightness  flat      phase
-      │ Float64     Float64     Float64   Float64
-──────┼──────────────────────────────────────────────</em>
-    1 │  0.0          0.999605  0.999769  0.993747
-    2 │  0.0208333    1.00043   1.00059   0.00453028
-    3 │  0.0416667    1.00014   1.0003    0.0153136
-  ⋮   │     ⋮           ⋮          ⋮          ⋮
- 1296 │ 26.9792       1.00199   1.00053   0.958119</pre>
-<pre id="ask-select" hidden><b>julia&gt;</b> <b>using</b> DataBrowser.DataBrowserCore: views, select!
+  <section class="wide">
+    <div class="two"><h2>Look through your measurements</h2>
+      <p>Every measurement in the folder appears in a list. Sort, filter or group the list by temperature, sample or any other value you recorded, and select a few measurements to compare them in one plot.</p></div>
+    <div class="view"><img class="light" loading="lazy" src="figs/app-wafer-light.webp" width="3200" height="1900" alt="DataBrowser with a list of 98 chips, a map of the wafer coloured by threshold voltage, and the current curves of the four selected chips"><img class="dark" loading="lazy" src="figs/app-wafer-dark.webp" width="3200" height="1900" alt="DataBrowser with a list of 98 chips, a map of the wafer coloured by threshold voltage, and the current curves of the four selected chips"></div>
+  </section>
 
-<b>julia&gt;</b> large = query(workspace, "SELECT id FROM items WHERE radius > 0.1").id
+  <section class="beside">
+    <div class="text"><h2>Analyse them with your own code</h2>
+      <p>You write a function that reads a file and one that processes its data. DataBrowser runs them on every measurement in the background, and again when you save a change.</p></div>
+    <div class="panes" id="script">
+      <div class="pane"><header><b>planets.jl</b></header>
+<pre><b>function</b> remove_slow_changes(data)
+    days = <span class="step"><button type="button" aria-label="Fewer days">−</button><output>1.0</output><button type="button" aria-label="More days">+</button></span>
+    slow = map(data.time) <b>do</b> t
+        median(data.brightness[abs.(data.time .- t) .&lt; days / 2])
+    <b>end</b>
+    <b>return</b> transform(data, :brightness =&gt; (b -&gt; b ./ slow) =&gt; :flat)
+<b>end</b>
+
+register_item!(project, :star; eager = true,
+    detect  = file -&gt; endswith(file.filename, ".csv"),
+    read    = file -&gt; DataFrame(CSV.File(file.filepath)),
+    process = (data, metadata) -&gt; remove_slow_changes(data),
+)</pre></div>
+      <div class="pane"><header><b>Star 04</b></header><canvas role="img" aria-label="The brightness of Star 04 over 27 days, before and after the function removed the slow changes"></canvas></div>
+    </div>
+  </section>
+
+  <section class="beside flip">
+    <div class="text"><h2>Work from the Julia prompt too</h2>
+      <p>The prompt and the window share the same data and the same selection. Find the stars with a large planet at the prompt, and the plots in the window show them.</p></div>
+    <div class="panes" id="prompt">
+      <div class="pane"><header><b>Julia</b></header>
+<pre><b>julia&gt;</b> <b>using</b> DataBrowser.DataBrowserCore: views, select!
+
+<b>julia&gt;</b> large = query(workspace, "SELECT id FROM items WHERE radius &gt; 0.1").id
 4-element Vector{String}:
  "stars/Star 01.csv"
  "stars/Star 10.csv"
  "stars/Star 06.csv"
  "stars/Star 04.csv"
 
-<b>julia&gt;</b> select!(views(workspace)["tree"], large)   <em># the list and its plots follow</em></pre>
-<pre id="ask-plot" hidden><b>julia&gt;</b> <b>using</b> Grafico, Makie, DataBrowser.DataBrowserCore, DataBrowser.DataBrowserPlots
+<b>julia&gt;</b> select!(views(workspace)["tree"], large)</pre></div>
+      <div class="pair"><div class="pane"><header><b>Stars</b></header><div class="mini list names"></div></div>
+      <div class="pane"><header><b>One orbit</b></header><canvas role="img" aria-label="The brightness of the four selected stars over one orbit of their planets"></canvas></div></div>
+    </div>
+  </section>
 
-<b>julia&gt;</b> dip = <b>@plot</b> mapping(:data.phase => "Part of the orbit",
-                           :data.flat => "Brightness") * visual(Scatter);
+  <section class="wide">
+    <div class="two"><h2>Make a plot with the mouse</h2>
+      <p>Choose the columns for the axes and the colour. DataBrowser saves the plot in your project as a few lines of Julia.</p></div>
+    <div class="view"><img loading="lazy" src="figs/editor-layers.webp" width="2160" height="1380" alt="The plot editor beside a plot of two signals over time"></div>
+  </section>
 
-<b>julia&gt;</b> visualize!(workspace, GraficoView(dip; items = "view/tree/selection");
-                  id = "orbit")   <em># it follows the stars selected in the list</em>
-ViewHandle("orbit")</pre></section>
+  <section class="wide">
+    <div class="two"><h2>Tables, images, plots, and your own views</h2>
+      <p>To show data in your own way, write a view with Makie or as an HTML page.</p></div>
+    <div class="grid">
+      <div class="pane large"><header><b>transit.html</b></header><div class="transit" id="transit"></div></div>
+      <div class="pane"><header><b>Plot</b></header><div class="mini"><svg viewBox="-14 -6 328 172" aria-hidden="true"><path class="axes" d="M-8 -2V160H312"/><path class="dots" d="M0 23h0M1 23h0M3 21h0M4 35h0M5 25h0M6 30h0M7 27h0M8 20h0M10 27h0M11 28h0M12 20h0M13 22h0M14 30h0M16 19h0M16 17h0M18 18h0M19 27h0M20 30h0M21 30h0M22 21h0M24 32h0M25 26h0M26 27h0M27 20h0M28 20h0M30 30h0M30 20h0M32 25h0M33 32h0M34 32h0M36 23h0M36 22h0M38 22h0M39 17h0M40 31h0M41 29h0M42 29h0M44 23h0M45 27h0M46 23h0M47 20h0M48 23h0M49 22h0M50 31h0M52 20h0M53 23h0M54 34h0M55 28h0M56 31h0M57 30h0M58 31h0M60 21h0M61 29h0M62 25h0M63 28h0M64 33h0M65 23h0M66 22h0M68 27h0M69 14h0M70 34h0M71 25h0M72 26h0M73 22h0M74 26h0M76 27h0M77 22h0M78 29h0M79 21h0M80 21h0M81 27h0M82 22h0M84 24h0M85 27h0M86 30h0M87 27h0M88 22h0M89 30h0M90 27h0M92 22h0M93 46h0M94 34h0M95 74h0M96 43h0M97 96h0M99 63h0M100 57h0M101 105h0M102 76h0M103 105h0M104 100h0M105 109h0M107 102h0M108 105h0M109 117h0M110 116h0M111 119h0M113 111h0M113 116h0M115 108h0M116 109h0M117 124h0M119 109h0M119 125h0M121 117h0M122 132h0M123 122h0M124 120h0M125 123h0M127 125h0M128 133h0M129 119h0M130 135h0M131 125h0M133 138h0M133 138h0M135 132h0M136 127h0M137 133h0M138 134h0M139 139h0M141 134h0M142 142h0M143 133h0M144 130h0M145 129h0M146 130h0M147 134h0M149 141h0M150 135h0M151 136h0M152 133h0M153 131h0M154 133h0M155 120h0M157 134h0M158 140h0M159 137h0M160 132h0M161 139h0M162 125h0M163 133h0M165 140h0M166 138h0M167 130h0M168 130h0M169 131h0M170 125h0M171 127h0M173 133h0M174 116h0M175 131h0M176 123h0M177 124h0M178 119h0M179 129h0M181 130h0M182 122h0M183 122h0M184 114h0M185 122h0M186 112h0M187 112h0M189 114h0M190 114h0M191 113h0M192 92h0M193 106h0M194 82h0M196 105h0M197 110h0M198 62h0M199 96h0M200 41h0M202 69h0M202 35h0M204 55h0M205 55h0M206 27h0M207 35h0M208 30h0M210 20h0M211 30h0M212 25h0M213 26h0M214 27h0M216 19h0M216 32h0M218 18h0M219 18h0M220 24h0M222 30h0M222 24h0M224 19h0M225 27h0M226 24h0M227 13h0M228 22h0M230 32h0M231 20h0M232 24h0M233 22h0M234 21h0M235 27h0M236 30h0M238 27h0M239 22h0M240 21h0M241 20h0M242 26h0M243 20h0M244 15h0M246 25h0M247 26h0M248 16h0M249 20h0M250 27h0M251 20h0M252 19h0M254 28h0M255 27h0M256 24h0M257 27h0M258 29h0M259 17h0M260 27h0M262 25h0M263 26h0M264 21h0M265 35h0M266 26h0M267 23h0M268 20h0M270 22h0M271 29h0M272 24h0M273 22h0M274 25h0M275 28h0M276 22h0M278 25h0M279 26h0M280 17h0M281 25h0M282 19h0M283 30h0M285 32h0M286 23h0M287 28h0M288 22h0M289 24h0M290 24h0M291 29h0M293 27h0M294 28h0M295 18h0M296 22h0M297 26h0M299 30h0M299 29h0"/></svg></div></div>
+      <div class="pane"><header><b>Image</b></header><div class="mini full"><img class="light" loading="lazy" src="figs/song-light.webp" alt="The spectrogram of a blackbird"><img class="dark" loading="lazy" src="figs/song-dark.webp" alt="The spectrogram of a blackbird"></div></div>
+      <div class="pane"><header><b>Table</b></header><div class="mini"><table><thead><tr><th>time<th>brightness<th>flat</thead><tbody><tr><td>0.000<td>0.99960<td>0.99977<tr><td>0.021<td>1.00043<td>1.00059<tr><td>0.042<td>1.00014<td>1.00030<tr><td>0.062<td>1.00020<td>1.00036</tbody></table></div></div>
+      <div class="pane"><header><b>Tree</b></header><div class="mini list"><p>▾ stars</p><p class="in" aria-selected="true">Star 04</p><p class="in">Star 05</p><p class="in">Star 06</p><p>▸ calibration</p></div></div>
+      <div class="pane broad"><header><b>Code</b></header><div class="mini list code"><p><i>5</i>register_item!(project, :star; eager = true,</p><p><i>6</i>    detect  = file -> endswith(file.filename, ".csv"),</p><p><i>7</i>    read    = file -> (data = DataFrame(CSV.File(file.filepath)),</p><p><i>8</i>                       metadata = (; star = first(splitext(file.filename)))),</p><p><i>9</i>    process = (data, metadata) -> remove_slow_changes(data),</p></div></div>
+      <div class="pane broad"><header><b>Terminal</b></header><div class="mini list code"><p><b>~/planets $</b> git status</p><p>On branch main</p><p>Changes not staged for commit:</p><p class="in">modified:  planets.jl</p><p><b>~/planets $</b> <u></u></p></div></div>
     </div>
+  </section>
+
+  <section class="narrow"><h2>DataBrowser is a pre-alpha</h2>
+    <p>Everything on this page works today, and it still changes often. Measurements that appear while an instrument takes them, packages for methods such as XPS, and functions written in Python are planned.</p>
+    <p><a href="https://github.com/digiefel/DataBrowser/issues">Issues on GitHub</a></p>
+  </section>
+
+  <section class="narrow"><h2>Questions</h2>
+    <div class="questions">
+      <details name="q"><summary>Do I need to know Julia?</summary><p>Enough to write a function that reads a file. CSV files need no function.</p></details>
+      <details name="q"><summary>Which files can it read?</summary><p>Any file that a Julia package can read.</p></details>
+      <details name="q"><summary>Does it change my files?</summary><p>No. It writes its results to files of its own.</p></details>
+      <details name="q"><summary>Can Claude Code or Codex use it?</summary><p>Yes, through the same Julia functions that you use.</p></details>
+      <details name="q"><summary>Is it free?</summary><p>Yes, and open source.</p></details>
     </div>
-    <div class="group" id="b-views">
-    <div class="row">
-    <section class="pane"><div class="say two"><h2>A view for each kind of data</h2><p>DataBrowser looks at the type of the data and picks a view that can show it. <span class="dim">You can pick another one, open two views of the same data, or let a view follow what you select in another.</span></p></div></section>
-    </div>
-    <div class="row tiles" id="views">
-    <section class="pane"><header><b>Tree</b></header><div class="mini list"><p>▾ stars</p><p class="in" aria-selected="true">Star 04</p><p class="in">Star 05</p><p class="in">Star 06</p><p>▸ calibration</p></div><p class="under">The items, in folders or in groups that you choose.</p></section>
-    <section class="pane"><header><b>Metadata</b></header><div class="mini"><table><thead><tr><th>label<th>period<th>radius</thead><tbody><tr><td>Star 04<td>1.932<td>0.125<tr><td>Star 06<td>1.410<td>0.114<tr><td>Star 11<td>1.520<td>0.087<tr><td>Star 02<td>1.624<td>0.080</tbody></table></div><p class="under">What <code>read</code> and <code>analyze</code> found, one row for each item.</p></section>
-    <section class="pane"><header><b>Plot</b></header><div class="mini"><svg viewBox="-14 -6 328 172" aria-hidden="true"><path class="axes" d="M-8 -2V160H312"/><path class="dots" d="M0 23h0M1 23h0M3 21h0M4 35h0M5 25h0M6 30h0M7 27h0M8 20h0M10 27h0M11 28h0M12 20h0M13 22h0M14 30h0M16 19h0M16 17h0M18 18h0M19 27h0M20 30h0M21 30h0M22 21h0M24 32h0M25 26h0M26 27h0M27 20h0M28 20h0M30 30h0M30 20h0M32 25h0M33 32h0M34 32h0M36 23h0M36 22h0M38 22h0M39 17h0M40 31h0M41 29h0M42 29h0M44 23h0M45 27h0M46 23h0M47 20h0M48 23h0M49 22h0M50 31h0M52 20h0M53 23h0M54 34h0M55 28h0M56 31h0M57 30h0M58 31h0M60 21h0M61 29h0M62 25h0M63 28h0M64 33h0M65 23h0M66 22h0M68 27h0M69 14h0M70 34h0M71 25h0M72 26h0M73 22h0M74 26h0M76 27h0M77 22h0M78 29h0M79 21h0M80 21h0M81 27h0M82 22h0M84 24h0M85 27h0M86 30h0M87 27h0M88 22h0M89 30h0M90 27h0M92 22h0M93 46h0M94 34h0M95 74h0M96 43h0M97 96h0M99 63h0M100 57h0M101 105h0M102 76h0M103 105h0M104 100h0M105 109h0M107 102h0M108 105h0M109 117h0M110 116h0M111 119h0M113 111h0M113 116h0M115 108h0M116 109h0M117 124h0M119 109h0M119 125h0M121 117h0M122 132h0M123 122h0M124 120h0M125 123h0M127 125h0M128 133h0M129 119h0M130 135h0M131 125h0M133 138h0M133 138h0M135 132h0M136 127h0M137 133h0M138 134h0M139 139h0M141 134h0M142 142h0M143 133h0M144 130h0M145 129h0M146 130h0M147 134h0M149 141h0M150 135h0M151 136h0M152 133h0M153 131h0M154 133h0M155 120h0M157 134h0M158 140h0M159 137h0M160 132h0M161 139h0M162 125h0M163 133h0M165 140h0M166 138h0M167 130h0M168 130h0M169 131h0M170 125h0M171 127h0M173 133h0M174 116h0M175 131h0M176 123h0M177 124h0M178 119h0M179 129h0M181 130h0M182 122h0M183 122h0M184 114h0M185 122h0M186 112h0M187 112h0M189 114h0M190 114h0M191 113h0M192 92h0M193 106h0M194 82h0M196 105h0M197 110h0M198 62h0M199 96h0M200 41h0M202 69h0M202 35h0M204 55h0M205 55h0M206 27h0M207 35h0M208 30h0M210 20h0M211 30h0M212 25h0M213 26h0M214 27h0M216 19h0M216 32h0M218 18h0M219 18h0M220 24h0M222 30h0M222 24h0M224 19h0M225 27h0M226 24h0M227 13h0M228 22h0M230 32h0M231 20h0M232 24h0M233 22h0M234 21h0M235 27h0M236 30h0M238 27h0M239 22h0M240 21h0M241 20h0M242 26h0M243 20h0M244 15h0M246 25h0M247 26h0M248 16h0M249 20h0M250 27h0M251 20h0M252 19h0M254 28h0M255 27h0M256 24h0M257 27h0M258 29h0M259 17h0M260 27h0M262 25h0M263 26h0M264 21h0M265 35h0M266 26h0M267 23h0M268 20h0M270 22h0M271 29h0M272 24h0M273 22h0M274 25h0M275 28h0M276 22h0M278 25h0M279 26h0M280 17h0M281 25h0M282 19h0M283 30h0M285 32h0M286 23h0M287 28h0M288 22h0M289 24h0M290 24h0M291 29h0M293 27h0M294 28h0M295 18h0M296 22h0M297 26h0M299 30h0M299 29h0"/></svg></div><p class="under">Any Makie or Grafico plot, drawn by WgpuMakie.</p></section>
-    <section class="pane"><header><b>Image</b></header><div class="mini full"><img class="light" loading="lazy" src="figs/song-light.webp" alt="The spectrogram of a blackbird"><img class="dark" loading="lazy" src="figs/song-dark.webp" alt="The spectrogram of a blackbird"></div><p class="under">A photograph, a map, or here the song of a blackbird.</p></section>
-    <section class="pane"><header><b>Table</b></header><div class="mini"><table><thead><tr><th>time<th>brightness<th>flat</thead><tbody><tr><td>0.000<td>0.99960<td>0.99977<tr><td>0.021<td>1.00043<td>1.00059<tr><td>0.042<td>1.00014<td>1.00030<tr><td>0.062<td>1.00020<td>1.00036</tbody></table></div><p class="under">Every row of the data, however many there are.</p></section>
-    <section class="pane"><header><b>Structure</b></header><div class="mini list code"><p>▾ Star</p><p class="in">name    <span>"Star 04"</span></p><p class="in">▾ planet</p><p class="in in2">period  <span>1.932</span></p><p class="in in2">radius  <span>0.125</span></p></div><p class="under">The fields of a type of your own.</p></section>
-    <section class="pane"><header><b>Code</b></header><div class="mini list code"><p><i>5</i>register_item!(project, :star; eager = true,</p><p><i>6</i>    detect  = file -> endswith(file.filename, ".csv"),</p><p><i>7</i>    read    = file -> (data = DataFrame(CSV.File(file.filepath)),</p><p><i>8</i>                       metadata = (; star = first(splitext(file.filename)))),</p><p><i>9</i>    process = (data, metadata) -> remove_slow_changes(data),</p></div><p class="under">The files of the project, again each time you save one.</p></section>
-    <section class="pane"><header><b>Terminal</b></header><div class="mini list code"><p><b>~/planets $</b> git status</p><p>On branch main</p><p>Changes not staged for commit:</p><p class="in">modified:  planets.jl</p><p><b>~/planets $</b> <u></u></p></div><p class="under">A shell, the Julia prompt, or a coding agent.</p></section>
-    </div>
-    </div>
-    <div class="group" id="b-mod">
-    <div class="row">
-    <section class="pane code" style="--w:7"><header><b>mods/transit.html</b><span id="mod-state"></span></header><div class="edit"><pre aria-hidden="true"></pre><textarea id="mod-code" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="The code of the view, which you can change"></textarea></div></section>
-    <div class="stack" style="--w:5">
-    <section class="pane"><div class="say"><h2>Write a view in one file</h2><p>Save an HTML page in the folder <code>mods</code> of a project, and DataBrowser opens it as a view. The page reads the workspace through the object <code>databrowser</code>, and the view starts again each time you save the file.</p><p class="dim">The code beside this text is live. Change a colour, or let a day take three seconds.</p></div></section>
-    <section class="pane"><header><b>Transit</b></header><div class="mod" id="mod"><div class="names" role="group" aria-label="Stars"></div><div class="frame"></div></div></section>
-    </div>
-    </div>
-    </div>
-    <div class="group" id="b-folder">
-    <div class="row">
-    <section class="pane" style="--w:7"><header><b>planets</b></header><div class="folder"><table><tbody>
-      <tr class="dir"><td>stars/<td>your measurements
-      <tr><td class="in">Star 01.csv<td>
-      <tr><td class="in">⋮<td>
-      <tr><td>planets.jl<td>your script: how to read, process and analyze
-      <tr class="own"><td>databrowser.toml<td>the views, their settings, and the layout of the window
-      <tr class="own"><td>tags.txt<td>the tags that you gave to items
-      <tr class="own dir"><td>plots/<td>
-      <tr class="own"><td class="in">grafico1.jl<td>the code of a plot that you built with the mouse
-      <tr class="dir"><td>mods/<td>
-      <tr><td class="in">transit.html<td>a view that you wrote
-      <tr class="own"><td>Planets.values.duckdb<td>the data that <code>process</code> returned
-      <tr class="own dir"><td>catalog.lmdb/<td>what is known about each item, to open the project fast
-    </tbody></table></div></section>
-    <section class="pane" style="--w:5"><div class="say"><h2>The project is a folder</h2><p>Your measurements stay where they are, and DataBrowser only reads them. It writes its own files beside them, here in blue.</p><p>The script, the layout, the tags and the plots are text, so they fit in git. The two databases hold only what your functions can compute again.</p></div></section>
-    </div>
-    </div>
-    <div class="group" id="b-million">
-    <div class="row">
-    <section class="pane" style="--w:5"><div class="say"><h2>A million items, open in seconds</h2><p>When you open a project again, the window shows first and the checks run behind it: DataBrowser compares each file with the last time, and calls your functions only for those that changed.</p><p class="dim">Each change to DataBrowser is timed on a project of a million items, and <a href="https://digiefel.github.io/DataBrowser/benchmarks/">all runs are public</a>.</p></div></section>
-    <section class="pane" style="--w:7"><header><b>Opening a project of a million items again</b></header><figure class="times" style="--full:2.4"><div style="--t:.06"><b>0.06 s</b><span>the workspace is open and lists every item</span></div><div style="--t:1.39"><b>1.39 s</b><span>the window has everything that it shows first</span></div><div style="--t:2.14"><b>2.14 s</b><span>every result is checked</span></div>
-      <figcaption>The run of 21 December 2026, once Julia had started, on a Linux machine of GitHub with 4 threads. Each item holds one row. The first opening, which reads and processes all of them, took 139 s. Other machines of GitHub took up to 4.5 s for the second bar.</figcaption></figure></section>
-    </div>
-    </div>
-    <div class="group" id="b-next">
-    <div class="row">
-    <section class="pane"><div class="say two"><h2>What comes next</h2><p>DataBrowser is a pre-alpha. The parts on this page work, and their names and files still change. <span class="dim">These four are planned.</span></p></div></section>
-    </div>
-    <div class="row tiles">
-    <section class="pane plan"><div data-pixels="scope"></div><h3>Instruments</h3><p class="dim">A source that streams, so that you see a measurement while it runs.</p></section>
-    <section class="pane plan"><div data-pixels="peaks"></div><h3>Methods</h3><p class="dim">Packages for one method, such as XPS or ellipsometry, with its files, models and views.</p></section>
-    <section class="pane plan"><div data-pixels="python"></div><h3>Python</h3><p class="dim">A Python package, with functions of your own in Python.</p></section>
-    <section class="pane plan"><div data-pixels="agent"></div><h3>Agents</h3><p class="dim">The commands of the workspace as tools of a coding agent, over MCP.</p></section>
-    </div>
-    </div>
-    <div class="group" id="b-questions">
-    <div class="row">
-    <section class="pane" style="--w:4"><div class="say"><h2>Questions</h2></div></section>
-    <section class="pane" style="--w:8"><div class="questions">
-      <details name="q-db"><summary>Do I need to know Julia?</summary><p>Enough to write the functions that read and process your files. For CSV files, <code>register_csv!</code> reads them without a function of yours.</p></details>
-      <details name="q-db"><summary>Which files can it read?</summary><p>All that a Julia package can read, because <code>read</code> is your function: it gets the path of a file and returns its data. One file can also give several items.</p></details>
-      <details name="q-db"><summary>Does it change my measurements?</summary><p>No. It opens them only to read. What it writes goes into files of its own.</p></details>
-      <details name="q-db"><summary>Where does my data go?</summary><p>It stays on your computer. Julia and the window talk through an address that only your computer can reach.</p></details>
-      <details name="q-db"><summary>What happens when I close the window?</summary><p>The next time, the views, their settings and the layout are as you left them. A terminal shows its old text, and a button starts its shell again.</p></details>
-      <details name="q-db"><summary>Can a coding agent work with it?</summary><p>Yes. It writes the script as you would, and it asks the workspace with <code>query</code> instead of reading your files one by one.</p></details>
-    </div></section>
-    </div>
-    </div>
-    <div class="group">
-    <div class="row">
-    <section class="pane" style="--w:5" id="install"><div class="say"><h2>Install</h2><p class="dim">DataBrowser runs on macOS with Apple silicon, and on Linux and Windows with x86-64. It is a pre-alpha: it changes often, and a project may need changes with it.</p></div></section>
-    <section class="pane code" style="--w:7"><header><b>REPL</b><span>julia</span></header><button class="copy" type="button">Copy</button><pre><b>using</b> Pkg
-Pkg.add(url = "https://github.com/digiefel/DataBrowser.git")</pre></section>
-    </div>
-    </div>
+  </section>
+
+  <section class="narrow" id="install"><h2>Install</h2>
+    <div class="pane code"><header><b>Julia</b></header><button class="copy" type="button">Copy</button><pre><b>using</b> Pkg
+Pkg.add(url = "https://github.com/digiefel/DataBrowser.git")</pre></div>
+    <p class="dim">macOS with Apple silicon, Linux and Windows with x86-64.</p>
+  </section>
+
   </div>
   <footer>
     <nav aria-label="DataBrowser"><b>DataBrowser</b><a href="https://github.com/digiefel/DataBrowser/tree/main/docs">Documentation</a><a href="https://github.com/digiefel/DataBrowser">Source code</a><a href="https://digiefel.github.io/DataBrowser/benchmarks/">Benchmarks</a><a href="https://github.com/digiefel/DataBrowser/issues">Report a problem</a><a href="https://github.com/digiefel/DataBrowser/blob/main/LICENSE">License: AGPL-3.0</a></nav>
     <nav aria-label="Related packages"><b>Related</b><a href="https://digiefel.github.io/Grafico/">Grafico, plots written as expressions</a><a href="https://digiefel.github.io/WgpuMakie/">WgpuMakie, a Makie backend that draws with wgpu</a><a href="https://makie.org/">Makie, plotting for Julia</a></nav>
     <button id="theme" type="button"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9 2a7 7 0 0 1 0 14z" fill="currentColor"/></svg>Light or dark</button>
   </footer>
-  <div class="status bar"><span id="here"></span><button type="button" id="go">Go to <kbd>Alt+P</kbd></button></div>
   </div>
 </main>
 <script type="module" src="site.js"></script>

@@ -19,19 +19,32 @@ export const makeStars = (planets, light) =>
     light: light.subarray(n * N, (n + 1) * N)
   }))
 
-/** The brightness of a star without its slow changes: each value divided by the median of one day around it. */
-export const flatten = star =>
-  (star.flat ??= (() => {
-    const out = new Float32Array(N),
-      near = []
-    for (let i = 0; i < N; i++) {
-      near.length = 0
-      for (let k = Math.max(0, i - 24); k <= Math.min(N - 1, i + 24); k++) near.push(star.light[k])
-      near.sort((a, b) => a - b)
-      out[i] = star.light[i] / near[near.length >> 1]
+/** Each value of `light` divided by the median of the `width` values around it. The values near it stay sorted in `near`, so that
+    a step to the next value adds one and takes one out. */
+export const smooth = (light, width) => {
+  const out = new Float32Array(N),
+    near = [],
+    half = Math.round(width / 2)
+  const place = v => {
+    let a = 0,
+      b = near.length
+    while (a < b) {
+      const m = (a + b) >> 1
+      if (near[m] < v) a = m + 1
+      else b = m
     }
-    return out
-  })())
+    return a
+  }
+  for (let k = 0; k < half; k++) near.splice(place(light[k]), 0, light[k])
+  for (let i = 0; i < N; i++) {
+    if (i + half < N) near.splice(place(light[i + half]), 0, light[i + half])
+    if (i - half > 0) near.splice(place(light[i - half - 1]), 1)
+    out[i] = light[i] / near[near.length >> 1]
+  }
+  return out
+}
+/** The brightness of a star without its slow changes: each value divided by the median of one day around it. */
+export const flatten = star => (star.flat ??= smooth(star.light, PER_DAY))
 
 /** How clearly the planet shows when the brightness is folded by `period`. */
 const clarity = (star, period) => {

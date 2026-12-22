@@ -54,8 +54,7 @@ const still = matchMedia('(prefers-reduced-motion: reduce)').matches
 
 export async function planets(hero) {
   const stage = hero.querySelector('.stage'),
-    canvas = hero.querySelector('canvas'),
-    note = hero.querySelector('.status > span')
+    canvas = hero.querySelector('canvas')
   const [recorded, light] = await Promise.all([
     fetch('figs/planets.json').then(r => r.json()),
     load('figs/stars.bin')
@@ -306,11 +305,10 @@ export async function planets(hero) {
     )
   } catch (error) {
     if (error.message !== 'no WebGPU') console.error(error)
-    note.textContent =
-      error.message === 'no WebGPU' ? 'No WebGPU, so these are pictures' : 'The viewer did not load, so these are pictures'
     failed = true
     hero.classList.add('picture')
     pictures()
     text(performance.now() + 1500)
   }
+  return stars
 }
