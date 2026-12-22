@@ -1389,8 +1389,8 @@ const ORDERS_INTERVAL = 10.0
 # pause, on a thread that the reads of the project need.
 function write_items!(items::Items, workspace::Workspace)::Nothing
     tags, unwritten, linked, wrote = nothing, Set{IdKey}(), Set{IdKey}(), time()
-    ## Open while the writer rests. It wakes the writer when it closes, as a query may wait then.
-    rest = Timer(0)
+    ## The time at which the writer has rested.
+    rested = 0.0
     ## The sets of changed items that the writer takes, and empty ones that take their place, so that
     ## no set grows again from empty at each write.
     spare_unwritten, spare_linked = Set{IdKey}(), Set{IdKey}()
@@ -1409,7 +1409,7 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
                 while !items.closed && (isempty(items.unwritten) && isempty(items.rows) &&
                         (@atomic workspace.shared).tags === tags && items.written >= shown(items, workspace) ||
                         items.working && items.row_bytes < (@atomic items.row_byte_limit) &&
-                        (items.queries == 0 ? time() - wrote < WRITE_INTERVAL : isopen(rest)))
+                        (items.queries == 0 ? time() - wrote < WRITE_INTERVAL : time() < rested))
                     wait(items.published)
                 end
                 items.closed && return nothing
@@ -1421,7 +1421,11 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
             spare_unwritten, spare_linked = empty!(unwritten), empty!(linked)
             empty!(unknown)
             shared.tags === tags || edit!(table, (tags = shared.tags).assignments)
-            rest = Timer(_ -> @lock(items.lock, notify(items.published)), min(time() - wrote, WRITE_INTERVAL))
+            rest = min(time() - wrote, WRITE_INTERVAL)
+            rested = time() + rest
+            ## A query may wait then, with no publish to wake the writer. Busy threads can make this
+            ## timer late, so the writer compares times and does not ask whether the timer ended.
+            Timer(_ -> @lock(items.lock, notify(items.published)), rest)
             working = @lock items.lock (items.written = max(version.generation, shared.generation); notify(items.published); items.working)
             ## Once the work ends, the rows leave the log of DuckDB for the file, so that the next
             ## opening does not read the log again, whichever way this session ends.
