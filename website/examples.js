@@ -1,11 +1,21 @@
 // The section "Look through your data": pictures of the application with three projects. When the mouse is on one of the underlined
-// words, the word points at a part of the picture. A click on the name of a bird plays its song, and the 3D view of the wafer runs
-// on the page.
+// words, the word points at a view in the picture. If that view shows what another view selects, the other view is lit too, with an
+// arrow from each selected item. A click on the name of a bird plays its song, and the 3D view of the wafer runs on the page.
 //
-//     a word with data-at="17 3 41 50" ──▶ the part of the picture 17 % from the left, 3 % from the top, 41 % wide, 50 % high
+//     word ────────────────┐
+//                          ▼
+//     ┌─ list ───┐    ┌─ plot ────┐
+//     │ Star 01 ●─┐   │           │     data-from: the list      data-arrow: the dots, and after `>` the end of the arrow.
+//     │ Star 04 ●─┴───┼─▶         │     data-at: the plot        Without a height there, each dot has an arrow of its own.
+//     └──────────┘    └───────────┘
+//
+// All numbers are percentages of the picture. A box is its left edge, top, width and height, and a dot is its place from the left and
+// from the top.
 import { frame } from './frame.js'
 import { DIES, WAFER } from './wafer.js'
 
+// The list of items, which is at the same place in all three pictures.
+const LIST = '0.1 3.4 16.8 93.6'
 // The times are medians of eight openings without saved results, on Linux with 4 threads, after Julia had compiled the functions of
 // the script.
 const EXAMPLES = [
@@ -14,10 +24,12 @@ const EXAMPLES = [
     name: 'Wafer',
     note: '97 files, analysed in 0.1 s',
     alt: 'A list of transistors, a map of the wafer coloured by threshold voltage, the wafer in 3D, all transistors in one plot, and the current through four of them',
-    text: `Select some of the transistors on this wafer <a data-at="0.1 3.4 16.8 93.6">in the list</a>, and
-      <a data-at="58.6 56.6 41.3 40.4">one plot</a> shows the current through each. Your script finds the voltage at which each transistor
-      turns on, and <a data-at="17.1 3.4 41.3 49.7">a map</a> shows it for the whole wafer.
-      <a data-at="58.6 3.4 41.3 49.7">A view in 3D</a>, written in HTML, shows the six transistors that leak.`,
+    text: `Select some of the transistors on a wafer, and
+      <a data-from="${LIST}" data-arrow="14.3 20.4 14.3 29 14.3 55.1 14.3 69.6 > 62 61.2" data-at="58.6 56.6 41.3 40.4">one plot</a> shows the
+      current through each. Your script finds the voltage at which each transistor turns on, and
+      <a data-at="17.1 3.4 41.3 49.7">a map</a> shows it for the whole wafer.
+      <a data-from="17.1 3.4 41.3 49.7" data-arrow="52 49.5 > 63.5" data-at="58.6 3.4 41.3 49.7">A view in 3D</a>, written in HTML, shows the
+      six transistors that leak.`,
     live: { at: [58.55, 3.29, 41.45, 49.87], title: 'The wafer in 3D: the transistors that leak are higher' }
   },
   {
@@ -25,21 +37,23 @@ const EXAMPLES = [
     name: 'Planets',
     note: '12 files, analysed in 0.5 s',
     alt: 'A list of 12 stars, the brightness of two of them over time and over one orbit, and all planets',
-    text: `Select some of the stars <a data-at="0.1 3.4 16.8 93.6">in the list</a>, and <a data-at="17.1 3.4 82.8 44.9">one plot</a> shows how their
-      brightness drops each time a planet passes in front. Your script finds how long an orbit takes, and
-      <a data-at="17.1 51.9 41.3 45.1">a second plot</a> lays all orbits on top of each other.
-      <a data-at="58.6 51.9 41.3 45.1">A third plot</a> compares the planets of all stars.`
+    text: `A star gets a little darker each time a planet passes in front of it, and
+      <a data-from="${LIST}" data-arrow="14.3 11.7 14.3 20.4 > 22.5 13" data-at="17.1 3.4 82.8 44.9">one plot</a> shows this for the stars that
+      you select. Your script finds how long an orbit takes, and
+      <a data-from="${LIST}" data-arrow="14.3 11.7 14.3 20.4 > 23 59.4" data-at="17.1 51.9 41.3 45.1">a second plot</a> lays all orbits on top of
+      each other. <a data-at="58.6 51.9 41.3 45.1">A third plot</a> compares the planets of all stars.`
   },
   {
     id: 'birdsong',
     name: 'Birdsong',
     note: '25 files, analysed in 0.7 s',
     alt: 'A list of recordings, the spectrograms of three songs, and all recordings by pitch and speed',
-    text: `Select some of the recordings <a data-at="0.1 3.4 16.8 93.6">in the list</a>, and <a data-at="17.1 3.4 49.5 93.6">one plot</a> shows their
-      songs. Click to hear the <a data-at="21.3 8.9 37.5 25.1" data-song="blackbird">blackbird</a>, the
-      <a data-at="21.3 36.5 37.5 25.1" data-song="tit">great tit</a> or the
-      <a data-at="21.3 64.1 37.5 25.1" data-song="robin">robin</a>. Your script finds the pitch and the speed of each song, and
-      <a data-at="66.8 3.4 33.1 93.6">a second plot</a> compares all recordings.`
+    text: `Listen to a
+      <a data-from="0.1 13.1 16.8 2.9" data-arrow="9 14.6 > 19.6" data-at="21.3 8.9 37.5 25.1" data-song="blackbird">blackbird</a>, a
+      <a data-from="0.1 56.6 16.8 2.9" data-arrow="9 58 > 19.6" data-at="21.3 36.5 37.5 25.1" data-song="tit">great tit</a> or a
+      <a data-from="0.1 71 16.8 2.9" data-arrow="9 72.4 > 19.6" data-at="21.3 64.1 37.5 25.1" data-song="robin">robin</a>.
+      <a data-from="${LIST}" data-arrow="9 14.6 9 58 9 72.4 > 19.6" data-at="17.1 3.4 49.5 93.6">One plot</a> shows the songs that you select. Your
+      script finds the pitch and the speed of each song, and <a data-at="66.8 3.4 33.1 93.6">a second plot</a> compares all recordings.`
   }
 ]
 
@@ -65,53 +79,90 @@ export function examples(el) {
     return middle
   }
 
-  /** Point at the part of the picture that belongs to the word `link`, or at nothing. */
+  /** Return the lines, and the dots and heads, of the arrow `arrow`. `at` turns percentages of the picture into pixels, and `k` is the
+      size of a dot. */
+  const draw = (arrow, at, k) => {
+    const [dots, [right, height]] = arrow.split('>').map(part => part.trim().split(' ').map(Number)),
+      lines = [],
+      ends = []
+    const head = y => {
+      const [tip, h] = at(right, y)
+      lines.push(`H${tip - k}`)
+      ends.push(`M${tip} ${h}l${-1.7 * k} ${-0.9 * k}v${1.8 * k}z`)
+    }
+    for (let i = 0; i < dots.length; i += 2) {
+      const [x, y] = at(dots[i], dots[i + 1])
+      ends.push(`M${x - k / 2} ${y - k / 2}h${k}v${k}h${-k}z`)
+      lines.push(`M${x} ${y}`)
+      if (height === undefined) head(dots[i + 1])
+      else lines.push(`h${2 * k}V${at(0, height)[1]}`)
+    }
+    if (height !== undefined) head(height)
+    return [lines.join(''), ends.join('')]
+  }
+
+  /** Point at the views that belong to the word `link`, or at nothing. */
   const point = link => {
     if (link === pointed) return
     pointed = link
-    for (const old of el.querySelectorAll('.point, .links')) old.remove()
+    for (const old of el.querySelectorAll('.cover, .point, .links')) old.remove()
     text.querySelector('.pointing')?.classList.remove('pointing')
     if (!link) return
     link.classList.add('pointing')
-    const [x, y, w, h] = link.dataset.at.split(' ').map(Number),
-      box = document.createElement('div')
-    box.className = link.dataset.song ? 'point song' : 'point'
-    box.style.cssText = `left:${x}%;top:${y}%;width:${w}%;height:${h}%`
-    picture.firstChild.append(box)
-    // The line goes from the word down to the picture, along the top of the picture, and down to the part.
-    const at = el.getBoundingClientRect(),
+    const { from, at, arrow, song } = link.dataset,
+      parts = [at, from].filter(Boolean).map(box => box.split(' ').map(Number))
+    picture.firstChild.insertAdjacentHTML(
+      'beforeend',
+      `<svg class="cover" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M0 0H100V100H0Z${parts
+        .map(([x, y, w, h]) => `M${x} ${y}h${w}v${h}h${-w}z`)
+        .join('')}"/></svg>` +
+        parts.map(([x, y, w, h]) => `<div class="point${song ? ' song' : ''}" style="left:${x}%;top:${y}%;width:${w}%;height:${h}%"></div>`).join('')
+    )
+    // The line goes from the word down to the picture, along the top of the picture, and down to the view.
+    const all = el.getBoundingClientRect(),
       word = [...link.getClientRects()].at(-1),
-      part = box.getBoundingClientRect(),
+      whole = picture.firstChild.getBoundingClientRect(),
+      part = picture.querySelector('.point').getBoundingClientRect(),
       start = gap(word),
-      from = Math.round(start - at.left),
-      to = Math.round(Math.min(part.right - 20, Math.max(part.left + 20, start)) - at.left),
-      turn = Math.round(picture.getBoundingClientRect().top - 8 - at.top)
+      down = Math.round(start - all.left),
+      to = Math.round(Math.min(part.right - 20, Math.max(part.left + 20, start)) - all.left),
+      turn = Math.round(whole.top - 8 - all.top),
+      k = Math.max(3, Math.min(6, whole.width / 160)),
+      [lines, ends] = arrow
+        ? draw(
+            arrow,
+            (x, y) => [whole.left - all.left + (x / 100) * whole.width, whole.top - all.top + (y / 100) * whole.height].map(Math.round),
+            k
+          )
+        : []
     el.insertAdjacentHTML(
       'beforeend',
-      `<svg class="links" aria-hidden="true"><path pathLength="1" d="M${from} ${word.bottom + 4 - at.top}V${turn}H${to}V${part.top - at.top}"/></svg>`
+      `<svg class="links" aria-hidden="true"><path pathLength="1" stroke-width="${k / 4}" d="M${down} ${word.bottom + 4 - all.top}V${turn}H${to}V${part.top - all.top}"/>${
+        arrow ? `<path class="arrow" pathLength="1" stroke-width="${k / 2.4}" d="${lines}"/><path class="ends" d="${ends}"/>` : ''
+      }</svg>`
     )
   }
 
-  // The mouse can leave the word and go to the part of the picture. So the word also points while the mouse is on that part, or on
-  // the way there:
+  // The mouse can leave the word and go to a view that is lit. So the word also points while the mouse is on that view, or on the way
+  // there:
   //
   //           ┌──────┐
   //           │ word │
   //          ╱└──────┘ ╲
   //         ╱           ╲
   //     ┌──────────────────┐
-  //     │ part             │
+  //     │ view             │
   //     └──────────────────┘
-  const reaches = (x, y) => {
-    const part = picture.querySelector('.point').getBoundingClientRect()
-    // A word that starts on one line and ends on the next has two boxes.
-    for (const word of pointed.getClientRects())
-      for (let t = 0; t <= 1; t += 0.02) {
-        const between = side => word[side] + (part[side] - word[side]) * t
-        if (x > between('left') - 5 && x < between('right') + 5 && y > between('top') - 5 && y < between('bottom') + 5) return true
-      }
-    return false
-  }
+  const reaches = (x, y) =>
+    [...picture.querySelectorAll('.point')].some(view => {
+      const part = view.getBoundingClientRect()
+      // A word that starts on one line and ends on the next has two boxes.
+      for (const word of pointed.getClientRects())
+        for (let t = 0; t <= 1; t += 0.02) {
+          const between = side => word[side] + (part[side] - word[side]) * t
+          if (x > between('left') - 5 && x < between('right') + 5 && y > between('top') - 5 && y < between('bottom') + 5) return true
+        }
+    })
 
   /** Point at the word `link`, or at nothing, if the mouse still asks for it after a moment. A song keeps its word until it ends. */
   const ask = link => {

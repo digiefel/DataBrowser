@@ -996,13 +996,22 @@ body {
   position: absolute;
   border: 0;
 }
-/* The part of the picture that a word points at. Its shadow covers the rest of the picture. */
-.point {
+/* The views that a word points at, and what covers the rest of the picture. */
+.point,
+.cover {
   position: absolute;
   pointer-events: none;
-  outline: 2px solid var(--accent);
-  box-shadow: 0 0 0 4000px color-mix(in srgb, var(--ground) 62%, transparent);
   animation: appear 0.25s;
+}
+.point {
+  outline: 2px solid var(--accent);
+}
+.cover {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: color-mix(in srgb, var(--ground) 62%, transparent);
+  fill-rule: evenodd;
 }
 .point.song {
   pointer-events: auto;
@@ -1017,9 +1026,16 @@ body {
   pointer-events: none;
   fill: none;
   stroke: var(--accent);
-  stroke-width: 1.5;
   stroke-dasharray: 1;
   animation: draw 0.35s ease-out;
+}
+#examples .links .arrow {
+  animation: draw 0.5s 0.3s ease-in-out backwards;
+}
+#examples .links .ends {
+  fill: var(--accent);
+  stroke: none;
+  animation: appear 0.2s 0.7s backwards;
 }
 .point i {
   position: absolute;
