@@ -521,11 +521,11 @@ The reply also holds the status of the window: `state`, `message`, `failed` and 
 | `state` | Meaning |
 | --- | --- |
 | `loading` | the host waits for the items, or draws the figure |
-| `no plot` | no plot takes the items, or there are no items to draw |
+| `no plot` | the window has no items, every item failed, or no plot draws them; `message` says why, and is empty for a window without items |
 | `failed` | the plot threw an error, and `message` is its first line |
 | `drawn` | the window has a figure |
 
-`failed` lists the items that failed, each as its label and the first line of its error. The list
+`failed` lists the items that failed, each as its label and one line that says why it failed. The list
 holds 100 items at most, and `failures` is the number of all the items that failed.
 
 `openViewer` in `web/viewer.js` of WgpuMakie is the viewer for a web page: it draws the messages
