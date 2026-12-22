@@ -160,7 +160,7 @@ DataBrowser loads the older build without a warning.
 
 **Open a pull request for WgpuMakie or Grafico only in its own repository.** Edit the package in `lib`
 to try the change, and don't open a second pull request with it in DataBrowser. After the merge,
-`git subtree pull` brings the change into `lib`. [docs/development.md](docs/development.md) has the
+a workflow opens the pull request that brings the change into `lib`. [docs/development.md](docs/development.md) has the
 commands.
 
 ## Architecture
