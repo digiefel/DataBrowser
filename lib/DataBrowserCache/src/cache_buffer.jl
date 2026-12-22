@@ -2135,6 +2135,10 @@ function _flush_to_db!(
     end
     isempty(groups) && return nothing
 
+    ## The rows of one payload follow each other in the file, and so do payloads with consecutive
+    ## sequence numbers. DuckDB keeps the smallest and largest number of each block of rows, so a
+    ## read of one payload then skips all blocks but one or two.
+    foreach(appends -> sort!(appends; by=first), values(groups))
     ## Each task takes parts of the payloads of one table until none is left.
     parts = Channel{Tuple{UInt16,UnitRange{Int}}}(Inf)
     for (storage_id, storage_appends) in groups,

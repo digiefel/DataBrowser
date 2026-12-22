@@ -427,6 +427,9 @@ function open_duckdb_store(path::String)
     ## (see `_execute_on_duckdb_threads`).
     _run(serialized, "SET external_threads = 1")
     _run(serialized, "SET threads = $(Sys.CPU_THREADS)")
+    ## DuckDB collects the rows of a query on one thread when it has to keep their order. Each row of
+    ## a table says where it belongs, so the reads need no order and use all threads.
+    _run(serialized, "SET preserve_insertion_order = false")
     ## The buffer of the pages that DuckDB read has the limit of the cache: without it, DuckDB keeps
     ## them up to most of the memory of the computer.
     _run(serialized, _memory_limit_sql(CACHE_MEMORY_LIMIT_MIB[]))
