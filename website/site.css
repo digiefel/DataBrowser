@@ -1077,7 +1077,7 @@ body {
 .fit > * {
   transform-origin: 0 0;
 }
-/* A path in the terminal, and the window that shows the file. */
+/* A path in the terminal. A window with the file opens over the views. */
 .path {
   padding: 0;
   border: 0;
@@ -1090,29 +1090,6 @@ body {
 }
 .path:hover {
   text-decoration-color: currentColor;
-}
-.source {
-  position: absolute;
-  inset: auto;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  width: min(620px, 100vw - 24px);
-  overflow: visible;
-  color: inherit;
-  box-shadow:
-    0 0 0 1px var(--line),
-    0 16px 48px rgb(0 0 0 / 0.35);
-}
-.source:not(:popover-open) {
-  display: none;
-}
-.source pre {
-  overflow: auto;
-  padding-block: 10px;
-  font-size: min(11px, 1.75vw);
-  line-height: 1.42;
-  scrollbar-width: thin;
 }
 /* The list, the script, and a plot for each of its two functions, as in a window of DataBrowser. */
 .loop {
@@ -1388,6 +1365,77 @@ canvas {
 .camera canvas {
   image-rendering: pixelated;
   object-fit: cover;
+}
+/* A window that floats over the views. */
+.floating {
+  position: absolute;
+  z-index: 5;
+  width: 630px;
+  background: var(--ground);
+  border: 1px solid light-dark(#c3c8d1, #434854);
+  border-radius: 8px;
+  box-shadow: 0 18px 50px rgb(0 0 0 / 0.45);
+  overflow: hidden;
+  transform-origin: 40px 100%;
+}
+.floating:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+.floating > header {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding-left: 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  letter-spacing: 0;
+  cursor: grab;
+  touch-action: pinch-zoom;
+  user-select: none;
+}
+.floating > header:active {
+  cursor: grabbing;
+}
+.floating b {
+  font-weight: 600;
+}
+.floating > header button {
+  width: 34px;
+  height: 100%;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.floating > header button:hover {
+  color: var(--text);
+  background: var(--grid);
+}
+.floating pre {
+  position: relative;
+  padding: 8px 12px 8px 46px;
+  font-size: 10.5px;
+  line-height: 13.4px;
+}
+.floating .numbers {
+  width: 32px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .floating {
+    animation: open 0.16s cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+}
+@keyframes open {
+  from {
+    opacity: 0;
+    scale: 0.94;
+  }
 }
 /* A plot in which the visitor selects a range. */
 .brushed {

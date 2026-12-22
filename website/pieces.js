@@ -281,7 +281,6 @@ export function packages(el) {
 const TRANSIT = `<!doctype html>
 <meta name="databrowser-view" content="Transit">
 <meta name="databrowser-state" content="{}">
-
 <style>
   body { margin: 0; background: #15161a }
   svg { display: block; width: 100vw; height: 100vh }
@@ -315,8 +314,7 @@ const TRANSIT = `<!doctype html>
     const angle = 2 * Math.PI * (still ? 0.1 : time / 1000 / period)
     planet.setAttribute('cx', 2.6 * Math.sin(angle))
     planet.setAttribute('cy', 0.4 * Math.cos(angle))
-    // The last one is in front.
-    planet.parentNode.append(Math.cos(angle) > 0 ? planet : star)
+    planet.parentNode.append(Math.cos(angle) > 0 ? planet : star) // the last one is in front
     requestAnimationFrame(move)
   })
 </script>
@@ -480,31 +478,56 @@ function camera(canvas, stars) {
 /** The code of the page `TRANSIT`, for the window that shows it. */
 export const transitCode = TRANSIT.trimEnd()
 
-/** Show the window `file` beside the path `link` while the mouse is on one of them, or after a click on the path. */
-export function preview(link, file) {
-  let timer
-  const show = () => {
+/* ---------- A window that floats over the views ---------- */
+/** Open the window `el` above the path `link` while the mouse is on one of them. After a click on the path, or once the visitor
+    moves the window by its title bar, it stays open until they close it. */
+export function floating(el, link) {
+  const app = el.parentNode,
+    [bar] = el.children
+  let kept = false,
+    timer
+  const place = (x, y) => {
+    el.style.left = `${Math.max(0, Math.min(x, app.clientWidth - el.offsetWidth))}px`
+    el.style.top = `${Math.max(0, Math.min(y, app.clientHeight - el.offsetHeight))}px`
+  }
+  const open = () => {
     clearTimeout(timer)
-    if (file.matches(':popover-open')) return
-    file.showPopover()
-    // Above the path, or below it if there is more room.
-    const at = link.getBoundingClientRect(),
-      above = at.top - 20,
-      below = innerHeight - at.bottom - 20,
-      room = Math.max(above, below)
-    file.style.maxHeight = `${room}px`
-    file.style.left = `${scrollX + Math.max(12, Math.min(at.left, document.documentElement.clientWidth - file.offsetWidth - 12))}px`
-    file.style.top = `${scrollY + (room === above ? at.top - 8 - file.offsetHeight : at.bottom + 8)}px`
+    if (!el.hidden) return
+    el.hidden = false
+    const scale = scaleOf(app),
+      from = app.getBoundingClientRect(),
+      at = link.getBoundingClientRect()
+    place((at.left - from.left) / scale - 24, (at.top - from.top) / scale - 6 - el.offsetHeight)
   }
-  const hide = () => {
+  const close = () => {
     clearTimeout(timer)
-    timer = setTimeout(() => file.hidePopover(), 200) // the mouse needs a moment from the path to the window
+    kept = false
+    el.hidden = true
   }
-  link.onclick = show
-  for (const el of [link, file]) {
-    el.onpointerenter = e => e.pointerType === 'mouse' && show()
-    el.onpointerleave = e => e.pointerType === 'mouse' && hide()
+  link.onclick = () => {
+    open()
+    kept = true
   }
+  for (const part of [link, el]) {
+    part.onpointerenter = e => e.pointerType === 'mouse' && open()
+    part.onpointerleave = e => {
+      if (e.pointerType === 'mouse' && !kept) timer = setTimeout(close, 200) // the mouse needs a moment from the path to the window
+    }
+  }
+  bar.lastElementChild.onclick = close
+  addEventListener('keydown', e => e.key === 'Escape' && close())
+  addEventListener('pointerdown', e => el.contains(e.target) || link.contains(e.target) || close())
+
+  bar.onpointerdown = e => {
+    if (e.target.closest('button')) return
+    e.preventDefault()
+    bar.setPointerCapture(e.pointerId)
+    kept = true
+    const scale = scaleOf(app),
+      [x, y] = [el.offsetLeft - e.clientX / scale, el.offsetTop - e.clientY / scale]
+    bar.onpointermove = e => place(x + e.clientX / scale, y + e.clientY / scale)
+  }
+  bar.onlostpointercapture = () => (bar.onpointermove = null)
 }
 
 /* ---------- Pictures made of squares, as large as the squares of the page ---------- */
