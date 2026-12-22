@@ -70,6 +70,29 @@ Scales(
 )
 #-
 #
+# ## Separate Scales and Legends
+#
+# `Scales` applies to the layers it multiplies. When you add plots, those with equal settings share a
+# scale. A plot with other settings has a scale of its own, with its own legend or colorbar. Here the
+# trees of each site have a palette and a legend:
+#
+#-
+of_site(site) =
+    data(filter(row -> row.site == site, trees)) *
+    mapping(:diameter => "Diameter (cm)", :height => "Height (m)"; color = binned(:species))
+
+north =
+    of_site("north") *
+    visual(Scatter; marker = :circle, markersize = 9) *
+    Scales(color = (; palette = ["#1d4ed8", "#3b82f6", "#93c5fd"], title = "North site"))
+south =
+    of_site("south") *
+    visual(Scatter; marker = :utriangle, markersize = 10) *
+    Scales(color = (; palette = ["#b91c1c", "#ef4444", "#fca5a5"], title = "South site"))
+
+north + south
+#-
+#
 # ## Deriving Stroke Color from Mapped Fill Color
 #
 # `pixels(:color => f)` transforms each point's resolved fill color after the color scale runs.
@@ -89,8 +112,9 @@ visual(Scatter; markersize = 11, strokewidth = 2)
 #
 # ## Faceting with `Layout`
 #
-# Map `col`, `row`, or `wrap` to split data across subplots. `Layout` controls wrapping dimensions,
-# axis linking, and inner decoration hiding.
+# Map `col`, `row`, or `wrap` to split data across subplots. `linkyaxes` of `Layout` gives the panels the
+# same limits. The panels then share the label and the numbers of the axis, unless `shareylabel` or
+# `shareyticks` is `false`.
 #
 #-
 data(trees) *
@@ -101,15 +125,52 @@ mapping(
     col = :site,
 ) *
 visual(Scatter) *
-Layout(linkxaxes = :all, linkyaxes = :all, singlexlabel = true) *
+Layout(linkxaxes = :all, linkyaxes = :all, shareyticks = false) *
 Theme(Legend = (; position = :bottom))
+#-
+#
+# ## Two Vertical Axes in Each Panel
+#
+# `linkyaxes = :all` gives all panels the same temperature axis and the same rainfall axis, so each is
+# drawn once. With `linkyaxes = :none`, each panel has its own two axes.
+#
+#-
+data(weather) *
+mapping(
+    :month => "Month";
+    y = :temperature => "Temperature (°C)",
+    y2 = :rainfall => "Rainfall (mm)",
+    col = :city,
+    color = ydims(),
+) *
+visual(Lines; linewidth = 2) *
+Axes(x = (; ticks = ([1, 5, 9], ["Jan", "May", "Sep"])), y2 = (; position = :right)) *
+Layout(linkyaxes = :all) *
+Theme(Legend = (; position = :bottom))
+#-
+#
+# ## One Axis in Two Units
+#
+# `link = (scaled(:x), scaled(:x2))` puts each wavelength and its energy at the same place, so the curve
+# is drawn once and `x2` follows `x` in a zoom.
+#
+#-
+spectrum = (; wavelength = 400:5:700, intensity = [exp(-((λ - 540) / 60)^2) for λ in 400:5:700])
+
+@plot data(spectrum) * mapping(
+    x = :wavelength => "Wavelength (nm)",
+    x2 = 1240 ./ :wavelength => "Photon energy (eV)",
+    y = :intensity => "Intensity",
+) begin
+    visual(Lines; linewidth = 2)
+    Axes(link = (scaled(:x), scaled(:x2)), x2 = (; position = :top))
+end
 #-
 #
 # ## Multi-Panel Dashboards with Custom Column Ratios
 #
-# Combine panels with `|`, `/`, or `[a b; c d]`. Multiply the resulting `ComposedFigure` by
-# `Layout(...)` for relative widths and `Theme(Legend = (; merge = true))` to merge matching
-# legends.
+# `Graphic([a b; c d])` draws plots in a grid. Multiply it by `Layout(...)` for relative widths, and for one
+# legend with `sharelegend = true`.
 #
 #-
 temp_panel =
@@ -125,9 +186,8 @@ rain_panel =
     visual(BarPlot) *
     Axes(title = "Annual Mean Rainfall")
 
-(temp_panel | rain_panel) *
-    Layout(colsizes = [Auto(1.6), Auto(1.0), Auto()], colgaps = 20) *
-    Theme(Legend = (; merge = true, position = :right))
+Graphic([temp_panel rain_panel]) *
+    Layout(colsizes = [Auto(1.6), Auto(1.0)], colgaps = 20, sharelegend = true)
 #-
 #
 # ## Annotations

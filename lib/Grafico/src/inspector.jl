@@ -17,7 +17,7 @@ end
     Inspector(callback::Function) -> Inspector
     Inspector(fields...; show=true, title=nothing, show_coords=true, digits=4) -> Inspector
 
-Configure hover inspection on a `@plot` or composed figure.
+Configure hover inspection of a plot.
 
 - `Inspector(false)` hides hover tooltips for the plot.
 - `Inspector(f)` calls `f(plot, index, position)` to format each tooltip in Julia.

@@ -70,10 +70,12 @@ figure(plot::Graphic, workspace::Workspace.Workspace, ids::AbstractVector{<:Abst
 # Whether a plot made by `@plot` draws the items of a view: when it reads their paths, such as
 # `:data.V`, or holds no values yet, as while the user builds it in the plot editor and its layers
 # have no mapping. A plot of values of its own, such as `mapping(1:10, rand(10))`, reads no item.
-reads_items(plot::Graphic) = Grafico.takes_input(plot) ||
-    !any(holds_values, (plot.header, (line.layers for line in plot.lines)..., (line for (_, line) in plot.steps)...))
+reads_items(plot::Graphic) = Grafico.takes_input(plot) || !holds_values(plot)
 
-# Whether a header or a line of a plot has data or maps values.
+# Whether a plot, its header or one of its lines has data or maps values. A line of a sum, such as
+# `a + b`, and a cell of a grid, such as `Graphic([a b])`, hold a plot of their own.
+holds_values(plot::Graphic) = any(holds_values,
+    (plot.header, (line.layers for line in plot.lines)..., last.(plot.steps)..., last.(plot.cells)...))
 holds_values(line::Grafico.InputLine) = holds_values(line.layer)
 holds_values(layers::Grafico.Layers) = any(holds_values, layers.layers)
 holds_values(layer::Grafico.Layer) = layer.data !== nothing || !isempty(layer.positional) || !isempty(layer.named)

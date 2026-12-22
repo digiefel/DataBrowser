@@ -53,7 +53,9 @@ function with_pixels(entry::Entry)
     computations = named[:_grafico_pixels]
     delete!(named, :_grafico_pixels)
     for (key, channel, f) in computations
-        haskey(named, channel) || error("pixels(:$channel) reads the channel $channel, which the layer does not map")
+        haskey(named, channel) || error(channel isa Symbol && is_axis_name(channel) ?
+            "pixels(:$channel) reads a position. It takes a role that is drawn, such as :color or :markersize." :
+            "pixels(:$channel) reads the role $channel, which the `mapping` of the layer does not give")
         drawn = drawn_values(channel, named[channel], named)
         set!(named, key, drawn isa AbstractVector ? map(f, drawn) : f(drawn))
     end
@@ -74,11 +76,15 @@ function drawn_values(channel::Symbol, value, named)
 end
 
 # The elements that a plot type makes from its rows, as a table, and the plot type that draws them:
-# for `Hist`, its bars, with `x` the bin of each bar, `y` its height and `width` its width.
+# for `Hist`, its bars, with `x` the bin of each bar, `y` its count and `width` its width.
 function elements(::Type{<:Makie.Hist}, values::AbstractVector, attributes::Dict{Symbol,Any})
     p = Makie.plot!(Makie.Scene(), Makie.Hist((values,), attributes))
     points = p.points[]
-    bins = [Bin(Float64(x), Float64(x - w / 2), Float64(x + w / 2)) for (x, w) in zip(first.(points), p.widths[])]
+    ## Each bin ends where the next one starts, also after rounding.
+    centers, widths = Float64.(first.(points)), Float64.(p.widths[])
+    starts = centers .- widths ./ 2
+    ends = [starts[2:end]; centers[end:end] .+ widths[end:end] ./ 2]
+    bins = Bin.(centers, starts, ends)
     return (; x = bins, y = last.(points), width = p.widths[]), Makie.BarPlot
 end
 elements(P, _, _) = error("scaled(...) in a named role reads the elements of the plot type, and Grafico does not know those of $P")
@@ -89,13 +95,17 @@ element_settings(_) = ()
 
 # A layer whose named roles read the elements of its plot type, such as `color = scaled(:y)` with
 # `visual(Hist)`: the elements of each group of rows, drawn by the plot type of the elements, with
-# each such role reading a column of the elements.
+# each such role reading a column of the elements: the axis of the values has the bins, and the other one
+# the counts.
 function elements_layer(layer::Layer)
     P = plottype_of(layer)
     P === nothing && error("scaled(...) in a named role reads the elements of the plot type, so it needs a visual")
     layer.data isa Columns || error("scaled(...) in a named role needs rows: data and a mapping")
     visuals = [step for step in steps(layer.transformation) if step isa Visual]
     attributes = Dict{Symbol,Any}(k => v for v in visuals for (k, v) in pairs(v.attributes))
+    ## The bars of `mapping(y = :height)` lie along x.
+    lying = get(attributes, :direction, :y) === :x
+    delete!(attributes, :direction)
     shaping = Dict{Symbol,Any}(k => v for (k, v) in attributes if k in element_settings(P))
     drawing = (; (k => v for (k, v) in attributes if !(k in element_settings(P)))...)
     columns = Tables.columntable(layer.data.columns)
@@ -106,15 +116,22 @@ function elements_layer(layer::Layer)
     keyed = unique(Symbol[column(v) for (_, v) in roles])
     count = length(first(columns))
     row_keys = [Tuple(columns[k][row] for k in keyed) for row in 1:count]
+    names = lying ? reverse(axes_of(layer)) : axes_of(layer)
+    function element(role)
+        index = findfirst(==(role), names)
+        index === nothing && role !== :width && error("scaled(:$role) reads the elements of $P, which are on $(join(sort(collect(names)), " and "))")
+        return index === nothing ? role : (:x, :y)[index]
+    end
     parts = map(group_rows(row_keys)) do rows
         key = row_keys[first(rows)]
         values = category.(Ref(value), columns[column(value)][rows])
         table, drawn_by = elements(P, values, shaping)
         n = length(first(table))
         with_keys = merge(table, (; (k => fill(v, n) for (k, v) in zip(keyed, key))...))
-        mapped = [role => (v isa Scaled ? v.channel => title_of_element(v.channel, value) : v) for (role, v) in named
+        mapped = [role => (v isa Scaled ? element(v.channel) => title_of_element(element(v.channel), value) : v) for (role, v) in named
                   if v isa Scaled || column(v) in keyed]
-        data(with_keys) * mapping(:x => title(value), :y => "count"; mapped...) *
+        places = lying ? (:y => "count", :x => title(value)) : (:x => title(value), :y => "count")
+        data(with_keys) * mapping(places...; mapped...) *
             visual(drawn_by; gap = 0, width = table.width, drawing...)
     end
     return length(parts) == 1 ? only(parts) : reduce(+, parts)

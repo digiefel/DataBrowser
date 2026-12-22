@@ -17,29 +17,16 @@ function animation(fig, playback, file; fps = 20) #hide
     nothing #hide
 end #hide
 
-blank = (;
-    xgridvisible = false,
-    ygridvisible = false,
-    xticksvisible = false,
-    yticksvisible = false,
-    xticklabelsvisible = false,
-    yticklabelsvisible = false,
-    xlabelvisible = false,
-    ylabelvisible = false,
-    leftspinevisible = false,
-    rightspinevisible = false,
-    topspinevisible = false,
-    bottomspinevisible = false,
-)
 night = colorant"#0b0f19"
 dark(; settings...) = merge(
     Theme(; settings...),
     Theme(
         backgroundcolor = night,
         textcolor = colorant"#cbd5e1",
-        Axis = (; blank..., backgroundcolor = night),
+        Axis = (; backgroundcolor = night),
         Legend = (; backgroundcolor = night, framevisible = false),
     ),
+    theme_blank(),
 )
 
 family(category) = replace(
