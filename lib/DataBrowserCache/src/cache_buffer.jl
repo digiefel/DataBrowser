@@ -107,6 +107,24 @@ _run(connection::DuckDB.Connection, sql::AbstractString)::Nothing =
     DBInterface.close!(_execute_on_duckdb_threads(connection, sql))
 
 """
+    _at_once(calls...) -> Tuple
+
+Call the functions `calls`, which take no arguments, at the same time as far as threads are free, and
+return their results in order. DuckDB plans each statement on the thread that sends it, which takes
+most of the time of a small read, so statements sent from several threads end sooner.
+
+The calling task makes each call that no other task has started. When all other threads are busy, as
+with the code of a project, it makes all of them itself and waits for nothing.
+"""
+function _at_once(calls...)
+    started = [Threads.Atomic{Bool}(false) for _ in calls]
+    start(i) = Threads.atomic_xchg!(started[i], true) ? nothing : Some{Any}(calls[i]())
+    helpers = [Threads.@spawn(:default, start(i)) for i in 2:length(calls)]
+    own = map(start, eachindex(calls))
+    return ntuple(i -> something(own[i] === nothing ? fetch(helpers[i-1]) : own[i]), length(calls))
+end
+
+"""
 Commit the transaction of `connection`. DuckDB writes the commit to its log on its own threads, a few
 milliseconds for each, while the calling task checks every millisecond whether it is done: the Julia
 thread runs other tasks meanwhile. When work waits that no DuckDB thread has taken, the calling

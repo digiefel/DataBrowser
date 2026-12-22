@@ -268,6 +268,27 @@ end
     end
 end
 
+@testitem "a read of a DuckDB store waits for no other thread" setup=[StorageTests] begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        write(store, 1, table("one", [1.0, 2.0]))
+        close(store)
+        store = DuckDBStore(path)
+        # The code of a project keeps every other thread busy until the read has ended.
+        ended = Threads.Atomic{Bool}(false)
+        busy = [Threads.@spawn(while !ended[]; GC.safepoint(); end) for _ in 2:Threads.nthreads()]
+        found = try
+            read(store, TableItem, 1)
+        finally
+            ended[] = true
+            foreach(wait, busy)
+        end
+        @test found.data.x == [1.0, 2.0]
+        close(store)
+    end
+end
+
 @testitem "a value never changes once it is in a store" setup=[StorageTests] begin
     mktempdir() do dir
         for store in (MemoryCache(), DuckDBStore(joinpath(dir, "values.duckdb")))

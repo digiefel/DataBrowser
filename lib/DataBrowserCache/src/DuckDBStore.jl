@@ -495,36 +495,35 @@ Base.write(store::DuckDBStore, key::Integer, value) = put!(store.queue, UInt64(k
 function learn!(store::DuckDBStore, keys::AbstractVector{StoredKey})::Nothing
     unknown = unique!([key for key in keys if !known(store, key)])
     isempty(unknown) && return nothing
-    items, serialized, parts = StoredKey[], StoredKey[], Dict{StoredKey,Int}()
-    _with_reader(store.writer) do lookup
-        _require_open(store.tables)
-        for batch in key_batches(unknown)
-            (; type, condition) = batch
-            for row in _execute_on_duckdb_threads(lookup, "SELECT revision FROM stored_item_types $condition")
-                push!(items, (type, UInt64(row.revision)))
-            end
-            for row in _execute_on_duckdb_threads(lookup, "SELECT revision FROM stored_values $condition")
-                push!(serialized, (type, UInt64(row.revision)))
-            end
-            for row in _execute_on_duckdb_threads(lookup,
-                    "SELECT revision, count(*) AS parts FROM stored_value_parts $condition GROUP BY revision")
-                parts[(type, UInt64(row.revision))] = Int(row.parts)
-            end
-        end
-    end
+    items, serialized, parts, locations = _at_once(
+        () -> _rows_of_keys(store, "stored_item_types", unknown),
+        () -> _rows_of_keys(store, "stored_values", unknown),
+        () -> _rows_of_keys(store, "stored_value_parts", unknown),
+        () -> read_locations(store.tables, unknown))
     ## The places of the data go in first: once a key is learned, the task of the queue may delete
     ## it, and only a place that it finds lets it delete the data rows too.
-    locations = read_locations(store.tables, unknown)
     learn_locations!(store.tables, locations)
-    items, serialized = Set(items), Set(serialized)
     learned = Set{StoredKey}(key for key in unknown
-        if insert_new!(store.keys, key, Held(key in items, _found_layout(key in items, key in serialized, get(parts, key, 0)), 0)))
+        if insert_new!(store.keys, key, Held(haskey(items, key), _found_layout(haskey(items, key), haskey(serialized, key), get(parts, key, 0)), 0)))
     ## A key that a write or a deletion made known meanwhile left the file by its key (see
     ## `ForgottenKeys`), data rows included: the place read from the file goes too, unless a write
     ## set a new one. Another read may have learned the key too, and then it keeps its place.
     from_file(found::Held) = found.write == 0 && found != NOT_HELD
     forget_locations!(store.tables, filter(found -> !(first(found) in learned) && !from_file(held(store, first(found))), locations))
     return nothing
+end
+
+# How many rows the table `table` of the file has for each of `keys`, without the keys that have none.
+function _rows_of_keys(store::DuckDBStore, table::String, keys::Vector{StoredKey})::Dict{StoredKey,Int}
+    found = Dict{StoredKey,Int}()
+    _with_reader(store.writer) do connection
+        _require_open(store.tables)
+        for batch in key_batches(keys), row in _execute_on_duckdb_threads(connection,
+                "SELECT revision, count(*) AS n FROM $table $(batch.condition) GROUP BY revision")
+            found[(batch.type, UInt64(row.revision))] = Int(row.n)
+        end
+    end
+    return found
 end
 
 # Add `value`, given to `write` under `key`, to the stores of the file, unless a later
@@ -649,35 +648,35 @@ function _read_values(store::DuckDBStore, @nospecialize(T::Type), keys::Abstract
             items[position] = safe_copy(something(found))
         end
     end
-    ## The id, the type and the metadata of the items among the rest, from the file or from the
-    ## queues of its writer: one query for each table, type and `READ_BATCH_IDS` keys.
-    shells, metadata = Dict{StoredKey,StoredShell}(), Dict{StoredKey,Dict{Symbol,Any}}()
     ## What the store knew of each key when the read started.
     known_keys = Dict(stored[position] => held(store, stored[position]) for position in remaining)
-    for batch in key_batches([stored[position] for position in remaining if known_keys[stored[position]].item])
-        merge!(shells, read(store.shell_rows, batch.condition; wanted=batch))
-        merge!(metadata, read(store.metadata_rows, batch.condition; wanted=batch))
+    ## The keys of the rest by the layout of their values.
+    by_layout = Dict{Type,Vector{StoredKey}}()
+    for (key, found) in known_keys
+        found.layout === nothing || push!(get!(Vector{StoredKey}, by_layout, typeof(found.layout)), key)
     end
-    ## The positions of the rest by the layout of their values. An item without its shell was
-    ## deleted meanwhile.
-    by_layout = Dict{Type,Vector{Int}}()
-    for position in remaining
-        found = known_keys[stored[position]]
-        (found.layout === nothing || found.item && !haskey(shells, stored[position])) && continue
-        push!(get!(Vector{Int}, by_layout, typeof(found.layout)), position)
-    end
+    ## The id and the type of the items among the rest, their metadata and the values, from the file or
+    ## from the queues of its writer: one query for each table, type and `READ_BATCH_IDS` keys.
+    batches = key_batches([key for (key, found) in known_keys if found.item])
+    shells, metadata, values = _at_once(
+        () -> _merged(StoredShell, batch -> read(store.shell_rows, batch.condition; wanted=batch), batches),
+        () -> _merged(Dict{Symbol,Any}, batch -> read(store.metadata_rows, batch.condition; wanted=batch), batches),
+        () -> _merged(Any, ((layout, keys),) -> _read_data(store, layout, keys, known_keys), by_layout))
     ## A value read from the file is new, so the caller may change it; it is not kept in memory.
-    for (layout, positions) in by_layout
-        found = _read_data(store, layout, [stored[position] for position in positions], known_keys)
-        for position in positions
-            ## A value that the read did not find was deleted meanwhile; the data of an item can be `nothing`.
-            haskey(found, stored[position]) || continue
-            _place!(items, T, position, store, keys[position], known_keys[stored[position]], found[stored[position]],
-                get(shells, stored[position], nothing), get(metadata, stored[position], nothing))
-        end
+    for position in remaining
+        key = stored[position]
+        ## A value that the read did not find, or an item without its shell, was deleted meanwhile; the
+        ## data of an item can be `nothing`.
+        haskey(values, key) && haskey(shells, key) == known_keys[key].item || continue
+        _place!(items, T, position, store, keys[position], known_keys[key], values[key],
+            get(shells, key, nothing), get(metadata, key, nothing))
     end
     return items
 end
+
+# The values by key that `read_part` gives for each of `parts`, in one `Dict`.
+_merged(::Type{V}, read_part, parts) where {V} =
+    foldl((found, part) -> merge!(found, read_part(part)), parts; init=Dict{StoredKey,V}())
 
 # A value in the file that this Julia or these packages cannot read back.
 struct Unreadable end
