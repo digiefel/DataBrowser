@@ -1,6 +1,6 @@
 // Find the pieces of a plot that something nearer hides completely. A piece is what a plot draws many of:
-// a marker, a segment of a line, or a mesh of a mesh scatter plot. This file continues sprites.wgsl,
-// lines.wgsl or meshscatter.wgsl, and a file for each of them with the function `piece_bounds`, which says
+// a marker, a segment of a line, a mesh of a mesh scatter plot, or a group of triangles of a mesh. This file
+// continues sprites.wgsl, lines.wgsl, meshscatter.wgsl or mesh.wgsl, and a file for each of them with the function `piece_bounds`, which says
 // where a piece can appear. cull.rs explains when this shader runs.
 
 // The rectangle that holds a piece on the screen, in pixels from the top left corner of the viewport, and

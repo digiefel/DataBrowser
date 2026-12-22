@@ -6,7 +6,7 @@ use crate::gpu_resources::{
     CachedPlotGpu, GpuPlotRecord, GpuResourceCache,
 };
 use crate::oit::{self, OitPipelines, OitTargets};
-use crate::cull::{CullPipelines, Culled, Farthest, PieceKind, Pieces, FEWEST_PIECES};
+use crate::cull::{CullPipelines, Culled, Farthest, PieceKind, Pieces, FEWEST_GROUPS, FEWEST_PIECES, GROUP_TRIANGLES};
 use crate::uniforms::{
     LinesUniforms, MeshScatterUniforms, MeshScatterVertex, MeshUniforms, MeshVertex,
     SpritesUniforms, VolumeUniforms,
@@ -79,6 +79,7 @@ impl RenderPipelines {
                 (SPRITES_WGSL, include_str!("shaders/sprites_bounds.wgsl"), &sprites.bgl),
                 (LINES_WGSL, include_str!("shaders/lines_bounds.wgsl"), &lines.bgl),
                 (MESHSCATTER_WGSL, include_str!("shaders/meshscatter_bounds.wgsl"), &meshscatter.bgl),
+                (MESH_WGSL, include_str!("shaders/mesh_bounds.wgsl"), &mesh.bgl),
             ],
         );
         Self {
@@ -458,23 +459,29 @@ impl WgpuRenderer {
         for (&pid, entry) in &graph.plots {
             let Some(rec) = self.cache.plots.get(&pid) else { continue };
             let transparent = entry.payload.transparency;
-            let (kind, count, vertices, can_leave_out, mesh_box) = match &rec.gpu {
-                CachedPlotGpu::Sprites { instance_count, opaque, .. } => (PieceKind::Sprites, *instance_count, 4, *opaque || transparent, [[0.0; 3]; 2]),
+            // How many pieces the plot has, how many it needs at least, and whether it is opaque.
+            let whole = |kind, count, vertices| Pieces { kind, count, vertices, corners: None, transparent, mesh_box: [[0.0; 3]; 2], viewport: [0.0; 4] };
+            let (pieces, fewest, opaque) = match &rec.gpu {
+                CachedPlotGpu::Sprites { instance_count, opaque, .. } => (whole(PieceKind::Sprites, *instance_count, 4), FEWEST_PIECES, *opaque),
                 CachedPlotGpu::Lines { uploaded_idx_count, opaque, .. } => {
-                    let segments = matches!(&entry.payload.primitive, PrimitiveKind::Lines(line) if line.is_segments);
-                    (PieceKind::Lines, segment_count(*uploaded_idx_count, segments), 4, *opaque || transparent, [[0.0; 3]; 2])
+                    let separate = matches!(&entry.payload.primitive, PrimitiveKind::Lines(line) if line.is_segments);
+                    (whole(PieceKind::Lines, segment_count(*uploaded_idx_count, separate), 4), FEWEST_PIECES, *opaque)
                 }
                 CachedPlotGpu::MeshScatter { instance_count, index_count, opaque, mesh_box, .. } => {
-                    (PieceKind::MeshScatter, *instance_count, *index_count, *opaque || transparent, *mesh_box)
+                    (Pieces { mesh_box: *mesh_box, ..whole(PieceKind::MeshScatter, *instance_count, *index_count) }, FEWEST_PIECES, *opaque)
+                }
+                CachedPlotGpu::Mesh { corners, opaque, .. } => {
+                    let count = (corners.len() as u32).div_ceil(3 * GROUP_TRIANGLES);
+                    (Pieces { corners: Some(corners), ..whole(PieceKind::Mesh, count, 0) }, FEWEST_GROUPS, *opaque)
                 }
                 _ => continue,
             };
-            most_pieces = most_pieces.max(count);
+            most_pieces = most_pieces.max(pieces.count);
             let scene = graph.scenes.get(&entry.payload.scene_id).map(|node| &node.state);
             let Some(scene) = scene.filter(|scene| scene.visible && entry.payload.visible) else { continue };
             let Some((viewport, _)) = self.scene_viewport_and_scissor(graph, scene, w, h) else { continue };
-            if can_leave_out && count >= FEWEST_PIECES {
-                found.push((pid, Pieces { kind, count, vertices, transparent, mesh_box, viewport }));
+            if (opaque || transparent) && pieces.count >= fewest {
+                found.push((pid, Pieces { viewport, ..pieces }));
             }
         }
         if self.all_pieces.size() < 4 * u64::from(most_pieces) {
@@ -521,7 +528,8 @@ impl WgpuRenderer {
             if let Some(
                 CachedPlotGpu::Sprites { bind_group: Some(plot), .. }
                 | CachedPlotGpu::Lines { bind_group: Some(plot), .. }
-                | CachedPlotGpu::MeshScatter { bind_group: Some(plot), .. },
+                | CachedPlotGpu::MeshScatter { bind_group: Some(plot), .. }
+                | CachedPlotGpu::Mesh { bind_group: Some(plot), .. },
             ) = self.cache.plots.get(pid).map(|rec| &rec.gpu)
             {
                 culled.encode(&mut pass, &self.pipelines.cull, plot);
@@ -867,8 +875,17 @@ impl WgpuRenderer {
                         rpass.set_pipeline(if *opaque && uncut { &self.pipelines.opaque_mesh } else { mode.select(&self.pipelines.mesh) });
                         rpass.set_bind_group(0, bg, &[]);
                         rpass.set_vertex_buffer(0, vertex_buf.slice(..));
-                        rpass.set_index_buffer(index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                        rpass.draw_indexed(0..*index_count, 0, 0..1);
+                        match self.culled.get(&pid).filter(|_| !matches!(mode, RenderMode::Pick)) {
+                            Some(culled) => {
+                                let (corners, draws, at) = culled.list(mode.draws_missing());
+                                rpass.set_index_buffer(corners.slice(..), wgpu::IndexFormat::Uint32);
+                                rpass.draw_indexed_indirect(draws, at);
+                            }
+                            None => {
+                                rpass.set_index_buffer(index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                                rpass.draw_indexed(0..*index_count, 0, 0..1);
+                            }
+                        }
                     }
                     CachedPlotGpu::MeshScatter {
                         vertex_buf,
@@ -903,10 +920,9 @@ impl WgpuRenderer {
     /// `vertices` vertices, or indices if it is a mesh. The vertex buffer in `slot` tells the shader which piece it draws.
     fn draw_pieces(&self, rpass: &mut wgpu::RenderPass<'_>, pid: u64, mode: RenderMode, slot: u32, vertices: u32, count: u32) {
         let is_mesh = slot == 1;
-        let missing = matches!(mode, RenderMode::MissingPieces | RenderMode::OitFlat | RenderMode::OitMeshes);
         match self.culled.get(&pid).filter(|_| !matches!(mode, RenderMode::Pick)) {
             Some(culled) => {
-                let (pieces, draws, at) = culled.list(missing);
+                let (pieces, draws, at) = culled.list(mode.draws_missing());
                 rpass.set_vertex_buffer(slot, pieces.slice(..));
                 if is_mesh { rpass.draw_indexed_indirect(draws, at) } else { rpass.draw_indirect(draws, at) }
             }
@@ -1750,6 +1766,8 @@ fn update_one_plot(
         (
             PrimitiveKind::Mesh(d),
             CachedPlotGpu::Mesh {
+                index_buf,
+                boxes_buf,
                 uniform_buf,
                 color_tex,
                 color_tex_nearest,
@@ -1847,6 +1865,8 @@ fn update_one_plot(
                             binding: 4,
                             resource: wgpu::BindingResource::Sampler(cm_samp),
                         },
+                        wgpu::BindGroupEntry { binding: 5, resource: boxes_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 6, resource: index_buf.as_entire_binding() },
                     ],
                 }));
             }
@@ -1854,6 +1874,8 @@ fn update_one_plot(
         (
             PrimitiveKind::Voxels(d),
             CachedPlotGpu::Mesh {
+                index_buf,
+                boxes_buf,
                 uniform_buf,
                 color_tex,
                 color_tex_nearest,
@@ -1940,6 +1962,8 @@ fn update_one_plot(
                             binding: 4,
                             resource: wgpu::BindingResource::Sampler(cm_samp),
                         },
+                        wgpu::BindGroupEntry { binding: 5, resource: boxes_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 6, resource: index_buf.as_entire_binding() },
                     ],
                 }));
             }
@@ -2257,6 +2281,11 @@ impl RenderMode {
         }
     }
 
+    /// Whether to draw the pieces that `cull.rs` finds missing, and not those of the last frame.
+    fn draws_missing(self) -> bool {
+        matches!(self, RenderMode::MissingPieces | RenderMode::OitFlat | RenderMode::OitMeshes)
+    }
+
     fn draws_transparent(self, entry: &PlotEntry) -> bool {
         entry.payload.transparency && is_flat(&entry.payload.primitive) == matches!(self, RenderMode::OitFlat)
     }
@@ -2563,6 +2592,9 @@ fn create_mesh_pipelines(device: &wgpu::Device, color_format: wgpu::TextureForma
             bgl_sampler(2, false),
             bgl_tex2d(3, true),
             bgl_sampler(4, true),
+            // Only the compute shaders of `cull.rs` read these: the boxes around groups of triangles, and the corners.
+            wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::COMPUTE, ..bgl_storage(5) },
+            wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::COMPUTE, ..bgl_storage(6) },
         ],
     });
     build_pair(

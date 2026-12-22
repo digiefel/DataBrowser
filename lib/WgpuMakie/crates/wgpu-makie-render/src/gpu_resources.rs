@@ -1,7 +1,9 @@
 //! GPU buffer/texture helpers and cached per-plot GPU upload state.
 
 use crate::uniforms::{MeshScatterVertex, MeshVertex, SpriteAttrs};
+use crate::cull::{FEWEST_GROUPS, GROUP_TRIANGLES};
 use std::collections::HashMap;
+use std::sync::Arc;
 use wgpu_makie_proto::{
     BufferDType, ColorSource, ColormapData, LinesData, MeshData, MeshScatterData, PrimitiveKind,
     ScalarOrBuffer, ScatterData, TextData, TextureFormatKind, TypedBuffer, VolumeData, VoxelsData,
@@ -309,6 +311,9 @@ pub enum CachedPlotGpu {
         cmap_nearest: bool,
         bind_group: Option<wgpu::BindGroup>,
         pick_from_uv: bool,
+        /// The boxes around the groups of triangles, for `cull.rs`, and all corners again if there are enough groups.
+        boxes_buf: wgpu::Buffer,
+        corners: Arc<[u32]>,
         /// Whether the mesh hides what is behind it.
         opaque: bool,
     },
@@ -364,8 +369,8 @@ impl CachedPlotGpu {
                 }
                 destroy_texture(cmap_tex);
             }
-            CachedPlotGpu::Mesh { uniform_buf, vertex_buf, index_buf, color_tex, cmap_tex, .. } => {
-                for b in [uniform_buf, vertex_buf, index_buf] {
+            CachedPlotGpu::Mesh { uniform_buf, vertex_buf, index_buf, boxes_buf, color_tex, cmap_tex, .. } => {
+                for b in [uniform_buf, vertex_buf, index_buf, boxes_buf] {
                     b.destroy();
                 }
                 destroy_texture(color_tex);
@@ -416,6 +421,31 @@ pub fn opaque_colors(colors: &ColorSource, colormap: Option<&ColormapData>) -> b
         }),
         ColorSource::Texture2D { .. } => false,
     }
+}
+
+/// Whether a mesh has enough triangles to leave out the hidden ones.
+fn in_groups(corners: &[u32]) -> bool {
+    corners.len() as u32 >= 3 * GROUP_TRIANGLES * FEWEST_GROUPS
+}
+
+/// The box around each group of triangles, as its lowest and then its highest corner.
+fn group_boxes(device: &wgpu::Device, verts: &[MeshVertex], corners: &[u32]) -> wgpu::Buffer {
+    let mut boxes: Vec<[f32; 4]> = vec![[0.0; 4]; 2];
+    if in_groups(corners) {
+        boxes.clear();
+        for group in corners.chunks(3 * GROUP_TRIANGLES as usize) {
+            let (mut low, mut high) = ([f32::INFINITY; 4], [f32::NEG_INFINITY; 4]);
+            for vertex in group.iter().filter_map(|&corner| verts.get(corner as usize)) {
+                // `mesh.wgsl` draws a missing height at 0.
+                let [x, y, z] = vertex.position;
+                for (axis, value) in [x, y, if z.is_nan() { 0.0 } else { z }].into_iter().enumerate() {
+                    (low[axis], high[axis]) = (low[axis].min(value), high[axis].max(value));
+                }
+            }
+            boxes.extend([low, high]);
+        }
+    }
+    create_buffer_with_data(device, "mesh_boxes", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(&boxes))
 }
 
 /// Whether each marker of a scatter plot hides what is behind it.
@@ -825,7 +855,7 @@ pub fn build_mesh_gpu(
     let index_buf = create_buffer_with_data(
         device,
         "mesh_indices",
-        wgpu::BufferUsages::INDEX,
+        wgpu::BufferUsages::INDEX | wgpu::BufferUsages::STORAGE,
         bytemuck::cast_slice(&faces),
     );
 
@@ -906,6 +936,8 @@ pub fn build_mesh_gpu(
         cmap_nearest,
         bind_group: None,
         pick_from_uv,
+        boxes_buf: group_boxes(device, &verts, &faces),
+        corners: if in_groups(&faces) { faces.into() } else { Arc::default() },
         opaque: opaque_mesh(data),
     }
 }
@@ -1281,7 +1313,7 @@ pub fn build_voxels_gpu(
     let index_buf = create_buffer_with_data(
         device,
         "voxels_indices",
-        wgpu::BufferUsages::INDEX,
+        wgpu::BufferUsages::INDEX | wgpu::BufferUsages::STORAGE,
         bytemuck::cast_slice(&indices),
     );
     let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1302,6 +1334,8 @@ pub fn build_voxels_gpu(
         cmap_nearest: false,
         bind_group: None,
         pick_from_uv: false,
+        boxes_buf: group_boxes(device, &verts, &indices),
+        corners: if in_groups(&indices) { indices.into() } else { Arc::default() },
         opaque: verts.iter().all(|vertex| vertex.color[3] >= 1.0),
     }
 }

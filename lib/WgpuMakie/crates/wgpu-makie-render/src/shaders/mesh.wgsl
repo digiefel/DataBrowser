@@ -81,6 +81,12 @@ fn eval_cmap(val: f32) -> vec4<f32> {
     return textureSampleLevel(cmap_tex, cmap_samp, vec2<f32>(i01, 0.5), 0.0);
 }
 
+fn clip_of(world: vec4<f32>) -> vec4<f32> {
+    var clip = u.proj_view * world;
+    clip.z = clip.z * 0.5 + clip.w * 0.5 + clip.w * u.depth_shift;
+    return clip;
+}
+
 @vertex
 fn vs_main(in: VsIn, @builtin(vertex_index) vid: u32) -> VsOut {
     var out: VsOut;
@@ -89,9 +95,7 @@ fn vs_main(in: VsIn, @builtin(vertex_index) vid: u32) -> VsOut {
         p.z = 0.0;
     }
     let pos_world = u.model * vec4<f32>(p, 1.0);
-    var clip = u.proj_view * pos_world;
-    clip.z = clip.z * 0.5 + clip.w * 0.5 + clip.w * u.depth_shift;
-    out.clip_pos = clip;
+    out.clip_pos = clip_of(pos_world);
 
     let uv3 = (u.uv_transform * vec4<f32>(in.uv, 1.0, 0.0)).xy;
     out.uv = uv3;

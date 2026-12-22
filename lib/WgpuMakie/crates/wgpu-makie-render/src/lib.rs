@@ -711,8 +711,39 @@ mod tests {
             transform_marker: false,
             f32c_scale: [1.0; 3],
         });
-        for (name, primitive) in [("markers", markers), ("a line", line), ("meshes", meshes)] {
-            let plot = |angle: f32| PlotPayload {
+        // Forty waves behind each other, each of 81 x 81 corners.
+        let (mut corners, mut faces) = (vec![], vec![]);
+        for wave in 0..40u32 {
+            for k in 0..81 * 81u32 {
+                let (x, y) = ((k % 81) as f32 / 80.0, (k / 81) as f32 / 80.0);
+                corners.extend_from_slice(&[1.2 * x - 0.6, 1.2 * y - 0.6, 0.03 * wave as f32 - 0.6 + 0.05 * (9.0 * x + 5.0 * y).sin()]);
+                if k % 81 < 80 && k / 81 < 80 {
+                    let k = k + wave * 81 * 81;
+                    faces.extend_from_slice(&[k, k + 1, k + 82, k, k + 82, k + 81]);
+                }
+            }
+        }
+        let shades: Vec<f32> = (0..corners.len() / 3).flat_map(|k| [(k % 97) as f32 / 97.0, (k / 6561) as f32 / 40.0, 0.2, 1.0]).collect();
+        let mesh = |faces: &[u32]| PrimitiveKind::Mesh(MeshData {
+            positions: TypedBuffer::from_f32(&corners),
+            faces: TypedBuffer::from_u32(faces),
+            normals: None,
+            uvs: None,
+            colors: ColorSource::PerVertexRgba { data: TypedBuffer::from_f32(&shades) },
+            colormap: None,
+            uv_transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            shading: false,
+            diffuse: [1.0; 3],
+            specular: [0.0; 3],
+            shininess: 32.0,
+            backlight: 0.0,
+            interpolate_in_fragment: false,
+        });
+        // At the end, the lower waves of the mesh go away, and it still has as many triangles.
+        let upper: Vec<u32> = faces.iter().map(|&k| if k < 20 * 81 * 81 { k + 20 * 81 * 81 } else { k }).collect();
+        let (mesh, upper) = (mesh(&faces), mesh(&upper));
+        for (name, primitive, last) in [("markers", markers.clone(), markers), ("a line", line.clone(), line), ("meshes", meshes.clone(), meshes), ("a mesh", mesh, upper)] {
+            let plot = |angle: f32, primitive: &PrimitiveKind| PlotPayload {
                 id: 7,
                 scene_id: 1,
                 z_order: 1,
@@ -737,11 +768,11 @@ mod tests {
             };
             // The plot turns in one renderer. In the other one, each picture is the first, which has every piece.
             let (mut turning, mut graph) = start();
-            for angle in [0.0, 0.3, 0.6, 3.0] {
-                graph.apply(ServerMessage::UpsertPlot { plot: plot(angle) });
+            for (angle, primitive) in [(0.0, &primitive), (0.3, &primitive), (0.6, &primitive), (3.0, &primitive), (3.0, &last)] {
+                graph.apply(ServerMessage::UpsertPlot { plot: plot(angle, primitive) });
                 let picture = turning.render_rgba8(&mut graph, 160, 160).unwrap();
                 let (mut fresh, mut whole) = start();
-                whole.apply(ServerMessage::UpsertPlot { plot: plot(angle) });
+                whole.apply(ServerMessage::UpsertPlot { plot: plot(angle, primitive) });
                 let expected = fresh.render_rgba8(&mut whole, 160, 160).unwrap();
                 let drawn = expected.chunks_exact(4).filter(|pixel| pixel[..3] != [255; 3]).count();
                 assert!(drawn > 2_000, "{name} fill only {drawn} pixels");
