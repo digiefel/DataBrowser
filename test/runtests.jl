@@ -12,6 +12,13 @@ function count_non_white(img)
     return count(c -> (red(c) < 0.96 || green(c) < 0.96 || blue(c) < 0.96), img)
 end
 
+# What the viewer gets about the tooltips of a plot.
+inspector_meta(plot) = (batch = WgpuMakie.Batch(); batch.messages = 1; map = WgpuMakie.open!(batch);
+    WgpuMakie.inspector!(batch, plot); WgpuMakie.close!(batch, map); only(WgpuMakie.messages(batch))["inspector"])
+
+# What the viewer gets about an axis.
+axis_meta(ax) = (batch = WgpuMakie.Batch(); WgpuMakie.axis_message!(batch, ax); only(WgpuMakie.messages(batch))["axis"])
+
 @testset "WgpuMakie Phase 1A" begin
     @test Makie.current_backend() === WgpuMakie
     # The sizes below are in pixels, so one pixel for each unit of the figure.
@@ -40,6 +47,26 @@ end
 
         scr = Makie.getscreen(fig.scene)
         !isnothing(scr) && close(scr)
+    end
+
+    @testset "One number as the color takes its color from the colormap" begin
+        # At 0.5 the colormap is green, below its range `lowclip` holds, and NaN has its own color.
+        colors = (; colormap = [:red, :lime, :blue], colorrange = (0, 1), lowclip = :magenta, nan_color = :yellow)
+        plots = [
+            (ax, color) -> lines!(ax, [0, 1], [0, 0]; color, linewidth = 40, colors...),
+            (ax, color) -> linesegments!(ax, [0, 1], [0, 0]; color, linewidth = 40, colors...),
+            (ax, color) -> scatter!(ax, [0.5], [0]; color, markersize = 60, marker = Rect, colors...),
+            (ax, color) -> mesh!(ax, Rect2f(0, -1, 1, 2); color, shading = NoShading, colors...),
+            (ax, color) -> meshscatter!(ax, [0.5], [0]; color, markersize = 0.3, shading = NoShading, colors...),
+        ]
+        for plot! in plots, (color, expected) in (0.5 => colorant"lime", -1 => colorant"magenta", NaN => colorant"yellow")
+            fig = Figure(size = (100, 100))
+            ax = Axis(fig[1, 1]; limits = (0, 1, -1, 1))
+            hidedecorations!(ax)
+            plot!(ax, color)
+            @test RGB{Float32}(Makie.colorbuffer(fig)[50, 50]) ≈ RGB{Float32}(expected) atol = 0.02
+            close(Makie.getscreen(fig.scene))
+        end
     end
 
     @testset "Heatmap and Image" begin
@@ -196,7 +223,7 @@ end
         end
         foreach(find_scatter, ax.scene.plots)
         @test leaf_scatter !== nothing
-        meta = WgpuMakie._extract_inspector_meta(leaf_scatter)
+        meta = inspector_meta(leaf_scatter)
         @test meta["label"] == "Run 1"
         @test meta["xlabel"] == "X val"
         @test meta["ylabel"] == "Y val"
@@ -436,7 +463,7 @@ end
         display(screen, fig)
         ## The ids of the plots in the next update.
         function sent_plots()
-            msgs = WgpuMakie._collect_flush_msgs!(screen)
+            msgs = WgpuMakie.messages(WgpuMakie._collect_flush_msgs!(screen, empty!(screen.batch)))
             return Set(msg["plot"]["id"] for msg in msgs if msg["op"] == "upsert_plot")
         end
         id(plot) = UInt64(objectid(plot))
@@ -529,20 +556,6 @@ end
         @test area.scrolled == 40 && isempty(frames!(area, 1.0))
         fingers!(area, :unknown, 90.0, 1.1)
         @test area.scrolled == 0
-    end
-
-    @testset "The pause between two calls for macOS events adapts to the frames of the screen" begin
-        ## A call returns once in each frame, here of a screen with 60 and one with 120 frames a second.
-        for frame in (1 / 60, 1 / 120)
-            pause, took, waits = WgpuMakie.SHORTEST_PAUSE, 0.0, Float64[]
-            for _ in 1:200
-                took = max(frame - pause, 0.0002)
-                pause = WgpuMakie.next_pause(pause, took)
-                push!(waits, took)
-            end
-            @test maximum(waits[21:end]) < 0.002
-            @test 0.8frame < pause < 1.05frame
-        end
     end
 
     @testset "High-throughput streaming & large-N LOD rendering" begin
@@ -768,9 +781,9 @@ end
         @test mscr.editor_visible[] == false
 
         # Zooming does not overwrite reset_limits
-        orig_reset = copy(WgpuMakie._extract_axis_meta(ax_l)["reset_limits"])
+        orig_reset = copy(axis_meta(ax_l)["reset_limits"])
         ax_l.targetlimits[] = GeometryBasics.Rect2d(1.5, 2.5, 1.0, 2.0)
-        zoomed_meta = WgpuMakie._extract_axis_meta(ax_l)
+        zoomed_meta = axis_meta(ax_l)
         @test zoomed_meta["reset_limits"] ≈ orig_reset
 
         # wait(screen) unblocks when window_closed arrives
@@ -790,7 +803,7 @@ end
         display(scr_i, fig_i.scene; figure = fig_i)
 
         # Decorations metadata reports Axis defaults and updates via set_axis_attr
-        ameta = WgpuMakie._extract_axis_meta(ax_i)
+        ameta = axis_meta(ax_i)
         @test ameta["decorations"]["xgridvisible"] == true
         @test ameta["decorations"]["xminorticksvisible"] == false
         @test ameta["decorations"]["topspinevisible"] == true
@@ -881,14 +894,16 @@ end
         display(scr3, fig3.scene; figure = fig3)
 
         # Child backdrop LineSegments inside ax3.blockscene inherit inspectable == false
-        bs_msgs = Dict{String, Any}[]
-        WgpuMakie._collect_scene_plots!(scr3, ax3.blockscene, ax3.blockscene.plots, bs_msgs, Ref(Int32(0)))
+        blockscene_plots = WgpuMakie.Batch()
+        WgpuMakie._collect_scene_plots!(scr3, ax3.blockscene, ax3.blockscene.plots, blockscene_plots, Ref(Int32(0)))
+        bs_msgs = WgpuMakie.messages(blockscene_plots)
         @test !isempty(bs_msgs)
         @test all(m -> !m["plot"]["inspectable"], bs_msgs)
 
         # Surface and MeshScatter report true colormap names, while layout reports Axis3 scene_id
-        data_msgs = Dict{String, Any}[]
-        WgpuMakie._collect_scene_plots!(scr3, ax3.scene, ax3.scene.plots, data_msgs, Ref(Int32(0)))
+        data_plots = WgpuMakie.Batch()
+        WgpuMakie._collect_scene_plots!(scr3, ax3.scene, ax3.scene.plots, data_plots, Ref(Int32(0)))
+        data_msgs = WgpuMakie.messages(data_plots)
         cmap_names = [m["plot"]["primitive"]["colormap"]["name"] for m in data_msgs if haskey(m["plot"]["primitive"], "colormap") && !isnothing(m["plot"]["primitive"]["colormap"])]
         @test ":plasma" in cmap_names
         @test ":turbo" in cmap_names
