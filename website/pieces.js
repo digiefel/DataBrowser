@@ -1,7 +1,7 @@
 // The working pieces of the page. Each function gets the element that it fills, and knows nothing of the rest of the page.
 // The text around a piece is in index.html.
 import { frame } from './frame.js'
-import { link } from './links.js'
+import { widen } from './zoom.js'
 import { makePlot } from './plots.js'
 import { PER_DAY, N, flatten, smooth } from './project.js'
 
@@ -70,11 +70,15 @@ const knob = (el, drag, turn) => {
 export function script(el, stars, selected) {
   const names = el.querySelector('.names'),
     [days, turns] = el.querySelectorAll('.step'),
-    functions = el.querySelectorAll('.from'),
     plots = el.querySelectorAll('canvas'),
     title = plots[0].previousElementSibling.firstChild
-  const overTime = makePlot(plots[0], { x: [0, 27], y: [0.978, 1.006], xlabel: 'Time (days)', ylabel: 'Brightness' }),
-    oneOrbit = makePlot(plots[1], { x: [0, 1], y: [0.98, 1.004], xlabel: 'Part of the orbit', ylabel: 'Brightness' })
+  const overTime = makePlot(plots[0], {
+      x: [0, 27],
+      y: [0.978, 1.006],
+      xlabel: 'time',
+      ylabel: [['brightness', '--dim'], ['flat', '--accent']]
+    }),
+    oneOrbit = makePlot(plots[1], { x: [0, 1], y: [0.98, 1.004], xlabel: 'phase', ylabel: [['flat', '--accent']] })
   const time = Float32Array.from({ length: N }, (_, i) => i / PER_DAY)
   const results = new Map(), // the newest result of each star
     waiting = new Set()
@@ -185,7 +189,6 @@ export function script(el, stars, selected) {
   showDays()
   select(selected)
   setPeriod(period)
-  link(el, [...functions].map((f, i) => [f, plots[i].previousElementSibling.firstChild]))
   seen(plots[0], run, '0px 0px -35% 0px')
   seen(
     plots[1],
@@ -348,16 +351,19 @@ export function connected(el, stars, selected) {
     [all, part] = [find('.days canvas'), find('.part canvas')],
     brush = find('.brush'),
     rows = find('tbody'),
+    title = find('.days header b'),
     y = [0.978, 1.006]
   const time = Float32Array.from({ length: N }, (_, i) => i / PER_DAY)
-  const allDays = makePlot(all, { x: [0, 27], y, xlabel: 'Time (days)', ylabel: 'Brightness' }),
-    someDays = makePlot(part, { x: [0, 27], y, xlabel: 'Time (days)', ylabel: 'Brightness' })
+  const allDays = makePlot(all, { x: [0, 27], y, ylabel: 'Brightness' }),
+    someDays = makePlot(part, { x: [0, 27], y, xlabel: 'Time (days)', ylabel: 'Brightness', fill: '--star' }),
+    zoom = widen(el, brush, someDays)
   let range = [9.2, 14.2]
 
   const place = () => {
     const [a, b] = range.map(allDays.at)
     brush.style.left = `${a}px`
     brush.style.width = `${b - a}px`
+    zoom()
   }
   const show = next => {
     const length = next[1] - next[0],
@@ -368,7 +374,7 @@ export function connected(el, stars, selected) {
     brush.setAttribute('aria-valuetext', `day ${from.toFixed(1)} to ${range[1].toFixed(1)}`)
     someDays.zoom(range)
     const first = Math.ceil(range[0] * PER_DAY)
-    rows.innerHTML = Array.from({ length: 8 }, (_, i) => first + i)
+    rows.innerHTML = Array.from({ length: 15 }, (_, i) => first + i)
       .filter(i => i < N)
       .map(i => `<tr><td>${time[i].toFixed(3)}<td>${selected.light[i].toFixed(5)}<td>${flatten(selected)[i].toFixed(5)}`)
       .join('')
@@ -380,6 +386,7 @@ export function connected(el, stars, selected) {
     names.children[selected.n].removeAttribute('aria-selected')
     names.children[star.n].setAttribute('aria-selected', 'true')
     selected = star
+    title.textContent = star.name
     for (const plot of [allDays, someDays]) plot([{ x: time, y: star.light, color: '--accent' }])
     show(range)
     draw(star)
@@ -427,12 +434,8 @@ export function connected(el, stars, selected) {
 
   camera(find('.camera canvas'), stars)
   select(selected)
-  new ResizeObserver(place).observe(all)
-  const title = name => find(`${name} header b`)
-  link(el, [
-    [title('.stars'), title('.days')],
-    [title('.days'), title('.part')]
-  ])
+  const sizes = new ResizeObserver(place)
+  for (const x of [el, all]) sizes.observe(x)
   if (still.matches) return
   const [from, to] = [[1.5, 6.5], range]
   show(from)

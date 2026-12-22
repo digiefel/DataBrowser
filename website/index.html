@@ -50,7 +50,7 @@
     <div class="loop" id="script">
       <div class="pane"><header><b>Stars</b></header><div class="mini list names" role="listbox" tabindex="0" aria-label="Stars"></div></div>
       <div class="pane"><header><b>planets.jl</b></header>
-<pre data-code="julia" data-numbers="5"><span class="from">function remove_slow_changes(data)</span>
+<pre data-code="julia" data-numbers="5">function remove_slow_changes(data)
     days = <span class="step"><button type="button" aria-label="Fewer days">−</button><output>1.0</output><button type="button" aria-label="More days">+</button></span>
     slow = map(data.time) do t
         median(data.brightness[abs.(data.time .- t) .&lt; days / 2])
@@ -58,7 +58,7 @@
     return transform(data, :brightness =&gt; (b -&gt; b ./ slow) =&gt; :flat)
 end
 
-<span class="from">function fold(data)</span>
+function fold(data)
     period = <span class="step"><button type="button" aria-label="Shorter period">−</button><output>1.93</output><button type="button" aria-label="Longer period">+</button></span>
     return transform(data,
         :time =&gt; (t -&gt; mod.(t ./ period, 1)) =&gt; :phase)
@@ -119,7 +119,7 @@ end</pre></div>
       <p>To show data in your own way, write a viewer with Makie or HTML/JS, or seamlessly mix HTML and arbitrary Julia. Or have an agent write it for you. Views connect to each other, so what you select in one shows in the next.</p></div>
     <div class="grid" id="views">
       <div class="pane stars"><header><b>Stars</b></header><div class="mini list names" role="listbox" tabindex="0" aria-label="Stars"></div></div>
-      <div class="pane days"><header><b>All days</b></header><div class="brushed"><canvas role="img" aria-label="The brightness of the selected star over 27 days"></canvas><div class="brush" role="slider" tabindex="0" aria-label="Selected days" aria-valuemin="0" aria-valuemax="27"></div></div></div>
+      <div class="pane days"><header><b></b></header><div class="brushed"><canvas role="img" aria-label="The brightness of the selected star over 27 days"></canvas><div class="brush" role="slider" tabindex="0" aria-label="Selected days" aria-valuemin="0" aria-valuemax="27"></div></div></div>
       <div class="pane part"><header><b>Selected days</b></header><canvas role="img" aria-label="The brightness of the selected star over the selected days"></canvas></div>
       <div class="pane script"><header><b>planets.jl</b></header>
 <pre data-code="julia" data-numbers="25">    analyze = function (data, metadata)

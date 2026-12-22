@@ -10,10 +10,15 @@ const ticks = ([a, b], most) => {
   for (let k = Math.ceil(a / step - 1e-6); k * step <= b + step * 1e-6; k++) out.push([k * step, (k * step).toFixed(digits)])
   return out
 }
-/** Return a function that draws a list of series, each with `x`, `y` and the name of the CSS variable of its colour. Its method `zoom`
-    shows another range of the x axis, `at` gives the pixel of a value on that axis, and `value` gives the value at a pixel. */
-export function makePlot(canvas, { x: xs, y: ys, xlabel, ylabel }) {
+/** Return a function that draws a list of series, each with `x`, `y` and the name of the CSS variable of its colour. The label of the
+    y axis can be a list of texts, each with such a name. `fill` is the colour behind the points.
+
+    The method `zoom` shows another range of the x axis, `at` gives the pixel of a value on that axis, `value` gives the value at a
+    pixel, and `frame` gives the sides of the axes on the screen. */
+export function makePlot(canvas, { x: xs, y: ys, xlabel, ylabel, fill }) {
   let series = []
+  const under = xlabel ? PAD.bottom : 30,
+    names = typeof ylabel === 'string' ? [[ylabel, '--text']] : ylabel
   const draw = () => {
     const w = canvas.clientWidth,
       h = canvas.clientHeight,
@@ -31,8 +36,14 @@ export function makePlot(canvas, { x: xs, y: ys, xlabel, ylabel }) {
       grid = value('--grid')
     c.scale(d, d)
     const X = v => PAD.left + ((w - PAD.left - PAD.right) * (v - xs[0])) / (xs[1] - xs[0]),
-      Y = v => h - PAD.bottom - ((h - PAD.top - PAD.bottom) * (v - ys[0])) / (ys[1] - ys[0])
+      Y = v => h - under - ((h - PAD.top - under) * (v - ys[0])) / (ys[1] - ys[0])
     c.font = '13px Inter, sans-serif'
+    if (fill) {
+      c.globalAlpha = 0.09
+      c.fillStyle = value(fill)
+      c.fillRect(PAD.left, PAD.top, w - PAD.left - PAD.right, h - PAD.top - under)
+      c.globalAlpha = 1
+    }
     c.fillStyle = text
     c.strokeStyle = grid
     c.lineWidth = 1
@@ -41,8 +52,8 @@ export function makePlot(canvas, { x: xs, y: ys, xlabel, ylabel }) {
     c.textBaseline = 'top'
     for (const [v, label] of ticks(xs, w < 420 ? 4 : 6)) {
       c.moveTo(Math.round(X(v)) + 0.5, PAD.top)
-      c.lineTo(Math.round(X(v)) + 0.5, h - PAD.bottom)
-      c.fillText(label, X(v), h - PAD.bottom + 8)
+      c.lineTo(Math.round(X(v)) + 0.5, h - under)
+      c.fillText(label, X(v), h - under + 8)
     }
     c.textAlign = 'right'
     c.textBaseline = 'middle'
@@ -53,11 +64,18 @@ export function makePlot(canvas, { x: xs, y: ys, xlabel, ylabel }) {
     }
     c.stroke()
     c.textAlign = 'center'
-    c.fillText(xlabel, (PAD.left + w - PAD.right) / 2, h - 14)
+    if (xlabel) c.fillText(xlabel, (PAD.left + w - PAD.right) / 2, h - 14)
     c.save()
-    c.translate(16, (PAD.top + h - PAD.bottom) / 2)
+    c.translate(16, (PAD.top + h - under) / 2)
     c.rotate(-Math.PI / 2)
-    c.fillText(ylabel, 0, 0)
+    c.textAlign = 'left'
+    const long = names.map(([name]) => c.measureText(name).width)
+    let left = -long.reduce((a, b) => a + b, 14 * (names.length - 1)) / 2
+    names.forEach(([name, color], i) => {
+      c.fillStyle = value(color)
+      c.fillText(name, left, 0)
+      left += long[i] + 14
+    })
     c.restore()
     for (const s of series) {
       c.fillStyle = value(s.color)
@@ -72,7 +90,7 @@ export function makePlot(canvas, { x: xs, y: ys, xlabel, ylabel }) {
       c.fill()
     }
     c.strokeStyle = text
-    c.strokeRect(PAD.left + 0.5, PAD.top + 0.5, w - PAD.left - PAD.right, h - PAD.top - PAD.bottom)
+    c.strokeRect(PAD.left + 0.5, PAD.top + 0.5, w - PAD.left - PAD.right, h - PAD.top - under)
     canvas.style.color = ''
   }
   new ResizeObserver(draw).observe(canvas)
@@ -87,6 +105,10 @@ export function makePlot(canvas, { x: xs, y: ys, xlabel, ylabel }) {
     draw()
   }
   plot.at = v => PAD.left + (width() * (v - xs[0])) / (xs[1] - xs[0])
+  plot.frame = () => {
+    const r = canvas.getBoundingClientRect()
+    return { left: r.left + PAD.left, right: r.right - PAD.right, top: r.top + PAD.top, bottom: r.bottom - under }
+  }
   plot.value = px => xs[0] + ((xs[1] - xs[0]) * (px - PAD.left)) / width()
   return plot
 }
