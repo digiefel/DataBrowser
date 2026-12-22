@@ -24,3 +24,10 @@ desktop application DataBrowserLive shows them in windows.
   a checkout of the repository, and makes Julia use them.
 - The remaining pages show the Julia files of the repository, one file per page: its comments as
   text, and its code.
+
+## License
+
+DataBrowser is free software under version 3 of the GNU Affero General Public License. Whoever
+distributes DataBrowser, or lets others use a changed version over a network, has to give them its
+source code under the same license. Your own projects can have any license, also a closed one:
+[COPYRIGHT.md](https://github.com/digiefel/DataBrowser/blob/main/COPYRIGHT.md) has the exact terms.
