@@ -146,7 +146,8 @@ function (group_analysis::GroupAnalysis)(items::AbstractVector{<:AbstractDataIte
     table, positional, named = taken(analysis, Tables.columntable(analysis.points(items)))
     keys = group_keys(table, positional, named)
     rows = [row for row in eachindex(keys) if isequal(keys[row], group)]
-    return Result(analysis.step, map(values -> values[rows], table), positional, named; axes=analysis.axes, form=analysis.form)
+    of_group = Analysis(analysis.step, positional, named, analysis.axes, nothing, analysis.form)
+    return of_group((; (name => values[rows] for (name, values) in pairs(table))...))
 end
 
 # The code that gives the result of an analysis, such as `apply(:I => maximum) of :V, :I by :Chip;
