@@ -51,11 +51,50 @@ kept(catalog::Catalog, c::ComputationKey)::Bool = catalog.kind[c] == EVALUATE &&
 
 # Whether something still has to take the data of the computation `c`.
 function consumed(catalog::Catalog, c::ComputationKey)::Bool
-    catalog.consumers[c] > 0 && return true
+    return catalog.consumers[c] > 0 || shown(catalog, c)
+end
+
+# Whether a view shows a value of the computation `c`, or a script waits for one.
+function shown(catalog::Catalog, c::ComputationKey)::Bool
     held = catalog.held
     isempty(held) && return false
     ## A view or a script takes the latest value of an item.
     return haskey(held, c) || any(v -> (x = catalog.idkey[v]; !isnone(x) && catalog.value[x] == v && haskey(held, x)), values_of(catalog, c))
+end
+
+"""
+    only_consumer(workspace, c) -> Bool
+
+Whether the `process` call `c`, which starts now, is the only consumer of the data of its input. The
+cache would delete that data once the call has run. So the call takes the data out of the cache and
+gets it without a copy:
+
+```text
+  read("a.csv") ──▶ copy in the cache ──▶ process("a") takes it, and the cache has it no more
+```
+
+If a view asks for the same data after the call started, the workspace makes the data again. When a
+`read` gives several items, its last call that runs is the only consumer, and the others get copies.
+"""
+function only_consumer(workspace::Workspace, c::ComputationKey)::Bool
+    catalog = workspace.catalog
+    ## The calls that became consumers in this pass count too.
+    follow_needs!(workspace)
+    input = catalog.maker[catalog.argument[c]]
+    return catalog.needs[c] && catalog.consumers[input] == 1 && !shown(catalog, input) && !kept(catalog, input)
+end
+
+# Count the consumers of the inputs of each computation that started or stopped to need them.
+function follow_needs!(workspace::Workspace)::Nothing
+    catalog = workspace.catalog
+    while !isempty(catalog.turned)
+        c = pop!(catalog.turned)
+        now = needs_inputs(workspace, c)
+        now == catalog.needs[c] && continue
+        catalog.needs[c] = now
+        foreach(e -> count_consumers!(catalog, catalog.edge_input[e], now ? 1 : -1), input_edges(catalog, c))
+    end
+    return nothing
 end
 
 # Count `n` consumers more, or fewer, of the data of `c`.
@@ -78,20 +117,14 @@ function drop_unneeded!(workspace::Workspace)::Nothing
     ## Whether the cache holds the values of the last type: the values of one type follow each other.
     last_type, cached = Nothing, false
     while !isempty(catalog.turned) || !isempty(catalog.released)
-        if !isempty(catalog.turned)
-            c = pop!(catalog.turned)
-            now = needs_inputs(workspace, c)
-            now == catalog.needs[c] && continue
-            catalog.needs[c] = now
-            foreach(e -> count_consumers!(catalog, catalog.edge_input[e], now ? 1 : -1), input_edges(catalog, c))
-        else
-            c = pop!(catalog.released)
-            (catalog.state[c] == REMOVED || kept(catalog, c) || consumed(catalog, c)) && continue
-            for v in values_of(catalog, c)
-                type = catalog.value_type[v]
-                type === last_type || ((last_type, cached) = (type, workspace.stores[type] === cache))
-                cached && delete!(cache, type, catalog.value_revision[v])
-            end
+        follow_needs!(workspace)
+        isempty(catalog.released) && break
+        c = pop!(catalog.released)
+        (catalog.state[c] == REMOVED || kept(catalog, c) || consumed(catalog, c)) && continue
+        for v in values_of(catalog, c)
+            type = catalog.value_type[v]
+            type === last_type || ((last_type, cached) = (type, workspace.stores[type] === cache))
+            cached && delete!(cache, type, catalog.value_revision[v])
         end
     end
     return nothing

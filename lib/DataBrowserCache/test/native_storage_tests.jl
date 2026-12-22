@@ -79,6 +79,21 @@ end
     @test copied !== itself && copied[:itself] === copied
 end
 
+@testitem "a value taken out of the memory cache is the one written, and no reader sees its later changes" setup=[StorageTests] begin
+    cache = MemoryCache()
+    for key in 1:200
+        write(cache, key, table("one", ones(10_000)))
+        readers = [Threads.@spawn only(read(cache, TableItem, [key])) for _ in 1:3]
+        taken = pop!(cache, TableItem, key)
+        taken.data.x .= 2.0
+        @test !haskey(cache, TableItem, key)
+        # Each reader got the value as it was written, or came after it left.
+        @test all(found -> found === nothing || all(==(1.0), found.data.x), fetch.(readers))
+    end
+    @test pop!(cache, TableItem, 1) === nothing
+    @test cache.bytes[] == 0
+end
+
 @testitem "the memory cache drops first what no job needs, then what is quick to compute, then what was used longest ago" setup=[StorageTests] begin
     cache = MemoryCache()
     for key in 1:4

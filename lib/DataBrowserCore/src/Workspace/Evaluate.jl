@@ -253,7 +253,9 @@ function build_job(workspace::Workspace, c::ComputationKey)::Job
     catalog = workspace.catalog
     at = revision(workspace, c)
     describe = at == catalog.revision[c] && catalog.kind[c] != EVALUATE && catalog.outputs[c] >= 0
-    return Job(workspace, c, describe ? DESCRIBE : catalog.kind[c], catalog.outputs[c] >= 0 ? Stored(workspace, c) : nothing, at)
+    kind = describe ? DESCRIBE : catalog.kind[c]
+    previous = catalog.outputs[c] >= 0 ? Stored(workspace, c) : nothing
+    return Job(workspace, c, kind, previous, at; takes=kind == PROCESS && only_consumer(workspace, c))
 end
 
 """
@@ -261,9 +263,10 @@ end
 
 The job that runs the computation `c` with `revision`, with its arguments as a worker reads them, a
 [`Stored`](@ref) for each value. A group process takes the values of its
-members as a [`Members`](@ref) vector.
+members as a [`Members`](@ref) vector. With `takes`, the job of a `process` takes its item out of the
+cache (see [`only_consumer`](@ref)).
 """
-function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at::UInt64=workspace.catalog.revision[c])::Job
+function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at::UInt64=workspace.catalog.revision[c]; takes::Bool=false)::Job
     catalog, project = workspace.catalog, workspace.project
     if catalog.kind[c] in (EVALUATE, ASSIGNED)
         value = catalog.computation[c]
@@ -277,7 +280,7 @@ function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at:
         arguments = Arguments(project, source_of(workspace, catalog.target[c]), read_item(workspace, catalog.target[c]))
         return Job(c, kind, read, arguments, (;), previous, at, catalog.result[c])
     end
-    value = prepare_argument(workspace, catalog.argument[c])
+    value = Stored(workspace, catalog.maker[catalog.argument[c]], catalog.argument[c]; takes)
     arguments = catalog.kind[c] == PROCESS ? Arguments(project, value) : Arguments(project, value,
         catalog.kind[c] == MEMBER ? prepare_argument(workspace, catalog.group_value[c]) : Members(workspace, c))
     return Job(c, kind, process, arguments, (;), previous, at, catalog.result[c])
@@ -286,24 +289,26 @@ end
 # ## Arguments and results
 
 """
-    Stored(workspace, c, v=NO_ITEM)
+    Stored(workspace, c, v=NO_ITEM; takes=false)
 
 The result of the computation `c`, or with `v` its value `v`, as a worker reads it without the
 tables: the type and the revision of each value in its store. [`fetch_argument`](@ref) gives the result, and [`read_stored`](@ref) gives it when the
-stores have it.
+stores have it. With `takes`, `fetch_argument` takes the one value out of the cache instead of
+copying it.
 """
 struct Stored
     computation::ComputationKey
     id::String
     parts::Vector{Tuple{Type,UInt64}}
     vector::Bool
+    takes::Bool
 end
-function Stored(workspace::Workspace, c::ComputationKey, v::ItemKey=NO_ITEM)
+function Stored(workspace::Workspace, c::ComputationKey, v::ItemKey=NO_ITEM; takes::Bool=false)
     catalog = workspace.catalog
     keys = v == NO_ITEM ? collect(values_of(catalog, c)) : ItemKey[v]
     return Stored(c, v == NO_ITEM ? "" : catalog.ids[catalog.idkey[v]], Tuple{Type,UInt64}[(catalog.value_type[k], catalog.value_revision[k]) for k in keys],
         ## The result of `evaluate` is one value, also when it is a vector.
-        v == NO_ITEM && catalog.kind[c] != EVALUATE && catalog.result_type[c] <: AbstractVector)
+        v == NO_ITEM && catalog.kind[c] != EVALUATE && catalog.result_type[c] <: AbstractVector, takes)
 end
 
 # An argument as a worker reads it.
@@ -429,7 +434,7 @@ function fetch_argument(workspace::Workspace, x::Stored)
     type, at = x.parts[1]
     place = workspace.stores[type]
     value = place === nothing ? nothing : try
-        only(read(place, type, [at]))
+        x.takes && place === workspace.stores.cache_values ? pop!(place, type, at) : only(read(place, type, [at]))
     catch error
         @warn("A store could not read results: they are computed again", type, exception=(error, catch_backtrace()), maxlog=1)
         nothing
