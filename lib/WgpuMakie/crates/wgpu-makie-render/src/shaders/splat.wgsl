@@ -190,6 +190,11 @@ fn covering(position: vec4<f32>) -> Covering {
     var near_b = vec4<u32>(0u);
     var entry_a = vec4<u32>(0u);
     var entry_b = vec4<u32>(0u);
+    // Whether the place lies on the stroke of that marker. The stroke lies outside the shape, or inside it
+    // if its width is negative.
+    var stroke_a = vec4<bool>(false);
+    var stroke_b = vec4<bool>(false);
+    let fill_from = stroke + max(0.0, -u.strokewidth * u.px_per_unit);
     var farthest = 1u; // the farthest marker that can still be seen
     let step = 1.0 / f32(1u << splat.place_bits);
     let place_mask = (1u << splat.place_bits) - 1u;
@@ -215,10 +220,16 @@ fn covering(position: vec4<f32>) -> Covering {
             }
             var covers_a = vec4<bool>(true);
             var covers_b = vec4<bool>(true);
-            if (inside < rim) {
+            var on_stroke_a = vec4<bool>(false);
+            var on_stroke_b = vec4<bool>(false);
+            if (inside < fill_from + rim) {
                 for (var k = 0u; k < 4u; k++) {
-                    covers_a[k] = inside_shape(uv + uv_from_pixels * SAMPLES_A[k], ms, uvscale) + stroke > 0.0;
-                    covers_b[k] = inside_shape(uv + uv_from_pixels * SAMPLES_B[k], ms, uvscale) + stroke > 0.0;
+                    let inside_a = inside_shape(uv + uv_from_pixels * SAMPLES_A[k], ms, uvscale) + stroke;
+                    let inside_b = inside_shape(uv + uv_from_pixels * SAMPLES_B[k], ms, uvscale) + stroke;
+                    covers_a[k] = inside_a > 0.0;
+                    covers_b[k] = inside_b > 0.0;
+                    on_stroke_a[k] = inside_a < fill_from;
+                    on_stroke_b[k] = inside_b < fill_from;
                 }
             }
             // Of markers with the same depth, the last one is on top.
@@ -230,6 +241,8 @@ fn covering(position: vec4<f32>) -> Covering {
             near_b = select(near_b, n, covers_b);
             entry_a = select(entry_a, e, covers_a);
             entry_b = select(entry_b, e, covers_b);
+            stroke_a = select(stroke_a, on_stroke_a, covers_a);
+            stroke_b = select(stroke_b, on_stroke_b, covers_b);
             let least = min(near_a, near_b);
             farthest = max(1u, min(min(least.x, least.y), min(least.z, least.w)));
         }
@@ -259,17 +272,8 @@ fn covering(position: vec4<f32>) -> Covering {
         if (nearness == top) {
             top_idx = src_idx;
         }
-        var color = fill;
-        if (u.strokewidth != 0.0) {
-            // The stroke lies outside the shape, or inside it if its width is negative.
-            let offset = select(SAMPLES_B[k & 3u], SAMPLES_A[k & 3u], k < 4u);
-            let src_centre = splat_centre(src_idx).xy;
-            let inside = inside_shape(vec2<f32>(0.5) + uv_from_pixels * (here + offset - src_centre), ms, uvscale);
-            if (inside < max(0.0, -u.strokewidth * u.px_per_unit)) {
-                color = u.uniform_strokecolor.rgb;
-            }
-        }
-        sum += color;
+        let on_stroke = select(stroke_b[k & 3u], stroke_a[k & 3u], k < 4u);
+        sum += select(fill, u.uniform_strokecolor.rgb, on_stroke);
         seen += 1.0;
     }
     return Covering(vec4<f32>(sum / seen, seen / 8.0), 1.0 - f32(top - 2u) / 16777213.0, top_idx);
