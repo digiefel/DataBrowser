@@ -9,29 +9,16 @@
 using Grafico, CairoMakie
 
 noise(i) = sin(12.9898i) * 43758.5453 % 1
-blank = (;
-    xgridvisible = false,
-    ygridvisible = false,
-    xticksvisible = false,
-    yticksvisible = false,
-    xticklabelsvisible = false,
-    yticklabelsvisible = false,
-    xlabelvisible = false,
-    ylabelvisible = false,
-    leftspinevisible = false,
-    rightspinevisible = false,
-    topspinevisible = false,
-    bottomspinevisible = false,
-)
 night = colorant"#0b0f19"
 dark(; settings...) = merge(
     Theme(; settings...),
     Theme(
         backgroundcolor = night,
         textcolor = colorant"#cbd5e1",
-        Axis = (; blank..., backgroundcolor = night),
+        Axis = (; backgroundcolor = night),
         Legend = (; backgroundcolor = night, framevisible = false),
     ),
+    theme_blank(),
 )
 
 times = range(-4, 4; length = 300)
@@ -91,5 +78,5 @@ pulses = @plot data(samples) begin
     Theme(Colorbar = (; show = false))
 end
 
-pulses * dark(size = (600, 760), Axis = blank)
+pulses * dark(size = (600, 760))
 #-

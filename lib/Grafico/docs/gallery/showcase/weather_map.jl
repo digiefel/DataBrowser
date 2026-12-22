@@ -8,21 +8,6 @@
 using Grafico, CairoMakie
 
 noise(i) = sin(12.9898i) * 43758.5453 % 1
-blank = (;
-    xgridvisible = false,
-    ygridvisible = false,
-    xticksvisible = false,
-    yticksvisible = false,
-    xticklabelsvisible = false,
-    yticklabelsvisible = false,
-    xlabelvisible = false,
-    ylabelvisible = false,
-    leftspinevisible = false,
-    rightspinevisible = false,
-    topspinevisible = false,
-    bottomspinevisible = false,
-)
-
 low = (x = -1.0, y = 0.5)
 pressure(x, y) = 1013 - 30exp(-((x - low.x)^2 + (y - low.y)^2) / 30) + 0.6y
 
@@ -194,9 +179,9 @@ weather_map = @plot mapping() begin
     Axes(aspect = DataAspect())
 end
 
-weather_map * Theme(
+weather_map * theme_blank() * Theme(
     size = (1000, 760),
     backgroundcolor = paper,
-    Axis = (; blank..., backgroundcolor = paper),
+    Axis = (; backgroundcolor = paper),
 )
 #-

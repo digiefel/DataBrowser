@@ -18,37 +18,40 @@ function normalize_link(link, var, consistent, directionally_consistent)
     return default
 end
 
-function normalize_single_label(single, var, consistent)
-    default = consistent
-    single === automatic && return default
-    single isa Bool && return single
-    attribute = Symbol(:single, var, :label)
-    error("Invalid keyword $attribute = $(repr(single)). Valid values are true, false, or automatic.")
+# Whether only the outer panels show the ticks and numbers. By default, if the panels are linked.
+function normalize_share_ticks(share, link, var)::Bool
+    share === automatic && return link !== :none
+    share isa Bool && return share
+    throw(ArgumentError("`share$(var)ticks` is true, false or automatic, not $(repr(share))."))
 end
 
-function normalize_hide(hide, link, var)
-    default = link != :none
-    hide === automatic && return default
-    hide isa Bool && return hide
-    attribute = Symbol(:hide, var, :decorations)
-    @warn "Replaced invalid keyword $attribute = $(repr(hide)) by automatic. " *
-        "Valid values are true, false, or automatic."
-    return default
+# Which panels share a label: `:all`, those of a `:rowwise` or `:colwise` line, or `:none`. By default, all if
+# their labels are the same, which `same` tells, otherwise those that share their ticks.
+function normalize_share_label(share, var, same::Bool, shares_ticks::Bool)::Symbol
+    directionwise = var == :x ? :colwise : :rowwise
+    share === automatic && return same ? :all : shares_ticks ? directionwise : :none
+    share === true && return :all
+    share === false && return :none
+    share in (:all, directionwise, :none) && return share
+    throw(ArgumentError("`share$(var)label` is :all, $(repr(directionwise)), :none, true, false or automatic, not $(repr(share))."))
 end
+
+different_labels(name::Symbol, texts) = throw(ArgumentError(
+    "`share$(axis_letter(name))label` draws one label for all panels, but the labels of `$name` differ: $(join(repr.(string.(texts)), ", ", " and "))."))
 
 function clean_facet_attributes(
         channel;
         linkxaxes = automatic, linkyaxes = automatic,
-        hidexdecorations = automatic, hideydecorations = automatic,
-        singlexlabel = automatic, singleylabel = automatic
+        sharexlabel = automatic, shareylabel = automatic,
+        sharexticks = automatic, shareyticks = automatic
     )
     linkxaxes = normalize_link(linkxaxes, :x, consistent_xaxis(channel), colwise_consistent_xaxis(channel))
     linkyaxes = normalize_link(linkyaxes, :y, consistent_yaxis(channel), rowwise_consistent_yaxis(channel))
-    hidexdecorations = normalize_hide(hidexdecorations, linkxaxes, :x)
-    hideydecorations = normalize_hide(hideydecorations, linkyaxes, :y)
-    singlexlabel = normalize_single_label(singlexlabel, :x, consistent_xlabels(channel))
-    singleylabel = normalize_single_label(singleylabel, :y, consistent_ylabels(channel))
-    return (; linkxaxes, linkyaxes, hidexdecorations, hideydecorations, singlexlabel, singleylabel)
+    sharexticks = normalize_share_ticks(sharexticks, linkxaxes, :x)
+    shareyticks = normalize_share_ticks(shareyticks, linkyaxes, :y)
+    sharexlabel = normalize_share_label(sharexlabel, :x, consistent_xlabels(channel), sharexticks)
+    shareylabel = normalize_share_label(shareylabel, :y, consistent_ylabels(channel), shareyticks)
+    return (; linkxaxes, linkyaxes, sharexlabel, shareylabel, sharexticks, shareyticks)
 end
 
 ## Label computation and layout
@@ -85,12 +88,6 @@ function consistent_attribute(channel, attr)
     axes = nonemptyaxes(channel)
     ax = first(axes)
     return all(axis -> Makie.to_value(getproperty(axis, attr)) == Makie.to_value(getproperty(ax, attr)), axes)
-end
-
-# An axis given as a spec holds only the settings given to it; the others are the defaults.
-function consistent_attribute(channel::AbstractArray{<:Union{Nothing, Pair{Tuple{Int64, Int64}, Makie.BlockSpec}}}, attr)
-    values = [get(axis.kwargs, attr, nothing) for axis in nonemptyaxes(channel)]
-    return all(v -> isequal(Makie.to_value(v), Makie.to_value(first(values))), values)
 end
 
 consistent_xlabels(channel) = consistent_attribute(channel, :xlabel)
@@ -139,10 +136,10 @@ function facet_wrap!(fig, channel::AbstractMatrix{AxisEntries}; facet)
     scale = extract_single(WrapChannel, channel[1].categoricalscales)
     isnothing(scale) && return
 
-    # Link axes and hide decorations if appropriate
+    # Link axes, and share their labels and ticks
     attrs = clean_facet_attributes(channel; pairs(facet)...)
     link_axes!(channel; attrs.linkxaxes, attrs.linkyaxes)
-    hideinnerdecorations!(channel; attrs.hidexdecorations, attrs.hideydecorations, wrap = true)
+    hideinnerdecorations!(channel; attrs.sharexlabel, attrs.shareylabel, attrs.sharexticks, attrs.shareyticks, wrap = true)
 
     # delete empty axes
     deleteemptyaxes!(channel)
@@ -153,10 +150,10 @@ function facet_wrap!(fig, channel::AbstractMatrix{AxisEntries}; facet)
     # span axis labels if appropriate
     is2d = all(isaxis2d, nonemptyaxes(channel))
 
-    if is2d && attrs.singleylabel
+    if is2d && attrs.shareylabel === :all
         span_ylabel!(fig, channel)
     end
-    if is2d && attrs.singlexlabel
+    if is2d && attrs.sharexlabel === :all
         span_xlabel!(fig, channel)
     end
 
@@ -168,16 +165,16 @@ function facet_grid!(fig, channel::AbstractMatrix{AxisEntries}; facet)
     col_scale = extract_single(ColChannel, channel[1].categoricalscales)
     all(isnothing, (row_scale, col_scale)) && return
 
-    # link axes and hide decorations if appropriate
+    # link axes, and share their labels and ticks
     attrs = clean_facet_attributes(channel; pairs(facet)...)
     link_axes!(channel; attrs.linkxaxes, attrs.linkyaxes)
-    hideinnerdecorations!(channel; attrs.hidexdecorations, attrs.hideydecorations, wrap = false)
+    hideinnerdecorations!(channel; attrs.sharexlabel, attrs.shareylabel, attrs.sharexticks, attrs.shareyticks, wrap = false)
 
     # span axis labels if appropriate
     is2d = all(isaxis2d, nonemptyaxes(channel))
 
-    is2d && attrs.singleylabel && span_ylabel!(fig, channel)
-    is2d && attrs.singlexlabel && span_xlabel!(fig, channel)
+    is2d && attrs.shareylabel === :all && span_ylabel!(fig, channel)
+    is2d && attrs.sharexlabel === :all && span_xlabel!(fig, channel)
 
     if !isnothing(row_scale)
         row_scale.props.legend && row_labels!(fig, channel, row_scale)
@@ -212,7 +209,6 @@ end
 ## Layout helpers
 
 isaxis2d(::Axis) = true
-isaxis2d(b::Makie.BlockSpec) = b.type === :Axis
 isaxis2d(::Axis3) = false
 isaxis2d(ax::AxisSpec) = ax.type <: Axis
 isaxis2d(ae::AxisEntries) = isaxis2d(ae.axis)
@@ -249,8 +245,9 @@ end
 
 # Handy grid-preserving versions
 
-hide_xdecorations!(ax) = hidexdecorations!(ax; grid = false, minorgrid = false)
-hide_ydecorations!(ax) = hideydecorations!(ax; grid = false, minorgrid = false)
+# Hide the parts of an inner axis that the panels share, but not its grid.
+hide_shared_x!(ax; label, ticks) = hidexdecorations!(ax; label, ticks, ticklabels = ticks, minorticks = ticks, grid = false, minorgrid = false)
+hide_shared_y!(ax; label, ticks) = hideydecorations!(ax; label, ticks, ticklabels = ticks, minorticks = ticks, grid = false, minorgrid = false)
 
 # An empty facet with ambiguous scales has its decorations hidden by compute_axes_grid.
 # Neighboring axes must keep their decorations visible since the hidden axis can't show them.
@@ -260,15 +257,15 @@ _has_hidden_decorations(ae::AxisEntries, var::Symbol) =
     isaxis2d(ae) && isempty(ae.entries) && !to_value(getproperty(ae.axis, Symbol(var, :ticksvisible)))
 
 """
-    hideinnerdecorations!(grid::AbstractArray{AxisEntries}; hidexdecorations, hideydecorations, wrap)
+    hideinnerdecorations!(grid::AbstractArray{AxisEntries}; sharexlabel, shareylabel, sharexticks, shareyticks, wrap)
 
-Hide tick marks, tick labels, and axis labels on inner panels of a facet `grid` while keeping grid
-lines visible. Panels adjacent to empty cells keep their outer decorations via `Protrusion(0)`
-alignment so no extra whitespace gutter is introduced.
+Hide what the panels of a facet `grid` share on the inner ones: the ticks with their numbers if `shareyticks` is
+`true`, and the label unless `shareylabel` is `:none`, and the same for x. The grid lines stay. Panels next to
+an empty cell keep both, and draw them into that cell.
 """
 function hideinnerdecorations!(
         channel::AbstractArray{AxisEntries};
-        hidexdecorations, hideydecorations, wrap
+        sharexlabel, shareylabel, sharexticks, shareyticks, wrap
     )
     I, J = size(channel)
 
@@ -279,19 +276,15 @@ function hideinnerdecorations!(
     x_hidden = [_has_hidden_decorations(channel[i, j], :x) for i in 1:I, j in 1:J]
     y_hidden = [_has_hidden_decorations(channel[i, j], :y) for i in 1:I, j in 1:J]
 
-    if hideydecorations
-        for i in 1:I, j in 2:J
-            y_hidden[i, j - 1] && continue
-            hide_ydecorations!(channel[i, j])
-        end
+    for i in 1:I, j in 2:J
+        y_hidden[i, j - 1] && continue
+        hide_shared_y!(channel[i, j]; label = shareylabel !== :none, ticks = shareyticks)
     end
 
-    if hidexdecorations
-        for i in 1:(I - 1), j in 1:J
-            below_empty = wrap && isempty(channel[i + 1, j].entries)
-            if !below_empty && !x_hidden[i + 1, j]
-                hide_xdecorations!(channel[i, j])
-            end
+    for i in 1:(I - 1), j in 1:J
+        below_empty = wrap && isempty(channel[i + 1, j].entries)
+        if !below_empty && !x_hidden[i + 1, j]
+            hide_shared_x!(channel[i, j]; label = sharexlabel !== :none, ticks = sharexticks)
         end
     end
 
@@ -300,12 +293,12 @@ function hideinnerdecorations!(
     # empty space instead.
     for i in 1:I, j in 1:J
         overrides = NamedTuple()
-        if hidexdecorations && i < I
+        if sharexticks && i < I
             if (wrap && isempty(channel[i + 1, j].entries)) || x_hidden[i + 1, j]
                 overrides = (; overrides..., bottom = Protrusion(0))
             end
         end
-        if hideydecorations && j > 1 && y_hidden[i, j - 1]
+        if shareyticks && j > 1 && y_hidden[i, j - 1]
             overrides = (; overrides..., left = Protrusion(0))
         end
         if !isempty(overrides)
@@ -325,7 +318,6 @@ end
 (g::GetAttr)(collection, args...) = getproperty(collection, Symbol(g.var, args...))
 
 nonemptyaxes(channel) = (ae.axis for ae in channel if !isempty(ae.entries))
-nonemptyaxes(channel::AbstractArray{<:Union{Nothing, Pair{Tuple{Int64, Int64}, Makie.BlockSpec}}}) = (a[2] for a in channel if a !== nothing)
 
 """
     deleteemptyaxes!(grid::AbstractArray{AxisEntries})

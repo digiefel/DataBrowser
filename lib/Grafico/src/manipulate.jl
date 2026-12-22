@@ -36,7 +36,7 @@ end
 
 Build an interactive `Makie.Figure` with a control widget (`Slider` for ranges, `Toggle` for
 booleans, `Menu` for collections or named tuples) for each keyword in `controls`, and render
-`f(values...)` (a `Grafico` plot, `ComposedFigure`, `AbstractMark`, or `Makie.SpecApi.GridLayout`)
+`f(values...)` (a `Grafico` plot, a grid of plots, `AbstractMark`, or `Makie.SpecApi.GridLayout`)
 reactively below the controls.
 """
 function manipulate(f::Function; figure_kw=(;), controls...)
