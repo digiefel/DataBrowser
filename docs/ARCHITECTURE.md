@@ -787,7 +787,7 @@ chain of computations whose functions change what they take and what they return
 - **`MemoryCache` (`MemoryCache.jl`).** Wraps `KeyedValues{Tuple{Type,UInt64},Any}`, a hash table
   that no task ever waits for: a write changes one slot or one entry with a compare-and-swap, and a
   read takes no lock. Each entry keeps the time of its last use. `write` keeps a safe copy
-  with its size, which `byte_size` adds up by following the types of the fields as `safe_copy` does.
+  with its size, which `safe_copy` adds up while it copies.
   The bookkeeper deletes the values that nothing has to take, and calls `relieve_memory!` in each
   pass for the others: when the cache of the workspace holds more than `cache_memory_limit`, a task
   drops values until it holds less. `drop!` orders them by whether a job that runs

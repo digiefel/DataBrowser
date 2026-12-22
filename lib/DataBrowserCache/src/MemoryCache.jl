@@ -10,7 +10,7 @@ values of that type until the workspace closes. To keep them across sessions, de
 `DataBrowserAPI.storage(project, ::Type{MyItem}) = DuckDBStore(path)`.
 """
 struct MemoryCache <: DataBrowserAPI.AbstractStore
-    ## Each value with its size, as `byte_size` gives it.
+    ## Each value with its size, as `safe_copy` counts it.
     values::KeyedValues{Tuple{Type,UInt64},Pair{Any,Int}}
     bytes::Threads.Atomic{Int}
 end
@@ -18,7 +18,9 @@ end
 MemoryCache() = MemoryCache(KeyedValues{Tuple{Type,UInt64},Pair{Any,Int}}(), Threads.Atomic{Int}(0))
 
 function Base.write(cache::MemoryCache, key::Integer, item)::Nothing
-    replace!(cache, (typeof(item), UInt64(key)), Pair{Any,Int}(safe_copy(item), byte_size(item)))
+    bytes = Ref(0)
+    copied = safe_copy(item, bytes)
+    replace!(cache, (typeof(item), UInt64(key)), Pair{Any,Int}(copied, bytes[]))
     return nothing
 end
 
