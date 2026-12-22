@@ -344,6 +344,7 @@ function transit(el, star) {
 //
 //     Stars ──▶ All days ──▶ Selected days
 //       │           └──────▶ Table
+//       ├─────▶ Picture
 //       └─────▶ Transit
 export function connected(el, stars, selected) {
   const find = name => el.querySelector(name),
@@ -387,6 +388,8 @@ export function connected(el, stars, selected) {
     names.children[star.n].setAttribute('aria-selected', 'true')
     selected = star
     title.textContent = star.name
+    find('.camera b').textContent = `${star.name}.png`
+    camera(find('.camera canvas'), star)
     for (const plot of [allDays, someDays]) plot([{ x: time, y: star.light, color: '--accent' }])
     show(range)
     draw(star)
@@ -433,7 +436,6 @@ export function connected(el, stars, selected) {
     show(range.map(v => v + by))
   }
 
-  camera(find('.camera canvas'), stars)
   select(selected)
   const sizes = new ResizeObserver(place)
   for (const x of [el, all]) sizes.observe(x)
@@ -457,21 +459,36 @@ export function connected(el, stars, selected) {
   )
 }
 
-/** The picture of a camera behind a telescope: a spot of light for each star, and noise in each pixel. */
-function camera(canvas, stars) {
+/** The picture that the camera of a telescope takes of `star`: the star in the middle with its four rays, other stars around it,
+    and noise in each pixel. A hot star is brighter and more blue than a cool one. */
+function camera(canvas, star) {
   const w = 60,
     h = 38
   canvas.width = w
   canvas.height = h
   const c = canvas.getContext('2d'),
     image = c.createImageData(w, h)
-  let seed = 7
+  let seed = 7 + 7919 * star.n
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
-  const spots = [...stars, ...stars, ...stars].map((_, k) => ({ x: random() * w, y: random() * h, light: k < stars.length ? 0.5 + 0.7 * random() : 0.22 * random() }))
+  for (let k = 0; k < 5; k++) random() // the first numbers of seeds that are close together are close together too
+  const others = Array.from({ length: 26 }, (_, k) => ({ x: random() * w, y: random() * h, light: k < 7 ? 0.3 + 0.5 * random() : 0.25 * random() })).filter(
+    s => Math.hypot(s.x - w / 2, s.y - h / 2) > 8
+  )
+  const light = [2.2, 3.5, 6, 10][star.heat],
+    tint = [
+      [1, 0.72, 0.5],
+      [1, 0.88, 0.7],
+      [0.94, 0.96, 1],
+      [0.74, 0.87, 1]
+    ][star.heat]
   for (let i = 0; i < w * h; i++) {
+    const x = (i % w) + 0.5,
+      y = Math.floor(i / w) + 0.5,
+      [dx, dy] = [Math.abs(x - w / 2 - 0.5), Math.abs(y - h / 2 - 0.5)]
     let v = 0.09 + 0.05 * random()
-    for (const s of spots) v += s.light * Math.exp(-(Math.hypot((i % w) + 0.5 - s.x, Math.floor(i / w) + 0.5 - s.y) ** 2) / 2.4)
-    image.data.set([0, 1, 2].map(k => 255 * Math.min(1, v) ** [1, 0.92, 0.8][k]).concat(255), 4 * i)
+    for (const s of others) v += s.light * Math.exp(-((x - s.x) ** 2 + (y - s.y) ** 2) / 2.4)
+    const glow = light * Math.exp(-(dx ** 2 + dy ** 2) / 4.5) + (Math.min(dx, dy) < 0.5 ? 0.16 * light * Math.exp(-Math.max(dx, dy) / 3.2) : 0)
+    image.data.set([0, 1, 2].map(k => 255 * Math.min(1, v ** [1, 0.92, 0.8][k] + glow * tint[k])).concat(255), 4 * i)
   }
   c.putImageData(image, 0, 0)
 }
