@@ -5,6 +5,7 @@
 //     node probe.mjs <items or script> <threads> <seconds> <out folder> [again]
 // A connection of its own reads `status` every 50 ms: the time of that read is what the smallest
 // action of a user waits. With `again`, a generated project keeps the catalog of the last run.
+// `PROBE_FLAGS` gives Julia more flags, such as `--trace-compile=<file> --trace-compile-timing`,
 // `PROBE_PROJECT` gives another environment for the host, `PROBE_PROFILE=0` turns its samples off, and
 // `PROBE_WINDOWS=0` leaves out the windows, so that only `status` is read.
 import { spawn, execFileSync } from 'node:child_process'
@@ -36,7 +37,7 @@ const sleep = ms => new Promise(done => setTimeout(done, ms))
 const events = {}, waiting = {}
 const launched = now()
 const environment = process.env.PROBE_PROJECT ?? (real ? project : path.join(repo, 'bench'))
-const host = spawn('julia', ['--startup-file=no', `--project=${environment}`, `--threads=${threads}`, path.join(here, 'host.jl'), script, project, path.join(out, 'host.json'), library, seconds],
+const host = spawn('julia', ['--startup-file=no', `--project=${environment}`, `--threads=${threads}`, ...(process.env.PROBE_FLAGS?.split(' ') ?? []), path.join(here, 'host.jl'), script, project, path.join(out, 'host.json'), library, seconds],
   { cwd: project, stdio: ['pipe', 'pipe', fs.openSync(path.join(out, 'host.log'), 'w')],
     env: { ...process.env, SESSION_ITEMS: real ? '0' : what, SESSION_FOLDER: project, ...(real ? { SESSION_REAL: '1' } : {}) } })
 const ended = new Promise(done => host.on('exit', done))

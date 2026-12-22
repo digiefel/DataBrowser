@@ -25,3 +25,48 @@
     end
     @test isempty(written(:none => String[]).none)
 end
+
+@testitem "a read that waits holds back no other message of its client" begin
+    using DataBrowser
+    using DataBrowser: DataBrowserAPI, DataBrowserCore, HTTP, MsgPack
+    using DataBrowser.DataBrowserCore: visualize!
+
+    struct EmptyProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.project_name(::EmptyProject) = "empty"
+    DataBrowserAPI.sources(::EmptyProject) = []
+
+    ## A view whose output waits until the test lets it end.
+    Base.@kwdef struct Held <: DataBrowserAPI.AbstractView
+        selection::Vector{String} = String[]
+    end
+    DataBrowserAPI.kind(::Type{Held}) = :held
+    const RELEASED = Base.Event()
+    DataBrowserAPI.output(::DataBrowserCore.Workspace.Workspace, ::Held) = (wait(RELEASED); (; count=[1]))
+
+    workspace = open_workspace(EmptyProject(); cache=false)
+    visualize!(workspace, Held(); id="held")
+    server = DataBrowser.serve(workspace)
+    ## If the read holds back the others, it ends after this time and its answer comes first.
+    release = Timer(_ -> notify(RELEASED), 30)
+    try
+        HTTP.WebSockets.open(DataBrowser.address(server)) do socket
+            send(message) = HTTP.WebSockets.send(socket, MsgPack.pack(message))
+            ## The number of the next answer, and the answer. Every answer here fits in one part.
+            next() = (part = HTTP.WebSockets.receive(socket); (Int(only(reinterpret(UInt32, part[1:4]))), MsgPack.unpack(part[6:end])))
+            send(Dict("op" => "read", "id" => 1, "address" => "view/held/output"))
+            send(Dict("op" => "write", "id" => 2, "address" => "layout", "value" => "left"))
+            send(Dict("op" => "read", "id" => 3, "address" => "layout"))
+            answers = Dict(next() for _ in 1:2)
+            @test keys(answers) == Set([2, 3])
+            ## The read gives the value written just before it.
+            @test occursin("left", string(answers[3]))
+            notify(RELEASED)
+            @test first(next()) == 1
+        end
+    finally
+        close(release)
+        notify(RELEASED)
+        close(server)
+        close_workspace!(workspace)
+    end
+end

@@ -56,7 +56,7 @@ function kindof(f)
 end
 # One entry for each sample of an interactive thread: its time, its thread, and its stack from the
 # outside in, in functions of DataBrowser and groups of others.
-function samples()
+function thread_samples()
     data = Profile.fetch(; include_meta=true)
     (t1, c1), (t2, c2) = first(marks), last(marks)
     wanted = Set(Threads.threadpooltids(:interactive))
@@ -95,7 +95,7 @@ function save()
     n = ccall(Libdl.dlsym(CLOCK, :gc_count), Cint, ())
     gcs = [(ccall(Libdl.dlsym(CLOCK, :gc_begin), UInt64, (Cint,), i) / 1e9, ccall(Libdl.dlsym(CLOCK, :gc_end), UInt64, (Cint,), i) / 1e9) for i in 0:n-1]
     timeline = read(workspace, "timeline").table
-    found, others = PROFILE ? samples() : (Tuple{Float64,Int,String}[], Dict{String,Int}())
+    found, others = PROFILE ? thread_samples() : (Tuple{Float64,Int,String}[], Dict{String,Int}())
     write(OUT, JSON.json((; gcs, samples=found, others, started=first(marks)[1],
         timeline=Dict(String(k) => collect(getproperty(timeline, k)) for k in propertynames(timeline)))))
 end

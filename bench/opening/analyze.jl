@@ -16,7 +16,8 @@ function analyze(out; long=0.05)
     t0 = c["start"]
     println("\nJulia started ", round(t0 - c["launched"]; digits=1), " s before the opening; served at ", round(c["events"]["served"][1] - t0; digits=2),
         " s; ", c["events"]["served"][2], "; ended at ", round(c["idle"]; digits=1), " s with ", c["counts"][end])
-    gcs = [(a - t0, b - t0) for (a, b) in h["gcs"]]
+    ## The clock can count the end of a collection twice: the second entry then has no start.
+    gcs = [(a - t0, b - t0) for (a, b) in h["gcs"] if a > 0]
     println("GC: ", length(gcs), " collections, ", round(sum(b - a for (a, b) in gcs; init=0.0); digits=2), " s, longest ", round(maximum(b - a for (a, b) in gcs; init=0.0); digits=3), " s")
     waits = [(w[1] - t0, w[2], w[3]) for w in c["waits"]]
     println("\nwhat waited                         n   median ms     p95     max")
