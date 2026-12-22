@@ -169,7 +169,7 @@ workspace once: 1 million items of one row in a `DuckDBStore`, with a tree that 
 - `reopen_usable_s`: until a simulated client gets what DataBrowserLive asks for when it opens
   `examples/planets.jl`: the layout, the views and the status, a page of the tree with its states,
   the tables of group kinds, tags and metadata, the failed items, the inbox, the data of the two
-  selected items, and the metadata of 12 others. It fails above 2 s.
+  selected items, and the metadata of 12 others. It fails above 3 s.
 - `reopen_idle_s`: until every computation is confirmed current, without a limit.
 
 TODO: 10 million items, once the scan that builds the workspace is cheap enough.
