@@ -1,0 +1,95 @@
+# Bring new versions of WgpuMakie and Grafico into `lib`. Each package has its own repository, and
+# `lib` holds a copy of it. Every hour, the job compares each copy with the `main` branch of the
+# package's repository. When `main` is newer, the job pulls it and opens a pull request:
+#
+#     a pull request is merged in WgpuMakie
+#                  │ at the next run
+#                  ▼
+#     git subtree pull, on the branch `update-packages` ──▶ pull request in DataBrowser ──▶ test.yml
+#
+# While that pull request is open, later versions go to the same branch. The job only adds commits to
+# the branch, so you can push the changes that DataBrowser's own code needs to it as well.
+#
+# To pull at once, choose *Run workflow* on the page of this workflow, or run
+# `gh workflow run update_packages.yml`. To open the pull request, the job needs the setting "Allow
+# GitHub Actions to create and approve pull requests", under Settings, Actions, General.
+name: update packages
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+concurrency: update-packages
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    env:
+      BRANCH: update-packages
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          # `git subtree` finds the last version that it pulled in the history.
+          fetch-depth: 0
+      - name: Pull WgpuMakie and Grafico
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Continue the branch if it has commits that `main` lacks. Otherwise start it again from `main`.
+          if git rev-parse --verify --quiet "origin/$BRANCH" && ! git merge-base --is-ancestor "origin/$BRANCH" origin/main; then
+            git checkout "$BRANCH"
+          else
+            git checkout -B "$BRANCH" origin/main
+          fi
+          for package in WgpuMakie Grafico; do
+            url="https://github.com/digiefel/$package"
+            pulled=$(git log -1 --grep="^git-subtree-dir: lib/$package\$" --format='%(trailers:key=git-subtree-split,valueonly)' | xargs)
+            git fetch --quiet "$url" main "$pulled"
+            new=$(git rev-parse FETCH_HEAD)
+            [ "$new" = "$pulled" ] && continue
+            # `lib` can hold a version from a pull request that is still open in the package's
+            # repository. `main` lacks its changes, so the pull would undo them: wait for the merge.
+            # After a squash merge, `main` has the changes but not the commit, so ask GitHub too.
+            if ! git merge-base --is-ancestor "$pulled" "$new" && ! gh api "repos/digiefel/$package/commits/$pulled/pulls" \
+                --jq '.[] | select(.merged_at and .base.ref == "main") | .number' | grep -q .; then
+              echo "::notice::lib/$package holds $pulled, which is not merged into the main branch of $package yet."
+              continue
+            fi
+            if ! git subtree merge --squash --prefix="lib/$package" "$new"; then
+              conflicts=$(git diff --name-only --diff-filter=U)
+              git merge --abort
+              title="Pull $package by hand: its main branch conflicts with lib/$package"
+              printf '%s\n' "These files have changes in both places:" '```' "$conflicts" '```' \
+                "Run this on a new branch, resolve the conflicts, and open a pull request:" '```bash' \
+                "git subtree pull --squash --prefix=lib/$package $url main" '```' "Then close this issue." > issue.md
+              gh issue list --state open --limit 1000 --json title --jq '.[].title' | grep -qxF "$title" ||
+                gh issue create --title "$title" --body-file issue.md
+              rm issue.md
+            fi
+          done
+      - name: Push the branch and test it
+        # GitHub starts no workflow for a push made with the token of a job, so start the tests here.
+        run: |
+          [ "$(git rev-parse HEAD)" = "$(git rev-parse --verify --quiet "origin/$BRANCH")" ] && exit
+          git merge-base --is-ancestor HEAD origin/main && exit
+          git push origin "$BRANCH"
+          gh workflow run test.yml --ref "$BRANCH"
+      - name: Open the pull request
+        # One that the user closed without merging stays closed until the branch gets a new commit.
+        run: |
+          git merge-base --is-ancestor HEAD origin/main && exit
+          gh pr list --head "$BRANCH" --state all --json number,state,headRefOid \
+            --jq ".[] | select(.state == \"OPEN\" or .headRefOid == \"$(git rev-parse HEAD)\") | .number" | grep -q . && exit
+          gh pr create --head "$BRANCH" --base main --title "Update WgpuMakie and Grafico" --body \
+            "The main branch of WgpuMakie or Grafico has changes that \`lib\` lacks. This pull request brings them in. If DataBrowser's own code has to change too, push those commits to this branch.
+
+          Merge it with **Create a merge commit**: the next update needs the history of this branch."
