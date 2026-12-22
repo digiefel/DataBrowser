@@ -1084,7 +1084,7 @@ body {
   line-height: 1.75;
 }
 .loop canvas {
-  height: 262px;
+  height: 280px;
 }
 @media (max-width: 1099px) {
   .loop {
