@@ -309,6 +309,9 @@ function work!(workspace::Workspace, worker::Worker)::Nothing
         ## The other tasks of the default threads, such as `answer!` and the task that draws a
         ## plot, run between two jobs, every 10 ms at most.
         time_ns() - yielded >= 10_000_000 && (yield(); yielded = time_ns())
+        ## A first call that a person waits for gets a thread before the next background job.
+        first_call = @atomic workspace.first_call
+        first_call === nothing || worker.lowest == INTERACTIVE || wait(first_call)
         (@atomic worker.stop) && return nothing
         if isempty(worker.jobs)
             job = steal!(workspace, worker)
@@ -415,15 +418,19 @@ run!(workspace::Workspace, worker::Worker)::Int = trypush!(worker.done, do_job!(
 Run `job` for `worker` with [`run_job!`](@ref). When the interactive thread would call a function
 for the first time with arguments of these types, or for the first time since the code changed, a task
 of the threads for project code makes the call, since Julia compiles the function then. The worker waits for
-that task, and the interactive thread answers the windows meanwhile. The task starts once one of
-these threads is free, so this first call can wait for a background call to end.
+that task, and the interactive thread answers the windows meanwhile. The background workers start no
+job until the task has started, so it gets the first thread on which a background call ends.
 """
 function do_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     Threads.threadpool() === :interactive || return run_job!(workspace, worker, job)
     call = (@atomic(workspace.code_changes), call_types(job.kind == REMAKE ? job.f.job : job))
     call in worker.called && return run_job!(workspace, worker, job)
     push!(worker.called, call)
+    started = Base.Event()
+    @atomic workspace.first_call = started
     return fetch(Threads.@spawn :default begin
+        @atomic workspace.first_call = nothing
+        notify(started)
         task_local_storage(:databrowser_worker, (workspace, worker))
         run_job!(workspace, worker, job)
     end)::Done
