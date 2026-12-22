@@ -487,8 +487,7 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
                 "", NO_PARENTINDICES
             end : ("", NO_PARENTINDICES)
             out = Out(x, value_id, String(label(workspace.project, x)), listed, distinct_ids(groups(x)), shared,
-                metadata_dict(metadata(x))::Dict{Symbol,Any}, eager(workspace.project, x)::Bool, within, indices)
-            DataBrowserCache.check_metadata(out.metadata)
+                SavedMetadata(metadata_dict(metadata(x))), eager(workspace.project, x)::Bool, within, indices)
             ## The value goes to its store before the bookkeeper learns of it, so every job that
             ## takes it reads it there.
             if writes && (!same || x isa AbstractGroup || described_otherwise(get(last_versions, value_id, nothing), out))
@@ -525,7 +524,7 @@ values_of_output(job::Job, @nospecialize(output)) =
 # that `out` describes, or there is no last version.
 described_otherwise(::Nothing, ::Out)::Bool = true
 described_otherwise(last::AbstractDataItem, out::Out)::Bool =
-    !isequal(metadata_dict(metadata(last)), out.metadata) || !isequal(distinct_ids(groups(last)), out.groups)
+    !isequal(SavedMetadata(metadata_dict(metadata(last))), out.metadata) || !isequal(distinct_ids(groups(last)), out.groups)
 
 # Write `value` to the store of its type under `revision`. Return the errors when the store refuses
 # it, as a `DuckDBStore` refuses metadata that it cannot save.
@@ -644,6 +643,7 @@ that deletes them from their stores, and publish a version when something change
 """
 function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     catalog, reports = workspace.catalog, Any[]
+    @atomic workspace.items.passes += 1
     busy = false
     if !isempty(workspace.inbox)
         functions = @lock workspace.inbox_lock (found = copy(workspace.inbox); empty!(workspace.inbox); found)
@@ -923,7 +923,8 @@ function needed_values(workspace::Workspace)::Set{UInt64}
     return needed
 end
 
-# Count one more pass of the bookkeeper, idle or not, for `wait_workspace_idle!`.
+# At the end of a pass of the bookkeeper: when it found no work and none is left, keep its number for
+# `wait_workspace_idle!`.
 function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     items = workspace.items
     quiet = !busy && workspace.running == 0 && isempty(workspace.catalog.queue) && isempty(workspace.forgotten) &&
@@ -932,8 +933,7 @@ function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     ## Without a reader that waits, a pass takes no lock.
     (quiet || busy) || return nothing
     @lock items.lock begin
-        items.passes += 1
-        quiet && (items.idle = items.passes)
+        quiet && (items.idle = @atomic items.passes)
         notify(items.published)
     end
     return nothing
