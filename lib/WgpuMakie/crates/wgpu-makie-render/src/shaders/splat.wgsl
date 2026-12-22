@@ -20,7 +20,10 @@ struct Splat {
     radius: u32,       // how far a marker reaches from the pixel of its centre
     columns: u32,      // the width of the grid
     place_bits: u32,   // the bits of `index` that hold the place of a point in its pixel, for each direction
+    tiles_at: u32,     // where the tiles begin in `filled`
 };
+
+const TILE: u32 = 8u; // the pixels along a side of a tile
 
 @group(1) @binding(0) var<uniform> splat: Splat;
 // For each pixel of the grid, how near its nearest point is (0 for none), and which point it is: the
@@ -28,6 +31,7 @@ struct Splat {
 @group(1) @binding(1) var<storage, read_write> nearest_rw: array<atomic<u32>>;
 @group(1) @binding(2) var<storage, read_write> index_rw: array<atomic<u32>>;
 // Which pixels of the grid have a point: a bit for each, with 32 pixels of a row in one number.
+// After them, a number for each tile of the viewport: 1 if a marker may reach into it. Only these tiles are drawn.
 @group(1) @binding(3) var<storage, read_write> filled_rw: array<atomic<u32>>;
 @group(1) @binding(1) var<storage, read> nearest: array<u32>;
 @group(1) @binding(2) var<storage, read> index: array<u32>;
@@ -36,6 +40,11 @@ struct Splat {
 // How many numbers of `filled` hold a row of the grid.
 fn filled_row() -> u32 {
     return (splat.columns + 31u) / 32u;
+}
+
+// How many tiles lie side by side in the viewport.
+fn tile_columns() -> u32 {
+    return (splat.columns - 2u * splat.radius + TILE - 1u) / TILE;
 }
 
 // The centre of the marker of a point, in pixels from the top left corner of the viewport, and its depth.
@@ -103,12 +112,27 @@ fn cs_index(@builtin(global_invocation_id) id: vec3<u32>) {
     if (place.nearness > 0u && place.nearness + 1u >= atomicLoad(&nearest_rw[place.at])) {
         atomicMax(&index_rw[place.at], ((src_idx + 1u) << (2u * splat.place_bits)) | place.within);
         atomicOr(&filled_rw[place.cell.y * filled_row() + place.cell.x / 32u], 1u << (place.cell.x % 32u));
+        // The grid begins `radius` before the viewport, so the marker reaches from `cell - 2 radius` to `cell`.
+        let reach = vec2<u32>(2u * splat.radius);
+        let first = (max(place.cell, reach) - reach) / TILE;
+        let last = min(place.cell, vec2<u32>(ceil(splat.size)) - 1u) / TILE;
+        for (var y = first.y; y <= last.y; y++) {
+            for (var x = first.x; x <= last.x; x++) {
+                atomicStore(&filled_rw[splat.tiles_at + x + y * tile_columns()], 1u);
+            }
+        }
     }
 }
 
+// One square for each tile. The square of a tile without markers has no area.
 @vertex
-fn vs_splat(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
-    return vec4<f32>(f32(vid & 1u) * 4.0 - 1.0, f32(vid >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+fn vs_splat(@builtin(vertex_index) vid: u32, @builtin(instance_index) tile: u32) -> @builtin(position) vec4<f32> {
+    if (filled[splat.tiles_at + tile] == 0u) {
+        return vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    }
+    let corner = vec2<u32>(tile % tile_columns(), tile / tile_columns()) + vec2<u32>(vid & 1u, vid >> 1u);
+    let ndc = vec2<f32>(corner * TILE) / splat.size * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    return vec4<f32>(ndc, 0.0, 1.0);
 }
 
 struct Covering {
@@ -123,8 +147,10 @@ fn place_in_pixel(entry: u32, step: f32, mask: u32) -> vec2<f32> {
 }
 
 // Eight places in a pixel, in pixels from its centre, with no two in the same row or column.
-const SAMPLES_A = mat4x2<f32>(0.0625, -0.1875, -0.0625, 0.1875, 0.3125, 0.0625, -0.1875, -0.3125);
-const SAMPLES_B = mat4x2<f32>(-0.3125, 0.3125, -0.4375, -0.0625, 0.1875, 0.4375, 0.4375, -0.4375);
+const SAMPLES_AX = vec4<f32>(0.0625, -0.0625, 0.3125, -0.1875);
+const SAMPLES_AY = vec4<f32>(-0.1875, 0.1875, 0.0625, -0.3125);
+const SAMPLES_BX = vec4<f32>(-0.3125, -0.4375, 0.1875, 0.4375);
+const SAMPLES_BY = vec4<f32>(0.3125, -0.0625, 0.4375, -0.4375);
 const SAMPLES_REACH: f32 = 0.62; // the distance of the farthest place from the centre of the pixel
 
 // How far `uv` lies inside the shape of the markers, in pixels, and negative outside. The stroke isn't part of the shape.
@@ -138,6 +164,32 @@ fn inside_shape(uv: vec2<f32>, ms: vec2<f32>, uvscale: f32) -> f32 {
     return shape_distance(uv, ms) * uvscale;
 }
 
+// `inside_shape` at four places.
+fn inside_shape_4(x: vec4<f32>, y: vec4<f32>, ms: vec2<f32>, uvscale: f32) -> vec4<f32> {
+    if (u.sdf_shape == 0u) {
+        let dx = x - 0.5;
+        let dy = y - 0.5;
+        return (0.5 - sqrt(dx * dx + dy * dy)) * uvscale;
+    }
+    return vec4<f32>(
+        inside_shape(vec2<f32>(x.x, y.x), ms, uvscale),
+        inside_shape(vec2<f32>(x.y, y.y), ms, uvscale),
+        inside_shape(vec2<f32>(x.z, y.z), ms, uvscale),
+        inside_shape(vec2<f32>(x.w, y.w), ms, uvscale),
+    );
+}
+
+// The colour that a marker shows at one place in the pixel, and 1; or zeros if there is no marker.
+fn shown(entry: u32, on_stroke: bool) -> vec4<f32> {
+    if (entry == 0u) {
+        return vec4<f32>(0.0);
+    }
+    if (on_stroke) {
+        return vec4<f32>(u.uniform_strokecolor.rgb, 1.0);
+    }
+    return vec4<f32>(point_color((entry >> (2u * splat.place_bits)) - 1u).rgb, 1.0);
+}
+
 // What a pixel shows of the markers. At each of eight places in the pixel, the nearest marker that covers
 // the place is seen there, with its fill or its stroke, and the pixel gets the mean of the eight. So where
 // markers meet, the background shows only through real gaps between them. The depth and index are those of
@@ -145,29 +197,9 @@ fn inside_shape(uv: vec2<f32>, ms: vec2<f32>, uvscale: f32) -> f32 {
 fn covering(position: vec4<f32>) -> Covering {
     let here = position.xy - splat.origin;
     let radius = splat.radius;
+    let width = 2u * radius + 1u;
     let first_cell = vec2<u32>(max(floor(here), vec2<f32>(0.0))); // the grid begins `radius` before the viewport
     let missing = Covering(vec4<f32>(0.0), 1.0, 0u);
-
-    // The filled pixels around this one: for each row, a bit for each column.
-    let width = 2u * radius + 1u;
-    let word = first_cell.x / 32u;
-    let shift = first_cell.x % 32u;
-    let row_length = filled_row();
-    var rows: array<u32, 31>;
-    var any_filled = 0u;
-    for (var y = 0u; y < width; y++) {
-        let at = (first_cell.y + y) * row_length + word;
-        var bits = filled[at] >> shift;
-        if (shift + width > 32u) {
-            bits |= filled[at + 1u] << (32u - shift);
-        }
-        bits &= (2u << (width - 1u)) - 1u;
-        rows[y] = bits;
-        any_filled |= bits;
-    }
-    if (any_filled == 0u) {
-        return missing;
-    }
 
     // From the pixels of the screen to the marker, which is the same for every point: these markers face
     // the screen and have the same size at any distance.
@@ -196,14 +228,27 @@ fn covering(position: vec4<f32>) -> Covering {
     var stroke_b = vec4<bool>(false);
     let fill_from = stroke + max(0.0, -u.strokewidth * u.px_per_unit);
     var farthest = 1u; // the farthest marker that can still be seen
+    let word = first_cell.x / 32u;
+    let shift = first_cell.x % 32u;
+    let row_length = filled_row();
     let step = 1.0 / f32(1u << splat.place_bits);
     let place_mask = (1u << splat.place_bits) - 1u;
     let from_grid = here + f32(radius) - 0.5 * step;
+    // The eight places, from the pixel to the marker.
+    let ax = uv_from_pixels[0].x * SAMPLES_AX + uv_from_pixels[1].x * SAMPLES_AY;
+    let ay = uv_from_pixels[0].y * SAMPLES_AX + uv_from_pixels[1].y * SAMPLES_AY;
+    let bx = uv_from_pixels[0].x * SAMPLES_BX + uv_from_pixels[1].x * SAMPLES_BY;
+    let by = uv_from_pixels[0].y * SAMPLES_BX + uv_from_pixels[1].y * SAMPLES_BY;
     // From the middle row outwards, because a marker in the middle hides most of the others.
     for (var n = 0u; n < width; n++) {
         let row = select(radius - (n + 1u) / 2u, radius + n / 2u, n % 2u == 0u);
         let y = first_cell.y + row;
-        var bits = rows[row];
+        // The filled pixels of this row: a bit for each column.
+        var bits = filled[y * row_length + word] >> shift;
+        if (shift + width > 32u) {
+            bits |= filled[y * row_length + word + 1u] << (32u - shift);
+        }
+        bits &= (2u << (width - 1u)) - 1u;
         while (bits != 0u) {
             let x = first_cell.x + firstTrailingBit(bits);
             bits &= bits - 1u;
@@ -223,14 +268,12 @@ fn covering(position: vec4<f32>) -> Covering {
             var on_stroke_a = vec4<bool>(false);
             var on_stroke_b = vec4<bool>(false);
             if (inside < fill_from + rim) {
-                for (var k = 0u; k < 4u; k++) {
-                    let inside_a = inside_shape(uv + uv_from_pixels * SAMPLES_A[k], ms, uvscale) + stroke;
-                    let inside_b = inside_shape(uv + uv_from_pixels * SAMPLES_B[k], ms, uvscale) + stroke;
-                    covers_a[k] = inside_a > 0.0;
-                    covers_b[k] = inside_b > 0.0;
-                    on_stroke_a[k] = inside_a < fill_from;
-                    on_stroke_b[k] = inside_b < fill_from;
-                }
+                let inside_a = inside_shape_4(uv.x + ax, uv.y + ay, ms, uvscale) + stroke;
+                let inside_b = inside_shape_4(uv.x + bx, uv.y + by, ms, uvscale) + stroke;
+                covers_a = inside_a > vec4<f32>(0.0);
+                covers_b = inside_b > vec4<f32>(0.0);
+                on_stroke_a = inside_a < vec4<f32>(fill_from);
+                on_stroke_b = inside_b < vec4<f32>(fill_from);
             }
             // Of markers with the same depth, the last one is on top.
             let n = vec4<u32>(nearness);
@@ -253,30 +296,17 @@ fn covering(position: vec4<f32>) -> Covering {
     if (top == 0u) {
         return missing;
     }
-    var sum = vec3<f32>(0.0);
-    var seen = 0.0;
-    var top_idx = 0u;
-    var last_entry = 0u;
-    var fill = vec3<f32>(0.0);
-    for (var k = 0u; k < 8u; k++) {
-        let nearness = select(near_b[k & 3u], near_a[k & 3u], k < 4u);
-        let entry = select(entry_b[k & 3u], entry_a[k & 3u], k < 4u);
-        if (nearness == 0u) {
-            continue;
-        }
-        let src_idx = (entry >> (2u * splat.place_bits)) - 1u;
-        if (entry != last_entry) {
-            fill = point_color(src_idx).rgb;
-            last_entry = entry;
-        }
-        if (nearness == top) {
-            top_idx = src_idx;
-        }
-        let on_stroke = select(stroke_b[k & 3u], stroke_a[k & 3u], k < 4u);
-        sum += select(fill, u.uniform_strokecolor.rgb, on_stroke);
-        seen += 1.0;
+    let depth = 1.0 - f32(top - 2u) / 16777213.0;
+    // Most pixels of a dense plot show the fill of a single marker.
+    let one = entry_a.x;
+    if (one != 0u && all(entry_a == vec4<u32>(one)) && all(entry_b == vec4<u32>(one)) && !any(stroke_a) && !any(stroke_b)) {
+        return Covering(shown(one, false), depth, (one >> (2u * splat.place_bits)) - 1u);
     }
-    return Covering(vec4<f32>(sum / seen, seen / 8.0), 1.0 - f32(top - 2u) / 16777213.0, top_idx);
+    let sum = shown(entry_a.x, stroke_a.x) + shown(entry_a.y, stroke_a.y) + shown(entry_a.z, stroke_a.z) + shown(entry_a.w, stroke_a.w)
+        + shown(entry_b.x, stroke_b.x) + shown(entry_b.y, stroke_b.y) + shown(entry_b.z, stroke_b.z) + shown(entry_b.w, stroke_b.w);
+    let on_top = max(select(vec4<u32>(0u), entry_a, near_a == vec4<u32>(top)), select(vec4<u32>(0u), entry_b, near_b == vec4<u32>(top)));
+    let top_entry = max(max(on_top.x, on_top.y), max(on_top.z, on_top.w));
+    return Covering(vec4<f32>(sum.rgb / sum.a, sum.a / 8.0), depth, (top_entry >> (2u * splat.place_bits)) - 1u);
 }
 
 struct SplatOut {

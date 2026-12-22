@@ -854,7 +854,7 @@ impl WgpuRenderer {
                         if let Some(splat) = self.splats.get(&pid) {
                             rpass.set_pipeline(if matches!(mode, RenderMode::Pick) { &self.pipelines.splat.pick } else { &self.pipelines.splat.color });
                             rpass.set_bind_group(1, &splat.draw, &[]);
-                            rpass.draw(0..3, 0..1);
+                            rpass.draw(0..4, 0..splat.tiles);
                         } else {
                             rpass.set_pipeline(mode.select(&self.pipelines.sprites));
                             rpass.draw(0..4, 0..*instance_count);

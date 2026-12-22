@@ -10,6 +10,8 @@ use wgpu_makie_proto::{ColorSource, CoordSpace, PlotPayload, PrimitiveKind, Scal
 const MANY_POINTS: usize = 100_000;
 /// How far a marker may reach from the pixel of its centre. `splat.wgsl` keeps the pixels on both sides in 32 bits.
 const LARGEST_RADIUS: f32 = 15.0;
+/// The pixels along a side of a tile, as in `splat.wgsl`.
+const TILE: u32 = 8;
 /// The number of points in a workgroup, as in `splat.wgsl`.
 const WORKGROUP: u32 = 256;
 /// The workgroups in a row of a dispatch. WebGPU allows at most 65,535.
@@ -26,7 +28,7 @@ struct SplatUniforms {
     radius: u32,
     columns: u32,
     place_bits: u32,
-    padding: u32,
+    tiles_at: u32,
 }
 
 #[derive(Clone)]
@@ -58,7 +60,7 @@ impl SplatPipelines {
             })
         };
         let compute_bgl = layout("splat_compute_bgl", wgpu::ShaderStages::COMPUTE, false);
-        let draw_bgl = layout("splat_draw_bgl", wgpu::ShaderStages::FRAGMENT, true);
+        let draw_bgl = layout("splat_draw_bgl", wgpu::ShaderStages::VERTEX_FRAGMENT, true);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("splat"),
             source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/sprites.wgsl"), include_str!("shaders/splat.wgsl")).into()),
@@ -97,7 +99,7 @@ impl SplatPipelines {
                     targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
                     compilation_options: Default::default(),
                 }),
-                primitive: Default::default(),
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
                     depth_write_enabled: Some(true),
@@ -124,6 +126,8 @@ impl SplatPipelines {
 /// The grid of pixels of one plot.
 pub struct Splat {
     uniforms: SplatUniforms,
+    /// The number of tiles, each drawn as one instance of a square.
+    pub tiles: u32,
     uniform_buf: wgpu::Buffer,
     /// `nearest`, `index` and `filled` of `splat.wgsl`.
     grid: [wgpu::Buffer; 3],
@@ -143,6 +147,8 @@ impl Splat {
         radius: u32,
     ) -> Splat {
         let (columns, rows) = (width.ceil() as u32 + 2 * radius, height.ceil() as u32 + 2 * radius);
+        let filled_pixels = columns.div_ceil(32) * rows;
+        let tiles = (width.ceil() as u32).div_ceil(TILE) * (height.ceil() as u32).div_ceil(TILE);
         let uniforms = SplatUniforms {
             origin: [x, y],
             size: [width, height],
@@ -152,7 +158,7 @@ impl Splat {
             columns,
             // The index of a point plus one takes the other bits.
             place_bits: ((count + 1).leading_zeros() / 2).min(4),
-            padding: 0,
+            tiles_at: filled_pixels,
         };
         let pixels = 4 * columns as u64 * rows as u64;
         if let Some(mut old) = old {
@@ -173,7 +179,7 @@ impl Splat {
                 mapped_at_creation: false,
             })
         };
-        let filled = 4 * columns.div_ceil(32) as u64 * rows as u64;
+        let filled = 4 * (filled_pixels + tiles) as u64;
         let grid = [buffer("splat_nearest", pixels), buffer("splat_index", pixels), buffer("splat_filled", filled)];
         let uniform_buf = create_buffer_with_data(device, "splat_uniform", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniforms));
         let bind = |layout| {
@@ -185,7 +191,7 @@ impl Splat {
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("splat"), layout, entries: &entries })
         };
         let (compute, draw) = (bind(&pipelines.compute_bgl), bind(&pipelines.draw_bgl));
-        Splat { uniforms, uniform_buf, grid, compute, draw }
+        Splat { uniforms, tiles, uniform_buf, grid, compute, draw }
     }
 
     /// Put every point into its pixel. `points` binds the buffers of the scatter plot.
