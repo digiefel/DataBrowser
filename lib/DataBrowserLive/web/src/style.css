@@ -205,6 +205,14 @@ db-window > .empty {
   color: var(--dim);
 }
 
+/* The page of an HTML mod fills its window. */
+iframe.mod {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
 /* An empty screen shows one button, which opens a first window. */
 db-tiling > .screen > .blank {
   position: absolute;
