@@ -32,7 +32,8 @@ DataBrowserAPI.watch_source(source::PlotTestSource, on_change; cancel_token) =
 DataBrowserAPI.id(file::PlotTestFile) = file.trace.name
 DataBrowserAPI.label(file::PlotTestFile) = file.trace.name
 DataBrowserAPI.fingerprint(::PlotTestFile) = 1
-DataBrowserAPI.read(::PlotTestProject, ::PlotTestSource, file::PlotTestFile) = file.trace
+DataBrowserAPI.read(::PlotTestProject, ::PlotTestSource, file::PlotTestFile) =
+    file.trace.device == "broken" ? error("the device is broken") : file.trace
 
 # The plot of the traces, through the type API.
 DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestTrace}) = [ItemPlot("Traces",
@@ -82,6 +83,27 @@ end
     finally
         close_workspace!(workspace)
     end
+end
+
+@testitem "a view without a figure says why" setup=[RegisteredPlotTests] begin
+    project = PlotTestProject(PlotTestSource([PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "broken", [3.0])]))
+    workspace = open_workspace(project; cache=false)
+    try
+        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        message(; view...) = output(workspace, MakieView(; view...)).message
+        @test message(; items=["item/a"]) == ""
+        @test message(; items=["item/a"], plot="Trace") == "These items have no plot 'Trace'. Their plots: Traces"
+        ## An item that failed is left out while others are drawn.
+        @test message(; items=["item/a", "item/b"]) == ""
+        @test message(; items=["item/b"]) == "The item failed. b: the device is broken"
+        ## An empty selection needs no explanation.
+        @test message() == ""
+    finally
+        close_workspace!(workspace)
+    end
+    ## A plot registered for another kind, as after a typing error, draws no item.
+    found = (; ids=["c"], drawn=["c"], failed=String[], types=Set{Type}([PlotTestTrace]), labels=String[], chosen="")
+    @test DataBrowserPlots.missing_figure(nothing, found) == "The project has no plot for items of the kind `PlotTestTrace`"
 end
 
 @testitem "items of several types take only the plots that every type shares" setup=[RegisteredPlotTests] begin
