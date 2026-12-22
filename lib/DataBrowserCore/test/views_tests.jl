@@ -272,7 +272,7 @@ end
         W.write!(workspace, "view/code/state/file", "plots/b.jl")
         @test labels()["code"] == "b.jl"
         W.write!(workspace, "view/code/label", "Fit code")
-        @test read(workspace, "view/code/label").text == "Fit code"
+        @test read(workspace, "view/code/label").text == "Fit code" == labels()["code"]
         W.write!(workspace, "view/code/label", "")
         @test read(workspace, "view/code/label").text == "b.jl"
 

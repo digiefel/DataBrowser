@@ -93,7 +93,7 @@ function precompile_engine()::Nothing
                 Workspace.post!(() -> (push!(workspace.changed, changed); nothing), workspace)
                 wait_workspace_idle!(workspace)
                 read(workspace, "view/tree/output"; range=1:100)
-                Workspace.materialize_items(workspace, sort!(Workspace.items(workspace)))
+                workspace[sort!(Workspace.items(workspace))]
                 close_workspace!(workspace)
             end
         finally

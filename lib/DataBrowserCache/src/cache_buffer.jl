@@ -107,7 +107,7 @@ _run(connection::DuckDB.Connection, sql::AbstractString)::Nothing =
     DBInterface.close!(_execute_on_duckdb_threads(connection, sql))
 
 """
-    _at_once(calls...) -> Tuple
+    _at_once(calls...) -> Vector{Any}
 
 Call the functions `calls`, which take no arguments, at the same time as far as threads are free, and
 return their results in order. DuckDB plans each statement on the thread that sends it, which takes
@@ -121,7 +121,8 @@ function _at_once(calls...)
     start(i) = Threads.atomic_xchg!(started[i], true) ? nothing : Some{Any}(calls[i]())
     helpers = [Threads.@spawn(:default, start(i)) for i in 2:length(calls)]
     own = map(start, eachindex(calls))
-    return ntuple(i -> something(own[i] === nothing ? fetch(helpers[i-1]) : own[i]), length(calls))
+    ## A vector, since Julia compiles a tuple of results for the types of each read.
+    return Any[something(own[i] === nothing ? fetch(helpers[i-1]) : own[i]) for i in eachindex(own)]
 end
 
 """
@@ -1845,11 +1846,15 @@ function _read_tabular_locations(
         push!(get!(() -> UInt32[], by_storage, storage_id), seq)
     end
     rows_by_location = Dict{Tuple{UInt16,UInt32},Any}()
-    ## The column names and DuckDB column types of each payload table.
-    shapes = Dict{UInt16,PayloadShape}(storage_id => shape for (shape, storage_id) in (@atomic store.schemas))
+    ## The column names and DuckDB column types of each payload table, as vectors, whose type is the
+    ## same for tables of any number of columns.
+    shapes = Dict{UInt16,Tuple{Vector{String},Vector{String}}}()
+    for (shape, storage_id) in (@atomic store.schemas)
+        shapes[storage_id] = (_strings(shape[1]), _strings(shape[2]))
+    end
     for (storage_id, seqs) in by_storage
         table = _quote_identifier(_payload_table_name(storage_id))
-        names, types = _strings.(shapes[storage_id])
+        names, types = shapes[storage_id]
         ## The number of values of each payload: its rows times its columns.
         payload_values(seq) = locations[(storage_id, seq)] * length(names)
         remaining = sort!(seqs)
@@ -1990,15 +1995,16 @@ end
 """
 Build the columns of a payload as `hex`, the hex-serialized type of table that it had when written,
 with `Tables.materializer`. `nothing` when that type no longer exists, as after a change of the
-project's code: the value counts as missing, so Core computes it again.
+project's code: the value counts as missing, so Core computes it again. Columns that are such a table
+already stay as they are, so that Julia compiles nothing for the columns of each project.
 """
-function _materialize_payload(hex::String, columns)
+function _materialize_payload(hex::String, @nospecialize(columns))
     container = try
         _deserialize_hex(hex)
     catch
         return nothing
     end
-    return materialized(container, columns)
+    return columns isa container ? columns : materialized(container, columns)
 end
 
 # The columns of a payload just read, as a `container`. The columns are new arrays that nothing

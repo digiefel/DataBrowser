@@ -1276,7 +1276,7 @@ function materialize_items(workspace::Workspace, ids::AbstractVector{<:AbstractS
                     Stored(workspace, catalog.maker[v], v)
                 end for x in ids]
             end
-            delivered = Vector{AbstractDataItem}(fetch_argument(workspace, stored))
+            delivered = Vector{AbstractDataItem}(fetch_stored(workspace, stored))
             revision(workspace, ids) == at && return delivered
         end
     finally

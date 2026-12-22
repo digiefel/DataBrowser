@@ -50,4 +50,17 @@ Base.getindex(workspace::Workspace, x::AbstractString)::AbstractDataItem = only(
 
 ## Narrow the element type, so that methods can dispatch on the type of the items.
 Base.getindex(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Vector =
-    isempty(ids) ? AbstractDataItem[] : identity.(materialize_items(workspace, ids))
+    narrowed(materialize_items(workspace, ids))
+
+# The items `found` in a vector of their type, when they all have one. The loop runs the same compiled
+# code for each type of item, which `identity.(found)` would compile again.
+function narrowed(found::Vector{AbstractDataItem})::Vector
+    isempty(found) && return found
+    T = typeof(first(found))
+    all(x -> typeof(x) === T, found) || return identity.(found)
+    narrow = Vector{T}(undef, length(found))
+    for n in eachindex(found)
+        narrow[n] = found[n]
+    end
+    return narrow
+end

@@ -683,7 +683,7 @@ struct Unreadable end
 
 # Put in `items[position]` the value of `key` read from `data`: the item of `shell`, with the metadata
 # `given`, or for a value that is not an item, `data` itself. The store knew the key as `found`.
-function _place!(items::Vector{Any}, @nospecialize(T::Type), position::Int, ::DuckDBStore, key, found::Held, data, shell, given)::Nothing
+function _place!(items::Vector{Any}, @nospecialize(T::Type), position::Int, ::DuckDBStore, key, found::Held, @nospecialize(data), shell, given)::Nothing
     value = shell === nothing ? data : _rebuilt(shell, data, given)
     value isa T && (items[position] = value)
     return nothing
@@ -708,7 +708,7 @@ _weight(row::SerializedRow)::Int = length(row.value)
 
 # The item of `shell`, rebuilt from `data` and its metadata `given`, or `nothing` when it was
 # deleted meanwhile, and `given` is `nothing`.
-function _rebuilt(shell::StoredShell, data, given)
+function _rebuilt(shell::StoredShell, @nospecialize(data), given)
     given === nothing && return nothing
     try
         return DataBrowserAPI.reconstruct(_deserialize_type(shell.type_hex), shell.id, data, given)
