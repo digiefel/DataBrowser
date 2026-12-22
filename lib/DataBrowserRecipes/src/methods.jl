@@ -133,3 +133,10 @@ function define!(project::Project{N}, mod::Module, line::LineNumberNode) where {
     return nothing
 end
 
+# A workspace looks for changes of its project only when a method was defined. The plots of a project
+# are a list and no methods, so `register_plot!` calls `announce_plots` after each change of the list,
+# to define a method of `plots_changed`, which does nothing.
+function plots_changed end
+announce_plots(project::Project, mod::Module, line::LineNumberNode) = Core.eval(mod,
+    Expr(:function, Expr(:call, Expr(:., @__MODULE__, QuoteNode(:plots_changed)), :(::$(typeof(project)))),
+        Expr(:block, line, nothing)))
