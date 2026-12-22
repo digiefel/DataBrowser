@@ -37,6 +37,22 @@ function DataBrowserAPI.read(::CacheProject, ::CacheSource, item::CacheSourceIte
 end
 DataBrowserAPI.process(::CacheProject, item::CacheItem{:read}) = CacheItem{:processed}(item.name, 10 .* item.data)
 
+# A project with one item, whose `process` changes the data of the item that it takes, and ends once
+# `CHANGING_GOES_ON` is notified.
+struct ChangingProject <: AbstractProject end
+const ITEM_CHANGED, CHANGING_GOES_ON = Base.Event(), Base.Event()
+DataBrowserAPI.project_name(::ChangingProject) = "changing"
+DataBrowserAPI.sources(::ChangingProject) = [CacheSource()]
+DataBrowserAPI.eager(::ChangingProject, ::CacheItem{:read}) = true
+DataBrowserAPI.read(::ChangingProject, ::CacheSource, item::CacheSourceItem) =
+    item.name == "1" ? [CacheItem{:read}("a 1", [1.0])] : CacheItem{:read}[]
+function DataBrowserAPI.process(::ChangingProject, item::CacheItem{:read})
+    item.data .*= 2
+    notify(ITEM_CHANGED)
+    wait(CHANGING_GOES_ON)
+    return CacheItem{:processed}(item.name, item.data)
+end
+
 # A project whose 24 items each take a long `process`, for the test of interactive work.
 struct LongProject <: AbstractProject end
 struct LongItem{S} <: AbstractDataItem
@@ -68,7 +84,7 @@ remade(n) = (Threads.atomic_add!(REMADE, 1); sleep(0.2); fill(n, 10))
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export ENVIRONMENT, CACHE_READS, CACHE_SOURCE_ITEMS, CacheProject, LONG_DONE, LONG_MOST, LONG_RUNNING, LongProject, REMADE, W, eager, running_at_least, id, items, remade
+export CHANGING_GOES_ON, ChangingProject, ENVIRONMENT, ITEM_CHANGED, CACHE_READS, CACHE_SOURCE_ITEMS, CacheProject, LONG_DONE, LONG_MOST, LONG_RUNNING, LongProject, REMADE, W, eager, running_at_least, id, items, remade
 
 end
 
@@ -109,6 +125,23 @@ end
         finally
             W.close_workspace!(workspace)
         end
+    end
+end
+
+@testitem "a process that changes its item in place changes nothing that others read" setup=[CacheTests] begin
+    using DataBrowserCore: computation, evaluate, inputs
+    workspace = W.open_workspace(ChangingProject(); cache=false)
+    try
+        # The `process` of "a 1" has changed its item and goes on running.
+        wait(ITEM_CHANGED)
+        given = evaluate(workspace, only(inputs(computation(workspace, "a 1"))))
+        @test given.data == [1.0]
+        notify(CHANGING_GOES_ON)
+        @test workspace["a 1"].data == [2.0]
+        @test evaluate(workspace, only(inputs(computation(workspace, "a 1")))).data == [1.0]
+    finally
+        notify(CHANGING_GOES_ON)
+        W.close_workspace!(workspace)
     end
 end
 
