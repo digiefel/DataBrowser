@@ -70,7 +70,7 @@ end
 const NO_ID, NO_COMPUTATION, NO_EDGE, NO_ITEM = IdKey(0), ComputationKey(0), EdgeKey(0), ItemKey(0)
 
 # The metadata of the row of an item without a value (see `row!`), which no caller changes.
-const NO_METADATA = Dict{Symbol,Any}()
+const NO_METADATA = SavedMetadata()
 Base.isless(a::K, b::K) where {K<:Key} = a.index < b.index
 # Whether `key` is the key of no entry.
 isnone(key::Key) = key.index == 0
@@ -816,9 +816,9 @@ const FAILED_LIST = (0xff, Int32(0), Int32(0))
 """
 One value that a job gave, as the worker describes it: the value, its id and label; the ids that
 [`members`](@ref) gives, or `nothing` for a value without a `members` method, and the ids that
-[`groups`](@ref) gives, each sorted without repeats; its metadata, and whether it is
-[`eager`](@ref). For a `SubItem`, also the id of its parent, or `""`, and where it is in the data
-of its parent (see [`positions`](@ref)).
+[`groups`](@ref) gives, each sorted without repeats; its metadata, in the form that `catalog.duckdb`
+saves, and whether it is [`eager`](@ref). For a `SubItem`, also the id of its parent, or `""`, and
+where it is in the data of its parent (see [`positions`](@ref)).
 """
 struct Out
     value::Any
@@ -827,7 +827,7 @@ struct Out
     members::Union{Nothing,Vector{String}}
     groups::Vector{String}
     hash::UInt64
-    metadata::Dict{Symbol,Any}
+    metadata::SavedMetadata
     eager::Bool
     parent::String
     parentindices::Vector{Vector{StepRange{Int,Int}}}
@@ -837,7 +837,7 @@ end
 const NO_IDS = String[]
 const NO_PARENTINDICES = Vector{StepRange{Int,Int}}[]
 const NO_SUBITEMS = ItemKey[]
-const NO_OUT = Out(nothing, "", "", nothing, NO_IDS, UInt64(0), Dict{Symbol,Any}(), false, "", NO_PARENTINDICES)
+const NO_OUT = Out(nothing, "", "", nothing, NO_IDS, UInt64(0), NO_METADATA, false, "", NO_PARENTINDICES)
 
 """
     positions(index) -> Vector{StepRange{Int,Int}}
@@ -1034,7 +1034,6 @@ mutable struct Catalog
     const metadata_signatures::Vector{Vector{Pair{Symbol,Type}}}
     const signature_numbers::Dict{Vector{Pair{Symbol,Type}},Int32}
     const signature_counts::Vector{Int}
-    const signature::Vector{Pair{Symbol,Type}}
     const name_types::Dict{Symbol,Dict{Type,Int}}
     const changed_names::Set{Symbol}
     ## The type of the column of each metadata name in `catalog.duckdb`. A row leaves out a value of
@@ -1145,7 +1144,7 @@ mutable struct Catalog
     ## The rows of `catalog.duckdb` that the bookkeeper made since it last handed them to their
     ## writer, in order, by item: the label and the metadata of a value that a worker described, or
     ## under `NO_ITEM` the label of an item that has no value with a result yet, such as a source item before its read (see `row!` and `hand_rows!`).
-    const value_rows::Vector{Pair{IdKey,Pair{ItemKey,ValueRow}}}
+    const value_rows::Vector{Pair{IdKey,Pair{ItemKey,SavedRow}}}
     ## The items whose groups, or whose latest version's inputs, changed since the last publish:
     ## their rows of `members` and `inputs` in `catalog.duckdb` are written again. A state change
     ## alone writes only their row of `states`.

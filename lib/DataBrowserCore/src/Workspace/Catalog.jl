@@ -1311,20 +1311,21 @@ end
 
 # Write to the tables of the items of `workspace` the labels and the metadata that the bookkeeper
 # handed (see `hand_rows!`), the rows of the items `unwritten`, as `version` gives them, with their
-# groups and inputs when they are among `linked`, and delete those of the ids `unknown`.
-function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdKey}, linked::Set{IdKey}, unknown::Vector{String}=String[])::Nothing
+# groups and inputs when they are among `linked`, and delete those of the ids `removed`, to which it
+# adds the items that have no computation any more.
+function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdKey}, linked::Set{IdKey}, removed::Vector{String}=String[])::Nothing
     catalog, columns, items = version.catalog, version.columns, workspace.items
     ## The rows that wait move to `writing`, where readers find them until the commit.
     values = @lock items.lock begin
         items.writing, items.rows, items.row_bytes = items.rows, items.writing, 0
         items.writing
     end
-    rows = Pair{String,Union{Nothing,ItemRow}}[x => nothing for x in unknown]
+    rows = sizehint!(ItemRow[], length(unwritten))
     ## Printing a type takes microseconds, so each type is printed once.
     type_names, state_names = IdDict{Type,String}(), Dict(state => lowercase(string(state)) for state in instances(State))
     for n in unwritten
         x, c = columns.id[n], columns.version[n]
-        c == NO_COMPUTATION && (push!(rows, x => nothing); continue)
+        c == NO_COMPUTATION && (push!(removed, x); continue)
         state = catalog.state[c]
         error = state == ERRORED ? last(get(version.errors, c, "" => "")) : missing
         ## The groups of the item and the items whose versions the computation read, only when they
@@ -1335,15 +1336,15 @@ function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdK
             if catalog.target[catalog.edge_input[e]] != n]) : nothing
         T = columns.type[n]
         kind = T <: AbstractDataItem ? String(DataBrowserAPI.kind(T)) : missing
-        push!(rows, x => ItemRow((x, Int(columns.value[n].index), get!(() -> string(T), type_names, T),
+        push!(rows, ItemRow((x, Int(columns.value[n].index), get!(() -> string(T), type_names, T),
             state_names[state], error, shelf_name(catalog, n), Int(n.index), kind, T <: AbstractGroup, kind !== missing && groups_by(workspace, T),
             groups, kinds, inputs)))
     end
     latest = ValueEdit[(Int(x.index), Int(v.index), row) for (x, (v, row)) in values]
     table = fetch(items.table)
-    if !isempty(rows) || !isempty(latest)
+    if !isempty(rows) || !isempty(removed) || !isempty(latest)
         catalog_file, generation = workspace.catalog_file, items.base + version.generation
-        edit!(table, latest, rows; generation, kept=catalog_file === nothing ? typemax(Int) : @atomic catalog_file.generation)
+        edit!(table, latest, rows, removed; generation, kept=catalog_file === nothing ? typemax(Int) : @atomic catalog_file.generation)
         @atomic items.saved = generation
     end
     @lock items.lock empty!(items.writing)

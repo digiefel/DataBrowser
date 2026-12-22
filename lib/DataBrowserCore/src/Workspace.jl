@@ -22,9 +22,9 @@ using ..CodeRevisions: CodeRevision, code_revision
 import ..CodeRevisions
 using DataBrowserAPI: metadata_dict
 
-using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy
+using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy, sql_text
 import DataBrowserCache
-import DataBrowserCache: query, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow, ValueRow, ValueEdit, read_values, saved_values, metadata_types
+import DataBrowserCache: query, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow, ValueRow, SavedRow, SavedMetadata, rebuilt, ValueEdit, read_values, saved_values, metadata_types
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
@@ -187,7 +187,6 @@ function Catalog()
         metadata_signatures=Vector{Pair{Symbol,Type}}[],
         signature_numbers=Dict{Vector{Pair{Symbol,Type}},Int32}(),
         signature_counts=Int[],
-        signature=Pair{Symbol,Type}[],
         name_types=Dict{Symbol,Dict{Type,Int}}(),
         changed_names=Set{Symbol}(),
         column_types=Dict{Symbol,Type}(),
@@ -241,7 +240,7 @@ function Catalog()
         type_counts=TypeCounts[],
         unfinished=Int32[],
         hashed=BitSet(),
-        value_rows=Pair{IdKey,Pair{ItemKey,ValueRow}}[],
+        value_rows=Pair{IdKey,Pair{ItemKey,SavedRow}}[],
         linked=Set{IdKey}(),
         eager=ComputationKey[],
         running=column(Bool, false, ComputationKey),
@@ -345,9 +344,9 @@ mutable struct Items
     const published::Threads.Condition
     ## Under `lock`: the items that changed in the versions that `tell!` has not told the views of.
     untold::Set{IdKey}
-    ## Under `lock`: the passes of the bookkeeper that found no work, and the number of the last
-    ## pass; see `wait_workspace_idle!`.
-    passes::Int
+    ## The number of passes that the bookkeeper started, which only the bookkeeper changes, and under
+    ## `lock`, the number of the last pass that found no work; see `wait_workspace_idle!`.
+    @atomic passes::Int
     idle::Int
     closed::Bool
     ## Owned by the bookkeeper: the `time()` of the last publish, and whether work ran then.
@@ -366,9 +365,9 @@ mutable struct Items
     ## it has not written yet, and those that it writes now, by item; a reader finds them there first
     ## (see `item_rows`). Each is the key of the latest value of the item and the label and the
     ## metadata of that value; or `NO_ITEM` and the label of an item without a value.
-    rows::Dict{IdKey,Pair{ItemKey,ValueRow}}
-    writing::Dict{IdKey,Pair{ItemKey,ValueRow}}
-    ## Under `lock`: the bytes of memory that the rows of `rows` hold, as `byte_size` counts them,
+    rows::Dict{IdKey,Pair{ItemKey,SavedRow}}
+    writing::Dict{IdKey,Pair{ItemKey,SavedRow}}
+    ## Under `lock`: about the bytes of memory that the rows of `rows` hold, as the workers count them,
     ## and a row that replaces another counts again. When they reach `row_byte_limit`, the setting
     ## `store_write_memory_limit` of the project, the writer writes at once, and the bookkeeper
     ## waits for it.
@@ -384,7 +383,7 @@ mutable struct Items
 end
 Items(catalog::Catalog, table::Task, base::Int, saved::Int, row_byte_limit::Int) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
     Set{IdKey}(), 0, 0, false, 0.0, false,
-    table, Set{IdKey}(), Set{IdKey}(), -1, 0, Dict{IdKey,Pair{ItemKey,ValueRow}}(), Dict{IdKey,Pair{ItemKey,ValueRow}}(),
+    table, Set{IdKey}(), Set{IdKey}(), -1, 0, Dict{IdKey,Pair{ItemKey,SavedRow}}(), Dict{IdKey,Pair{ItemKey,SavedRow}}(),
     0, row_byte_limit, base, saved, false))
 
 """

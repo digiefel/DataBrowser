@@ -275,11 +275,12 @@ the write buffer, and closing the workspace drains it.
 function wait_workspace_idle!(workspace::Workspace; timeout::Real=60)::Workspace
     deadline = time() + Float64(timeout)
     items = workspace.items
-    ## The call waits for a pass of the bookkeeper that ends after it and finds no work left.
+    ## The call waits for a pass of the bookkeeper that starts after it and finds no work left: a pass
+    ## that runs already may have taken a step, such as `relieve_memory!`, before the last change.
     idle = @lock items.lock begin
         timer = Timer(_ -> @lock(items.lock, notify(items.published)), max(deadline - time(), 0))
         try
-            asked = items.passes
+            asked = @atomic items.passes
             wake_bookkeeper!(workspace)
             while items.idle <= asked && !items.closed && time() < deadline
                 wait(items.published)
