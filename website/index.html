@@ -44,26 +44,37 @@
     <div class="view" id="examples"><header class="tabs" role="group" aria-label="Examples"></header><div></div></div>
   </section>
 
-  <section class="beside">
-    <div class="text"><h2>Analyse it with your own code</h2>
-      <p>You write the functions that read and process your data. DataBrowser runs them in parallel, starting with the data you are looking at, and updates the results whenever the code changes, thanks to <a href="https://timholy.github.io/Revise.jl/stable/">Revise</a>.</p></div>
-    <div class="panes" id="script">
+  <section class="wide">
+    <div class="two"><h2>Analyse it with your own code</h2>
+      <p>You write the functions that read and process your data. DataBrowser runs them in parallel, starting with the data you are looking at, and updates the results whenever the code changes, thanks to <a href="https://timholy.github.io/Revise.jl/stable/">Revise</a>. Pass the result of one function to the next, and export what you need.</p></div>
+    <div class="loop" id="script">
+      <div class="pane"><header><b>Stars</b></header><div class="mini list names" role="listbox" tabindex="0" aria-label="Stars"></div></div>
       <div class="pane"><header><b>planets.jl</b></header>
-<pre><b>function</b> remove_slow_changes(data)
+<pre data-code="julia" data-numbers="5"><span class="from">function remove_slow_changes(data)</span>
     days = <span class="step"><button type="button" aria-label="Fewer days">−</button><output>1.0</output><button type="button" aria-label="More days">+</button></span>
-    slow = map(data.time) <b>do</b> t
+    slow = map(data.time) do t
         median(data.brightness[abs.(data.time .- t) .&lt; days / 2])
-    <b>end</b>
-    <b>return</b> transform(data, :brightness =&gt; (b -&gt; b ./ slow) =&gt; :flat)
-<b>end</b>
+    end
+    return transform(data, :brightness =&gt; (b -&gt; b ./ slow) =&gt; :flat)
+end
+
+<span class="from">function fold(data)</span>
+    period = <span class="step"><button type="button" aria-label="Shorter period">−</button><output>1.93</output><button type="button" aria-label="Longer period">+</button></span>
+    return transform(data,
+        :time =&gt; (t -&gt; mod.(t ./ period, 1)) =&gt; :phase)
+end
 
 register_item!(project, :star; eager = true,
     detect  = file -&gt; endswith(file.filename, ".csv"),
     read    = file -&gt; DataFrame(CSV.File(file.filepath)),
-    process = (data, metadata) -&gt; remove_slow_changes(data),
+    process = (data, metadata) -&gt; fold(remove_slow_changes(data)),
 )</pre></div>
-      <div class="pair"><div class="pane"><header><b>Stars</b></header><div class="mini list names" role="listbox" tabindex="0" aria-label="Stars"></div></div>
-      <div class="pane"><header><b class="name">Star 04</b></header><canvas role="img" aria-label="The brightness of the selected star over 27 days, before and after the function removed the slow changes"></canvas></div></div>
+      <div class="pane"><header><b>Star 04</b></header><canvas role="img" aria-label="The brightness of the selected star over 27 days, before and after the function removed the slow changes"></canvas></div>
+      <div class="pane"><header><b>One orbit</b></header><canvas role="img" aria-label="The brightness of the selected star, with all orbits of its planet on top of each other"></canvas></div>
+      <div class="pane"><header><b>REPL</b></header>
+<pre data-code="julia"><b>julia&gt;</b> save("one-orbit.svg", output(workspace, orbit).figure)
+
+<b>julia&gt;</b> CSV.write("star-04.csv", data(workspace["stars/Star 04.csv"]))</pre></div>
     </div>
   </section>
 
@@ -72,7 +83,7 @@ register_item!(project, :star; eager = true,
       <p>The REPL stays free while the app is open. Select data or open a plot from the REPL, and it appears in the app. Click on data in the app, and you can use it in the REPL. Scripts and coding agents can control the app too.</p></div>
     <div class="panes" id="prompt">
       <div class="pane"><header><b>REPL</b></header>
-<pre><b>julia&gt;</b> <b>using</b> DataBrowser.DataBrowserCore: views, select!
+<pre data-code="julia"><b>julia&gt;</b> using DataBrowser.DataBrowserCore: views, select!
 
 <b>julia&gt;</b> <span class="typed">large = query(workspace, "SELECT id FROM items WHERE radius &gt; 0.1").id</span>
 <span class="result">4-element Vector{String}:
@@ -93,27 +104,42 @@ register_item!(project, :star; eager = true,
     <div class="panes">
       <div class="view" id="editor"><img loading="lazy" src="figs/editor-layers.webp" width="2160" height="1380" alt="The plot editor beside a plot of two signals over time"></div>
       <div class="pane"><header><b>plots/signals.jl</b></header>
-<pre><em># The plot editor of DataBrowser writes this file after each edit.</em>
-<b>@plot</b> mapping(:data.time =&gt; "Time (s)", :data.signal =&gt; "Signal (V)"; color = binned(:sample) =&gt; "Sample") <b>begin</b>
+<pre data-code="julia"># The plot editor of DataBrowser writes this file after each edit.
+@plot mapping(:data.time =&gt; "Time (s)", :data.signal =&gt; "Signal (V)"; color = binned(:sample) =&gt; "Sample") begin
     visual(Scatter; markersize = 9)
     visual(Lines; linewidth = 2)
     Scales(color = [:darkorange, :steelblue])
     Theme(Legend = (; position = :top))
-<b>end</b></pre></div>
+end</pre></div>
     </div>
   </section>
 
   <section class="wide">
     <div class="two"><h2>Tables, images, plots, and your own viewers</h2>
-      <p>To show data in your own way, write a viewer with Makie or HTML/JS, or seamlessly mix HTML and arbitrary Julia. Or have an agent write it for you.</p></div>
-    <div class="grid">
-      <div class="pane large"><header><b>transit.html</b></header><div class="transit" id="transit"></div></div>
-      <div class="pane"><header><b>Plot</b></header><div class="mini"><svg viewBox="-14 -6 328 172" aria-hidden="true"><path class="axes" d="M-8 -2V160H312"/><path class="dots" d="M0 23h0M1 23h0M3 21h0M4 35h0M5 25h0M6 30h0M7 27h0M8 20h0M10 27h0M11 28h0M12 20h0M13 22h0M14 30h0M16 19h0M16 17h0M18 18h0M19 27h0M20 30h0M21 30h0M22 21h0M24 32h0M25 26h0M26 27h0M27 20h0M28 20h0M30 30h0M30 20h0M32 25h0M33 32h0M34 32h0M36 23h0M36 22h0M38 22h0M39 17h0M40 31h0M41 29h0M42 29h0M44 23h0M45 27h0M46 23h0M47 20h0M48 23h0M49 22h0M50 31h0M52 20h0M53 23h0M54 34h0M55 28h0M56 31h0M57 30h0M58 31h0M60 21h0M61 29h0M62 25h0M63 28h0M64 33h0M65 23h0M66 22h0M68 27h0M69 14h0M70 34h0M71 25h0M72 26h0M73 22h0M74 26h0M76 27h0M77 22h0M78 29h0M79 21h0M80 21h0M81 27h0M82 22h0M84 24h0M85 27h0M86 30h0M87 27h0M88 22h0M89 30h0M90 27h0M92 22h0M93 46h0M94 34h0M95 74h0M96 43h0M97 96h0M99 63h0M100 57h0M101 105h0M102 76h0M103 105h0M104 100h0M105 109h0M107 102h0M108 105h0M109 117h0M110 116h0M111 119h0M113 111h0M113 116h0M115 108h0M116 109h0M117 124h0M119 109h0M119 125h0M121 117h0M122 132h0M123 122h0M124 120h0M125 123h0M127 125h0M128 133h0M129 119h0M130 135h0M131 125h0M133 138h0M133 138h0M135 132h0M136 127h0M137 133h0M138 134h0M139 139h0M141 134h0M142 142h0M143 133h0M144 130h0M145 129h0M146 130h0M147 134h0M149 141h0M150 135h0M151 136h0M152 133h0M153 131h0M154 133h0M155 120h0M157 134h0M158 140h0M159 137h0M160 132h0M161 139h0M162 125h0M163 133h0M165 140h0M166 138h0M167 130h0M168 130h0M169 131h0M170 125h0M171 127h0M173 133h0M174 116h0M175 131h0M176 123h0M177 124h0M178 119h0M179 129h0M181 130h0M182 122h0M183 122h0M184 114h0M185 122h0M186 112h0M187 112h0M189 114h0M190 114h0M191 113h0M192 92h0M193 106h0M194 82h0M196 105h0M197 110h0M198 62h0M199 96h0M200 41h0M202 69h0M202 35h0M204 55h0M205 55h0M206 27h0M207 35h0M208 30h0M210 20h0M211 30h0M212 25h0M213 26h0M214 27h0M216 19h0M216 32h0M218 18h0M219 18h0M220 24h0M222 30h0M222 24h0M224 19h0M225 27h0M226 24h0M227 13h0M228 22h0M230 32h0M231 20h0M232 24h0M233 22h0M234 21h0M235 27h0M236 30h0M238 27h0M239 22h0M240 21h0M241 20h0M242 26h0M243 20h0M244 15h0M246 25h0M247 26h0M248 16h0M249 20h0M250 27h0M251 20h0M252 19h0M254 28h0M255 27h0M256 24h0M257 27h0M258 29h0M259 17h0M260 27h0M262 25h0M263 26h0M264 21h0M265 35h0M266 26h0M267 23h0M268 20h0M270 22h0M271 29h0M272 24h0M273 22h0M274 25h0M275 28h0M276 22h0M278 25h0M279 26h0M280 17h0M281 25h0M282 19h0M283 30h0M285 32h0M286 23h0M287 28h0M288 22h0M289 24h0M290 24h0M291 29h0M293 27h0M294 28h0M295 18h0M296 22h0M297 26h0M299 30h0M299 29h0"/></svg></div></div>
-      <div class="pane"><header><b>Image</b></header><div class="mini full"><img class="light" loading="lazy" src="figs/song-light.webp" alt="The spectrogram of a blackbird"><img class="dark" loading="lazy" src="figs/song-dark.webp" alt="The spectrogram of a blackbird"></div></div>
-      <div class="pane"><header><b>Table</b></header><div class="mini"><table><thead><tr><th>time<th>brightness<th>flat</thead><tbody><tr><td>0.000<td>0.99960<td>0.99977<tr><td>0.021<td>1.00043<td>1.00059<tr><td>0.042<td>1.00014<td>1.00030<tr><td>0.062<td>1.00020<td>1.00036</tbody></table></div></div>
-      <div class="pane"><header><b>Tree</b></header><div class="mini list"><p>▾ stars</p><p class="in" aria-selected="true">Star 04</p><p class="in">Star 05</p><p class="in">Star 06</p><p>▸ calibration</p></div></div>
-      <div class="pane broad"><header><b>Code</b></header><div class="mini list code"><p><i>5</i>register_item!(project, :star; eager = true,</p><p><i>6</i>    detect  = file -> endswith(file.filename, ".csv"),</p><p><i>7</i>    read    = file -> (data = DataFrame(CSV.File(file.filepath)),</p><p><i>8</i>                       metadata = (; star = first(splitext(file.filename)))),</p><p><i>9</i>    process = (data, metadata) -> remove_slow_changes(data),</p></div></div>
-      <div class="pane broad"><header><b>Terminal</b></header><div class="mini list code"><p><b>~/planets $</b> git status</p><p>On branch main</p><p>Changes not staged for commit:</p><p class="in">modified:  planets.jl</p><p><b>~/planets $</b> <u></u></p></div></div>
+      <p>To show data in your own way, write a viewer with Makie or HTML/JS, or seamlessly mix HTML and arbitrary Julia. Or have an agent write it for you. Views connect to each other, so what you select in one shows in the next.</p></div>
+    <div class="grid" id="views">
+      <div class="pane stars"><header><b>Stars</b></header><div class="mini list names" role="listbox" tabindex="0" aria-label="Stars"></div></div>
+      <div class="pane days"><header><b>All days</b></header><div class="brushed"><canvas role="img" aria-label="The brightness of the selected star over 27 days"></canvas><div class="brush" role="slider" tabindex="0" aria-label="Selected days" aria-valuemin="0" aria-valuemax="27"></div></div></div>
+      <div class="pane part"><header><b>Selected days</b></header><canvas role="img" aria-label="The brightness of the selected star over the selected days"></canvas></div>
+      <div class="pane script"><header><b>planets.jl</b></header>
+<pre data-code="julia" data-numbers="25">    analyze = function (data, metadata)
+        period = find_period(data.time, data.flat)
+        hidden = 1 - median(data.flat[abs.(data.phase .- 0.5) .&lt; 0.005])
+        return (; period, radius = sqrt(max(hidden, 0)))
+    end,</pre></div>
+      <div class="pane camera"><header><b>camera.png</b></header><canvas role="img" aria-label="A picture of the 12 stars, taken by the telescope"></canvas></div>
+      <div class="pane rows"><header><b>Table</b></header><div class="mini"><table><thead><tr><th>time<th>brightness<th>flat</thead><tbody></tbody></table></div></div>
+      <div class="pane terminal"><header><b>Terminal</b></header>
+<pre><b>&gt;</b> Draw the planet of the star I select.
+
+<i>●</i> Read planets.jl
+<i>●</i> Wrote mods/transit.html
+
+The view follows the selection in the list, and takes the period and the radius from the metadata of the star.
+
+<b>&gt;</b> <u></u></pre></div>
+      <div class="pane page"><header><b>Transit</b></header><div class="transit" id="transit"></div></div>
+      <div class="pane source"><header><b>mods/transit.html</b></header><pre data-code="html" data-numbers="1" tabindex="0" aria-label="The code of the view Transit"></pre></div>
     </div>
   </section>
 
@@ -123,24 +149,24 @@ register_item!(project, :star; eager = true,
     <div class="panes" id="packages">
       <div class="pane"><header class="tabs" role="group" aria-label="Packages"><button type="button" data-name="dsp" aria-pressed="true">DSP</button><button type="button" data-name="lsqfit" aria-pressed="false">LsqFit</button><button type="button" data-name="cells" aria-pressed="false">ImageMorphology</button></header>
         <div class="stack">
-<pre data-name="dsp"><b>using</b> DSP
+<pre data-name="dsp" data-code="julia">using DSP
 
-<b>function</b> loudness(song)
-    <b>return</b> spectrogram(song.sound, 512, 312; fs = 22050, window = hanning)
-<b>end</b></pre>
-<pre data-name="lsqfit"><b>using</b> LsqFit
+function loudness(song)
+    return spectrogram(song.sound, 512, 312; fs = 22050, window = hanning)
+end</pre>
+<pre data-name="lsqfit" data-code="julia">using LsqFit
 
 swing(t, (size, decay, period)) = @. size * exp(-t / decay) * cos(2π * t / period)
 
-<b>function</b> fit_swing(data)
+function fit_swing(data)
     fit = curve_fit(swing, data.time, data.angle, [1.0, 10.0, 3.0])
-    <b>return</b> transform(data, :time =&gt; (t -&gt; swing(t, coef(fit))) =&gt; :fit)
-<b>end</b></pre>
-<pre data-name="cells"><b>using</b> ImageMorphology
+    return transform(data, :time =&gt; (t -&gt; swing(t, coef(fit))) =&gt; :fit)
+end</pre>
+<pre data-name="cells" data-code="julia">using ImageMorphology
 
-<b>function</b> find_cells(photo)
-    <b>return</b> label_components(opening(photo .&gt; 0.5))
-<b>end</b></pre></div></div>
+function find_cells(photo)
+    return label_components(opening(photo .&gt; 0.5))
+end</pre></div></div>
       <div class="pane"><header><b class="name"></b></header>
         <div class="stack">
           <div data-name="dsp" data-title="Song of a blackbird" role="img" aria-label="The spectrogram of a song"></div>
@@ -150,9 +176,15 @@ swing(t, (size, decay, period)) = @. size * exp(-t / decay) * cos(2π * t / peri
     </div>
   </section>
 
-  <section class="narrow"><h2>DataBrowser is a pre-alpha</h2>
-    <p>Everything on this page works today, but it still changes often. Streaming data sources, reading and controlling instruments as they run, domain-specific packages for selected scientific workflows, and enhanced support for Python integration are planned.</p>
-    <p><a href="https://github.com/digiefel/DataBrowser/issues">Issues on GitHub</a></p>
+  <section class="wide">
+    <div class="two"><h2>DataBrowser is a pre-alpha</h2>
+      <p>Most of what you see on this page works today, and all of it still changes often. These are planned, and the <a href="https://github.com/digiefel/DataBrowser/issues">issues on GitHub</a> have the rest.</p></div>
+    <div class="plans" id="plans">
+      <div><i data-pixels="scope"></i><p>Streaming data sources, and reading and controlling instruments as they run</p></div>
+      <div><i data-pixels="peaks"></i><p>Domain-specific packages for selected scientific workflows</p></div>
+      <div><i data-pixels="python"></i><p>Enhanced support for Python integration</p></div>
+      <div><i data-pixels="agent"></i><p>Coding agents that work with you in the REPL, with skill files to guide them</p></div>
+    </div>
   </section>
 
   <section class="narrow"><h2>Questions</h2>
@@ -164,7 +196,7 @@ swing(t, (size, decay, period)) = @. size * exp(-t / decay) * cos(2π * t / peri
   </section>
 
   <section class="narrow" id="install"><h2>Install</h2>
-    <div class="pane code"><header><b>Julia</b></header><button class="copy" type="button">Copy</button><pre><b>using</b> Pkg
+    <div class="pane code"><header><b>Julia</b></header><button class="copy" type="button">Copy</button><pre data-code="julia">using Pkg
 Pkg.add(url = "https://github.com/digiefel/DataBrowser.git")</pre></div>
     <p class="dim">macOS with Apple silicon, Linux and Windows with x86-64.</p>
   </section>

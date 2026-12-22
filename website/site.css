@@ -126,13 +126,58 @@ pre {
   overflow-x: auto;
   line-height: 1.62;
 }
-pre b {
-  font-weight: 400;
-  color: var(--accent);
+
+/* ---------- Code: highlight.js gives each piece one of these classes ---------- */
+pre {
+  --keyword: light-dark(#a83279, #e58bc4);
+  --function: light-dark(#2059d6, #7fb2ff);
+  --string: light-dark(#1f7a4d, #7fce9f);
+  --number: light-dark(#b84d0a, #ffab5e);
+  --symbol: light-dark(#6a4bc4, #b7a3ff);
+  --type: light-dark(#0c7285, #6fcbdc);
 }
-pre em {
-  font-style: normal;
+.keyword {
+  color: var(--keyword);
+}
+.function {
+  color: var(--function);
+}
+.string {
+  color: var(--string);
+}
+.number {
+  color: var(--number);
+}
+.symbol {
+  color: var(--symbol);
+}
+.type {
+  color: var(--type);
+}
+.op,
+.comment,
+.numbers {
   color: var(--dim);
+}
+.comment {
+  font-style: italic;
+}
+/* The prompt of the REPL, green as in Julia. */
+pre b {
+  font-weight: 600;
+  color: var(--string);
+}
+.pane > [data-numbers] {
+  position: relative;
+  padding-left: 58px;
+}
+.numbers {
+  position: absolute;
+  left: 0;
+  width: 40px;
+  text-align: right;
+  opacity: 0.6;
+  user-select: none;
 }
 
 .buttons {
@@ -920,6 +965,68 @@ body {
   display: grid;
   gap: 1px;
 }
+/* The list, the script, and a plot for each of its two functions, as in a window of DataBrowser. */
+.loop {
+  position: relative;
+  display: grid;
+  gap: 1px;
+  grid-template:
+    'stars code one' auto
+    'stars code two' 1fr
+    'stars repl two' auto / 116px minmax(0, 1.12fr) minmax(0, 1fr);
+}
+.loop > :nth-child(1) {
+  grid-area: stars;
+}
+.loop > :nth-child(2) {
+  grid-area: code;
+}
+.loop > :nth-child(3) {
+  grid-area: one;
+}
+.loop > :nth-child(4) {
+  grid-area: two;
+}
+.loop > :nth-child(5) {
+  grid-area: repl;
+}
+.loop pre {
+  font-size: 13px;
+  line-height: 1.75;
+}
+.loop canvas {
+  height: 262px;
+}
+@media (max-width: 1099px) {
+  .loop {
+    grid-template:
+      'code code' auto
+      'stars one' auto
+      'two two' auto
+      'repl repl' auto / 116px minmax(0, 1fr);
+  }
+  .loop > :nth-child(3) canvas {
+    flex: 1;
+    height: 0;
+    min-height: 300px;
+  }
+}
+/* The lines between two views. */
+.links {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+.links .end {
+  fill: var(--accent);
+  stroke: none;
+}
 .pair {
   display: grid;
   grid-template-columns: 116px minmax(0, 1fr);
@@ -1007,12 +1114,16 @@ canvas {
   border-radius: var(--round);
 }
 .step output {
-  min-width: 2.6em;
+  min-width: 2.8em;
   text-align: center;
+  color: var(--number);
+  cursor: ew-resize;
+  touch-action: pan-y;
+  user-select: none;
 }
 .step button {
-  width: 30px;
-  height: 28px;
+  width: 28px;
+  height: 22px;
   padding: 0;
   border: 0;
   background: none;
@@ -1059,31 +1170,136 @@ canvas {
   }
 }
 
-/* The kinds of views, one tile for each. */
+/* A window with nine views. The numbers are columns and rows of a grid of 12 columns. */
 .grid {
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  grid-auto-rows: 228px;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-rows: 56px;
   gap: 1px;
 }
-.grid .large {
-  grid-area: span 2 / span 2;
+.grid .stars {
+  grid-area: 1 / 1 / 7 / 3;
 }
-.grid .broad {
-  grid-column: span 2;
+.grid .days {
+  grid-area: 1 / 3 / 7 / 7;
+}
+.grid .part {
+  grid-area: 1 / 7 / 7 / 13;
+}
+.grid .script {
+  grid-area: 7 / 1 / 10 / 7;
+}
+.grid .camera {
+  grid-area: 7 / 7 / 10 / 10;
+}
+.grid .rows {
+  grid-area: 7 / 10 / 10 / 13;
+}
+.grid .terminal {
+  grid-area: 10 / 1 / 15 / 5;
+}
+.grid .page {
+  grid-area: 10 / 5 / 15 / 8;
+}
+.grid .source {
+  grid-area: 10 / 8 / 15 / 13;
 }
 @media (max-width: 899px) {
   .grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .grid .stars {
+    grid-area: 1 / 1 / 7 / 3;
+  }
+  .grid .days {
+    grid-area: 1 / 3 / 7 / 7;
+  }
+  .grid .part {
+    grid-area: 7 / 1 / 12 / 7;
+  }
+  .grid .script {
+    grid-area: 12 / 1 / 15 / 7;
+  }
+  .grid .camera {
+    grid-area: 15 / 1 / 18 / 4;
+  }
+  .grid .rows {
+    grid-area: 15 / 4 / 18 / 7;
+  }
+  .grid .terminal {
+    grid-area: 18 / 1 / 22 / 7;
+  }
+  .grid .page {
+    grid-area: 22 / 1 / 26 / 4;
+  }
+  .grid .source {
+    grid-area: 22 / 4 / 26 / 7;
   }
 }
+.grid pre {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding-block: 12px;
+  overflow: auto;
+  font-size: 12.5px;
+  line-height: 1.7;
+  scrollbar-width: thin;
+}
+.grid pre i {
+  font-style: normal;
+  color: var(--string);
+}
+.grid canvas {
+  flex: 1;
+  height: 0;
+}
+.grid .brushed canvas {
+  position: absolute;
+  height: 100%;
+}
+.grid .terminal pre {
+  white-space: pre-wrap;
+}
+.grid .pane .names {
+  line-height: 24.5px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.grid .names p {
+  cursor: pointer;
+}
+.grid .names p:hover:not([aria-selected]) {
+  background: var(--grid);
+}
 @media (max-width: 559px) {
-  .grid {
-    grid-auto-rows: 180px;
-  }
-  .mini :is(th, td):nth-child(3) {
+  .rows :is(th, td):nth-child(3) {
     display: none;
   }
+}
+.camera canvas {
+  image-rendering: pixelated;
+  object-fit: cover;
+}
+/* A plot in which the visitor selects a range. */
+.brushed {
+  position: relative;
+  flex: 1;
+  display: flex;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+.brush {
+  position: absolute;
+  top: 16px;
+  bottom: 54px;
+  background: color-mix(in srgb, var(--star) 16%, transparent);
+  border-inline: 2px solid var(--star);
+  cursor: grab;
+}
+.brush:active {
+  cursor: grabbing;
 }
 .transit {
   flex: 1;
@@ -1209,7 +1425,7 @@ canvas {
 .mini.code span {
   color: var(--star);
 }
-.mini u {
+.terminal u {
   display: inline-block;
   width: 8px;
   height: 15px;
@@ -1253,6 +1469,26 @@ canvas {
   * {
     transition: none !important;
   }
+}
+/* What is planned: a picture made of squares, with a few words under it. */
+.plans {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 40px clamp(24px, 4vw, 56px);
+}
+.plans svg {
+  display: block;
+  width: 128px;
+  height: auto;
+  fill: var(--dim);
+}
+.plans .hot {
+  fill: var(--star);
+}
+.plans p {
+  margin-top: 20px;
+  background: var(--ground);
+  box-shadow: 0 0 12px 12px var(--ground);
 }
 .github {
   white-space: nowrap;

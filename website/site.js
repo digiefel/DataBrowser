@@ -1,6 +1,7 @@
 // Fills and starts the parts of the page. The text is in index.html.
 import { planets } from './planets.js'
-import { packages, script, seen, selected, transit } from './pieces.js'
+import { connected, packages, pixels, script, seen, selected, transitCode } from './pieces.js'
+import { highlight } from './highlight.js'
 const $ = id => document.getElementById(id),
   root = document.documentElement
 
@@ -76,6 +77,9 @@ const words = (node, k = 0) => {
 }
 words(document.querySelector('.lead'))
 
+document.querySelector('.source pre').textContent = transitCode
+for (const code of document.querySelectorAll('[data-code]')) highlight(code)
+for (const icon of document.querySelectorAll('[data-pixels]')) pixels(icon)
 seen($('packages'), () => packages($('packages')))
 
 // The sections below the opening show the same stars.
@@ -83,5 +87,5 @@ planets($('planets')).then(stars => {
   const large = ['Star 01', 'Star 10', 'Star 06', 'Star 04'].map(name => stars.find(s => s.name === name))
   script($('script'), stars, large[3])
   selected($('prompt'), stars, large)
-  transit($('transit'), large[3])
+  connected($('views'), stars, large[3])
 })

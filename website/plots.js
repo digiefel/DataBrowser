@@ -10,7 +10,8 @@ const ticks = ([a, b], most) => {
   for (let k = Math.ceil(a / step - 1e-6); k * step <= b + step * 1e-6; k++) out.push([k * step, (k * step).toFixed(digits)])
   return out
 }
-/** Return a function that draws a list of series, each with `x`, `y` and the name of the CSS variable of its colour. */
+/** Return a function that draws a list of series, each with `x`, `y` and the name of the CSS variable of its colour. Its method `zoom`
+    shows another range of the x axis, `at` gives the pixel of a value on that axis, and `value` gives the value at a pixel. */
 export function makePlot(canvas, { x: xs, y: ys, xlabel, ylabel }) {
   let series = []
   const draw = () => {
@@ -62,7 +63,7 @@ export function makePlot(canvas, { x: xs, y: ys, xlabel, ylabel }) {
       c.fillStyle = value(s.color)
       c.beginPath()
       for (let i = 0; i < s.x.length; i++) {
-        if (s.y[i] < ys[0] || s.y[i] > ys[1]) continue
+        if (s.y[i] < ys[0] || s.y[i] > ys[1] || s.x[i] < xs[0] || s.x[i] > xs[1]) continue
         const px = X(s.x[i]),
           py = Y(s.y[i])
         c.moveTo(px + 1.4, py)
@@ -76,8 +77,16 @@ export function makePlot(canvas, { x: xs, y: ys, xlabel, ylabel }) {
   }
   new ResizeObserver(draw).observe(canvas)
   addEventListener('themechange', draw)
-  return all => {
+  const plot = all => {
     series = all
     draw()
   }
+  const width = () => canvas.clientWidth - PAD.left - PAD.right
+  plot.zoom = range => {
+    xs = range
+    draw()
+  }
+  plot.at = v => PAD.left + (width() * (v - xs[0])) / (xs[1] - xs[0])
+  plot.value = px => xs[0] + ((xs[1] - xs[0]) * (px - PAD.left)) / width()
+  return plot
 }

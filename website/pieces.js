@@ -1,5 +1,6 @@
 // The working pieces of the page. Each function gets the element that it fills, and knows nothing of the rest of the page.
 // The text around a piece is in index.html.
+import { link } from './links.js'
 import { makePlot } from './plots.js'
 import { PER_DAY, N, flatten, smooth } from './project.js'
 
@@ -18,7 +19,7 @@ export const seen = (el, f, margin = '300px') =>
 const still = matchMedia('(prefers-reduced-motion: reduce)')
 const wait = ms => new Promise(done => setTimeout(done, ms))
 
-/* ---------- The script with a value that the visitor changes, and the stars that DataBrowser runs it on ---------- */
+/* ---------- The script with two values that the visitor changes, and the stars that DataBrowser runs it on ---------- */
 // After a change of the script, every star waits for a worker. There are 4 workers, as in Julia with 4 threads, and one of them
 // takes only the star that is selected, so that one is ready first:
 //
@@ -29,30 +30,71 @@ const wait = ms => new Promise(done => setTimeout(done, ms))
 //
 // The mark of a star is the one of the application: a ring while it waits or runs, and a dot when its result is ready. The times
 // are longer than in the application, where the 12 stars take half a second together.
+//
+// The first function gives its result to the second one, and each has a plot:
+//
+//     brightness ──▶ remove_slow_changes(days) ──▶ fold(period)
+//                               │                       │
+//                               ▼                       ▼
+//                       plot over 27 days       plot over one orbit
 const WORKERS = 4,
   DAYS = [0.25, 0.5, 1, 2, 4, 8]
+
+/** A number in the code that the visitor changes, with its two buttons, by dragging it sideways or with the arrow keys. The
+    function `turn` gets the number of steps, and `drag` is the distance of one step, in pixels. */
+const knob = (el, drag, turn) => {
+  const [less, more] = el.querySelectorAll('button'),
+    value = el.querySelector('output')
+  less.onclick = () => turn(-1)
+  more.onclick = () => turn(1)
+  value.onpointerdown = e => {
+    e.preventDefault()
+    value.setPointerCapture(e.pointerId)
+    let from = e.clientX
+    value.onpointermove = e => {
+      const steps = Math.trunc((e.clientX - from) / drag)
+      if (!steps) return
+      from += steps * drag
+      turn(steps)
+    }
+  }
+  value.onlostpointercapture = () => (value.onpointermove = null)
+  return (text, first, last) => {
+    value.textContent = text
+    less.disabled = first
+    more.disabled = last
+  }
+}
+
 export function script(el, stars, selected) {
-  const [less, more] = el.querySelectorAll('.step button'),
-    value = el.querySelector('output'),
-    names = el.querySelector('.names'),
-    title = el.querySelector('.name')
-  const plot = makePlot(el.querySelector('canvas'), { x: [0, 27], y: [0.978, 1.006], xlabel: 'Time (days)', ylabel: 'Brightness' })
+  const names = el.querySelector('.names'),
+    [days, turns] = el.querySelectorAll('.step'),
+    functions = el.querySelectorAll('.from'),
+    plots = el.querySelectorAll('canvas'),
+    title = plots[0].previousElementSibling.firstChild
+  const overTime = makePlot(plots[0], { x: [0, 27], y: [0.978, 1.006], xlabel: 'Time (days)', ylabel: 'Brightness' }),
+    oneOrbit = makePlot(plots[1], { x: [0, 1], y: [0.98, 1.004], xlabel: 'Part of the orbit', ylabel: 'Brightness' })
   const time = Float32Array.from({ length: N }, (_, i) => i / PER_DAY)
   const results = new Map(), // the newest result of each star
     waiting = new Set()
   let k = DAYS.indexOf(1),
+    period = selected.period,
     change = 0, // counts the changes of the script, so that a result of an older script is thrown away
     running = 0,
     shown,
-    frame
+    frame,
+    later
 
   names.innerHTML = stars.map(s => `<p role="option">${s.name}<i></i></p>`).join('')
   const mark = (star, state) => (names.children[star.n].lastChild.className = state)
-  const draw = () =>
-    plot([
+  const fold = () => oneOrbit([{ x: time.map(t => (t / period) % 1), y: shown, color: '--accent' }])
+  const draw = () => {
+    overTime([
       { x: time, y: selected.light, color: '--faint' },
       { x: time, y: shown, color: '--accent' }
     ])
+    fold()
+  }
   /** Move the points of the selected star from where they are to its newest result. */
   const move = () => {
     const from = shown,
@@ -88,9 +130,10 @@ export function script(el, stars, selected) {
       setTimeout(() => {
         running--
         if (started === change) {
-          results.set(star, smooth(star.light, DAYS[k] * PER_DAY))
+          const old = results.get(star)
+          results.set(star, old?.k === k ? old : Object.assign(smooth(star.light, DAYS[k] * PER_DAY), { k }))
           mark(star, 'ready')
-          if (star === selected) move()
+          if (star === selected && old?.k !== k) move()
         }
         work()
       }, star === selected ? 200 : 240 + 90 * ((star.n * 5) % 4))
@@ -104,15 +147,25 @@ export function script(el, stars, selected) {
     }
     work()
   }
-  const step = by => {
-    k += by
-    value.textContent = DAYS[k] < 1 ? DAYS[k] : DAYS[k].toFixed(1)
-    less.disabled = k === 0
-    more.disabled = k === DAYS.length - 1
+
+  const setDays = knob(days, 24, by => {
+    k = Math.min(DAYS.length - 1, Math.max(0, k + by))
+    showDays()
     run()
+  })
+  const showDays = () => setDays(DAYS[k] < 1 ? DAYS[k] : DAYS[k].toFixed(1), k === 0, k === DAYS.length - 1)
+  const setPeriod = value => {
+    period = Math.min(5, Math.max(1.2, value))
+    showPeriod(period.toFixed(2), period === 1.2, period === 5)
+    fold()
   }
-  less.onclick = () => step(-1)
-  more.onclick = () => step(1)
+  const showPeriod = knob(turns, 4, by => {
+    search?.()
+    setPeriod(Math.round(100 * period + by) / 100)
+    clearTimeout(later)
+    later = setTimeout(run, 150)
+  })
+
   names.onclick = e => {
     const star = stars[[...names.children].indexOf(e.target.closest('p'))]
     if (star) select(star)
@@ -123,8 +176,33 @@ export function script(el, stars, selected) {
     e.preventDefault()
     select(star)
   }
+
+  // When the plots show, the script runs. Then the period goes from a wrong value to the right one, and the planet appears.
+  const right = selected.period
+  let search
+  if (!still.matches) period = right - 0.34
+  showDays()
   select(selected)
-  seen(el.querySelector('canvas'), run, '0px 0px -35% 0px')
+  setPeriod(period)
+  link(el, [...functions].map((f, i) => [f, plots[i].previousElementSibling.firstChild]))
+  seen(plots[0], run, '0px 0px -35% 0px')
+  seen(
+    plots[1],
+    () => {
+      if (still.matches || period === right) return
+      let frame
+      const from = period,
+        start = performance.now() + 900
+      const step = now => {
+        const part = Math.min(1, Math.max(0, now - start) / 2600)
+        setPeriod(from + (right - from) * (1 - (1 - part) ** 3))
+        if (part < 1) frame = requestAnimationFrame(step)
+      }
+      frame = requestAnimationFrame(step)
+      search = () => cancelAnimationFrame(frame)
+    },
+    '0px 0px -40% 0px'
+  )
 }
 
 /* ---------- Lines typed in the REPL select stars in the app, and the plot shows them ---------- */
@@ -236,20 +314,224 @@ const TRANSIT = `<!doctype html>
   })
 </script>
 `
-// What DataBrowserLive gives to such a page, for one star.
-const bridge = (id, metadata, frozen) => `<script>{
+// What DataBrowserLive gives to such a page: the selection of the list, and the metadata of the star. A message to the frame selects
+// another star.
+const chosen = ({ name, period, radius }) => ({ id: `stars/${name}.csv`, metadata: { period, radius } })
+const bridge = (star, frozen) => `<script>{
+  let star = ${JSON.stringify(star)}
+  const followers = new Set()
   self.databrowser = { view: { id: 'transit', state: {} },
-    read: async address => address === 'view/tree/selection' ? { kind: 'array', values: [${JSON.stringify(id)}] } : { kind: 'structure', fields: ${JSON.stringify(Object.entries(metadata).map(([name, value]) => ({ name, value })))} },
-    subscribe(address, f) { queueMicrotask(f); return () => {} },
+    read: async address => address === 'view/tree/selection' ? { kind: 'array', values: [star.id] }
+      : { kind: 'structure', fields: Object.entries(star.metadata).map(([name, value]) => ({ name, value })) },
+    subscribe(address, f) { followers.add(f); queueMicrotask(f); return () => followers.delete(f) },
     write() {}, request: async () => {} }
+  addEventListener('message', e => { star = e.data; for (const f of [...followers]) f() })
   ${frozen ? 'const once = requestAnimationFrame.bind(self); let n = 0; self.requestAnimationFrame = f => n++ < 2 ? once(() => f(380)) : 0' : ''}
 }<\/script>`
-export function transit(el, { name, period, radius }) {
+/** Show the page `TRANSIT` in `el`, and return a function that selects a star for it. */
+function transit(el, star) {
+  let frame
   seen(el, () => {
-    const frame = document.createElement('iframe')
+    frame = document.createElement('iframe')
     frame.sandbox.add('allow-scripts')
-    frame.title = `The orbit of the planet of ${name}`
-    frame.srcdoc = bridge(`stars/${name}.csv`, { period, radius }, still.matches) + TRANSIT
+    frame.title = 'The planet that passes in front of the selected star'
+    frame.srcdoc = bridge(chosen(star), still.matches) + TRANSIT
     el.append(frame)
   })
+  return next => {
+    star = next
+    frame?.contentWindow.postMessage(chosen(star), '*')
+  }
+}
+
+/* ---------- Views that are connected: what a visitor selects in one shows in the next ---------- */
+//
+//     Stars ──▶ All days ──▶ Selected days
+//       │           └──────▶ Table
+//       └─────▶ Transit
+export function connected(el, stars, selected) {
+  const find = name => el.querySelector(name),
+    names = find('.names'),
+    [all, part] = [find('.days canvas'), find('.part canvas')],
+    brush = find('.brush'),
+    rows = find('tbody'),
+    y = [0.978, 1.006]
+  const time = Float32Array.from({ length: N }, (_, i) => i / PER_DAY)
+  const allDays = makePlot(all, { x: [0, 27], y, xlabel: 'Time (days)', ylabel: 'Brightness' }),
+    someDays = makePlot(part, { x: [0, 27], y, xlabel: 'Time (days)', ylabel: 'Brightness' })
+  let range = [9.2, 14.2]
+
+  const place = () => {
+    const [a, b] = range.map(allDays.at)
+    brush.style.left = `${a}px`
+    brush.style.width = `${b - a}px`
+  }
+  const show = next => {
+    const length = next[1] - next[0],
+      from = Math.min(27 - length, Math.max(0, next[0]))
+    range = [from, from + length]
+    place()
+    brush.setAttribute('aria-valuenow', from.toFixed(1))
+    brush.setAttribute('aria-valuetext', `day ${from.toFixed(1)} to ${range[1].toFixed(1)}`)
+    someDays.zoom(range)
+    const first = Math.ceil(range[0] * PER_DAY)
+    rows.innerHTML = Array.from({ length: 8 }, (_, i) => first + i)
+      .filter(i => i < N)
+      .map(i => `<tr><td>${time[i].toFixed(3)}<td>${selected.light[i].toFixed(5)}<td>${flatten(selected)[i].toFixed(5)}`)
+      .join('')
+  }
+
+  names.innerHTML = stars.map(s => `<p role="option">${s.name}</p>`).join('')
+  const draw = transit(find('.transit'), selected)
+  const select = star => {
+    names.children[selected.n].removeAttribute('aria-selected')
+    names.children[star.n].setAttribute('aria-selected', 'true')
+    selected = star
+    for (const plot of [allDays, someDays]) plot([{ x: time, y: star.light, color: '--accent' }])
+    show(range)
+    draw(star)
+  }
+  names.onclick = e => {
+    const star = stars[[...names.children].indexOf(e.target.closest('p'))]
+    if (star) select(star)
+  }
+  names.onkeydown = e => {
+    const star = stars[selected.n + ({ ArrowUp: -1, ArrowDown: 1 }[e.key] ?? NaN)]
+    if (!star) return
+    e.preventDefault()
+    select(star)
+  }
+
+  // The visitor moves the selected days, moves one end of them, or selects others.
+  let touched = false
+  const pad = brush.parentNode,
+    dayAt = e => Math.min(27, Math.max(0, allDays.value(e.clientX - pad.getBoundingClientRect().left)))
+  pad.onpointerdown = e => {
+    e.preventDefault()
+    touched = true
+    pad.setPointerCapture(e.pointerId)
+    const day = dayAt(e),
+      old = range,
+      near = 8 / (allDays.at(1) - allDays.at(0)),
+      end = [0, 1].find(i => Math.abs(day - old[i]) < near)
+    pad.onpointermove =
+      end === undefined && day > old[0] && day < old[1]
+        ? e => show(old.map(v => v + dayAt(e) - day))
+        : e => {
+            const fixed = end === undefined ? day : old[1 - end],
+              moved = dayAt(e)
+            if (Math.abs(moved - fixed) > 0.5) show([Math.min(fixed, moved), Math.max(fixed, moved)])
+          }
+  }
+  pad.onlostpointercapture = () => (pad.onpointermove = null)
+  brush.onkeydown = e => {
+    const by = { ArrowLeft: -0.5, ArrowRight: 0.5 }[e.key]
+    if (!by) return
+    e.preventDefault()
+    touched = true
+    show(range.map(v => v + by))
+  }
+
+  camera(find('.camera canvas'), stars)
+  select(selected)
+  new ResizeObserver(place).observe(all)
+  const title = name => find(`${name} header b`)
+  link(el, [
+    [title('.stars'), title('.days')],
+    [title('.days'), title('.part')]
+  ])
+  if (still.matches) return
+  const [from, to] = [[1.5, 6.5], range]
+  show(from)
+  seen(
+    all,
+    () => {
+      const start = performance.now() + 500
+      const step = now => {
+        if (touched) return
+        const part = Math.min(1, Math.max(0, now - start) / 2200),
+          eased = part < 0.5 ? 4 * part ** 3 : 1 - (2 - 2 * part) ** 3 / 2
+        show(from.map((v, i) => v + (to[i] - v) * eased))
+        if (part < 1) requestAnimationFrame(step)
+      }
+      requestAnimationFrame(step)
+    },
+    '0px 0px -40% 0px'
+  )
+}
+
+/** The picture of a camera behind a telescope: a spot of light for each star, and noise in each pixel. */
+function camera(canvas, stars) {
+  const w = 60,
+    h = 38
+  canvas.width = w
+  canvas.height = h
+  const c = canvas.getContext('2d'),
+    image = c.createImageData(w, h)
+  let seed = 7
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+  const spots = [...stars, ...stars, ...stars].map((_, k) => ({ x: random() * w, y: random() * h, light: k < stars.length ? 0.5 + 0.7 * random() : 0.22 * random() }))
+  for (let i = 0; i < w * h; i++) {
+    let v = 0.09 + 0.05 * random()
+    for (const s of spots) v += s.light * Math.exp(-(Math.hypot((i % w) + 0.5 - s.x, Math.floor(i / w) + 0.5 - s.y) ** 2) / 2.4)
+    image.data.set([0, 1, 2].map(k => 255 * Math.min(1, v) ** [1, 0.92, 0.8][k]).concat(255), 4 * i)
+  }
+  c.putImageData(image, 0, 0)
+}
+/** The code of the page `TRANSIT`, for the view that shows it. */
+export const transitCode = TRANSIT.trimEnd()
+
+/* ---------- Pictures made of squares, as large as the squares of the page ---------- */
+const PIXELS = {
+  scope: `
+.##############.
+.#............#.
+.#...oo.......#.
+.#..o..o.....o#.
+.#.o....o...o.#.
+.#o......o.o..#.
+.#........o...#.
+.##############.
+...##......##...`,
+  peaks: `
+.....#..........
+.....#..........
+....###....o....
+....###....o....
+....###...ooo...
+...#####..ooo...
+...#####..ooo...
+..#######ooooo..
+################`,
+  python: `
+................
+.####...#...#...
+.#...#..#...#...
+.#...#..#...#...
+.####....####...
+.#..........#...
+.#.......###....
+................
+.oooooooooooo...`,
+  agent: `
+.##############.
+.#............#.
+.#.#..........#.
+.#..#..ooooo..#.
+.#.#..........#.
+.#............#.
+.#..####..##..#.
+.#............#.
+.##############.`
+}
+export function pixels(el) {
+  const rows = PIXELS[el.dataset.pixels].trim().split('\n'),
+    d = { '#': '', o: '' },
+    left = Math.min(...rows.map(r => r.search(/[#o]/)).filter(x => x >= 0))
+  rows.forEach((row, y) =>
+    [...row].forEach((c, x) => {
+      if (c in d) d[c] += `M${(x - left) * 8} ${y * 8}h7v7h-7z`
+    })
+  )
+  el.innerHTML = `<svg viewBox="0 0 ${rows[0].length * 8 - 1} ${rows.length * 8 - 1}" aria-hidden="true" shape-rendering="crispEdges"><path d="${d['#']}"/><path class="hot" d="${d.o}"/></svg>`
 }
