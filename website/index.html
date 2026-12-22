@@ -9,10 +9,10 @@
 <head>
 <meta charset="utf-8">
 <title>DataBrowser</title>
-<meta name="description" content="An app for scientific data, written in Julia. Open a folder of measurements, look through them in tables and plots, and analyse them with your own code.">
+<meta name="description" content="An app for scientific data, written in Julia. Look through your data in tables and plots, and analyse it with your own code.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta property="og:title" content="DataBrowser">
-<meta property="og:description" content="An app for scientific data, written in Julia. Open a folder of measurements, look through them in tables and plots, and analyse them with your own code.">
+<meta property="og:description" content="An app for scientific data, written in Julia. Look through your data in tables and plots, and analyse it with your own code.">
 <meta property="og:image" content="https://digiefel.github.io/DataBrowser/figs/share.jpg">
 <meta property="og:url" content="https://digiefel.github.io/DataBrowser/">
 <meta name="twitter:card" content="summary_large_image">
@@ -30,7 +30,7 @@
 <main>
   <div class="hero" id="planets">
     <div class="intro"><h1>DataBrowser</h1>
-      <p class="lead">DataBrowser is an app for scientific data, written in Julia. <span class="more">Open a folder of measurements, look through them in tables and plots, and analyse them with your own code.</span></p>
+      <p class="lead">DataBrowser is an app for scientific data, written in Julia. <span class="more">Look through your data in tables and plots, and analyse it with your own code.</span></p>
       <div class="buttons"><a class="button" href="#install">Install</a><a class="button quiet" href="https://github.com/digiefel/DataBrowser/tree/main/docs">Documentation</a></div></div>
     <div class="stage"><canvas aria-hidden="true"></canvas></div>
     <div class="status"><span></span><small>Drawn by <a href="https://digiefel.github.io/WgpuMakie/">WgpuMakie</a></small></div>
@@ -39,14 +39,14 @@
   <div class="sheet">
 
   <section class="wide">
-    <div class="two"><h2>Look through your measurements</h2>
-      <p>Every measurement in the folder appears in a list. Sort, filter or group the list by temperature, sample or any other value you recorded, and select a few measurements to compare them in one plot.</p></div>
-    <div class="view"><img class="light" loading="lazy" src="figs/app-wafer-light.webp" width="3200" height="1900" alt="DataBrowser with a list of 98 chips, a map of the wafer coloured by threshold voltage, and the current curves of the four selected chips"><img class="dark" loading="lazy" src="figs/app-wafer-dark.webp" width="3200" height="1900" alt="DataBrowser with a list of 98 chips, a map of the wafer coloured by threshold voltage, and the current curves of the four selected chips"></div>
+    <div class="two"><h2>Look through your data</h2>
+      <p>All your data, from any number of sources, appears in the views you prefer. Sort, filter or group it by any value, and compare what you select in one plot.</p></div>
+    <div class="view" id="examples"><header role="group" aria-label="Examples"></header><div></div></div>
   </section>
 
   <section class="beside">
-    <div class="text"><h2>Analyse them with your own code</h2>
-      <p>You write a function that reads a file and one that processes its data. DataBrowser runs them on every measurement in the background, and again when you save a change.</p></div>
+    <div class="text"><h2>Analyse it with your own code</h2>
+      <p>You write the functions that read and process your data. DataBrowser runs them in parallel, starting with the data you are looking at, and updates the results when you save a change.</p></div>
     <div class="panes" id="script">
       <div class="pane"><header><b>planets.jl</b></header>
 <pre><b>function</b> remove_slow_changes(data)
@@ -62,39 +62,50 @@ register_item!(project, :star; eager = true,
     read    = file -&gt; DataFrame(CSV.File(file.filepath)),
     process = (data, metadata) -&gt; remove_slow_changes(data),
 )</pre></div>
-      <div class="pane"><header><b>Star 04</b></header><canvas role="img" aria-label="The brightness of Star 04 over 27 days, before and after the function removed the slow changes"></canvas></div>
+      <div class="pair"><div class="pane"><header><b>Stars</b></header><div class="mini list names" role="listbox" tabindex="0" aria-label="Stars"></div></div>
+      <div class="pane"><header><b class="name">Star 04</b></header><canvas role="img" aria-label="The brightness of the selected star over 27 days, before and after the function removed the slow changes"></canvas></div></div>
     </div>
   </section>
 
   <section class="beside flip">
-    <div class="text"><h2>Work from the Julia prompt too</h2>
-      <p>The prompt and the window share the same data and the same selection. Find the stars with a large planet at the prompt, and the plots in the window show them.</p></div>
+    <div class="text"><h2>Work seamlessly between the REPL and the app</h2>
+      <p>The REPL stays free while the app is open, and the app shows at once what you do there. Scripts and coding agents can control the app too.</p></div>
     <div class="panes" id="prompt">
-      <div class="pane"><header><b>Julia</b></header>
+      <div class="pane"><header><b>REPL</b></header>
 <pre><b>julia&gt;</b> <b>using</b> DataBrowser.DataBrowserCore: views, select!
 
-<b>julia&gt;</b> large = query(workspace, "SELECT id FROM items WHERE radius &gt; 0.1").id
-4-element Vector{String}:
+<b>julia&gt;</b> <span class="typed">large = query(workspace, "SELECT id FROM items WHERE radius &gt; 0.1").id</span>
+<span class="result">4-element Vector{String}:
  "stars/Star 01.csv"
  "stars/Star 10.csv"
  "stars/Star 06.csv"
- "stars/Star 04.csv"
+ "stars/Star 04.csv"</span>
 
-<b>julia&gt;</b> select!(views(workspace)["tree"], large)</pre></div>
+<b>julia&gt;</b> <span class="typed">select!(views(workspace)["tree"], large)</span></pre></div>
       <div class="pair"><div class="pane"><header><b>Stars</b></header><div class="mini list names"></div></div>
       <div class="pane"><header><b>One orbit</b></header><canvas role="img" aria-label="The brightness of the four selected stars over one orbit of their planets"></canvas></div></div>
     </div>
   </section>
 
   <section class="wide">
-    <div class="two"><h2>Make a plot with the mouse</h2>
-      <p>Choose the columns for the axes and the colour. DataBrowser saves the plot in your project as a few lines of Julia.</p></div>
-    <div class="view"><img loading="lazy" src="figs/editor-layers.webp" width="2160" height="1380" alt="The plot editor beside a plot of two signals over time"></div>
+    <div class="two"><h2>Build plots in code or in the editor</h2>
+      <p>Change a plot in the editor, and DataBrowser writes its code. Change the code, and the plot follows.</p></div>
+    <div class="panes">
+      <div class="view" id="editor"><img loading="lazy" src="figs/editor-layers.webp" width="2160" height="1380" alt="The plot editor beside a plot of two signals over time"></div>
+      <div class="pane"><header><b>plots/signals.jl</b></header>
+<pre><em># The plot editor of DataBrowser writes this file after each edit.</em>
+<b>@plot</b> mapping(:data.time =&gt; "Time (s)", :data.signal =&gt; "Signal (V)"; color = binned(:sample) =&gt; "Sample") <b>begin</b>
+    visual(Scatter; markersize = 9)
+    visual(Lines; linewidth = 2)
+    Scales(color = [:darkorange, :steelblue])
+    Theme(Legend = (; position = :top))
+<b>end</b></pre></div>
+    </div>
   </section>
 
   <section class="wide">
-    <div class="two"><h2>Tables, images, plots, and your own views</h2>
-      <p>To show data in your own way, write a view with Makie or as an HTML page.</p></div>
+    <div class="two"><h2>Tables, images, plots, and your own viewers</h2>
+      <p>To show data in your own way, write a viewer with Makie or HTML/JS, or mix HTML and Julia seamlessly. Or have an agent write it for you.</p></div>
     <div class="grid">
       <div class="pane large"><header><b>transit.html</b></header><div class="transit" id="transit"></div></div>
       <div class="pane"><header><b>Plot</b></header><div class="mini"><svg viewBox="-14 -6 328 172" aria-hidden="true"><path class="axes" d="M-8 -2V160H312"/><path class="dots" d="M0 23h0M1 23h0M3 21h0M4 35h0M5 25h0M6 30h0M7 27h0M8 20h0M10 27h0M11 28h0M12 20h0M13 22h0M14 30h0M16 19h0M16 17h0M18 18h0M19 27h0M20 30h0M21 30h0M22 21h0M24 32h0M25 26h0M26 27h0M27 20h0M28 20h0M30 30h0M30 20h0M32 25h0M33 32h0M34 32h0M36 23h0M36 22h0M38 22h0M39 17h0M40 31h0M41 29h0M42 29h0M44 23h0M45 27h0M46 23h0M47 20h0M48 23h0M49 22h0M50 31h0M52 20h0M53 23h0M54 34h0M55 28h0M56 31h0M57 30h0M58 31h0M60 21h0M61 29h0M62 25h0M63 28h0M64 33h0M65 23h0M66 22h0M68 27h0M69 14h0M70 34h0M71 25h0M72 26h0M73 22h0M74 26h0M76 27h0M77 22h0M78 29h0M79 21h0M80 21h0M81 27h0M82 22h0M84 24h0M85 27h0M86 30h0M87 27h0M88 22h0M89 30h0M90 27h0M92 22h0M93 46h0M94 34h0M95 74h0M96 43h0M97 96h0M99 63h0M100 57h0M101 105h0M102 76h0M103 105h0M104 100h0M105 109h0M107 102h0M108 105h0M109 117h0M110 116h0M111 119h0M113 111h0M113 116h0M115 108h0M116 109h0M117 124h0M119 109h0M119 125h0M121 117h0M122 132h0M123 122h0M124 120h0M125 123h0M127 125h0M128 133h0M129 119h0M130 135h0M131 125h0M133 138h0M133 138h0M135 132h0M136 127h0M137 133h0M138 134h0M139 139h0M141 134h0M142 142h0M143 133h0M144 130h0M145 129h0M146 130h0M147 134h0M149 141h0M150 135h0M151 136h0M152 133h0M153 131h0M154 133h0M155 120h0M157 134h0M158 140h0M159 137h0M160 132h0M161 139h0M162 125h0M163 133h0M165 140h0M166 138h0M167 130h0M168 130h0M169 131h0M170 125h0M171 127h0M173 133h0M174 116h0M175 131h0M176 123h0M177 124h0M178 119h0M179 129h0M181 130h0M182 122h0M183 122h0M184 114h0M185 122h0M186 112h0M187 112h0M189 114h0M190 114h0M191 113h0M192 92h0M193 106h0M194 82h0M196 105h0M197 110h0M198 62h0M199 96h0M200 41h0M202 69h0M202 35h0M204 55h0M205 55h0M206 27h0M207 35h0M208 30h0M210 20h0M211 30h0M212 25h0M213 26h0M214 27h0M216 19h0M216 32h0M218 18h0M219 18h0M220 24h0M222 30h0M222 24h0M224 19h0M225 27h0M226 24h0M227 13h0M228 22h0M230 32h0M231 20h0M232 24h0M233 22h0M234 21h0M235 27h0M236 30h0M238 27h0M239 22h0M240 21h0M241 20h0M242 26h0M243 20h0M244 15h0M246 25h0M247 26h0M248 16h0M249 20h0M250 27h0M251 20h0M252 19h0M254 28h0M255 27h0M256 24h0M257 27h0M258 29h0M259 17h0M260 27h0M262 25h0M263 26h0M264 21h0M265 35h0M266 26h0M267 23h0M268 20h0M270 22h0M271 29h0M272 24h0M273 22h0M274 25h0M275 28h0M276 22h0M278 25h0M279 26h0M280 17h0M281 25h0M282 19h0M283 30h0M285 32h0M286 23h0M287 28h0M288 22h0M289 24h0M290 24h0M291 29h0M293 27h0M294 28h0M295 18h0M296 22h0M297 26h0M299 30h0M299 29h0"/></svg></div></div>
@@ -107,7 +118,7 @@ register_item!(project, :star; eager = true,
   </section>
 
   <section class="narrow"><h2>DataBrowser is a pre-alpha</h2>
-    <p>Everything on this page works today, and it still changes often. Measurements that appear while an instrument takes them, packages for methods such as XPS, and functions written in Python are planned.</p>
+    <p>Everything on this page works today, but it still changes often. Reading and controlling instruments as they run, streaming data sources, domain-specific packages, and enhanced support for Python are planned.</p>
     <p><a href="https://github.com/digiefel/DataBrowser/issues">Issues on GitHub</a></p>
   </section>
 
@@ -116,7 +127,8 @@ register_item!(project, :star; eager = true,
       <details name="q"><summary>Do I need to know Julia?</summary><p>Enough to write a function that reads a file. CSV files need no function.</p></details>
       <details name="q"><summary>Which files can it read?</summary><p>Any file that a Julia package can read.</p></details>
       <details name="q"><summary>Does it change my files?</summary><p>No. It writes its results to files of its own.</p></details>
-      <details name="q"><summary>Can Claude Code or Codex use it?</summary><p>Yes, through the same Julia functions that you use.</p></details>
+      <details name="q"><summary>Is it fast with a lot of data?</summary><p>Speed is a focus of the project. A <a href="https://digiefel.github.io/DataBrowser/benchmarks/">benchmark</a> runs after every change to the code, and its results are public. The first run after Julia starts takes a few seconds longer, because Julia compiles your functions then.</p></details>
+      <details name="q"><summary>Can coding agents use it?</summary><p>Yes, through the same functions that you call in the REPL.</p></details>
       <details name="q"><summary>Is it free?</summary><p>Yes, and open source.</p></details>
     </div>
   </section>

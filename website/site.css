@@ -874,6 +874,36 @@ body {
   width: 100%;
   height: auto;
 }
+#examples header {
+  display: flex;
+  align-items: center;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+}
+#examples button {
+  height: 40px;
+  padding: 0 18px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+}
+#examples button:hover {
+  color: var(--text);
+}
+#examples [aria-pressed='true'] {
+  background: var(--ground);
+  color: var(--text);
+  font-weight: 550;
+  box-shadow: 0 1px var(--ground);
+}
+#examples span {
+  margin-left: auto;
+  padding: 0 14px;
+  color: var(--dim);
+}
 .pane pre {
   padding: clamp(14px, 1.6vw, 22px);
 }
@@ -913,6 +943,34 @@ canvas {
   padding-block: 6px;
   line-height: 24px;
 }
+/* The marks at the right of the stars are those of DataBrowserLive: a ring while a star waits or runs, a dot when it is ready. */
+#script .names p {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+#script .names p:hover:not([aria-selected]) {
+  background: var(--grid);
+}
+#script .names i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid var(--dim);
+}
+#script .names .running {
+  border: 2px solid var(--accent);
+}
+#script .names .ready {
+  border: 0;
+  background: light-dark(#3f9d63, #4cae72);
+}
+/* A line in the REPL. It is a block, so that it can show from the left as if someone typed it. */
+.typed {
+  display: inline-block;
+  vertical-align: top;
+}
 /* The value in the script that the visitor changes. */
 .step {
   display: inline-flex;
@@ -946,12 +1004,28 @@ canvas {
 }
 /* On a phone, a picture of the application is as large as it needs to be read, and scrolls sideways. */
 @media (max-width: 559px) {
-  .view {
+  .view:not(#examples),
+  #examples > div {
     overflow-x: auto;
+  }
+  #examples header {
+    flex-wrap: wrap;
+  }
+  #examples button {
+    flex: 1 0 auto;
+    padding-inline: 12px;
+  }
+  #examples span {
+    flex: 1 0 100%;
+    padding-block: 7px;
+    border-top: 1px solid var(--line);
   }
   .view img {
     width: 880px;
     max-width: none;
+  }
+  #editor {
+    direction: rtl; /* starts at the right, where the editor is */
   }
   .pane pre {
     font-size: 12.5px;
