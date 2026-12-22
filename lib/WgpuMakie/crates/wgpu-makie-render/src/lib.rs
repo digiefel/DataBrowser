@@ -1,5 +1,5 @@
 pub mod gpu_resources;
-mod splat;
+mod cull;
 pub mod renderer;
 pub mod uniforms;
 
@@ -648,21 +648,70 @@ mod tests {
         }
     }
 
-    // The viewer draws a scatter plot in one of two ways, whichever is faster, and both must give the same picture.
     #[test]
-    fn a_scatter_looks_the_same_in_both_ways_of_drawing() {
-        let n = 20_000usize;
+    fn leaving_out_hidden_pieces_keeps_the_picture() {
+        let n = 60_000usize;
         let mut state = 1u64;
         let mut random = || {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             (state >> 40) as f32 / (1u64 << 24) as f32
         };
-        let positions: Vec<f32> = (0..3 * n).map(|_| 1.2 * random() - 0.6).collect();
-        // A plot whose points each have a size of their own is always drawn marker by marker.
-        let sizes = vec![6.0f32; 2 * n];
-        let pictures = [ScalarOrBuffer::Scalar2([6.0; 2]), ScalarOrBuffer::Buffer { stride: 2, data: TypedBuffer::from_f32(&sizes) }].map(|quad_scale| {
-            let through_pixels = matches!(quad_scale, ScalarOrBuffer::Scalar2(_));
-            let plot = PlotPayload {
+        let positions = TypedBuffer::from_f32(&(0..3 * n).map(|_| 1.2 * random() - 0.6).collect::<Vec<_>>());
+        let colors = ColorSource::PerVertexRgba { data: TypedBuffer::from_f32(&(0..4 * n).map(|k| if k % 4 == 3 { 1.0 } else { random() }).collect::<Vec<_>>()) };
+        let sizes: Vec<f32> = (0..n).map(|_| 2.0 + 14.0 * random()).collect();
+        let pairs = |scale: f32| ScalarOrBuffer::Buffer { stride: 2, data: TypedBuffer::from_f32(&sizes.iter().flat_map(|size| [scale * size; 2]).collect::<Vec<_>>()) };
+        let turns = |n: usize| (0..n).flat_map(|k| [0.0, 0.0, (0.01 * k as f32).sin(), (0.01 * k as f32).cos()]).collect::<Vec<_>>();
+        let turned = ScalarOrBuffer::Buffer { stride: 4, data: TypedBuffer::from_f32(&turns(n)) };
+        let markers = PrimitiveKind::Scatter(ScatterData {
+            positions: positions.clone(),
+            colors: colors.clone(),
+            quad_scale: pairs(1.0),
+            quad_offset: pairs(-0.5),
+            marker_offset: ScalarOrBuffer::Scalar3([0.0; 3]),
+            rotation: turned.clone(),
+            sdf_uv: ScalarOrBuffer::Scalar4([0.0, 0.0, 1.0, 1.0]),
+            sdf_shape: 1,
+            strokewidth: 1.0,
+            strokecolor: ColorSource::Uniform { rgba: [0.0, 0.0, 0.0, 1.0] },
+            glowwidth: 0.0,
+            glowcolor: [0.0; 4],
+            billboard: true,
+            transform_marker: false,
+            f32c_scale: [1.0; 3],
+            colormap: None,
+        });
+        let line = PrimitiveKind::Lines(LinesData {
+            is_segments: false,
+            positions: positions.clone(),
+            colors: colors.clone(),
+            linewidth: ScalarOrBuffer::Scalar1(3.0),
+            linecap: 0,
+            joinstyle: 0,
+            miter_limit: 4.0,
+            pattern: None,
+            pattern_length: 1.0,
+            colormap: None,
+        });
+        let meshes = PrimitiveKind::MeshScatter(MeshScatterData {
+            mesh_positions: TypedBuffer::from_f32(&[-0.03, -0.03, 0.0, 0.03, -0.03, 0.0, 0.0, 0.03, 0.0, 0.0, 0.0, 0.05]),
+            mesh_faces: TypedBuffer::from_u32(&[0, 1, 2, 0, 1, 3, 1, 2, 3, 2, 0, 3]),
+            mesh_normals: None,
+            mesh_uvs: None,
+            instance_positions: positions,
+            instance_scales: ScalarOrBuffer::Scalar3([1.0; 3]),
+            instance_rotations: turned,
+            colors,
+            colormap: None,
+            shading: false,
+            diffuse: [1.0; 3],
+            specular: [0.0; 3],
+            shininess: 32.0,
+            backlight: 0.0,
+            transform_marker: false,
+            f32c_scale: [1.0; 3],
+        });
+        for (name, primitive) in [("markers", markers), ("a line", line), ("meshes", meshes)] {
+            let plot = |angle: f32| PlotPayload {
                 id: 7,
                 scene_id: 1,
                 z_order: 1,
@@ -673,42 +722,32 @@ mod tests {
                 depth_shift: 0.0,
                 space: CoordSpace::Data,
                 markerspace: CoordSpace::Pixel,
-                model: Mat4::IDENTITY.to_cols_array(),
+                model: Mat4::from_rotation_y(angle).to_cols_array(),
                 world_normal_matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
                 clip_planes: vec![],
-                primitive: PrimitiveKind::Scatter(ScatterData {
-                    positions: TypedBuffer::from_f32(&positions),
-                    colors: ColorSource::Uniform { rgba: [0.9, 0.3, 0.1, 1.0] },
-                    quad_scale,
-                    quad_offset: ScalarOrBuffer::Scalar2([-3.0, -3.0]),
-                    marker_offset: ScalarOrBuffer::Scalar3([0.0; 3]),
-                    rotation: ScalarOrBuffer::Scalar4([0.0, 0.0, 0.0, 1.0]),
-                    sdf_uv: ScalarOrBuffer::Scalar4([0.0, 0.0, 1.0, 1.0]),
-                    sdf_shape: 0,
-                    strokewidth: 0.0,
-                    strokecolor: ColorSource::Uniform { rgba: [0.0, 0.0, 0.0, 1.0] },
-                    glowwidth: 0.0,
-                    glowcolor: [0.0; 4],
-                    billboard: true,
-                    transform_marker: false,
-                    f32c_scale: [1.0; 3],
-                    colormap: None,
-                }),
+                primitive: primitive.clone(),
                 inspector: None,
             };
-            assert_eq!(splat::splat_radius(&plot, true, 1.0, [160.0; 2]).is_some(), through_pixels);
-            let mut hr = HeadlessRenderer::new().expect("headless wgpu init");
-            let mut graph = SceneGraph::default();
-            graph.apply(ServerMessage::Hello { protocol_version: 1, title: "".into(), size: [160, 160], px_per_unit: 1.0 });
-            graph.apply(ServerMessage::UpsertScene { scene: make_3d_scene(vec![]) });
-            graph.apply(ServerMessage::UpsertPlot { plot });
-            hr.render_rgba8(&mut graph, 160, 160).unwrap()
-        });
-        let [a, b] = &pictures;
-        let marked = a.chunks_exact(4).filter(|pixel| pixel[2] < 128).count();
-        assert!(marked > 2_000, "the markers fill only {marked} pixels");
-        let different = a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > 64)).count();
-        assert!(different < 160 * 160 / 100, "{different} pixels differ");
+            let start = || {
+                let mut graph = SceneGraph::default();
+                graph.apply(ServerMessage::Hello { protocol_version: 1, title: "".into(), size: [160, 160], px_per_unit: 1.0 });
+                graph.apply(ServerMessage::UpsertScene { scene: make_3d_scene(vec![]) });
+                (HeadlessRenderer::new().expect("headless wgpu init"), graph)
+            };
+            // The plot turns in one renderer. In the other one, each picture is the first, which has every piece.
+            let (mut turning, mut graph) = start();
+            for angle in [0.0, 0.3, 0.6, 3.0] {
+                graph.apply(ServerMessage::UpsertPlot { plot: plot(angle) });
+                let picture = turning.render_rgba8(&mut graph, 160, 160).unwrap();
+                let (mut fresh, mut whole) = start();
+                whole.apply(ServerMessage::UpsertPlot { plot: plot(angle) });
+                let expected = fresh.render_rgba8(&mut whole, 160, 160).unwrap();
+                let drawn = expected.chunks_exact(4).filter(|pixel| pixel[..3] != [255; 3]).count();
+                assert!(drawn > 2_000, "{name} fill only {drawn} pixels");
+                let different = picture.chunks_exact(4).zip(expected.chunks_exact(4)).filter(|(p, q)| p != q).count();
+                assert_eq!(different, 0, "{name}, turned by {angle}: pixels that differ");
+            }
+        }
     }
 
     fn make_3d_scene(point_lights: Vec<PointLightState>) -> SceneState {

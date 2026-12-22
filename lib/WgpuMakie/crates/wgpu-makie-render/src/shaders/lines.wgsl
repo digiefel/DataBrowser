@@ -99,10 +99,11 @@ fn to_clip(idx: u32) -> vec4<f32> {
     return u.proj_view * (u.model * vec4<f32>(positions[idx].xyz, 1.0));
 }
 
+// `piece` is the index of a segment.
 @vertex
-fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+fn vs_main(@builtin(vertex_index) vid: u32, @location(0) piece: u32) -> VsOut {
     var out: VsOut;
-    let idx0 = select(iid, iid * 2u, u.is_segments != 0u);
+    let idx0 = select(piece, piece * 2u, u.is_segments != 0u);
     let idx1 = idx0 + 1u;
 
     let p0_raw = positions[idx0].xyz;

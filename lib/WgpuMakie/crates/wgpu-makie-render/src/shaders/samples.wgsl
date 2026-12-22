@@ -4,7 +4,6 @@
 // background doesn't show between them, whatever the order they are drawn in.
 const SAMPLES_X = vec4<f32>(-0.125, 0.375, -0.375, 0.125);
 const SAMPLES_Y = vec4<f32>(-0.375, -0.125, 0.125, 0.375);
-const SAMPLES_REACH: f32 = 0.4; // the distance of the farthest place from the centre
 
 struct OpaqueOut {
     @location(0) color: vec4<f32>,

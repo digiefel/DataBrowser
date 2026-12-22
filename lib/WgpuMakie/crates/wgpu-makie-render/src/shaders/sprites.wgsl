@@ -51,7 +51,6 @@ struct SpriteAttrs {
 @group(0) @binding(2) var<storage, read> colors: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> scalar_colors: array<f32>;
 @group(0) @binding(4) var<storage, read> attrs: array<SpriteAttrs>;
-@group(0) @binding(5) var<storage, read> orig_indices: array<u32>;
 @group(0) @binding(6) var atlas_tex: texture_2d<f32>;
 @group(0) @binding(7) var atlas_samp: sampler;
 @group(0) @binding(8) var cmap_tex: texture_2d<f32>;
@@ -207,19 +206,38 @@ fn point_color(src_idx: u32) -> vec4<f32> {
     return u.uniform_color;
 }
 
-@vertex
-fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
-    var out: VsOut;
-    let src_idx = orig_indices[iid];
-    // `attrs` holds one record for each point, or a single one when no point has its own.
-    let inst_attr = attrs[min(src_idx, arrayLength(&attrs) - 1u)];
-    let qs = select(u.uniform_quad_scale, inst_attr.quad_scale_offset.xy, u.has_quad_scale_buf != 0u);
-    let qo = select(u.uniform_quad_offset, inst_attr.quad_scale_offset.zw, u.has_quad_offset_buf != 0u);
-    let mo = select(u.uniform_marker_offset.xyz, inst_attr.marker_offset.xyz, u.has_marker_offset_buf != 0u);
-    let rot = select(u.uniform_rotation, inst_attr.rotation, u.has_rotation_buf != 0u);
-    let suv = select(u.uniform_sdf_uv, inst_attr.sdf_uv, u.has_sdf_uv_buf != 0u);
+// The marker of a point: its size, the corner of its square, its offset, its rotation and its place in the atlas.
+struct Marker {
+    size: vec2<f32>,
+    corner: vec2<f32>,
+    offset: vec3<f32>,
+    rotation: vec4<f32>,
+    sdf_uv: vec4<f32>,
+};
 
-    let corner = sprite_corner(vid, src_idx, qs, qo, mo, rot);
+// `attrs` holds one record for each point, or a single one when no point has its own.
+fn attrs_of(piece: u32) -> SpriteAttrs {
+    return attrs[min(piece, arrayLength(&attrs) - 1u)];
+}
+
+fn marker_of(piece: u32) -> Marker {
+    let own = attrs_of(piece);
+    return Marker(
+        select(u.uniform_quad_scale, own.quad_scale_offset.xy, u.has_quad_scale_buf != 0u),
+        select(u.uniform_quad_offset, own.quad_scale_offset.zw, u.has_quad_offset_buf != 0u),
+        select(u.uniform_marker_offset.xyz, own.marker_offset.xyz, u.has_marker_offset_buf != 0u),
+        select(u.uniform_rotation, own.rotation, u.has_rotation_buf != 0u),
+        select(u.uniform_sdf_uv, own.sdf_uv, u.has_sdf_uv_buf != 0u),
+    );
+}
+
+// `piece` is the index of a point.
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32, @location(0) piece: u32) -> VsOut {
+    var out: VsOut;
+    let marker = marker_of(piece);
+    let suv = marker.sdf_uv;
+    let corner = sprite_corner(vid, piece, marker.size, marker.corner, marker.offset, marker.rotation);
     out.clip_pos = corner.clip_pos;
     if (!corner.visible) {
         return out;
@@ -227,12 +245,12 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
     out.uvscale = corner.uvscale;
     let pixsize_x = max((suv.z - suv.x) * u.atlas_size, 1e-4);
     out.distancefield_scale = -1.0 / pixsize_x;
-    out.color = pack4x8unorm(point_color(src_idx));
-    out.strokecolor = pack4x8unorm(select(u.uniform_strokecolor, inst_attr.strokecolor, u.stroke_color_mode != 0u));
+    out.color = pack4x8unorm(point_color(piece));
+    out.strokecolor = pack4x8unorm(select(u.uniform_strokecolor, attrs_of(piece).strokecolor, u.stroke_color_mode != 0u));
     out.sdf_uv = suv;
     out.uv = corner.uv;
     out.sprite_scale = corner.sprite_scale;
-    out.instance_id = src_idx;
+    out.instance_id = piece;
     return out;
 }
 

@@ -289,7 +289,6 @@ pub enum CachedPlotGpu {
         col_rgba_buf: wgpu::Buffer,
         col_scalar_buf: wgpu::Buffer,
         attrs_buf: wgpu::Buffer,
-        orig_idx_buf: wgpu::Buffer,
         cmap_tex: Option<(wgpu::Texture, wgpu::TextureView)>,
         cmap_nearest: bool,
         bind_group: Option<wgpu::BindGroup>,
@@ -327,6 +326,8 @@ pub enum CachedPlotGpu {
         cmap_nearest: bool,
         bind_group: Option<wgpu::BindGroup>,
         instance_count: u32,
+        /// The lowest and highest corner of the box around the mesh.
+        mesh_box: [[f32; 3]; 2],
         /// Whether each mesh hides what is behind it.
         opaque: bool,
     },
@@ -357,8 +358,8 @@ impl CachedPlotGpu {
                 }
                 destroy_texture(cmap_tex);
             }
-            CachedPlotGpu::Sprites { uniform_buf, pos_buf, col_rgba_buf, col_scalar_buf, attrs_buf, orig_idx_buf, cmap_tex, .. } => {
-                for b in [uniform_buf, pos_buf, col_rgba_buf, col_scalar_buf, attrs_buf, orig_idx_buf] {
+            CachedPlotGpu::Sprites { uniform_buf, pos_buf, col_rgba_buf, col_scalar_buf, attrs_buf, cmap_tex, .. } => {
+                for b in [uniform_buf, pos_buf, col_rgba_buf, col_scalar_buf, attrs_buf] {
                     b.destroy();
                 }
                 destroy_texture(cmap_tex);
@@ -415,6 +416,12 @@ pub fn opaque_colors(colors: &ColorSource, colormap: Option<&ColormapData>) -> b
         }),
         ColorSource::Texture2D { .. } => false,
     }
+}
+
+/// Whether each marker of a scatter plot hides what is behind it.
+fn opaque_markers(d: &ScatterData) -> bool {
+    let stroke = d.strokewidth == 0.0 || opaque_colors(&d.strokecolor, None);
+    opaque_colors(&d.colors, d.colormap.as_ref()) && stroke && d.glowwidth <= 0.0
 }
 
 /// Whether a mesh hides what is behind it everywhere. The colours of its corners are blended across a triangle,
@@ -644,13 +651,6 @@ pub fn build_scatter_gpu(
         wgpu::BufferUsages::STORAGE,
         bytemuck::cast_slice(&pad_vec3_to_vec4(&positions)),
     );
-    let orig_indices: Vec<u32> = (0..count as u32).collect();
-    let orig_idx_buf = create_buffer_with_data(
-        device,
-        "scatter_orig_idx",
-        wgpu::BufferUsages::STORAGE,
-        bytemuck::cast_slice(&orig_indices),
-    );
     let (_, _, col_rgba_buf, col_scalar_buf) =
         color_source_buffers(device, dummy, &data.colors);
     let attrs_buf = pack_sprite_attrs(
@@ -683,14 +683,13 @@ pub fn build_scatter_gpu(
         col_rgba_buf,
         col_scalar_buf,
         attrs_buf,
-        orig_idx_buf,
         cmap_tex,
         cmap_nearest,
         bind_group: None,
         instance_count: count as u32,
         is_text: false,
         raw_point_count: count,
-        opaque: crate::splat::is_opaque(data),
+        opaque: opaque_markers(data),
     }
 }
 
@@ -724,13 +723,6 @@ pub fn build_text_gpu(
         &data.sdf_uv,
         &data.strokecolor,
     );
-    let orig_indices: Vec<u32> = (0..count as u32).collect();
-    let orig_idx_buf = create_buffer_with_data(
-        device,
-        "text_orig_idx",
-        wgpu::BufferUsages::STORAGE,
-        bytemuck::cast_slice(&orig_indices),
-    );
     let (cmap_tex, cmap_nearest, _, _, _, _) = upload_colormap(
         device,
         queue,
@@ -751,7 +743,6 @@ pub fn build_text_gpu(
         col_rgba_buf,
         col_scalar_buf,
         attrs_buf,
-        orig_idx_buf,
         cmap_tex,
         cmap_nearest,
         bind_group: None,
@@ -1013,6 +1004,10 @@ pub fn build_meshscatter_gpu(
         cmap_nearest,
         bind_group: None,
         instance_count,
+        mesh_box: [f32::min as fn(f32, f32) -> f32, f32::max].map(|pick| {
+            let corner = |axis: usize| verts.iter().map(|vertex| vertex.position[axis]).reduce(pick).unwrap_or(0.0);
+            [corner(0), corner(1), corner(2)]
+        }),
         opaque: opaque_colors(&data.colors, data.colormap.as_ref()),
     }
 }

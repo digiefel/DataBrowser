@@ -5,7 +5,7 @@ use crate::gpu_resources::{
     create_dummy_storage, decode_atlas_patch_f16_bytes, pad_vec3_to_vec4, screen_lengths,
     CachedPlotGpu, GpuPlotRecord, GpuResourceCache,
 };
-use crate::splat::{splat_radius, Splat, SplatPipelines};
+use crate::cull::{CullPipelines, Culled, Farthest, PieceKind, Pieces, FEWEST_PIECES};
 use crate::uniforms::{
     LinesUniforms, MeshScatterUniforms, MeshScatterVertex, MeshUniforms, MeshVertex,
     SpritesUniforms, VolumeUniforms,
@@ -55,7 +55,7 @@ pub struct RenderPipelines {
     sprites: PipelinePair,
     /// Draws a marker for each point of a scatter plot whose markers are opaque.
     opaque_sprites: wgpu::RenderPipeline,
-    splat: SplatPipelines,
+    cull: CullPipelines,
     mesh: PipelinePair,
     /// Draws meshes whose colours are opaque and that no clip plane cuts. `opaque_meshscatter` does the same for mesh scatter plots.
     opaque_mesh: wgpu::RenderPipeline,
@@ -75,17 +75,24 @@ impl RenderPipelines {
         let sprites = create_sprites_pipelines(device, color_format);
         let mesh = create_mesh_pipelines(device, color_format);
         let meshscatter = create_meshscatter_pipelines(device, color_format);
-        let splat = SplatPipelines::new(device, &sprites.bgl, color_format, MSAA_SAMPLES);
+        let cull = CullPipelines::new(
+            device,
+            [
+                (SPRITES_WGSL, include_str!("shaders/sprites_bounds.wgsl"), &sprites.bgl),
+                (LINES_WGSL, include_str!("shaders/lines_bounds.wgsl"), &lines.bgl),
+                (MESHSCATTER_WGSL, include_str!("shaders/meshscatter_bounds.wgsl"), &meshscatter.bgl),
+            ],
+        );
         Self {
             color_format,
-            opaque_lines: create_opaque_pipeline(device, "opaque_lines", LINES_WGSL, &lines.bgl, color_format, &[]),
+            opaque_lines: create_opaque_pipeline(device, "opaque_lines", LINES_WGSL, &lines.bgl, color_format, &[Some(piece_layout(&PIECE_AT_0))], wgpu::PrimitiveTopology::TriangleStrip),
             lines,
-            opaque_sprites: create_opaque_pipeline(device, "opaque_sprites", SPRITES_WGSL, &sprites.bgl, color_format, &[]),
+            opaque_sprites: create_opaque_pipeline(device, "opaque_sprites", SPRITES_WGSL, &sprites.bgl, color_format, &[Some(piece_layout(&PIECE_AT_0))], wgpu::PrimitiveTopology::TriangleStrip),
             sprites,
-            splat,
-            opaque_mesh: create_opaque_pipeline(device, "opaque_mesh", MESH_WGSL, &mesh.bgl, color_format, &[Some(mesh_vertex_layout())]),
+            cull,
+            opaque_mesh: create_opaque_pipeline(device, "opaque_mesh", MESH_WGSL, &mesh.bgl, color_format, &[Some(mesh_vertex_layout())], wgpu::PrimitiveTopology::TriangleList),
             mesh,
-            opaque_meshscatter: create_opaque_pipeline(device, "opaque_meshscatter", MESHSCATTER_WGSL, &meshscatter.bgl, color_format, &[Some(meshscatter_vertex_layout())]),
+            opaque_meshscatter: create_opaque_pipeline(device, "opaque_meshscatter", MESHSCATTER_WGSL, &meshscatter.bgl, color_format, &[Some(meshscatter_vertex_layout()), Some(piece_layout(&PIECE_AT_3))], wgpu::PrimitiveTopology::TriangleList),
             meshscatter,
             volume: create_volume_pipelines(device, color_format),
             oit_composite_pipeline,
@@ -117,8 +124,12 @@ pub struct WgpuRenderer {
     pick_color_tex: Option<(u32, u32, wgpu::Texture, wgpu::TextureView)>,
     pick_depth_tex: Option<(u32, u32, wgpu::Texture, wgpu::TextureView)>,
     cache: GpuResourceCache,
-    /// The plots that are drawn as `splat.rs` describes.
-    splats: HashMap<u64, Splat>,
+    /// The plots that leave out their hidden pieces, as `cull.rs` describes.
+    culled: HashMap<u64, Culled>,
+    /// The depth of the picture at smaller sizes, for a picture of the given size.
+    farthest: Option<([u32; 2], Farthest)>,
+    /// The numbers 0, 1, 2, …: the pieces of a plot that is drawn whole.
+    all_pieces: wgpu::Buffer,
     /// Maps `(plot_id -> object_id)` (`1..=N`) and back for GPU picking.
     id_to_obj: HashMap<u64, u32>,
     obj_to_id: Vec<u64>,
@@ -141,9 +152,13 @@ impl WgpuRenderer {
         for (_, record) in self.cache.plots.drain() {
             record.gpu.destroy();
         }
-        for (_, splat) in self.splats.drain() {
-            splat.destroy();
+        for (_, culled) in self.culled.drain() {
+            culled.destroy();
         }
+        if let Some((_, farthest)) = self.farthest.take() {
+            farthest.destroy();
+        }
+        self.all_pieces.destroy();
         for texture in [
             self.oit_accum_tex.take(),
             self.oit_reveal_tex.take(),
@@ -209,7 +224,9 @@ impl WgpuRenderer {
             pick_color_tex: None,
             pick_depth_tex: None,
             cache: GpuResourceCache::default(),
-            splats: HashMap::new(),
+            culled: HashMap::new(),
+            farthest: None,
+            all_pieces: create_all_pieces(device, 1024),
             id_to_obj: HashMap::new(),
             obj_to_id: Vec::new(),
         }
@@ -420,7 +437,7 @@ impl WgpuRenderer {
                 sample_count: MSAA_SAMPLES,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Depth32Float,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
             let view = tex.create_view(&Default::default());
@@ -486,30 +503,83 @@ impl WgpuRenderer {
 
         // Update per-plot uniforms & bind groups
         self.update_plot_uniforms(device, queue, graph);
-        self.update_splats(device, queue, graph, w, h);
+        self.update_culled(device, queue, graph, w, h);
     }
 
-    fn update_splats(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, graph: &SceneGraph, w: u32, h: u32) {
-        let mut old = std::mem::take(&mut self.splats);
+    /// Find the plots that have enough pieces to leave out the hidden ones, and get their buffers ready.
+    fn update_culled(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, graph: &SceneGraph, w: u32, h: u32) {
+        let mut most_pieces = 0;
+        let mut found = Vec::new();
         for (&pid, entry) in &graph.plots {
+            let Some(rec) = self.cache.plots.get(&pid) else { continue };
+            let transparent = entry.payload.transparency;
+            let (kind, count, vertices, can_leave_out, mesh_box) = match &rec.gpu {
+                CachedPlotGpu::Sprites { instance_count, opaque, .. } => (PieceKind::Sprites, *instance_count, 4, *opaque || transparent, [[0.0; 3]; 2]),
+                CachedPlotGpu::Lines { uploaded_idx_count, opaque, .. } => {
+                    let segments = matches!(&entry.payload.primitive, PrimitiveKind::Lines(line) if line.is_segments);
+                    (PieceKind::Lines, segment_count(*uploaded_idx_count, segments), 4, *opaque || transparent, [[0.0; 3]; 2])
+                }
+                CachedPlotGpu::MeshScatter { instance_count, index_count, opaque, mesh_box, .. } => {
+                    (PieceKind::MeshScatter, *instance_count, *index_count, *opaque || transparent, *mesh_box)
+                }
+                _ => continue,
+            };
+            most_pieces = most_pieces.max(count);
             let scene = graph.scenes.get(&entry.payload.scene_id).map(|node| &node.state);
             let Some(scene) = scene.filter(|scene| scene.visible && entry.payload.visible) else { continue };
-            let Some(CachedPlotGpu::Sprites { opaque, raw_point_count, .. }) = self.cache.plots.get(&pid).map(|rec| &rec.gpu) else { continue };
             let Some((viewport, _)) = self.scene_viewport_and_scissor(graph, scene, w, h) else { continue };
-            let Some(radius) = splat_radius(&entry.payload, *opaque, graph.px_per_unit, [viewport[2], viewport[3]]) else { continue };
-            let splat = Splat::update(old.remove(&pid), device, queue, &self.pipelines.splat, viewport, *raw_point_count as u32, radius);
-            self.splats.insert(pid, splat);
+            if can_leave_out && count >= FEWEST_PIECES {
+                found.push((pid, Pieces { kind, count, vertices, transparent, mesh_box, viewport }));
+            }
         }
-        for splat in old.values() {
-            splat.destroy();
+        if self.all_pieces.size() < 4 * u64::from(most_pieces) {
+            self.all_pieces.destroy();
+            self.all_pieces = create_all_pieces(device, most_pieces.next_power_of_two());
+        }
+        let mut old = std::mem::take(&mut self.culled);
+        if !found.is_empty() {
+            let depth = self.depth_tex.as_ref().unwrap();
+            if self.farthest.as_ref().is_none_or(|(size, _)| *size != [w, h]) {
+                // What the plots know of the last frame belongs to a picture of another size.
+                for (_, culled) in old.drain() {
+                    culled.destroy();
+                }
+                if let Some((_, farthest)) = self.farthest.take() {
+                    farthest.destroy();
+                }
+                self.farthest = Some(([w, h], Farthest::new(device, &self.pipelines.cull, &depth.3, w, h)));
+            }
+            let (_, farthest) = self.farthest.as_ref().unwrap();
+            for (pid, pieces) in found {
+                self.culled.insert(pid, Culled::update(old.remove(&pid), device, queue, &self.pipelines.cull, farthest, &pieces));
+            }
+        }
+        for culled in old.values() {
+            culled.destroy();
         }
     }
 
-    /// Put the points of each large scatter plot into their pixels, before the pass that draws them.
-    fn encode_splats(&self, encoder: &mut wgpu::CommandEncoder) {
-        for (pid, splat) in &self.splats {
-            if let Some(CachedPlotGpu::Sprites { bind_group: Some(points), .. }) = self.cache.plots.get(pid).map(|rec| &rec.gpu) {
-                splat.encode(encoder, &self.pipelines.splat, points);
+    /// Whether a plot of `scenes` leaves out its hidden pieces, among the opaque plots or the transparent ones.
+    fn has_culled(&self, graph: &SceneGraph, scenes: &[u64], transparent: bool) -> bool {
+        self.culled.iter().any(|(pid, culled)| culled.transparent() == transparent && scenes.contains(&graph.plots[pid].payload.scene_id))
+    }
+
+    /// Find the pieces that the picture so far hides, for all plots of `scenes`.
+    fn encode_culling(&self, encoder: &mut wgpu::CommandEncoder, graph: &SceneGraph, scenes: &[u64]) {
+        let Some((_, farthest)) = &self.farthest else { return };
+        farthest.encode(encoder, &self.pipelines.cull);
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("cull"), timestamp_writes: None });
+        for (pid, culled) in &self.culled {
+            if !scenes.contains(&graph.plots[pid].payload.scene_id) {
+                continue;
+            }
+            if let Some(
+                CachedPlotGpu::Sprites { bind_group: Some(plot), .. }
+                | CachedPlotGpu::Lines { bind_group: Some(plot), .. }
+                | CachedPlotGpu::MeshScatter { bind_group: Some(plot), .. },
+            ) = self.cache.plots.get(pid).map(|rec| &rec.gpu)
+            {
+                culled.encode(&mut pass, &self.pipelines.cull, plot);
             }
         }
     }
@@ -591,16 +661,8 @@ impl WgpuRenderer {
                     uploaded_idx_count,
                     ..
                 } => {
-                    let is_seg = matches!(
-                        &entry.payload.primitive,
-                        PrimitiveKind::Lines(l) if l.is_segments
-                    );
-                    let instances = if is_seg {
-                        *uploaded_idx_count / 2
-                    } else {
-                        uploaded_idx_count.saturating_sub(1)
-                    };
-                    instances > 0
+                    let is_seg = matches!(&entry.payload.primitive, PrimitiveKind::Lines(line) if line.is_segments);
+                    segment_count(*uploaded_idx_count, is_seg) > 0
                 }
                 CachedPlotGpu::Sprites {
                     bind_group: Some(_),
@@ -638,7 +700,6 @@ impl WgpuRenderer {
         fb_height: u32,
         clear_bg: [f32; 4],
     ) {
-        self.encode_splats(encoder);
         let Some((_, _, _, msaa_color_view)) = &self.msaa_color_tex else {
             return;
         };
@@ -689,6 +750,11 @@ impl WgpuRenderer {
             let is_last_group = gi + 1 == groups.len();
             let can_oit = *can_oit;
 
+            // Whether the opaque plots finish the picture, and whether they are drawn in two parts, as in `cull.rs`.
+            let finishes = is_last_group && !can_oit;
+            let in_two_parts = self.has_culled(graph, group, false);
+            let culls = in_two_parts || (can_oit && self.has_culled(graph, group, true));
+
             // A graphics card that draws in tiles, such as Apple's, copies to memory only what a later pass reads.
             let keep = |read_later: bool| if read_later { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard };
             let color_load = if gi == 0 {
@@ -707,21 +773,17 @@ impl WgpuRenderer {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: msaa_color_view,
                         depth_slice: None,
-                        resolve_target: if is_last_group && !can_oit {
-                            Some(color_view)
-                        } else {
-                            None
-                        },
+                        resolve_target: if finishes && !in_two_parts { Some(color_view) } else { None },
                         ops: wgpu::Operations {
                             load: color_load,
-                            store: keep(!is_last_group || can_oit),
+                            store: keep(!finishes || in_two_parts),
                         },
                     })],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: depth_view,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Clear(1.0),
-                            store: keep(can_oit),
+                            store: keep(can_oit || culls),
                         }),
                         stencil_ops: None,
                     }),
@@ -729,6 +791,27 @@ impl WgpuRenderer {
                 });
 
                 self.draw_scene_list(&mut rpass, graph, group, fb_width, fb_height, RenderMode::Opaque);
+            }
+            if culls {
+                self.encode_culling(encoder, graph, group);
+            }
+            if in_two_parts {
+                let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("wgpu_makie_missing_pieces_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: msaa_color_view,
+                        depth_slice: None,
+                        resolve_target: if finishes { Some(color_view) } else { None },
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: keep(!finishes) },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth_view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: keep(can_oit) }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                self.draw_scene_list(&mut rpass, graph, group, fb_width, fb_height, RenderMode::MissingPieces);
             }
 
             if !can_oit {
@@ -835,6 +918,7 @@ impl WgpuRenderer {
                 }
                 match mode {
                     RenderMode::Opaque if entry.payload.transparency => continue,
+                    RenderMode::MissingPieces if !self.culled.get(&pid).is_some_and(|culled| !culled.transparent()) => continue,
                     RenderMode::Oit if !entry.payload.transparency => continue,
                     RenderMode::Pick if !entry.payload.inspectable => continue,
                     _ => {}
@@ -842,7 +926,7 @@ impl WgpuRenderer {
                 let Some(rec) = self.cache.plots.get(&pid) else {
                     continue;
                 };
-                let uncut = matches!(mode, RenderMode::Opaque) && entry.payload.clip_planes.is_empty();
+                let uncut = matches!(mode, RenderMode::Opaque | RenderMode::MissingPieces) && entry.payload.clip_planes.is_empty();
                 match &rec.gpu {
                     CachedPlotGpu::Lines {
                         bind_group: Some(bg),
@@ -850,19 +934,12 @@ impl WgpuRenderer {
                         opaque,
                         ..
                     } => {
-                        let is_seg = matches!(
-                            &entry.payload.primitive,
-                            PrimitiveKind::Lines(l) if l.is_segments
-                        );
-                        let instances = if is_seg {
-                            uploaded_idx_count / 2
-                        } else {
-                            uploaded_idx_count.saturating_sub(1)
-                        };
+                        let is_seg = matches!(&entry.payload.primitive, PrimitiveKind::Lines(line) if line.is_segments);
+                        let instances = segment_count(*uploaded_idx_count, is_seg);
                         if instances > 0 {
-                            rpass.set_pipeline(if *opaque && matches!(mode, RenderMode::Opaque) { &self.pipelines.opaque_lines } else { mode.select(&self.pipelines.lines) });
+                            rpass.set_pipeline(if *opaque && matches!(mode, RenderMode::Opaque | RenderMode::MissingPieces) { &self.pipelines.opaque_lines } else { mode.select(&self.pipelines.lines) });
                             rpass.set_bind_group(0, bg, &[]);
-                            rpass.draw(0..4, 0..instances as u32);
+                            self.draw_pieces(rpass, pid, mode, 0, 4, instances);
                         }
                     }
                     CachedPlotGpu::Sprites {
@@ -872,18 +949,12 @@ impl WgpuRenderer {
                         ..
                     } if *instance_count > 0 => {
                         rpass.set_bind_group(0, bg, &[]);
-                        if let Some(splat) = self.splats.get(&pid) {
-                            rpass.set_pipeline(if matches!(mode, RenderMode::Pick) { &self.pipelines.splat.pick } else { &self.pipelines.splat.color });
-                            rpass.set_bind_group(1, &splat.draw, &[]);
-                            rpass.draw(0..4, 0..splat.tiles);
+                        rpass.set_pipeline(if *opaque && matches!(mode, RenderMode::Opaque | RenderMode::MissingPieces) {
+                            &self.pipelines.opaque_sprites
                         } else {
-                            rpass.set_pipeline(if *opaque && matches!(mode, RenderMode::Opaque) {
-                                &self.pipelines.opaque_sprites
-                            } else {
-                                mode.select(&self.pipelines.sprites)
-                            });
-                            rpass.draw(0..4, 0..*instance_count);
-                        }
+                            mode.select(&self.pipelines.sprites)
+                        });
+                        self.draw_pieces(rpass, pid, mode, 0, 4, *instance_count);
                     }
                     CachedPlotGpu::Mesh {
                         vertex_buf,
@@ -912,7 +983,7 @@ impl WgpuRenderer {
                         rpass.set_bind_group(0, bg, &[]);
                         rpass.set_vertex_buffer(0, vertex_buf.slice(..));
                         rpass.set_index_buffer(index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                        rpass.draw_indexed(0..*index_count, 0, 0..*instance_count);
+                        self.draw_pieces(rpass, pid, mode, 1, *index_count, *instance_count);
                     }
                     CachedPlotGpu::Volume {
                         bind_group: Some(bg),
@@ -924,6 +995,24 @@ impl WgpuRenderer {
                     }
                     _ => {}
                 }
+            }
+        }
+    }
+
+    /// Draw the pieces of a plot: all of them, or those on one of the lists that `cull.rs` makes. Each has
+    /// `vertices` vertices, or indices if it is a mesh. The vertex buffer in `slot` tells the shader which piece it draws.
+    fn draw_pieces(&self, rpass: &mut wgpu::RenderPass<'_>, pid: u64, mode: RenderMode, slot: u32, vertices: u32, count: u32) {
+        let is_mesh = slot == 1;
+        let missing = matches!(mode, RenderMode::MissingPieces | RenderMode::Oit);
+        match self.culled.get(&pid).filter(|_| !matches!(mode, RenderMode::Pick)) {
+            Some(culled) => {
+                let (pieces, draws, at) = culled.list(missing);
+                rpass.set_vertex_buffer(slot, pieces.slice(..));
+                if is_mesh { rpass.draw_indexed_indirect(draws, at) } else { rpass.draw_indirect(draws, at) }
+            }
+            None => {
+                rpass.set_vertex_buffer(slot, self.all_pieces.slice(..));
+                if is_mesh { rpass.draw_indexed(0..vertices, 0, 0..count) } else { rpass.draw(0..vertices, 0..count) }
             }
         }
     }
@@ -1089,7 +1178,6 @@ impl WgpuRenderer {
         let (_, _, _, pick_depth_view) = self.pick_depth_tex.as_ref().unwrap();
 
         let mut encoder = device.create_command_encoder(&Default::default());
-        self.encode_splats(&mut encoder);
         let groups = graph.scene_render_groups();
         if groups.is_empty() {
             let _rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1597,7 +1685,6 @@ fn update_one_plot(
                 col_rgba_buf,
                 col_scalar_buf,
                 attrs_buf,
-                orig_idx_buf,
                 cmap_tex,
                 cmap_nearest,
                 bind_group,
@@ -1668,7 +1755,6 @@ fn update_one_plot(
                     col_rgba_buf,
                     col_scalar_buf,
                     attrs_buf,
-                    orig_idx_buf,
                     atlas_view,
                     linear_samp,
                     cm_view,
@@ -1684,7 +1770,6 @@ fn update_one_plot(
                 col_rgba_buf,
                 col_scalar_buf,
                 attrs_buf,
-                orig_idx_buf,
                 cmap_tex,
                 cmap_nearest,
                 bind_group,
@@ -1755,7 +1840,6 @@ fn update_one_plot(
                     col_rgba_buf,
                     col_scalar_buf,
                     attrs_buf,
-                    orig_idx_buf,
                     atlas_view,
                     linear_samp,
                     cm_view,
@@ -2195,7 +2279,6 @@ fn create_sprites_bg(
     col_rgba_buf: &wgpu::Buffer,
     col_scalar_buf: &wgpu::Buffer,
     attrs_buf: &wgpu::Buffer,
-    orig_idx_buf: &wgpu::Buffer,
     atlas_view: &wgpu::TextureView,
     atlas_samp: &wgpu::Sampler,
     cmap_view: &wgpu::TextureView,
@@ -2210,7 +2293,6 @@ fn create_sprites_bg(
             wgpu::BindGroupEntry { binding: 2, resource: col_rgba_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 3, resource: col_scalar_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 4, resource: attrs_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 5, resource: orig_idx_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(atlas_view) },
             wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(atlas_samp) },
             wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(cmap_view) },
@@ -2222,7 +2304,7 @@ fn create_sprites_bg(
 fn bgl_uniform(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+        visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
         ty: wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
@@ -2245,9 +2327,16 @@ fn bgl_storage(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+/// A buffer that the vertex shader reads, and also `piece_bounds` of the compute shader `cull.wgsl`.
+fn bgl_storage_culled(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::COMPUTE, ..bgl_storage(binding) }
+}
+
 #[derive(Clone, Copy)]
 enum RenderMode {
     Opaque,
+    /// The pieces of opaque plots that `cull.rs` finds missing in the picture.
+    MissingPieces,
     Oit,
     Pick,
 }
@@ -2255,7 +2344,7 @@ enum RenderMode {
 impl RenderMode {
     fn select<'a>(self, pair: &'a PipelinePair) -> &'a wgpu::RenderPipeline {
         match self {
-            RenderMode::Opaque => &pair.color,
+            RenderMode::Opaque | RenderMode::MissingPieces => &pair.color,
             RenderMode::Oit => &pair.oit,
             RenderMode::Pick => &pair.pick,
         }
@@ -2473,11 +2562,11 @@ fn create_lines_pipelines(device: &wgpu::Device, color_format: wgpu::TextureForm
         label: Some("lines_bgl"),
         entries: &[
             bgl_uniform(0),
-            bgl_storage(1),
+            bgl_storage_culled(1),
             bgl_storage(2),
             bgl_storage(3),
-            bgl_storage(4),
-            bgl_storage(5),
+            bgl_storage_culled(4),
+            bgl_storage_culled(5),
             bgl_tex2d(6, true),
             bgl_sampler(7, true),
             // The fragment shader reads the pattern.
@@ -2494,7 +2583,7 @@ fn create_lines_pipelines(device: &wgpu::Device, color_format: wgpu::TextureForm
         LINES_WGSL,
         bgl,
         color_format,
-        &[],
+        &[Some(piece_layout(&PIECE_AT_0))],
         wgpu::PrimitiveTopology::TriangleStrip,
         None,
     )
@@ -2503,20 +2592,17 @@ fn create_lines_pipelines(device: &wgpu::Device, color_format: wgpu::TextureForm
 fn create_sprites_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> PipelinePair {
     let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("sprites_bgl"),
-        // The compute and fragment shaders of `splat.wgsl` read the same buffers.
         entries: &[
             bgl_uniform(0),
-            bgl_storage(1),
+            bgl_storage_culled(1),
             bgl_storage(2),
             bgl_storage(3),
-            bgl_storage(4),
-            bgl_storage(5),
+            bgl_storage_culled(4),
             bgl_tex2d(6, true),
             bgl_sampler(7, true),
             bgl_tex2d(8, true),
             bgl_sampler(9, true),
-        ]
-        .map(|entry| wgpu::BindGroupLayoutEntry { visibility: entry.visibility | wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE, ..entry }),
+        ],
     });
     build_pair(
         device,
@@ -2524,14 +2610,14 @@ fn create_sprites_pipelines(device: &wgpu::Device, color_format: wgpu::TextureFo
         SPRITES_WGSL,
         bgl,
         color_format,
-        &[],
+        &[Some(piece_layout(&PIECE_AT_0))],
         wgpu::PrimitiveTopology::TriangleStrip,
         None,
     )
 }
 
 /// The pipeline for opaque plots. Nothing is blended, so the parts of a plot may be drawn in any order. For
-/// markers and lines, which have no vertex buffer, the shader says which samples of a pixel they cover.
+/// markers and lines, the shader says which samples of a pixel they cover.
 fn create_opaque_pipeline(
     device: &wgpu::Device,
     label: &str,
@@ -2539,6 +2625,7 @@ fn create_opaque_pipeline(
     bgl: &wgpu::BindGroupLayout,
     color_format: wgpu::TextureFormat,
     vertex_layouts: &[Option<wgpu::VertexBufferLayout<'_>>],
+    topology: wgpu::PrimitiveTopology,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -2559,10 +2646,7 @@ fn create_opaque_pipeline(
             targets: &[Some(wgpu::ColorTargetState { format: color_format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             compilation_options: Default::default(),
         }),
-        primitive: wgpu::PrimitiveState {
-            topology: if vertex_layouts.is_empty() { wgpu::PrimitiveTopology::TriangleStrip } else { wgpu::PrimitiveTopology::TriangleList },
-            ..Default::default()
-        },
+        primitive: wgpu::PrimitiveState { topology, ..Default::default() },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(true),
@@ -2574,6 +2658,23 @@ fn create_opaque_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+/// The vertex buffer that tells a shader which piece of a plot it draws, as one number for each instance.
+fn piece_layout(attribute: &[wgpu::VertexAttribute; 1]) -> wgpu::VertexBufferLayout<'_> {
+    wgpu::VertexBufferLayout { array_stride: 4, step_mode: wgpu::VertexStepMode::Instance, attributes: attribute }
+}
+const PIECE_AT_0: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Uint32];
+const PIECE_AT_3: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![3 => Uint32];
+
+fn create_all_pieces(device: &wgpu::Device, count: u32) -> wgpu::Buffer {
+    let all: Vec<u32> = (0..count).collect();
+    create_buffer_with_data(device, "all_pieces", wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&all))
+}
+
+/// The number of segments of a line with `points` points, or of separate segments with two points each.
+fn segment_count(points: usize, separate: bool) -> u32 {
+    (if separate { points / 2 } else { points.saturating_sub(1) }) as u32
 }
 
 fn mesh_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
@@ -2625,9 +2726,9 @@ fn create_meshscatter_pipelines(
         label: Some("meshscatter_bgl"),
         entries: &[
             bgl_uniform(0),
-            bgl_storage(1),
-            bgl_storage(2),
-            bgl_storage(3),
+            bgl_storage_culled(1),
+            bgl_storage_culled(2),
+            bgl_storage_culled(3),
             bgl_storage(4),
             bgl_storage(5),
             bgl_tex2d(6, true),
@@ -2640,7 +2741,7 @@ fn create_meshscatter_pipelines(
         MESHSCATTER_WGSL,
         bgl,
         color_format,
-        &[Some(meshscatter_vertex_layout())],
+        &[Some(meshscatter_vertex_layout()), Some(piece_layout(&PIECE_AT_3))],
         wgpu::PrimitiveTopology::TriangleList,
         None,
     )

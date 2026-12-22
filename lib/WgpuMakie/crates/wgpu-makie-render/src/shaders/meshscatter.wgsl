@@ -47,6 +47,8 @@ struct VsIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    // The index of the point whose mesh this is.
+    @location(3) piece: u32,
 };
 
 struct VsOut {
@@ -84,44 +86,56 @@ fn eval_cmap(val: f32) -> vec4<f32> {
     return textureSampleLevel(cmap_tex, cmap_samp, vec2<f32>(i01, 0.5), 0.0);
 }
 
-@vertex
-fn vs_main(in: VsIn, @builtin(instance_index) iid: u32) -> VsOut {
-    var out: VsOut;
-    let sc = select(u.uniform_scale, inst_scales[iid].xyz, u.has_scale_buf != 0u);
-    let rot = select(u.uniform_rotation, inst_rots[iid], u.has_rot_buf != 0u);
-    let safe_sc = select(vec3<f32>(1e-6), sc, abs(sc) > vec3<f32>(1e-6));
+fn scale_of(piece: u32) -> vec3<f32> {
+    return select(u.uniform_scale, inst_scales[piece].xyz, u.has_scale_buf != 0u);
+}
 
-    var vp = qmul(rot, sc * in.position) * u.f32c_scale;
-    var n = qmul(rot, in.normal / safe_sc) / max(u.f32c_scale, vec3<f32>(1e-6));
-    let ip = inst_pos[iid].xyz;
+fn rotation_of(piece: u32) -> vec4<f32> {
+    return select(u.uniform_rotation, inst_rots[piece], u.has_rot_buf != 0u);
+}
 
-    var pos_world: vec4<f32>;
+// Where the point `p` of the mesh lies, for the mesh of the point `piece`.
+fn mesh_point(piece: u32, p: vec3<f32>) -> vec4<f32> {
+    let moved = qmul(rotation_of(piece), scale_of(piece) * p) * u.f32c_scale;
+    let centre = inst_pos[piece].xyz;
     if (u.transform_marker != 0u) {
-        pos_world = u.model * vec4<f32>(ip + vp, 1.0);
-        n = (mat3x3<f32>(u.model[0].xyz, u.model[1].xyz, u.model[2].xyz)) * n;
-    } else {
-        pos_world = u.model * vec4<f32>(ip, 1.0) + vec4<f32>(vp, 0.0);
+        return u.model * vec4<f32>(centre + moved, 1.0);
     }
+    return u.model * vec4<f32>(centre, 1.0) + vec4<f32>(moved, 0.0);
+}
 
-    var clip = u.proj_view * pos_world;
+fn clip_of(world: vec4<f32>) -> vec4<f32> {
+    var clip = u.proj_view * world;
     clip.z = clip.z * 0.5 + clip.w * 0.5 + clip.w * u.depth_shift;
-    out.clip_pos = clip;
+    return clip;
+}
+
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+    var out: VsOut;
+    let sc = scale_of(in.piece);
+    let safe_sc = select(vec3<f32>(1e-6), sc, abs(sc) > vec3<f32>(1e-6));
+    var n = qmul(rotation_of(in.piece), in.normal / safe_sc) / max(u.f32c_scale, vec3<f32>(1e-6));
+    if (u.transform_marker != 0u) {
+        n = (mat3x3<f32>(u.model[0].xyz, u.model[1].xyz, u.model[2].xyz)) * n;
+    }
+    let pos_world = mesh_point(in.piece, in.position);
+    out.clip_pos = clip_of(pos_world);
     out.normal = n;
     out.world_pos = pos_world.xyz / pos_world.w;
-    out.instance_id = iid;
+    out.instance_id = in.piece;
 
     var color = u.uniform_color;
     if (u.color_mode == 1u) {
-        color = colors[iid];
+        color = colors[in.piece];
     } else if (u.color_mode == 2u) {
-        color = eval_cmap(scalar_colors[iid]);
+        color = eval_cmap(scalar_colors[in.piece]);
     }
     out.color = pack4x8unorm(color);
     // A marker without a colour, such as one for a missing value, goes outside the picture.
     if (color.a <= 0.0) {
         out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
-
     return out;
 }
 
