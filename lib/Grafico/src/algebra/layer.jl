@@ -280,6 +280,76 @@ function _placed(layer::Layer, plottype, positional, named, implied::NamedTuple)
     return Layer(transformation, layer.data, positional, named, false)
 end
 
+## Axes by number
+
+# The axis and the argument that the name of a mapped value gives, such as `:y2 => :y` for `y2` and
+# `:y2 => :lower` for `lower2`, the lower end of a `Band` on the axis `y2`; or `nothing` for one without a number.
+function numbered(key)
+    found = match(r"^(x|y|lower|upper)([2-9]|[1-9]\d+)$", String(key))
+    found === nothing && return nothing
+    argument = Symbol(found[1])
+    return Symbol(argument === :x ? :x : :y, found[2]) => argument
+end
+# The arguments that hold positions on an x or a y axis.
+_on_letter(letter::Symbol) = letter === :x ? (:x,) : (:y, :lower, :upper)
+
+# Whether `named` gives positions on an axis with the letter `:x` or `:y`.
+_gives(named, letter::Symbol) = any(key -> key in _on_letter(letter) || (found = numbered(key)) !== nothing && last(found) in _on_letter(letter), keys(named))
+
+# The step of a layer that draws on other axes than `x` and `y`, such as `(:x, :y2)`. It changes no values.
+struct OnAxes <: Function
+    names::Tuple{Symbol, Symbol}
+end
+(::OnAxes)(layer) = layer
+
+function axes_of(layer::Layer)::Tuple{Symbol, Symbol}
+    found = findfirst(step -> step isa OnAxes, steps(layer.transformation))
+    return found === nothing ? (:x, :y) : steps(layer.transformation)[found].names
+end
+on_axes(names, layer::Layer) = axes_of(layer) == names ? layer :
+    Layer(OnAxes(names) ⨟ layer.transformation, layer.data, layer.positional, layer.named, layer.inherited)
+
+"""
+    per_axis(layer::Layer) -> Vector{Pair{Tuple{Symbol,Symbol},Layer}}
+
+The layers that `layer` draws, one for each axis that its mapping names, with the x and y axis of each:
+
+    mapping(:day, :air; y2 = :rain)      (:x, :y)  => mapping(:day, :air)
+                                         (:x, :y2) => mapping(:day; y = :rain)
+"""
+function per_axis(layer::Layer)::Vector{Pair{Tuple{Symbol,Symbol},Layer}}
+    given = filter(!isnothing, map(numbered, collect(keys(layer.named))))
+    isempty(given) && return [axes_of(layer) => layer]
+    by_place(place) = length(layer.positional) >= place && layer.positional[place] !== nothing
+    function names(letter, place)
+        found = sort(unique(name for (name, argument) in given if argument in _on_letter(letter)); by=axis_number)
+        first_axis = by_place(place) || any(in(_on_letter(letter)), keys(layer.named))
+        return first_axis || isempty(found) ? [letter; found] : found
+    end
+    xs, ys = names(:x, 1), names(:y, 2)
+    length(xs) == 1 || length(ys) == 1 || throw(ArgumentError(
+        "`mapping` names the axes $(join([xs; ys], ", ")), but not which x belongs to which y. Use one `mapping` for each pair."))
+    return [(x, y) => _on_pair(layer, x, y) for x in xs for y in ys]
+end
+
+# The part of `layer` on the axes `x` and `y`, with its values under the names without a number.
+function _on_pair(layer::Layer, x::Symbol, y::Symbol)::Layer
+    positional, named, replaced = copy(layer.positional), NamedArguments(), layer.inherited
+    for (place, name) in enumerate((x, y))
+        axis_number(name) > 1 && length(positional) >= place || continue
+        positional[place], replaced = nothing, true
+    end
+    for (key, value) in pairs(layer.named)
+        found = numbered(key)
+        if found !== nothing
+            first(found) in (x, y) && set!(named, last(found), value)
+        elseif !(axis_number(x) > 1 && key in _on_letter(:x)) && !(axis_number(y) > 1 && key in _on_letter(:y))
+            haskey(named, key) || insert!(named, key, value)
+        end
+    end
+    return Layer(layer.transformation, layer.data, positional, named, replaced)
+end
+
 ## Format for layer after processing
 const PlotType = Type{<:Plot}
 
@@ -290,8 +360,10 @@ Base.@kwdef struct ProcessedLayer <: AbstractDrawable
     named::NamedArguments = NamedArguments()
     labels::MixedArguments = MixedArguments()
     attributes::NamedArguments = NamedArguments()
-    scale_mapping::Dictionary{KeyType, Symbol} = Dictionary{KeyType, Symbol}() # maps mapping entries to scale ids for use of additional scales
+    scale_mapping::Dictionary{KeyType, Symbol} = Dictionary{KeyType, Symbol}() # the name of the scale of each value that does not take the first one of its channel, in a sum of plots
     label::Union{Nothing, Symbol} = nothing # for selective styling via `visual(target(label))`
+    axis_names::Tuple{Symbol, Symbol} = (:x, :y) # the x and y axis of its panel that show its positions, such as `(:x, :y2)`
+    axes::Int = 1 # which of the Makie axes of its panel draws it, when the panel has several x or y axes
     line::Union{Nothing, Symbol} = nothing # the line of the plot that drew it: its name, such as `f`, or its place, such as `Symbol("line 1")`
     axis_transforms::Dictionary{Type{<:VisualChannel}, Base.Callable} = Dictionary{Type{<:VisualChannel}, Base.Callable}() # channel type => forward scale function so analyses can fit in scale space (inverse via `Makie.inverse_transform`)
     scale_assumed_channel::Dictionary{Int, Type{<:VisualChannel}} = Dictionary{Int, Type{<:VisualChannel}}() # positional => channel the analysis assumed when fitting in scale space, checked against the resolved layer
@@ -307,6 +379,8 @@ function ProcessedLayer(processedlayer::ProcessedLayer; kwargs...)
         processedlayer.attributes,
         processedlayer.scale_mapping,
         processedlayer.label,
+        processedlayer.axis_names,
+        processedlayer.axes,
         processedlayer.line,
         processedlayer.axis_transforms,
         processedlayer.scale_assumed_channel,

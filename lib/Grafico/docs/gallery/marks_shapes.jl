@@ -48,17 +48,7 @@ scale_bar = above(
 (
     data(scan) * mapping(:x, :y, :intensity => "Intensity (a.u.)") * visual(Heatmap; colormap = :magma) +
     T(210.0, 16.0) * scale_bar
-) * Axes(
-    aspect = DataAspect(),
-    xgridvisible = false,
-    ygridvisible = false,
-    xticksvisible = false,
-    yticksvisible = false,
-    xticklabelsvisible = false,
-    yticklabelsvisible = false,
-    xlabelvisible = false,
-    ylabelvisible = false,
-)
+) * Axes(aspect = DataAspect()) * theme_blank()
 #-
 #
 # ## Mixing Data, Pixel, and Panel Coordinates

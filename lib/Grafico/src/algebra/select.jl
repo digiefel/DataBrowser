@@ -49,6 +49,19 @@ in such scenarios could be `row = dims(1), col = dims(2)`, for example.
 """
 dims(args...) = DimsSelector(args)
 
+"""
+    ydims()
+
+The y column that a point shows, for a role such as `color`, `linestyle`, `row` or `dodge`. It tells apart
+the columns of a list and those on other axes, and each has the title after its `=>`, or the name of its
+column:
+
+```julia
+mapping(:month, [:air, :feels => "feels like"]; y2 = :rain, color = ydims())
+```
+"""
+ydims() = dims(1)
+
 function (d::DimsSelector)(c::CartesianIndex{N}) where {N}
     t = ntuple(N) do n
         return n in d.dims ? c[n] : 1
@@ -56,7 +69,7 @@ function (d::DimsSelector)(c::CartesianIndex{N}) where {N}
     return DimsIndex(d.dims, CartesianIndex(t))
 end
 
-select(data, d::DimsSelector) = (d,) => identity => "" => nothing
+select(data, d::DimsSelector) = (d,) => identity => ""
 
 function select(data::Columns, name::Union{Symbol, AbstractString})
     v = getcolumn(data.columns, Symbol(name))
@@ -66,7 +79,7 @@ function select(data::Columns, name::Union{Symbol, AbstractString})
     else
         to_string(name)
     end
-    return (v,) => identity => label => nothing
+    return (v,) => identity => label
 end
 
 function select(data::Columns, idx::Integer)
@@ -78,17 +91,15 @@ function select(::Nothing, shape, selector)
     if selector isa Pair
         vs, rest = selector
         fn(x::Pair) = fn(x[1], x[2])
-        fn(x::Function) = x, "", nothing
-        fn(x) = identity, x, nothing
-        fn(x::Function, y::Pair) = x, y[1], y[2]
-        fn(x::Function, y) = x, y, nothing
+        fn(x::Function) = x, ""
+        fn(x) = identity, x
+        fn(x::Function, y) = x, y
 
-        f, label, scaleid = fn(rest)
+        f, label = fn(rest)
     else
         vs = selector
         f = identity
         label = ""
-        scaleid = nothing
     end
 
     # Makie doesn't like getting zero-dimensional arrays, so if we have only scalars
@@ -100,15 +111,15 @@ function select(::Nothing, shape, selector)
         vs = [vs for _ in CartesianIndices(non_zerodim_shape(shape))]
     end
 
-    return (vs,), (f, (label, scaleid))
+    return (vs,), (f, label)
 end
 
-select(::Pregrouped, v::AbstractArray) = (v,) => identity => "" => nothing
+select(::Pregrouped, v::AbstractArray) = (v,) => identity => ""
 
 function select(data, x::Pair{<:Any, <:Union{Symbol, AbstractString}})
     name, label = x
     vs, _ = select(data, name)
-    return vs => identity => to_string(label) => nothing
+    return vs => identity => to_string(label)
 end
 
 function select(data::Columns, direct::DirectData{T}) where {T}
@@ -120,7 +131,7 @@ function select(data::Columns, direct::DirectData{T}) where {T}
         nrows = length(rows(data.columns))
         fill(direct.data, nrows)
     end
-    return (arr,) => identity => "" => nothing
+    return (arr,) => identity => ""
 end
 
 function _order_bins(data, raw_bins::AbstractVector, by, rev::Bool)
@@ -152,10 +163,12 @@ function _order_bins(data, raw_bins::AbstractVector, by, rev::Bool)
         for (i, item) in enumerate(by)
             pos_map[unwrap(item)] = i
         end
-        known = sort(filter(c -> haskey(pos_map, unwrap(c)), cats); by = c -> pos_map[unwrap(c)])
+        ## A listed category keeps its place in the list, also in data without the others, so that all
+        ## layers that share a scale agree on the order.
         rest = sort(filter(c -> !haskey(pos_map, unwrap(c)), cats); lt = natural_lt)
-        combined = vcat(known, rest)
-        rev ? reverse(combined) : combined
+        foreach(((i, c),) -> pos_map[unwrap(c)] = length(by) + i, enumerate(rest))
+        place(c) = rev ? length(by) + length(rest) + 1 - pos_map[unwrap(c)] : pos_map[unwrap(c)]
+        return Dict{Any,UInt16}(c => UInt16(place(c)) for c in cats)
     else
         throw(ArgumentError("Unsupported `by` specification in `binned`: $(repr(by)). Use `:col => fn`, `:count`, `:data`, a function, or a list of categories."))
     end
@@ -164,9 +177,9 @@ end
 
 # A binned selector: the values of its selector, put into bins (optionally ordered via `by` and `rev`).
 function select(data, b::Binned)
-    vs, (f, (label, scaleid)) = select(data, b.selector)
+    vs, (f, label) = select(data, b.selector)
     if b.by === nothing && !b.rev
-        return vs => (Binning(b.edges) ∘ f) => label => scaleid
+        return vs => (Binning(b.edges) ∘ f) => label
     end
     raw_bins = map(Binning(b.edges) ∘ f, vs...)
     ranks = _order_bins(data, raw_bins, b.by, b.rev)
@@ -174,11 +187,11 @@ function select(data, b::Binned)
         ismissing(bin) && return missing
         b.edges === nothing ? Bin(Presorted(bin.value, ranks[bin])) : Presorted(bin, ranks[bin])
     end
-    return (ranked,) => identity => label => scaleid
+    return (ranked,) => identity => label
 end
 function select(data, x::Pair{<:Binned, <:Union{Symbol, AbstractString}})
-    vs, (f, (_, scaleid)) = select(data, first(x))
-    return vs => f => to_string(last(x)) => scaleid
+    vs, (f, _) = select(data, first(x))
+    return vs => f => to_string(last(x))
 end
 
 # treat a tuple of columns as a column of tuples by default
@@ -188,11 +201,10 @@ select(data, x::Tuple{Vararg{Union{Symbol, String}}}) = select(data, x => tuple)
 function select(data, x::Pair{<:Any, <:Any})
     name, value = x
 
-    # Check if value is a label (using trait)
     if is_label(value)
         # It's a label
         vs, _ = select(data, name)
-        return vs => identity => value => nothing
+        return vs => identity => value
     else
         # It's a transformation function or functor
         transformation = value
@@ -202,9 +214,9 @@ function select(data, x::Pair{<:Any, <:Any})
             end
             label = ""
         else
-            vs, (_, (label, _)) = select(data, name)
+            vs, (_, label) = select(data, name)
         end
-        return vs => transformation => label => identity
+        return vs => transformation => label
     end
 end
 
@@ -215,5 +227,5 @@ function select(data, x::Pair{<:Any, <:Pair})
     label isa Symbol && (label = string(label))
     names = name isa Union{Tuple, AbstractVector} ? Tuple(name) : (name,)
     vs = map(n -> only(first(select(data, n))), names)
-    return vs => transformation => label => nothing
+    return vs => transformation => label
 end

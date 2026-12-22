@@ -72,7 +72,7 @@ function getlabeledarray(layer::Layer, s)
     data, axs = layer.data, shape(layer)
     isdims = s isa DimsSelector || s isa Pair && first(s) isa DimsSelector
     if isdims
-        vs, (f, (label, scaleid)) = select(data, s)
+        vs, (f, label) = select(data, s)
         if length(vs) != 1
             throw(ArgumentError("Multiple dims selectors in the same mapping are disallowed"))
         end
@@ -83,33 +83,31 @@ function getlabeledarray(layer::Layer, s)
         # Apply the DimsSelector to each CartesianIndex to create DimsIndex values
         arr = map(ci -> fill(f(d(ci))), CartesianIndices(sz))
     elseif data === Pregrouped()
-        vs, (f, (label, scaleid)) = select(data, s)
+        vs, (f, label) = select(data, s)
         isprim = any(iscategoricalcontainer, vs)
         arr = isprim ? map(fill ∘ f, vs...) : map(x -> map(f, x...), zip(vs...))
     elseif data === nothing
-        vs, (f, (label, scaleid)) = select(data, axs, s)
+        vs, (f, label) = select(data, axs, s)
         arr = fill(map(f, vs...))
         label = fill(label)
-        scaleid = fill(scaleid)
     else
         selector = s isa AbstractArray ? s : fill(s)
         labeled_arr = map(selector) do s
-            local vs, (f, (label, scaleid)) = select(data, s)
+            local vs, (f, label) = select(data, s)
             # TODO: the map(f, ...) thing here can turn a vector of all missings
             # but with a Float64 Union type into just Missing, which makes it
             # categorical, but this cannot really be avoided in Julia without
             # return_type or promote_op shenanigans. It should at least be a relatively
             # rare edge case
-            return label, scaleid, map(f, vs...)
+            return label, map(f, vs...)
         end
         label = map(first, labeled_arr)
-        scaleid = map(x -> x[2], labeled_arr)
         arr = map(last, labeled_arr)
     end
 
     arr = with_presorted_indices(arr)
 
-    return label, scaleid, arr
+    return label, arr
 end
 
 with_presorted_indices(arr) = arr
@@ -130,24 +128,16 @@ end
 function process_mappings(layer::Layer)
     # the labels extracted here are directly related to their positional or named arguments
     # but some may later be remapped using `positional_mapping`
-    labels = MixedArguments()
-
-    label_scaleid_positional = map(v -> getlabeledarray(layer, v), layer.positional)
-    pos_labels = map(first, label_scaleid_positional)
-    positional = map(last, label_scaleid_positional)
-
-    label_scaleid_named = map(v -> getlabeledarray(layer, v), layer.named)
-    nam_labels = map(first, label_scaleid_named)
-    named = map(last, label_scaleid_named)
-
-    labels = merge(Dictionary(pos_labels), nam_labels)
-    scale_mapping = Dictionary{KeyType, Symbol}()
+    labeled_positional = map(v -> getlabeledarray(layer, v), layer.positional)
+    labeled_named = map(v -> getlabeledarray(layer, v), layer.named)
+    positional, named = map(last, labeled_positional), map(last, labeled_named)
+    labels = merge(Dictionary(map(first, labeled_positional)), map(first, labeled_named))
 
     # we know that the hardcoded mappings are categorical, so we can just always sort
     # those into primary even if users pass something like integers, which is very common
     primary, named = separate_by_key_value((k, v) -> hardcoded_mapping(k) !== nothing || iscategoricalcontainer(v), named)
 
-    return ProcessedLayer(; primary, positional, named, labels, scale_mapping)
+    return ProcessedLayer(; primary, positional, named, labels)
 end
 
 analysis_typename(f::ComposedFunction) = analysis_typename(f.inner)

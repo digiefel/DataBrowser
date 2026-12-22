@@ -19,7 +19,7 @@ colours and rectangles interpolate; other values change at the end of the clip.
 The call constructs a motion without writing to its Observables.
 
 A Makie figure returned by `figure(plot)` can be the target: `to(fig => next_plot)`
-morphs its contents. Plot-valued Observables target individual composed children.
+morphs its contents. Plot-valued Observables target single plots of a grid.
 Corresponding panels keep their native axes; compatible data, colours, widths, and limits
 interpolate. Makie resolves omitted defaults and palette indices in the figure's
 theme. Panels match by plot kinds, data and attributes, with layout order breaking

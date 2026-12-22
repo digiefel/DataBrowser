@@ -8,21 +8,6 @@
 #-
 using Grafico, CairoMakie
 
-blank = (;
-    xgridvisible = false,
-    ygridvisible = false,
-    xticksvisible = false,
-    yticksvisible = false,
-    xticklabelsvisible = false,
-    yticklabelsvisible = false,
-    xlabelvisible = false,
-    ylabelvisible = false,
-    leftspinevisible = false,
-    rightspinevisible = false,
-    topspinevisible = false,
-    bottomspinevisible = false,
-)
-
 vertices = (
     e1 = 0 + 1im,
     e2 = 0 - 1im,
@@ -103,6 +88,7 @@ end
         particle = :particle,
         label = :label,
     ) * visual(Propagator)
-    Theme(size = (640, 420), Axis = (; aspect = DataAspect(), blank...))
+    theme_blank()
+    Theme(size = (640, 420), Axis = (; aspect = DataAspect()))
 end
 #-
