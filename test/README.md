@@ -99,6 +99,12 @@ and runs the engine benchmark in another job. The run takes as long as its slowe
 benchmark saves its results as git notes and publishes the page of every run, as the section
 below explains.
 
+The job `app` tests the whole app on every push: it runs the checks of DataBrowserLive's web client,
+which `npm --prefix lib/DataBrowserLive/web test` also runs on your computer. They open the app in
+Chromium and use it with the mouse and the keyboard. GitHub's machines have no GPU, so Chromium draws
+the plots on the processor. Drawing speed, and faults of a real GPU or of WebKit, the browser engine
+of the window on macOS and Linux, need a check on a computer.
+
 ## Measurements
 
 The engine benchmark runs in a Julia process of its own, which starts the processes that it
