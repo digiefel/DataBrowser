@@ -16,14 +16,15 @@ struct File <: AbstractDataSourceItem
 end
 struct MetadataProject <: AbstractProject
     source::Files
-    ## The dictionary that every item fills with its metadata, or `nothing` when each has its own.
-    shared::Union{Nothing,Dict{Symbol,Any}}
+    ## Whether `metadata` fills the dictionary `REFILLED` again for each item and returns it.
+    refills::Bool
 end
-MetadataProject(files...; shared=nothing) = MetadataProject(Files([name => metadata for (name, metadata) in files]), shared)
+const REFILLED = Dict{Symbol,Any}()
+MetadataProject(files...; refills=false) = MetadataProject(Files([name => metadata for (name, metadata) in files]), refills)
 struct Sample <: AbstractDataItem
     name::String
     metadata::Dict{Symbol,Any}
-    shared::Union{Nothing,Dict{Symbol,Any}}
+    refills::Bool
 end
 DataBrowserAPI.project_name(::MetadataProject) = "metadata"
 DataBrowserAPI.sources(project::MetadataProject) = [project.source]
@@ -35,11 +36,11 @@ DataBrowserAPI.id(file::File) = file.name
 DataBrowserAPI.label(file::File) = file.name
 DataBrowserAPI.fingerprint(::File) = 1
 DataBrowserAPI.read(project::MetadataProject, ::Files, file::File) =
-    [Sample("$(file.name)$n", metadata, project.shared) for (n, metadata) in enumerate(file.metadata)]
+    [Sample("$(file.name)$n", metadata, project.refills) for (n, metadata) in enumerate(file.metadata)]
 DataBrowserAPI.id(sample::Sample) = sample.name
 DataBrowserAPI.label(sample::Sample) = sample.name
 DataBrowserAPI.data(sample::Sample) = sample.name
-DataBrowserAPI.metadata(sample::Sample) = sample.shared === nothing ? sample.metadata : merge!(empty!(sample.shared), sample.metadata)
+DataBrowserAPI.metadata(sample::Sample) = sample.refills ? merge!(empty!(REFILLED), sample.metadata) : sample.metadata
 
 # Call `f` with a workspace of `project` that has done its work, then with the same workspace opened
 # again, which reads the metadata from catalog.duckdb.
@@ -98,7 +99,7 @@ end
 
 @testitem "a project may fill one dictionary again for the metadata of each item" setup=[MetadataTests] begin
     metadata = [Dict{Symbol,Any}(:n => n, :values => [n]) for n in 1:4]
-    opened_twice(MetadataProject("a" => metadata; shared=Dict{Symbol,Any}())) do workspace
+    opened_twice(MetadataProject("a" => metadata; refills=true)) do workspace
         @test [W.metadata(workspace, "a$n") for n in 1:4] == metadata
         @test W.query(workspace, "SELECT id FROM items WHERE n = 2").id == ["a2"]
     end
