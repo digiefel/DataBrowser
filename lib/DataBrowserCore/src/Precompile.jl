@@ -78,7 +78,7 @@ function precompile_engine()::Nothing
                 ## Open it again: now the items come from the cache, and a window reads what it shows
                 ## first, as before the workspace closed.
                 workspace = open_workspace(project)
-                foreach(address -> read(workspace, address), ("layout", "views", "status", "grouptypes", "tags", "metadata"))
+                foreach(address -> read(workspace, address), ("client/DataBrowserLive/layout", "views", "status", "grouptypes", "tags", "metadata"))
                 read(workspace, "view/tree/output"; range=1:100)
                 foreach(("range", "expanded", "failed", "collapsed", "sort", "groupby", "filter")) do state
                     read(workspace, "view/tree/state/$state")

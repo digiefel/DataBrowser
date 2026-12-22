@@ -703,7 +703,7 @@ A workspace separates the catalog, computed values, tags, and view settings acro
 | The cache (values whose type has no store, the default) | A `MemoryCache` of the workspace, in Julia RAM, only while something still has to take them (see [What stays in the cache](#what-stays-in-the-cache)) | Lost; computations re-execute on demand when results are read |
 | `DuckDBStore` (`DataBrowserRecipes`, for what `process` gives) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk |
 | Tags (`tags.txt`) | `<folder>/tags.txt`, one section per `project_name` | Written immediately by `tag!` and `untag!` |
-| Views, window layout and project config (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written shortly after `visualize!`, `write!` or a change of `workspace.config`, and on close |
+| Views, project config and the settings of each client, such as its window layout (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written shortly after `visualize!`, `write!` or a change of `workspace.config`, and on close |
 
 The default folder is that of the Julia environment that is active when the project opens.
 `define_project` of DataBrowserRecipes keeps the folder of the environment that is active when it is
@@ -1032,7 +1032,7 @@ field of the output, and `item/{item}/data` is the data of an item. Three functi
 `subscribe(f, workspace, address)` calls `f` whenever the value at the address changes, a piece of
 a value included; `read(workspace, address; asked...)` returns the part of the value that a window
 needs, and never waits for an item to compute or load; and `write!(workspace, address, value)`
-updates an output, a state, or `layout`. A background task (`tell!`) follows the workspace and the
+updates an output, a state, or a setting of a client. A background task (`tell!`) follows the workspace and the
 writes, and gives a new revision only to the values that changed.
 
 A data view (`AbstractDataView`) turns one value into what a client draws, such as a table or an
@@ -1059,8 +1059,8 @@ through the *runtime interface*, a MessagePack and Arrow IPC protocol
 `DataBrowserLive` is the desktop client: a web page in TypeScript, which `open_browser` shows in a
 window of the desktop app DataBrowserLive, a compiled Julia program that holds the windows and
 terminals of one Julia process and shows each page in the system's web view. Its *shell* manages
-tiling *windows* (screen panes that each display one view), the *layout* (saved in the workspace at
-address `layout`), commands, and key bindings, while each *renderer* draws one view kind (such as
+tiling *windows* (screen panes that each display one view), the *layout* (where the windows
+are, which the workspace saves with the settings of this client), commands, and key bindings, while each *renderer* draws one view kind (such as
 `:tree`, `:makie` or `:table`), or a terminal, which the client runs itself. The host gives each plot
 window a figure, and sends it as the messages of WgpuMakie. The plot renderer draws them with the
 viewer of WgpuMakie, compiled to WebAssembly.

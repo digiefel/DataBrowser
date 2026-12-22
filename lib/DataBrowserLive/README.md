@@ -79,9 +79,10 @@ are Ctrl+Z and Ctrl+Shift+Z. The client keeps the changes in memory until it clo
 a REPL that undo brings back starts again, without its old output, since closing its last window
 stopped it.
 
-The layout is stored in the workspace, at the address `layout`, so the arrangement survives a
-restart and every client of the workspace shows the same one. Its value is a tree, or `null` for a
-screen without windows. A window is `{ id, view }`, where `view` is the id of the view it shows,
+The workspace stores the layout with the settings of this client, at the address
+`client/DataBrowserLive/layout`, so the arrangement survives a restart, and every DataBrowserLive
+connected to the workspace shows the same one. Another client keeps a layout of its own. The value
+of the layout is a tree, or `null` for a screen without windows. A window is `{ id, view }`, where `view` is the id of the view it shows,
 and the first window of a view has the id `w-<view>`. A *split* divides its area between two
 layouts: `second` is to the right of `first`, or below it, and `ratio` is the share of `first`.
 
