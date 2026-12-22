@@ -34,7 +34,7 @@
 
 import { onPixels } from '../../../WgpuMakie/web/pixels.js'
 import './terminal.css'
-import { keyName, keys } from './commands'
+import { keyName, keys, run } from './commands'
 import { BOLD, Emulator, FAINT, INVERSE, INVISIBLE, ITALIC, load, STRIKETHROUGH, UNDERLINE } from './ghostty'
 import { renderer } from './renderer'
 import { whole } from './runtime'
@@ -290,6 +290,9 @@ export default renderer('terminal', async (el, rt, view) => {
     }
     if ((keys.has(keyName(event)) && (event.altKey || !event.ctrlKey)) || event.metaKey) return
     event.preventDefault()
+    // Ctrl+D closes a window of the main REPL, as Ctrl+D closes the window of a shell, and leaves the
+    // REPL running in the terminal where Julia started: ending it would end Julia.
+    if (address === 'terminal/main' && keyName(event) === 'Ctrl+D') return run('window.close')
     // The emulator exists once the window has read the first output.
     if (state === 'running' && emulator) send(emulator.key(event))
   })
