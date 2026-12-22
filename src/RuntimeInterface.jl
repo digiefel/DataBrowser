@@ -126,7 +126,8 @@ function batch(table::TablePart, stream::IOBuffer=IOBuffer())::Binary
     ## The messages of the stream, as `Arrow.write` writes them: the schema, the values of each
     ## dictionary-encoded column, the rows, and the end. `Arrow.write` gives each message to a
     ## second task, and waking the thread of that task takes longer than writing a small table.
-    ## TODO: these functions are internal to Arrow.jl; ask Arrow.jl for a writer on the calling task.
+    ## TODO: these functions are internal to Arrow.jl, and version 3 lacks some of them, such as `Block`,
+    ## so `[compat]` allows only version 2; ask Arrow.jl for a writer on the calling task.
     ## TODO: Arrow.jl allocates about 8 KB for each stream, and copies of the columns: about 40 KB
     ## for 200 lines of a tree. A writer of our own for columns of strings, numbers and booleans
     ## would write them with no copy.
