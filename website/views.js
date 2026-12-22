@@ -182,7 +182,6 @@ export function makeViews(s, pen) {
     return [((x - 0.5) * w) / unit, ((0.5 - y) * h) / unit]
   } // from the tile to radii of the star
   const disc = {
-    title: 'Star with its planet',
     opening: 2.2,
     colors: [
       ['disc/paper', '--grid'],

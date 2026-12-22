@@ -1,7 +1,8 @@
 // Views in tiles, as in DataBrowserLive: lines between them that can be dragged, and a square at each end of a line. This file
 // knows nothing about what the views show. The page gives it the views and the layouts, and both can change without the other:
 //
-//     views  = { time: { title, hint }, … }          what its title bar shows; the hint appears under the mouse
+//     views  = { time: { title, hint }, … }          what its title bar shows; the hint appears under the mouse. A view without a
+//                                                    `title` has no bar
 //     layout = { name, when, tree }                  the first layout whose media query `when` matches is used
 //     tree   = 'time'                                one view
 //            | ['x', .3, tree, tree]                 two parts beside each other: the first gets 30 % of the width
@@ -26,7 +27,7 @@ export function makeTiles(stage, views, layouts, changed) {
     box.dataset.view = id
     if (!element) {
       box.className = 'tile'
-      box.innerHTML = `<header><b>${title}</b><i>${hint}</i></header><div></div>`
+      box.innerHTML = `${title ? `<header><b>${title}</b><i>${hint}</i></header>` : ''}<div></div>`
       stage.append(box)
     }
     tiles[id] = { box, body: element ?? box.lastChild, rect: [0, 0, 1, 1], shown: false }
@@ -38,7 +39,7 @@ export function makeTiles(stage, views, layouts, changed) {
   const show = (id, x, y, w, h) => {
     const tile = tiles[id],
       { box, body } = tile,
-      top = body === box ? 0 : 26
+      top = box.querySelector(':scope > header') ? 26 : 0
     Object.assign(box.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' })
     tile.rect = [x, y + top, w, Math.max(1, h - top)]
     tile.now = true
