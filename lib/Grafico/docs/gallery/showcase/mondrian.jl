@@ -8,21 +8,6 @@
 using Grafico, CairoMakie
 
 noise(i) = sin(12.9898i) * 43758.5453 % 1
-blank = (;
-    xgridvisible = false,
-    ygridvisible = false,
-    xticksvisible = false,
-    yticksvisible = false,
-    xticklabelsvisible = false,
-    yticklabelsvisible = false,
-    xlabelvisible = false,
-    ylabelvisible = false,
-    leftspinevisible = false,
-    rightspinevisible = false,
-    topspinevisible = false,
-    bottomspinevisible = false,
-)
-
 function split_canvas(piece, depth, i = 1)
     w, h = piece.widths
     (depth == 0 || max(w, h) < 0.15 || abs(noise(53i)) < 0.1) && return [piece]
@@ -54,6 +39,7 @@ canvas = [
 
 @plot data(canvas) * mapping(:piece; color = :paint => verbatim) begin
     visual(Poly; strokecolor = :black, strokewidth = 12)
-    Theme(size = (800, 800), Axis = blank)
+    theme_blank()
+    Theme(size = (800, 800))
 end
 #-

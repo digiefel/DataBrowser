@@ -437,11 +437,14 @@ export default renderer('tree', (el, rt, view) => {
   // TODO: select a source item of the inbox, which reads it first.
   const inboxLines = inbox.querySelector<HTMLElement>('.tree-lines')!
   const inboxSpacer = inbox.querySelector<HTMLElement>('.tree-spacer')!
+  // The host can answer a later read of the inbox first: only the last read is drawn.
+  let inboxReads = 0
   const drawInbox = async () => {
     if (!inbox.hidden && !inboxList.clientHeight) return
+    const read = ++inboxReads
     const visible = around(inboxList, inboxList.scrollTop, LINE_HEIGHT)
     const batch = await rt.read('inbox', { range: visible })
-    if (batch.kind !== 'items') return
+    if (batch.kind !== 'items' || read !== inboxReads) return
     inbox.hidden = batch.total === 0
     inbox.querySelector('.tree-separator')!.textContent = `Inbox (${batch.total.toLocaleString('en-US')})`
     inboxSpacer.style.height = `${batch.total * LINE_HEIGHT}px`

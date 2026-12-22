@@ -61,13 +61,22 @@ end
 
 # The figure of a plot made by `@plot`, which `Grafico.figure` makes, with the same waits and errors
 # as `workspace[ids]`. A plot with data of its own, such as `data(table)`, draws that data in place
-# of the items. A plot that reads nothing yet, such as `@plot mapping() begin end`, still takes the
-# items, so that an edit in the plot editor, such as a mapping of `:data.V`, draws them in the same
-# figure.
+# of the items. A plot that reads nothing yet, such as `@plot mapping() begin visual(Lines) end`,
+# still takes the items, so that an edit in the plot editor, such as a mapping of `:data.V`, draws
+# them in the same figure.
 figure(plot::Graphic, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString})::Makie.Figure =
     reads_items(plot) ? with(() -> Grafico.figure(plot, workspace[ids]), DRAWN_IN => workspace) : Grafico.figure(plot)
 
 # Whether a plot made by `@plot` draws the items of a view: when it reads their paths, such as
-# `:data.V`, or has no lines yet, as when the plot editor starts. A plot of values of its own,
-# such as `mapping(1:10, rand(10))`, reads no item.
-reads_items(plot::Graphic) = Grafico.takes_input(plot) || isempty(plot.lines)
+# `:data.V`, or holds no values yet, as while the user builds it in the plot editor and its layers
+# have no mapping. A plot of values of its own, such as `mapping(1:10, rand(10))`, reads no item.
+reads_items(plot::Graphic) = Grafico.takes_input(plot) || !holds_values(plot)
+
+# Whether a plot, its header or one of its lines has data or maps values. A line of a sum, such as
+# `a + b`, and a cell of a grid, such as `Graphic([a b])`, hold a plot of their own.
+holds_values(plot::Graphic) = any(holds_values,
+    (plot.header, (line.layers for line in plot.lines)..., last.(plot.steps)..., last.(plot.cells)...))
+holds_values(line::Grafico.InputLine) = holds_values(line.layer)
+holds_values(layers::Grafico.Layers) = any(holds_values, layers.layers)
+holds_values(layer::Grafico.Layer) = layer.data !== nothing || !isempty(layer.positional) || !isempty(layer.named)
+holds_values(_) = false

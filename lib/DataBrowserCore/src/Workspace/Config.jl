@@ -1,5 +1,5 @@
-# The config of a project holds its settings, which `databrowser.toml` keeps in the table `config` of
-# the project:
+# The config of a project holds its settings. The workspace saves those that differ from their
+# defaults in the table `config` of the project, in `databrowser.toml`:
 #
 # ```toml
 # [wafers.config]

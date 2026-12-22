@@ -485,6 +485,12 @@ db-status h3 {
   font-weight: 600;
 }
 
+db-status .status-failure {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 db-status .status-activity {
   display: grid;
   grid-template-columns: 80px 140px 1fr 70px;

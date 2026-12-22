@@ -97,6 +97,20 @@ The answers that wait take turns, one part each, so a small answer does not wait
 large one. In Julia, the package RuntimeTransport cuts answers into parts and puts them
 together again, and checks the token of each client, for the host and for the desktop app alike.
 
+A read can wait seconds for a computation, so the host starts each read and goes on to the next
+message. A read sees every write that the client sent before it, but two reads can get their answers
+in either order:
+
+```text
+    client                                               host
+    read 1: the output of a view that computes        ─▶
+    write 2: the item that the user clicked           ─▶
+                                                      ◀─ 2: {}
+    read 3: the status                                ─▶
+                                                      ◀─ 3: the status
+                                                      ◀─ 1: the output, once it is computed
+```
+
 | Message from the client | What the host does | Answer |
 | --- | --- | --- |
 | `subscribe` | follows the value at `address` for this client | `{revision}`, at once and at each new revision |
@@ -233,7 +247,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.MakieView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
 | `layout` | `text` | the layout as JSON text; a scalar null before the first write |
 | `config` | `text` | the settings of the project as JSON text, such as `{"cache_memory_limit":"1 GB","store_write_interval":"0.5 s"}`; a `write` takes the settings to change |
-| `status` | `text` | how far the workspace has got, as the JSON text of an object: `label`, the word of `workspace_status`; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
+| `status` | `text` | how far the workspace has got, as the JSON text of an object: `level`, `label` and `detail` of `workspace_status`: when `level` is `error`, `label` says what failed, such as `Source Error`, and `detail` why; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
 | `errors` | `table` | one row for each computation that failed, ordered by `id`, the item that it gives or the source item that it reads; the other columns are `call`, `read`, `process` or `evaluate`; `summary`, the error: the second line of the message, after the line that names the call, as in `Failed to read a.csv from DirectorySource("data")`; and `message`, with the stack trace |
 | `timeline` | `table` | one row for each second of the last 10 minutes, oldest first: what the engine did in it. `time` is the end of the second, counted from the opening of the workspace; `reads` and `processes` count the reads and the calls of `process` that ended; `workers` is the number of workers that ran a job, on average; `bookkeeper` the seconds of work of the bookkeeper, and `pass` its longest pass; `gc` the seconds of the garbage collector; `queued`, `given` and `unwritten` the longest queues: computations ready to run, jobs at the workers, and results that wait for their stores; `gap` the longest time in which work remained and the items were not published. The other columns are described in `Timeline.jl` |
@@ -241,7 +255,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `failed` | `items` | one entry for each source item whose read failed, in the same form |
 | `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key`; `number`, whether its values are numbers; and `range`, whether Julia reads them from text and compares them, as numbers and dates |
-| a view, such as `view/metadata` | `view` | `view`, the view as `databrowser.toml` keeps it: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
+| a view, such as `view/metadata` | `view` | `view`, the view as saved in `databrowser.toml`: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
 | an input, such as `view/metadata/input/items` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the output of a view, such as `view/tree/output` | `output` | `output`, what the view shows, whose tables `tables` lists as for any reply. See [The output of a view](#The-output-of-a-view) |
 | an item, such as `item/a.csv` | `structure` | `data` and `metadata` of the latest version of the item |
@@ -521,11 +535,11 @@ The reply also holds the status of the window: `state`, `message`, `failed` and 
 | `state` | Meaning |
 | --- | --- |
 | `loading` | the host waits for the items, or draws the figure |
-| `no plot` | no plot takes the items, or there are no items to draw |
+| `no plot` | the window has no items, every item failed, or no plot draws them; `message` says why, and is empty for a window without items |
 | `failed` | the plot threw an error, and `message` is its first line |
 | `drawn` | the window has a figure |
 
-`failed` lists the items that failed, each as its label and the first line of its error. The list
+`failed` lists the items that failed, each as its label and one line that says why it failed. The list
 holds 100 items at most, and `failures` is the number of all the items that failed.
 
 `openViewer` in `web/viewer.js` of WgpuMakie is the viewer for a web page: it draws the messages

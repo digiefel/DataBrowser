@@ -195,7 +195,7 @@ DataBrowserCore.untag!
 
 ### Project config
 
-`workspace.config` holds the settings of the project, which `databrowser.toml` keeps.
+`workspace.config` holds the settings of the project, which the workspace saves in `databrowser.toml`.
 
 ```@docs
 DataBrowserCore.ProjectConfig

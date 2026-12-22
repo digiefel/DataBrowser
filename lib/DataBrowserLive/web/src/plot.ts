@@ -85,11 +85,11 @@ function grafico(el: HTMLElement, rt: Runtime, view: View): HTMLElement {
 renderer('makie', (el, rt, view) => draw(el, rt, view, makie(el, rt, view)))
 renderer('grafico', (el, rt, view) => draw(el, rt, view, grafico(el, rt, view)))
 
-// Draw the figure of the view in `el`, below `button` and the status, with a spinner while it loads.
+// Draw the figure of the view in `el`, below `button` and the status, with a spinner until it shows.
 function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
   const status = document.createElement('span')
   const figure = document.createElement('div')
-  // A spinner in the middle of the figure while the host draws it.
+  // A spinner in the middle of the figure while the host draws it and its viewer opens.
   const loading = document.createElement('i')
   loading.className = 'loading'
   loading.title = 'Loading'
@@ -126,7 +126,9 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
     const reply = await rt.read(output, { from: applied, opened }, window).catch(() => undefined)
     if (reply?.kind !== 'messages' || !el.isConnected) return
     loading.hidden = reply.state !== 'loading'
-    status.textContent = reply.state === 'failed' ? reply.message : reply.state === 'drawn' && reply.failures ? `${reply.failures} failed` : ''
+    // The message says why there is no figure. A long one is cut off, so the tooltip shows all of it.
+    status.textContent = reply.message || (reply.state === 'drawn' && reply.failures ? `${reply.failures} failed` : '')
+    status.title = reply.message
     if (reply.state === 'no plot' || reply.state === 'failed') clear()
     if (!reply.messages.length) return
     const same = reply.opened === opened && reply.start === start
@@ -136,6 +138,8 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
     else {
       // A viewer whose graphics device was lost gives its place to a new one.
       viewer?.close()
+      // The first viewer of the page can take seconds to open, after the host has drawn the figure.
+      loading.hidden = false
       viewer = await openViewer(
         figure,
         reply.messages,
@@ -145,7 +149,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
           plotted = figureSize
           if (stop) rt.write(output, figureSize, window)
         },
-      )
+      ).finally(() => (loading.hidden = reply.state !== 'loading'))
       start = reply.start
     }
     applied = reply.range[1]

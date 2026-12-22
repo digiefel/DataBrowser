@@ -17,12 +17,12 @@ Graphic
 
 ## Column Selectors, Binning & Series
 
-Inside [`@plot`](@ref), `mapping` also supports multiple vertical series (`y`, `y2`, `y3`, ...)
-and the special `ydims()` selector (which lowers to `dims(1)`) to map series identity to `color`,
-`marker`, or `linestyle`.
+A list in `mapping`, such as `[:air, :feels]`, draws several columns on one axis, and `y2`, `y3`, ... or
+`x2`, `x3`, ... draw a column on an axis of its own. `ydims()` tells the columns apart.
 
 ```@docs
 binned
+ydims
 dims
 renamer
 presorted

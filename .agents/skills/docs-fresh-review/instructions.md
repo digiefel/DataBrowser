@@ -64,7 +64,7 @@ Work through these steps in order, and keep what each step produces.
    - length: each sentence earns its place, and fewer, better words beat more words;
    - human prose: each sentence is one that a person would say to a colleague, with the words people
      use for the thing.
-5. **Sentences.** Read the prose and the docstrings once more, sentence by sentence, for these five
+5. **Sentences.** Read the prose and the docstrings once more, sentence by sentence, for these six
    faults. They are what this reader trips over most. Report every instance, not a sample. The
    examples are invented and come from no page:
    - **A thing that is not said to be what it is, where it first appears.** An abstract definition
@@ -91,6 +91,11 @@ Work through these steps in order, and keep what each step produces.
      word such as *also* or *however*, or without a new paragraph; several short sentences in a row
      that leave the reader to guess how they relate ("Drafts are saved every minute. Attachments
      have a size limit. The outbox is sent at night.").
+   - **An example that reads as the general case.** A name in code that neither the example nor the
+     page has introduced ("`close(harbor)`" instead of "`close(connection)`"); a specific value where
+     the reader has to fill in their own ("`users["maria"]`" instead of "`users["<user name>"]`"); a
+     placeholder that does not say what goes there ("`mail/x`"); a statement about one case that
+     holds for all of them ("Drafts of invoices are saved every minute" where every draft is).
 
 ## What to report
 

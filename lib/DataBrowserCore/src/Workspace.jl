@@ -22,9 +22,9 @@ using ..CodeRevisions: CodeRevision, code_revision
 import ..CodeRevisions
 using DataBrowserAPI: metadata_dict
 
-using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy
+using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy, sql_text
 import DataBrowserCache
-import DataBrowserCache: query, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow, ValueRow, ValueEdit, read_values, saved_values, metadata_types
+import DataBrowserCache: query, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow, ValueRow, SavedRow, SavedMetadata, rebuilt, ValueEdit, read_values, saved_values, metadata_types
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
 import ..DataBrowserCore
@@ -108,14 +108,14 @@ WorkspaceCounts()::WorkspaceCounts = WorkspaceCounts(0, 0, 0, 0)
 """
 A single snapshot of everything a watcher needs to show about a workspace's background work.
 
-This is the stable contract between the engine and any watcher (the GUI today, scripts and workflows
-later): watchers read `WorkspaceStatus` and nothing else about jobs, progress, or the cache. It is
-recomputed only after the engine publishes a version and after discovery progress, so an idle render loop reads a
-cached value instead of rebuilding strings every frame.
+A script gets it from [`workspace_status`](@ref). A client reads the address `status`, which gives the
+same `level`, `label`, `detail` and `busy`, with the number of the errors and other counts. The status is
+computed again only after the workspace changed.
 
 - `level` drives the watcher's color/emphasis: `:busy`, `:fresh` or `:error`.
 - `label` is a short word for a button or chip ("Working", "Ready", "Errors").
-- `detail` is the one merged human line: the live activity while `busy`, otherwise a short state.
+- `detail` is a sentence: the live activity while `busy`, otherwise the state. When a source failed,
+  `tags.txt` could not be read or the engine stopped, it says why.
 - `busy` is true until each source reported every source item, and while any work runs.
 - `progress` is a determinate fraction when counts are known, or `nothing` for an indeterminate or
   absent bar.
@@ -187,7 +187,6 @@ function Catalog()
         metadata_signatures=Vector{Pair{Symbol,Type}}[],
         signature_numbers=Dict{Vector{Pair{Symbol,Type}},Int32}(),
         signature_counts=Int[],
-        signature=Pair{Symbol,Type}[],
         name_types=Dict{Symbol,Dict{Type,Int}}(),
         changed_names=Set{Symbol}(),
         column_types=Dict{Symbol,Type}(),
@@ -241,7 +240,7 @@ function Catalog()
         type_counts=TypeCounts[],
         unfinished=Int32[],
         hashed=BitSet(),
-        value_rows=Pair{IdKey,Pair{ItemKey,ValueRow}}[],
+        value_rows=Pair{IdKey,Pair{ItemKey,SavedRow}}[],
         linked=Set{IdKey}(),
         eager=ComputationKey[],
         running=column(Bool, false, ComputationKey),
@@ -345,9 +344,9 @@ mutable struct Items
     const published::Threads.Condition
     ## Under `lock`: the items that changed in the versions that `tell!` has not told the views of.
     untold::Set{IdKey}
-    ## Under `lock`: the passes of the bookkeeper that found no work, and the number of the last
-    ## pass; see `wait_workspace_idle!`.
-    passes::Int
+    ## The number of passes that the bookkeeper started, which only the bookkeeper changes, and under
+    ## `lock`, the number of the last pass that found no work; see `wait_workspace_idle!`.
+    @atomic passes::Int
     idle::Int
     closed::Bool
     ## Owned by the bookkeeper: the `time()` of the last publish, and whether work ran then.
@@ -366,9 +365,9 @@ mutable struct Items
     ## it has not written yet, and those that it writes now, by item; a reader finds them there first
     ## (see `item_rows`). Each is the key of the latest value of the item and the label and the
     ## metadata of that value; or `NO_ITEM` and the label of an item without a value.
-    rows::Dict{IdKey,Pair{ItemKey,ValueRow}}
-    writing::Dict{IdKey,Pair{ItemKey,ValueRow}}
-    ## Under `lock`: the bytes of memory that the rows of `rows` hold, as `byte_size` counts them,
+    rows::Dict{IdKey,Pair{ItemKey,SavedRow}}
+    writing::Dict{IdKey,Pair{ItemKey,SavedRow}}
+    ## Under `lock`: about the bytes of memory that the rows of `rows` hold, as the workers count them,
     ## and a row that replaces another counts again. When they reach `row_byte_limit`, the setting
     ## `store_write_memory_limit` of the project, the writer writes at once, and the bookkeeper
     ## waits for it.
@@ -384,7 +383,7 @@ mutable struct Items
 end
 Items(catalog::Catalog, table::Task, base::Int, saved::Int, row_byte_limit::Int) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
     Set{IdKey}(), 0, 0, false, 0.0, false,
-    table, Set{IdKey}(), Set{IdKey}(), -1, 0, Dict{IdKey,Pair{ItemKey,ValueRow}}(), Dict{IdKey,Pair{ItemKey,ValueRow}}(),
+    table, Set{IdKey}(), Set{IdKey}(), -1, 0, Dict{IdKey,Pair{ItemKey,SavedRow}}(), Dict{IdKey,Pair{ItemKey,SavedRow}}(),
     0, row_byte_limit, base, saved, false))
 
 """
@@ -430,7 +429,7 @@ end
 
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
-values written to their outputs and states. The file `databrowser.toml` keeps them between sessions. See
+values written to their outputs and states. The workspace saves them in the file `databrowser.toml` between sessions. See
 [`Views.jl`](Workspace/Views.md).
 """
 mutable struct Views
@@ -668,6 +667,11 @@ Base.@kwdef mutable struct EngineState
     const inbox::Vector{Any} = Any[]
     const inbox_lock::Threads.SpinLock = Threads.SpinLock()
     @atomic stopping::Bool
+    ## While the first call of a function waits for a thread: the event that says that it started, for
+    ## which the background workers wait before their next job (see `do_job!`).
+    @atomic first_call::Union{Nothing,Base.Event}
+    ## How many times the code of the project changed (see `check_code!`).
+    @atomic code_changes::Int
     failure::Union{Nothing,Exception} = nothing
     ## The jobs that wait for a worker outside the queue, by their priorities: those that the
     ## bookkeeper took back from a worker, and those that make a result again.
@@ -840,7 +844,7 @@ function EngineState(
     ## `@kwdef` gives no defaults to atomic fields.
     return EngineState(;
         project, folder, locked, catalog, config,
-        sleeping=false, stopping=false, work=(0, 0, 0), deleting=0, dropping=false, status=-1 => WorkspaceStatus(),
+        sleeping=false, stopping=false, first_call=nothing, code_changes=0, work=(0, 0, 0), deleting=0, dropping=false, status=-1 => WorkspaceStatus(),
         cache_limit=byte_count(config.cache_memory_limit),
         stores=Stores(project, cache_state, config),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
@@ -880,7 +884,7 @@ function finish_opening!(workspace::Workspace)::Nothing
         return nothing
     end
     isempty(left) ? save_sources!() : post!(() -> in_slices!(leave, workspace, 1, () -> length(catalog.ids), save_sources!), workspace)
-    ## Each view that `databrowser.toml` kept follows its states.
+    ## Each view saved in `databrowser.toml` follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
     catalog_file === nothing || restore_selections!(workspace)
     restore_outputs!(workspace)
@@ -890,6 +894,9 @@ function finish_opening!(workspace::Workspace)::Nothing
     notify(workspace.opened)
     ## A sorted read of a window waits for `catalog.duckdb`, so its writer starts first.
     track_task!(workspace, Threads.@spawn write_items!(workspace.items, workspace))
+    ## Each source starts to report, and its task to compare what it reports with `catalog.lmdb`, on
+    ## the default threads. What these tasks ask of the bookkeeper runs once it finished opening.
+    foreach(opened -> track_task!(workspace, Threads.@spawn watch!(workspace, opened)), workspace.sources)
     ## Comparing the code of every computation with the saved code takes the time of the number of
     ## computations, and only turns results stale: windows read meanwhile, and a later version
     ## shows the stale results. The bookkeeper shares its thread with the tasks that waited for
@@ -935,9 +942,12 @@ end
 # Pretty printing
 # ---------------------------------------------------------------------------
 
+# The number of items that `items(workspace)` lists, which would read all of their ids from disk.
+items_count(workspace::Workspace)::Int = length(published(workspace).catalog.versions)
+
 Base.show(io::IO, workspace::Workspace) = print(
     io,
-    "Workspace(", project_name(workspace.project), ", ", length(items(workspace)), " items)",
+    "Workspace(", project_name(workspace.project), ", ", items_count(workspace), " items)",
 )
 
 function Base.show(io::IO, ::MIME"text/plain", workspace::Workspace)
@@ -945,7 +955,7 @@ function Base.show(io::IO, ::MIME"text/plain", workspace::Workspace)
     println(io, "  folder:       ", workspace.folder)
     println(io, "  sources:      ", join((opened.id for opened in workspace.sources), ", "))
     println(io, "  listed:       ", sources_listed(workspace))
-    println(io, "  items:        ", length(items(workspace)))
+    println(io, "  items:        ", items_count(workspace))
     print(io,   "  failures:     ", length((@atomic workspace.items.version).errors))
     workspace.closed && print(io, "\n  (closed)")
 end

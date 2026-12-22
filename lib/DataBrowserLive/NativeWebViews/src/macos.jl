@@ -236,6 +236,9 @@ function open_native_window(window::Int, options::Options)
     @msg Cvoid native "setDelegate:" delegate::id
     @msg Cvoid native "setTitle:" nsstring(options.title)::id
     @msg Cvoid native "setContentView:" webview::id
+    # The window now holds the web view, so the web view and its page end when the window closes.
+    # Without this release, the page of a closed window stays connected, and the program never ends.
+    @msg Cvoid webview "release"
     @msg Cvoid native "center"
     WINDOWS[window] = NativeWindow(native, delegate, scheme_handler, message_handler, options)
 

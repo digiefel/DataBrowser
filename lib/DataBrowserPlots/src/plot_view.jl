@@ -51,7 +51,7 @@ A view of kind `:grafico`: a plot made by `@plot` of Grafico, drawn with the ite
   plot editor writes the code of each edited plot there (see [`plot_windows`](@ref)). A view
   without a file gets a new one at the first edit.
 - The state `plot` holds a plot that a script gives, which the view draws while it has no file.
-  `databrowser.toml` keeps no such plot, which can hold functions and data, so a script that adds
+  the workspace saves no such plot in `databrowser.toml`, since it can hold functions and data, so a script that adds
   the view adds it again at each start. A view with neither a file nor a plot draws an empty plot,
   for the user to build in the plot editor.
 - The state `limits` holds the limits of each axis, as the state `limits` of a `MakieView` does.
@@ -80,7 +80,7 @@ DataBrowserAPI.kind(::Type{GraficoView}) = :grafico
 # TODO: the title of the figure.
 DataBrowserAPI.label(::GraficoView)::String = "Plot"
 
-# `databrowser.toml` keeps no plot made by `@plot`, which can hold functions and data: the state
+# the workspace saves no plot made by `@plot` in `databrowser.toml`, since it can hold functions and data: the state
 # `file` keeps the path of the code of a plot instead.
 # TODO: splitting a window and undoing a close also go through this saved form, so a plot that a
 # script made and the plot editor never changed is lost there, and after a reopen without the
@@ -99,7 +99,9 @@ const EMPTY_PLOT = Graphic(Grafico.PlotLine[]; header=Grafico.mapping())
 
 What `view` shows: `figure`, the Makie figure of its plot and its items, or `nothing` while items
 are still computing or when no plot draws them. `output` returns at once: it asks the workspace for
-the items that are not computed yet, and gives them in `waiting`. Besides, it gives `plot`, the
+the items that are not computed yet, and gives them in `waiting`. If there is no figure although no
+item is still computing, `message` says why: every item failed, or no plot draws them. Otherwise
+`message` is empty, as it is for a view without items. Besides, `output` gives `plot`, the
 plot that makes the figure, an [`ItemPlot`](@ref) or a plot made by `@plot`; `drawn`, the
 items that the figure draws; `failed`, the items that failed, which it leaves out; `labels`, the
 labels of the plots that fit the items, empty for a `GraficoView`; and `files`, the files of
@@ -133,7 +135,30 @@ function shown(workspace, found, files::Vector{String})
     isempty(found.waiting) || Workspace.processed(workspace, found.waiting)
     ready = isempty(found.waiting) && found.plot !== nothing && (!isempty(found.drawn) || draws_without_items(found.chosen))
     made = ready ? figure(found.plot, workspace, found.drawn) : nothing
-    return (; figure=made, found.plot, found.drawn, found.waiting, found.failed, found.labels, files)
+    message = made === nothing && isempty(found.waiting) ? missing_figure(workspace, found) : ""
+    return (; figure=made, message, found.plot, found.drawn, found.waiting, found.failed, found.labels, files)
+end
+
+# Why a view whose items are all computed has no figure, for `found`, the answer of `fitting`. A view
+# without items, such as one that follows an empty selection, needs no explanation.
+function missing_figure(workspace, found)::String
+    isempty(found.ids) && return ""
+    if isempty(found.drawn)
+        x = first(found.failed)
+        count = length(found.failed)
+        return "$(count == 1 ? "The item" : "All $count items") failed. $(Workspace.label(workspace, x)): $(item_error(workspace, x))"
+    end
+    isempty(found.labels) || return "These items have no plot '$(found.chosen)'. Their plots: $(join(found.labels, ", "))"
+    kinds = join(sort!(unique!(["`$(DataBrowserAPI.kind(T))`" for T in found.types])), ", ")
+    return length(found.types) == 1 ? "The project has no plot for items of the kind $kinds" :
+        "The project has no plot that draws all these items, of the kinds $kinds"
+end
+
+# Why the item `x` failed, in one line. The first line of its error says which call failed, such as
+# `Failed to process a.csv`, the second one why, and the others are the stack trace.
+function item_error(workspace, x)::String
+    lines = split(read(workspace, Workspace.item_address(x) * "/data").message, '\n')
+    return lines[min(2, end)]
 end
 
 # Whether `chosen`, the plot of a view, draws when the view has no items: a plot made by `@plot`
@@ -280,6 +305,7 @@ without cost. It holds `ids` and `chosen`, and:
 - `labels`, the labels of the plots that every type of the items has in common, or none when
   `chosen` is a plot made by `@plot`.
 - `drawn`, the ids of the computed items, which the plot draws, in the order of `ids`.
+- `types`, the types of these items.
 - `failed`, the ids of the items whose latest version failed. The plot leaves them out.
 - `waiting`, the ids of the other items, which are not computed yet. It is empty when the computed
   items have types and no plot draws them.
@@ -301,7 +327,7 @@ function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union
             push!(readiness == Workspace.FAILED ? failed : waiting, x)
         end
     end
-    return (; ids, chosen, drawn, failed, waiting, chosen_plot(Workspace.project(workspace), chosen, types, waiting)...)
+    return (; ids, chosen, drawn, types, failed, waiting, chosen_plot(Workspace.project(workspace), chosen, types, waiting)...)
 end
 
 # The plot that draws items of the types `types`, and the labels of the plots that fit them. A plot

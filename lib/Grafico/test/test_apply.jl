@@ -57,6 +57,23 @@ end
     @test results(plot).g.height ≈ [cbrt(10 * 12 * 15), sqrt(20 * 25)]
 end
 
+@testset "scaled reads any axis and the colour, with the scale of each" begin
+    rows = (x = [1.0, 2.0], a = [1.0, 3.0], b = [10.0, 1000.0])
+    of(plot) = only(results(plot).r.b)
+    @test of(@plot data(rows) * mapping(:x, y = :a, y2 = :b) begin
+        r = apply(scaled(:y2) => mean)
+        Axes(y2 = (; scale = log10))
+    end) ≈ 100
+    @test of(@plot data(rows) * mapping(:x, y = :a, y2 = :b) begin
+        r = apply(:b => mean)
+        Axes(y2 = (; scale = log10))
+    end) ≈ 505
+    @test of(@plot data(rows) * mapping(:x, :a; color = :b) begin
+        r = apply(scaled(:color) => mean)
+        Scales(color = (; scale = log10))
+    end) ≈ 100
+end
+
 @testset "A line reads the value of each row's group in a result" begin
     plot = @plot data(_trees) * mapping(:diameter, :height; marker = binned(:species)) begin
         m = apply(:height => mean)
@@ -215,7 +232,7 @@ end
     @test results(ungrouped).top.max_h == [25.0]
     @test length(_plots(figure(ungrouped), HLines)) == 1
     chained = data(_trees) * mapping(binned(:species), :height) * mapping(x = nothing) * apply(:height => maximum => :max_h)
-    @test Grafico.resolve(chained, nothing, (;)).max_h == [25.0]
+    @test Grafico.resolve(chained, nothing, _ -> (;)).max_h == [25.0]
 end
 
 @testset "apply groups rows in the order of their first rows, and missing is a group of its own" begin

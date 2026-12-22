@@ -197,7 +197,7 @@ same:
 ## Steps
 
 The goal: a workspace of 1 million items reopens in under 1 s (`reopen_open_s` in
-`bench/status.txt`), and its windows can be used in under 2 s (`reopen_usable_s`).
+`bench/status.txt`), and its windows can be used in under 3 s (`reopen_usable_s`).
 
 1. No pass of the bookkeeper holds the interactive thread long enough to delay a window.
 
