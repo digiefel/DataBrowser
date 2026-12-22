@@ -18,6 +18,13 @@ end
     @test figure(data(rows) * mapping(:v, :v; group = :name) * visual(Lines)) isa Figure
 end
 
+@testset "Equal values share a bin, wherever they lie in memory" begin
+    rows = (name = split("oak,oak,pine,pine", ","), x = [1.0, 2.0, 1.0, 2.0], y = [1.0, 2.0, 3.0, 4.0])
+    lines = plots_of(figure(data(rows) * mapping(:x, :y; color = binned(:name)) * visual(Lines)), Lines)
+    @test [length(line[1][]) for line in lines] == [2, 2]
+    @test hash(Grafico.Bin(rows.name[1])) == hash(Grafico.Bin(rows.name[2]))
+end
+
 @testset "Bars stand on the binned argument" begin
     rows = (name = ["a", "b"], v = [1.0, 2.0])
     upright = only(plots_of(figure(data(rows) * mapping(binned(:name), :v) * visual(BarPlot)), BarPlot))
