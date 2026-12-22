@@ -8,8 +8,8 @@ use wgpu_makie_proto::{ColorSource, CoordSpace, PlotPayload, PrimitiveKind, Scal
 /// A plot is drawn this way if it has more points than this number times the pixels of its viewport times
 /// the size of a marker in pixels. The time to draw each marker grows with the number of points. The time
 /// for this way grows with the pixels that the markers fill, and with how far each pixel has to look. On an
-/// M1 Pro, the attractor of the WgpuMakie website takes the same time both ways at 0.040 to 0.046.
-const POINTS_PER_PIXEL: f32 = 0.042;
+/// M1 Pro, the attractor of the WgpuMakie website takes the same time both ways at 0.059 to 0.082.
+const POINTS_PER_PIXEL: f32 = 0.07;
 /// How far a marker may reach from the pixel of its centre. `splat.wgsl` keeps the pixels on both sides in 32 bits.
 const LARGEST_RADIUS: f32 = 15.0;
 /// The pixels along a side of a tile, as in `splat.wgsl`.

@@ -330,10 +330,11 @@ fn distance_past_end(beyond: vec4<f32>, y: vec4<f32>, joined: bool, halfwidth: f
     return max(beyond + halfwidth, y);
 }
 
-// An opaque line covers a part of the four places in a pixel. To keep its edge smooth, it covers as many of
-// them as come nearest to its coverage, and mixes its colour there with what is behind to make up the
-// difference. The other places keep showing what is behind the line, so it leaves no pale gap in another
-// line. Segments that join may both cover a place, because they have the same colour there.
+// An opaque line covers as many of the four places in a pixel as come nearest to its coverage, so its edge
+// looks smooth. The other places keep showing what is behind the line, so it leaves no pale gap in another
+// line. The colour is never mixed with what is behind: then the graphics card would have to draw every
+// hidden layer, which takes more than twice as long for a million points. Segments that join may both cover
+// a place, because they have the same colour there.
 @fragment
 fn fs_opaque(in: VsOut) -> OpaqueOut {
     var color = in.color;
@@ -343,10 +344,10 @@ fn fs_opaque(in: VsOut) -> OpaqueOut {
     let to_right = dpdx(in.quad_sdf);
     let down = dpdy(in.quad_sdf);
     let covered = coverage(in);
-    if (covered < 0.06 || color.a <= 0.0) {
+    if (covered < 0.125 || color.a <= 0.0) {
         discard;
     }
-    let count = clamp(round(4.0 * covered), 1.0, 4.0);
+    let count = round(4.0 * covered);
 
     let x = in.quad_sdf.x + to_right.x * SAMPLES_X + down.x * SAMPLES_Y;
     let y = abs(in.quad_sdf.y + to_right.y * SAMPLES_X + down.y * SAMPLES_Y);
@@ -357,7 +358,7 @@ fn fs_opaque(in: VsOut) -> OpaqueOut {
     let zero = vec4<f32>(0.0);
     let one = vec4<f32>(1.0);
     let rank = select(zero, one, dist.yxxx < dist) + select(zero, one, dist.zzyy < dist) + select(zero, one, dist.wwwz < dist);
-    return OpaqueOut(vec4<f32>(color.rgb, min(1.0, 4.0 * covered / count)), sample_mask(rank < vec4<f32>(count)));
+    return OpaqueOut(vec4<f32>(color.rgb, 1.0), sample_mask(rank < vec4<f32>(count)));
 }
 
 struct OitOut {
