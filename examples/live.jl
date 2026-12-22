@@ -15,13 +15,9 @@ using CSV
 using DataFrames: DataFrame
 using Makie
 
-# The project keeps its views in `databrowser.toml`, in the folder of the active Julia environment.
-# This example uses a temporary folder, so each run starts without views.
-Base.set_active_project(joinpath(mktempdir(), "Project.toml"))
-
-project = define_project("Live"; sources=[joinpath(@__DIR__, "..", "test", "fixtures", "TASE")])
-# The results of this project go to a temporary folder, away from the Julia environment.
-project.values = joinpath(mktempdir(), "values.duckdb")
+# The project saves nothing, so each run starts in the same way.
+project = define_project("Live"; sources=[joinpath(@__DIR__, "..", "test", "fixtures", "TASE")],
+    config=ProjectConfig(save=false))
 register_item!(project, :iv;
     detect=file -> endswith(file.filename, ".csv"),
     read=file -> DataFrame(CSV.File(file.filepath)),
@@ -37,7 +33,7 @@ register_plot!(project, :iv; label="I–V",
         end
     end)
 
-workspace = open_workspace(project; cache=false)
+workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
 files = sort(filter(x -> endswith(x, ".csv"), items(workspace)))
 # The tree shows every item under its groups. The table shows the metadata of every item and selects

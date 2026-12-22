@@ -97,8 +97,8 @@ baseline.
 
 Decisions taken during the audit of September 2026:
 
-- The memory-only cache backend (`MemoryCacheDB`, `AbstractCacheDB`) is removed. With `cache=false`,
-  the workspace keeps its catalog in memory only and writes no `catalog.lmdb`. Granular caching (per computation,
+- The memory-only cache backend (`MemoryCacheDB`, `AbstractCacheDB`) is removed. A project whose
+  config has `save=false` keeps its catalog and its values in a temporary folder. Granular caching (per computation,
   per kind), non-replayable source retention, and disk-budget control are payload *policies* consulted
   by that one backend. Establish recovery/retention requirements during 0.2.2/0.2.6; complete policy
   controls, production streaming, and pipeline inspection can follow. Do not assume every missing
@@ -153,8 +153,8 @@ Decisions taken during the audit of September 2026:
   flush-deadline helper private. Remove unused imports, including the concrete cache backend.
 - [x] Cache owns lifecycle setup: opening initializes or validates identity before starting stores;
   clearing results preserves identity; closing flushes stores and checkpoints the database.
-- [x] Use one DuckDB cache backend: `cache=false` opens a private `":memory:"` database. Persistent
-  and in-memory caches share stage results, metadata, queries, payload storage and invalidation.
+- [x] Use one DuckDB cache backend. Saved projects and projects that save nothing
+  share stage results, metadata, queries, payload storage and invalidation.
 - [x] Replace one source's output through one Cache operation, `replace_source_output!`. Core
   supplies the earlier item ids and the new items; Cache deletes the earlier items with their
   results, stores the new ones and records the expand stage.
@@ -250,7 +250,7 @@ workloads, completed disk writes, cache reads and process memory measurements.
   `RootCollection()` for the top of the tree.
 - [x] Replace the single-reader `status_dirty` flag with `generation(ws)`, a counter every watcher
   can compare, and let `workspace_status(ws)` recompute only when it moved.
-- [x] Each result of `read` and `process` goes to the store that `storage(project, T)` chooses for
+- [x] Each result of `read` and `process` goes to the store that `storage(project, T, folder)` chooses for
   its type, as other computations do. By default they have no store, and stay in memory only while
   something takes them, and a DBRecipes project keeps
   its results in one `DuckDBStore`. The cache file keeps the records of the calls and the metadata
@@ -635,7 +635,7 @@ payload they are given rather than learning special pipeline logic.
 - [x] Share `Computation` definitions between project calls and interactive operations; expose input
   traversal and evaluation of earlier calls through the application API.
 - [x] Share native result storage between project and interactive computations, with
-  `storage(project, T)` choosing caching by result type. Copy cached native values;
+  `storage(project, T, folder)` choosing caching by result type. Copy cached native values;
   replay uncached or evicted results. Use the shared evaluator for interactive inputs.
 - [x] Apply the type-level storage policy to normal materialization and the stage payload paths.
   Store ordinary Julia results as they are; keep values unsupported by the table cache in native
@@ -681,6 +681,7 @@ opens the workspace. Reopening means rerunning the same entry code.
   code or in the file, never in both, so rerunning entry code never undoes changes made in a client.
 - [x] Keep the settings of a project in a `ProjectConfig` at `workspace.config`, saved in
   `databrowser.toml` and shown in the Status window. Its first setting is `cache_memory_limit`.
+- [x] Let the project config say whether the project is saved: `save`.
 - [x] Let the project config say when a `DuckDBStore` writes: `store_write_interval`,
   `store_write_item_limit` and `store_write_memory_limit`.
 - [ ] Show the three write limits in the Status window, as `cache_memory_limit` is.

@@ -34,6 +34,7 @@ end
     struct EmptyProject <: DataBrowserAPI.AbstractProject end
     DataBrowserAPI.project_name(::EmptyProject) = "empty"
     DataBrowserAPI.sources(::EmptyProject) = []
+    DataBrowserAPI.config(::EmptyProject) = DataBrowserAPI.ProjectConfig(save=false)
 
     ## A view whose output waits until the test lets it end.
     Base.@kwdef struct Held <: DataBrowserAPI.AbstractView
@@ -43,7 +44,7 @@ end
     const RELEASED = Base.Event()
     DataBrowserAPI.output(::DataBrowserCore.Workspace.Workspace, ::Held) = (wait(RELEASED); (; count=[1]))
 
-    workspace = open_workspace(EmptyProject(); cache=false)
+    workspace = open_workspace(EmptyProject())
     visualize!(workspace, Held(); id="held")
     server = DataBrowser.serve(workspace)
     ## If the read holds back the others, it ends after this time and its answer comes first.

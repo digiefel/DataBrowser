@@ -28,14 +28,14 @@ using DataBrowserPlots: MakieView, GraficoView
 using CSV
 using DataFrames: DataFrame
 
-project = define_project("Live"; sources=["test/fixtures/TASE"])
+project = define_project("Live"; sources=["test/fixtures/TASE"], config=ProjectConfig(save=false))
 register_item!(project, :iv;
     detect=file -> endswith(file.filename, ".csv"),
     read=file -> DataFrame(CSV.File(file.filepath)),
     label=(data, metadata) -> metadata[:filename],
 )
 
-workspace = open_workspace(project; cache=false)
+workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
 files = sort(filter(endswith(".csv"), items(workspace)))    # the ids of the items read from the files
 ```
@@ -644,13 +644,13 @@ file is in the folder of the Julia environment that is active when the workspace
 - the value written last to `layout`, to each state whose value differs from the declared one,
   and to each output that holds no selection;
 - for each output that holds a selection, the id of the selection;
-- the settings of the project that differ from their defaults.
+- the settings of the project that differ from those that its code gives.
 
 A workspace reads the file when it opens, so it has the same views with the same values as when
-it closed. The catalog of the workspace keeps each selection with its subitems, and the output gets
-back the value that made it. A workspace opened with `cache=false` writes no `catalog.lmdb`, so it saves
-the value of each output in the file, and makes the selections again from it. After a `visualize!` or a `write!`, the workspace writes the file within about a
-second, and it writes the file again when it closes.
+it closed. If the project saves nothing (see [`ProjectConfig`](api.md#Project-config)), the workspace
+reads the file and never writes it. The catalog of the workspace keeps each selection with its subitems, and the output gets
+back the value that made it. After a `visualize!` or a `write!`, the workspace writes the file within
+about a second, and it writes the file again when it closes.
 
 The code decides which views can exist, and the file only gives their settings. A workspace
 rebuilds each view from the name of its type, so the type has to be defined before the workspace

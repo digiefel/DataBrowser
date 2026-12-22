@@ -123,7 +123,7 @@ API.sources(project::BenchProject) = [project.source]
 API.eager(project::BenchProject, ::BenchItem) = project.eager
 # What `process` gives goes to the `DuckDBStore` of the workload that has one; what `read` gives goes
 # to the default store. The 64 MiB of tables of the cache workload fit in memory with their metadata.
-API.storage(project::BenchProject, ::Type{BenchItem{:processed}}) = project.values === nothing ?
+API.storage(project::BenchProject, ::Type{BenchItem{:processed}}, _) = project.values === nothing ?
     MemoryCache() : DuckDBStore(project.values)
 
 function API.read(project::BenchProject, ::PreparedSource, item::BenchSourceItem)

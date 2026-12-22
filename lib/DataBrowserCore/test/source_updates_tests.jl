@@ -76,7 +76,7 @@ API.project_name(::FailingProject) = "failures"
 
 # The status that a client reads at the address `status`, once it tells of a failure.
 function failed_status(project)
-    ws = open_workspace(project; cache=false)
+    ws = open_workspace(project)
     revisions = Channel{Int}(Inf)
     subscription = subscribe(revision -> put!(revisions, revision), ws, "status")
     try
@@ -91,6 +91,8 @@ function failed_status(project)
     end
 end
 
+API.config(::Union{FileProject, TemperatureProject, FailingProject}) = ProjectConfig(save=false)
+
 export API, FileProject, TemperatureProject, FailingProject, FailingSource, failed_status, items_of, reading_is, scan!
 
 end
@@ -101,7 +103,7 @@ end
         write(a, "a 4")
         write(b, "b 9")
         project = FileProject(root)
-        ws = open_workspace(project; cache=false)
+        ws = open_workspace(project)
         # Report the files as they are now, and wait until the workspace has done the work.
         changed() = (scan!(project.source); wait_workspace_idle!(ws; timeout=20))
         try
@@ -129,7 +131,6 @@ end
             @test isempty(workspace_status(ws).errors)
         finally
             close_workspace!(ws)
-            rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
         end
     end
 end
@@ -139,7 +140,7 @@ end
         path = joinpath(root, "sample.dat")
         write(path, "sample -1")
         project = FileProject(root)
-        ws = open_workspace(project; cache=false)
+        ws = open_workspace(project)
         changed() = (scan!(project.source); wait_workspace_idle!(ws; timeout=20))
         try
             wait_workspace_idle!(ws; timeout=20)
@@ -181,7 +182,7 @@ end
         write(a, "sample 4")
         write(b, "sample 9")
         project = FileProject(root)
-        ws = open_workspace(project; cache=false)
+        ws = open_workspace(project)
         try
             wait_workspace_idle!(ws; timeout=20)
             # The tree shows each file in place of the item in conflict.
@@ -209,7 +210,7 @@ end
         write(b, "b 5")
         write(c, "c 4.5")
         project = TemperatureProject(root)
-        ws = open_workspace(project; cache=false)
+        ws = open_workspace(project)
         changed() = (scan!(project.source); wait_workspace_idle!(ws; timeout=20))
         try
             wait_workspace_idle!(ws; timeout=20)

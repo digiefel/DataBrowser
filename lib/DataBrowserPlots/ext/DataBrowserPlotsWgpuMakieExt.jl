@@ -34,7 +34,7 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: subscribe, views, write!
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserCore.Workspace: CODE_CHANGED, current_view, items, label, revision, shows!
+using DataBrowserCore.Workspace: CODE_CHANGED, current_view, items, label, revision, saves, shows!
 using DataBrowserPlots: ItemPlot, MakieView, GraficoView, faithful_code, fitting, item_error, unused_plot_file
 using DataBrowserPlots.Grafico: graphic
 using WgpuMakie: Makie
@@ -436,11 +436,13 @@ function attach_editor!(workspace, window::PlotWindow, screen::WgpuMakie.Screen,
     source === nothing && return
     files = found.files
     Makie.on(source) do plot
-        code = faithful_code(plot)
+        ## A workspace that saves nothing writes no file either.
+        ## TODO: once `workspace.config.save` becomes `true`, save the plots that were edited before.
+        code = saves(workspace) ? faithful_code(plot) : nothing
         if code === nothing
             ## A file would give another plot to a second window or after a reopen, so the
             ## view keeps the plot in memory, in its state `plot`, as before its first edit.
-            @warn "The plot of view '$view' uses values that its code cannot show, such as a table made outside `@plot`: it is kept until the workspace closes, and not saved to a file"
+            saves(workspace) && @warn "The plot of view '$view' uses values that its code cannot show, such as a table made outside `@plot`: it is kept until the workspace closes, and not saved to a file"
             own!(workspace, window) do
                 write!(workspace, "view/$view/state/plot", plot)
                 isempty(files) || write!(workspace, "view/$view/state/file", "")

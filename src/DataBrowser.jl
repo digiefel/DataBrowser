@@ -55,8 +55,8 @@ include("Precompile.jl")
 # The precompile workload serves a workspace, which sets the flag in the saved image.
 __init__() = (CLOSE_AT_EXIT[] = false; nothing)
 
-# The project and its plots
-export define_project, register_item!, register_collection!, register_csv!, register_plot!
+# The project, its settings and its plots
+export define_project, ProjectConfig, register_item!, register_collection!, register_csv!, register_plot!
 # The workspace and the desktop application
 export open_workspace, close_workspace!, open_browser
 # Reading the workspace: `workspace[ids]` gives the items

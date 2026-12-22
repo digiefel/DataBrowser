@@ -98,7 +98,7 @@ end
         write(joinpath(root, "bad.dat"), "x")
         ## A file read as one item, whose id is the id of the file.
         write(joinpath(root, "c.one"), "5")
-        project = define_project("collections"; sources=[DirectorySource(root; name="files")])
+        project = define_project("collections"; sources=[DirectorySource(root; name="files")], config=DataBrowserAPI.ProjectConfig(save=false))
         ## `detect` takes only files: a folder has no field `filename`.
         register_item!(project, :trace; detect=file -> endswith(file.filename, ".dat"),
             read=file -> parse.(Int, split(read(file.filepath, String))),
@@ -111,7 +111,7 @@ end
         register_collection!(project, :device; members=:trace, eager=true,
             process=(data, _) -> [(x=d.x .+ length(data),) for d in data],
             analyze=(data, meta) -> [(count=length(data), rank=count(n -> n[:channel] < m[:channel], meta) + 1) for m in meta])
-        workspace = open_workspace(project; cache=false)
+        workspace = open_workspace(project)
         try
             wait_workspace_idle!(workspace; timeout=60)
             @test read(workspace, "errors").total == 1
@@ -140,7 +140,6 @@ end
             @test all(metadata(entry)[:wafer_count] == 4 for entry in entries)
         finally
             close_workspace!(workspace)
-            rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
         end
     end
 end
@@ -148,21 +147,20 @@ end
 @testitem "items below a level without a registration get the values of the collections above" setup=[RecipeTests] begin
     mktempdir() do root
         write(joinpath(root, "a.dat"), "1 2")
-        project = define_project("unregistered level"; sources=[DirectorySource(root; name="files")])
+        project = define_project("unregistered level"; sources=[DirectorySource(root; name="files")], config=DataBrowserAPI.ProjectConfig(save=false))
         register_item!(project, :trace; read=file -> parse.(Int, split(read(file.filepath, String))),
             expand=(data, _) -> [(data=(x=[n],), metadata=Dict(:channel => n)) for n in data],
             id=(_, meta) -> meta[:channel],
             collection=(_, meta) -> (wafer="W1", device=meta[:filename]), eager=true)
         # Only the level `wafer` has a registration: `device` has none.
         register_collection!(project, :wafer; analyze=(data, _) -> [Dict(:wafer_count => length(data)) for _ in data], eager=true)
-        workspace = open_workspace(project; cache=false)
+        workspace = open_workspace(project)
         try
             wait_workspace_idle!(workspace; timeout=60)
             entries = workspace[["files/a.dat#trace:1", "files/a.dat#trace:2"]]
             @test all(metadata(entry)[:wafer_count] == 2 for entry in entries)
         finally
             close_workspace!(workspace)
-            rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
         end
     end
 end
@@ -222,10 +220,10 @@ end
 @testitem "projects with different names keep their own registrations" setup=[RecipeTests] begin
     mktempdir() do root
         write(joinpath(root, "a.dat"), "1")
-        projects = map(name -> register_item!(define_project(name; sources=[DirectorySource(root; name="files")]), :trace;
+        projects = map(name -> register_item!(define_project(name; sources=[DirectorySource(root; name="files")],
+            config=DataBrowserAPI.ProjectConfig(save=false)), :trace;
             read=_ -> 1, label=(_, _) -> name), ("first", "second"))
-        workspaces = [open_workspace(project; cache=false)
-            for project in projects]
+        workspaces = [open_workspace(project) for project in projects]
         try
             foreach(workspace -> wait_workspace_idle!(workspace; timeout=20), workspaces)
             @test [label(workspace, "files/a.dat") for workspace in workspaces] == ["first", "second"]
@@ -238,9 +236,9 @@ end
 @testitem "the error of a callback says which callback threw, on which item" setup=[RecipeTests] begin
     mktempdir() do root
         write(joinpath(root, "a.dat"), "1")
-        project = register_item!(define_project("failing"; sources=[root]), :pulses;
+        project = register_item!(define_project("failing"; sources=[root], config=DataBrowserAPI.ProjectConfig(save=false)), :pulses;
             read=_ -> 1, expand=(_, _) -> error("found 4 pulses"))
-        workspace = open_workspace(project; cache=false)
+        workspace = open_workspace(project)
         try
             wait_workspace_idle!(workspace; timeout=20)
             message = last(only(workspace_status(workspace).errors))
@@ -254,10 +252,10 @@ end
 @testitem "a tree shows the items that expand makes without a collection" setup=[RecipeTests] begin
     mktempdir() do root
         write(joinpath(root, "a.dat"), "1 2")
-        project = define_project("expanded"; sources=[DirectorySource(root; name="files")])
+        project = define_project("expanded"; sources=[DirectorySource(root; name="files")], config=DataBrowserAPI.ProjectConfig(save=false))
         register_item!(project, :trace; read=file -> parse.(Int, split(read(file.filepath, String))),
             expand=(data, _) -> [(x=[n],) for n in data])
-        workspace = open_workspace(project; cache=false)
+        workspace = open_workspace(project)
         try
             wait_workspace_idle!(workspace; timeout=60)
             visualize!(workspace, TreeView(); id="tree")
@@ -266,7 +264,6 @@ end
             @test Set(read(workspace, "view/tree/output").output.items.id) ⊇ Set(["files/a.dat#trace:1", "files/a.dat#trace:2"])
         finally
             close_workspace!(workspace)
-            rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
         end
     end
 end

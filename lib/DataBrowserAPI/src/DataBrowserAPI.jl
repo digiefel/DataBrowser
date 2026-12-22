@@ -16,6 +16,7 @@ using Dates
 import Base: read
 
 include("project_contract.jl")
+include("project_config.jl")
 include("metadata_types.jl")
 include("source_contract.jl")
 include("item_contract.jl")
@@ -47,6 +48,7 @@ Base.Experimental.@max_methods 1 function watch_source end
 Base.Experimental.@max_methods 1 function open_source end
 
 export AbstractProject,
+    ProjectConfig,
     AbstractDataSource,
     AbstractDataSourceItem,
     AbstractDataItem,

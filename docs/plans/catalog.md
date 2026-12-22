@@ -191,8 +191,8 @@ same:
   only with hashes of the same session.
 - `catalog.lmdb` keeps only what the engine can compute again. Values stay in their stores, and
   priorities, waits and queues are built again at each opening.
-- `cache=false` writes no catalog files. `rebuild=true` starts from an empty catalog and keeps the
-  selection, the tags and the views.
+- A project that saves nothing writes no catalog files in its folder. `rebuild=true` starts from an
+  empty catalog and keeps the selection, the tags and the views.
 
 ## Steps
 

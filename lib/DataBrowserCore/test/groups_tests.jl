@@ -28,7 +28,7 @@ API.id(reading::Reading) = reading.name
 API.data(reading::Reading) = reading.data
 API.metadata(reading::Reading) = reading.metadata
 API.reconstruct(::Type{Reading}, name::AbstractString, data, metadata::Dict) = Reading(String(name), data, metadata)
-API.storage(project::GroupProject, ::Type{Reading}) = DuckDBStore(project.values)
+API.storage(project::GroupProject, ::Type{Reading}, _) = DuckDBStore(project.values)
 
 # A file of several readings is a group that lists them.
 struct ReadingFile <: API.AbstractGroup
@@ -148,7 +148,7 @@ UnstoredProject(root::String) = UnstoredProject(ScannedFolder(root))
 API.sources(project::UnstoredProject) = [project.source]
 API.project_name(::UnstoredProject) = "unstored"
 API.eager(::UnstoredProject, ::ReadingFile) = true
-API.storage(::UnstoredProject, ::Type{Reading}) = nothing
+API.storage(::UnstoredProject, ::Type{Reading}, _) = nothing
 API.read(::UnstoredProject, source::ScannedFolder, file::SourceFile) = API.read(GroupProject("", source), source, file)
 API.process(::UnstoredProject, file::ReadingFile, readings::AbstractVector{Reading}) =
     Total(API.id(file), API.members(file), sum_of(readings))
@@ -161,7 +161,7 @@ end
 API.sources(project::ConflictProject) = [DirectorySource(project.root)]
 API.eager(::ConflictProject, ::API.AbstractDataItem) = true
 API.project_name(::ConflictProject) = "conflicts"
-API.storage(project::ConflictProject, ::Type{Reading}) = DuckDBStore(project.values)
+API.storage(project::ConflictProject, ::Type{Reading}, _) = DuckDBStore(project.values)
 API.read(::ConflictProject, ::DirectorySource, file::SourceFile) =
     Reading(API.id(file), (value=[parse(Float64, read(file.filepath, String))],), Dict{Symbol,Any}())
 API.read(::ConflictProject, source::DirectorySource, folder::SourceDirectory) =
@@ -210,6 +210,9 @@ end
 # A workspace keeps its catalog and its settings in the folder of the active environment. A test
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
+# The projects of these tests save only in a folder that a test made for them.
+API.config(::Union{GroupProject, UnstoredProject, ConflictProject}) =
+    ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 
 export ENVIRONMENT, API, FOLDER_GATE, FOLDER_RUNS, changed, folder_runs_reach, scan!, GROUP_PROCESSES, MEMBER_PROCESSES, READS, ROUNDS, UnstoredProject, W, conflict_workspace, found, in_workspace, share, total, total_scale, whole, write_files
 
@@ -273,7 +276,7 @@ end
     mktempdir() do dir
         write(joinpath(mkpath(joinpath(dir, "files")), "a.dat"), "a 1\nb 2\nc 3\nd 4")
         reads = READS[]
-        ws = open_workspace(UnstoredProject(joinpath(dir, "files")); cache=false)
+        ws = open_workspace(UnstoredProject(joinpath(dir, "files")))
         try
             wait_workspace_idle!(ws; timeout=20)
             @test total(ws, "files/a.dat") == 10

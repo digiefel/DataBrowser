@@ -1858,9 +1858,9 @@ type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? Strin
 # ```
 #
 # The bookkeeper assigns these items, and a read of the output makes the written form from them
-# (see `output`). `catalog.lmdb` keeps them, as it keeps every item that a script assigns. A
-# workspace without that file, as with `cache=false`, keeps the written form in `databrowser.toml`, and makes
-# the items from it when it opens (see `restore_outputs!`).
+# (see `output`). `catalog.lmdb` keeps them, as it keeps every item that a script assigns. When
+# the workspace fails to write that file, it saves the written form in `databrowser.toml` instead, and
+# makes the items from it when it opens (see `restore_outputs!`).
 
 # The selection of each output of `view`, which has the id `x`: the name of the output, the id of
 # its selection, and `type`, what it selects.
@@ -2295,6 +2295,8 @@ function apply_config!(workspace::Workspace)::Nothing
     notify(views.event)
     notify(views.changed)
     wake_bookkeeper!(workspace)
+    ## A change of `save` moves the saved data to another folder.
+    workspace.config.save == saves(workspace) || modify_workspace!(workspace)
     return nothing
 end
 
@@ -2351,9 +2353,9 @@ stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 # The views live in `databrowser.toml`, the file of the settings of the workspace, in the folder of
 # the workspace, next to `tags.txt`. The file has one table for each project, by its name. That
 # table holds the ids of the views in their order, the layout, the settings of the project that
-# differ from their defaults (see `Config.jl`), and one table for each view. The table of a view
-# holds its label, when it has one, and the view as it was declared, with the name of its type and
-# the fields that differ from the defaults of the type. It also holds the value written last to
+# differ from those that its code gives (see `Config.jl`), and one table for each view. The table of
+# a view holds its label, when it has one, and the view as it was declared, with the name of its type
+# and the fields that differ from the defaults of the type. It also holds the value written last to
 # each output, and to each state whose value differs from the declared one. A value that was never
 # written has no key, and neither does a field that holds `nothing`, since TOML has no null. For a
 # project named `wafers`:
@@ -2597,8 +2599,9 @@ function stored(workspace::Workspace, x::AbstractString; selections::Bool=true):
 end
 
 # Write the views of `workspace` and their values to `databrowser.toml`, when one of them changed
-# since the last write. The tables of the other projects in the file stay.
+# since the last write and the workspace saves. The tables of the other projects in the file stay.
 function save(views::Views, workspace::Workspace)::Nothing
+    saves(workspace) || return nothing
     table = @lock views.lock begin
         views.unsaved || return nothing
         views.unsaved = false
@@ -2610,7 +2613,8 @@ function save(views::Views, workspace::Workspace)::Nothing
         table = Dict{String,Any}("order" => [views.order; first.(views.lost)], "views" => entries)
         ## A layout of `nothing`, such as when the last window closed, has no key.
         get(views.values, "layout", nothing) === nothing || (table["layout"] = stored(views.values["layout"]))
-        changed = filter(((name, value),) -> value != settings(ProjectConfig())[name], settings(workspace.config))
+        given = settings(project_call(DataBrowserAPI.config, workspace.project))
+        changed = filter(((name, value),) -> value != given[name], settings(workspace.config))
         isempty(changed) || (table["config"] = changed)
         table
     end

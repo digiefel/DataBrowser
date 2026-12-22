@@ -1,5 +1,5 @@
 """
-    open_workspace(project; rebuild=false, cache=true) -> Workspace
+    open_workspace(project; rebuild=false) -> Workspace
 
 Open `project`, and return its workspace: the project while it is open. The workspace reads the
 source items of each of the project's [`sources`](@ref DataBrowserAPI.sources), and follows their
@@ -8,8 +8,7 @@ changes, until it closes.
 A project has one workspace at a time: `open_workspace` throws when the project is already open, in
 this Julia process or in another one. If Julia crashed, the project opens again as usual.
 
-With `rebuild=true`, empty the cache first. With `cache=false`, keep the cache in memory and discard
-it on close; `catalog.lmdb` stays as it is.
+With `rebuild=true`, empty the cache first.
 
 Close the workspace with [`close_workspace!`](@ref). A workspace that is still open when Julia exits
 is closed then.
@@ -17,8 +16,11 @@ is closed then.
 The project saves what it computes in its catalog, `catalog.lmdb` in its
 [`project_folder`](@ref DataBrowserAPI.project_folder), as it computes, and its next opening reuses
 it. When a source was added since then, only its source items are read. When a source was removed,
-its items leave. So a session that ends in any way, even when Julia is killed, loses only the work of its last
-fraction of a second.
+its items leave. So a session that ends in any way, even when Julia is killed, loses only the work
+of its last fraction of a second.
+
+If the setting `save` of the [`ProjectConfig`](@ref) is `false`, the project saves nothing, and each
+opening computes everything again. Such a project can also be open more than once at a time.
 
 Saved edits to code tracked by Revise, including files loaded with `Revise.includet`, are loaded
 automatically while the workspace is open. The workspace then reads the affected source items
@@ -26,15 +28,17 @@ again, in the background. It processes the affected items again when a window sh
 script reads them, or the project makes them [`eager`](@ref), and computes a computation given to
 `evaluate` again at its next call.
 """
-function open_workspace(project::AbstractProject; rebuild::Bool=false, cache::Bool=true)::Workspace
+function open_workspace(project::AbstractProject; rebuild::Bool=false)::Workspace
     ## The first opening logs a line, so that a script run from a shell shows that it goes on.
     @info "Opening workspace" maxlog=1
     folder = project_folder(project)
-    locked = lock_project(folder, project)
+    config = saved_config(project, folder)
+    saved = saved_folder(config, folder)
+    locked = lock_project(saved, project)
     workspace = try
-        open_sources(opened -> Workspace(project, opened, folder, locked; rebuild, cache), project)
+        open_sources(opened -> Workspace(project, opened, config, folder, saved, locked; rebuild), project)
     catch
-        close(locked)
+        leave_folder(saved, folder, locked)
         rethrow()
     end
     try
@@ -66,43 +70,51 @@ function open_sources(f, project::AbstractProject)
 end
 
 """
-    modify_workspace!(workspace; rebuild=false, cache=nothing)
+    modify_workspace!(workspace; rebuild=false)
 
-Rebuild `workspace` in place, with the sources that its project has now. Omitted `cache` stays as it
-is. `rebuild=true` empties the cache first; it is not a stored setting. The selections and the tags
-stay. If a source does not open, the workspace closes.
+Rebuild `workspace` in place, with the sources that its project has now. `rebuild=true` empties the
+cache first. The selections, the tags and the config stay. When the setting `save` changed, the
+workspace continues in the other folder with the catalog that is there: it computes what that
+catalog lacks, and with `save=true` it also saves the tags and the views. If a source does not open,
+the workspace closes.
 
 A failed rebuild leaves the workspace closed. Changes to project code do not need a rebuild: an open
 workspace notices them (see [`check_code!`](@ref)).
 """
-function modify_workspace!(
-    workspace::Workspace;
-    rebuild::Bool=false,
-    cache::Union{Nothing,Bool}=nothing,
-)::Nothing
+function modify_workspace!(workspace::Workspace; rebuild::Bool=false)::Nothing
     lock(workspace.lifecycle_lock) do
         workspace.closed && error("Cannot modify a closed workspace")
+        config, folder, left, unlocked = workspace.config, workspace.folder, workspace.saved_folder, workspace.locked
+        moves = config.save != saves(workspace)
+        saved = moves ? saved_folder(config, folder) : left
+        ## Another workspace can have the project open in `folder`: this one then stays as it is.
+        locked = try
+            moves ? lock_project(saved, workspace.project) : unlocked
+        catch
+            setfield!(config, :save, !config.save)
+            rethrow()
+        end
         ## Whether the workspace is stopped: it stops only once, since that closes its files.
         stopped = true
         try
             ## The sources close before they open again, since the project may give the same ones.
             stop!(workspace)
             engine = open_sources(workspace.project) do opened
-                EngineState(workspace.project, opened, workspace.folder, workspace.locked; rebuild,
-                    cache=something(cache, workspace.disk_cache))
+                EngineState(workspace.project, opened, config, folder, saved, locked; rebuild)
             end
             assigned = @atomic workspace.catalog.assigned
             ## What a browser keeps of the workspace stays: its lock, its shared state, its views, its
             ## generation. Everything else is in the engine state, which a frame that reads the
             ## workspace finds old or new, whole.
-            setfield!(engine.config, :changed, () -> apply_config!(workspace))
             @atomic workspace.engine = engine
             stopped = false
+            moves && leave_folder(left, folder, unlocked)
+            moves && config.save && save_all(workspace)
             changed!(workspace)
             start!(workspace)
-            ## The items that views and scripts assigned stay, such as selections. Without
-            ## `catalog.lmdb`, only the workspace itself has those that no view selects. The
-            ## bookkeeper assigns them once it has finished opening.
+            ## The items that views and scripts assigned stay, such as selections: the catalog of
+            ## another folder does not have them. The bookkeeper assigns them once it has finished
+            ## opening.
             onbookkeeper(() -> foreach(((x, value),) -> assign!(workspace, x, value), assigned), workspace)
         catch
             workspace.closed = true
@@ -110,10 +122,28 @@ function modify_workspace!(
                 stopped || stop!(workspace)
             catch
             end
-            close(workspace.locked)
+            moves && workspace.saved_folder == left && leave_folder(saved, folder, locked)
+            leave_folder(workspace.saved_folder, folder, workspace.locked)
             rethrow()
         end
     end
+    return nothing
+end
+
+# Unlock the project, and delete `saved`, the folder with its saved data, unless it is `folder`, the
+# folder of the project itself. The files in `saved` are closed already.
+function leave_folder(saved::String, folder::String, locked::IOStream)::Nothing
+    close(locked)
+    saved == folder || rm(saved; recursive=true, force=true)
+    return nothing
+end
+
+# Save what a workspace that saved nothing until now has in memory: its tags and its views.
+function save_all(workspace::Workspace)::Nothing
+    ## A `tags.txt` that could not be read stays as it is.
+    isempty((@atomic workspace.shared).tags_error) && change_tags!(identity, workspace)
+    @lock workspace.views.lock workspace.views.unsaved = true
+    save(workspace.views, workspace)
     return nothing
 end
 
@@ -136,7 +166,7 @@ function close_workspace!(workspace::Workspace)::Nothing
         try
             stop!(workspace)
         finally
-            close(workspace.locked)
+            leave_folder(workspace.saved_folder, workspace.folder, workspace.locked)
         end
         return nothing
     end
@@ -209,21 +239,18 @@ function stop!(workspace::Workspace)::Nothing
         ## A workspace that closes before it finished opening has not read all its values, so the
         ## stores keep every value; its catalog closes all the same, with its stamp.
         opened = workspace.pending_sources === nothing
-        if workspace.cache.persistent
-            ## A session that closes deletes each value that it replaced, so only a session that ended
-            ## in another way, such as a killed Julia, leaves earlier versions of values in the
-            ## stores. After such a session, the
-            ## stores delete those versions now, which takes the time of every value.
-            ## TODO: a session with `cache=false` can leave earlier versions too.
-            catalog, live = workspace.catalog, Dict{Type,Set{UInt64}}()
-            if opened && workspace.catalog_file !== nothing && !workspace.catalog_file.closed
-                for v in eachkey(ItemKey, catalog.values)
-                    catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
-                end
+        ## A session that closes deletes each value that it replaced, so only a session that ended
+        ## in another way, such as a killed Julia, leaves earlier versions of values in the stores.
+        ## After such a session, the stores delete those versions now, which takes the time of every
+        ## value.
+        catalog, live = workspace.catalog, Dict{Type,Set{UInt64}}()
+        if opened && workspace.catalog_file !== nothing && !workspace.catalog_file.closed
+            for v in eachkey(ItemKey, catalog.values)
+                catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
             end
-            close_catalog!(workspace)
-            foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique!(Any[workspace.stores[T] for T in keys(live)]))
         end
+        close_catalog!(workspace)
+        foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique!(Any[workspace.stores[T] for T in keys(live)]))
         close(workspace.stores)
     finally
         ## The sources of a workspace whose opening failed are still in `pending_sources`.

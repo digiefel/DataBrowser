@@ -35,7 +35,7 @@
 #
 # A store keeps each value under its revision. The same revision means the same value, in any
 # workspace and session: workspaces can share a store, and a store can keep its values from one
-# session to the next. `storage(project, T)` chooses the store for values of type `T`: items, or any
+# session to the next. `storage(project, T, folder)` chooses the store for values of type `T`: items, or any
 # other Julia value. By default, a type has no store: its values go to the cache of the workspace,
 # where they stay while something still has to take them (see [`Consumers.jl`](Consumers.md)), and the
 # computation runs again when something needs its value later. A project made with
@@ -43,7 +43,7 @@
 # project can choose another store:
 #
 # ```julia
-# DataBrowserAPI.storage(::MyProject, ::Type{MyFit}) = DuckDBStore(joinpath(@__DIR__, "results.duckdb"))
+# DataBrowserAPI.storage(::MyProject, ::Type{MyFit}, folder) = DuckDBStore(joinpath(folder, "fits.duckdb"))
 # ```
 #
 # When `storage` throws, as when another Julia process has the file of a `DuckDBStore`
@@ -646,11 +646,11 @@ function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
     return @lock stores.lock get!(stores.by_type, type) do
         place = try
             try
-                Base.invokelatest(DataBrowserAPI.storage, stores.project, type)
+                Base.invokelatest(DataBrowserAPI.storage, stores.project, type, stores.folder)
             catch error
                 error isa ProjectCacheSchemaError && stores.cache.operation === :rebuild || rethrow()
                 DataBrowserCache._remove_cache_files!(error.path)
-                Base.invokelatest(DataBrowserAPI.storage, stores.project, type)
+                Base.invokelatest(DataBrowserAPI.storage, stores.project, type, stores.folder)
             end
         catch error
             if error isa ProjectCacheSchemaError

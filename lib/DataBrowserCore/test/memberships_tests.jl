@@ -19,7 +19,7 @@ MembershipProject(values::String, root::String) = MembershipProject(values, Scan
 API.sources(project::MembershipProject) = [project.source]
 API.eager(::MembershipProject, ::API.AbstractDataItem) = true
 API.project_name(::MembershipProject) = "memberships"
-API.storage(project::MembershipProject, ::Type{<:API.AbstractDataItem}) = DuckDBStore(project.values)
+API.storage(project::MembershipProject, ::Type{<:API.AbstractDataItem}, _) = DuckDBStore(project.values)
 
 struct Point <: API.AbstractDataItem
     name::String
