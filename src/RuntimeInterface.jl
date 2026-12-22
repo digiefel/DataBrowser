@@ -39,7 +39,7 @@
 # `part` holds the size of the window, opens the window, and the end of the subscription closes it.
 # DEPRECATED: plot views are the only views with a protocol of their own; they will get an output
 # as every other view has, and the field `window` then goes away. The request `view.add` at `views` adds a view of a
-# type that `viewtypes` lists, or a view as `databrowser.toml` keeps it, and `view.remove` at
+# type that `viewtypes` lists, or a view as saved in `databrowser.toml`, and `view.remove` at
 # `view/<id>` removes the view `id`.
 #
 # An *address* names a value of the workspace, such as `views`, `view/metadata1/output` or
@@ -348,18 +348,22 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
             window = get(message, "window", nothing)
             target = window !== nothing ? DataBrowserPlots.client_window(windows, window) : startswith(address, "repl/") ? repls : workspace
             if op == "read"
-                part = something(get(message, "part", nothing), Dict{String,Any}())
-                ## The fields that name the part are the keyword arguments of `read`.
-                asked = [Symbol(name) => name in ("rows", "range", "fields") ? span(value) : name == "ranges" ? map(span, value) : value
-                    for (name, value) in part]
                 ## A read can wait, for the opening of the workspace, for the writer of `catalog.duckdb` or
                 ## for a computation, so it runs in a task of its own: the messages after it, such as a
                 ## click or a read of `status`, get their answers meanwhile.
-                errormonitor(Threads.@spawn :interactive answered(id) do
+                errormonitor(Threads.@spawn :interactive begin
                     stream = @lock streams_lock isempty(streams) ? IOBuffer() : pop!(streams)
                     try
-                        wire_reply(read(target, address; asked...), stream)
+                        answered(id) do
+                            part = something(get(message, "part", nothing), Dict{String,Any}())
+                            ## The fields that name the part are the keyword arguments of `read`.
+                            asked = [Symbol(name) => name in ("rows", "range", "fields") ? span(value) : name == "ranges" ? map(span, value) : value
+                                for (name, value) in part]
+                            wire_reply(read(target, address; asked...), stream)
+                        end
                     finally
+                        ## `answered` has copied the bytes of the buffer into the answer, so another read
+                        ## can take it.
                         @lock streams_lock push!(streams, stream)
                     end
                 end)
@@ -399,8 +403,8 @@ end
 
 # Add a view, as `visualize!` adds it, or remove one. `view.add` at `views` makes the view type named
 # `type`, which `viewtypes` lists, as `linked` makes it with the selection whose id is `selection`,
-# or the view `view` as `databrowser.toml` keeps it, under the id `id`, which the client chooses;
-# with `replace` true, it replaces the view with that id. It gives the id of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as `databrowser.toml` kept it.
+# or the view `view` as saved in `databrowser.toml`, under the id `id`, which the client chooses;
+# with `replace` true, it replaces the view with that id. It gives the id of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as it was saved in `databrowser.toml`.
 # `viewtype.describe` at `viewtypes` adds the view type that a client describes, as `describe_view!`
 # adds it, with `type`, its name, `kind`, which is the name when not given, and `state`, the starting
 # value of each state by its name.

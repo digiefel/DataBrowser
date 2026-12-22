@@ -38,6 +38,9 @@
 # Each worker also has a lowest priority that it accepts: `INTERACTIVE` for the first worker, 1 for
 # the others. The first worker runs on Julia's interactive thread, with the bookkeeper, where no
 # background call runs, so what a person selects starts at once, whatever background calls run.
+# However, Julia compiles a function at its first call, which can take seconds, and the interactive
+# thread also answers the windows. So the first worker makes the first call of each function on the
+# threads for project code (see `do_job!`), and waits for it while the interactive thread goes on.
 #
 # The other workers run background calls on the threads for project code, `WORKERS_PER_THREAD` for
 # each thread. Julia never interrupts a task, so a worker gets a thread only when a call on it waits
@@ -274,7 +277,7 @@ end
 # A worker that accepts jobs of the priority `lowest` or a higher one, with empty queues.
 new_worker(lowest::UInt8)::Worker =
     Worker(lowest, 0, Ring{Job}(2DEPTH, NO_JOB), Ring{Done}(4DEPTH, NO_DONE), Ring{Out}(OUTS, NO_OUT),
-        Base.Event(true), false, false, 0, 0, NO_JOB, no_claims(2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing)
+        Base.Event(true), false, false, 0, 0, NO_JOB, no_claims(2DEPTH), 0, Tuple{Int,Job}[], Out[], nothing, Set{Tuple{Int,Vector{Any}}}())
 
 # Wake a task that sleeps, or that is about to: the fence orders the push of a job before the read
 # of `sleeping`, as the sleeping task orders the write of `sleeping` before its last look.
@@ -306,6 +309,9 @@ function work!(workspace::Workspace, worker::Worker)::Nothing
         ## The other tasks of the default threads, such as `answer!` and the task that draws a
         ## plot, run between two jobs, every 10 ms at most.
         time_ns() - yielded >= 10_000_000 && (yield(); yielded = time_ns())
+        ## A first call that a person waits for gets a thread before the next background job.
+        first_call = @atomic workspace.first_call
+        first_call === nothing || worker.lowest == INTERACTIVE || wait(first_call)
         (@atomic worker.stop) && return nothing
         if isempty(worker.jobs)
             job = steal!(workspace, worker)
@@ -404,7 +410,42 @@ end
 # Run the job of the worker and give its end back to the bookkeeper, in the queue `done` of the
 # worker: the slot, or 0 when the queue is full. The `Done` is pushed here, since a `Done` that
 # `invokelatest` returned would be allocated on the heap.
-run!(workspace::Workspace, worker::Worker)::Int = trypush!(worker.done, run_job!(workspace, worker, worker.job))
+run!(workspace::Workspace, worker::Worker)::Int = trypush!(worker.done, do_job!(workspace, worker, worker.job))
+
+"""
+    do_job!(workspace, worker, job) -> Done
+
+Run `job` for `worker` with [`run_job!`](@ref). When the interactive thread would call a function
+for the first time with arguments of these types, or for the first time since the code changed, a task
+of the threads for project code makes the call, since Julia compiles the function then. The worker waits for
+that task, and the interactive thread answers the windows meanwhile. The background workers start no
+job until the task has started, so it gets the first thread on which a background call ends.
+"""
+function do_job!(workspace::Workspace, worker::Worker, job::Job)::Done
+    Threads.threadpool() === :interactive || return run_job!(workspace, worker, job)
+    call = (@atomic(workspace.code_changes), call_types(job.kind == REMAKE ? job.f.job : job))
+    call in worker.called && return run_job!(workspace, worker, job)
+    push!(worker.called, call)
+    started = Base.Event()
+    @atomic workspace.first_call = started
+    return fetch(Threads.@spawn :default begin
+        @atomic workspace.first_call = nothing
+        notify(started)
+        task_local_storage(:databrowser_worker, (workspace, worker))
+        run_job!(workspace, worker, job)
+    end)::Done
+end
+
+# What Julia compiles the function of `job` for: the function, the types of its arguments, and the
+# types of the values that it gave last. One `read` of a project can call another function for each
+# kind of file, and only the types of its values tell these files apart.
+function call_types(job::Job)::Vector{Any}
+    found = Any[typeof(job.f)]
+    add!(x) = x isa Stored ? append!(found, (first(part) for part in x.parts)) : push!(found, typeof(x))
+    foreach(n -> add!(job.arguments[n]), 1:job.arguments.count)
+    job.previous === nothing || add!(job.previous)
+    return unique!(found)
+end
 
 """
     run_job!(workspace, worker, job) -> Done
@@ -487,8 +528,7 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
                 "", NO_PARENTINDICES
             end : ("", NO_PARENTINDICES)
             out = Out(x, value_id, String(label(workspace.project, x)), listed, distinct_ids(groups(x)), shared,
-                metadata_dict(metadata(x))::Dict{Symbol,Any}, eager(workspace.project, x)::Bool, within, indices)
-            DataBrowserCache.check_metadata(out.metadata)
+                SavedMetadata(metadata_dict(metadata(x))), eager(workspace.project, x)::Bool, within, indices)
             ## The value goes to its store before the bookkeeper learns of it, so every job that
             ## takes it reads it there.
             if writes && (!same || x isa AbstractGroup || described_otherwise(get(last_versions, value_id, nothing), out))
@@ -525,7 +565,7 @@ values_of_output(job::Job, @nospecialize(output)) =
 # that `out` describes, or there is no last version.
 described_otherwise(::Nothing, ::Out)::Bool = true
 described_otherwise(last::AbstractDataItem, out::Out)::Bool =
-    !isequal(metadata_dict(metadata(last)), out.metadata) || !isequal(distinct_ids(groups(last)), out.groups)
+    !isequal(SavedMetadata(metadata_dict(metadata(last))), out.metadata) || !isequal(distinct_ids(groups(last)), out.groups)
 
 # Write `value` to the store of its type under `revision`. Return the errors when the store refuses
 # it, as a `DuckDBStore` refuses metadata that it cannot save.
@@ -648,6 +688,7 @@ that deletes them from their stores, and publish a version when something change
 """
 function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     catalog, reports = workspace.catalog, Any[]
+    @atomic workspace.items.passes += 1
     busy = false
     if !isempty(workspace.inbox)
         functions = @lock workspace.inbox_lock (found = copy(workspace.inbox); empty!(workspace.inbox); found)
@@ -927,7 +968,8 @@ function needed_values(workspace::Workspace)::Set{UInt64}
     return needed
 end
 
-# Count one more pass of the bookkeeper, idle or not, for `wait_workspace_idle!`.
+# At the end of a pass of the bookkeeper: when it found no work and none is left, keep its number for
+# `wait_workspace_idle!`.
 function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     items = workspace.items
     quiet = !busy && workspace.running == 0 && isempty(workspace.catalog.queue) && isempty(workspace.forgotten) &&
@@ -936,8 +978,7 @@ function record_pass!(workspace::Workspace, busy::Bool)::Nothing
     ## Without a reader that waits, a pass takes no lock.
     (quiet || busy) || return nothing
     @lock items.lock begin
-        items.passes += 1
-        quiet && (items.idle = items.passes)
+        quiet && (items.idle = @atomic items.passes)
         notify(items.published)
     end
     return nothing

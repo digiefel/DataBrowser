@@ -7,6 +7,7 @@
 // action of a user waits. With `again`, a generated project keeps the catalog of the last run.
 // `PROBE_FLAGS` gives Julia more flags, such as `--trace-compile=<file> --trace-compile-timing`,
 // `PROBE_PROJECT` gives another environment for the host, `PROBE_PROFILE=0` turns its samples off, and
+// `PROBE_ALLOCS=0.0002` records that share of the allocations in place of the samples, and
 // `PROBE_WINDOWS=0` leaves out the windows, so that only `status` is read.
 import { spawn, execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'

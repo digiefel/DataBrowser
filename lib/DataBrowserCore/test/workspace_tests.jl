@@ -458,6 +458,7 @@ end
             ws = W.open_workspace(project)
             try
                 # No wait: a script that starts right after `open_workspace` finds every item.
+                @test repr(ws) == "Workspace(open at once, 5 items)"
                 @test sort(W.items(ws)) == ["1", "2", "3", "engine", "source"]
                 @test W.label(ws, "2") == "2" && W.metadata(ws, "2")[:total] == 6
                 @test length(found(ws, "total = 6")) == 3

@@ -189,7 +189,7 @@ function write_statement!(io::IO, names::Vector{Any}, untracked::Vector{String},
         callee = isempty(x.args) ? nothing : x.args[1]
         if x.head === :call && callee isa GlobalRef && haskey(DYNAMIC, callee) &&
                 !(callee.name === :getglobal && length(x.args) == 3 && literal(x.args[3]))
-            push!(untracked, "calls $(DYNAMIC[callee])")
+            push!(untracked, "it calls `$(DYNAMIC[callee])`")
         end
         ## `Module.name` lowers to `getproperty(Module, :name)`: it refers to `Module.name`.
         if x.head === :call && length(x.args) == 3 && x.args[1] == GlobalRef(Base, :getproperty) &&
@@ -499,7 +499,7 @@ function visit!(walk::Walk, @nospecialize(x))::Nothing
         if !(value isa Union{Function,Type,Module}) && changeable(owner)
             ## TODO: a global that is reassigned, or constant data that is changed in place, changes
             ## no method, so the revision shows it only after the next method definition.
-            isconst(owner, x.name) || push!(walk.untracked, "reads the global $(owner).$(x.name)")
+            isconst(owner, x.name) || push!(walk.untracked, "it reads the variable $(owner).$(x.name), which is not `const`")
             push!(walk.parts, "$(owner).$(x.name)" => value_hash(walk, value))
         else
             follow!(walk, value)

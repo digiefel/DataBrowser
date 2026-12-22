@@ -51,7 +51,7 @@ A view of kind `:grafico`: a plot made by `@plot` of Grafico, drawn with the ite
   plot editor writes the code of each edited plot there (see [`plot_windows`](@ref)). A view
   without a file gets a new one at the first edit.
 - The state `plot` holds a plot that a script gives, which the view draws while it has no file.
-  `databrowser.toml` keeps no such plot, which can hold functions and data, so a script that adds
+  the workspace saves no such plot in `databrowser.toml`, since it can hold functions and data, so a script that adds
   the view adds it again at each start. A view with neither a file nor a plot draws an empty plot,
   for the user to build in the plot editor.
 - The state `limits` holds the limits of each axis, as the state `limits` of a `MakieView` does.
@@ -80,7 +80,7 @@ DataBrowserAPI.kind(::Type{GraficoView}) = :grafico
 # TODO: the title of the figure.
 DataBrowserAPI.label(::GraficoView)::String = "Plot"
 
-# `databrowser.toml` keeps no plot made by `@plot`, which can hold functions and data: the state
+# the workspace saves no plot made by `@plot` in `databrowser.toml`, since it can hold functions and data: the state
 # `file` keeps the path of the code of a plot instead.
 # TODO: splitting a window and undoing a close also go through this saved form, so a plot that a
 # script made and the plot editor never changed is lost there, and after a reopen without the

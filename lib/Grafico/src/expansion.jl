@@ -277,9 +277,10 @@ function positions_named(@nospecialize(expression))
     positional, named = call_arguments(expression)
     number(name) = (found = match(r"^y(\d*)$", String(name))) === nothing ? nothing : isempty(found[1]) ? 1 : parse(Int, found[1])
     ys = sort([(number(name), value) for (name, value) in named if number(name) !== nothing]; by = first)
-    rest = [Expr(:kw, name, dimension_selector(value)) for (name, value) in named if number(name) === nothing]
     several = length(ys) > 1 || length(ys) == 1 && ys[1][1] > 1
-    several || return Expr(:call, :mapping, Expr(:parameters, rest..., (Expr(:kw, name, value) for (name, value) in named if number(name) !== nothing)...), positional...)
+    ## With one y, the roles keep their order, so that the code of a plot gives the same plot again.
+    several || return Expr(:call, :mapping, Expr(:parameters, (Expr(:kw, name, number(name) === nothing ? dimension_selector(value) : value) for (name, value) in named)...), positional...)
+    rest = [Expr(:kw, name, dimension_selector(value)) for (name, value) in named if number(name) === nothing]
     allunique(first.(ys)) || error("`mapping` has the same y twice, such as y and y1")
     values = last.(ys)
     if length(positional) >= 2
@@ -568,7 +569,7 @@ function resolve(plot::Graphic, input)
         results[name] = resolve(inherited(plot, line), input, results, axes)
     end
     lines = [line.layers isa InputLine ?
-        PlotLine(resolve(inherited(plot, line.layers), input, results, axes; header=plot.header), shared_roles(plot, line.layers), line.drawn,
+        PlotLine(resolve(complete(inherited(plot, line.layers)), input, results, axes; header=plot.header), shared_roles(plot, line.layers), line.drawn,
             line.layers.result) : line
         for line in plot.lines]
     rows = IdDict{Any,Any}()
@@ -619,6 +620,25 @@ end
 # named roles add to the header's. A line that reads a named result takes nothing from the header.
 inherited(plot::Graphic, line::InputLine) = line.result !== nothing || plot.header === nothing ? line :
     InputLine(inherit(plot.header, line.layer), nothing, line.yroles)
+
+# The line with an empty layer in place of each layer that lacks arguments, so that it draws nothing.
+# In the plot editor, the user maps the arguments one by one: `visual(Lines)` under `mapping(x = :a)`
+# waits for y, and under `mapping(color = :a)` for y or for x and y.
+complete(line::InputLine) = line.result === nothing ? InputLine(complete(line.layer), nothing, line.yroles) : line
+complete(layer::Layer) = lacks_arguments(layer) ? Layer() : layer
+complete(layers::Layers) = Layers(map(complete, layers.layers))
+complete(layer) = layer
+
+# Whether a layer gives its arguments by name, and none of the forms of its plot type is complete yet.
+function lacks_arguments(layer::Layer)::Bool
+    visuals = steps(layer.transformation)
+    all(step -> step isa Visual, visuals) || return false
+    isempty(layer.positional) && all(v -> isempty(v.arguments), visuals) || return false
+    plottype = drawn_plottype(layer)
+    forms = plottype === nothing ? POINT_SIGNATURES : signatures(plottype)
+    given = [name for name in union(keys(layer.named), (keys(v.fixed) for v in visuals)...) if name in _names(forms)]
+    return forms !== nothing && !any(form -> issetequal(form, given), forms) && any(form -> issubset(given, form), forms)
+end
 
 # The named roles of the header of `plot` that `line` takes: those its own mapping does not set.
 function shared_roles(plot::Graphic, line::InputLine)::Vector{Symbol}

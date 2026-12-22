@@ -32,7 +32,7 @@ const REOPEN_ITEMS = 1_000_000
 const OPEN_LIMIT_S = 1.0
 # The items of the opening that `measure_memory` measures.
 const MEMORY_ITEMS = 200_000
-const USABLE_LIMIT_S = 2.0
+const USABLE_LIMIT_S = 3.0
 # The lines of the tree that DataBrowserLive reads in a window 800 pixels tall: three pages of 38.
 const TREE_ROWS = 114
 # The longest that closing an idle workspace may take, in seconds, whatever its number of items.

@@ -62,6 +62,12 @@ end
             @test occursin("left", string(answers[3]))
             notify(RELEASED)
             @test first(next()) == 1
+            ## A read with a range that is no list gets an error, and the connection stays open.
+            send(Dict("op" => "read", "id" => 4, "address" => "views", "part" => Dict("range" => 5)))
+            id, reply = next()
+            @test id == 4 && reply["op"] == "error"
+            send(Dict("op" => "read", "id" => 5, "address" => "layout"))
+            @test first(next()) == 5
         end
     finally
         close(release)

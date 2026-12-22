@@ -399,11 +399,15 @@ function _update_native_layout!(layout, specification, reusable, current)
             same = [entries for (content, entries) in drawn if isequal(content, hook.content)]
             length(same) == 1 && (child_spec.kwargs[:entrygroups] = only(same))
         end
-        _drop_plots_of_other_arguments!(specification, current)
         Makie.update_gridlayout!(layout, specification, reusable, current)
-        for ((_, _, child_spec), (block, _)) in current
+        for ((_, _, child_spec), (block, plots)) in current
             child_spec isa Makie.BlockSpec || continue
             (block isa Axis || block isa Axis3) || continue
+            ## Makie has just drawn the plots of a new axis, and `_AxisPlots` draws each change of them.
+            if !any(((_, f),) -> f isa _AxisPlots, plots.listeners)
+                empty!(plots.listeners)
+                Makie.on(_AxisPlots(block.scene, [spec => plot for (spec, plot) in zip(plots[], block.scene.plots)]), block.scene, plots)
+            end
             # Makie sets the limits before it swaps the plots, and does not fit the axis to the new
             # plots: without this, the end of a morph keeps the limits of the plots before it.
             # TODO: this also undoes a zoom by the reader whenever the figure changes.
@@ -422,27 +426,37 @@ function _update_native_layout!(layout, specification, reusable, current)
     end
 end
 
-# Makie draws a new plot spec in a drawn plot of the same type, and fails when the number of its
-# arguments differs, as when the plot editor adds y to a `Scatter` of x alone: `update_plot!` in
-# Makie's specapi.jl reads the argument of the old spec at each place of the new one (Makie 0.24).
-# The axis whose plots change their number of arguments drops its plots, so it draws them anew.
-function _drop_plots_of_other_arguments!(specification::Makie.GridLayoutSpec, current)
-    new = Tuple{Symbol,Int}[]
-    _foreach_plot_spec(plot -> push!(new, (plot.type, length(plot.args))), specification)
-    for (_, (_, plots)) in current
-        plots isa Makie.Observable{Vector{Makie.PlotSpec}} || continue
-        other(old) = any(((type, count),) -> type === old.type && count != length(old.args), new)
-        any(other, plots[]) && (plots[] = Makie.PlotSpec[])
-    end
+# Draws the plot specs of an axis, in place of the code of Makie that does so. `drawn` holds each spec
+# that the axis shows next to its plot in `scene`. A drawn plot takes a new spec if both have the same
+# attributes and arguments, with values of the same types, and any other spec gets a new plot: Makie
+# fixes the types when it draws a plot, so a line with one color fails to take one color for each point
+# (Makie 0.24). The plots of `scene` stay in the order of the specs, which the hooks of the axis need.
+struct _AxisPlots <: Function
+    scene::Makie.Scene
+    drawn::Vector{Pair{Makie.PlotSpec,Makie.Plot}}
 end
-_drop_plots_of_other_arguments!(_, _) = nothing
-
-# Calls `f(plot)` for each plot spec in the axes of `grid` and of the grids inside it.
-function _foreach_plot_spec(f, grid::Makie.GridLayoutSpec)
-    for (_, child) in grid.content
-        child isa Makie.GridLayoutSpec && _foreach_plot_spec(f, child)
-        child isa Makie.BlockSpec && foreach(f, child.plots)
+function ((; scene, drawn)::_AxisPlots)(specs)
+    left = copy(drawn)
+    empty!(drawn)
+    for spec in specs
+        ## Makie counts at least 1 for each attribute or argument that only one of the two specs has, 100
+        ## for a value of another type, and less than 1 for all other changes together.
+        scores = [old.type === spec.type ? Makie.distance_score(old, spec, nothing; maxscore = 1) : Inf for (old, _) in left]
+        if any(<(1), scores)
+            old, plot = popat!(left, argmin(scores))
+            Makie.update_plot!(plot, old, spec)
+        else
+            plot = Makie.to_plot_object(spec)
+            Makie.connect_plot!(scene, plot)
+            push!(scene.plots, plot)
+            Makie.push_without_add!(scene, plot)
+        end
+        push!(drawn, spec => plot)
     end
+    foreach(((_, plot),) -> delete!(scene, plot), left)
+    plots = map(last, drawn)
+    scene.plots[:] = [plots; filter(∉(plots), scene.plots)]
+    return nothing
 end
 
 # Calls `f(spec, hook)` for each legend of `grid` and of the grids inside it.
