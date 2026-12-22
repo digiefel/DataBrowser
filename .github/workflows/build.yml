@@ -1,6 +1,7 @@
 # Build the desktop client DataBrowserLive for each platform: the program DataBrowserLive, compiled
-# with `juliac --trim`, in `bin`, and the page that its windows load, in `page`. Publish them as a
-# release when the version in Project.toml has no tag yet. A push that raises the version starts the run:
+# with `juliac --trim`, in `bin`, the page that its windows load, in `page`, and the licenses of the
+# software in both, in `licenses`. Publish them as a release when the version in Project.toml has no
+# tag yet. A push that raises the version starts the run:
 #
 #     version 0.1.1 in Project.toml ──▶ build for each platform ──▶ commit Artifacts.toml
 #                                                                 ──▶ tag v0.1.1 on that commit
@@ -39,8 +40,22 @@ jobs:
             echo "new=true" >> "$GITHUB_OUTPUT"
           fi
 
-  build:
+  # The licenses of the web viewer of WgpuMakie, which the page contains. `licenses.jl` collects the rest.
+  licenses:
     needs: version
+    if: needs.version.outputs.new == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo install cargo-about --version 0.9.3 --features cli --locked
+      - run: sh lib/WgpuMakie/crates/licenses.sh licenses
+      - uses: actions/upload-artifact@v7
+        with:
+          name: licenses
+          path: licenses
+
+  build:
+    needs: [version, licenses]
     if: needs.version.outputs.new == 'true'
     strategy:
       matrix:
@@ -74,6 +89,10 @@ jobs:
         working-directory: lib/WgpuMakie
       - run: npm run build
         working-directory: lib/DataBrowserLive/web
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
+          path: licenses
       - name: Compile the program with juliac --trim=safe
         run: |
           julia --startup-file=no --project=lib/DataBrowserLive -e 'using Pkg; Pkg.instantiate()'
@@ -82,6 +101,8 @@ jobs:
             --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle bundle lib/DataBrowserLive
       - run: |
           cp -r lib/DataBrowserLive/web/dist bundle/page
+          julia --startup-file=no --project=lib/DataBrowserLive lib/DataBrowserLive/licenses.jl bundle
+          cp -r licenses bundle/licenses/WgpuMakie
           tar -czf databrowser-live-${{ matrix.platform }}.tar.gz -C bundle .
       - uses: actions/upload-artifact@v7
         with:
@@ -98,6 +119,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: files
+          pattern: DataBrowserLive-*
           merge-multiple: true
       - uses: julia-actions/setup-julia@v3
         with:
