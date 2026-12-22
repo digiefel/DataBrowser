@@ -1,5 +1,6 @@
 // The working pieces of the page. Each function gets the element that it fills, and knows nothing of the rest of the page.
 // The text around a piece is in index.html.
+import { frame } from './frame.js'
 import { link } from './links.js'
 import { makePlot } from './plots.js'
 import { PER_DAY, N, flatten, smooth } from './project.js'
@@ -16,7 +17,7 @@ export const seen = (el, f, margin = '300px') =>
     { rootMargin: margin }
   ).observe(el)
 
-const still = matchMedia('(prefers-reduced-motion: reduce)')
+export const still = matchMedia('(prefers-reduced-motion: reduce)')
 const wait = ms => new Promise(done => setTimeout(done, ms))
 
 /* ---------- The script with two values that the visitor changes, and the stars that DataBrowser runs it on ---------- */
@@ -305,8 +306,9 @@ const TRANSIT = `<!doctype html>
   })
 
   // Move the planet: a day of its orbit takes one second.
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches
   requestAnimationFrame(function move(time) {
-    const angle = 2 * Math.PI * time / 1000 / period
+    const angle = 2 * Math.PI * (still ? 0.1 : time / 1000 / period)
     planet.setAttribute('cx', 2.6 * Math.sin(angle))
     planet.setAttribute('cy', 0.4 * Math.cos(angle))
     planet.parentNode.append(Math.cos(angle) > 0 ? planet : star)   // the last one is in front
@@ -314,33 +316,24 @@ const TRANSIT = `<!doctype html>
   })
 </script>
 `
-// What DataBrowserLive gives to such a page: the selection of the list, and the metadata of the star. A message to the frame selects
-// another star.
-const chosen = ({ name, period, radius }) => ({ id: `stars/${name}.csv`, metadata: { period, radius } })
-const bridge = (star, frozen) => `<script>{
-  let star = ${JSON.stringify(star)}
-  const followers = new Set()
-  self.databrowser = { view: { id: 'transit', state: {} },
-    read: async address => address === 'view/tree/selection' ? { kind: 'array', values: [star.id] }
-      : { kind: 'structure', fields: Object.entries(star.metadata).map(([name, value]) => ({ name, value })) },
-    subscribe(address, f) { followers.add(f); queueMicrotask(f); return () => followers.delete(f) },
-    write() {}, request: async () => {} }
-  addEventListener('message', e => { star = e.data; for (const f of [...followers]) f() })
-  ${frozen ? 'const once = requestAnimationFrame.bind(self); let n = 0; self.requestAnimationFrame = f => n++ < 2 ? once(() => f(380)) : 0' : ''}
-}<\/script>`
+// The values that this page reads, for one star.
+const chosen = ({ name, period, radius }) => {
+  const id = `stars/${name}.csv`
+  return {
+    'view/tree/selection': { values: [id] },
+    [`item/${encodeURIComponent(id)}/metadata`]: { fields: Object.entries({ period, radius }).map(([name, value]) => ({ name, value })) }
+  }
+}
 /** Show the page `TRANSIT` in `el`, and return a function that selects a star for it. */
 function transit(el, star) {
-  let frame
+  let page
   seen(el, () => {
-    frame = document.createElement('iframe')
-    frame.sandbox.add('allow-scripts')
-    frame.title = 'The planet that passes in front of the selected star'
-    frame.srcdoc = bridge(chosen(star), still.matches) + TRANSIT
-    el.append(frame)
+    page = frame(TRANSIT, 'The planet that passes in front of the selected star', chosen(star))
+    el.append(page.view)
   })
   return next => {
     star = next
-    frame?.contentWindow.postMessage(chosen(star), '*')
+    page?.send(chosen(star))
   }
 }
 
