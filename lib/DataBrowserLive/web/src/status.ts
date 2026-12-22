@@ -37,6 +37,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
   panel.innerHTML = `
     <header>Status<button class="close" title="Close · Escape">×</button></header>
     <div class="status-body">
+      <p class="status-failure failed" hidden></p>
       <section class="status-activity"></section>
       <h3>By type</h3>
       <table class="status-types"><thead><tr><th>Type</th><th>Read</th><th>Processed</th><th>Failed</th><th>Time/item</th></tr></thead><tbody></tbody></table>
@@ -76,6 +77,10 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     const now = performance.now()
     samples.push({ time: now, read: status.read, completed: status.completed })
     while (samples.length > 2 && samples[1].time < now - RATE_WINDOW) samples.shift()
+    // Why a source, `tags.txt` or the engine failed, which the list of errors does not show.
+    const failure = $('.status-failure')
+    failure.hidden = status.level !== 'error' || status.label === 'Errors'
+    failure.textContent = status.detail
     $('.status-activity').innerHTML =
       line('Finding', status.sources, 0, status.finding ? 'found' : 'done') +
       line('Reading', status.read, status.sources, status.read < status.sources ? rate('read') : '') +

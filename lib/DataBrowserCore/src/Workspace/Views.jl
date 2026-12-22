@@ -861,6 +861,19 @@ function tell!(views::Views, workspace::Workspace)::Nothing
     end
 end
 
+# Tell the subscribers of `status` that the workspace failed to open, until it closes. The other
+# addresses have no value then.
+function tell_status!(views::Views, workspace::Workspace)::Nothing
+    while !(@atomic views.closed)
+        @lock views.lock begin
+            views.revisions["status"] = generation(workspace)
+            call_subscribers!(views)
+        end
+        wait(views.event)
+    end
+    return nothing
+end
+
 # The items that changed since the last pass, with a version of the table `items` that shows the
 # changes: the items that `publish!` gave, and those whose tags changed.
 function changed_items!(told::Told, workspace::Workspace)
@@ -1463,11 +1476,11 @@ read_address(workspace::Workspace, ::Val{:config}; columns=nothing, asked...) =
 function read_address(workspace::Workspace, ::Val{:status}; columns=nothing, asked...)
     ## The errors are counted, not listed: the address `errors` lists them.
     version = @atomic workspace.items.version
-    _, label, _, busy, _ = activity(workspace, version.counts, !isempty(version.errors))
+    level, label, detail, busy, _ = activity(workspace, version.counts, !isempty(version.errors))
     completed, total, _ = work_counts(workspace)
     ## The counts of the source items found and read, of the items, and of the calls done and
     ## asked for; the workers, and those with a job now.
-    return part(JSON.json((; label, busy, finding=!sources_listed(workspace),
+    return part(JSON.json((; level, label, detail, busy, finding=!sources_listed(workspace),
         version.counts.sources, version.counts.read, version.counts.items, completed, total,
         errors=length(version.errors), workers=length(workspace.workers),
         working=count(worker -> (@atomic worker.started) != 0, workspace.workers), heap=Base.gc_live_bytes(),
