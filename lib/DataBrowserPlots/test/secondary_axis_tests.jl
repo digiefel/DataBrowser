@@ -2,7 +2,7 @@
 
 using Test, DataBrowserPlots, Grafico, Makie
 
-export Axes, Axis, Legend, Lines, Scatter, Theme, @invisible, @plot, content, data, dims, figure, left, mapping, plots, right, scale, visual, widths, xlims!
+export Axes, Axis, Legend, Lines, Scatter, Theme, @invisible, @plot, content, data, dims, figure, left, mapping, plots, right, scale, visual, widths, xlims!, ydims
 
 end
 
@@ -31,31 +31,34 @@ end
     @test sort([entry.label[] for (_, entries) in legend.entrygroups[] for entry in entries]) == ["I", "V"]
 end
 
-@testitem "every defined yN inherits unspecified y settings" setup=[SecondaryAxisTests] begin
+@testitem "each axis takes the settings of its own name" setup=[SecondaryAxisTests] begin
     p = @plot data((x=[1.,2.,3.], v=[1.,2.,3.], i=[10.,100.,1000.])) * mapping(; x=:x, y=:v, y7=:i) begin
         visual(Lines)
-        Axes(y=(;label="Inherited", scale=log10, reversed=true), y7=(;position=:right, limits=(10.,1000.)))
+        Axes(y=(;label="Left", reversed=true), y7=(;label="Right", scale=log10, position=:right, limits=(10.,1000.)))
     end
     axes = filter(a -> a isa Axis, figure(p).content)
     @test length(axes) == 2
+    left = only(filter(a -> a.yaxisposition[] == :left, axes))
     right = only(filter(a -> a.yaxisposition[] == :right, axes))
-    @test right.ylabel[] == "Inherited"
+    @test left.ylabel[] == "Left"
+    @test left.yscale[] === identity
+    @test left.yreversed[]
+    @test right.ylabel[] == "Right"
     @test right.yscale[] === log10
-    @test right.yreversed[]
+    @test !right.yreversed[]
     @test right.targetlimits[].origin[2] ≈ 10.
     @test right.targetlimits[].origin[2] + right.targetlimits[].widths[2] ≈ 1000.
 end
 
-@testitem "yN defaults to the same scale as y" setup=[SecondaryAxisTests] begin
-    p = @plot data((x=[1.,2.], a=[1.,10.], b=[10.,100.])) * mapping(; x=:x, y=:a, y3=:b) begin
+@testitem "a list for y draws several columns on one axis" setup=[SecondaryAxisTests] begin
+    p = @plot data((x=[1.,2.], a=[1.,10.], b=[10.,100.])) * mapping(; x=:x, y=[:a, :b], color=ydims()) begin
         visual(Scatter)
         Axes(y=(;scale=log10, label="Shared"))
     end
-    axes = filter(a -> a isa Axis, figure(p).content)
-    @test length(axes) == 1
-    @test only(axes).yscale[] === log10
-    @test only(axes).ylabel[] == "Shared"
-    @test sort(last.(only(only(axes).scene.plots)[1][])) == [1.,10.,10.,100.]
+    axis = only(filter(a -> a isa Axis, figure(p).content))
+    @test axis.yscale[] === log10
+    @test axis.ylabel[] == "Shared"
+    @test sort(reduce(vcat, [last.(plot[1][]) for plot in axis.scene.plots])) == [1.,10.,10.,100.]
 end
 
 @testitem "separate layers can map y2, and hidden layers do not create axes" setup=[SecondaryAxisTests] begin

@@ -102,8 +102,8 @@ the released one if there is none, and either can be older than the code next to
 ## The repositories of WgpuMakie and Grafico
 
 WgpuMakie and Grafico have repositories of their own, and `lib` holds a copy of each. Open the pull
-request for a change to one of them only in its own repository. After the merge, bring its `main` into
-DataBrowser:
+request for a change to one of them only in its own repository. After the merge, a job on GitHub brings
+its `main` into DataBrowser:
 
 ```text
 ┌─────────────────────────┐ push the folder ┌───────────────────────────┐
@@ -111,9 +111,14 @@ DataBrowser:
 │ and try it              │                 └─────────────┬─────────────┘
 └─────────────────────────┘                               │ merge
 ┌─────────────────────────┐ git subtree pull┌─────────────▼─────────────┐
-│ DataBrowser: lib has    │◀────────────────│ main of WgpuMakie         │
-│ the change              │                 └───────────────────────────┘
-└─────────────────────────┘
+│ pull request in         │◀────────────────│ main of WgpuMakie         │
+│ DataBrowser             │ (job on GitHub) └───────────────────────────┘
+└────────────┬────────────┘
+             │ merge
+┌────────────▼────────────┐    git pull     ┌───────────────────────────┐
+│ main of DataBrowser:    │────────────────▶│ your clone: the git hook  │
+│ lib has the change      │                 │ builds the new version    │
+└─────────────────────────┘                 └───────────────────────────┘
 ```
 
 Edit the package in `lib`, on a branch of DataBrowser, so that you can try the change with the code
@@ -133,10 +138,18 @@ git push https://github.com/digiefel/WgpuMakie \
     $(git commit-tree HEAD:lib/WgpuMakie -p FETCH_HEAD -m "Describe the change"):refs/heads/my-change
 ```
 
-After the merge in WgpuMakie, run the same `git subtree pull` on the `main` of DataBrowser. If the code
-of DataBrowser has to change too, run it on a new branch instead, add those changes, and open a pull
-request in DataBrowser. When you merge that pull request, choose *Create a merge commit*, because the
-next pull needs the history that the command recorded. For the same reason, never rebase the branch.
+After the merge in WgpuMakie, the workflow `.github/workflows/update_packages.yml` runs the same
+`git subtree pull` within about an hour, on the branch `update-packages`. It then opens a pull request in
+DataBrowser and starts the tests. To get the change at once, start the workflow yourself:
+
+```bash
+gh workflow run update_packages.yml
+```
+
+If the code of DataBrowser has to change too, push those commits to `update-packages`. When you merge the
+pull request, choose *Create a merge commit*, because the next pull needs the history that the command
+recorded. For the same reason, never rebase the branch. If the pull has conflicts, the workflow opens
+an issue that lists the files and the command to run by hand.
 
 The tests of DataBrowser on GitHub see the change only after the pull, so run the tests of the packages
 that load WgpuMakie or Grafico before you open the pull request.

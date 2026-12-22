@@ -667,8 +667,8 @@ Consolidate the existing project-local state into `dbproject.toml`. Entry code r
 for starting the project: Julia or Python code loads or creates the config, defines the project, and
 opens the workspace. Reopening means rerunning the same entry code.
 
-- [x] Keep the views, the values of their outputs and states, and the layout of the windows in
-  `databrowser.toml`.
+- [x] Keep the views, the values of their outputs and states, and the settings of each
+  client, such as the layout of its windows, in `databrowser.toml`.
 - [x] `tags.txt` and `databrowser.toml` live beside `values.duckdb`, in the folder of the Julia
   environment that is active when the workspace opens. The projects of that environment share one
   file of each kind, with one section per project. The directory scan no longer skips their names.

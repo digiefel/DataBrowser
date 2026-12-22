@@ -79,6 +79,21 @@ end
     @test copied !== itself && copied[:itself] === copied
 end
 
+@testitem "a value taken out of the memory cache is the one written, and no reader sees its later changes" setup=[StorageTests] begin
+    cache = MemoryCache()
+    for key in 1:200
+        write(cache, key, table("one", ones(10_000)))
+        readers = [Threads.@spawn only(read(cache, TableItem, [key])) for _ in 1:3]
+        taken = pop!(cache, TableItem, key)
+        taken.data.x .= 2.0
+        @test !haskey(cache, TableItem, key)
+        # Each reader got the value as it was written, or came after it left.
+        @test all(found -> found === nothing || all(==(1.0), found.data.x), fetch.(readers))
+    end
+    @test pop!(cache, TableItem, 1) === nothing
+    @test cache.bytes[] == 0
+end
+
 @testitem "the memory cache drops first what no job needs, then what is quick to compute, then what was used longest ago" setup=[StorageTests] begin
     cache = MemoryCache()
     for key in 1:4
@@ -115,6 +130,66 @@ end
         @test (table.data.x, table.data.y, table.metadata[:n]) == ([1.0, 2.0], [3, 4], 2)
         @test !haskey(store, TextItem, 2)
         @test_throws KeyError read(store, TextItem, 2)
+        close(store)
+    end
+end
+
+@testitem "a store gives back lists, dictionaries and named tuples in the metadata, also empty ones" setup=[StorageTests] begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        full = Dict{Symbol,Any}(:units => ["µm", "Ω cm"], :levels => [1.5, missing], :gains => Dict("µ" => 2.5), :probe => (tip="W", angles=[45.0]))
+        empty = Dict{Symbol,Any}(:units => String[], :levels => Union{Missing,Float64}[], :gains => Dict{String,Float64}(), :probe => (tip="", angles=Float64[]))
+        store = DuckDBStore(path)
+        write(store, 1, TextItem("one", "text", empty))
+        write(store, 2, TextItem("two", "text", full))
+        # The first reads take the values that wait to be written.
+        waiting = [read(store, TextItem, key).metadata for key in 1:2]
+        close(store)
+        store = DuckDBStore(path)
+        saved = [read(store, TextItem, key).metadata for key in 1:2]
+        close(store)
+        @test isequal(waiting, [empty, full]) && isequal(saved, [empty, full])
+    end
+end
+
+@testitem "a DuckDB store refuses metadata that its column cannot hold, and keeps the other values" setup=[StorageTests] begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        write(store, 1, TextItem("one", "text", Dict(:limits => Any[1.0])))
+        # The first list of this type gave the column its type.
+        write(store, 2, TextItem("two", "text", Dict(:limits => Any["high"])))
+        write(store, 3, TextItem("three", "text", Dict(:limits => Any[3.0])))
+        close(store)
+        store = DuckDBStore(path)
+        @test !haskey(store, TextItem, 2)
+        @test [read(store, TextItem, key).metadata[:limits] for key in (1, 3)] == [[1.0], [3.0]]
+        close(store)
+    end
+end
+
+@testitem "a DuckDB store reads back the lists and the text of a table as they were" setup=[StorageTests] begin
+    using DataFrames
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        # More rows than the 2,048 of one chunk of DuckDB.
+        rows = repeat(1:4, 1_000)
+        lists = DataFrame(
+            names=[["µ", "é"], String[], ["a"], ["long text that DuckDB keeps outside the row"]][rows],
+            points=[[1.0, missing], Union{Missing,Float64}[], [NaN], [2.0]][rows],
+            nested=[[[1], Int[]], Vector{Int}[], [[2, 3]], [[4]]][rows],
+            optional=[[1], missing, Int[], [2]][rows],
+            text=["a\0b", "", "µ", "c"][rows],
+            bytes=[UInt8[0, 255], UInt8[], UInt8[1], UInt8[2]][rows])
+        # Text in Latin-1, as some instruments write it.
+        latin = DataFrame(unit=["\xb5m", "nm"])
+        store = DuckDBStore(path)
+        write(store, 1, TextItem("lists", lists, Dict()))
+        write(store, 2, TextItem("latin", latin, Dict()))
+        close(store)
+        store = DuckDBStore(path)
+        @test isequal(read(store, TextItem, 1).text, lists)
+        @test read(store, TextItem, 2).text == latin
         close(store)
     end
 end
@@ -208,6 +283,27 @@ end
     end
 end
 
+@testitem "a read of a DuckDB store waits for no other thread" setup=[StorageTests] begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        write(store, 1, table("one", [1.0, 2.0]))
+        close(store)
+        store = DuckDBStore(path)
+        # The code of a project keeps every other thread busy until the read has ended.
+        ended = Threads.Atomic{Bool}(false)
+        busy = [Threads.@spawn(while !ended[]; GC.safepoint(); end) for _ in 2:Threads.nthreads()]
+        found = try
+            read(store, TableItem, 1)
+        finally
+            ended[] = true
+            foreach(wait, busy)
+        end
+        @test found.data.x == [1.0, 2.0]
+        close(store)
+    end
+end
+
 @testitem "a value never changes once it is in a store" setup=[StorageTests] begin
     mktempdir() do dir
         for store in (MemoryCache(), DuckDBStore(joinpath(dir, "values.duckdb")))
@@ -222,6 +318,12 @@ end
             given = read(store, TableItem, 1)
             given.data.x[2] = 99.0
             @test read(store, TableItem, 1).data.x == [1.0, 2.0]
+            # The same holds for a list in the metadata.
+            limits = [1, 2]
+            write(store, 3, TextItem("three", "text", Dict(:limits => limits)))
+            limits[1] = 99
+            read(store, TextItem, 3).metadata[:limits][2] = 99
+            @test read(store, TextItem, 3).metadata[:limits] == [1, 2]
             # The same holds for a mutable value.
             counter = Counter("two", 1)
             write(store, 2, counter)
@@ -259,20 +361,19 @@ end
     @test safe_copy(keyed)[[1]] == "one"
 end
 
-@testitem "safe_copy and byte_size take a value that refers to itself, and a Regex" setup=[StorageTests] begin
-    import DataBrowserCache: safe_copy, byte_size
+@testitem "safe_copy takes a value that refers to itself, and a Regex" setup=[StorageTests] begin
+    import DataBrowserCache: safe_copy
     root = Node("root", nothing, Node[])
     push!(root.children, Node("leaf", root, Node[]))
     copied = safe_copy(root)
     @test copied.children[1].parent === copied && copied.children[1].name == "leaf"
     copied.children[1].name = "changed"
     @test root.children[1].name == "leaf"
-    @test byte_size(root) > 0
     # The copy of a Regex still matches once the original is gone.
     copy_of_regex() = safe_copy(Regex("a+b"))
     pattern = copy_of_regex()
     GC.gc(true)
-    @test occursin(pattern, "xaab") && byte_size(pattern) > 0
+    @test occursin(pattern, "xaab")
 end
 
 @testitem "a DuckDB store reads on several tasks at once" setup=[StorageTests] begin

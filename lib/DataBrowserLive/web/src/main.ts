@@ -1,7 +1,7 @@
 // The shell: a tiling window system. Windows divide the screen and each shows one view of the
 // workspace, a terminal or a REPL. A view lives as long as a window shows it: a split makes a copy
 // of the view, and closing its last window removes it, which undo brings back. The layout, a tree
-// of splits, is stored in the workspace at the address `layout`.
+// of splits, is a setting of this client, which the workspace keeps.
 // TODO: detach a window into an OS window, and show a layout inside a window.
 // TODO: the zoomed window and the focused window are kept by each client and lost at a restart.
 
@@ -169,7 +169,11 @@ class DBWindow extends HTMLElement {
   }
 }
 
-/** The tiling layout: it divides the screen among windows, as the tree of splits at the address `layout` says. */
+// The address of the layout in the workspace: a setting of the client DataBrowserLive. Another client
+// keeps its own layout.
+const LAYOUT = 'client/DataBrowserLive/layout'
+
+/** The tiling layout: it divides the screen among windows, as the tree of splits at the address `LAYOUT` says. */
 class DBTiling extends HTMLElement {
   views = new Map<string, View>()
   // The label of each view, by its id.
@@ -219,28 +223,30 @@ class DBTiling extends HTMLElement {
     this.blank.dataset.command = 'window.open-view'
     this.blank.append('Open view', Object.assign(document.createElement('kbd'), { textContent: keyOf('window.open-view') ?? '' }))
     this.screen.append(this.preview, this.blank)
+    // The status bar shows a failure even when the views can't be read, as after a failed opening.
+    this.status.append(this.work)
     this.append(this.screen, this.status)
     new ResizeObserver(() => this.render()).observe(this.screen)
 
     // Follow the views of the workspace.
     rt.subscribe('views', () => this.list())
 
-    // Read the layout at start, and follow it: another client of the workspace may change it.
+    // Read the layout at start, and follow it: a script, or this client on another screen, may change it.
     // A workspace without a layout fails the read.
     const read = async () => {
       const written = this.written
-      const text = await rt.read('layout').then(whole, () => null)
+      const text = await rt.read(LAYOUT).then(whole, () => null)
       // A layout written here during the read is newer than the answer; its own revision follows.
       if (written !== this.written) return
       // The answer to this client's own write changes nothing; applying it would replace the tree under a drag.
-      // TODO: a layout from another client that arrives during a drag still replaces the tree.
+      // TODO: a layout from elsewhere that arrives during a drag still replaces the tree.
       if (text && same(JSON.parse(text), this.echo)) return
       this.layout = text ? (JSON.parse(text) ?? undefined) : undefined
       this.loaded.layout = true
       this.render()
     }
     read()
-    rt.subscribe('layout', read)
+    rt.subscribe(LAYOUT, read)
 
     // Follow the status of the workspace. The text and the bar change in place: an element replaced
     // between the press and the release of the mouse would lose the click.
@@ -256,21 +262,29 @@ class DBTiling extends HTMLElement {
         if (found) return rt.write(view.outputs[found[0]], [id])
       }
     }
-    this.work.onclick = () => toggleStatus(rt, selectItem, this.work.classList.contains('failed'))
+    // Whether computations failed, which the list of errors in the status window shows.
+    let errors = false
+    this.work.onclick = () => toggleStatus(rt, selectItem, errors)
     commands.set('status.open', { title: 'Status', run: () => toggleStatus(rt, selectItem) })
     rt.subscribe('status', async () => {
       const text = await rt.read('status').then(whole, () => null)
       if (typeof text !== 'string') return
       const s = JSON.parse(text)
+      const failed = s.level === 'error'
+      errors = failed && s.label === 'Errors'
       const [word, done, all] =
+        errors ? ['Errors', s.errors, 0] :
+        // Another failure, such as that of a source.
+        failed ? [s.label, '', 0] :
         s.finding ? ['Finding', s.sources, 0] :
         s.busy && s.read < s.sources ? ['Reading', s.read, s.sources] :
         s.busy ? ['Processing', s.completed, s.total] :
-        s.errors ? ['Errors', s.errors, 0] : ['Ready', s.items, 0]
-      words.textContent = all ? `${word} ${done}/${all}` : `${word} ${done}`
+        ['Ready', s.items, 0]
+      words.textContent = all ? `${word} ${done}/${all}` : `${word} ${done}`.trimEnd()
+      this.work.title = failed ? s.detail : ''
       bar.hidden = !all
       if (all) Object.assign(bar, { max: all, value: done })
-      this.work.classList.toggle('failed', !s.busy && s.errors > 0)
+      this.work.classList.toggle('failed', failed)
     })
 
     // Change the layout around the focused window, as `f` gives it from a copy of the layout and of
@@ -834,7 +848,7 @@ class DBTiling extends HTMLElement {
   store() {
     this.written++
     this.echo = this.layout ? structuredClone(this.layout) : null
-    rt.write('layout', this.layout ?? null)
+    rt.write(LAYOUT, this.layout ?? null)
   }
 
   // Put every window and border of the layout in its place, and close the windows that left the layout.

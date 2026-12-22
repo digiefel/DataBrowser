@@ -18,6 +18,7 @@ using Dates
 import StructUtils
 
 include("KeyedValues.jl")
+include("append.jl")
 include("cache_buffer.jl")
 include("MemoryCache.jl")
 include("DuckDBStore.jl")

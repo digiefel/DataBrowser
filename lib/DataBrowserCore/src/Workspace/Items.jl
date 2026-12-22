@@ -91,7 +91,7 @@ function hand_rows!(workspace::Workspace)::Nothing
     isempty(catalog.value_rows) && return nothing
     @lock items.lock for (x, entry) in catalog.value_rows
         items.rows[x] = entry
-        items.row_bytes += sizeof(entry) + DataBrowserCache.byte_size(last(entry))
+        items.row_bytes += sizeof(entry) + ncodeunits(first(last(entry))) + last(last(entry)).bytes
     end
     empty!(catalog.value_rows)
     return nothing
@@ -103,18 +103,20 @@ end
 Internal. The row of `catalog.duckdb` of each item of `idkeys` when it holds the value with the key
 at the same place in `keys`: the label and the metadata of that value, or for `NO_ITEM` the label
 that the item has meanwhile, without metadata; else `nothing`. The rows that wait for the writer of
-`catalog.duckdb` come from memory, and the others from its last commit. A caller copies a
-dictionary before it changes it.
+`catalog.duckdb` come from memory, and the others from its last commit. Both are built again from the
+same saved forms, in new dictionaries that the caller may change.
 """
 function item_rows(workspace::Workspace, idkeys::AbstractVector{IdKey}, keys::AbstractVector{ItemKey})::Vector{Union{Nothing,ValueRow}}
     items = workspace.items
     found = Vector{Union{Nothing,ValueRow}}(nothing, length(keys))
-    saved = Int[]
+    waiting, saved = Pair{Int,SavedRow}[], Int[]
     @lock items.lock for (i, (x, v)) in enumerate(zip(idkeys, keys))
         entry = get(items.rows, x, nothing)
         (entry === nothing || first(entry) != v) && (entry = get(items.writing, x, nothing))
-        entry !== nothing && first(entry) == v ? (found[i] = last(entry)) : push!(saved, i)
+        entry !== nothing && first(entry) == v ? push!(waiting, i => last(entry)) : push!(saved, i)
     end
+    ## No one changes a row that waits, so it is built again after the lock.
+    foreach(((i, (label, metadata)),) -> found[i] = label => rebuilt(metadata), waiting)
     if !isempty(saved)
         rows = read_values(fetch(items.table), Int[idkeys[i].index for i in saved], Int[keys[i].index for i in saved])
         foreach(i -> found[i] = get(rows, Int(idkeys[i].index), nothing), saved)
@@ -195,9 +197,11 @@ Base.@constprop :aggressive cell(workspace::Workspace, x::AbstractString, name::
 """
     items(workspace) -> Vector{String}
 
-The ids of the items of the workspace, groups included, in the order of their rows in the table: the
-ids for which `haskey` is true. To read the labels, tags and metadata of many items, use
-[`query`](@ref).
+The ids of the items of the workspace, in the order of their rows in the table: the ids for which
+`haskey` is true. Groups are items too, such as the group of everything that a source gives. So is
+what is selected in a view: when the view `tree` has a selection, the list also has
+`"view/tree/selection"`, and `workspace["view/tree/selection"]` gives that [`Selection`](@ref). To
+read the labels, tags and metadata of many items, use [`query`](@ref).
 """
 function items(workspace::Workspace)::Vector{String}
     columns = published(workspace).columns
@@ -275,8 +279,7 @@ dictionary.
 """
 function metadata(workspace::Workspace, x::AbstractString)::Dict{Symbol,Any}
     row = only(value_rows(workspace, [cell(workspace, x, :value, NO_ITEM)]))
-    row === nothing && return Dict{Symbol,Any}()
-    return Dict{Symbol,Any}(name => value isa Vector ? copy(value) : value for (name, value) in last(row))
+    return row === nothing ? Dict{Symbol,Any}() : last(row)
 end
 
 """
@@ -293,7 +296,7 @@ function metadata_types(workspace::Workspace)::Vector{Pair{Symbol,Type}}
     items = workspace.items
     found = Set{Pair{Symbol,Type}}(metadata_types(fetch(items.table)))
     @lock items.lock for rows in (items.rows, items.writing), (_, row) in values(rows)
-        row === nothing || foreach(((name, value),) -> value === missing || push!(found, name => typeof(value)), last(row))
+        union!(found, last(row).types)
     end
     return collect(found)
 end

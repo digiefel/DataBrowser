@@ -26,6 +26,11 @@
 # the bytes of the part. The answers that wait take turns, one part each, so that a small answer
 # does not wait for the end of a large one.
 #
+# The host does the messages of a client one after another, except the reads: each read runs beside
+# the messages after it, as it can wait seconds for a computation. So a read sees every write sent
+# before it, a click gets its answer while the read of a table still waits, and two reads can
+# get their answers in either order.
+#
 # The addresses that start with `repl/` name the REPLs of the host, which `REPLs.jl` describes, and
 # the requests `repl.start` and `repl.stop` start and stop them. Every other address names a value of
 # the workspace. A message with a field `window`, the id of a window of the client, goes to that
@@ -42,9 +47,10 @@
 # `view/data/output/a.csv` is a piece of the output of the view `data`. A *revision* is a
 # number that increases each time the value changes: see `subscribe`, `read` and `write!` of
 # DataBrowserCore, which answer these messages. A subscription to a piece hears of a revision only
-# when that piece changed. The address `layout` holds one value
-# for the client to keep which windows it shows, and where: a write gives it any value that JSON
-# can hold, and a read returns that value as JSON text.
+# when that piece changed. The address `client/<client name>/<setting>` holds a
+# setting of a client: a write gives it any value that JSON can hold, and a read returns that value
+# as JSON text. For example, DataBrowserLive keeps the layout of its windows at
+# `client/DataBrowserLive/layout`.
 #
 # A read gives a part of a value of any type. `part` is an open map: its fields are the keyword
 # arguments of `read` of DataBrowserCore, which name the part: `range`, `rows`, `columns`,
@@ -312,10 +318,29 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
         ## SystemError, such as "write: Broken pipe".
         error isa Union{InvalidStateException,HTTP.WebSockets.WebSocketError,Base.IOError,EOFError,SystemError} || rethrow()
     end)
-    ## Each Arrow stream of a read is written into the same buffer as the one before, so that an
-    ## answer allocates little beyond its bytes.
-    stream = IOBuffer()
-    send(id, message) = isopen(answers) && put!(answers, UInt32(id) => MsgPack.pack(message))
+    ## The Arrow streams of a read are written into a buffer that an earlier read left, so that an
+    ## answer allocates little beyond its bytes. There is one buffer for each read that runs at once.
+    streams, streams_lock = IOBuffer[], ReentrantLock()
+    function send(id, message)
+        bytes = MsgPack.pack(message)
+        try
+            put!(answers, UInt32(id) => bytes)
+        catch error
+            ## The client left before a read ended.
+            error isa InvalidStateException || rethrow()
+        end
+        return nothing
+    end
+    ## Send what `work()` gives, or its error, as the answer to the message `id`.
+    function answered(work, id)
+        try
+            found = work()
+            found === nothing || send(id, found)
+        catch error
+            send(id, (; op="error", message=sprint(showerror, error)))
+        end
+        return nothing
+    end
     try
         for bytes in socket
             message = MsgPack.unpack(bytes)
@@ -323,7 +348,30 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
             ## The REPLs of the host, a plot window of the client, or the workspace.
             window = get(message, "window", nothing)
             target = window !== nothing ? DataBrowserPlots.client_window(windows, window) : startswith(address, "repl/") ? repls : workspace
-            try
+            if op == "read"
+                ## A read can wait, for the opening of the workspace, for the writer of `catalog.duckdb` or
+                ## for a computation, so it runs in a task of its own: the messages after it, such as a
+                ## click or a read of `status`, get their answers meanwhile.
+                errormonitor(Threads.@spawn :interactive begin
+                    stream = @lock streams_lock isempty(streams) ? IOBuffer() : pop!(streams)
+                    try
+                        answered(id) do
+                            part = something(get(message, "part", nothing), Dict{String,Any}())
+                            ## The fields that name the part are the keyword arguments of `read`.
+                            asked = [Symbol(name) => name in ("rows", "range", "fields") ? span(value) : name == "ranges" ? map(span, value) : value
+                                for (name, value) in part]
+                            wire_reply(read(target, address; asked...), stream)
+                        end
+                    finally
+                        ## `answered` has copied the bytes of the buffer into the answer, so another read
+                        ## can take it.
+                        @lock streams_lock push!(streams, stream)
+                    end
+                end)
+                continue
+            end
+            ## The other messages run one after another, so that a read sees the writes sent before it.
+            answered(id) do
                 if op == "subscribe"
                     ## A second subscription with a number replaces the first.
                     haskey(subscriptions, id) && close(pop!(subscriptions, id))
@@ -331,25 +379,18 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
                     subscriptions[id] = subscribe(target, address; (Symbol(name) => value for (name, value) in given)...) do revision
                         send(id, (; revision))
                     end
+                    nothing
                 elseif op == "unsubscribe"
                     haskey(subscriptions, id) && close(pop!(subscriptions, id))
-                elseif op == "read"
-                    part = something(get(message, "part", nothing), Dict{String,Any}())
-                    ## The fields that name the part are the keyword arguments of `read`.
-                    asked = (Symbol(name) => name in ("rows", "range", "fields") ? span(value) : name == "ranges" ? map(span, value) : value
-                        for (name, value) in part)
-                    send(id, wire_reply(read(target, address; asked...), stream))
+                    nothing
                 elseif op == "write"
                     write!(target, address, message["value"])
-                    id == 0 || send(id, Dict{String,Any}())
+                    id == 0 ? nothing : Dict{String,Any}()
                 elseif op == "request"
-                    result = request(target, address, message["name"], message["arguments"])
-                    send(id, (; result))
+                    (; result=request(target, address, message["name"], message["arguments"]))
                 else
                     error("The runtime interface has no op '$op'")
                 end
-            catch error
-                send(id, (; op="error", message=sprint(showerror, error)))
             end
         end
     catch error

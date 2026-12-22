@@ -469,6 +469,22 @@ end
     end
 end
 
+@testitem "the first call of a function leaves the interactive thread to the windows" setup=[ComputationTests] begin
+    using .ComputationTests: ComputationProject, CW
+    using DataBrowserCore
+
+    ## The threads that called the function, which takes long to compile at its first call.
+    const POOLS = Symbol[]
+    pool(value::Int) = (push!(POOLS, Threads.threadpool()); value)
+    workspace = CW.open_workspace(ComputationProject(); cache=false)
+    try
+        @test [evaluate(workspace, Computation(pool, n)) for n in 1:3] == [1, 2, 3]
+        @test first(POOLS) == :default
+    finally
+        CW.close_workspace!(workspace)
+    end
+end
+
 @testitem "a computation follows changes to its inputs" setup=[ComputationTests] begin
     mktempdir() do root
         path = joinpath(root, "signal.dat")
