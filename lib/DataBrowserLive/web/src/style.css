@@ -302,12 +302,29 @@ db-picker > div {
   overflow: hidden;
 }
 
-db-picker input {
-  box-sizing: border-box;
-  width: 100%;
+/* The text field, after the label whose choices the list shows. */
+db-picker label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   padding: 10px 12px;
-  border: 0;
   border-bottom: 1px solid var(--line);
+}
+
+db-picker .crumb {
+  color: var(--dim);
+  font: 13px system-ui, sans-serif;
+}
+
+db-picker .crumb:empty {
+  display: none;
+}
+
+db-picker input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
   outline: none;
   background: none;
   color: var(--text);
@@ -367,25 +384,9 @@ db-picker .detail {
   font: 11px var(--mono);
 }
 
-/* Choices that share a label: one line with ›, which turns down when the line lists them. */
-db-picker .open {
-  margin-left: auto;
+/* A choice of a shared label, after the label. */
+db-picker .step {
   color: var(--dim);
-}
-
-db-picker li.opened .open {
-  transform: rotate(90deg);
-}
-
-db-picker li.opened {
-  color: var(--dim);
-}
-
-/* A choice under its label shows its detail where the other choices show their label. */
-db-picker li.member .detail {
-  margin-left: 0;
-  color: inherit;
-  font: inherit;
 }
 
 db-picker b {
