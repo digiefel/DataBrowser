@@ -72,11 +72,13 @@ register_item!(project, :star; eager = true,
       <div class="pane"><header><b>Star 04</b></header><canvas role="img" aria-label="The brightness of the selected star over 27 days, before and after the function removed the slow changes"></canvas></div>
       <div class="pane"><header><b>One orbit</b></header><canvas role="img" aria-label="The brightness of the selected star, with all orbits of its planet on top of each other"></canvas></div>
       <div class="pane"><header><b>REPL</b></header>
-<pre data-code="julia"><b>julia&gt;</b> orbit = views(workspace)["orbit"]
+<pre data-code="julia"><b>julia&gt;</b> view = views(workspace)["One orbit"]
 
-<b>julia&gt;</b> save("one-orbit.svg", output(orbit).figure)
+<b>julia&gt;</b> save("one-orbit.svg", output(view).figure)
 
-<b>julia&gt;</b> CSV.write("star-04.csv", data(workspace["stars/Star 04.csv"]))</pre></div>
+<b>julia&gt;</b> item = workspace["stars/Star 04.csv"]
+
+<b>julia&gt;</b> CSV.write("star-04.csv", data(item))</pre></div>
     </div>
   </section>
 
@@ -94,7 +96,7 @@ register_item!(project, :star; eager = true,
  "stars/Star 06.csv"
  "stars/Star 04.csv"</span>
 
-<b>julia&gt;</b> <span class="typed">select!(views(workspace)["tree"], large)</span></pre></div>
+<b>julia&gt;</b> <span class="typed">select!(views(workspace)["Stars"], large)</span></pre></div>
       <div class="pair"><div class="pane"><header><b>Stars</b></header><div class="mini list names"></div></div>
       <div class="pane"><header><b>One orbit</b></header><canvas role="img" aria-label="The brightness of the four selected stars over one orbit of their planets"></canvas></div></div>
     </div>
