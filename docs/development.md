@@ -101,32 +101,49 @@ the released one if there is none, and either can be older than the code next to
 
 ## The repositories of WgpuMakie and Grafico
 
-Make changes to WgpuMakie and Grafico in DataBrowser, in `lib`, so that you can try them with the code
-that uses them. Then open a pull request with the same changes in the repository of the package.
-People who use WgpuMakie or Grafico without DataBrowser get the code from there. Also, only the
-repository of WgpuMakie builds its released viewers, which people who install DataBrowser with `add`
-get. So after a change to its Rust code, their plots can fail until WgpuMakie has a new release and
+WgpuMakie and Grafico have repositories of their own, and `lib` holds a copy of each. Open the pull
+request for a change to one of them only in its own repository. After the merge, bring its `main` into
+DataBrowser:
+
+```text
+┌─────────────────────────┐ push the folder ┌───────────────────────────┐
+│ your branch: edit lib,  │────────────────▶│ pull request in WgpuMakie │
+│ and try it              │                 └─────────────┬─────────────┘
+└─────────────────────────┘                               │ merge
+┌─────────────────────────┐ git subtree pull┌─────────────▼─────────────┐
+│ DataBrowser: lib has    │◀────────────────│ main of WgpuMakie         │
+│ the change              │                 └───────────────────────────┘
+└─────────────────────────┘
+```
+
+Edit the package in `lib`, on a branch of DataBrowser, so that you can try the change with the code
+that uses it. Before you send the folder, bring in what `lib` lacks from the package's `main`. The pull
+request contains the whole folder, so it would undo those changes otherwise:
+
+```bash
+git subtree pull --squash --prefix=lib/WgpuMakie https://github.com/digiefel/WgpuMakie main
+```
+
+Commit your changes, and push the folder to a new branch of the other repository, as one commit on top
+of its `main`. `git subtree push` would send the history of DataBrowser too:
+
+```bash
+git fetch https://github.com/digiefel/WgpuMakie main
+git push https://github.com/digiefel/WgpuMakie \
+    $(git commit-tree HEAD:lib/WgpuMakie -p FETCH_HEAD -m "Describe the change"):refs/heads/my-change
+```
+
+After the merge in WgpuMakie, run the same `git subtree pull` on the `main` of DataBrowser. If the code
+of DataBrowser has to change too, run it on a new branch instead, add those changes, and open a pull
+request in DataBrowser. When you merge that pull request, choose *Create a merge commit*, because the
+next pull needs the history that the command recorded. For the same reason, never rebase the branch.
+
+The tests of DataBrowser on GitHub see the change only after the pull, so run the tests of the packages
+that load WgpuMakie or Grafico before you open the pull request.
+
+Only the repository of WgpuMakie builds its released viewers, which people who install DataBrowser with
+`add` get. So after a change to its Rust code, their plots can fail until WgpuMakie has a new release and
 `lib/WgpuMakie/Artifacts.toml` names it.
-
-First bring the changes that `lib` lacks, for example from a pull request from outside, into
-DataBrowser. The pull request that you open contains the whole folder, so it would undo them otherwise:
-
-```bash
-git subtree pull --squash --prefix=lib/Grafico https://github.com/digiefel/Grafico main
-```
-
-When you merge the DataBrowser pull request that contains this commit, choose *Create a merge commit*,
-because the next pull needs the history that the command recorded. For the same reason, never rebase
-the branch.
-
-Then commit your changes in DataBrowser, and push the folder to a new branch of the other repository,
-as one commit on top of its `main`. `git subtree push` would send the history of DataBrowser too:
-
-```bash
-git fetch https://github.com/digiefel/Grafico main
-git push https://github.com/digiefel/Grafico \
-    $(git commit-tree HEAD:lib/Grafico -p FETCH_HEAD -m "Describe the change"):refs/heads/my-change
-```
 
 ## Environments
 
