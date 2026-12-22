@@ -8,10 +8,9 @@ use wgpu_makie_proto::{ColorSource, CoordSpace, PlotPayload, PrimitiveKind, Scal
 /// From this number of points on, a scatter plot is drawn this way. The work for each pixel takes
 /// longer than drawing the markers of a small plot one by one.
 const MANY_POINTS: usize = 100_000;
-/// How far a marker may reach from the pixel of its centre: half a tile of `splat.wgsl`.
-const LARGEST_RADIUS: f32 = 16.0;
-/// The side of a tile and the number of points in a workgroup, as in `splat.wgsl`.
-const TILE: u32 = 32;
+/// How far a marker may reach from the pixel of its centre. `splat.wgsl` keeps the pixels on both sides in 32 bits.
+const LARGEST_RADIUS: f32 = 15.0;
+/// The number of points in a workgroup, as in `splat.wgsl`.
 const WORKGROUP: u32 = 256;
 /// The workgroups in a row of a dispatch. WebGPU allows at most 65,535.
 const ROW: u32 = 32_768;
@@ -126,7 +125,7 @@ impl SplatPipelines {
 pub struct Splat {
     uniforms: SplatUniforms,
     uniform_buf: wgpu::Buffer,
-    /// `nearest`, `index` and `tiles` of `splat.wgsl`.
+    /// `nearest`, `index` and `filled` of `splat.wgsl`.
     grid: [wgpu::Buffer; 3],
     compute: wgpu::BindGroup,
     pub draw: wgpu::BindGroup,
@@ -174,8 +173,8 @@ impl Splat {
                 mapped_at_creation: false,
             })
         };
-        let tiles = 4 * columns.div_ceil(TILE) as u64 * rows.div_ceil(TILE) as u64;
-        let grid = [buffer("splat_nearest", pixels), buffer("splat_index", pixels), buffer("splat_tiles", tiles.max(16))];
+        let filled = 4 * columns.div_ceil(32) as u64 * rows as u64;
+        let grid = [buffer("splat_nearest", pixels), buffer("splat_index", pixels), buffer("splat_filled", filled)];
         let uniform_buf = create_buffer_with_data(device, "splat_uniform", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniforms));
         let bind = |layout| {
             let buffers = [&uniform_buf, &grid[0], &grid[1], &grid[2]];

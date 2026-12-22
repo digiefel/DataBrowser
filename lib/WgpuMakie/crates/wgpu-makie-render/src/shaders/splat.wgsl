@@ -22,22 +22,20 @@ struct Splat {
     place_bits: u32,   // the bits of `index` that hold the place of a point in its pixel, for each direction
 };
 
-const TILE: u32 = 32u; // the pixels along a side of a tile
-
 @group(1) @binding(0) var<uniform> splat: Splat;
 // For each pixel of the grid, how near its nearest point is (0 for none), and which point it is: the
 // lowest bits hold its place in the pixel, first down and then across, and the others its index plus one.
 @group(1) @binding(1) var<storage, read_write> nearest_rw: array<atomic<u32>>;
 @group(1) @binding(2) var<storage, read_write> index_rw: array<atomic<u32>>;
-// For each tile of the grid, whether it has a point.
-@group(1) @binding(3) var<storage, read_write> tiles_rw: array<atomic<u32>>;
+// Which pixels of the grid have a point: a bit for each, with 32 pixels of a row in one number.
+@group(1) @binding(3) var<storage, read_write> filled_rw: array<atomic<u32>>;
 @group(1) @binding(1) var<storage, read> nearest: array<u32>;
 @group(1) @binding(2) var<storage, read> index: array<u32>;
-@group(1) @binding(3) var<storage, read> tiles: array<u32>;
+@group(1) @binding(3) var<storage, read> filled: array<u32>;
 
-fn tile_of(cell: vec2<u32>) -> u32 {
-    let tile = cell / TILE;
-    return tile.x + tile.y * ((splat.columns + TILE - 1u) / TILE);
+// How many numbers of `filled` hold a row of the grid.
+fn filled_row() -> u32 {
+    return (splat.columns + 31u) / 32u;
 }
 
 // The centre of the marker of a point, in pixels from the top left corner of the viewport, and its depth.
@@ -68,24 +66,24 @@ fn is_hidden(src_idx: u32) -> bool {
 
 struct Place {
     at: u32,       // the pixel of the grid
-    tile: u32,
+    cell: vec2<u32>, // its column and row
     within: u32,   // where in the pixel the point lies, as the lowest bits of `index` hold it
     nearness: u32, // larger for a nearer point, and at least 1; 0 for a point that isn't drawn
 };
 
 fn splat_place(src_idx: u32) -> Place {
     if (src_idx >= splat.count || is_hidden(src_idx)) {
-        return Place(0u, 0u, 0u, 0u);
+        return Place(0u, vec2<u32>(0u), 0u, 0u);
     }
     let centre = splat_centre(src_idx);
     let at = floor(centre.xy) + f32(splat.radius);
     let grid = splat.size + 2.0 * f32(splat.radius);
     if (!all(at >= vec2<f32>(0.0)) || !all(at < grid) || !(centre.z >= 0.0 && centre.z <= 1.0)) {
-        return Place(0u, 0u, 0u, 0u);
+        return Place(0u, vec2<u32>(0u), 0u, 0u);
     }
     let cell = vec2<u32>(at);
     let within = vec2<u32>(fract(centre.xy) * f32(1u << splat.place_bits));
-    return Place(cell.x + cell.y * splat.columns, tile_of(cell), (within.x << splat.place_bits) | within.y, 2u + u32((1.0 - centre.z) * 16777213.0));
+    return Place(cell.x + cell.y * splat.columns, cell, (within.x << splat.place_bits) | within.y, 2u + u32((1.0 - centre.z) * 16777213.0));
 }
 
 @compute @workgroup_size(256)
@@ -104,7 +102,7 @@ fn cs_index(@builtin(global_invocation_id) id: vec3<u32>) {
     // last one is on top, as when the markers are drawn one after the other.
     if (place.nearness > 0u && place.nearness + 1u >= atomicLoad(&nearest_rw[place.at])) {
         atomicMax(&index_rw[place.at], ((src_idx + 1u) << (2u * splat.place_bits)) | place.within);
-        atomicStore(&tiles_rw[place.tile], 1u);
+        atomicOr(&filled_rw[place.cell.y * filled_row() + place.cell.x / 32u], 1u << (place.cell.x % 32u));
     }
 }
 
@@ -148,10 +146,26 @@ fn covering(position: vec4<f32>) -> Covering {
     let here = position.xy - splat.origin;
     let radius = splat.radius;
     let first_cell = vec2<u32>(max(floor(here), vec2<f32>(0.0))); // the grid begins `radius` before the viewport
-    let last_cell = first_cell + 2u * radius;
     let missing = Covering(vec4<f32>(0.0), 1.0, 0u);
-    if (tiles[tile_of(first_cell)] == 0u && tiles[tile_of(last_cell)] == 0u
-        && tiles[tile_of(vec2<u32>(first_cell.x, last_cell.y))] == 0u && tiles[tile_of(vec2<u32>(last_cell.x, first_cell.y))] == 0u) {
+
+    // The filled pixels around this one: for each row, a bit for each column.
+    let width = 2u * radius + 1u;
+    let word = first_cell.x / 32u;
+    let shift = first_cell.x % 32u;
+    let row_length = filled_row();
+    var rows: array<u32, 31>;
+    var any_filled = 0u;
+    for (var y = 0u; y < width; y++) {
+        let at = (first_cell.y + y) * row_length + word;
+        var bits = filled[at] >> shift;
+        if (shift + width > 32u) {
+            bits |= filled[at + 1u] << (32u - shift);
+        }
+        bits &= (2u << (width - 1u)) - 1u;
+        rows[y] = bits;
+        any_filled |= bits;
+    }
+    if (any_filled == 0u) {
         return missing;
     }
 
@@ -180,8 +194,14 @@ fn covering(position: vec4<f32>) -> Covering {
     let step = 1.0 / f32(1u << splat.place_bits);
     let place_mask = (1u << splat.place_bits) - 1u;
     let from_grid = here + f32(radius) - 0.5 * step;
-    for (var y = first_cell.y; y <= last_cell.y; y++) {
-        for (var x = first_cell.x; x <= last_cell.x; x++) {
+    // From the middle row outwards, because a marker in the middle hides most of the others.
+    for (var n = 0u; n < width; n++) {
+        let row = select(radius - (n + 1u) / 2u, radius + n / 2u, n % 2u == 0u);
+        let y = first_cell.y + row;
+        var bits = rows[row];
+        while (bits != 0u) {
+            let x = first_cell.x + firstTrailingBit(bits);
+            bits &= bits - 1u;
             let at = x + y * splat.columns;
             let nearness = nearest[at];
             if (nearness < farthest) {
