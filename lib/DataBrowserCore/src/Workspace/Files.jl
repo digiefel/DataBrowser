@@ -49,8 +49,9 @@ function folder_address(address::AbstractString)::Union{Nothing,String}
     return "file/" * join((part * "/" for part in parts))
 end
 
-# `address` in its one form when it names a file or a folder of the project, and else `address` itself.
-one_form(address::AbstractString) = something(file_address(address), folder_address(address), address)
+# `address` in its one form when it names a file or a folder of the project, or a setting of a client,
+# and else `address` itself.
+one_form(address::AbstractString) = something(file_address(address), folder_address(address), setting_address(address), address)
 
 # The path on disk of the folder at `address`, or `nothing` when `address` names no folder of the
 # project, also through a symbolic link.

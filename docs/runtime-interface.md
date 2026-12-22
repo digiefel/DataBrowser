@@ -116,7 +116,7 @@ in either order:
 | `subscribe` | follows the value at `address` for this client | `{revision}`, at once and at each new revision |
 | `unsubscribe` | stops following the value of the subscription `id` | none |
 | `read` | reads the part `part` of the value at `address` | the kind of the value and the part |
-| `write` | gives the output, the state, the layout or the selection at `address` the value `value` | `{}` once the host has the value, when the write has an `id`; none without one |
+| `write` | gives the output, the state, the selection or the setting of a client at `address` the value `value` | `{}` once the host has the value, when the write has an `id`; none without one |
 | `request` | does what `name` names to what `address` names, with `arguments` | `{result}` |
 
 A `subscribe`, `read` or `write` can also have a field `window`, the id of a window of the client
@@ -245,7 +245,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | --- | --- | --- |
 | `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address; `follows`, the same from the name of each input that follows a value to the id of the selection or item that it follows, or to the address of another value, such as the output of a view; and `selects`, the same from the name of each output that holds a selection to an object with its `id` and with `of`, what it holds: `items`, or `parts` of their data |
 | `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.MakieView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
-| `layout` | `text` | the layout as JSON text; a scalar null before the first write |
+| `client/<client name>/<setting>` | `text` | a setting of a client, such as `client/DataBrowserLive/layout`, as JSON text; a scalar null before the first write |
 | `config` | `text` | the settings of the project as JSON text, such as `{"cache_memory_limit":"1 GB","store_write_interval":"0.5 s"}`; a `write` takes the settings to change |
 | `status` | `text` | how far the workspace has got, as the JSON text of an object: `level`, `label` and `detail` of `workspace_status`: when `level` is `error`, `label` says what failed, such as `Source Error`, and `detail` why; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
@@ -302,7 +302,7 @@ an input of the view change, or any item for a view without inputs, and when a s
 
 ### Writing
 
-A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its default name again, such as `Plot`. A write to a file of the project, such as `file/plots/plot.jl`, saves the text as the file, and makes its folder when needed. The
+A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to a setting of a client. An empty label gives the view its default name again, such as `Plot`. A write to a file of the project, such as `file/plots/plot.jl`, saves the text as the file, and makes its folder when needed. The
 host sends no reply, and the subscribers of the address get the new revision. `value` is any JSON
 value. A state takes it made into the type of its field in Julia, such as a range `[first, last]` for
 `range`, or the text of a SQL `ORDER BY` for the state `sort`, such as `"pulse DESC, label"`, and a SQL condition for the state `filter`, such as
@@ -323,9 +323,11 @@ shares or follows it (see [Selecting items](views.md#Selecting-items)). The colu
 Every output that shares the selection gets a new revision, and a read of it gives the selection in
 the same form. When a script selects something with `select!`, the outputs change in the same way.
 
-The address `layout` holds one value for the client, in which it keeps which windows it shows,
-and where. The host keeps this value as the client wrote it and returns it in a read as JSON
-text. DataBrowserLive writes a tree of splits there, which `lib/DataBrowserLive/README.md` describes.
+Each client keeps its settings at the addresses `client/<client name>/<setting>`, under a name that
+it chooses, and `databrowser.toml` has a section for each client. The host keeps a setting as the
+client wrote it and returns it in a read as JSON text. For example, DataBrowserLive keeps which windows
+it shows, and where, at `client/DataBrowserLive/layout`, as a tree of splits that
+`lib/DataBrowserLive/README.md` describes.
 
 `status`, `types`, `errors`, `inbox`, `failed`, `tags` and `metadata` get a new revision at each
 change of the workspace, and `timeline` each second.
