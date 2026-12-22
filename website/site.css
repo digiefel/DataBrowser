@@ -874,14 +874,14 @@ body {
   width: 100%;
   height: auto;
 }
-#examples header {
+.tabs {
   display: flex;
   align-items: center;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
   font-size: 15px;
 }
-#examples button {
+.tabs button {
   height: 40px;
   padding: 0 18px;
   border: 0;
@@ -890,10 +890,10 @@ body {
   color: var(--dim);
   cursor: pointer;
 }
-#examples button:hover {
+.tabs button:hover {
   color: var(--text);
 }
-#examples [aria-pressed='true'] {
+.tabs [aria-pressed='true'] {
   background: var(--ground);
   color: var(--text);
   font-weight: 550;
@@ -903,6 +903,12 @@ body {
   margin-left: auto;
   padding: 0 14px;
   color: var(--dim);
+}
+.pane > .tabs {
+  height: 34px;
+  padding: 0;
+  gap: 0;
+  overflow-x: auto;
 }
 .pane pre {
   padding: clamp(14px, 1.6vw, 22px);
@@ -965,6 +971,27 @@ canvas {
 #script .names .ready {
   border: 0;
   background: light-dark(#3f9d63, #4cae72);
+}
+/* The codes and the results of the packages lie on top of each other, so that the page keeps its height when another one shows. */
+.stack {
+  display: grid;
+}
+.stack > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+  visibility: hidden;
+}
+.stack > .shown {
+  visibility: visible;
+}
+.stack img {
+  display: block;
+  grid-area: 1 / 1;
+  width: 100%;
+  height: auto;
+}
+.stack > div {
+  display: grid;
 }
 /* A line in the REPL. It is a block, so that it can show from the left as if someone typed it. */
 .typed {
@@ -1226,4 +1253,13 @@ canvas {
   * {
     transition: none !important;
   }
+}
+.github {
+  white-space: nowrap;
+}
+.github svg {
+  width: 17px;
+  height: 17px;
+  margin: 0 6px 0 4px;
+  vertical-align: -3px;
 }

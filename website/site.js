@@ -1,6 +1,6 @@
 // Fills and starts the parts of the page. The text is in index.html.
 import { planets } from './planets.js'
-import { script, selected, transit } from './pieces.js'
+import { packages, script, seen, selected, transit } from './pieces.js'
 const $ = id => document.getElementById(id),
   root = document.documentElement
 
@@ -75,6 +75,8 @@ const words = (node, k = 0) => {
   return k
 }
 words(document.querySelector('.lead'))
+
+seen($('packages'), () => packages($('packages')))
 
 // The sections below the opening show the same stars.
 planets($('planets')).then(stars => {

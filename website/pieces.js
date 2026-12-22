@@ -167,6 +167,33 @@ export function selected(el, stars, found) {
   )
 }
 
+/* ---------- Functions that call other packages, and what they return ---------- */
+// Each result is two pictures on top of each other, without and with what the function computed. The second one appears from the
+// left. The script that ran the functions in DataBrowser and drew the pictures is packages.jl.
+export function packages(el) {
+  const tabs = el.querySelector('.tabs'),
+    title = el.querySelector('.name'),
+    [codes, results] = [...el.querySelectorAll('.stack')].map(stack => [...stack.children])
+  for (const result of results)
+    result.innerHTML = ['before', 'after']
+      .flatMap(part =>
+        ['light', 'dark'].map(look => `<img class="${look} ${part}" src="figs/package-${result.dataset.name}-${part}-${look}.webp" width="1500" height="600" alt="">`)
+      )
+      .join('')
+  const show = name => {
+    for (const tab of tabs.children) tab.setAttribute('aria-pressed', tab.dataset.name === name)
+    for (const part of [...codes, ...results]) part.classList.toggle('shown', part.dataset.name === name)
+    const result = results.find(x => x.dataset.name === name)
+    title.textContent = result.dataset.title
+    if (!still.matches)
+      for (const picture of result.querySelectorAll('.after'))
+        picture.animate({ clipPath: ['inset(0 100% 0 0)', 'inset(0)'] }, { duration: 1400, delay: 250, easing: 'ease-in-out', fill: 'backwards' })
+  }
+  tabs.onclick = e => e.target.dataset.name && show(e.target.dataset.name)
+  show('dsp')
+  seen(el, () => show(tabs.querySelector('[aria-pressed="true"]').dataset.name), '0px 0px -45% 0px')
+}
+
 /* ---------- A view that is an HTML page: it runs in a frame, as in DataBrowserLive ---------- */
 const TRANSIT = `<!doctype html>
 <meta name="databrowser-view" content="Transit">
