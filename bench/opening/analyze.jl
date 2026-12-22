@@ -5,7 +5,7 @@ using Statistics
 function group(stack)
     stack == "[asleep]" && return "nothing: it slept"
     names = split(stack, " > ")
-    whose = "bookkeep!" in names ? "bookkeeper" : "answer" in names ? "answers to the client" : "tell!" in names ? "tell!" :
+    whose = "bookkeep!" in names ? "bookkeeper" : "answer" in names || "answered" in names ? "answers to the client" : "tell!" in names ? "tell!" :
         "record!" in names ? "timeline" : "work!" in names ? "interactive worker" : any(startswith("call_subscribers!"), names) ? "subscribers" : "other tasks"
     "[GC]" in names && return "GC"
     "[compile]" in names && return "compile, for: $whose"
@@ -26,22 +26,6 @@ function analyze(out; long=0.05)
         s = sort([w[2] for w in waits if w[3] == name]) .* 1e3
         println(rpad(name, 32), lpad(length(s), 5), lpad(round(median(s); digits=1), 12), lpad(round(s[ceil(Int, 0.95length(s))]; digits=1), 8), lpad(round(s[end]; digits=1), 8))
     end
-    ## The host answers the messages of one connection one after another, so a message waits for those
-    ## before it. The windows share a connection: what each message took once its turn came.
-    line = sort!([(w[1], w[1] + w[2], w[3]) for w in waits if w[3] != "status" && !startswith(w[3], "data of") && w[3] != "click"]; by=x -> x[2])
-    held, turn = Dict{String,Vector{Float64}}(), 0.0
-    longest = Tuple{Float64,Float64,String}[]
-    for (a, b, name) in line
-        own = b - max(a, turn)
-        push!(get!(held, name, Float64[]), own)
-        push!(longest, (own, b - own, name))
-        turn = b
-    end
-    println("\nthe windows: seconds in all that each message waited for its turn or an answer, and that it held the turn")
-    for name in sort!(collect(keys(held)); by=name -> -sum(held[name]))
-        println(rpad(name, 32), lpad(round(sum(w[2] for w in waits if w[3] == name); digits=2), 8), lpad(round(sum(held[name]); digits=2), 8))
-    end
-    println("the longest turns: ", join(("$name $(round(own; digits=2)) s at $(round(a; digits=1)) s" for (own, a, name) in first(sort!(longest; rev=true), 12)), ", "))
     samples = [(s[1] - t0, group(s[3]), s[3]) for s in h["samples"]]
     in_gc(t) = any(((a, b),) -> a <= t <= b, gcs)
     samples = [(t, in_gc(t) ? "GC" : g, s) for (t, g, s) in samples]
