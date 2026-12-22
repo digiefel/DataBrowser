@@ -4,7 +4,7 @@ using Test, DataBrowserPlots, Grafico, Makie
 
 plotted(drawn, type) = [p for p in only(filter(c -> c isa Axis, drawn.content)).scene.plots if p isa type]
 
-export Axes, Axis, ComposedFigure, Figure, Hist, LineSegments, Lines, Makie, Menu, Observable, Scales, Scatter, Slider, Theme, Toggle, @invisible, @manipulate, @plot, apply, binned, content, data, dims, figure, mapping, plot, plotted, scale, series, spec, visual
+export Axes, Axis, Figure, Graphic, Hist, LineSegments, Lines, Makie, Menu, Observable, Scales, Scatter, Slider, Theme, Toggle, @invisible, @manipulate, @plot, apply, binned, content, data, dims, figure, mapping, plot, plotted, scale, series, spec, visual, ydims
 
 end
 
@@ -31,7 +31,7 @@ end
     both = @plot mapping(:data.V, :data.I) * visual(Lines) + mapping(last(:data.V), maximum(:data.I)) * visual(Scatter)
     @test Tuple.(only(plotted(figure(both, items), Scatter))[1][]) == [(1.0, 1.0), (2.0, 3.0)]
 
-    series = @plot mapping(; x=binned(:device), y=maximum(:data.I), y2=-maximum(:data.I), marker=ydims()) * visual(Scatter)
+    series = @plot mapping(; x=binned(:device), y=[maximum(:data.I), -maximum(:data.I)], marker=ydims()) * visual(Scatter)
     @test sort(last.(reduce(vcat, [p[1][] for p in plotted(figure(series, items), Scatter)]))) == [-3.0, -1.0, 1.0, 3.0]
 end
 
@@ -113,11 +113,11 @@ end
     seg_plot = data(rows) * mapping(:V, :I; color=binned(:Chip)) * visual(LineSegments)
     @test length(plotted(figure(seg_plot), LineSegments)) == 2
 
-    # Multi-panel figure composition with | and /
+    # A grid of plots, as Julia writes a matrix
     p1 = data(rows) * mapping(:V, :I) * visual(Scatter)
     p2 = data(rows) * mapping(:V, :I) * visual(Lines)
-    composed = (p1 | p2) / p1
-    @test composed isa ComposedFigure
+    composed = Graphic([Graphic([p1 p2]); p1])
+    @test composed isa Graphic
     @test spec(composed) isa Makie.GridLayoutSpec
     fig_comp = figure(composed)
     @test count(c -> c isa Axis, fig_comp.content) == 3

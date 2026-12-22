@@ -9,7 +9,7 @@ pages under [`docs/gallery/`](../../docs/gallery/) and rendered with thumbnails 
 - [`distributions.jl`](../../docs/gallery/distributions.jl) — Histograms, densities, box plots, violins, difference annotations, and bar charts
 - [`relationships.jl`](../../docs/gallery/relationships.jl) — Grouped scatters, Loess smoothing, `Band` ribbons, dual y-axes, heatmaps, and dates
 - [`grouping.jl`](../../docs/gallery/grouping.jl) — `apply` summaries, error bars, proportions, geometric means, and rolling totals
-- [`scales_layout.jl`](../../docs/gallery/scales_layout.jl) — Palettes, `scale(:id)`, faceting, dashboards, callouts, insets, and theming
+- [`scales_layout.jl`](../../docs/gallery/scales_layout.jl) — Palettes, separate legends, faceting, dashboards, callouts, insets, and theming
 - [`marks_shapes.jl`](../../docs/gallery/marks_shapes.jl) — Geometric marks, physical scale bars, mixed units, and row/group custom marks
 - [`motion_interactivity.jl`](../../docs/gallery/motion_interactivity.jl) — Observables, `Inspector`, `@manipulate`, motion plans, morphing, and SVG states
 

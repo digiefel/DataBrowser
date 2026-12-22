@@ -100,8 +100,8 @@ end
 """
     Layout(; kwargs...) -> Layout
 
-Configure grid sizing, spacing, axis linking, and facet layout for a plot or
-[`ComposedFigure`](@ref). Use inside [`@plot`](@ref) or multiply with a plot (`plot * Layout(...)`).
+Configure grid sizing, spacing, axis linking, and facet layout for a plot, or for a grid of plots such as
+`Graphic([a b])` (see [`Graphic`](@ref)). Use inside [`@plot`](@ref) or multiply with a plot (`plot * Layout(...)`).
 
 ## Grid sizing and spacing
 
@@ -112,11 +112,39 @@ Forwarded to Makie's `GridLayout`:
 - `colgaps`, `rowgaps`: Gap size(s); a plain number is interpreted as `Fixed` pixels.
 - `alignmode`: Grid alignment mode (e.g. `Inside()`, `Outside()`).
 
-## Axis linking and decoration hiding
+## Sharing axes, labels and legends between panels
 
-- `linkxaxes`, `linkyaxes`: Axis linking mode (`:none`, `:all`, `:colwise`, `:rowwise`, or `true`/`false`).
-- `hidexdecorations`, `hideydecorations`: Hide inner panel tick labels/ticks (`automatic`, `true`, or `false`).
-- `singlexlabel`, `singleylabel`: Collapse repeated facet axis labels into one spanning label (`automatic`, `true`, or `false`).
+- `linkxaxes`, `linkyaxes`: Which panels of a plot with facets have the same limits, also after a zoom. An
+  axis links to the one with the same name in the other panels: `y` to `y`, `y2` to `y2`. To link `y` to `y2`
+  in one panel, see `link` of [`Axes`](@ref).
+  - `:all` or `true`: all panels.
+  - `:rowwise` for `linkyaxes`, `:colwise` for `linkxaxes`: the panels of a row, or of a column.
+  - `:minimal`: the panels of a row or column if their axes show the same variable, and none otherwise.
+  - `:none` or `false`: no panels, so each one has its own numbers.
+  - `automatic`, the default: all panels if they show the same variable, otherwise as `:minimal`.
+
+"Link" is about limits, and "share" about what is drawn only once:
+
+- `sharexlabel`, `shareylabel`: Which panels share the label of an axis.
+  - `:all` or `true`: one label for all panels, which need the same one.
+  - `:rowwise` for `shareylabel`, `:colwise` for `sharexlabel`: one for each row, or column.
+  - `:none` or `false`: a label at each panel.
+  - `automatic`, the default: in a plot with facets, all panels if they have the same label. Otherwise the
+    panels that share their ticks.
+- `sharexticks`, `shareyticks`: `true` draws the ticks and their numbers only on the outer panels, and `false` on
+  each panel. By default, linked panels share them.
+- `sharelegend`: `true` draws one legend for several plots, as in `Graphic([a b]) * Layout(sharelegend = true)`. The
+  sections with the same title become one. By default, each plot has its own. The panels of a plot with facets
+  always share a legend.
+- `legendposition`: where the legend of a plot, or the shared legend of a grid, stands. `:right`, the default,
+  `:left`, `:top` and `:bottom` put it beside the panels, and `:inside` over the first one. A cell such as `(2, 2)`
+  or `(2, 1:2)` puts it in that cell of the grid: over a panel, or in an empty cell. It takes the place of the
+  `position` of `Theme(Legend = ...)`, which gives the default. Beside the panels, the legend takes no part of
+  `colsizes` and `rowsizes`.
+
+These settings hold for the panels of a plot with facets, and for the plots of a grid. If
+several axes of the plots in a grid have labels on the same side, such as `y2` and `y3` on the right, `:all` draws
+one label for each row.
 
 ## Faceting options
 
@@ -128,4 +156,16 @@ struct Layout
     settings::NamedTuple
 end
 
-Layout(; kwargs...) = Layout(NamedTuple(kwargs))
+# The settings of a `Layout` that arrange the facets of one plot.
+const _FACETING_KEYS = (:cols, :rows, :by_col, :wrap, :col, :row, :size)
+
+# The settings of Makie's `GridLayout`.
+const _GRID_LAYOUT_KEYS = (:colsizes, :rowsizes, :colgaps, :rowgaps, :alignmode, :tellheight, :tellwidth, :halign, :valign)
+
+function Layout(; kwargs...)
+    for key in keys(kwargs)
+        key in _PANEL_LAYOUT_KEYS || key in _GRID_LAYOUT_KEYS || throw(ArgumentError(
+            "`Layout` has no setting `$key`. It has $(join(string.("`", (_PANEL_LAYOUT_KEYS..., _GRID_LAYOUT_KEYS...), "`"), ", ", " and "))."))
+    end
+    return Layout(NamedTuple(kwargs))
+end
