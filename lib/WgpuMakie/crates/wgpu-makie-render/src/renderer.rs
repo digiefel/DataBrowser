@@ -71,9 +71,9 @@ impl RenderPipelines {
         let splat = SplatPipelines::new(device, &sprites.bgl, color_format, MSAA_SAMPLES);
         Self {
             color_format,
-            opaque_lines: create_opaque_pipeline(device, "opaque_lines", LINES_WGSL, &lines.bgl, color_format, wgpu::PrimitiveTopology::TriangleList),
+            opaque_lines: create_opaque_pipeline(device, "opaque_lines", LINES_WGSL, &lines.bgl, color_format),
             lines,
-            opaque_sprites: create_opaque_pipeline(device, "opaque_sprites", SPRITES_WGSL, &sprites.bgl, color_format, wgpu::PrimitiveTopology::TriangleStrip),
+            opaque_sprites: create_opaque_pipeline(device, "opaque_sprites", SPRITES_WGSL, &sprites.bgl, color_format),
             sprites,
             splat,
             mesh: create_mesh_pipelines(device, color_format),
@@ -852,7 +852,7 @@ impl WgpuRenderer {
                         if instances > 0 {
                             rpass.set_pipeline(if *opaque && matches!(mode, RenderMode::Opaque) { &self.pipelines.opaque_lines } else { mode.select(&self.pipelines.lines) });
                             rpass.set_bind_group(0, bg, &[]);
-                            rpass.draw(0..6, 0..instances as u32);
+                            rpass.draw(0..4, 0..instances as u32);
                         }
                     }
                     CachedPlotGpu::Sprites {
@@ -2483,7 +2483,7 @@ fn create_lines_pipelines(device: &wgpu::Device, color_format: wgpu::TextureForm
         bgl,
         color_format,
         &[],
-        wgpu::PrimitiveTopology::TriangleList,
+        wgpu::PrimitiveTopology::TriangleStrip,
         None,
     )
 }
@@ -2526,7 +2526,6 @@ fn create_opaque_pipeline(
     wgsl: &str,
     bgl: &wgpu::BindGroupLayout,
     color_format: wgpu::TextureFormat,
-    topology: wgpu::PrimitiveTopology,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -2547,7 +2546,7 @@ fn create_opaque_pipeline(
             targets: &[Some(wgpu::ColorTargetState { format: color_format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             compilation_options: Default::default(),
         }),
-        primitive: wgpu::PrimitiveState { topology, ..Default::default() },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(true),

@@ -472,6 +472,73 @@ mod tests {
         assert!(elapsed_ms / 60.0 < 8.0, "streaming prepare avg {:.2} ms", elapsed_ms / 60.0);
     }
 
+    // Two planes keep the part of the plots with x from 3 to 6, whether transparent or not.
+    #[test]
+    fn clip_planes_cut_lines_and_leave_out_markers() {
+        for alpha in [1.0, 0.99] {
+            let mut hr = HeadlessRenderer::new().expect("headless wgpu init");
+            let mut graph = SceneGraph::default();
+            graph.apply(ServerMessage::Hello { protocol_version: 1, title: "".into(), size: [200, 200], px_per_unit: 1.0 });
+            graph.apply(ServerMessage::UpsertScene { scene: make_2d_scene() });
+            let line = PrimitiveKind::Lines(LinesData {
+                is_segments: false,
+                positions: TypedBuffer::from_f32(&[1.0, 7.0, 0.0, 9.0, 7.0, 0.0]),
+                colors: ColorSource::Uniform { rgba: [0.0, 0.0, 1.0, alpha] },
+                linewidth: ScalarOrBuffer::Scalar1(10.0),
+                linecap: 0,
+                joinstyle: 0,
+                miter_limit: 4.0,
+                pattern: None,
+                pattern_length: 1.0,
+                colormap: None,
+            });
+            let markers = PrimitiveKind::Scatter(ScatterData {
+                positions: TypedBuffer::from_f32(&[2.0, 3.0, 0.0, 4.5, 3.0, 0.0, 8.0, 3.0, 0.0]),
+                colors: ColorSource::Uniform { rgba: [0.0, 0.0, 1.0, alpha] },
+                quad_scale: ScalarOrBuffer::Scalar2([10.0; 2]),
+                quad_offset: ScalarOrBuffer::Scalar2([-5.0; 2]),
+                marker_offset: ScalarOrBuffer::Scalar3([0.0; 3]),
+                rotation: ScalarOrBuffer::Scalar4([0.0, 0.0, 0.0, 1.0]),
+                sdf_uv: ScalarOrBuffer::Scalar4([0.0, 0.0, 1.0, 1.0]),
+                sdf_shape: 1,
+                strokewidth: 0.0,
+                strokecolor: ColorSource::Uniform { rgba: [0.0, 0.0, 0.0, 1.0] },
+                glowwidth: 0.0,
+                glowcolor: [0.0; 4],
+                billboard: true,
+                transform_marker: false,
+                f32c_scale: [1.0; 3],
+                colormap: None,
+            });
+            for (id, primitive) in [(100, line), (101, markers)] {
+                graph.apply(ServerMessage::UpsertPlot {
+                    plot: PlotPayload {
+                        id,
+                        scene_id: 1,
+                        z_order: 1,
+                        visible: true,
+                        inspectable: true,
+                        overdraw: false,
+                        transparency: false,
+                        depth_shift: 0.0,
+                        space: CoordSpace::Data,
+                        markerspace: CoordSpace::Pixel,
+                        model: Mat4::IDENTITY.to_cols_array(),
+                        world_normal_matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                        clip_planes: vec![[1.0, 0.0, 0.0, 3.0], [-1.0, 0.0, 0.0, -6.0]],
+                        primitive,
+                        inspector: None,
+                    },
+                });
+            }
+            let rgba = hr.render_rgba8(&mut graph, 200, 200).unwrap();
+            // The scene shows x and y from 0 to 10, with y upwards.
+            let blue = |x: f32, y: f32| rgba[4 * ((200.0 - 20.0 * y) as usize * 200 + (20.0 * x) as usize)] < 64;
+            assert_eq!([1.5, 2.8, 3.2, 4.5, 5.8, 6.2, 8.5].map(|x| blue(x, 7.0)), [false, false, true, true, true, false, false], "the line");
+            assert_eq!([2.0, 4.5, 8.0].map(|x| blue(x, 3.0)), [false, true, false], "the markers");
+        }
+    }
+
     // Each of many points must keep its own place, colour and size.
     #[test]
     fn a_scatter_of_many_points_keeps_the_colour_and_size_of_each_point() {

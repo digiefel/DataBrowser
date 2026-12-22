@@ -45,18 +45,16 @@ struct VsOut {
     @location(2) seg_len: f32,
     @location(3) color: vec4<f32>,
     @location(4) @interpolate(flat) instance_id: u32,
-    @location(5) clip_d0: vec4<f32>,
-    @location(6) clip_d1: vec4<f32>,
-    @location(7) @interpolate(flat) join_caps: vec2<f32>,
+    @location(5) @interpolate(flat) join_caps: vec2<f32>,
     // On the screen: the point before the segment and its first point, then its last point and the next one.
-    @location(8) @interpolate(flat) before_start: vec4<f32>,
-    @location(9) @interpolate(flat) end_after: vec4<f32>,
+    @location(6) @interpolate(flat) before_start: vec4<f32>,
+    @location(7) @interpolate(flat) end_after: vec4<f32>,
     // Whether to compare with the segment before and with the one after, and whether those two
     // join another segment at their far ends.
-    @location(10) @interpolate(flat) neighbors: vec4<f32>,
-    @location(11) pos_px: vec2<f32>,
+    @location(8) @interpolate(flat) neighbors: vec4<f32>,
+    @location(9) pos_px: vec2<f32>,
     // The distance along the line to the first point of the segment, in pixels.
-    @location(12) @interpolate(flat) start_length: f32,
+    @location(10) @interpolate(flat) start_length: f32,
 };
 
 fn is_valid_pt(p: vec3<f32>) -> bool {
@@ -118,8 +116,6 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
         out.seg_len = 0.0;
         out.color = vec4<f32>(0.0);
         out.instance_id = 0u;
-        out.clip_d0 = vec4<f32>(1.0);
-        out.clip_d1 = vec4<f32>(1.0);
         out.join_caps = vec2<f32>(0.0);
         out.start_length = 0.0;
         return out;
@@ -136,24 +132,35 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
     }
     out.join_caps = vec2<f32>(select(0.0, 1.0, has_prev), select(0.0, 1.0, has_next));
 
-    // Quad vertices: 6 vertices (2 triangles) per segment
-    // vid: 0:(0,-1), 1:(1,-1), 2:(1,1), 3:(0,-1), 4:(1,1), 5:(0,1)
-    var qx = 0.0;
-    var qy = 0.0;
-    switch vid {
-        case 0u: { qx = 0.0; qy = -1.0; }
-        case 1u: { qx = 1.0; qy = -1.0; }
-        case 2u: { qx = 1.0; qy =  1.0; }
-        case 3u: { qx = 0.0; qy = -1.0; }
-        case 4u: { qx = 1.0; qy =  1.0; }
-        default: { qx = 0.0; qy =  1.0; }
-    }
+    // The corners of a triangle strip: at the start of the segment and then at its end, on both sides.
+    var qx = f32(vid >> 1u);
+    let qy = f32(vid & 1u) * 2.0 - 1.0;
 
     let w0_world = u.model * vec4<f32>(p0_raw, 1.0);
     let w1_world = u.model * vec4<f32>(p1_raw, 1.0);
 
     var c0 = to_clip(idx0);
     var c1 = to_clip(idx1);
+
+    // Where clip planes cut the segment, the quad ends there.
+    var visible = vec2<f32>(0.0, 1.0);
+    for (var k = 0u; k < u.num_clip_planes; k++) {
+        let d0 = dot(w0_world.xyz, u.clip_planes[k].xyz) - u.clip_planes[k].w;
+        let d1 = dot(w1_world.xyz, u.clip_planes[k].xyz) - u.clip_planes[k].w;
+        if (d0 < 0.0 && d1 < 0.0) {
+            visible = vec2<f32>(1.0, 0.0);
+        } else if (d0 < 0.0) {
+            visible.x = max(visible.x, d0 / (d0 - d1));
+        } else if (d1 < 0.0) {
+            visible.y = min(visible.y, d0 / (d0 - d1));
+        }
+    }
+    if (visible.x >= visible.y) {
+        out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
+    let at_end = qx > 0.5;
+    qx = select(visible.x, visible.y, at_end);
 
     // Compare with the neighbors, unless a point is behind the camera or each point has its own width.
     let before = to_clip(select(idx0, idx0 - 1u, has_prev));
@@ -193,7 +200,7 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
     // Colors and widths are those of all the points, of which only some are drawn.
     let point0 = orig_indices[idx0];
     let point1 = orig_indices[idx1];
-    let lw_raw = select(u.uniform_linewidth, select(linewidths[point0], linewidths[point1], qx > 0.5), u.has_vertex_width != 0u);
+    let lw_raw = select(u.uniform_linewidth, select(linewidths[point0], linewidths[point1], at_end), u.has_vertex_width != 0u);
     let lw_px = max(0.8, lw_raw * u.px_per_unit);
     let halfwidth = 0.5 * lw_px;
     let aa_pad = 1.0;
@@ -213,21 +220,7 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
     let col0 = fetch_color(point0);
     let col1 = fetch_color(point1);
     out.color = mix(col0, col1, qx);
-    out.instance_id = select(point0, point1, qx > 0.5);
-
-    let w_pos = mix(w0_world.xyz, w1_world.xyz, qx);
-    var cd0 = vec4<f32>(1.0);
-    var cd1 = vec4<f32>(1.0);
-    if (u.num_clip_planes > 0u) { cd0.x = dot(w_pos, u.clip_planes[0].xyz) - u.clip_planes[0].w; }
-    if (u.num_clip_planes > 1u) { cd0.y = dot(w_pos, u.clip_planes[1].xyz) - u.clip_planes[1].w; }
-    if (u.num_clip_planes > 2u) { cd0.z = dot(w_pos, u.clip_planes[2].xyz) - u.clip_planes[2].w; }
-    if (u.num_clip_planes > 3u) { cd0.w = dot(w_pos, u.clip_planes[3].xyz) - u.clip_planes[3].w; }
-    if (u.num_clip_planes > 4u) { cd1.x = dot(w_pos, u.clip_planes[4].xyz) - u.clip_planes[4].w; }
-    if (u.num_clip_planes > 5u) { cd1.y = dot(w_pos, u.clip_planes[5].xyz) - u.clip_planes[5].w; }
-    if (u.num_clip_planes > 6u) { cd1.z = dot(w_pos, u.clip_planes[6].xyz) - u.clip_planes[6].w; }
-    if (u.num_clip_planes > 7u) { cd1.w = dot(w_pos, u.clip_planes[7].xyz) - u.clip_planes[7].w; }
-    out.clip_d0 = cd0;
-    out.clip_d1 = cd1;
+    out.instance_id = select(point0, point1, at_end);
     return out;
 }
 
@@ -321,15 +314,6 @@ fn line_alpha(in: VsOut) -> f32 {
     return 1.0 - smoothstep(-aa, aa, edge);
 }
 
-fn check_clip(in: VsOut) {
-    if (u.num_clip_planes > 0u) {
-        if (in.clip_d0.x < 0.0 || in.clip_d0.y < 0.0 || in.clip_d0.z < 0.0 || in.clip_d0.w < 0.0 ||
-            in.clip_d1.x < 0.0 || in.clip_d1.y < 0.0 || in.clip_d1.z < 0.0 || in.clip_d1.w < 0.0) {
-            discard;
-        }
-    }
-}
-
 // How far beyond the end of the segment each place lies, as a distance to the segment: round where the line
 // goes on, and else as `linecap` says.
 fn distance_past_end(beyond: vec4<f32>, y: vec4<f32>, joined: bool, halfwidth: f32) -> vec4<f32> {
@@ -344,7 +328,6 @@ fn distance_past_end(beyond: vec4<f32>, y: vec4<f32>, joined: bool, halfwidth: f
 // Segments that join may both cover a place: nothing is blended, so it makes no difference.
 @fragment
 fn fs_opaque(in: VsOut) -> OpaqueOut {
-    check_clip(in);
     let to_right = dpdx(in.quad_sdf);
     let down = dpdy(in.quad_sdf);
     let x = in.quad_sdf.x + to_right.x * SAMPLES_X + down.x * SAMPLES_Y;
@@ -376,7 +359,6 @@ struct OitOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    check_clip(in);
     let a = line_alpha(in);
     if (a <= 0.001) {
         discard;
@@ -394,7 +376,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_oit(in: VsOut) -> OitOut {
-    check_clip(in);
     let a = line_alpha(in);
     if (a <= 0.001) {
         discard;
@@ -417,7 +398,6 @@ fn fs_oit(in: VsOut) -> OitOut {
 
 @fragment
 fn fs_pick(in: VsOut) -> @location(0) vec2<u32> {
-    check_clip(in);
     let a = line_alpha(in);
     if (a <= 0.1) {
         discard;

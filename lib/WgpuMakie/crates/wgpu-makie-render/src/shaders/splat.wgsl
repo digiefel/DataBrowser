@@ -73,11 +73,7 @@ fn is_hidden(src_idx: u32) -> bool {
         if (value > u.colorrange.y) { return u.highclip_color.a <= 0.0; }
         if (value != value) { return u.nan_color.a <= 0.0; }
     }
-    let world = (u.model * vec4<f32>(p, 1.0)).xyz;
-    for (var k = 0u; k < u.num_clip_planes; k++) {
-        if (dot(world, u.clip_planes[k].xyz) < u.clip_planes[k].w) { return true; }
-    }
-    return false;
+    return is_clipped(p);
 }
 
 struct Place {

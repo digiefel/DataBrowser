@@ -67,8 +67,6 @@ struct VsOut {
     @location(5) strokecolor: vec4<f32>,
     @location(6) sprite_scale: vec2<f32>,
     @location(7) @interpolate(flat) instance_id: u32,
-    @location(8) clip_d0: vec4<f32>,
-    @location(9) clip_d1: vec4<f32>,
 };
 
 fn qmat(q: vec4<f32>) -> mat4x4<f32> {
@@ -109,7 +107,6 @@ fn eval_cmap(val: f32) -> vec4<f32> {
 // The square that a point is drawn in, at one of its corners.
 struct Corner {
     clip_pos: vec4<f32>,
-    pos_world: vec4<f32>,
     uv: vec2<f32>,
     uvscale: f32,
     sprite_scale: vec2<f32>,
@@ -135,11 +132,24 @@ fn sprite_centre(p: vec3<f32>, qs: vec2<f32>, qo: vec2<f32>, mo: vec3<f32>, rot:
     return u.proj_view * vec4<f32>(pre.xyz / pre.w + marker_offset, 1.0) + marker_transform(rot) * vec4<f32>(bbox_centre, 0.0, 0.0);
 }
 
+// Whether a clip plane cuts off the point `p`.
+fn is_clipped(p: vec3<f32>) -> bool {
+    let world = (u.model * vec4<f32>(p, 1.0)).xyz;
+    for (var k = 0u; k < u.num_clip_planes; k++) {
+        if (dot(world, u.clip_planes[k].xyz) < u.clip_planes[k].w) { return true; }
+    }
+    return false;
+}
+
 fn sprite_corner(vid: u32, src_idx: u32, qs: vec2<f32>, qo: vec2<f32>, mo: vec3<f32>, rot: vec4<f32>) -> Corner {
     var out: Corner;
     out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     let p_raw = positions[src_idx].xyz;
     if (!all(p_raw == p_raw) || abs(p_raw.x) > 1e30 || abs(p_raw.y) > 1e30 || abs(p_raw.z) > 1e30) {
+        return out;
+    }
+    // A clip plane keeps the whole marker of a point or leaves it out.
+    if (is_clipped(p_raw)) {
         return out;
     }
 
@@ -180,7 +190,6 @@ fn sprite_corner(vid: u32, src_idx: u32, qs: vec2<f32>, qo: vec2<f32>, mo: vec3<
     final_clip.z = final_clip.z * 0.5 + final_clip.w * 0.5 + final_clip.w * u.depth_shift;
 
     out.clip_pos = final_clip;
-    out.pos_world = u.model * vec4<f32>(p_raw, 1.0);
     out.uv = vec2<f32>(0.5) + (base_uv - vec2<f32>(0.5)) * (padded_bbox_size / bbox_radius);
     out.uvscale = viewport_from_sprite_scale * min(abs(ms.x), abs(ms.y));
     out.sprite_scale = ms;
@@ -223,20 +232,6 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
     out.uv = corner.uv;
     out.sprite_scale = corner.sprite_scale;
     out.instance_id = src_idx;
-
-    let pos_world = corner.pos_world;
-    var cd0 = vec4<f32>(1.0);
-    var cd1 = vec4<f32>(1.0);
-    if (u.num_clip_planes > 0u) { cd0.x = dot(pos_world.xyz, u.clip_planes[0].xyz) - u.clip_planes[0].w; }
-    if (u.num_clip_planes > 1u) { cd0.y = dot(pos_world.xyz, u.clip_planes[1].xyz) - u.clip_planes[1].w; }
-    if (u.num_clip_planes > 2u) { cd0.z = dot(pos_world.xyz, u.clip_planes[2].xyz) - u.clip_planes[2].w; }
-    if (u.num_clip_planes > 3u) { cd0.w = dot(pos_world.xyz, u.clip_planes[3].xyz) - u.clip_planes[3].w; }
-    if (u.num_clip_planes > 4u) { cd1.x = dot(pos_world.xyz, u.clip_planes[4].xyz) - u.clip_planes[4].w; }
-    if (u.num_clip_planes > 5u) { cd1.y = dot(pos_world.xyz, u.clip_planes[5].xyz) - u.clip_planes[5].w; }
-    if (u.num_clip_planes > 6u) { cd1.z = dot(pos_world.xyz, u.clip_planes[6].xyz) - u.clip_planes[6].w; }
-    if (u.num_clip_planes > 7u) { cd1.w = dot(pos_world.xyz, u.clip_planes[7].xyz) - u.clip_planes[7].w; }
-    out.clip_d0 = cd0;
-    out.clip_d1 = cd1;
     return out;
 }
 
@@ -376,15 +371,6 @@ fn sprite_color(in: VsOut, uv_dx: vec2<f32>, uv_dy: vec2<f32>) -> vec4<f32> {
     return final_color;
 }
 
-fn check_clip(in: VsOut) {
-    if (u.num_clip_planes > 0u) {
-        if (in.clip_d0.x < 0.0 || in.clip_d0.y < 0.0 || in.clip_d0.z < 0.0 || in.clip_d0.w < 0.0 ||
-            in.clip_d1.x < 0.0 || in.clip_d1.y < 0.0 || in.clip_d1.z < 0.0 || in.clip_d1.w < 0.0) {
-            discard;
-        }
-    }
-}
-
 struct OitOut {
     @location(0) accum: vec4<f32>,
     @location(1) reveal: vec4<f32>,
@@ -392,7 +378,6 @@ struct OitOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    check_clip(in);
     let col = sprite_color(in, dpdx(in.uv), dpdy(in.uv));
     if (col.a <= 0.001) {
         discard;
@@ -402,7 +387,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_opaque(in: VsOut) -> OpaqueOut {
-    check_clip(in);
     // The stroke lies outside the shape, or inside it if its width is negative.
     let stroke = u.strokewidth * u.px_per_unit;
     let inside = inside_shape_4(in.uv, dpdx(in.uv), dpdy(in.uv), in.sprite_scale, in.uvscale, in.sdf_uv);
@@ -418,7 +402,6 @@ fn fs_opaque(in: VsOut) -> OpaqueOut {
 
 @fragment
 fn fs_oit(in: VsOut) -> OitOut {
-    check_clip(in);
     let col = sprite_color(in, dpdx(in.uv), dpdy(in.uv));
     if (col.a <= 0.001) {
         discard;
@@ -433,7 +416,6 @@ fn fs_oit(in: VsOut) -> OitOut {
 
 @fragment
 fn fs_pick(in: VsOut) -> @location(0) vec2<u32> {
-    check_clip(in);
     let col = sprite_color(in, dpdx(in.uv), dpdy(in.uv));
     if (col.a <= 0.1) {
         discard;
