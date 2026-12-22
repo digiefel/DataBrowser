@@ -381,8 +381,11 @@ db-picker li.opened {
   color: var(--dim);
 }
 
-db-picker li.member {
-  padding-left: 24px;
+/* A choice under its label shows its detail where the other choices show their label. */
+db-picker li.member .detail {
+  margin-left: 0;
+  color: inherit;
+  font: inherit;
 }
 
 db-picker b {

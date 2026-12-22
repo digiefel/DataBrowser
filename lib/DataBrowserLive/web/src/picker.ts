@@ -99,7 +99,8 @@ export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (valu
     const choiceRow = ({ choice, at }: Match, className: string) => {
       const item = row(className, shown.length)
       shown.push(choice)
-      item.append(marked('label', choice.label, at, 0))
+      // A choice under its label shows only its detail.
+      if (className !== 'member') item.append(marked('label', choice.label, at, 0))
       if (choice.detail) item.append(marked('detail', choice.detail, at, choice.label.length + 1))
       if (choice.hint) item.append(Object.assign(document.createElement('kbd'), { textContent: choice.hint }))
       return item
