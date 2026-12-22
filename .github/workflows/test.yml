@@ -129,6 +129,9 @@ jobs:
       id-token: write
       # `deploy-pages` finds the page that `upload-pages-artifact` gave through the API of the run.
       actions: read
+      # `bench/timeline.jl` asks GitHub for the titles of the pull requests.
+      pull-requests: read
+      contents: read
     # GitHub Pages refuses a deployment while another one is in progress, so the page jobs of all runs
     # wait for each other. Each job builds the page from the notes of every run.
     concurrency:
@@ -146,7 +149,9 @@ jobs:
       - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ env.JULIA_VERSION }}
-      - run: |
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           julia --startup-file=no bench/timeline.jl
           mkdir -p site
           cp bench/results/timeline.html site/index.html
