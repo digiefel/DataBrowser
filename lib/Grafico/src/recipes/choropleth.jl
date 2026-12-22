@@ -1,5 +1,4 @@
-using GeometryBasics: MultiPolygon, Polygon
-using GeoInterface: MultiPolygonTrait, PolygonTrait, coordinates, geomtrait, isgeometry
+using GeometryBasics: MultiPolygon, Polygon, coordinates
 using Makie: Makie, Attributes, Point2f, Poly, poly!, @recipe
 using Tables: columnnames, columns, getcolumn
 
@@ -21,22 +20,10 @@ function to_multipolygon(transf, coords)
     return MultiPolygon(polygons)
 end
 
-function to_geometry(transf, shape)
-    if !isgeometry(shape)
-        msg = "Argument must be a geometry"
-        throw(ArgumentError(msg))
-    end
-    trait = geomtrait(shape)
-    coords = coordinates(shape)
-    if trait isa PolygonTrait
-        return to_polygon(transf, coords)
-    elseif trait isa MultiPolygonTrait
-        return to_multipolygon(transf, coords)
-    else
-        msg = "Only `Polygon` and `MultiPolygon` are supported"
-        throw(ArgumentError(msg))
-    end
-end
+# The shape as a polygon or a group of polygons of GeometryBasics, with each point changed by `transf`.
+# The extension for GeoInterface.jl converts the shapes that packages for maps read.
+to_geometry(transf, shape::Polygon) = to_polygon(transf, map(coordinates, [[shape.exterior]; shape.interiors]))
+to_geometry(transf, shape::MultiPolygon) = MultiPolygon([to_geometry(transf, polygon) for polygon in shape])
 
 """
     geodata(featuretable)
@@ -63,7 +50,8 @@ end
 """
     choropleth(geometries; transformation, attributes...)
 
-Choropleth map, where regions are defined by `geometries`.
+Choropleth map, where regions are defined by `geometries`: polygons of GeometryBasics, or the shapes
+that a package for maps, such as Shapefile.jl or GeoJSON.jl, reads.
 Use `transformation` to transform coordinates
 (see [Proj.jl](https://github.com/JuliaGeo/Proj.jl) for more information).
 

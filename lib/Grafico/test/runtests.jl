@@ -1,4 +1,5 @@
 using Test, CairoMakie, Grafico
+import GeoInterface
 
 axes_of(fig) = filter(x -> x isa Axis,fig.content)
 function plots_of(fig,T)
@@ -587,4 +588,19 @@ end
 
     ## `scale` is no longer exported.
     @test !isdefined(Grafico, :scale)
+end
+
+@testset "A choropleth takes polygons and the shapes of packages for maps" begin
+    square(x) = [(x, 0.0), (x + 1, 0.0), (x + 1, 1.0), (x, 1.0), (x, 0.0)]
+    polygons = [Makie.Polygon(Point2f.(square(x))) for x in (0.0, 2.0)]
+    shapes = [GeoInterface.Polygon([square(x)]) for x in (0.0, 2.0)]
+    drawn(geometry) = only(plots_of(figure(data((; geometry, value = [1.0, 2.0])) *
+        mapping(:geometry; color = :value) * visual(Grafico.Choropleth)), Makie.Poly))[1][]
+    @test drawn(polygons) == drawn(shapes) == polygons
+end
+
+@testset "Two presorted values with the same content are the same value" begin
+    first, second = Grafico.Presorted("a", 0x0001), Grafico.Presorted("a", 0x0002)
+    @test isequal((first,), (second,))
+    @test hash((first,)) == hash((second,))
 end
