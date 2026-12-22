@@ -86,6 +86,7 @@ mutable struct ItemDatabase
     const writer::DuckDB.Connection
     const reader::DuckDB.Connection
     const reading::ReentrantLock
+    const schema::String
     ## The metadata columns of `item_values`, which the table `wide_columns` keeps for the next
     ## opening.
     @atomic columns::Columns
@@ -140,7 +141,7 @@ function ItemDatabase(path::Union{Nothing,AbstractString}, schema::AbstractStrin
     ## A query names the tables without their schema.
     foreach(connection -> _run(connection, "USE $quoted"), (writer, reader))
     foreach(sql -> _run(writer, sql), _items_view_sql(known))
-    return ItemDatabase(database, writer, reader, ReentrantLock(), known, kept, stamp,
+    return ItemDatabase(database, writer, reader, ReentrantLock(), String(schema), known, kept, stamp,
         kept ? last.generation : -1, kept ? last.since : -1, recent)
 end
 
@@ -176,69 +177,29 @@ function _add_value_columns!(table::ItemDatabase, values, generation::Int)::Colu
 end
 
 """
-    edit!(table::ItemDatabase, values, rows; generation, kept=typemax(Int))
+    edit!(table::ItemDatabase, values, rows, removed; generation, kept=typemax(Int))
 
 Replace rows of `table` in one transaction, the number `generation`, higher than those before:
-the rows of `item_values` that each [`ValueEdit`](@ref) of `values` changes, and the rows of the
-item `id` in the tables `states`, `members` and `inputs`, for each pair `id => row` of `rows`,
-which give way to `row`, an [`ItemRow`](@ref), or to nothing when `row` is `nothing`. A removed
-item also loses its row of `item_values`. A metadata name that the table did not have, or had with
+the rows of `item_values` that each [`ValueEdit`](@ref) of `values` changes, and the rows of each item
+of `rows`, an [`ItemRow`](@ref) each, in the tables `states`, `members` and `inputs`. The items with
+the ids `removed` lose their rows in every table. A metadata name that the table did not have, or had with
 another type, gives its column first. The table `recent` keeps the rows of every generation after `kept`,
 and may lose the others.
 """
-function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit},
-        rows::AbstractVector{<:Pair{String,<:Union{Nothing,ItemRow}}}; generation::Int, kept::Int=typemax(Int))::Nothing
+function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit}, rows::Vector{ItemRow}, removed::Vector{String};
+        generation::Int, kept::Int=typemax(Int))::Nothing
     connection = table.writer
     known = _add_value_columns!(table, values, generation)
-    ## The appender writes only to the tables of the connection: the rows go to such tables first,
-    ## and then to the tables of the schema.
-    _run(connection, "CREATE OR REPLACE TEMP TABLE edited (id VARCHAR, linked BOOLEAN)")
-    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_members ($MEMBERS_COLUMNS)")
-    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_inputs (id VARCHAR, input_id VARCHAR)")
-    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_states ($STATES_COLUMNS)")
-    _append_table!(connection, "edited") do appender
-        for (x, row) in rows
-            DuckDB.append(appender, x)
-            DuckDB.append(appender, row === nothing || row.groups !== nothing)
-            DuckDB.end_row(appender)
-        end
-    end
-    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_values AS SELECT " *
-        join(["position"; "value"; "label"; [_quote_identifier(String(name)) for name in known.order]], ", ") * " FROM item_values LIMIT 0")
-    _append_table!(connection, "staged_values") do appender
-        cells = MetadataAppender(appender, known, 3)
-        try
-            for (position, value, row) in values
-                foreach(x -> DuckDB.append(appender, x), (position, value, first(row)))
-                _append_cells!(cells, last(row))
-                DuckDB.end_row(appender)
-            end
-        finally
-            close(cells)
-        end
-    end
-    ## The rows of `members` and `inputs`: a group and its member, an item and its input.
-    for (staged, found) in (("staged_members", row -> ((group, row.id, nearest) for (group, nearest) in row.groups)),
-            ("staged_inputs", row -> ((row.id, input) for input in row.inputs)))
-        _append_table!(connection, staged) do appender
-            for (_, row) in rows, cells in (row === nothing || row.groups === nothing ? () : found(row))
-                foreach(x -> DuckDB.append(appender, x), cells)
-                DuckDB.end_row(appender)
-            end
-        end
-    end
-    _append_table!(connection, "staged_states") do appender
-        for (_, row) in rows
-            row === nothing && continue
-            foreach(x -> DuckDB.append(appender, x), (row.id, row.value == 0 ? missing : row.value, row.type, row.state,
-                row.error, row.shelf, row.position, row.kind, row.group, row.groupby, row.group_kinds))
-            DuckDB.end_row(appender)
-        end
-    end
-    removed, recent = count(row -> last(row) === nothing, rows), table.recent + length(rows)
+    ids = _column_of(rows, Val(:id))
+    ## The items that get new rows in `members` and `inputs`.
+    linked = String[row.id for row in rows if row.groups !== nothing]
+    members = Tuple{String,String,Bool}[(group, row.id, nearest) for row in rows if row.groups !== nothing for (group, nearest) in row.groups]
+    inputs = Tuple{String,String}[(row.id, input) for row in rows if row.groups !== nothing for input in row.inputs]
+    add(name, columns) = _append(connection, name, columns; table.schema)
+    recent = table.recent + length(rows) + length(removed)
     _transaction(connection) do
-        _run(connection, "INSERT INTO recent SELECT $generation, id, position FROM staged_states")
-        removed == 0 || _run(connection, "INSERT INTO recent SELECT $generation, id, position FROM states WHERE id IN (SELECT id FROM edited EXCEPT SELECT id FROM staged_states)")
+        add("recent", (fill(generation, length(rows)), ids, _column_of(rows, Val(:position))))
+        _append(connection, "INSERT INTO recent SELECT $generation, s.id, s.position FROM states s JOIN given USING (id)", (; id=removed))
         _run(connection, "UPDATE written SET generation = $generation")
         if recent > RECENT_ROWS
             through = min(kept, generation - 1)
@@ -247,16 +208,17 @@ function edit!(table::ItemDatabase, values::AbstractVector{ValueEdit},
             recent = only(_execute_on_duckdb_threads(connection, "SELECT count(*) AS n FROM recent")).n
         end
         ## Each item has one row, of its latest value.
-        _run(connection, "DELETE FROM item_values WHERE position IN (SELECT position FROM staged_values)")
-        removed == 0 || _run(connection, "DELETE FROM item_values WHERE position IN " *
-            "(SELECT position FROM states WHERE id IN (SELECT id FROM edited EXCEPT SELECT id FROM staged_states))")
-        _run(connection, "INSERT INTO item_values BY NAME SELECT * FROM staged_values")
-        _run(connection, "DELETE FROM states WHERE id IN (SELECT id FROM edited)")
-        _run(connection, "DELETE FROM members WHERE member_id IN (SELECT id FROM edited WHERE linked)")
-        _run(connection, "DELETE FROM inputs WHERE id IN (SELECT id FROM edited WHERE linked)")
-        _run(connection, "INSERT INTO states SELECT * FROM staged_states")
-        _run(connection, "INSERT INTO members SELECT * FROM staged_members")
-        _run(connection, "INSERT INTO inputs SELECT * FROM staged_inputs")
+        _append(connection, "DELETE FROM item_values WHERE position IN (SELECT s.position FROM states s JOIN given USING (id))", (; id=removed))
+        _delete_rows!(connection, "item_values", (; position=Int[position for (position, _, _) in values]))
+        _delete_rows!(connection, "states", (; id=[ids; removed]))
+        _delete_rows!(connection, "members", (; member_id=[linked; removed]))
+        _delete_rows!(connection, "inputs", (; id=[linked; removed]))
+        add("item_values", (Int[position for (position, _, _) in values], Int[key for (_, key, _) in values], String[label for (_, _, (label, _)) in values],
+            _metadata_cells(known, SavedMetadata[metadata for (_, _, (_, metadata)) in values])...))
+        add("states", (ids, Union{Missing,Int}[row.value == 0 ? missing : row.value for row in rows],
+            (_column_of(rows, Val(name)) for name in (:type, :state, :error, :shelf, :position, :kind, :group, :groupby, :group_kinds))...))
+        add("members", _columns_of(members))
+        add("inputs", _columns_of(inputs))
     end
     table.recent = recent
     return nothing
@@ -265,14 +227,7 @@ end
 # Fill the temporary table `_keys` of `connection` with the pairs of a position and a value key.
 function _stage_keys!(connection, positions::AbstractVector{<:Integer}, keys::AbstractVector{<:Integer})::Nothing
     _run(connection, "CREATE OR REPLACE TEMP TABLE _keys (position BIGINT, value BIGINT)")
-    _append_table!(connection, "_keys") do appender
-        for (position, key) in zip(positions, keys)
-            DuckDB.append(appender, Int(position))
-            DuckDB.append(appender, Int(key))
-            DuckDB.end_row(appender)
-        end
-    end
-    return nothing
+    return _append(connection, "_keys", (Int.(positions), Int.(keys)))
 end
 
 """
@@ -344,17 +299,9 @@ Replace the table `tags` of `table` with the names in `tags`, a set of tag names
 """
 function edit!(table::ItemDatabase, tags::AbstractDict{String,<:AbstractSet{String}})::Nothing
     connection = table.writer
-    _run(connection, "CREATE OR REPLACE TEMP TABLE staged_tags (id VARCHAR, tag VARCHAR)")
-    _append_table!(connection, "staged_tags") do appender
-        for (x, names) in tags, name in names
-            DuckDB.append(appender, x)
-            DuckDB.append(appender, name)
-            DuckDB.end_row(appender)
-        end
-    end
     _transaction(connection) do
         _run(connection, "DELETE FROM tags")
-        _run(connection, "INSERT INTO tags SELECT * FROM staged_tags")
+        _append(connection, "tags", _columns_of(Tuple{String,String}[(id, name) for (id, names) in tags for name in names]); table.schema)
     end
     return nothing
 end
@@ -398,14 +345,9 @@ function read_tables(f, table::ItemDatabase)
             end
         end
         function stage(name, columns)
-            sql = (string(column, eltype(cells) <: Integer ? " BIGINT" : " VARCHAR") for (column, cells) in pairs(columns))
+            sql = ("$column $(_duckdb_sql_type(eltype(cells)))" for (column, cells) in pairs(columns))
             _run(connection, "CREATE OR REPLACE TEMP TABLE $name ($(join(sql, ", ")))")
-            _append_table!(connection, name) do appender
-                for row in zip(columns...)
-                    foreach(x -> DuckDB.append(appender, x), row)
-                    DuckDB.end_row(appender)
-                end
-            end
+            _append(connection, name, Tuple(columns))
         end
         _run(connection, "BEGIN TRANSACTION")
         found = try

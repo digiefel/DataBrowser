@@ -41,11 +41,15 @@ function _remove_cache_files!(path::AbstractString)::Nothing
     return nothing
 end
 
-# About the bytes that a change takes in memory: the bytes of its numbers, strings and arrays of
-# numbers, which take far less time to add up than `Base.summarysize`, about 20 µs for a small `Dict`.
+# About the bytes that a change takes in memory: the bytes of its numbers and strings, which take far
+# less time to add up than `Base.summarysize`: 2 µs less for each string of a table.
 _weight(row)::Int = isbits(row) ? sizeof(row) : Base.summarysize(row)
-_weight(row::Union{String,Array})::Int = isbitstype(eltype(row)) ? sizeof(row) + 32 : Base.summarysize(row)
+_weight(row::AbstractString)::Int = ncodeunits(row) + 32
+_weight(row::Array{T}) where {T} = isbitstype(T) || Base.isbitsunion(T) ? sizeof(row) + 32 : Base.summarysize(row)
+_weight(row::Array{<:Union{Missing,Nothing,AbstractString,Array}})::Int = 32 + sum(_weight, row; init=0)
 _weight(row::Union{Tuple,NamedTuple})::Int = sum(_weight, row; init=0)
+_weight(row::Dict)::Int = 64 + sum(_weight, row; init=0)
+_weight(row::Pair)::Int = _weight(first(row)) + _weight(last(row))
 _weight(row::SavedMetadata)::Int = row.bytes
 # Encoding helpers
 
@@ -253,13 +257,7 @@ end
 function _flush_to_db!(store::ForgottenKeys, batch::Dict{StoredKey,BufferMutation{Nothing}})::Nothing
     connection = store.writer.connection
     _run(connection, "CREATE OR REPLACE TEMP TABLE forgotten_keys (type VARCHAR, revision UBIGINT)")
-    _append_table!(connection, "forgotten_keys") do appender
-        for (type, revision) in keys(batch)
-            DuckDB.append(appender, type)
-            DuckDB.append(appender, revision)
-            DuckDB.end_row(appender)
-        end
-    end
+    _append(connection, "forgotten_keys", _columns_of(collect(keys(batch))))
     _delete_stored_keys!(connection, "forgotten_keys")
     return nothing
 end
@@ -600,7 +598,7 @@ end
 
 # The layout of the data of an item: a table when DuckDB columns can hold it, else as a whole value.
 _data_layout(store::DuckDBStore, data)::Pair{<:Layout,<:Any} =
-    can_store_payload(data) ? TableLayout() => data : _whole_layout(store, data)
+    can_store_payload(data) && _valid_text(data) ? TableLayout() => data : _whole_layout(store, data)
 
 # Queue the writes of `content`, saved in `layout` under `stored`; `id` is the id of the item, or
 # `missing` for a value that is not an item. The deletion of what the key held before is queued
@@ -842,13 +840,7 @@ end
 function _prune!(store::DuckDBStore, live::Dict{String,Set{UInt64}})::Nothing
     connection = store.serialized
     _run(connection, "CREATE OR REPLACE TEMP TABLE live_keys (type VARCHAR, revision UBIGINT)")
-    _append_table!(connection, "live_keys") do appender
-        for (type, revisions) in live, revision in revisions
-            DuckDB.append(appender, type)
-            DuckDB.append(appender, revision)
-            DuckDB.end_row(appender)
-        end
-    end
+    _append(connection, "live_keys", _columns_of(StoredKey[(type, revision) for (type, revisions) in live for revision in revisions]))
     _run(connection, """CREATE OR REPLACE TEMP TABLE earlier_keys AS
         SELECT s.type, s.revision FROM stored_item_types s
         WHERE (s.type, s.id) IN (SELECT t.type, t.id FROM stored_item_types t JOIN live_keys l ON t.type = l.type AND t.revision = l.revision)

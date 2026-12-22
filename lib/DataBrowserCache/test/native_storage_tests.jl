@@ -153,6 +153,32 @@ end
     end
 end
 
+@testitem "a DuckDB store reads back the lists and the text of a table as they were" setup=[StorageTests] begin
+    using DataFrames
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        # More rows than the 2,048 of one chunk of DuckDB.
+        rows = repeat(1:4, 1_000)
+        lists = DataFrame(
+            names=[["µ", "é"], String[], ["a"], ["long text that DuckDB keeps outside the row"]][rows],
+            points=[[1.0, missing], Union{Missing,Float64}[], [NaN], [2.0]][rows],
+            nested=[[[1], Int[]], Vector{Int}[], [[2, 3]], [[4]]][rows],
+            optional=[[1], missing, Int[], [2]][rows],
+            text=["a\0b", "", "µ", "c"][rows],
+            bytes=[UInt8[0, 255], UInt8[], UInt8[1], UInt8[2]][rows])
+        # Text in Latin-1, as some instruments write it.
+        latin = DataFrame(unit=["\xb5m", "nm"])
+        store = DuckDBStore(path)
+        write(store, 1, TextItem("lists", lists, Dict()))
+        write(store, 2, TextItem("latin", latin, Dict()))
+        close(store)
+        store = DuckDBStore(path)
+        @test isequal(read(store, TextItem, 1).text, lists)
+        @test read(store, TextItem, 2).text == latin
+        close(store)
+    end
+end
+
 @testitem "a DuckDB store reads back the data of a type from a module whose name is not an identifier" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
