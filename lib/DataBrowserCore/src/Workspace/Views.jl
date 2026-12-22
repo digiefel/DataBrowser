@@ -6,14 +6,15 @@
 # Each input, output and state of a view is a value with an *address*, a string that names it, and a
 # *revision*, a number that increases each time the value changes. The list of the views has the
 # address `views`, and the address `status` holds the [`workspace_status`](@ref) of the workspace.
-# Besides, each client keeps settings of its own in the workspace, such as its *layout*, which windows
-# it shows and where: the address `client/DataBrowserLive/layout` holds the layout of the desktop
-# client, DataBrowserLive. For a `MetadataTable` added under the id `metadata1`:
+# Besides, each client keeps settings of its own in the workspace, at the addresses
+# `client/<client name>/<setting>`. For example, the desktop client, DataBrowserLive, keeps its
+# *layout*, which windows it shows and where, at `client/DataBrowserLive/layout`. These are the
+# addresses of a workspace with one view, a `MetadataTable` added under the id `metadata1`:
 #
 # ```text
 #     address                         value                                   new revision
 #     views                           the views                               visualize!
-#     client/DataBrowserLive/layout   what the client wrote last              write!
+#     client/<client name>/<setting>  what the client wrote last              write!
 #     status                          how far the workspace has got           a read, a process, a batch
 #     view/metadata1/output          what the view shows                     its items, tags, its states
 #     view/metadata1/selection what is selected in the view            select!, write!
@@ -299,9 +300,9 @@ end
 """
     ClientSetting(client, name)
 
-Internal. The address of the setting `name` of the client `client`, in its parts:
-`ClientSetting("DataBrowserLive", "layout")` is `client/DataBrowserLive/layout`. `string` writes the
-address, and [`client_setting`](@ref) reads one.
+Internal. The address of the setting `name` of the client `client`, `client/<client name>/<setting>`,
+in its parts. `string` writes the address, and [`client_setting`](@ref) reads one. For example,
+`ClientSetting("DataBrowserLive", "layout")` is `client/DataBrowserLive/layout`.
 """
 struct ClientSetting
     client::String
@@ -1252,7 +1253,7 @@ whether a later value is on its way.
 | an output that holds a selection | the ids of the selected items, or for parts of data, the indices for the id of each item, as [`write!`](@ref) takes them | `:array` or `:structure` |
 | any other output, or a state | what was written last, or `missing` for an output that was never written | the kind of that value |
 | `views` | the views of the workspace | `:views` |
-| `client/{client}/{setting}` | a setting of a client, such as `client/DataBrowserLive/layout`: what was written last, as JSON text, or `missing` before the first write | `:text` |
+| `client/<client name>/<setting>` | a setting of a client: what was written last, as JSON text, or `missing` before the first write | `:text` |
 | `config` | the settings of the project (see [`ProjectConfig`](@ref)), as JSON text | `:text` |
 | `status` | the [`workspace_status`](@ref) of the workspace, with its workers and the bytes of its Julia heap and of its cache, as JSON text | `:text` |
 | `types` | one row for each type of value that a computation of the pipeline takes | `:table` |
@@ -2224,16 +2225,18 @@ write!(workspace, "view/data/state/views/Matrix{Float64}", nothing)
 
     write!(workspace, "client/<client name>/<setting>", value)
 
-Make `value` the setting `<setting>` of the client `<client name>`. For example, DataBrowserLive keeps
-which windows it shows, and where, at `client/DataBrowserLive/layout`. A client chooses its name and
-the names of its settings, and `value` is any value that JSON can hold: dictionaries, vectors, strings
-and numbers. The workspace keeps the value as it is, gives it revisions and subscribers as it does for
+Make `value` the setting `<setting>` of the client `<client name>`. A client chooses its name and the
+names of its settings, and `value` is any value that JSON can hold: dictionaries, vectors, strings and
+numbers. The workspace keeps the value as it is, gives it revisions and subscribers as it does for
 an output, and [`read`](@ref read(::Workspace, ::AbstractString)) returns it as JSON text. In
 `databrowser.toml`, each client has a section with its settings. TOML has no null, so the workspace
 leaves out each `nothing` when it saves a setting.
 
+For example, DataBrowserLive keeps its layout, which windows it shows and where, in the setting
+`layout`. This layout has one window, which shows one view:
+
 ```julia
-write!(workspace, "client/DataBrowserLive/layout", (; id="w-metadata1", view="metadata1"))    # one window
+write!(workspace, "client/DataBrowserLive/layout", (; id="w-<view id>", view="<view id>"))
 ```
 
     write!(workspace, "config", settings)
@@ -2402,12 +2405,12 @@ stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 # The views live in `databrowser.toml`, the file of the settings of the workspace, in the folder of
 # the workspace, next to `tags.txt`. The file has one table for each project, by its name. That
 # table holds the ids of the views in their order, the settings of the project that differ from their
-# defaults (see `Config.jl`), one table for each client with its settings, and one table for each view.
-# The table of a view holds its label, when it has one, and the view as it was declared, with the name of its type and
-# the fields that differ from the defaults of the type. It also holds the value written last to
+# defaults (see `Config.jl`), one table for each client with its settings, at
+# `[<project name>.clients.<client name>]`, and one table for each view. The table of a view holds its
+# label, when it has one, and the view as it was declared, with the name of its type and the fields that differ from the defaults of the type. It also holds the value written last to
 # each output, and to each state whose value differs from the declared one. A value that was never
-# written has no key, and neither does a field that holds `nothing`, since TOML has no null. For a
-# project named `wafers`:
+# written has no key, and neither does a field that holds `nothing`, since TOML has no null. For
+# example, for a project named `wafers`, with one view that DataBrowserLive shows in one window:
 #
 # ```toml
 # [wafers]

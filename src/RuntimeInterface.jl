@@ -48,9 +48,9 @@
 # number that increases each time the value changes: see `subscribe`, `read` and `write!` of
 # DataBrowserCore, which answer these messages. A subscription to a piece hears of a revision only
 # when that piece changed. The address `client/<client name>/<setting>` holds a
-# setting of a client, such as the layout of the windows of DataBrowserLive at
-# `client/DataBrowserLive/layout`: a write gives it any value that JSON can hold, and a read returns
-# that value as JSON text.
+# setting of a client: a write gives it any value that JSON can hold, and a read returns that value
+# as JSON text. For example, DataBrowserLive keeps the layout of its windows at
+# `client/DataBrowserLive/layout`.
 #
 # A read gives a part of a value of any type. `part` is an open map: its fields are the keyword
 # arguments of `read` of DataBrowserCore, which name the part: `range`, `rows`, `columns`,
