@@ -20,6 +20,7 @@ addEventListener('load', async () => {
         if (k >= 0) { for (const n of ['solve', 'encode', 'apply', 'render', 'api']) all[n].push(T[n]); all.cpu.push(t1 - t0); all.total.push(t2 - t0); all.gpu.push(gpu) }
         await new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0) })
       }
+      bench.step(kind === 'drag'); await fetch(`/shot/page-${COUNT}-${CHUNK}-${kind}`, { method: 'POST', body: document.querySelector('.sky canvas').toDataURL('image/jpeg', .85) })
       out[kind] = Object.fromEntries(Object.entries(all).map(([k, v]) => [k, middle(v)])); out[kind].bytes = T.bytes
       // Real frames, as fast as the browser asks for them.
       const at = []; await Promise.race([new Promise(done => { const f = t => { at.push(t); if (at.length > 1.5 * N) return done(); bench.step(kind === 'drag'); requestAnimationFrame(f) }; requestAnimationFrame(f) }), new Promise(r => setTimeout(r, 15000))])

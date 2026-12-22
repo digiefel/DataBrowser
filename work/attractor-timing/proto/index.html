@@ -129,6 +129,7 @@ else {
     for (const kind of ['near', 'near4', 'density', 'quads']) {
       const s = [], g = []; for (let k = -3; k < N; k++) { turn += .01; const t = await frame(kind, true, true); if (k >= 0) { s.push(t.step); g.push(t.draw) } await pause() }
       out.step = middle(s); out[kind] = middle(g)
+      frame(kind, true); await fetch(`/shot/particles-${count}-${kind}`, { method: 'POST', body: canvas.toDataURL('image/jpeg', .85) })
     }
     if (errors.length) out.errors = errors.splice(0).slice(0, 3); await post(out)
   }
