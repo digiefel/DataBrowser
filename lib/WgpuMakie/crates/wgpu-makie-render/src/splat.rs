@@ -26,6 +26,8 @@ struct SplatUniforms {
     row: u32,
     radius: u32,
     columns: u32,
+    place_bits: u32,
+    padding: u32,
 }
 
 #[derive(Clone)]
@@ -149,6 +151,9 @@ impl Splat {
             row: ROW * WORKGROUP,
             radius,
             columns,
+            // The index of a point plus one takes the other bits.
+            place_bits: ((count + 1).leading_zeros() / 2).min(4),
+            padding: 0,
         };
         let pixels = 4 * columns as u64 * rows as u64;
         if let Some(mut old) = old {

@@ -4,9 +4,10 @@
 //
 // First, two compute shaders put every point into the pixel of its centre, and keep the nearest point
 // of each pixel. Then each pixel of the picture looks at the pixels around it, as far as a marker
-// reaches, and lays the nearest markers that cover it over one another. All markers of such a plot have
-// the same shape and size, so of two points with the same pixel the nearer one hides the other. The
-// second step takes the same time for any number of points. `splat_radius` in splat.rs decides which
+// reaches, and shows the nearest one at each of eight places in the pixel. All markers of such a plot have
+// the same shape and size, so of two points with the same pixel the nearer one hides the other.
+// The grid also holds where in its pixel each nearest point lies, so that a pixel can find the markers
+// that cover it without reading the points. It reads only those that it draws. `splat_radius` in splat.rs decides which
 // plots are drawn this way.
 //
 // The grid of pixels is larger than the viewport by `radius` on each side, for markers that reach into it.
@@ -18,12 +19,14 @@ struct Splat {
     row: u32,          // the number of points in a row of the dispatch
     radius: u32,       // how far a marker reaches from the pixel of its centre
     columns: u32,      // the width of the grid
+    place_bits: u32,   // the bits of `index` that hold the place of a point in its pixel, for each direction
 };
 
 const TILE: u32 = 32u; // the pixels along a side of a tile
 
 @group(1) @binding(0) var<uniform> splat: Splat;
-// For each pixel of the grid, how near its nearest point is (0 for none), and the index of that point plus one.
+// For each pixel of the grid, how near its nearest point is (0 for none), and which point it is: the
+// lowest bits hold its place in the pixel, first down and then across, and the others its index plus one.
 @group(1) @binding(1) var<storage, read_write> nearest_rw: array<atomic<u32>>;
 @group(1) @binding(2) var<storage, read_write> index_rw: array<atomic<u32>>;
 // For each tile of the grid, whether it has a point.
@@ -66,21 +69,23 @@ fn is_hidden(src_idx: u32) -> bool {
 struct Place {
     at: u32,       // the pixel of the grid
     tile: u32,
+    within: u32,   // where in the pixel the point lies, as the lowest bits of `index` hold it
     nearness: u32, // larger for a nearer point, and at least 1; 0 for a point that isn't drawn
 };
 
 fn splat_place(src_idx: u32) -> Place {
     if (src_idx >= splat.count || is_hidden(src_idx)) {
-        return Place(0u, 0u, 0u);
+        return Place(0u, 0u, 0u, 0u);
     }
     let centre = splat_centre(src_idx);
     let at = floor(centre.xy) + f32(splat.radius);
     let grid = splat.size + 2.0 * f32(splat.radius);
     if (!all(at >= vec2<f32>(0.0)) || !all(at < grid) || !(centre.z >= 0.0 && centre.z <= 1.0)) {
-        return Place(0u, 0u, 0u);
+        return Place(0u, 0u, 0u, 0u);
     }
     let cell = vec2<u32>(at);
-    return Place(cell.x + cell.y * splat.columns, tile_of(cell), 2u + u32((1.0 - centre.z) * 16777213.0));
+    let within = vec2<u32>(fract(centre.xy) * f32(1u << splat.place_bits));
+    return Place(cell.x + cell.y * splat.columns, tile_of(cell), (within.x << splat.place_bits) | within.y, 2u + u32((1.0 - centre.z) * 16777213.0));
 }
 
 @compute @workgroup_size(256)
@@ -98,7 +103,7 @@ fn cs_index(@builtin(global_invocation_id) id: vec3<u32>) {
     // Two shaders may round the same depth differently, by one step. Of points with the same depth, the
     // last one is on top, as when the markers are drawn one after the other.
     if (place.nearness > 0u && place.nearness + 1u >= atomicLoad(&nearest_rw[place.at])) {
-        atomicMax(&index_rw[place.at], src_idx + 1u);
+        atomicMax(&index_rw[place.at], ((src_idx + 1u) << (2u * splat.place_bits)) | place.within);
         atomicStore(&tiles_rw[place.tile], 1u);
     }
 }
@@ -114,11 +119,31 @@ struct Covering {
     src_idx: u32,
 };
 
-// How many markers `covering` lays over one another in a pixel. Where markers are dense, a pixel lies on
-// the smooth edges of several, which together hide what is behind them.
-const LAYERS: u32 = 4u;
+// Where in its pixel a point lies, from its entry in `index`.
+fn place_in_pixel(entry: u32, step: f32, mask: u32) -> vec2<f32> {
+    return vec2<f32>(f32((entry >> splat.place_bits) & mask), f32(entry & mask)) * step;
+}
 
-// The markers that cover a pixel, the nearest on top. The depth and index are those of the nearest.
+// Eight places in a pixel, in pixels from its centre, with no two in the same row or column.
+const SAMPLES_A = mat4x2<f32>(0.0625, -0.1875, -0.0625, 0.1875, 0.3125, 0.0625, -0.1875, -0.3125);
+const SAMPLES_B = mat4x2<f32>(-0.3125, 0.3125, -0.4375, -0.0625, 0.1875, 0.4375, 0.4375, -0.4375);
+const SAMPLES_REACH: f32 = 0.62; // the distance of the farthest place from the centre of the pixel
+
+// How far `uv` lies inside the shape of the markers, in pixels, and negative outside. The stroke isn't part of the shape.
+fn inside_shape(uv: vec2<f32>, ms: vec2<f32>, uvscale: f32) -> f32 {
+    if (u.sdf_shape == 3u) {
+        let atlas = u.uniform_sdf_uv;
+        let in_marker = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+        let distance = -sample_sdf(mix(atlas.xy, atlas.zw, in_marker)) / max((atlas.z - atlas.x) * u.atlas_size, 1e-4);
+        return (distance - length(uv - in_marker)) * uvscale;
+    }
+    return shape_distance(uv, ms) * uvscale;
+}
+
+// What a pixel shows of the markers. At each of eight places in the pixel, the nearest marker that covers
+// the place is seen there, with its fill or its stroke, and the pixel gets the mean of the eight. So where
+// markers meet, the background shows only through real gaps between them. The depth and index are those of
+// the nearest marker.
 fn covering(position: vec4<f32>) -> Covering {
     let here = position.xy - splat.origin;
     let radius = splat.radius;
@@ -140,67 +165,94 @@ fn covering(position: vec4<f32>) -> Covering {
     let to_marker = mat2x2<f32>(vec2<f32>(up.y, -across.y) / area, vec2<f32>(-up.x, across.x) / area);
     let ms = u.f32c_scale.xy * u.uniform_quad_scale;
     let pixels_per_unit = sqrt(abs(area));
-    let reach = 0.5 * abs(ms) + (0.8 + max(0.0, u.strokewidth * u.px_per_unit)) / pixels_per_unit;
     let to_uv = vec2<f32>(1.0, -1.0) / ms;
+    let uv_from_pixels = mat2x2<f32>(to_marker[0] * to_uv, -to_marker[1] * to_uv);
+    let uvscale = pixels_per_unit * min(abs(ms.x), abs(ms.y));
+    let stroke = max(0.0, u.strokewidth * u.px_per_unit);
+    let rim = select(SAMPLES_REACH, 1.5, u.sdf_shape == 3u); // distances from the atlas are less exact
 
-    var marker: VsOut;
-    marker.uvscale = pixels_per_unit * min(abs(ms.x), abs(ms.y));
-    marker.sdf_uv = u.uniform_sdf_uv;
-    marker.distancefield_scale = -1.0 / max((u.uniform_sdf_uv.z - u.uniform_sdf_uv.x) * u.atlas_size, 1e-4);
-    marker.strokecolor = u.uniform_strokecolor;
-    marker.sprite_scale = ms;
-    let uv_dx = to_marker * vec2<f32>(1.0, 0.0) * to_uv;
-    let uv_dy = to_marker * vec2<f32>(0.0, -1.0) * to_uv;
-
-    // The nearest markers found so far, the nearest first.
-    var layers: array<Covering, LAYERS>;
-    var nearnesses: array<u32, LAYERS>;
+    // For each of the eight places, how near its nearest marker is, and the entry of that marker in `index`.
+    var near_a = vec4<u32>(0u);
+    var near_b = vec4<u32>(0u);
+    var entry_a = vec4<u32>(0u);
+    var entry_b = vec4<u32>(0u);
+    var farthest = 1u; // the farthest marker that can still be seen
+    let step = 1.0 / f32(1u << splat.place_bits);
+    let place_mask = (1u << splat.place_bits) - 1u;
+    let from_grid = here + f32(radius) - 0.5 * step;
     for (var y = first_cell.y; y <= last_cell.y; y++) {
         for (var x = first_cell.x; x <= last_cell.x; x++) {
             let at = x + y * splat.columns;
             let nearness = nearest[at];
-            if (nearness == 0u || nearness < nearnesses[LAYERS - 1u]) {
+            if (nearness < farthest) {
                 continue;
             }
-            let src_idx = index[at] - 1u;
-            let centre = splat_centre(src_idx);
-            let offset = here - centre.xy;
-            let on_marker = to_marker * vec2<f32>(offset.x, -offset.y);
-            if (any(abs(on_marker) > reach)) {
+            let entry = index[at];
+            let uv = vec2<f32>(0.5) + uv_from_pixels * (from_grid - vec2<f32>(f32(x), f32(y)) - place_in_pixel(entry, step, place_mask));
+            let inside = inside_shape(uv, ms, uvscale) + stroke;
+            if (inside <= -rim) {
                 continue;
             }
-            marker.uv = vec2<f32>(0.5) + on_marker * to_uv;
-            marker.color = point_color(src_idx);
-            let color = sprite_color(marker, uv_dx, uv_dy);
-            if (color.a <= 0.001) {
-                continue;
-            }
-            // Move the farther markers down by one, and put this one in their place.
-            var k = LAYERS;
-            while (k > 0u && (nearness > nearnesses[k - 1u] || (nearness == nearnesses[k - 1u] && src_idx > layers[k - 1u].src_idx))) {
-                if (k < LAYERS) {
-                    layers[k] = layers[k - 1u];
-                    nearnesses[k] = nearnesses[k - 1u];
+            var covers_a = vec4<bool>(true);
+            var covers_b = vec4<bool>(true);
+            if (inside < rim) {
+                for (var k = 0u; k < 4u; k++) {
+                    covers_a[k] = inside_shape(uv + uv_from_pixels * SAMPLES_A[k], ms, uvscale) + stroke > 0.0;
+                    covers_b[k] = inside_shape(uv + uv_from_pixels * SAMPLES_B[k], ms, uvscale) + stroke > 0.0;
                 }
-                k--;
             }
-            if (k < LAYERS) {
-                layers[k] = Covering(color, centre.z, src_idx);
-                nearnesses[k] = nearness;
-            }
+            // Of markers with the same depth, the last one is on top.
+            let n = vec4<u32>(nearness);
+            let e = vec4<u32>(entry);
+            covers_a = covers_a & ((n > near_a) | ((n == near_a) & (e > entry_a)));
+            covers_b = covers_b & ((n > near_b) | ((n == near_b) & (e > entry_b)));
+            near_a = select(near_a, n, covers_a);
+            near_b = select(near_b, n, covers_b);
+            entry_a = select(entry_a, e, covers_a);
+            entry_b = select(entry_b, e, covers_b);
+            let least = min(near_a, near_b);
+            farthest = max(1u, min(min(least.x, least.y), min(least.z, least.w)));
         }
     }
-    if (nearnesses[0] == 0u) {
+
+    let most = max(near_a, near_b);
+    let top = max(max(most.x, most.y), max(most.z, most.w));
+    if (top == 0u) {
         return missing;
     }
-    var mixed = vec3<f32>(0.0);
-    var alpha = 0.0;
-    for (var k = 0u; k < LAYERS && nearnesses[k] > 0u; k++) {
-        let seen = layers[k].color.a * (1.0 - alpha);
-        mixed += layers[k].color.rgb * seen;
-        alpha += seen;
+    var sum = vec3<f32>(0.0);
+    var seen = 0.0;
+    var top_idx = 0u;
+    var last_entry = 0u;
+    var fill = vec3<f32>(0.0);
+    for (var k = 0u; k < 8u; k++) {
+        let nearness = select(near_b[k & 3u], near_a[k & 3u], k < 4u);
+        let entry = select(entry_b[k & 3u], entry_a[k & 3u], k < 4u);
+        if (nearness == 0u) {
+            continue;
+        }
+        let src_idx = (entry >> (2u * splat.place_bits)) - 1u;
+        if (entry != last_entry) {
+            fill = point_color(src_idx).rgb;
+            last_entry = entry;
+        }
+        if (nearness == top) {
+            top_idx = src_idx;
+        }
+        var color = fill;
+        if (u.strokewidth != 0.0) {
+            // The stroke lies outside the shape, or inside it if its width is negative.
+            let offset = select(SAMPLES_B[k & 3u], SAMPLES_A[k & 3u], k < 4u);
+            let src_centre = splat_centre(src_idx).xy;
+            let inside = inside_shape(vec2<f32>(0.5) + uv_from_pixels * (here + offset - src_centre), ms, uvscale);
+            if (inside < max(0.0, -u.strokewidth * u.px_per_unit)) {
+                color = u.uniform_strokecolor.rgb;
+            }
+        }
+        sum += color;
+        seen += 1.0;
     }
-    return Covering(vec4<f32>(mixed / alpha, alpha), layers[0].depth, layers[0].src_idx);
+    return Covering(vec4<f32>(sum / seen, seen / 8.0), 1.0 - f32(top - 2u) / 16777213.0, top_idx);
 }
 
 struct SplatOut {
