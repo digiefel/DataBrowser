@@ -3,7 +3,10 @@
 import sys, json, subprocess, time, shlex, threading, http.server, serve_pages
 page, results, chrome = sys.argv[1], sys.argv[2], shlex.split(sys.argv[3])
 url, paces = serve_pages.start(page)
-cases = [('empty page', '/blank'), ('120,000 points', '/?watch=1'), ('every second frame', '/?watch=1&every=2'), ('one pixel per point of the screen', '/?watch=1&dpr=1'),
+# With `proto` as <page>, the cases are particles that stay on the graphics card.
+particles = [('empty page', '/blank'), ('120,000 squares', '/?watch=quads&n=120000'), ('120,000 particles', '/?watch=near4&n=120000'), ('1 million', '/?watch=near&n=1000000'), ('10 million', '/?watch=near&n=10000000'),
+             ('10 million, every second frame', '/?watch=near&n=10000000&every=2'), ('10 million that only turn', '/?watch=near&n=10000000&still')]
+cases = particles if page == 'proto' else [('empty page', '/blank'), ('120,000 points', '/?watch=1'), ('every second frame', '/?watch=1&every=2'), ('one pixel per point of the screen', '/?watch=1&dpr=1'),
          ('30,000 points', '/?watch=1&count=30000'), ('1,000 points', '/?watch=1&count=1000'), ('empty page again', '/blank')]
 out = []
 for name, path in cases:
