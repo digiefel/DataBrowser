@@ -1,0 +1,35 @@
+# Julia 1.13.5; 4 threads; znver4; Linux/x86_64
+# engine: 2026-12-22T16:51:08.826; commit 57df36e
+# machine: AMD EPYC 9V74 80-Core Processor; 4 cores; 16 GB; GitHub
+# packages: Accessors 0.1.46, Arrow 3.0.0, Artifacts 1.11.0, BetterFileWatching 1.0.0, CSV 1.3.0, CancellationTokens 2.3.0, Colors 0.13.4, ComputePipeline 0.1.9, DBInterface 2.8.0, DataAPI 1.16.0, DataFrames 1.8.3, Dates 1.11.0, Dictionaries 0.4.8, DuckDB 2.0.1, FileIO 1.20.0, FileWatching 1.11.0, FixedPointNumbers 0.8.6, FreeTypeAbstraction 0.10.8, GeoInterface 1.6.2, GeometryBasics 0.5.13, GridLayoutBase 0.11.3, HTTP 2.18.0, InteractiveUtils 1.11.0, JSON 1.14.0, LMDB 3.0.2, Libdl 1.11.0, LinearAlgebra 1.13.0, Loess 0.6.6, Logging 1.11.0, Makie 0.24.17, MsgPack 1.3.1, NaturalSort 1.0.0, Observables 0.5.7, OrderedCollections 2.0.3, PNGFiles 0.4.5, PlotUtils 1.5.1, PooledArrays 1.4.3, PrecompileTools 1.4.0, Printf 1.11.0, REPL 1.11.0, Random 1.11.0, Revise 3.18.0, SHA 1.0.0, Serialization 1.11.0, ShaderAbstractions 0.5.2, Statistics 1.11.5, StructArrays 0.7.5, StructUtils 2.12.1, TOML 1.0.3, Tables 1.14.0, TimerOutputs 1.2.3
+concurrent_materialize_ms           11.4235
+write_mib_s                         45.7270
+reopen_ms                           32.6781
+read_mib_s                         309.8687
+cached_materialize_ms                8.1014
+process0_exponent_memory             1.0494   limit 1.3
+process0_us_per_item_memory         71.0978   limit 80.0
+process0_bytes_per_item_memory   21738.0606   limit 30000.0
+close_s_memory                       1.0338   limit 5.0
+reopen_exponent_memory               0.2675
+reopen_us_per_item_memory            1.9759
+reopen_bytes_per_item_memory      1411.2014
+process0_exponent_duckdb             0.9305   limit 1.3
+process0_us_per_item_duckdb         80.9094   FAILED: limit 80.0
+process0_bytes_per_item_duckdb   26040.8052   limit 30000.0
+close_s_duckdb                       1.1445   limit 5.0
+reopen_exponent_duckdb               0.2849
+reopen_us_per_item_duckdb            1.8359
+reopen_bytes_per_item_duckdb      1411.5066
+reopen_scan_s                      160.9419
+reopen_open_s                        0.0311   limit 1.0
+reopen_usable_s                      1.7737   limit 2.0
+reopen_idle_s                        2.6229
+process100ms_ratio_4t                1.0331   limit 1.2
+process100us_us_per_item_4t         69.8396   limit 80.0
+process100ms_ratio_1t                1.0985   limit 1.2
+process0_memory_bytes_per_item    9101.2506
+open_compile_s                       4.9429
+reopen_compile_s                     3.1208
+benchmark_s                        371.2833
+peak_memory_mib                   8304.4375
