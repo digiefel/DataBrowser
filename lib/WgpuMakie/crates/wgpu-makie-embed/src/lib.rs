@@ -6,13 +6,13 @@ use wgpu_makie_editor::{
     draw_toolbar, show_timeline_bar, EditorAction, EditorModel,
 };
 use wgpu_makie_proto::{
-    read_frame, ClientMessage, EditorCommand, LayoutBlockKind, PointerEventKind, ProtoError,
+    read_frame, ClientMessage, EditorCommand, Fingers, LayoutBlockKind, PointerEventKind, ProtoError,
     ServerMessage,
 };
 use wgpu_makie_render::{PendingPick, RenderPipelines, WgpuRenderer};
 use wgpu_makie_scene::{
     point_inside_legend, CameraController, DirectManipController, InteractionUpdate,
-    SceneGraph, ToolMode,
+    SceneGraph, ToolMode, PIXELS_PER_STEP,
 };
 
 // A search of the graphics card for the plot element at a place of the figure.
@@ -162,8 +162,8 @@ impl EmbeddedViewer {
     }
 
     /// Render the top toolbar UI and queue resulting commands, returning text copied to clipboard.
-    pub fn draw_toolbar_ui(&mut self, ui: &mut egui::Ui, fps: f32, frame_ms: f32) -> Option<String> {
-        let actions = draw_toolbar(ui, &mut self.editor, &self.graph, fps, frame_ms);
+    pub fn draw_toolbar_ui(&mut self, ui: &mut egui::Ui, fps: usize) -> Option<String> {
+        let actions = draw_toolbar(ui, &mut self.editor, &self.graph, fps);
         self.apply_editor_actions(actions)
     }
 
@@ -203,9 +203,11 @@ impl EmbeddedViewer {
     /// gets its size.
     pub fn show_ui(&mut self, ui: &mut egui::Ui) -> (egui::Rect, Option<String>) {
         let mut actions = Vec::new();
-        egui::Panel::top("wgpu_makie_top").show(ui, |ui| {
-            actions.extend(draw_toolbar(ui, &mut self.editor, &self.graph, 0.0, 0.0));
-        });
+        if !self.graph.toolbar_hidden {
+            egui::Panel::top("wgpu_makie_top").show(ui, |ui| {
+                actions.extend(draw_toolbar(ui, &mut self.editor, &self.graph, 0));
+            });
+        }
         if self.graph.editor_visible {
             egui::Panel::right("wgpu_makie_editor")
                 .resizable(true)
@@ -306,6 +308,7 @@ impl EmbeddedViewer {
                     modifiers: self.mods_mask,
                     kind: PointerEventKind::Move,
                     scroll: [0.0, 0.0],
+                    fingers: None,
                 });
             }
         }
@@ -374,6 +377,7 @@ impl EmbeddedViewer {
                         modifiers,
                         kind: PointerEventKind::Down,
                         scroll: [0.0, 0.0],
+                        fingers: None,
                     });
                 } else {
                     let upd = self.camera.on_pointer_down(
@@ -396,6 +400,7 @@ impl EmbeddedViewer {
                             modifiers,
                             kind: PointerEventKind::Down,
                             scroll: [0.0, 0.0],
+                            fingers: None,
                         });
                     }
                 }
@@ -427,6 +432,7 @@ impl EmbeddedViewer {
                         modifiers: self.mods_mask,
                         kind: PointerEventKind::Down,
                         scroll: [0.0, 0.0],
+                        fingers: None,
                     });
                     self.outbound.push(ClientMessage::PointerEvent {
                         x: self.pointer_unitless[0],
@@ -435,6 +441,7 @@ impl EmbeddedViewer {
                         modifiers: self.mods_mask,
                         kind: PointerEventKind::Up,
                         scroll: [0.0, 0.0],
+                        fingers: None,
                     });
                 } else {
                     let mo = self
@@ -488,6 +495,7 @@ impl EmbeddedViewer {
                         modifiers: self.mods_mask,
                         kind: PointerEventKind::Up,
                         scroll: [0.0, 0.0],
+                        fingers: None,
                     });
                 }
             }
@@ -512,6 +520,7 @@ impl EmbeddedViewer {
                 modifiers,
                 kind: PointerEventKind::Scroll,
                 scroll: [dx, clamped_dy],
+                fingers: Some(Fingers { points: dy * PIXELS_PER_STEP, phase: None }),
             });
         }
     }
@@ -626,6 +635,8 @@ mod tests {
                     background: [1.0, 1.0, 1.0, 1.0],
                     clear: true,
                     visible: true,
+                    z: 0.0,
+                    scroll: [0.0; 2],
                     camera: CameraState {
                         view: glam::Mat4::IDENTITY.to_cols_array(),
                         projection: proj.to_cols_array(),
@@ -789,7 +800,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut ui_out = ctx.run_ui(egui::RawInput::default(), |ui| {
             egui::Panel::top("tb").show(ui, |ui| {
-                let _ = ev.draw_toolbar_ui(ui, 120.0, 8.3);
+                let _ = ev.draw_toolbar_ui(ui, 120);
             });
             egui::Panel::right("ed").show(ui, |ui| {
                 let _ = ev.draw_editor_ui(ui);
