@@ -234,6 +234,14 @@ decode(io::IO, ::CatalogFile, ::Type{K}) where {K<:Key} = K(read(io, Int32))
 
 encode(io::IO, ::CatalogFile, ::Type{String}, x::AbstractString) = (write(io, UInt32(ncodeunits(x))); write(io, x); nothing)
 decode(io::IO, ::CatalogFile, ::Type{String}) = String(read(io, read(io, UInt32)))
+# A text of the LMDB file, copied once.
+function decode(io::Entry, ::CatalogFile, ::Type{String})::String
+    n = Int(read(io, UInt32))
+    io.at + n <= io.size || throw(EOFError())
+    x = unsafe_string(io.pointer + io.at, n)
+    io.at += n
+    return x
+end
 
 function encode(io::IO, catalog_file::CatalogFile, ::Type{Vector{T}}, x::AbstractVector) where {T}
     write(io, UInt32(length(x)))
@@ -300,16 +308,15 @@ end
 function type_number!(catalog_file::CatalogFile, T::Type)::UInt32
     n = get(catalog_file.type_numbers, T, UInt32(0))
     n == 0 || return n
-    n = @lock catalog_file.types_lock begin
-        push!(catalog_file.numbered_types, T)
-        catalog_file.type_numbers[T] = UInt32(length(catalog_file.numbered_types))
-    end
+    n = UInt32(length(catalog_file.numbered_types) + 1)
+    catalog_file.numbered_types[n] = T
+    catalog_file.type_numbers[T] = n
     push!(catalog_file.batch.types, n => DataBrowserCache._type_name(T))
     return n
 end
 
 # The type that the entries name by the number `n`.
-catalog_type(catalog_file::CatalogFile, n::UInt32)::Type = @lock catalog_file.types_lock catalog_file.numbered_types[n]
+catalog_type(catalog_file::CatalogFile, n::UInt32)::Type = catalog_file.numbered_types[n]
 
 # ## The entries
 #
@@ -380,18 +387,22 @@ function decode_item!(io::IO, catalog_file::CatalogFile, catalog::Catalog, x::Id
     kind = read(io, UInt8)
     kind == 0x01 && store!(catalog.source_ids, decode(io, catalog_file, Vector{String}), n)
     kind == 0x02 && store!(catalog.source_item_type, decode(io, catalog_file, Type), n)
-    map((catalog.versions.links, catalog.parents, catalog.groups, catalog.group_calls)) do links
-        found = decode(io, catalog_file, Vector{eltype(links.first)})
-        length(found) >= 1 && store!(links.first, found[1], n)
-        length(found) >= 2 && store!(links.second, found[2], n)
-        length(found) >= 3 && store!(links.more, found[3:end], n)
-    end
+    map(links -> decode_links!(io, catalog_file, links, n), (catalog.versions.links, catalog.parents, catalog.groups, catalog.group_calls))
     read(io, Bool) && store!(catalog.shared, SharedRoots(read(io, Int32), read(io, Int32), read(io, UInt64), ComputationKey(read(io, Int32)), read(io, Bool), read(io, Bool)), n)
     store!(catalog.stating, ItemKey(read(io, Int32)), n)
-    counted = Tuple{IdKey,Int32}[(IdKey(read(io, Int32)), read(io, Int32)) for _ in 1:read(io, UInt32)]
-    isempty(counted) || store!(catalog.memberships, counted, n)
-    subitems = decode(io, catalog_file, Vector{ItemKey})
-    isempty(subitems) || store!(catalog.subitems, subitems, n)
+    counted = read(io, UInt32)
+    counted == 0 || store!(catalog.memberships, Tuple{IdKey,Int32}[(IdKey(read(io, Int32)), read(io, Int32)) for _ in 1:counted], n)
+    subitems = read(io, UInt32)
+    subitems == 0 || store!(catalog.subitems, ItemKey[ItemKey(read(io, Int32)) for _ in 1:subitems], n)
+    return nothing
+end
+
+# The keys that `links` holds for the key `n`. Most lists are short, and make no vector.
+function decode_links!(io::IO, catalog_file::CatalogFile, links::Links{K,V}, n::Integer)::Nothing where {K,V}
+    count = read(io, UInt32)
+    count >= 1 && store!(links.first, decode(io, catalog_file, V), n)
+    count >= 2 && store!(links.second, decode(io, catalog_file, V), n)
+    count >= 3 && store!(links.more, V[decode(io, catalog_file, V) for _ in 3:count], n)
     return nothing
 end
 
@@ -999,7 +1010,7 @@ function open_catalog_file(path::AbstractString, project::AbstractProject; rebui
         each_entry((n, io) -> push!(logged, UInt32(n) => read(io, Int)), txn, last(dbs))
         dbs, closed, LMDB.get(txn, info, "generation", Int, -1), logged
     end
-    return CatalogFile(env, dbs..., closed, IdDict{Type,UInt32}(), Type[], ReentrantLock(), Batch(), false, 0.0, false, 0.0,
+    return CatalogFile(env, dbs..., closed, IdDict{Type,UInt32}(), Column{Type,UInt32}(Any), Batch(), false, 0.0, false, 0.0,
         generation, generation, Set{IdKey}(), logged, maximum(first, logged; init=UInt32(0)))
 end
 
@@ -1054,7 +1065,7 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
             T = DataBrowserCache._named_type(read(io, String))
             T === nothing && error("the catalog names a type that is not defined")
             n == length(catalog_file.numbered_types) + 1 || error("the catalog names no type $(length(catalog_file.numbered_types) + 1)")
-            push!(catalog_file.numbered_types, T)
+            catalog_file.numbered_types[n] = T
             catalog_file.type_numbers[T] = UInt32(n)
         end
         decode_counts!(IOBuffer(counts), catalog_file, catalog)
@@ -1228,7 +1239,7 @@ function empty_catalog_file!(catalog_file::CatalogFile)::Nothing
         LMDB.delete!(txn, catalog_file.info, "sources")
     end
     empty!(catalog_file.type_numbers)
-    empty!(catalog_file.numbered_types)
+    catalog_file.numbered_types = Column{Type,UInt32}(Any)
     @atomic catalog_file.generation = -1
     return nothing
 end

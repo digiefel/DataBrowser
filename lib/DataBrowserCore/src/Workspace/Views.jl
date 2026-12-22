@@ -1421,7 +1421,7 @@ function read_address(workspace::Workspace, ::Val{:views}; range=nothing, column
     views = workspace.views
     total, declared, from = @lock views.lock let declared = Pair{String,AbstractView}[x => views.views[x] for x in views.order]
         shown = declared[within(range, length(declared))]
-        length(declared), shown, [label_from(views, x) for (x, _) in shown]
+        length(declared), shown, Union{String,AbstractView}[label_from(views, x) for (x, _) in shown]
     end
     addresses(x, view, asked) = Dict{String,String}(String(field.name) => field_address(x, field)
         for field in view_fields(view) if field.role === asked && field.value !== nothing)

@@ -1,3 +1,11 @@
+# A value of a `MemoryCache`, with its size in bytes, as `safe_copy` counts it. `readers` is the
+# number of tasks that copy the value now, or -1 once `pop!` gave the value itself away.
+mutable struct CachedValue
+    const value::Any
+    const bytes::Int
+    @atomic readers::Int
+end
+
 """
     MemoryCache()
 
@@ -10,24 +18,23 @@ values of that type until the workspace closes. To keep them across sessions, de
 `DataBrowserAPI.storage(project, ::Type{MyItem}) = DuckDBStore(path)`.
 """
 struct MemoryCache <: DataBrowserAPI.AbstractStore
-    ## Each value with its size, as `safe_copy` counts it.
-    values::KeyedValues{Tuple{Type,UInt64},Pair{Any,Int}}
+    values::KeyedValues{Tuple{Type,UInt64},CachedValue}
     bytes::Threads.Atomic{Int}
 end
 
-MemoryCache() = MemoryCache(KeyedValues{Tuple{Type,UInt64},Pair{Any,Int}}(), Threads.Atomic{Int}(0))
+MemoryCache() = MemoryCache(KeyedValues{Tuple{Type,UInt64},CachedValue}(), Threads.Atomic{Int}(0))
 
 function Base.write(cache::MemoryCache, key::Integer, item)::Nothing
     bytes = Ref(0)
     copied = safe_copy(item, bytes)
-    replace!(cache, (typeof(item), UInt64(key)), Pair{Any,Int}(copied, bytes[]))
+    replace!(cache, (typeof(item), UInt64(key)), CachedValue(copied, bytes[], 0))
     return nothing
 end
 
 # Put `value` under `key`, or delete what is there with `nothing`, and follow the size of the cache.
-function replace!(cache::MemoryCache, key::Tuple{Type,UInt64}, value::Union{Nothing,Pair{Any,Int}})::Nothing
+function replace!(cache::MemoryCache, key::Tuple{Type,UInt64}, value::Union{Nothing,CachedValue})::Nothing
     before, _ = update!(Returns(value), cache.values, key)
-    size(x) = x === nothing ? 0 : last(x)
+    size(x) = x === nothing ? 0 : x.bytes
     Threads.atomic_add!(cache.bytes, size(value) - size(before))
     return nothing
 end
@@ -36,12 +43,45 @@ function Base.read(cache::MemoryCache, ::Type{T}, keys::AbstractVector)::Vector{
     found = Vector{Union{Nothing,T}}(nothing, length(keys))
     for (n, key) in enumerate(keys)
         hit = entry(cache.values, (T, UInt64(key)))
-        value = hit === nothing ? nothing : current(hit)
-        value === nothing && continue
+        cached = hit === nothing ? nothing : current(hit)
+        cached === nothing && continue
         @atomic hit.use = Int(time_ns())
-        found[n] = safe_copy(first(value))::T
+        found[n] = copy_cached(cached)::Union{Nothing,T}
     end
     return found
+end
+
+# A copy of the value of `cached`, or `nothing` when `pop!` gave the value away.
+function copy_cached(cached::CachedValue)
+    readers = @atomic cached.readers
+    while true
+        readers < 0 && return nothing
+        readers, counted = @atomicreplace cached.readers readers => readers + 1
+        counted && break
+    end
+    try
+        return safe_copy(cached.value)
+    finally
+        @atomic cached.readers -= 1
+    end
+end
+
+"""
+    pop!(cache::MemoryCache, T, key) -> Union{Nothing,T}
+
+Internal. Delete the value of type `T` under `key`, and return it, or `nothing` when `cache` has
+none. The value left the cache, so the caller gets the value itself and may change it. If another
+task copies the value at that moment, the caller gets a copy too.
+"""
+function Base.pop!(cache::MemoryCache, ::Type{T}, key::Integer)::Union{Nothing,T} where {T}
+    hit = entry(cache.values, (T, UInt64(key)))
+    cached = hit === nothing ? nothing : current(hit)
+    cached === nothing && return nothing
+    given = (@atomicreplace cached.readers 0 => -1).success ? cached.value : copy_cached(cached)
+    ## A value written since under the same key stays.
+    before, after = update!(value -> value === cached ? nothing : value, cache.values, (T, UInt64(key)))
+    before === cached && after === nothing && Threads.atomic_sub!(cache.bytes, cached.bytes)
+    return given
 end
 
 Base.haskey(cache::MemoryCache, ::Type{T}, key::Integer) where {T} = haskey(cache.values, (T, UInt64(key)))
@@ -53,7 +93,7 @@ end
 
 function DataBrowserAPI.stored_size(cache::MemoryCache, ::Type{T}, key::Integer)::Int where {T}
     found = get(cache.values, (T, UInt64(key)), nothing)
-    return found === nothing ? 0 : last(found)
+    return found === nothing ? 0 : found.bytes
 end
 
 """

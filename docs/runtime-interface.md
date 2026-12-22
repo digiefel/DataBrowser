@@ -97,6 +97,20 @@ The answers that wait take turns, one part each, so a small answer does not wait
 large one. In Julia, the package RuntimeTransport cuts answers into parts and puts them
 together again, and checks the token of each client, for the host and for the desktop app alike.
 
+A read can wait seconds for a computation, so the host starts each read and goes on to the next
+message. A read sees every write that the client sent before it, but two reads can get their answers
+in either order:
+
+```text
+    client                                               host
+    read 1: the output of a view that computes        ─▶
+    write 2: the item that the user clicked           ─▶
+                                                      ◀─ 2: {}
+    read 3: the status                                ─▶
+                                                      ◀─ 3: the status
+                                                      ◀─ 1: the output, once it is computed
+```
+
 | Message from the client | What the host does | Answer |
 | --- | --- | --- |
 | `subscribe` | follows the value at `address` for this client | `{revision}`, at once and at each new revision |
