@@ -4,6 +4,7 @@ addEventListener('load', async () => {
   const middle = v => { const s = v.filter(x => x != null).sort((a, b) => a - b); return s.length ? +s[s.length >> 1].toFixed(2) : null }
   const high = v => { const s = [...v].sort((a, b) => a - b); return +s[Math.floor(.95 * (s.length - 1))].toFixed(2) }
   const post = body => fetch('/result', { method: 'POST', body: JSON.stringify(body) })
+  if (Q.has('hold')) return
   if (Q.has('watch')) { // power.py opens the page this way: it turns by itself, and tells how many frames it draws
     setInterval(() => { fetch('/pace', { method: 'POST', body: JSON.stringify({ frames: T.frames ?? 0, at: performance.now(), size: globalThis.bench?.size(), visible: document.visibilityState }) }) }, 1000); return
   }
