@@ -42,13 +42,16 @@ function prepare!(core::At{Core}, figure::At{Figure}, width::Int, height::Int, p
     choose_ways!(core, figure)
     for i in figure.order
         scene = figure.scenes[i]
+        is_shown(core, scene) || continue
         for k in scene.plots
             update!(core, figure.plots[k])
         end
     end
     measure_dashes!(core)
     choose_points!(core)
+    ## A scene outside of the picture keeps its changes until it comes into view, such as an item of a list that scrolls.
     for i in figure.order
+        is_shown(core, figure.scenes[i]) || continue
         figure.scenes[i].changed = false
         for k in figure.scenes[i].plots
             figure.plots[k].changed = false
@@ -72,35 +75,53 @@ function sort_parts!(core::At{Core}, figure::At{Figure})
         plot.exists && push!(figure.scenes[plot.scene].plots, i)
     end
     ## `translate!` lifts a plot, and then the order in which the plots were added decides, as in the other backends.
-    height(i) = figure.plots[i].height
     for scene in figure.scenes
-        sort_list!((a, b) -> (height(a), figure.plots[a].order) < (height(b), figure.plots[b].order), scene.plots, core.sorted_plots)
+        ranked = empty!(core.ranked)
+        for i in scene.plots
+            push!(ranked, Ranked(figure.plots[i].height, figure.plots[i].order, i))
+        end
+        take_sorted!(scene.plots, core)
     end
     for i in figure.order
         scene = figure.scenes[i]
         scene.group = group_of(figure, i)
         scene.changed = true
     end
-    empty!(figure.groups)
+    ranked = empty!(core.ranked)
     for i in figure.order
-        figure.scenes[i].group == i && push!(figure.groups, Group(i, false))
-        figure.scenes[i].parent == 0 && push!(figure.groups, Group(i, true))
+        z = figure.scenes[i].z
+        figure.scenes[i].group == i && push!(ranked, Ranked(z > RAISED ? z : 0, 0, i))
+        ## The negative number stands for the raised plots of the figure itself.
+        figure.scenes[i].parent == 0 && push!(ranked, Ranked(Inf, 0, -i))
     end
-    height_of(group) = (z = figure.scenes[group.scene].z; group.raised ? Inf32 : z > RAISED ? z : 0.0f0)
-    sort_list!((a, b) -> height_of(a) < height_of(b), figure.groups, core.sorted_groups)
+    sort_list!(ranked, core.spare_ranked)
+    empty!(figure.groups)
+    for group in ranked
+        push!(figure.groups, Group(abs(group.number), group.number < 0))
+    end
     figure.sorted = true
+    return nothing
+end
+# Give `plots` the plots of `core.ranked`, sorted.
+function take_sorted!(plots::List{Int}, core::At{Core})
+    sort_list!(core.ranked, core.spare_ranked)
+    for (k, plot) in enumerate(core.ranked)
+        plots[k] = plot.number
+    end
     return nothing
 end
 
 # The scene that starts the group of scene `i`.
 function group_of(figure::At{Figure}, i::Int)
-    while true
+    ## In a damaged message, scenes can be each other's parents.
+    for _ in figure.scenes
         scene = figure.scenes[i]
         scene.parent == 0 && return i
         parent = figure.scenes[scene.parent]
         (parent.parent == 0 || scene.z - parent.z > RAISED) && return i
         i = scene.parent
     end
+    return fault()
 end
 
 # ## Scenes
@@ -108,10 +129,14 @@ end
 # A rectangle of the picture in whole pixels: its left and top edges, its width and its height.
 const Rectangle = NTuple{4, Int}
 whole(x::Float32) = unsafe_trunc(Int, round(x))
+# Makie counts y from the lower edge of the figure. While the user drags the edge of a window, the picture has another size than the one that
+# Makie laid out the figure for. The figure then stays at the upper left, and nothing in it moves until the new layout comes.
 function place(core::At{Core}, area::NTuple{4, Float32})
     x, y, width, height = area .* core.px
     h = max(whole(height), 1)
-    return (whole(x), whole(core.size[2] - (y + h)), max(whole(width), 1), h)
+    laid_out = core.figure.size[2] * core.px
+    bottom = laid_out == 0 || abs(core.size[2] - laid_out) < core.px ? Float32(core.size[2]) : laid_out
+    return (whole(x), whole(bottom - (y + h)), max(whole(width), 1), h)
 end
 on_screen(core::At{Core}, r::Rectangle) = overlap(r, (0, 0, core.size[1], core.size[2]))
 function overlap(a::Rectangle, b::Rectangle)
@@ -133,11 +158,7 @@ function update!(core::At{Core}, scene::At{Scene})
     for i in 1:5
         append_matrix!(numbers, inverse(cut(camera(scene, i - 1), whole_place, seen)))
     end
-    push!(numbers, Float32(seen[3]))
-    push!(numbers, Float32(seen[4]))
-    push!(numbers, Float32(seen[1]))
-    push!(numbers, Float32(seen[2]))
-    push!(numbers, core.px)
+    push!(numbers, seen[3], seen[4], seen[1], seen[2], core.px)
     append_lights!(numbers, scene)
     send!(core, scene.uniform, numbers, !scene.made, SCENE_BYTES)
     scene.made = true
@@ -150,11 +171,7 @@ const SCENE_BYTES = 4 * (10 * 16 + 12 + LIGHT * MOST_LIGHTS)
 
 function append_lights!(numbers::List{Float32}, scene::At{Scene})
     count = min(length(scene.lights) ÷ LIGHT, MOST_LIGHTS)
-    push!(numbers, Float32(count))
-    push!(numbers, 0.0f0)
-    push!(numbers, 0.0f0)
-    foreach(value -> push!(numbers, value), scene.ambient)
-    push!(numbers, 0.0f0)
+    push!(numbers, count, 0, 0, scene.ambient..., 0)
     for i in 0:(count - 1)
         first = length(numbers)
         for k in 1:LIGHT
@@ -179,7 +196,7 @@ const TURNS = -1
 root(x::Float64) = Base.Math.sqrt_llvm(x)
 
 # The camera of a space, with the numbers of `space` in `kinds.jl`: from its units to the picture.
-function camera(scene::At{Scene}, space::Int)
+@noinline function camera(scene::At{Scene}, space::Int)
     width, height = Float64(max(scene.area[3], 1.0f0)), Float64(max(scene.area[4], 1.0f0))
     space == 0 && return map(Float64, scene.projectionview)
     space == 1 && return (2 / width, 0.0, 0.0, 0.0, 0.0, 2 / height, 0.0, 0.0, 0.0, 0.0, -1.0e-4, 0.0, -1.0, -1.0, 0.0, 1.0)
@@ -197,12 +214,7 @@ function send!(core::At{Core}, uniform::UInt32, numbers::List{Float32}, is_new::
 end
 
 const Matrix4 = NTuple{16, Float64}
-function append_matrix!(numbers::List{Float32}, matrix::Matrix4)
-    for value in matrix
-        push!(numbers, Float32(value))
-    end
-    return nothing
-end
+@noinline append_matrix!(numbers::List{Float32}, matrix::Matrix4) = add!(numbers, map(Float32, matrix))
 
 # A scene can lie partly outside of the picture, but Safari refuses to draw into a rectangle that does. So the camera shows
 # only the part of the scene that is `seen` in the picture. `whole` is where the entire scene would be.
@@ -217,8 +229,13 @@ function cut(matrix::Matrix4, whole::Rectangle, seen::Rectangle)
     end
 end
 
+# The product of two matrices.
+@noinline times(a::Matrix4, b::Matrix4) = ntuple(Val(16)) do i
+    row, column = (i - 1) & 3 + 1, 4 * ((i - 1) >> 2)
+    a[row] * b[column + 1] + a[row + 4] * b[column + 2] + a[row + 8] * b[column + 3] + a[row + 12] * b[column + 4]
+end
 # The inverse of a matrix, from the determinants of its 2 x 2 parts.
-function inverse(m::Matrix4)
+@noinline function inverse(m::Matrix4)
     a(i, j) = m[4i + j + 1]
     s0, s1, s2 = a(0, 0) * a(1, 1) - a(1, 0) * a(0, 1), a(0, 0) * a(1, 2) - a(1, 0) * a(0, 2), a(0, 0) * a(1, 3) - a(1, 0) * a(0, 3)
     s3, s4, s5 = a(0, 1) * a(1, 2) - a(1, 1) * a(0, 2), a(0, 1) * a(1, 3) - a(1, 1) * a(0, 3), a(0, 2) * a(1, 3) - a(1, 2) * a(0, 3)
@@ -240,9 +257,9 @@ end
 # ## Plots
 
 # Whether attribute `i` of the plot is an array. `i` is 0 if the kind lacks the attribute.
-has_array(plot::At{Plot}, i::Int) = i != 0 && plot.arrays[i] != 0
-array_of(core::At{Core}, plot::At{Plot}, i::Int) = core.figure.arrays[plot.arrays[i]]
-value_of(plot::At{Plot}, kind::At{<:Kind}, i::Int) = i == 0 ? 0.0f0 : plot.values[4 * place(kind, i) + 1]
+@noinline has_array(plot::At{Plot}, i::Int) = i != 0 && plot.arrays[i] != 0
+@noinline array_of(core::At{Core}, plot::At{Plot}, i::Int) = core.figure.arrays[plot.arrays[i]]
+@noinline value_of(plot::At{Plot}, kind::At{<:Kind}, i::Int) = i == 0 ? 0.0f0 : plot.values[4 * place(kind, i) + 1]
 
 # How many points or triangles the plot has.
 function count_pieces(core::At{Core}, plot::At{Plot})
@@ -356,7 +373,9 @@ end
 # The pipeline for a plot with these features and arrays. The first plot that needs it makes it.
 function pipeline_for!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, body::Constants{<:ShaderPart}, features::UInt32)
     computes = features & COMPUTES != 0
-    key = mixed(mixed(plot.kind % UInt64, UInt64(features)), UInt64(plot.overdraw))
+    ## A graphics card draws every hidden layer of a plot whose colors join those behind them. If they replace those, it can skip them.
+    covers = !computes && hides(core, plot)
+    key = mixed(mixed(plot.kind % UInt64, UInt64(features)), UInt64(plot.overdraw) | UInt64(covers) << 1)
     sources = empty!(core.sources)
     bindings = empty!(core.bindings)
     push!(bindings, Binding(READS_UNIFORM, computes ? COMPUTING : VERTEX | FRAGMENT))
@@ -385,7 +404,7 @@ function pipeline_for!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, body::C
         elseif features & NUMBERS != 0
             pipeline!(core.commands, id, core.shader, bindings; targets = (Target(RG32U, REPLACE),), topology, samples = 1, depth)
         else
-            pipeline!(core.commands, id, core.shader, bindings; targets = (Target(SCREEN_FORMAT, COVER),), topology, samples = 4, depth)
+            pipeline!(core.commands, id, core.shader, bindings; targets = (Target(SCREEN_FORMAT, covers ? REPLACE : COVER),), topology, samples = 4, depth)
         end
     end
     return id
