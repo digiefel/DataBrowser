@@ -82,9 +82,9 @@ function Relay(id::String, size::Tuple{Int,Int})
         Base.Process[], nothing, nothing, () -> nothing, nothing, size, false, 0, "", nothing)
 end
 
-# Send the relay a message: the letter `kind`, then `bytes`. The messages arrive in the order in which they are
-# sent, after what the frontend and C libraries printed before, so a program starts below the text that Julia printed. Ctrl+C
-# waits until the message is whole.
+# Send the relay a message: the letter `kind`, then `bytes`. The messages arrive in the order in which
+# they are sent, after what the frontend and C libraries printed before, so a program starts below the
+# text that Julia printed. Ctrl+C waits until the message is whole.
 function tell(relay::Relay, kind::Char, bytes::AbstractVector{UInt8}=UInt8[])
     Base.disable_sigint() do
         @lock relay.lock begin

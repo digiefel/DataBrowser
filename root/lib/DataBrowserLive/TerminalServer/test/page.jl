@@ -7,6 +7,7 @@ struct Page
     socket::HTTP.WebSockets.WebSocket
     answers::Channel{Tuple{UInt32,Any}}
 end
+Base.show(io::IO, ::Page) = print(io, "Page(…)")
 function Page(address::String)
     socket = HTTP.WebSockets.open(address)
     answers = Channel{Tuple{UInt32,Any}}(Inf)
