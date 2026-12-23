@@ -37,5 +37,5 @@ jobs:
           julia --startup-file=no --project=env e2e/drive.jl > out.log 2>&1 & drive=$!
           for i in $(seq 15); do sleep 10; kill -0 $drive 2>/dev/null || break; done
           echo "ran $((i*10)) s"; ps -axo pid,ppid,stat,wchan,tty,etime,command | grep -i "[j]ulia"
-          for p in $(pgrep julia); do echo "== $p"; sample $p 1 2>/dev/null | sed -n '/Call graph/,/Total number/p' | head -60 | cut -c1-160; done
+          for p in ; do echo "== $p"; sample $p 1 2>/dev/null | sed -n '/Call graph/,/Total number/p' | head -60 | cut -c1-160; done
           echo "==== OUT"; cat out.log; cat $TRIAL_LOG

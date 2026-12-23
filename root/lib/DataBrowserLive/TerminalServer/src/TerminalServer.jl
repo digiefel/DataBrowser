@@ -808,6 +808,7 @@ function handle(server::Server, connection::Connection, bytes::Vector{UInt8})
             error("unknown op " * op)
         end
     catch error
+        open(io -> (showerror(io, error, catch_backtrace()); println(io)), get(ENV, "TRIAL_LOG", "/dev/null"), "a")
         answer!(connection, id, error_value(describe_error(error)))
     end
     return nothing
