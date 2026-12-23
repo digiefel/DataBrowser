@@ -182,7 +182,10 @@ function interrupt_process(pid::Int)
         unsafe_store!(Ptr{UInt32}(pointer(startup)), UInt32(104))
         ok = @ccall KERNEL32.CreateProcessW(C_NULL::Ptr{UInt16}, pointer(line)::Ptr{UInt16}, C_NULL::Ptr{Cvoid}, C_NULL::Ptr{Cvoid}, 0::Cint,
             CREATE_NO_WINDOW::UInt32, C_NULL::Ptr{Cvoid}, C_NULL::Ptr{UInt16}, pointer(startup)::Ptr{UInt8}, pointer(information)::Ptr{UInt8})::Cint
-        open(io -> println(io, "created ", ok, " ", Libc.GetLastError()), get(ENV, "TRIAL_LOG", "nul"), "a")
+        h = unsafe_load(Ptr{Ptr{Cvoid}}(pointer(information))); code = Ref{UInt32}(0)
+        waited = @ccall KERNEL32.WaitForSingleObject(h::Ptr{Cvoid}, 7000::UInt32)::UInt32
+        @ccall KERNEL32.GetExitCodeProcess(h::Ptr{Cvoid}, code::Ref{UInt32})::Cint
+        open(io -> println(io, "created ", ok, " waited ", waited, " code ", code[], " line ", transcode(String, line)), get(ENV, "TRIAL_LOG", "nul"), "a")
         ok == 0 && return nothing
         @ccall KERNEL32.CloseHandle(unsafe_load(Ptr{Ptr{Cvoid}}(pointer(information)))::Ptr{Cvoid})::Cint
         @ccall KERNEL32.CloseHandle(unsafe_load(Ptr{Ptr{Cvoid}}(pointer(information) + 8))::Ptr{Cvoid})::Cint
