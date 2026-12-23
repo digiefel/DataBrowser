@@ -408,7 +408,8 @@ function display!(windows::PlotWindows, window::PlotWindow, figure)::WgpuMakie.S
     start = window.start
     window.shown = window.size
     @lock WgpuMakie.FIGURE_LOCK editor(figure)
-    return WgpuMakie.display_in_client(figure; size=window.shown) do bytes
+    ## The page of the client loads the viewer that is written in Rust.
+    return WgpuMakie.display_in_client(figure; size=window.shown, viewer=:rust) do bytes
         ## A figure that was replaced sends nothing more.
         added = @lock windows.lock window.start == start && !(@atomic window.closed) && (push!(window.messages, bytes); true)
         added && changed(windows, window)
