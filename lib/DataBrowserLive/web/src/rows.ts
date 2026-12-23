@@ -87,7 +87,8 @@ export function rowSelection(el: HTMLElement, rt: Runtime, view: View) {
       const next = new Map<string, Set<number> | 'all'>()
       if (reply.kind === 'structure')
         for (const { name } of reply.fields) {
-          const rows = (whole(await rt.read(at(output, name))) ?? [])[0]
+          // An item that left the selection meanwhile has no rows; the next revision lists the others.
+          const rows = (await rt.read(at(output, name)).then(whole, () => null))?.[0]
           if (rows === ':') next.set(name, 'all')
           else if (Array.isArray(rows)) next.set(name, new Set(rows.map(row => Number(row) - 1)))
         }
