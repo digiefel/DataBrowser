@@ -6,7 +6,7 @@ folder = mktempdir()
 root = ENV["TRIAL_ROOT"]
 julia = Base.julia_cmd()
 server = open(`$julia --startup-file=no --project=$(joinpath(root, "lib", "DataBrowserLive", "TerminalServer")) -m TerminalServer --folder $folder --idle-seconds 100`)
-atexit(() -> (kill(server); nothing))
+atexit(() -> (try; println("LAST SCREEN\n", screen(outer, "outer"), "\n", ask(outer, 9, Dict("op"=>"read","address"=>"terminal/outer/status"))["fields"]); catch; end; kill(server); nothing))
 outer = Page(readline(server))
 file = joinpath(folder, "inner")
 request(page, address, name, arguments) = (a = ask(page, rand(UInt32(1000):UInt32(10^9)), Dict("op"=>"request", "address"=>address, "name"=>name, "arguments"=>arguments)); get(a, "op", "") == "error" ? error(a["message"]) : a["result"])
@@ -24,7 +24,6 @@ end
 request(outer, "terminal/outer", "terminal.start", Dict("command"=>first(julia.exec), "rows"=>30, "columns"=>100,
     "args"=>["--startup-file=no", "--banner=no", "--threads=2,1", "--project=" * dirname(Base.active_project())], "env"=>Dict("TRIAL_ROOT"=>root, "TRIAL_ADDRESS"=>file)))
 @test shows(outer, "outer", "julia>"; timeout=60)
-Sys.iswindows() && (type(outer, "outer", "include($(repr(joinpath(@__DIR__, "crt.jl"))))\r"); sleep(8); println(screen(outer, "outer")); type(outer, "outer", "redirect_stdout(old)\r"); sleep(1))
 type(outer, "outer", "include($(repr(joinpath(@__DIR__, "host.jl"))));\r")
 for _ in 1:900; ((isfile(file) && filesize(file) > 20) || occursin("ERROR", screen(outer, "outer"))) && break; sleep(0.1); end
 isfile(file) || (sleep(5); println(screen(outer, "outer")); exit(1))
