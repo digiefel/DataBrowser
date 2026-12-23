@@ -30,8 +30,6 @@ wrapped
 clipped
 FacetSize
 from_continuous
-hideinnerdecorations!
-deleteemptyaxes!
 ```
 
 ## Theming & Guides (`Theme`)

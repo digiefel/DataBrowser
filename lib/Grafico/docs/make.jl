@@ -28,7 +28,6 @@ const reference_pages = [
     "Shapes, Marks & Units" => "reference/marks.md",
     "Rendering, Export & Editing" => "reference/rendering.md",
     "Motion & Morphing" => "reference/motion.md",
-    "Low-Level API" => "reference/lowlevel.md",
 ]
 for (_, rel) in reference_pages
     cp(joinpath(@__DIR__, rel), joinpath(src, rel); force = true)

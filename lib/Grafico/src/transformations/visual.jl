@@ -104,7 +104,7 @@ function visual(plottype::PlotType = Plot{plot}, arguments...; kwargs...)
     _semantic_visual(kwargs) && return _reactive_visual((; kw...) -> visual(plottype, arguments...; kw...), kwargs)
     names = argument_names(plottype)
     ## The fields of a mark hold their values in channels, which Makie does not know.
-    split(keep) = NamedArguments(Symbol[k for k in keys(kwargs) if keep(k)], Any[channel_value(v) for (k, v) in pairs(kwargs) if keep(k)])
+    split(keep) = NamedArguments(k => channel_value(v) for (k, v) in pairs(kwargs) if keep(k))
     fixed, attributes = split(in(names)), split(!in(names))
     return transformation(Visual(plottype, attributes, nothing, Any[channel_value(a) for a in arguments], fixed))
 end

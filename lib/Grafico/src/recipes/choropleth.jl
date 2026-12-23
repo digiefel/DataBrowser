@@ -1,7 +1,5 @@
-using GeometryBasics: MultiPolygon, Polygon
-using GeoInterface: MultiPolygonTrait, PolygonTrait, coordinates, geomtrait, isgeometry
+using GeometryBasics: MultiPolygon, Polygon, coordinates
 using Makie: Makie, Attributes, Point2f, Poly, poly!, @recipe
-using Tables: columnnames, columns, getcolumn
 
 struct TrivialTransformation end
 
@@ -21,49 +19,16 @@ function to_multipolygon(transf, coords)
     return MultiPolygon(polygons)
 end
 
-function to_geometry(transf, shape)
-    if !isgeometry(shape)
-        msg = "Argument must be a geometry"
-        throw(ArgumentError(msg))
-    end
-    trait = geomtrait(shape)
-    coords = coordinates(shape)
-    if trait isa PolygonTrait
-        return to_polygon(transf, coords)
-    elseif trait isa MultiPolygonTrait
-        return to_multipolygon(transf, coords)
-    else
-        msg = "Only `Polygon` and `MultiPolygon` are supported"
-        throw(ArgumentError(msg))
-    end
-end
-
-"""
-    geodata(featuretable)
-
-Deprecated helper retained from AlgebraOfGraphics.jl. Use [`data`](@ref) with `Choropleth` instead.
-"""
-function geodata(featuretable)
-    @warn(
-        """
-        `geodata` has been deprecated.
-        For geographic data, use `data` with the `Choropleth` recipe.
-        """
-    )
-    featurecols = columns(featuretable)
-    names = Tuple(columnnames(featurecols))
-    cols = map(names) do sym
-        col = getcolumn(featurecols, sym)
-        return sym === :geometry ? map(Base.Fix1(to_geometry, trivialtransformation), col) : col
-    end
-    table = NamedTuple{names}(cols)
-    return data(table)
-end
+# The shape as a polygon or a group of polygons of GeometryBasics, with each point changed by `transf`.
+# The extension for GeoInterface.jl converts the shapes that packages for maps read.
+to_geometry(transf, shape::Polygon) = to_polygon(transf, map(coordinates, [[shape.exterior]; shape.interiors]))
+to_geometry(transf, shape::MultiPolygon) = MultiPolygon([to_geometry(transf, polygon) for polygon in shape.polygons])
 
 """
     choropleth(geometries; transformation, attributes...)
 
-Choropleth map, where regions are defined by `geometries`.
+Choropleth map, where regions are defined by `geometries`: polygons of GeometryBasics, or the shapes
+that a package for maps, such as Shapefile.jl or GeoJSON.jl, reads.
 Use `transformation` to transform coordinates
 (see [Proj.jl](https://github.com/JuliaGeo/Proj.jl) for more information).
 
@@ -76,6 +41,11 @@ Use `transformation` to transform coordinates
     Makie.documented_attributes(Poly)...
 end
 
+function Makie.plot!(p::Choropleth)
+    poly!(p, Attributes(p), p.geometries)
+    return p
+end
+
 Makie.used_attributes(::Type{<:Choropleth}, v::AbstractVector) = (:transformation,)
 
 function Makie.convert_arguments(
@@ -84,9 +54,4 @@ function Makie.convert_arguments(
     )
     geometries = map(Base.Fix1(to_geometry, transformation), v)
     return (geometries,)
-end
-
-function Makie.plot!(p::Choropleth)
-    poly!(p, Attributes(p), p.geometries)
-    return p
 end

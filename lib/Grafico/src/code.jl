@@ -64,7 +64,7 @@ function _data_code(io::IO, data)
     if data isa Columns
         data.code === nothing ? _unnamed(io, "table with columns " * join(Tables.columnnames(data.columns), ", ")) : _kept(io, data.code)
     else
-        is_item_source(data) ? _unnamed(io, "items") : code(io, data)
+        data isa Items ? _unnamed(io, "items") : code(io, data)
     end
     print(io, ")")
 end
@@ -76,7 +76,7 @@ function Base.show(io::IO, layer::Layer)
     layer.data === nothing || push!(factors, sprint(_data_code, layer.data; context=io))
     isempty(layer.positional) && isempty(layer.named) ||
         push!(factors, sprint(_call, "mapping", layer.positional, pairs(layer.named); context=io))
-    append!(factors, [sprint(code, step; context=io) for step in steps(layer.transformation)])
+    append!(factors, [sprint(code, step; context=io) for step in layer.steps])
     print(io, isempty(factors) ? "mapping()" : join(factors, " * "))
 end
 
@@ -128,7 +128,7 @@ function _setting_lines(io::IO, plot::Graphic)::Vector{String}
     scale_map = Dict{Symbol, NamedTuple}()
     for (role, val) in plot.scales
         role in scale_order || push!(scale_order, role)
-        nt = val isa NamedTuple ? val : NamedTuple(pairs(_normalize_scale_value(role, val)))
+        nt = (; val...)
         scale_map[role] = haskey(scale_map, role) ? merge(scale_map[role], nt) : nt
     end
     for (role, text) in plot.texts
@@ -138,7 +138,7 @@ function _setting_lines(io::IO, plot::Graphic)::Vector{String}
         scale_map[role] = merge(prev, (; labels = lbl))
     end
     if !isempty(scale_order)
-        scale_pairs = Pair{Symbol,Any}[role => _scale_code_value(role, scale_map[role]) for role in scale_order]
+        scale_pairs = Pair{Symbol,Any}[Pair{Symbol,Any}(role, _scale_code_value(role, scale_map[role])) for role in scale_order]
         add(io -> _call(io, "Scales", (), scale_pairs))
     end
     for step in plot.axes
@@ -241,7 +241,7 @@ function Base.show(io::IO, plot::Graphic)
     lines = [sprint(_line_code, line; context=io) for line in plot.lines]
     ## A line that adds nothing to the header, as a block of settings alone has.
     alone(line) = line.drawn && line.layers isa InputLine && line.layers.result === nothing && (layer = line.layers.layer;
-        layer isa Layer && layer.transformation === identity && layer.data === nothing && isempty(layer.positional) && isempty(layer.named))
+        layer isa Layer && isempty(layer.steps) && layer.data === nothing && isempty(layer.positional) && isempty(layer.named))
     header = if plot.header !== nothing
         length(plot.lines) == 1 && alone(only(plot.lines)) && (lines = String[])
         sprint(code, plot.header; context=io)

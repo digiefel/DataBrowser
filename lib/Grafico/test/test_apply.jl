@@ -80,14 +80,14 @@ end
         mapping(color = m.height => "mean") * visual(Scatter)
     end
     ## Each species is one Scatter plot: its trees share the colour of their species' mean.
-    colors = [unique(points.color[] isa AbstractVector ? points.color[] : [points.color[]]) for points in _plots(figure(plot), Scatter)]
+    colors = [unique(points.color[] isa AbstractVector ? points.color[] : [points.color[]]) for points in _plots(Figure(plot), Scatter)]
     @test length.(colors) == [1, 1]
     @test colors[1] != colors[2]
 end
 
 @testset "A role in scaled reads the elements of the plot type" begin
     rows = (v = [1.0, 1.5, 2.5, 2.6, 2.7],)
-    fig = figure(data(rows) * mapping(:v; color = scaled(:y)) * visual(Hist; bins = [1.0, 2.0, 3.0]))
+    fig = Figure(data(rows) * mapping(:v; color = scaled(:y)) * visual(Hist; bins = [1.0, 2.0, 3.0]))
     bars = only(_plots(fig, BarPlot))
     @test last.(bars[1][]) == [2, 3]
     @test any(b -> b isa Colorbar, fig.content)
@@ -95,7 +95,7 @@ end
 
 @testset "A role in pixels reads another role as it is drawn" begin
     darker(c) = RGBAf(0.5c.r, 0.5c.g, 0.5c.b, c.alpha)
-    fig = figure(data(_trees) * mapping(:diameter, :height; color = binned(:species),
+    fig = Figure(data(_trees) * mapping(:diameter, :height; color = binned(:species),
         strokecolor = pixels(:color => darker)) * visual(Scatter))
     for points in _plots(fig, Scatter)
         fill = Makie.to_color(points.color[])
@@ -105,17 +105,17 @@ end
 
 @testset "A name after a function is the title of its value" begin
     plot = data(_trees) * mapping(:diameter, [:height, :diameter] => ((h, d) -> h / d) => :slenderness) * visual(Scatter)
-    @test only(_axes(figure(plot))).ylabel[] == "slenderness"
+    @test only(_axes(Figure(plot))).ylabel[] == "slenderness"
 end
 
 @testset "Smooth draws a curve for each group" begin
-    fig = figure(data(_trees) * mapping(:diameter, :height; color = binned(:species)) * visual(Smooth; span = 1.0, degree = 1))
+    fig = Figure(data(_trees) * mapping(:diameter, :height; color = binned(:species)) * visual(Smooth; span = 1.0, degree = 1))
     @test length(_plots(fig, Smooth)) == 2
 end
 
 @testset "Facets have a label for each column, and a Theme sets the appearance" begin
     rows = [(row..., site = site) for row in _trees for site in ("north", "south")]
-    fig = figure(data(rows) * mapping(:diameter, :height; col = :site) * visual(Scatter) * Theme(fontsize = 21))
+    fig = Figure(data(rows) * mapping(:diameter, :height; col = :site) * visual(Scatter) * Theme(fontsize = 21))
     labels = [block.text[] for block in fig.content if block isa Label]
     @test "north" in labels && "south" in labels
     @test all(axis -> axis.xlabelsize[] == 21, _axes(fig))
@@ -126,7 +126,7 @@ end
     plot = @plot data(rows) * mapping(binned(:answer), :count ./ :total) begin
         visual(BarPlot)
     end
-    fig = figure(plot)
+    fig = Figure(plot)
     @test last.(only(_plots(fig, BarPlot))[1][]) == [0.5, 0.25]
     @test only(_axes(fig)).ylabel[] == "count / total"
 end
@@ -139,7 +139,7 @@ end
         mapping(y = double.(:y)) * visual(Scatter)
         mapping(y = average(:y)) * visual(Lines)
     end
-    fig = figure(plot)
+    fig = Figure(plot)
     @test sort(reduce(vcat, [last.(p[1][]) for p in _plots(fig, Scatter)])) == [2, 6, 20, 40]
     ## The mean of each group repeats on each of its rows, so each line is flat at its group's mean.
     @test sort(reduce(vcat, [last.(p[1][]) for p in _plots(fig, Lines)])) == [2, 2, 15, 15]
@@ -147,15 +147,15 @@ end
 
 @testset "Three positions draw in a 3D axis" begin
     rows = (x = [0.0, 1.0, 2.0], y = [1.0, 0.0, 1.0], z = [0.0, 1.0, 4.0])
-    fig = figure(data(rows) * mapping(:x, :y, :z) * visual(Scatter))
+    fig = Figure(data(rows) * mapping(:x, :y, :z) * visual(Scatter))
     @test count(block -> block isa Axis3, fig.content) == 1
     @test isempty(_axes(fig))
     ## The settings of a flat axis in a theme leave the 3D axis alone.
-    themed = figure(data(rows) * mapping(:x, :y, :z) * visual(Scatter) * Theme(Axis = (; topspinevisible = false)))
+    themed = Figure(data(rows) * mapping(:x, :y, :z) * visual(Scatter) * Theme(Axis = (; topspinevisible = false)))
     @test count(block -> block isa Axis3, themed.content) == 1
     ## The third position of a filled contour is its value, so it draws in a flat axis.
     grid = [(x = x, y = y, v = x * y) for x in 0.0:1.0:3.0 for y in 0.0:1.0:3.0]
-    @test length(_axes(figure(data(grid) * mapping(:x, :y, :v) * visual(Contourf)))) == 1
+    @test length(_axes(Figure(data(grid) * mapping(:x, :y, :v) * visual(Contourf)))) == 1
 end
 
 @testset "A value of a result that is not an array repeats on each row" begin
@@ -200,13 +200,13 @@ end
     plot = @plot data(rows) * mapping(binned(:answer), length.(:answer) => :size) begin
         visual(Scatter)
     end
-    fig = figure(plot)
+    fig = Figure(plot)
     @test only(_axes(fig)).ylabel[] == "size"
     @test last.(only(_plots(fig, Scatter))[1][]) == [3, 5]
 end
 
 @testset "A drawn line with apply computes, as a named one does" begin
-    fig = figure(@plot data(_trees) * mapping(:diameter; color = binned(:species)) begin
+    fig = Figure(@plot data(_trees) * mapping(:diameter; color = binned(:species)) begin
         apply(:diameter => mean) * visual(VLines)
     end)
     @test sum(p -> length(p[1][]), _plots(fig, VLines)) == 2
@@ -217,12 +217,12 @@ end
     counted = data(_trees) * mapping(group = :species) *
         apply(:species => (s -> (; kind = first(s), count = length(s)))) * apply([:kind, :count] => ((k, n) -> (; name = k, share = n ./ sum(n)))) *
         mapping(binned(:name), :share) * visual(BarPlot)
-    @test sum(last.(only(_plots(figure(counted), BarPlot))[1][])) ≈ 1
+    @test sum(last.(only(_plots(Figure(counted), BarPlot))[1][])) ≈ 1
     fitted = data(_trees) * mapping(:diameter, :height; color = binned(:species)) *
         apply([:diameter, :height] => ((d, h) -> (; diameter = d, height = sum(h) / sum(d) .* d))) * visual(Lines)
-    @test length(_plots(figure(fitted), Lines)) == 2
+    @test length(_plots(Figure(fitted), Lines)) == 2
     removed = data(_trees) * mapping(:diameter, :height; color = binned(:species)) * mapping(color = nothing) * visual(Scatter)
-    @test length(_plots(figure(removed), Scatter)) == 1
+    @test length(_plots(Figure(removed), Scatter)) == 1
     ## `mapping(x = nothing)` drops a positional x from the header or an earlier mapping, ungrouping apply.
     ungrouped = @plot data(_trees) * mapping(binned(:species), :height) begin
         visual(BoxPlot)
@@ -230,14 +230,14 @@ end
         mapping(y = top.max_h) * visual(HLines)
     end
     @test results(ungrouped).top.max_h == [25.0]
-    @test length(_plots(figure(ungrouped), HLines)) == 1
+    @test length(_plots(Figure(ungrouped), HLines)) == 1
     chained = data(_trees) * mapping(binned(:species), :height) * mapping(x = nothing) * apply(:height => maximum => :max_h)
-    @test Grafico.resolve(chained, nothing, _ -> (;)).max_h == [25.0]
+    @test Grafico.resolve(chained, nothing, _ -> Dict{Symbol,Any}()).max_h == [25.0]
 end
 
 @testset "apply groups rows in the order of their first rows, and missing is a group of its own" begin
     rows = (; site = ["b", missing, "a", "b", missing], v = [1.0, 2.0, 3.0, 4.0, 5.0])
-    columns = (; site = rows.site, v = rows.v)
+    columns = Grafico.table_of((; site = rows.site, v = rows.v))
     result = Grafico.Result(apply(:v => sum => :total), columns, Any[], Pair{Symbol,Any}[:group => :site])
     @test isequal(result.site, ["b", missing, "a"])
     @test result.total == [5.0, 7.0, 3.0]
@@ -252,7 +252,7 @@ end
     @test results(plot).m.y == [5.0, 12.5]
     @test results(plot * Axes(y = (; limits = (1, 15)))).m.y == [5.0, 12.5]
     drawn = data(rows) * mapping(:x, :y; group = :x) * apply(:y => mean) * visual(Scatter) * Axes(y = (; limits = (1, 15)))
-    fig = figure(drawn)
+    fig = Figure(drawn)
     @test last.(only(_plots(fig, Scatter))[1][]) == [5.0, 12.5]
     @test only(_axes(fig)).limits[][2] == (1, 15)
 end

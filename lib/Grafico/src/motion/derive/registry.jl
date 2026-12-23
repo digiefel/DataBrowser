@@ -111,7 +111,7 @@ _current_plot(plot::Graphic, cache = IdDict{Any,Any}()) = map_layers(layers -> _
 function _map_derivation_data(f, layer::Layer)
     source = layer.data
     source isa Columns || return layer
-    Layer(; data = Columns(f(source.columns)), transformation = layer.transformation,
+    Layer(; data = Columns(f(source.columns)), layer.steps,
           layer.positional, layer.named)
 end
 _map_derivation_data(f, layers::Layers) = Layers([_map_derivation_data(f, layer) for layer in layers.layers])

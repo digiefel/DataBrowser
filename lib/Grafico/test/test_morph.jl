@@ -16,9 +16,9 @@ end
     x=collect(range(-2,2;length=41))
     source=data((;x,y=sin.(3x)))*mapping(:x,:y)*visual(Lines;color=Cycled(1))
     target=data((;x,y=.5cos.(5x)))*mapping(:x,:y)*visual(Lines;color=Cycled(4),linewidth=5)
-    view=Observable{Any}(source)
-    fig=figure(view;figure_kw=(size=(1000,550),linewidth=3,
-        palette=(color=[:navy,:teal,:plum,:tomato],),))
+    view=Observable{Grafico.ComposablePlot}(source)
+    fig=Figure(view;size=(1000,550),linewidth=3,
+        palette=(color=[:navy,:teal,:plum,:tomato],))
     axis=only(filter(block->block isa Axis,fig.content))
     initial=only(visible_plots(axis,Lines))
     original_width=initial.linewidth[]
@@ -59,7 +59,7 @@ end
         destination=S.GridLayout([(1,1)=>Makie.BlockSpec(axis_symbol,Dict{Symbol,Any}(),
             [Makie.PlotSpec(symbol,x,y,last_values)])])
         view=Observable{Any}(source)
-        fig=figure(view)
+        fig=Figure(Graphic([view;;]))
         axis=only(filter(block->block isa blocktype,fig.content))
         plan=Grafico.plan(to(view=>destination;duration=2,ease=identity))
         Grafico.seek!(plan,1)
@@ -79,8 +79,8 @@ end
 @testset "Point-count changes fade and owned plots are removed" begin
     source=data((x=[1.,2.,3.],y=[2.,4.,3.]))*mapping(:x,:y)*visual(Scatter)
     target=data((x=[1.,2.,3.,4.,5.],y=[2.,4.,3.,5.,4.]))*mapping(:x,:y)*visual(Scatter)
-    view=Observable{Any}(source)
-    fig=figure(view)
+    view=Observable{Grafico.ComposablePlot}(source)
+    fig=Figure(view)
     axis=only(filter(block->block isa Axis,fig.content))
     plan=Grafico.plan(to(view=>target;duration=2,ease=identity))
     Grafico.seek!(plan,1)
@@ -98,8 +98,8 @@ end
 @testset "Rectangles move and stretch between two charts" begin
     source=data((piece=[Rect2f(0,0,1,1),Rect2f(2,0,1,1)],))*mapping(:piece)*visual(Poly)
     target=data((piece=[Rect2f(0,0,1,4),Rect2f(4,0,1,2)],))*mapping(:piece)*visual(Poly)
-    view=Observable{Any}(source)
-    fig=figure(view)
+    view=Observable{Grafico.ComposablePlot}(source)
+    fig=Figure(view)
     axis=only(filter(block->block isa Axis,fig.content))
     plan=Grafico.plan(to(view=>target;duration=2,ease=identity))
     Grafico.seek!(plan,1)
@@ -112,8 +112,8 @@ end
 @testset "Turned text and legends move between two charts" begin
     rows(y) = (x = [1., 2.], y = y, label = ["a", "b"], kind = ["p", "q"])
     chart(y, angle) = data(rows(y)) * mapping(:x, :y; text = :label, color = binned(:kind)) * visual(Makie.Text; rotation = angle)
-    view = Observable{Any}(chart([1., 2.], 0))
-    fig = figure(view)
+    view = Observable{Grafico.ComposablePlot}(chart([1., 2.], 0))
+    fig = Figure(view)
     plan = Grafico.plan(to(view => chart([3., 4.], π / 2); duration = 2, ease = identity))
     Grafico.seek!(plan, 1)
     ## Halfway, each text plot is turned by half the angle, and no plot fades out.
@@ -126,8 +126,8 @@ end
 @testset "A morph keeps the theme of the figure" begin
     quiet = Theme(Axis = (; xgridvisible = false))
     line(slope) = data((x = [1., 2.], y = [1., 2.] .* slope)) * mapping(:x, :y) * visual(Lines) * quiet
-    view = Observable{Any}(line(1))
-    fig = figure(view)
+    view = Observable{Grafico.ComposablePlot}(line(1))
+    fig = Figure(view)
     plan = Grafico.plan(sequence(to(view => line(2); duration = 1), to(view => line(1); duration = 1)))
     for time in (0.5, 1.0, 1.01, 1.5)
         Grafico.seek!(plan, time)
@@ -138,8 +138,8 @@ end
 @testset "Continuous coordinates from integer measurements" begin
     source = data((x=[1,2,3], y=[1,3,2])) * mapping(:x,:y) * visual(Lines)
     target = data((x=[1,2,3], y=[2,4,3])) * mapping(:x,:y) * visual(Lines)
-    view = Observable{Any}(source)
-    fig = figure(view)
+    view = Observable{Grafico.ComposablePlot}(source)
+    fig = Figure(view)
     axis = only(filter(block -> block isa Axis, fig.content))
     plan = Grafico.plan(to(view => target; duration=2, ease=identity))
     Grafico.seek!(plan, .5)
@@ -153,7 +153,7 @@ end
     source = data(rows) * mapping(:x,:y) * visual(Lines)
     target = data(rows) * mapping(:x,:y => (y -> -y)) * visual(Lines)
     view = Observable{Any}(source)
-    fig = figure(view)
+    fig = Figure(Graphic([view;;]))
     axis = only(filter(block -> block isa Axis, fig.content))
     plan = Grafico.plan(sequence(to(amplitude => 2.; duration=1),
                                 to(view => target; duration=2, ease=identity)))
@@ -175,7 +175,7 @@ end
     faces = [Makie.GeometryBasics.TriangleFace(1,2,3)]
     chart(values) = S.GridLayout([(1,1) => S.Axis3(plots=[S.Mesh(values,faces)])])
     view = Observable{Any}(chart(positions))
-    fig = figure(view)
+    fig = Figure(Graphic([view;;]))
     axis = only(filter(block -> block isa Axis3, fig.content))
     plan = Grafico.plan(to(view => chart(target_positions); duration=2, ease=identity))
     positions[1] = Point3f(50,50,50)
@@ -191,7 +191,7 @@ end
     points = data((x=[1.,2.,3.],y=[4.,2.,3.])) * mapping(:x,:y) * visual(Scatter)
     for (a,b) in ((nothing,source),(source,nothing),(source,Graphic([source points])))
         view = Observable{Any}(a)
-        fig = figure(view)
+        fig = Figure(Graphic([view;;]))
         plan = Grafico.plan(to(view => b; duration=2, ease=identity))
         Grafico.seek!(plan,1)
         image = copy(colorbuffer(fig))
@@ -207,7 +207,7 @@ end
 @testset "Intermediate SpecAPI snapshots without a figure" begin
     source = data((x=[1.,2.,3.], y=[1.,3.,2.])) * mapping(:x,:y) * visual(Lines)
     target = data((x=[1.,2.,3.], y=[2.,1.,4.])) * mapping(:x,:y) * visual(Lines)
-    view = Observable{Any}(source)
+    view = Observable{Grafico.ComposablePlot}(source)
     plan = Grafico.plan(to(view => target; duration=2, ease=identity))
     Grafico.seek!(plan,1)
     specification = spec(view)
@@ -223,7 +223,7 @@ end
     rows = Observable((x=[1.,2.,3.],y=[2.,4.,3.]))
     source = data(rows) * mapping(:x,:y) * visual(Lines)
     target = data((x=[1.,2.,3.],y=[3.,2.,4.])) * mapping(:x,:y) * visual(Lines)
-    fig = figure(source)
+    fig = Figure(source)
     @test fig isa Figure
     axis = only(filter(block -> block isa Axis,fig.content))
     rows[] = (x=[1.,2.,3.],y=[4.,8.,6.])
@@ -244,7 +244,7 @@ end
     dots = data((;x,y=cos.(3x))) * mapping(:x,:y) * visual(Scatter;color=Cycled(2))
     for (source,target) in ((curve,Graphic([curve dots])),(curve,Graphic([curve; dots])),
                              (Graphic([curve dots]),Graphic([dots curve])),(Graphic([curve dots]),curve))
-        fig = figure(source;figure_kw=(size=(960,540),))
+        fig = Figure(source;size=(960,540))
         axes = filter(block -> block isa Axis,fig.content)
         curve_axis = only(filter(axis -> !isempty(visible_plots(axis,Lines)),axes))
         start = curve_axis.layoutobservables.computedbbox[]
@@ -275,7 +275,7 @@ end
     rows = Observable((; x, y = cos.(x)))
     neighbour_plot = data(rows) * mapping(:x, :y) * visual(Scatter)
     child = Observable{Any}(curve)
-    fig = figure([child neighbour_plot]; figure_kw = (size = (1100,550),))
+    fig = Figure(Graphic([child neighbour_plot]); size = (1100,550))
     curve_axis, neighbour = filter(block -> block isa Axis, fig.content)
     neighbour_box = neighbour.layoutobservables.computedbbox[]
 
@@ -307,7 +307,7 @@ end
     source = S.GridLayout([(1,1)=>S.Axis3(plots=[S.Surface(x,y,values)])])
     target = S.GridLayout([(1,1)=>S.Axis3(plots=[S.Surface(x,y,values)]),
                            (1,2)=>S.Axis3(plots=[S.Surface(x,y,-values)])])
-    fig = figure(source;figure_kw=(size=(1000,500),))
+    fig = Figure(Graphic([source;;]);size=(1000,500))
     axis = only(filter(block -> block isa Axis3,fig.content))
     initial_width = axis.layoutobservables.computedbbox[].widths[1]
     plan = Grafico.plan(to(fig => target;duration=2,ease=identity))
@@ -333,10 +333,10 @@ end
 @testset "Unified figure compilation retains guides and native options" begin
     graph = data((x=[1.,2.,3.],y=[2.,4.,3.],c=[1.,3.,2.])) *
         mapping(:x,:y;color=:c) * visual(Scatter)
-    fig = figure(graph;figure=(size=(900,500),))
+    fig = Figure(graph;size=(900,500))
     @test length(filter(block -> block isa Makie.Colorbar,fig.content)) == 1
     @test Tuple(Makie.widths(fig.scene.viewport[])) == (900,500)
-    hidden = figure(graph;colorbar=(show=false,))
+    hidden = Figure(graph;colorbar=(show=false,))
     @test isempty(filter(block -> block isa Makie.Colorbar,hidden.content))
 end
 

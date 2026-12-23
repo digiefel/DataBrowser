@@ -147,7 +147,7 @@ function _declare_scale_entry(key::Symbol, value)
         owner = get(_DISALLOWED_SCALE_ROLES, key, "Axes")
         throw(ArgumentError("Set `$key` on $owner(...), not Scales(...)."))
     end
-    return key => NamedTuple(pairs(_normalize_scale_value(key, value)))
+    return key => _normalize_scale_value(key, value)
 end
 
 # The `Scales(...)`, `Axes(...)`, `Theme(...)` or `theme_blank()`, `Layout(...)`, and `Inspector(...)` lines as the
@@ -208,7 +208,7 @@ function declare_settings(settings, header, header_value::Symbol, names::Vector{
         :($(QuoteNode(role)) => $LegendText(($entry, $rows, $results) -> string($text), $shared, $(QuoteNode(template))))
     end
     return [
-        Expr(:kw, :scales, :(Pair{Symbol,Any}[$(scales_exprs...)])),
+        Expr(:kw, :scales, :(Pair{Symbol,$NamedArguments}[$(scales_exprs...)])),
         Expr(:kw, :texts, :(let $shared = $rows_of; Pair{Symbol,Any}[$(texts...)] end)),
         Expr(:kw, :theme, theme_expr),
         Expr(:kw, :axes, :(NamedTuple[$(axes_exprs...)])),
@@ -300,12 +300,12 @@ end
 # ordinary table: any value that is not a table, such as a named tuple whose `data` holds a named
 # tuple of columns. Downstream packages may specialize this for custom item collections.
 is_item_source(value) = !Tables.istable(value)
-is_item_source(::Union{Nothing,Columns,Pregrouped}) = false
+is_item_source(::Union{Nothing,Columns,Pregrouped,Items}) = false
 
 """
     sample_columns(input) -> Union{Nothing,NamedTuple}
 
-The values that the paths of a plot can read from `input`, the items that `figure(plot, input)`
+The values that the paths of a plot can read from `input`, the items that `Figure(plot, input)`
 draws, for a plot editor to list: a column for each path, named as the path is written without
 its colon, such as `chip` for `:chip` and `data.V` for `:data.V`, with the first values of that
 path. `nothing` when `input` gives no columns. Downstream packages may add methods for custom inputs.
@@ -316,27 +316,30 @@ sample_columns(_) = nothing
 # `f(value)`. A title or a function after `=>` stays, and a list of values, such as
 # `[:air, :feels]`, has each of them replaced.
 function map_paths(f, layer::Layer)
-    mapped(value::Pair) = mapped(first(value)) => last(value)
-    mapped(value::AbstractVector) = any(v -> v isa Union{Pair,Path,Formula}, value) ? map(mapped, value) : value
-    mapped(value::Union{Path,Formula}) = f(value)
-    mapped(value::Binned) = Binned(
-        mapped(value.selector),
-        value.edges,
-        value.by isa Pair ? mapped(first(value.by)) => last(value.by) : value.by,
-        value.rev,
-    )
-    mapped(value) = value
-    return Layer(layer.transformation, layer.data, Any[mapped(v) for v in layer.positional],
-        NamedArguments(collect(keys(layer.named)), Any[mapped(v) for v in layer.named]), layer.inherited)
+    return Layer(layer.steps, layer.data, Any[path_mapped(f, v) for v in layer.positional],
+        NamedArguments(k => path_mapped(f, v) for (k, v) in pairs(layer.named)), layer.inherited)
 end
+
+# A value of a mapping with each path it reads, a `Path` or a `Formula`, replaced by `f(path)`.
+path_mapped(f, value::Pair) = path_mapped(f, first(value)) => last(value)
+path_mapped(f, value::AbstractVector) =
+    any(v -> v isa Union{Pair,Path,Formula}, value) ? map(v -> path_mapped(f, v), value) : value
+path_mapped(f, value::Union{Path,Formula}) = f(value)
+path_mapped(f, value::Binned) = Binned(
+    path_mapped(f, value.selector),
+    value.edges,
+    value.by isa Pair ? path_mapped(f, first(value.by)) => last(value.by) : value.by,
+    value.rev,
+)
+path_mapped(f, value) = value
 map_paths(f, layers::Layers) = Layers([map_paths(f, layer) for layer in layers.layers])
 
 # Whether the mapping of `layer` reads paths of the input: it has no data and reads a path.
-function reads_input(layer::Union{Layer,Layers})
+function reads_input(layer::Union{Layer,Layers})::Bool
     layer isa Layers && return any(reads_input, layer.layers)
-    found = false
-    layer.data === nothing && map_paths(value -> (found = true; value), layer)
-    return found
+    found = Ref(false)
+    layer.data === nothing && map_paths(value -> (found[] = true; value), layer)
+    return found[]
 end
 reads_input(_) = false
 
@@ -354,9 +357,9 @@ function tabulate(layer::Union{Layer,Layers}, items)
     ## A path's column is named after its last part, unless another column has that name too.
     short(t) = found[t] isa Path ? String(last(found[t].names)) : t
     names = Dict(t => Symbol(count(==(short(t)), map(short, order)) == 1 ? short(t) : lstrip(t, ':')) for t in order)
-    columns = Pair{Symbol,Any}[names[t] => found[t] for t in order]
+    columns = Pair{Symbol,Any}[Pair{Symbol,Any}(names[t], found[t]) for t in order]
     rewritten = map_paths(value -> names[string(value)], layer)
-    without_data(l) = Layer(l.transformation, nothing, l.positional, l.named, l.inherited)
+    without_data(l) = Layer(l.steps, nothing, l.positional, l.named, l.inherited)
     rewritten = rewritten isa Layers ? Layers(map(without_data, rewritten.layers)) : without_data(rewritten)
     return Points(columns)(items), rewritten, columns
 end
@@ -380,7 +383,7 @@ end
 
 function _slice_result(result::Result, indices::Vector{Int})::Result
     table = getfield(result, :table)
-    sub_table = (; (k => table[k][indices] for k in keys(table))...)
+    sub_table = Table(k => table[k][indices] for k in keys(table))
     return Result(sub_table, getfield(result, :positional), getfield(result, :named), getfield(result, :keys))
 end
 
@@ -446,8 +449,8 @@ end
 # `data(items)`. Also gives these items and, for those of `input`, the code of the points, with which the
 # workspace computes the analyses again when the items change.
 function with_rows(layer::Layer, input)
-    layer.data === nothing || is_item_source(layer.data) || return map_paths(column_name, layer), nothing, nothing
-    items = layer.data === nothing ? input : layer.data
+    layer.data === nothing || layer.data isa Items || return map_paths(column_name, layer), nothing, nothing
+    items = layer.data === nothing ? input : layer.data.source
     tabulated = tabulate(layer, items)
     tabulated === nothing && return layer, nothing, nothing
     table, rewritten, columns = tabulated
@@ -457,14 +460,14 @@ end
 # A line that sets no positions and reads columns of a result, such as `mapping(color = f.b)`, over
 # the rows of `header`: each row takes the value of its group in the result, the one value of the
 # result's rows whose group columns, such as `species`, equal the row's.
-function joined(header::Layer, line::Layer, result::Result, input)
-    if header.data === nothing || is_item_source(header.data)
-        tabulated = tabulate(header, header.data === nothing ? input : header.data)
+function joined(header::Layer, line::Layer, result::Result, input)::Layer
+    if header.data === nothing || header.data isa Items
+        tabulated = tabulate(header, header.data === nothing ? input : header.data.source)
         tabulated === nothing && error("A line that reads a result takes the rows of the header, which reads no columns")
         base, header = Tables.columntable(tabulated[1]), tabulated[2]
     else
-        base, header = Tables.columntable(header.data.columns), map_paths(column_name, header)
-        header = Layer(header.transformation, nothing, header.positional, header.named, header.inherited)
+        base, header = Tables.columntable((header.data::Columns).columns), map_paths(column_name, header)
+        header = Layer(header.steps, nothing, header.positional, header.named, header.inherited)
     end
     table = getfield(result, :table)
     keyed = [k for k in getfield(result, :keys) if haskey(base, k)]
@@ -489,14 +492,14 @@ end
 
 # The text of each legend entry over `input`: the rows of the header with the paths the text reads,
 # which `rows` keeps for each header, and the named results in `results`.
-function resolve(text::LegendText, input, results::Dict{Symbol,Any}, rows::IdDict{Any,Any})
-    text.header === nothing && return entry -> text.text(entry, nothing, results)
-    found = get!(rows, text.header) do
-        header = text.header
-        table, rewritten = header.data === nothing || is_item_source(header.data) ?
-            tabulate(header, header.data === nothing ? input : header.data) :
-            (header.data.columns, map_paths(column_name, header))
-        LegendRows(Tables.columntable(table), Pair{Symbol,Any}[role => value for (role, value) in pairs(rewritten.named)],
+function resolve(text::LegendText, input, results::Dict{Symbol,Any}, rows::IdDict{Layer,LegendRows})
+    header = text.header
+    header === nothing && return entry -> text.text(entry, nothing, results)
+    found = get!(rows, header) do
+        table, rewritten = header.data === nothing || header.data isa Items ?
+            tabulate(header, header.data === nothing ? input : header.data.source) :
+            ((header.data::Columns).columns, map_paths(column_name, header))
+        LegendRows(Tables.columntable(table), collect(rewritten.named),
             Symbol[column(value) for value in rewritten.positional])
     end
     return entry -> text.text(entry, found, results)
@@ -509,29 +512,28 @@ The plot drawn over `input`: its named lines run in order, then its lines read t
 `input`, or of the results of the named lines, and its legend texts and annotations take those
 results. A plot with data of its own, such as `data(df)`, has nothing to read and stays as it is.
 """
-function resolve(plot::Graphic, input, results=Dict{Symbol,Any}(); axes=nothing)
-    if axes === nothing
-        plot = with_places(plot)
-        axes = axis_settings(plot)
-        learn_places(plot, get(panel_settings(plot), :places, SamePlaces[]), input, axes)
-    end
-    axes = role_settings(plot, axes)
+function resolve(given::Graphic, input, results=Dict{Symbol,Any}(); axes=nothing)
+    ## The block that settles the places of the axes takes them from its lines; its terms take them from it.
+    plot = axes === nothing ? with_places(given)::Graphic : given
+    settings = axes === nothing ? axis_settings(plot) : axes
+    axes === nothing && learn_places(plot, get(panel_settings(plot), :places, SamePlaces[]), input, settings)
+    roles = role_settings(plot, settings)
     results = copy(results)
     for (name, line) in plot.steps
-        results[name] = resolve(inherited(plot, line), input, results, axes)
+        results[name] = resolve(inherited(plot, line), input, results, roles)
     end
-    rows = IdDict{Any,Any}()
-    texts = Pair{Symbol,Any}[role => (text isa LegendText ? resolve(text, input, results, rows) : text) for (role, text) in plot.texts]
+    rows = IdDict{Layer,LegendRows}()
+    texts = Pair{Symbol,Any}[Pair{Symbol,Any}(role, text isa LegendText ? resolve(text, input, results, rows) : text) for (role, text) in plot.texts]
     ## A line with settings of its own computes with them, and takes the others from the block. The
     ## settings of an axis are those of all lines, which share it.
     block = Accessors.@set plot.texts = texts
-    lines = [term(line) !== nothing && line.layers isa InputLine ?
-        PlotLine(resolve(under(block, own_plot(plot, line.layers)), input, results; axes), Symbol[], line.drawn) : line.layers isa InputLine ?
-        PlotLine(resolve(complete(inherited(plot, line.layers)), input, results, axes; header=plot.header), shared_roles(plot, line.layers), line.drawn,
+    lines = PlotLine[term(line) !== nothing && line.layers isa InputLine ?
+        PlotLine(resolve(under(block, own_plot(plot, line.layers)), input, results; axes=roles), Symbol[], line.drawn) : line.layers isa InputLine ?
+        PlotLine(resolve(complete(inherited(plot, line.layers)), input, results, roles; header=plot.header), shared_roles(plot, line.layers), line.drawn,
             line.layers.result) : line
         for line in plot.lines]
-    check_shapes([inherited(plot, line.layers).layer for line in plot.lines if line.layers isa InputLine && term(line) === nothing], axes)
-    return Accessors.setproperties(plot; lines, steps=Pair{Symbol,InputLine}[], texts)
+    check_shapes(Any[inherited(plot, line.layers).layer for line in plot.lines if line.layers isa InputLine && term(line) === nothing], roles)
+    return Accessors.setproperties(plot; lines, steps=Pair{Symbol,InputLine}[], texts)::Graphic
 end
 
 """
@@ -559,7 +561,7 @@ inherited(plot::Graphic, line::InputLine) = line.result !== nothing || plot.head
 # The plot that `line`, which has settings of its own, draws in the block `plot`, with the header of the
 # block or the named result that it reads.
 function own_plot(plot::Graphic, line::InputLine)::Graphic
-    own = line.layer
+    own = line.layer::Graphic
     (own.theme === nothing && own.inspector === nothing && own.layout === nothing) || plot.header === nothing || throw(ArgumentError(
         "`Theme`, `Inspector` and `Layout` set the whole panel. In a block, write them on a line of their own."))
     line.result === nothing || return Accessors.setproperties(own; header=plot.header,
@@ -579,11 +581,11 @@ complete(layer) = layer
 # Whether a layer gives its arguments by name, and on one of its axes, such as `y2`, none of the forms
 # of its plot type is complete yet.
 function lacks_arguments(layer::Layer)::Bool
-    visuals = steps(layer.transformation)
+    visuals = layer.steps
     all(step -> step isa Visual, visuals) || return false
     isempty(layer.positional) && all(v -> isempty(v.arguments), visuals) || return false
     plottype = drawn_plottype(layer)
-    forms = plottype === nothing ? POINT_SIGNATURES : signatures(plottype)
+    forms = plottype === nothing ? POINT_SIGNATURES : signatures(plottype)::Forms
     forms === nothing && return false
     names = _names(forms)
     fixed = Symbol[name for v in visuals for name in keys(v.fixed)]
@@ -595,13 +597,15 @@ end
 
 # The named roles of the header of `plot` that `line` takes: those its own mapping does not set.
 function shared_roles(plot::Graphic, line::InputLine)::Vector{Symbol}
-    roles(layer::Layer) = Symbol[role for role in keys(layer.named) if role isa Symbol]
-    roles(layers::Layers) = union(Symbol[], map(roles, layers.layers)...)
-    roles(_) = Symbol[]
-    return setdiff(roles(plot.header), roles(line.layer))
+    return setdiff(named_roles(plot.header), named_roles(line.layer))
 end
 
-# Whether `plot` reads paths of an input that `figure(plot, input)` gives, such as `:data.V`.
+# The roles that the mapping of a layer, or of the layers of a sum, names.
+named_roles(layer::Layer)::Vector{Symbol} = Symbol[role for role in keys(layer.named) if role isa Symbol]
+named_roles(layers::Layers)::Vector{Symbol} = union(Symbol[], map(named_roles, layers.layers)...)
+named_roles(_)::Vector{Symbol} = Symbol[]
+
+# Whether `plot` reads paths of an input that `Figure(plot, input)` gives, such as `:data.V`.
 function takes_input(plot::Graphic)
     any(takes_input ∘ last, plot.cells) && return true
     reads(line::InputLine) = line.result === nothing && (term(line) === nothing ? reads_input(inherited(plot, line).layer) : takes_input(own_plot(plot, line)))
@@ -618,7 +622,7 @@ Return `true` if `plot` carries its own data table (for example via `data(df)` i
 a layer), or `false` if it is a data-less template awaiting `data(items) * plot`.
 """
 function has_data(plot::Graphic)
-    own(layer::Layer) = layer.data !== nothing && !is_item_source(layer.data)
+    own(layer::Layer) = layer.data isa Union{Columns,Pregrouped}
     own(layers::Layers) = any(own, layers.layers)
     own(term::Graphic) = has_data(term)
     own(_) = false

@@ -8,7 +8,7 @@
         destination = rows * mapping(:current; weights = :weights) *
             visual(Hist; bins = [-.1, .25, .5, .75, 1.1], direction = :x)
         view = Observable{Any}(nothing)
-        fig = figure([view source])
+        fig = Figure(Graphic([view source]))
         source_axis = only(axes_of(fig))
         original_plots = length(source_axis.scene.plots)
         original_overlays = length(fig.scene.plots)
@@ -45,7 +45,7 @@ end
     destination = data((x = @view(current[1:end-2]), y = @view(current[3:end]))) *
         mapping(:x => "First", :y => "Second") * visual(Scatter)
     view = Observable{Any}(nothing)
-    fig = figure([source view])
+    fig = Figure(Graphic([source view]))
     source_axis = only(axes_of(fig))
     visits = Tuple{Point2d,Point2d,Float64}[]
     route(a, b, u) = (push!(visits, (a, b, u)); (1-u)*a + u*b)
@@ -77,7 +77,7 @@ end
     pairs = lift(values -> (x = @view(values[1:end-1]), y = @view(values[2:end])), readings)
     destination = data(pairs) * mapping(:x => "First", :y) * visual(Scatter)
     view = Observable{Any}(nothing)
-    fig = figure([source view])
+    fig = Figure(Graphic([source view]))
     # The destination is notified first. Preparation must still see the new amount
     # for both declarations, including the shared array produced by lift.
     planned = Grafico.plan(together(
@@ -109,7 +109,7 @@ end
     pairs = lift(values -> (x = @view(values[1:end-1]), y = @view(values[2:end])), readings)
     destination = data(pairs) * mapping(:x => "First", :y) * visual(Scatter)
     view = Observable{Any}(nothing)
-    fig = figure([source view])
+    fig = Figure(Graphic([source view]))
     planned = Grafico.plan(together(
         to(view => destination; from = source, duration = 1, ease = identity),
         to(amount => .5; duration = 1, ease = identity),
@@ -132,7 +132,7 @@ end
     destination = data((x = @view(current[1:end-1]), y = @view(current[2:end]))) *
         mapping(:x => "First", :y) * visual(Scatter)
     view = Observable{Any}(nothing)
-    fig = figure([source view])
+    fig = Figure(Graphic([source view]))
     planned = Grafico.plan(to(view => destination; from = source, duration = 1, ease = identity))
     current .+= 100
     Grafico.seek!(planned, .5)

@@ -11,12 +11,10 @@ documented from its source docstring.
   `Theme` guide options, `Inspector`, `annotate`, `Callout`, `LabelBox`, `inset`, and multi-panel figures.
 - **[Shapes, Marks, Units & Channels](marks.md)** — geometric primitives, transforms (`T`, `U`,
   `R`), layout combinators, coordinate units, and mark channel types.
-- **[Rendering, Interactivity, Export & Editing](rendering.md)** — `figure`, `spec`, `@manipulate`,
+- **[Rendering, Interactivity, Export & Editing](rendering.md)** — `Figure(plot)`, `spec`, `@manipulate`,
   SVG state export (`save`), and programmatic plot editing.
 - **[Motion, Morphing & Derived Animations](motion.md)** — composable timeline clips, playback
   plans, chart morphing, and `from` observation derivations.
-- **[Low-Level & AlgebraOfGraphics API](lowlevel.md)** — `draw`, `paginate`, `facet!`, guides, and
-  internal pipeline types.
 
 ## Index
 
