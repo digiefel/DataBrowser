@@ -6,11 +6,9 @@ function _freeze_derive_analysis(operation::Visual, prepared)
     all(==(first(found)), found) || throw(ArgumentError(
         "The groups of a derived histogram need the same bin edges; give visual(Hist) a vector of edges as bins."))
     attributes = copy(operation.attributes)
-    set!(attributes, :bins, first(found))
+    attributes[:bins] = first(found)
     return Visual(operation.plottype, attributes, operation.target)
 end
-_freeze_derive_analysis(operation::ComposedFunction, prepared) =
-    _freeze_derive_analysis(operation.outer, prepared) ∘ _freeze_derive_analysis(operation.inner, prepared)
 _freeze_derive_analysis(operation, prepared) = operation
 
 function _slice_derive_plot(layer::Layer, state)
@@ -18,7 +16,7 @@ function _slice_derive_plot(layer::Layer, state)
     data_source isa Columns || throw(ArgumentError("Observation derivation needs an ordinary Grafico data table."))
     dataset = state.prepared.context.dataset_ids[data_source.columns]
     header = data(state.tables[dataset])
-    header * Layer(; transformation = _freeze_derive_analysis(layer.transformation, state.prepared),
+    header * Layer(; steps = Any[_freeze_derive_analysis(step, state.prepared) for step in layer.steps],
                    layer.positional, layer.named)
 end
 _slice_derive_plot(layers::Layers, state) =

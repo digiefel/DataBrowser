@@ -10,29 +10,29 @@ end
 
 @testset "Strings in a role with a scale have to be binned" begin
     rows = (name = ["a", "b"], v = [1.0, 2.0])
-    @test_throws "binned" figure(data(rows) * mapping(:name, :v) * visual(Scatter))
-    @test_throws "binned" figure(data(rows) * mapping(:v, :v; color = :name) * visual(Scatter))
-    fig = figure(data(rows) * mapping(binned(:name), :v; color = binned(:name)) * visual(Scatter))
+    @test_throws "binned" Figure(data(rows) * mapping(:name, :v) * visual(Scatter))
+    @test_throws "binned" Figure(data(rows) * mapping(:v, :v; color = :name) * visual(Scatter))
+    fig = Figure(data(rows) * mapping(binned(:name), :v; color = binned(:name)) * visual(Scatter))
     @test length(plots_of(fig, Scatter)) == 2
     ## Roles without a scale take any column.
-    @test figure(data(rows) * mapping(:v, :v; group = :name) * visual(Lines)) isa Figure
+    @test Figure(data(rows) * mapping(:v, :v; group = :name) * visual(Lines)) isa Figure
 end
 
 @testset "Equal values share a bin, wherever they lie in memory" begin
     rows = (name = split("oak,oak,pine,pine", ","), x = [1.0, 2.0, 1.0, 2.0], y = [1.0, 2.0, 3.0, 4.0])
-    lines = plots_of(figure(data(rows) * mapping(:x, :y; color = binned(:name)) * visual(Lines)), Lines)
+    lines = plots_of(Figure(data(rows) * mapping(:x, :y; color = binned(:name)) * visual(Lines)), Lines)
     @test [length(line[1][]) for line in lines] == [2, 2]
     @test hash(Grafico.Bin(rows.name[1])) == hash(Grafico.Bin(rows.name[2]))
 end
 
 @testset "Bars stand on the binned argument" begin
     rows = (name = ["a", "b"], v = [1.0, 2.0])
-    upright = only(plots_of(figure(data(rows) * mapping(binned(:name), :v) * visual(BarPlot)), BarPlot))
+    upright = only(plots_of(Figure(data(rows) * mapping(binned(:name), :v) * visual(BarPlot)), BarPlot))
     @test upright.direction[] == :y
-    lying = only(plots_of(figure(data(rows) * mapping(x = :v, y = binned(:name)) * visual(BarPlot)), BarPlot))
+    lying = only(plots_of(Figure(data(rows) * mapping(x = :v, y = binned(:name)) * visual(BarPlot)), BarPlot))
     @test lying.direction[] == :x
     @test last.(lying[1][]) == [1.0, 2.0]
-    @test_throws "binned" figure(data(rows) * mapping(:v, :v) * visual(BarPlot))
+    @test_throws "binned" Figure(data(rows) * mapping(:v, :v) * visual(BarPlot))
 end
 
 @testset "Binned columns print as the code that makes them" begin
@@ -50,7 +50,7 @@ end
         (species = "pine", height = 10.0),
         (species = "pine", height = 12.0),
     ]
-    xticks_labels(plt) = only(axes_of(figure(plt))).xticks[][2]
+    xticks_labels(plt) = only(axes_of(Figure(plt))).xticks[][2]
 
     ## By aggregation of another column (mean height: pine=10, oak=15, birch=22).
     avg(v) = sum(v) / length(v)
@@ -76,7 +76,7 @@ end
 @testset "Bins of numbers sit at their values, beside the rows they come from" begin
     rows = (d = [1.0, 2.0, 6.0, 7.0], h = [1.0, 3.0, 5.0, 7.0])
     spread(h) = (; h = sum(h) / length(h), e = (maximum(h) - minimum(h)) / 2)
-    fig = figure(@plot data(rows) begin
+    fig = Figure(@plot data(rows) begin
         mapping(:d, :h) * visual(Scatter)
         m = apply(:h => spread) * mapping(x = binned(:d, 0:5:10))
         m * mapping(y = :h, error = :e) * visual(Errorbars)

@@ -61,10 +61,11 @@ struct InsetSpec
     id::Int
     visible::Bool
     bbox::NTuple{4,Float64}
-    xlimits::Union{Nothing,Tuple{Any,Any}}
-    ylimits::Union{Nothing,Tuple{Any,Any}}
+    ## A limit that is `nothing` follows the plots of the inset.
+    xlimits::Union{Nothing,NTuple{2,Union{Nothing,Float64}}}
+    ylimits::Union{Nothing,NTuple{2,Union{Nothing,Float64}}}
     show_box::Bool
-    kwargs::NamedTuple
+    kwargs::NamedArguments
 end
 
 """
@@ -75,7 +76,8 @@ Add a zoomed inset axis inside a panel, either inside [`@plot`](@ref) or via `pl
 ## Keywords
 
 - `bbox`: `(xmin, xmax, ymin, ymax)` as fractions of the host panel from `0` to `1`.
-- `xlimits`, `ylimits`: Zoom limits `(lo, hi)` for the inset axis (default `nothing`, inheriting auto limits).
+- `xlimits`, `ylimits`: Zoom limits `(lo, hi)` for the inset axis, as numbers or dates (default `nothing`,
+  inheriting auto limits).
 - `show_box`: Draw a bounding box on the host axis highlighting the zoomed region (default `true`).
 - `bordercolor`, `borderwidth`: Styling for the host highlight box (defaults `:gray40`, `1.5`).
 - `backgroundcolor`: Inset axis background color (default `:white`).
@@ -92,9 +94,10 @@ function inset(;
     kwargs...,
 )::InsetSpec
     b = (Float64(bbox[1]), Float64(bbox[2]), Float64(bbox[3]), Float64(bbox[4]))
-    xl = xlimits === nothing ? nothing : (xlimits[1], xlimits[2])
-    yl = ylimits === nothing ? nothing : (ylimits[1], ylimits[2])
-    return InsetSpec(id, visible, b, xl, yl, show_box, NamedTuple(kwargs))
+    number(limit) = limit === nothing ? nothing : Float64(_axis_limit_val(limit))
+    xl = xlimits === nothing ? nothing : (number(xlimits[1]), number(xlimits[2]))
+    yl = ylimits === nothing ? nothing : (number(ylimits[1]), number(ylimits[2]))
+    return InsetSpec(id, visible, b, xl, yl, show_box, NamedArguments(kwargs))
 end
 
 """
@@ -153,7 +156,7 @@ one label for each row.
 - `size`: Panel sizing policy (see [`FacetSize`](@ref)).
 """
 struct Layout
-    settings::NamedTuple
+    settings::NamedArguments
 end
 
 # The settings of a `Layout` that arrange the facets of one plot.
@@ -167,5 +170,5 @@ function Layout(; kwargs...)
         key in _PANEL_LAYOUT_KEYS || key in _GRID_LAYOUT_KEYS || throw(ArgumentError(
             "`Layout` has no setting `$key`. It has $(join(string.("`", (_PANEL_LAYOUT_KEYS..., _GRID_LAYOUT_KEYS...), "`"), ", ", " and "))."))
     end
-    return Layout(NamedTuple(kwargs))
+    return Layout(NamedArguments(kwargs))
 end

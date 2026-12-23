@@ -43,15 +43,15 @@ DataBrowserPlots.item_plots(::MyProject, ::Type{<:Series}) = [ItemPlot("X–Y",
 item_plots(::AbstractProject, ::Type)::Vector{ItemPlot} = ItemPlot[]
 
 """
-    figure(plot::ItemPlot, workspace, ids) -> Makie.Figure
-    figure(plot::Graphic, workspace, ids) -> Makie.Figure
+    Figure(plot::ItemPlot, workspace, ids)
+    Figure(plot::Graphic, workspace, ids)
 
 The Makie figure of `plot` for the items `ids` of `workspace`. For a plot that
 [`item_plots`](@ref) gives, the figure that `setup` creates, after `draw` drew into it. Both get the data and the metadata of the
-items. As `workspace[ids]` does, `figure` waits for the items that are not computed yet,
+items. As `workspace[ids]` does, `Figure` waits for the items that are not computed yet,
 and throws the error of an item that failed.
 """
-function figure(plot::ItemPlot, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString})::Makie.Figure
+function Makie.Figure(plot::ItemPlot, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString})
     data = DataBrowserAPI.data.(workspace[ids])
     metadata = [DataBrowserAPI.metadata(workspace, x) for x in ids]
     made = plot.setup(data, metadata)
@@ -59,13 +59,13 @@ function figure(plot::ItemPlot, workspace::Workspace.Workspace, ids::AbstractVec
     return made
 end
 
-# The figure of a plot made by `@plot`, which `Grafico.figure` makes, with the same waits and errors
+# The figure of a plot made by `@plot`, which `Figure(plot)` of Grafico makes, with the same waits and errors
 # as `workspace[ids]`. A plot with data of its own, such as `data(table)`, draws that data in place
 # of the items. A plot that reads nothing yet, such as `@plot mapping() begin visual(Lines) end`,
 # still takes the items, so that an edit in the plot editor, such as a mapping of `:data.V`, draws
 # them in the same figure.
-figure(plot::Graphic, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString})::Makie.Figure =
-    reads_items(plot) ? with(() -> Grafico.figure(plot, workspace[ids]), DRAWN_IN => workspace) : Grafico.figure(plot)
+Makie.Figure(plot::Graphic, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString}) =
+    reads_items(plot) ? with(() -> Makie.Figure(plot, workspace[ids]), DRAWN_IN => workspace) : Makie.Figure(plot)
 
 # Whether a plot made by `@plot` draws the items of a view: when it reads their paths, such as
 # `:data.V`, or holds no values yet, as while the user builds it in the plot editor and its layers

@@ -617,7 +617,7 @@ and their metadata, and runs its fits in the workspace, so it needs the workspac
 the state `mime`: with a MIME type, its `output` returns the bytes of a file instead of a figure.
 
 Its `read` does what a plot window does today. It finds the plot from the types of the items, without
-loading their data, calls the existing `Grafico.figure(plot, workspace, ids)`, and applies `limits`
+loading their data, calls the existing `Figure(plot, workspace, ids)`, and applies `limits`
 to the axes. Its output is `(; figure, plots, results)`: a Makie figure, or `nothing` when no plot
 takes the items; the labels of the plots that fit these items; and the result of each named line,
 such as `f = fit(...)`. This replaces the state field `plots`, which the host writes today. With a
@@ -644,7 +644,7 @@ points, so drawing a plot again uses the same results. However, other code has n
 ask for them. A new function in Grafico returns them by the names in the plot, without drawing.
 
 `results(plot, input)` returns a named tuple with the `Result` of each named line of `plot`, where
-`input` is what `Grafico.figure(plot, input)` takes:
+`input` is what `Figure(plot, input)` takes:
 
 ```julia
 straight(x; a, b) = a + b * x                    # the curve to fit, with its parameters
@@ -993,7 +993,7 @@ These smaller variants of the proposed model were also considered:
 3. **Conditions that are turned off.** The state `filter` holds the SQL of the conditions that
    apply, and a window keeps the ones that are turned off until it closes. To keep them after
    reopening, they need a second list in the state, which scripts can also change.
-4. **Fits before the plot.** A plot's `output` calls `Grafico.figure`, whose fits call `evaluate`, so
+4. **Fits before the plot.** A plot's `output` calls `Figure`, whose fits call `evaluate`, so
    Core learns of them only while the plot's output runs, and runs them one after the other. If
    Grafico returned the computations of its fits first, Core could compute them in parallel before
    the output.

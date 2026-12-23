@@ -42,7 +42,7 @@ attractor = @plot data(states) begin
     Theme(size = (640, 520))
 end
 
-fig = figure(attractor)
+fig = Figure(attractor)
 record(fig, joinpath(images, "lorenz.gif"), 1:240; framerate = 20) do frame
     moment[] = 301 + (frame - 1) * 30
 end

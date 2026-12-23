@@ -3,7 +3,7 @@
 ## Rendering & Reactive Figures
 
 ```@docs
-figure
+Makie.Figure(::Union{Grafico.ComposablePlot, Grafico.ObservablePlot}, ::Any...)
 spec
 @manipulate
 manipulate
@@ -45,4 +45,17 @@ Grafico.remove_inset
 Grafico.set_layout
 Grafico.mark_handles
 Grafico.move_mark
+```
+
+## The plot editor
+
+The plot editor shows the settings of a figure and changes them. `Grafico.plot_editor` makes its panel.
+Grafico runs the edits, and saves each one as a step of a timeline.
+
+```@docs
+Grafico.plot_editor
+Grafico.PlotEditor
+Grafico.editor
+Grafico.FigureEditor
+Grafico.timeline
 ```

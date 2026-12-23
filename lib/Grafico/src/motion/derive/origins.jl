@@ -99,7 +99,7 @@ Tables.getcolumn(table::OriginColumns, index::Int) = Tables.getcolumn(table, Tab
 function track(layer::Layer, context)
     columns = layer.data isa Grafico.Columns ?
         Grafico.Columns(OriginColumns(layer.data.columns, context), layer.data.code, layer.data.form) : layer.data
-    Layer(; data = columns, layer.transformation, layer.positional, layer.named)
+    Layer(; data = columns, layer.steps, layer.positional, layer.named)
 end
 track(layers::Layers, context) = Layers([track(layer, context) for layer in layers.layers])
 track(plot::Grafico.Graphic, context) = Grafico.map_layers(layers -> track(layers, context), plot)

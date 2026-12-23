@@ -13,6 +13,9 @@ subvisual
 @plot
 @invisible
 Graphic
+Layer
+Layers
+zerolayer
 ```
 
 ## Column Selectors, Binning & Series

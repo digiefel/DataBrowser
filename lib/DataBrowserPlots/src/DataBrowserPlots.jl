@@ -1,14 +1,14 @@
 """
 Plots of selected items, as views of a workspace. As for every view, `output(workspace, view)` gives
-what the view shows, here a Makie figure, which [`figure`](@ref) makes from the plot of the view:
+what the view shows, here the Makie figure that `Figure(plot, workspace, ids)` makes from the plot of the view:
 
 ```text
-MakieView    items ──▶ a plot that item_plots gives ───────────────▶ figure ──▶ Makie figure
-GraficoView  items ──▶ a plot made by @plot ──▶ Grafico.figure ──▶ figure ──▶ Makie figure
+MakieView    items ──▶ a plot that item_plots gives ──▶ Figure ──▶ Makie figure
+GraficoView  items ──▶ a plot made by @plot ──────────▶ Figure ──▶ Makie figure
 ```
 
 A project gives plots for a type of item with [`item_plots`](@ref). A plot declaration of
-[`Grafico`](@ref), which `@plot` writes and `figure` draws, takes the selected items of a workspace
+[`Grafico`](@ref), which `@plot` writes and `Figure` draws, takes the selected items of a workspace
 as its data.
 """
 module DataBrowserPlots
@@ -90,14 +90,14 @@ sample(value) = [value]
 Grafico.unnest_items(items::AbstractVector{<:AbstractDataItem}; columns...) =
     Grafico.unnest(; columns..., ITEM => collect(eachindex(items)))
 
-# The workspace whose items a plot draws, while `figure(plot, workspace, ids)` draws it.
+# The workspace whose items a plot draws, while `Figure(plot, workspace, ids)` draws it.
 const DRAWN_IN = ScopedValue{Union{Nothing,Workspace.Workspace}}(nothing)
 
 # The result of the analysis in the workspace that draws the plot: one computation for each group of
 # the points, such as each chip, which the workspace computes again when an item of the group
 # changes. The workspace keeps its result under the code that gives it (`function_name` below), so a
 # change of the plot's visuals, palette or legend computes nothing again. Without a workspace, as for
-# `figure(plot, items)`, the analysis runs on the points at once.
+# `Figure(plot, items)`, the analysis runs on the points at once.
 function Grafico.evaluate_analysis(analysis::Analysis, columns, items::AbstractVector{<:AbstractDataItem})::Result
     workspace = DRAWN_IN[]
     workspace === nothing && return analysis(columns)

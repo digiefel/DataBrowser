@@ -280,16 +280,16 @@ DataBrowserRecipes.register_command!
 
 A project gives the plots of a type of item with a method of `item_plots`, each an `ItemPlot`
 drawn with Makie; `register_plot!` of DataBrowserRecipes defines them for a registration. A plot
-declaration of Grafico, which `@plot` writes and `figure` draws, also takes the selected items of a
+declaration of Grafico, which `@plot` writes and `Figure` draws, also takes the selected items of a
 workspace as its data, after `using Grafico`.
 
 ```@docs
-Grafico.figure
+Grafico.Makie.Figure(::Union{Grafico.ComposablePlot, Grafico.ObservablePlot}, ::Any...)
 Grafico.@plot
 Grafico.@invisible
 DataBrowserPlots.ItemPlot
 DataBrowserPlots.item_plots
-DataBrowserPlots.figure
+DataBrowserPlots.Makie.Figure(::DataBrowserPlots.ItemPlot, ::DataBrowserCore.Workspace.Workspace, ::AbstractVector{<:AbstractString})
 DataBrowserPlots.MakieView
 DataBrowserPlots.GraficoView
 DataBrowserPlots.plot_windows
