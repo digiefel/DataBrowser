@@ -73,7 +73,9 @@ function spawn(command::String, args::Vector{String}, folder::String, env::Dict{
             check(ccall(:ptsname_r, Cint, (Cint, Ptr{UInt8}, Csize_t), master, name, length(name)), "ptsname_r")
             path = unsafe_string(pointer(name))
         end
-        resize(master, rows, columns)
+        ## On macOS a PTY has a size only while its process side is open, so the server keeps that side
+        ## open until the process has it.
+        side = check(ccall(:open, Cint, (Cstring, Cint), path, O_RDWR | O_NOCTTY), "open " * path)
 
         ## Room for the opaque structures of `posix_spawn`, which take 336 bytes on Linux and the
         ## size of a pointer on macOS, and for a set of signals.
@@ -81,6 +83,8 @@ function spawn(command::String, args::Vector{String}, folder::String, env::Dict{
         check_spawn(ccall(:posix_spawn_file_actions_init, Cint, (Ptr{UInt8},), actions), "posix_spawn_file_actions_init")
         check_spawn(ccall(:posix_spawnattr_init, Cint, (Ptr{UInt8},), attributes), "posix_spawnattr_init")
         try
+            check(ccall(:fcntl, Cint, (Cint, Cint, Cint...), side, 2, 1), "fcntl")  # F_SETFD, FD_CLOEXEC
+            check(resize(master, rows, columns), "ioctl")
             ## In a new session, the first terminal that the process opens becomes its terminal.
             check_spawn(ccall(:posix_spawn_file_actions_addopen, Cint, (Ptr{UInt8}, Cint, Cstring, Cint, Cushort), actions, 0, path, O_RDWR, 0), "posix_spawn_file_actions_addopen")
             check_spawn(ccall(:posix_spawn_file_actions_adddup2, Cint, (Ptr{UInt8}, Cint, Cint), actions, 0, 1), "posix_spawn_file_actions_adddup2")
@@ -114,6 +118,7 @@ function spawn(command::String, args::Vector{String}, folder::String, env::Dict{
             Reseau.IOPoll.register!(fd)
             return PTYProcess(master, pid[], fd)
         finally
+            ccall(:close, Cint, (Cint,), side)
             ccall(:posix_spawn_file_actions_destroy, Cint, (Ptr{UInt8},), actions)
             ccall(:posix_spawnattr_destroy, Cint, (Ptr{UInt8},), attributes)
         end

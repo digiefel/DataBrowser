@@ -153,6 +153,6 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
         end
     finally
         request(user, "terminal/", "server.stop")
-        wait(server)
+        timedwait(() -> process_exited(server), 10) === :ok || kill(server)
     end
 end
