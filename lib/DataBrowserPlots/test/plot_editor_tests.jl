@@ -220,7 +220,7 @@ end
 end
 
 @testitem "a zoom counts from the moment the plot appears" setup=[PlotEditorTests] begin
-    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir()); cache=false)
+    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir(), false))
     windows = DataBrowserPlots.plot_windows(workspace)
     window = DataBrowserPlots.client_window(windows, "w")
     zoomed = Ref(false)

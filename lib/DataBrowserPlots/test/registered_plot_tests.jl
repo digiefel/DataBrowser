@@ -135,7 +135,7 @@ end
 end
 
 @testitem "an open workspace looks for a plot registered with functions that exist already" setup=[RegisteredPlotTests] begin
-    import DataBrowserRecipes
+    import DataBrowserAPI, DataBrowserRecipes
     using DataBrowserCore.Workspace: CODE_CHANGED
     project = DataBrowserRecipes.define_project("plots registered late"; sources=String[], config=DataBrowserAPI.ProjectConfig(save=false))
     setup, draw = (data, metadata) -> Figure(), (data, metadata, figure) -> nothing
