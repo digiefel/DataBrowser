@@ -38,6 +38,7 @@ it. A terminal with the id `x` has four addresses:
 | --- | --- | --- | --- |
 | `terminal/x/output` | the kept bytes of the positions `from` up to, but without, `to` | | the position after the last byte |
 | `terminal/x/screen` | the snapshot of the emulator, and the position of the output where it ends | | the position after the last byte |
+| `terminal/x/text` | the screen and the scrollback as text without colors | | |
 | `terminal/x/input` | | bytes, sent to the process as if typed | |
 | `terminal/x/size` | the fields `rows` and `columns` | `{"rows","columns"}` resizes the PTY | the count of resizes |
 | `terminal/x/status` | the field `state`, and `code` or `signal` after an exit | | goes up at each start and each exit |
@@ -591,6 +592,8 @@ function read_value(server::Server, address::String, part::Value)::Value
             ## The snapshot and the position of the output where it ends belong together.
             return map_value("kind" => Value("snapshot"), "revision" => Value(terminal.output.stop),
                              "position" => Value(terminal.output.stop), "bytes" => Value(LibGhostty.snapshot(terminal.emulator)))
+        elseif terminal !== nothing && name == "text"
+            return map_value("kind" => Value("text"), "revision" => Value(terminal.output.stop), "text" => Value(LibGhostty.text(terminal.emulator)))
         elseif terminal !== nothing && name == "size"
             return structure(["rows" => Value(terminal.rows), "columns" => Value(terminal.columns)], terminal.resizes)
         elseif name == "status"

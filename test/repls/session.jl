@@ -22,8 +22,11 @@ DataBrowser.share_repl!(APP)
 same_revision() = Base.invokelatest(revision) == REVISION
 const REPLS = DataBrowser.REPLs(mktempdir(; cleanup=false))
 
+# The address where an agent runs code in these REPLs, for a workspace that no test needs.
+const AGENTS = DataBrowser.serve_agents((; folder=pwd()), REPLS)
+
 # Print as a C library does.
 puts(text) = ccall(:puts, Cint, (Cstring,), text)
 
-write(ENV["ADDRESS_FILE"] * ".new", APP.address)
+write(ENV["ADDRESS_FILE"] * ".new", APP.address * "\n" * DataBrowser.address(AGENTS))
 mv(ENV["ADDRESS_FILE"] * ".new", ENV["ADDRESS_FILE"])

@@ -47,6 +47,8 @@ declare global {
     databrowser?: string
     databrowserTerminals?: string
     databrowserFolder?: string
+    /** The address where an agent in a terminal runs Julia code. */
+    databrowserURL?: string
     databrowserTerminalOutputs?: string
   }
 }
@@ -449,12 +451,15 @@ class DBTiling extends HTMLElement {
           detail: view.startsWith('repl/') || view === 'terminal/main' ? 'REPL' : 'terminal',
           value: () => view,
         }))
-        // The REPL of the terminal where Julia started runs also when no window shows it.
-        const main = 'terminal/main'
-        const shared = !shown.some(leaf => leaf.view === main) && (await rt.read(`${main}/status`).then(reply => whole(reply).state === 'running', () => false))
+        // The REPL of the terminal where Julia started and the one where an agent runs code run also when no window shows them.
+        const others = []
+        for (const [view, label] of [['terminal/main', 'main REPL'], ['repl/agent', 'agent REPL']]) {
+          const running = await rt.read(`${view.replace('repl/', 'terminal/')}/status`).then(reply => whole(reply).state === 'running', () => false)
+          if (running && !shown.some(leaf => leaf.view === view)) others.push({ group: 'Running', label, detail: 'REPL', value: () => view })
+        }
         const choices = [
           ...running,
-          ...(shared ? [{ group: 'Running', label: 'main REPL', detail: 'REPL', value: () => main }] : []),
+          ...others,
           { group: 'New', label: 'terminal', detail: '', value: () => `terminal/${fresh()}` },
           { group: 'New', label: 'REPL', detail: '', value: () => `repl/${fresh()}` },
           ...kinds,
@@ -854,7 +859,7 @@ class DBTiling extends HTMLElement {
     const repls = [...new Set((this.layout ? leaves(this.layout) : []).map(other => other.view).filter(view => view.startsWith('repl/')))]
     const number = repls.indexOf(leaf.view) + 1
     return leaf.label || this.windows.get(leaf.id)?.programTitle ||
-      (leaf.view === 'terminal/main' ? 'main REPL' : leaf.view.startsWith('repl/') ? `REPL ${number || ''}`.trim() : 'terminal')
+      (leaf.view === 'terminal/main' ? 'main REPL' : leaf.view === 'repl/agent' ? 'agent REPL' : leaf.view.startsWith('repl/') ? `REPL ${number || ''}`.trim() : 'terminal')
   }
 
   // Read the views of the workspace, and show them.

@@ -368,6 +368,7 @@ has five of them:
 | --- | --- | --- | --- |
 | `terminal/x/output` | the bytes that the process printed, as the kind `bytes` | | the process prints; the revision is the number of bytes printed so far |
 | `terminal/x/screen` | a snapshot of the screen and the scrollback, as the kind `snapshot` | | the process prints |
+| `terminal/x/text` | the screen and the scrollback as text without colors, for a program that reads what the user sees | | never; read it again |
 | `terminal/x/input` | | sends bytes to the process, as if typed | |
 | `terminal/x/size` | a structure with the fields `rows` and `columns` | `{"rows":R,"columns":C}` gives the terminal that size | the size changes |
 | `terminal/x/status` | a structure with the field `state`, and `code` or `signal` after an exit | | the process starts or exits |
@@ -495,6 +496,9 @@ the workspace. After Ctrl+D, the status of the terminal is `exited`. The request
 | --- | --- | --- |
 | `repl.start` | `repl/x` | starts the REPL `x`, with the size `rows` and `columns`; a REPL that runs stays as it is |
 | `repl.stop` | `repl/x` | stops the REPL at its next prompt, and stops its terminal |
+
+An agent runs code in the REPLs over plain HTTP, at an address of its own that the shells of DataBrowserLive hold in the
+variable `DATABROWSER_URL`. A read of that address gives its guide.
 
 The key Ctrl+C stops the evaluation when it next waits, as in `sleep`, or prints. The REPL of the
 terminal where Julia started is the terminal `terminal/main` of [Terminals](#Terminals).

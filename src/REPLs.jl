@@ -59,6 +59,7 @@ number of the relay's process and `path` that of its terminal on macOS and Linux
 holds the programs that have it, and `interrupt` stops the evaluation after Ctrl+C.
 `interrupting` is true while a Ctrl+C waits to do so. For the
 REPL of the terminal where Julia started, `output` is a pipe with what C libraries print.
+`printed` also takes what the evaluation prints while an agent runs code (`AgentInterface.jl`).
 """
 mutable struct Relay
     const id::String
@@ -80,11 +81,12 @@ mutable struct Relay
     process::Int
     path::String
     output::Union{Nothing,Base.OS_HANDLE}
+    printed::Union{Nothing,IOBuffer}
 end
 function Relay(id::String, size::Tuple{Int,Int})
     keys = Base.link_pipe!(Pipe(); reader_supports_async=true, writer_supports_async=true)
     return Relay(id, new_token(), keys, Base.BufferStream(), ReentrantLock(), Base.Event(), Base.Event(true), Base.Event(),
-        Base.Process[], nothing, nothing, () -> nothing, Threads.Atomic{Bool}(false), nothing, size, false, 0, "", nothing)
+        Base.Process[], nothing, nothing, () -> nothing, Threads.Atomic{Bool}(false), nothing, size, false, 0, "", nothing, nothing)
 end
 
 # Send the relay a message: the letter `kind`, then `bytes`. The messages arrive in the order in which
@@ -166,11 +168,16 @@ struct RelayStream <: IO
     relay::Relay
 end
 function Base.unsafe_write(stream::RelayStream, bytes::Ptr{UInt8}, count::UInt)
-    count == 0 || tell(stream.relay, 'o', unsafe_wrap(Vector{UInt8}, bytes, count))
+    count == 0 || show_printed(stream.relay, unsafe_wrap(Vector{UInt8}, bytes, count))
     stop_if_interrupted(stream.relay)
     return Int(count)
 end
-Base.write(stream::RelayStream, byte::UInt8) = (tell(stream.relay, 'o', [byte]); stop_if_interrupted(stream.relay); 1)
+Base.write(stream::RelayStream, byte::UInt8) = (show_printed(stream.relay, [byte]); stop_if_interrupted(stream.relay); 1)
+function show_printed(relay::Relay, bytes::Vector{UInt8})
+    printed = relay.printed
+    printed === nothing || @lock relay.lock write(printed, bytes)
+    return tell(relay, 'o', bytes)
+end
 Base.isopen(stream::RelayStream) = stream.relay.socket !== nothing
 Base.iswritable(stream::RelayStream) = isopen(stream)
 Base.isreadable(stream::RelayStream) = isreadable(stream.relay.keys.out)
@@ -365,6 +372,8 @@ relay_of(::Any) = nothing
 # that it cannot take them from the prompt.
 function relay_of_program()::Union{Nothing,Relay}
     relay = @something EVALUATING[] shared_relay() return nothing
+    ## The agent needs what a program prints, so the program prints as the code does.
+    relay.printed === nothing || return nothing
     return relay.socket !== nothing && relay.evaluating === current_task() ? relay : nothing
 end
 
@@ -501,11 +510,13 @@ struct REPLsDisplay <: AbstractDisplay end
 function Base.display(d::REPLsDisplay, x)
     EVALUATING[] === nothing && throw(MethodError(display, (d, x)))
     display(REPL.REPLDisplay(EVALUATING[].repl), x)
+    EVALUATING[].printed === nothing || println(EVALUATING[].printed, shown(x))
     return stop_if_interrupted(EVALUATING[])
 end
 function Base.display(d::REPLsDisplay, mime::MIME"text/plain", x)
     EVALUATING[] === nothing && throw(MethodError(display, (d, mime, x)))
     display(REPL.REPLDisplay(EVALUATING[].repl), mime, x)
+    EVALUATING[].printed === nothing || println(EVALUATING[].printed, shown(x))
     return stop_if_interrupted(EVALUATING[])
 end
 
@@ -515,12 +526,15 @@ struct ListedDisplays <: AbstractDisplay end
 Base.display(::ListedDisplays, x) = display(x)
 
 # One REPL of the host: the frontend, which reads the keys and draws the prompt, the backend, which
-# evaluates, and the relay. `ended` is notified once the REPL and its relay ended.
+# evaluates, and the relay. `ended` is notified once the REPL and its relay ended. `busy` is true while it
+# evaluates, and `evaluation` is the last code that an agent ran in it (`AgentInterface.jl`).
 struct HostREPL
     frontend::REPL.LineEditREPL
     backend::REPL.REPLBackend
     relay::Relay
     ended::Base.Event
+    busy::Threads.Atomic{Bool}
+    evaluation::Ref{Any}
 end
 
 # The REPLs of one server, by their id, and the folder where the desktop app saves their screens.
@@ -589,7 +603,7 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
     REPLsDisplay() in Base.Multimedia.displays || pushdisplay(REPLsDisplay())
     route_streams!()
     backend = REPL.REPLBackend()
-    repl = HostREPL(frontend, backend, relay, Base.Event())
+    repl = HostREPL(frontend, backend, relay, Base.Event(), Threads.Atomic{Bool}(false), Ref{Any}(nothing))
     relay.interrupt = () -> (interrupt_programs(relay); interrupt!(relay, backend))
     @lock REPLS_LOCK repls.repls[id] = repl
 
@@ -607,8 +621,11 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
                 error isa InterruptException ? continue : rethrow()
             end
             show_value == -1 && break
+            repl.busy[] = true
             Logging.with_logger(logger) do
-                if show_value == 2
+                if asked isa Evaluation
+                    evaluate!(repl, asked)
+                elseif show_value == 2
                     ## A function that the frontend asks for, such as the one that shows a value.
                     backend.in_eval = true
                     answer = try
@@ -622,6 +639,7 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
                     REPL.eval_user_input(asked, backend, Main)
                 end
             end
+            repl.busy[] = false
         end
     end
     errormonitor(evaluating)

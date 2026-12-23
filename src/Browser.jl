@@ -282,6 +282,7 @@ function open_browser(workspace)::Browser
         ## Terminals start in the folder of the workspace.
         folder = realpath(workspace.folder)
         script = "window.databrowser = '$(address(server))'; window.databrowserTerminals = '$(app.address)'; " *
+                 "window.databrowserURL = '$(address(server.agents))'; " *
                  "window.databrowserFolder = $(JSON.json(folder)); " *
                  "window.databrowserTerminalOutputs = $(JSON.json(terminal_outputs(workspace)))"
         ## The window serves the mods of the project at `/mods/`, so that a mod can be a folder of files.

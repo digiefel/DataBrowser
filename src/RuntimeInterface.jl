@@ -236,6 +236,7 @@ struct RuntimeServer
     token::String
     repls::REPLs
     windows::Any
+    agents::AgentServer
 end
 
 """
@@ -260,6 +261,7 @@ const CLOSE_AT_EXIT = Threads.Atomic{Bool}(false)
 function Base.close(server::RuntimeServer)
     @lock OPEN_LOCK delete!(OPEN_SERVERS, server)
     close(server.websocket)
+    close(server.agents)
     close(server.repls)
     close(server.windows)
     return nothing
@@ -303,7 +305,7 @@ function serve(workspace; port::Integer=0)::RuntimeServer
         ## interactive thread; give such a read to another thread.
         wait(errormonitor(Threads.@spawn :interactive answer(workspace, repls, windows, socket)))
     end
-    server = RuntimeServer(websocket, token, repls, windows)
+    server = RuntimeServer(websocket, token, repls, windows, serve_agents(workspace, repls))
     @lock OPEN_LOCK push!(OPEN_SERVERS, server)
     Threads.atomic_xchg!(CLOSE_AT_EXIT, true) || atexit(close_all)
     return server

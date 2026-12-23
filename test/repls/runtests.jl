@@ -69,7 +69,8 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
         enter(user, "outer", "include($(repr(joinpath(@__DIR__, "session.jl"))));")
         soon(() -> isfile(file) || occursin("ERROR", screen(user, "outer")); timeout=120)
         isfile(file) || error("Julia did not share its REPL:\n" * screen(user, "outer"))
-        app = Page(read(file, String))
+        address, agents = readlines(file)
+        app = Page(address)
 
         @testset "the REPL where Julia started" begin
             @test shows(app, "main", "julia>")
@@ -137,6 +138,36 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
                 enter(page, id, "Threads.@spawn println(\"from a \" * \"task\"); sleep(1)")
                 @test shows(page, id, "from a task")
             end
+        end
+
+        @testset "code of an agent" begin
+            ask_agent(method, path, code=""; headers=[]) = HTTP.request(method, "$agents$path", headers, code; status_exception=false, retry=false)
+            run_code(code; wait=30) = String(ask_agent("POST", "/repl/agent?wait=$wait", code).body)
+            @test occursin("/repl/agent", String(ask_agent("GET", "").body))
+            ## The answer holds what the code prints and its value, or its error, and the window shows both.
+            @test run_code("println(\"three\"); shared = 41 + 1") == "three\n42\n"
+            @test shows(app, "agent", r"^julia> println.*\nthree\n42$"m)
+            @test occursin("DomainError", run_code("sqrt(-1)"))
+            @test occursin("ParseError", run_code("f(1"))
+            @test occursin("open a file", lowercase(run_code("?open")))
+            @test occursin("Hello", run_code("run(`$(Sys.iswindows() ? "cmd /c echo Hello" : "echo Hello")`); nothing"))
+            ## The user has the same variables, and keeps the line that they are typing in the REPL of the agent.
+            enter(user, "outer", "shared + 100")
+            @test shows(user, "outer", r"^142"m)
+            type(app, "agent", "half a li")
+            @test shows(app, "agent", "julia> half a li")
+            @test run_code("6 * 7") == "42\n"
+            @test shows(text -> endswith(text, "42\n\njulia> half a li"), app, "agent")
+            type(app, "agent", "\x03")
+            @test occursin("half a li", String(ask_agent("GET", "/repl/agent").body))
+            ## Code that takes longer than the request goes on, and other code has to wait or go elsewhere.
+            @test occursin("Still running", run_code("while true; sleep(0.05); end"; wait=0.5))
+            @test ask_agent("POST", "/repl/agent", "1").status == 409
+            @test String(ask_agent("POST", "/repl/agent/stop").body) == "Stopped.\n"
+            @test run_code("1 + 1") == "2\n"
+            ## No web page and no program without the token can run code.
+            @test ask_agent("POST", "/repl/agent", "1"; headers=["Origin" => "https://example.org"]).status == 403
+            @test HTTP.post(replace(agents, r"/[0-9a-f]+$" => "/wrong/repl/agent"); body="1", status_exception=false).status == 403
         end
 
         @testset "computations and C libraries" begin

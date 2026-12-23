@@ -219,6 +219,12 @@ the code that compiles again for each project.
 process ends, including the processes that it starts for other numbers of threads and for
 `bench/startup.jl`.
 
+### How well agents use DataBrowser
+
+`bench/agents/run.jl` gives an agent small tasks in a running workspace, such as "repair the project", checks each
+result, and counts the requests and errors that it took. Run it after a change of the guide for agents, of the skill or
+of the answers that agents get. It uses the account of the agent, so it does not run on GitHub.
+
 ## A whole session
 
 The session benchmark measures what a person waits for, from the start of Julia until the reply

@@ -96,6 +96,7 @@ items. A read takes the time of the cells that it gives. An item that is not com
 latest version that has a result, and an id that the workspace does not have has empty cells.
 
 ```julia
+using DataBrowserCore: output, write!
 output(workspace, MetadataTable(; range=1:30, columns=["label", "pulse"], sort="pulse DESC, label")).cells
 visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata", replace=true)
 write!(workspace, "view/metadata/state/order", ["label", "device"])
