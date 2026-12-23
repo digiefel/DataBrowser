@@ -273,6 +273,7 @@ the desktop app DataBrowserLive, which `web/test/desktop.mjs` starts without a w
 50 MB of output and a web client that loads again.
 The plots need the web viewer of WgpuMakie, which `sh scripts/build.sh` in the repository builds.
 The first run needs the browser of Playwright: `npx playwright install chromium`.
+The workflow `.github/workflows/test.yml` runs `npm test` on GitHub on each push.
 
 ## Mods
 

@@ -222,6 +222,7 @@ function register_plot!(project::Project, kind::Symbol; label::AbstractString, s
     recipe = PlotRecipe(kind, String(label), setup, draw)
     index = findfirst(r -> r.kind === kind && r.label == recipe.label, project.plots)
     index === nothing ? push!(project.plots, recipe) : (project.plots[index] = recipe)
+    announce_plots(project, caller()...)
     return project
 end
 

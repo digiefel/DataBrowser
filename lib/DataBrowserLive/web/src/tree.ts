@@ -398,11 +398,13 @@ export default renderer('tree', (el, rt, view) => {
     const total = list.total
     const start = Math.max(list.cursor, 0) + (typed ? 0 : 1)
     typed += letter.toLowerCase()
+    // `typed` can be empty again before the host answers, and every label starts with an empty text.
+    const letters = typed
     for (let searched = 0; searched < total; ) {
       const at = (start + searched) % total
       const end = Math.min(at + 1000, total)
       const labels = await output(rt, view.output, { range: [at, end], columns: ['label'] })
-      const found = labels ? labels.items.toArray().findIndex((row: any) => String(row.label).toLowerCase().startsWith(typed)) : -1
+      const found = labels ? labels.items.toArray().findIndex((row: any) => String(row.label).toLowerCase().startsWith(letters)) : -1
       if (found >= 0) return list.select(at + found)
       searched += end - at
     }
