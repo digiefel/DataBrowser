@@ -223,7 +223,7 @@ end
         result = Computation(remade, 1)
         evaluate(workspace, result)
         c = W.key(workspace, result, nothing)
-        delete!(workspace.stores.cache_values, Vector{Int}, workspace.catalog.result[c])
+        delete!(workspace.stores.cache, Vector{Int}, workspace.catalog.result[c])
         REMADE[] = 0
         taken = fetch.([Threads.@spawn(evaluate(workspace, result)) for _ in 1:4])
         @test REMADE[] == 1

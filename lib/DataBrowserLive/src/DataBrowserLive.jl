@@ -10,13 +10,13 @@ process starts a desktop app of its own.
  Julia process (your session)               desktop app DataBrowserLive
 +---------------------------+  WebSocket   +-----------------------------------------+
 | workspaces, views, REPL   |<-------------+ main thread: event loop of the windows  |
-| serves the page's reads   |  (page)      | other thread: terminals, WebSocket      |
+| serves the web client     | (web client) | other thread: terminals, WebSocket      |
 | window.open, window.close +------------->+   window/   windows of this connection  |
 +---------------------------+  (its own    |   terminal/ shells on PTYs, output kept |
                                connection) +-----------------------------------------+
 ```
 
-The page in each window opens two WebSockets: one to the Julia process that opened the window, for
+The web client in each window opens two WebSockets: one to the Julia process that opened the window, for
 the workspace, and one to the desktop app, for the terminals. A terminal therefore keeps working
 while Julia is busy.
 
@@ -37,7 +37,7 @@ The windows belong to the connection that opened them: when it closes, as when t
 ends, they close. The desktop app ends once no connection and no window is left, or after
 `--idle-seconds` if nothing connects; its terminal processes end with it. `FOLDER` keeps the output
 of a terminal whose `terminal.start` names no folder for it. Without a display, the desktop app
-serves the terminals and refuses `window.open`, so a page in a browser can still use them.
+serves the terminals and refuses `window.open`, so the web client in a browser can still use them.
 """
 module DataBrowserLive
 
@@ -50,7 +50,7 @@ using TerminalServer: Value, Connection, map_value, field, text, integer, start_
 
 The windows that are open, by number, with the connection that opened each in `owners`, and
 `changes`, the count of the windows that opened and closed, which is the revision of the address
-`window/`. The requests of pages open and close windows on the threads of the server, and closes by
+`window/`. The requests of web clients open and close windows on the threads of the server, and closes by
 the user arrive through `NativeWebViews.EVENTS`, so a lock guards them.
 """
 mutable struct Windows
@@ -104,8 +104,8 @@ function TerminalServer.read_windows(windows::Windows)::Value
     end
 end
 
-# Forget each window that closes, and tell the pages that follow `window/`. The messages of the
-# pages need no answer.
+# Forget each window that closes, and tell the web clients that follow `window/`. The messages of the
+# web clients need no answer.
 function follow_windows(server::TerminalServer.Server{Windows})
     windows = server.windows
     while true
@@ -123,7 +123,7 @@ end
 """
     wait_until_closed(server, idle::Float64)
 
-Return once a page sent `server.stop`, once the last connection and the last window have closed,
+Return once a web client sent `server.stop`, once the last connection and the last window have closed,
 or after `idle` seconds if nothing connected; then stop every terminal process.
 """
 function wait_until_closed(server::TerminalServer.Server{Windows}, idle::Float64)
@@ -177,7 +177,7 @@ function (@main)(args::Vector{String})::Cint
     folder = realpath(given)
     opened = run_windows(@noinline () -> (run_task(@noinline () -> serve(folder, idle, true)); nothing); name="DataBrowser")
     ## Without windows, such as on a machine without a display, the desktop app still serves the
-    ## terminals, for a page in a browser.
+    ## terminals, for the web client in a browser.
     opened || serve(folder, idle, false)
     return 0
 end

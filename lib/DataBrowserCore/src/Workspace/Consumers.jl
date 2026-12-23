@@ -113,7 +113,7 @@ the cache the data of each computation that lost its last consumer, or that just
 none.
 """
 function drop_unneeded!(workspace::Workspace)::Nothing
-    catalog, cache = workspace.catalog, workspace.stores.cache_values
+    catalog, cache = workspace.catalog, workspace.stores.cache
     ## Whether the cache holds the values of the last type: the values of one type follow each other.
     last_type, cached = Nothing, false
     while !isempty(catalog.turned) || !isempty(catalog.released)

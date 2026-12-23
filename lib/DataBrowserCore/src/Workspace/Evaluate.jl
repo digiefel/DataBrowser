@@ -434,7 +434,7 @@ function fetch_argument(workspace::Workspace, x::Stored)
     type, at = x.parts[1]
     place = workspace.stores[type]
     value = place === nothing ? nothing : try
-        x.takes && place === workspace.stores.cache_values ? pop!(place, type, at) : only(read(place, type, [at]))
+        x.takes && place === workspace.stores.cache ? pop!(place, type, at) : only(read(place, type, [at]))
     catch error
         @warn("A store could not read results: they are computed again", type, exception=(error, catch_backtrace()), maxlog=1)
         nothing
@@ -607,7 +607,7 @@ function make_again!(workspace::Workspace, remake::Remake)::Nothing
             ## A value that the first run did not give has no place.
             job.kind == EVALUATE || haskey(remake.places, id(x)) || continue
             revision = job.kind == EVALUATE ? at : remake.places[id(x)]
-            workspace.stores[typeof(x)] === workspace.stores.cache_values && !cached && continue
+            workspace.stores[typeof(x)] === workspace.stores.cache && !cached && continue
             refused = store_value!(workspace, x, revision)
             refused === nothing || throw(first(refused).exception)
         end
@@ -648,13 +648,13 @@ function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
             try
                 Base.invokelatest(DataBrowserAPI.storage, stores.project, type, stores.folder)
             catch error
-                error isa ProjectCacheSchemaError && stores.cache.operation === :rebuild || rethrow()
+                error isa ProjectCacheSchemaError && stores.cache_files.operation === :rebuild || rethrow()
                 DataBrowserCache._remove_cache_files!(error.path)
                 Base.invokelatest(DataBrowserAPI.storage, stores.project, type, stores.folder)
             end
         catch error
             if error isa ProjectCacheSchemaError
-                @atomicreplace stores.cache.disk_error nothing => error
+                @atomicreplace stores.cache_files.disk_error nothing => error
                 @warn("A store file is out of date: its results are kept in memory until the cache rebuilds",
                     store=error.path, maxlog=1)
             else
@@ -664,7 +664,7 @@ function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
             MemoryCache()
         end
         place === nothing || DataBrowserCache.set_write_limits!(place, write_limits(stores.config))
-        something(place, stores.cache_values)
+        something(place, stores.cache)
     end
 end
 
