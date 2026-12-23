@@ -1266,16 +1266,22 @@ canvas {
   }
   #examples button {
     height: 32px;
-    padding: 0 2.4vw;
+    padding: 0 min(12px, 3.2vw);
+  }
+  /* The names leave no room for the note beside them, so it is above the text. */
+  #examples .tabs {
+    flex-wrap: wrap;
+    border: 0;
   }
   #examples span {
-    padding: 0 2vw;
-    font-size: min(11px, 2.6vw);
-    letter-spacing: -0.02em;
-    white-space: nowrap;
+    flex: 0 0 100%;
+    padding: 9px 12px 0;
+    border-top: 1px solid var(--line);
+    background: var(--ground);
+    font-size: 11px;
   }
   #examples > p {
-    padding: 10px 12px 12px;
+    padding: 4px 12px 12px;
     font-size: 14px;
     line-height: 1.55;
   }

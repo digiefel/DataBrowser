@@ -21,7 +21,7 @@ const LIST = '0.1 3.4 16.8 93.6'
 const EXAMPLES = [
   {
     id: 'wafer',
-    name: 'Wafer',
+    name: 'Semiconductors',
     note: '97 files, analysed in 0.1 s',
     alt: 'A list of transistors, a map of the wafer coloured by threshold voltage, the wafer in 3D, all transistors in one plot, and the current through four of them',
     text: `Select some of the transistors on a wafer, and
@@ -34,7 +34,7 @@ const EXAMPLES = [
   },
   {
     id: 'planets',
-    name: 'Planets',
+    name: 'Astronomy',
     note: '12 files, analysed in 0.5 s',
     alt: 'A list of 12 stars, the brightness of two of them over time and over one orbit, and all planets',
     text: `A star gets a little darker each time a planet passes in front of it, and
