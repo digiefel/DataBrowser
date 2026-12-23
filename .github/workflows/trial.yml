@@ -31,7 +31,7 @@ jobs:
         run: |
           export TRIAL_ROOT=$(julia -e 'print(abspath("root"))')
           echo "==== LOG"
-          julia --startup-file=no e2e/crt.jl
+
           export TRIAL_LOG=$PWD/interrupt.log
           julia --startup-file=no --project=env e2e/drive.jl || true
           cat $TRIAL_LOG

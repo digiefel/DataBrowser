@@ -26,7 +26,7 @@ const UTF8 = UInt32(65001)
 const KEY_EVENT = 0x0001
 const VK_MENU = 0x0012
 const CTRL_C_EVENT = UInt32(0)
-const DETACHED_PROCESS = UInt32(0x00000008)
+const CREATE_NO_WINDOW = UInt32(0x08000000)
 # The bits of the mode of the input that show the keys, collect a line and turn Ctrl+C into an event,
 # and the one that gives special keys as escape sequences.
 const COOKED_INPUT = UInt32(0x0007)
@@ -181,7 +181,7 @@ function interrupt_process(pid::Int)
     GC.@preserve line startup information begin
         unsafe_store!(Ptr{UInt32}(pointer(startup)), UInt32(104))
         ok = @ccall KERNEL32.CreateProcessW(C_NULL::Ptr{UInt16}, pointer(line)::Ptr{UInt16}, C_NULL::Ptr{Cvoid}, C_NULL::Ptr{Cvoid}, 0::Cint,
-            DETACHED_PROCESS::UInt32, C_NULL::Ptr{Cvoid}, C_NULL::Ptr{UInt16}, pointer(startup)::Ptr{UInt8}, pointer(information)::Ptr{UInt8})::Cint
+            CREATE_NO_WINDOW::UInt32, C_NULL::Ptr{Cvoid}, C_NULL::Ptr{UInt16}, pointer(startup)::Ptr{UInt8}, pointer(information)::Ptr{UInt8})::Cint
         open(io -> println(io, "created ", ok, " ", Libc.GetLastError()), get(ENV, "TRIAL_LOG", "nul"), "a")
         ok == 0 && return nothing
         @ccall KERNEL32.CloseHandle(unsafe_load(Ptr{Ptr{Cvoid}}(pointer(information)))::Ptr{Cvoid})::Cint

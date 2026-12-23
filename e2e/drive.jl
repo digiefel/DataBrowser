@@ -24,6 +24,7 @@ end
 request(outer, "terminal/outer", "terminal.start", Dict("command"=>first(julia.exec), "rows"=>30, "columns"=>100,
     "args"=>["--startup-file=no", "--banner=no", "--threads=2,1", "--project=" * dirname(Base.active_project())], "env"=>Dict("TRIAL_ROOT"=>root, "TRIAL_ADDRESS"=>file)))
 @test shows(outer, "outer", "julia>"; timeout=60)
+Sys.iswindows() && (type(outer, "outer", "include($(repr(joinpath(@__DIR__, "crt.jl"))))\r"); sleep(8); println(screen(outer, "outer")); type(outer, "outer", "redirect_stdout(old)\r"); sleep(1))
 type(outer, "outer", "include($(repr(joinpath(@__DIR__, "host.jl"))));\r")
 for _ in 1:900; ((isfile(file) && filesize(file) > 20) || occursin("ERROR", screen(outer, "outer"))) && break; sleep(0.1); end
 isfile(file) || (sleep(5); println(screen(outer, "outer")); exit(1))
@@ -38,6 +39,7 @@ type(outer, "outer", "sleep(100) # first\r"); sleep(1); type(inner, MAIN, "\x03"
 type(outer, "outer", "x = readline()\r"); sleep(1); type(outer, "outer", "helo\x7flo\r"); @test shows(outer, "outer", "\"hello\"")
 type(outer, "outer", "run(`$(replace(first(Base.julia_cmd().exec), "\\" => "/")) --startup-file=no -e 'print(\"name? \"); println(\"HI \", readline(), \" \", stdin isa Base.TTY, stdout isa Base.TTY)'`)\r")
 @test shows(outer, "outer", r"^name\?"m); sleep(0.5); type(inner, MAIN, "Ada\r"); @test shows(outer, "outer", "HI Ada truetrue"); @test shows(inner, MAIN, "HI Ada truetrue")
+type(outer, "outer", "ccall(:puts, Cint, (Cstring,), \"from\"*\"D\"); Libc.flush_cstdio(); print(ccall(:_fileno, Cint, (Ptr{Cvoid},), ccall(:__iob_func, Ptr{Cvoid}, ()) + 48)); run(`cmd /c echo sub`, devnull, RawFD(1), RawFD(1))\r"); shows(outer, "outer", r"^fromD"m)
 type(outer, "outer", "ccall(:puts, Cint, (Cstring,), \"from\"*\"C\");\r"); @test shows(outer, "outer", r"^fromC"m)
 type(outer, "outer", "Threads.@spawn println(\"ta\"*\"sk\"); sleep(1)\r"); @test shows(outer, "outer", r"^task"m)
 type(outer, "outer", "sleep(100)\r"); sleep(1); type(inner, MAIN, "\x03"); @test shows(outer, "outer", "InterruptException")
