@@ -100,8 +100,11 @@ end
         errormonitor(@async while !eof(output.out)
             tell(relay, 'o', readavailable(output.out))
         end)
-        ## C keeps what it prints to a pipe until it has 4 kB, unless it uses no buffer.
-        stream, unbuffered = @ccall(__acrt_iob_func(1::Cuint)::Ptr{Cvoid}), Cint(4)
+        ## C keeps what it prints to a pipe until it has 4 kB, unless it uses no buffer. Its three standard
+        ## streams stand one after another in memory, 48 bytes each, and the second is the output.
+        ## TODO: a library with a C runtime other than Julia's prints into the terminal where Julia
+        ## started, over the text of the REPL.
+        stream, unbuffered = @ccall(__iob_func()::Ptr{Cvoid}) + 48, Cint(4)
         @ccall setvbuf(stream::Ptr{Cvoid}, C_NULL::Ptr{UInt8}, unbuffered::Cint, 0::Csize_t)::Cint
         return output.in
     end
