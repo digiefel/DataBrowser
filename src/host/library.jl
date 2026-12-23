@@ -207,6 +207,8 @@ struct WindowState
     has_events::UInt32
     waits::UInt32
     is_bgra::UInt32
+    # How many pictures the window has shown so far.
+    pictures::Int
 end
 "Write a `WindowState` to the address `to`."
 function viewer_look(address::Address, to::Ptr{WindowState})
@@ -215,7 +217,7 @@ function viewer_look(address::Address, to::Ptr{WindowState})
     has_new_size && (window.has_new_size = false)
     shows = ViewerCore.address(figure) != 0
     unsafe_store!(to, WindowState(native_window(window.app, window.handle), ViewerCore.address(screen), screen.width, screen.height, window.scale, window.is_open, window.minimized, window.hovered,
-        shows && figure.drawn, shows && figure.failed, has_new_size, !isempty(window.events), window.next_frame != C_NULL, screen.format == BGRA))
+        shows && figure.drawn, shows && figure.failed, has_new_size, !isempty(window.events), window.next_frame != C_NULL, screen.format == BGRA, window.pictures))
     return nothing
 end
 
@@ -230,6 +232,6 @@ const LIBRARY = [
     (viewer_is_on_wayland, (Address,)), (viewer_reads_scrolls, (Address,)), (viewer_main_scale, (Address,)), (viewer_main_rate, (Address,)), (viewer_open_window, (Address, UInt32, UInt32, Address, UInt32)),
     (viewer_ask_to_close, (Address, Address)), (viewer_close_window, (Address, Address)), (viewer_show, (Address, Address, Address)), (viewer_resize_window, (Address, Address, UInt32, UInt32)),
     (viewer_place_window, (Address, Address, Int32, Int32)), (viewer_title, (Address, Address, Address)), (viewer_events, (Address, Address, UInt32)),
-    (viewer_let_go, (Address,)), (viewer_draw_window, (Address,)), (viewer_look, (Address, Ptr{WindowState})),
+    (viewer_let_go, (Address,)), (viewer_draw_window, (Address,)), (viewer_look, (Address, Ptr{WindowState})), (viewer_place_of, (Address, Address)),
     (viewer_live, (Address,)), (viewer_go_on, (Address,)), CALLED_BY_WGPU..., CALLED_BY_GLFW..., CALLED_BY_WAYLAND...,
 ]
