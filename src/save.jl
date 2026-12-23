@@ -23,17 +23,17 @@ end
 function _write_states end
 
 # A function that gives the name of each Makie plot that `fig` draws, as a file of states names its
-# parts. A plot drawn by a line of a Grafico plot takes the line's name, such as `f`, or its place,
-# such as `line 1`; the parts of an axis take Makie's names, such as `axis/xgridlines` or `x axis/ticklabels`; anything
-# else takes the name of its block, such as `legend`.
+# parts. A plot takes its name in the Grafico plot, as `part_name` gives it, such as `f` or `line 1/odd`; the parts of
+# an axis take Makie's names, such as `axis/xgridlines` or `x axis/ticklabels`; anything else takes the name of its block,
+# such as `legend`.
 function _part_names(fig)
     owners = IdDict{Any,String}()
     kinds = Dict{String,Int}()
     for block in fig.content
+        ## A block that Grafico didn't draw is counted among those of its kind, such as `axis 2`.
         kind = lowercase(string(nameof(typeof(block))))
         n = kinds[kind] = get(kinds, kind, 0) + 1
-        # TODO: with several blocks of a kind, the second is `axis 2`, by the order the figure keeps.
-        name = n == 1 ? kind : "$kind $n"
+        name = something(part_name(block), n == 1 ? kind : "$kind $n")
         hasproperty(block, :blockscene) && (owners[block.blockscene] = name)
         block isa Makie.Axis || continue
         for (key, element) in block.elements
@@ -43,8 +43,8 @@ function _part_names(fig)
             owners[element] = "$letter $name/$key"
         end
         for p in block.scene.plots
-            line = get(DRAWN_LINES, p, nothing)
-            line === nothing || (owners[p] = string(line))
+            of_line = part_name(p)
+            of_line === nothing || (owners[p] = of_line)
         end
     end
     # A plot takes the name of the nearest of its parents, or of its scene's parents, that has one.

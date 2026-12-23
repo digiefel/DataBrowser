@@ -369,6 +369,7 @@ grid_settings(plot::Graphic, layout)::NamedArguments =
 # plots share: the legend, and the limits, ticks and labels of the axes.
 function grid_spec(plot::Graphic, cells, settings::NamedArguments)
     legend = legend_settings(plot.theme, settings)
+    cells = [position => named_within(child, "plot $(join(position[1:2], " "))") for (position, child) in cells]
     grid, beside = _apply_grid_guides(S.GridLayout(cells), plot.theme, legend, shares_legend(settings))
     grid = _layout_spec(grid, settings)
     return beside === nothing ? grid : beside_grid(grid, beside, get(legend, :position, :right))

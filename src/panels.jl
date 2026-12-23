@@ -453,7 +453,7 @@ function add_facet_labels!(cells::Vector{Pair{Any,Any}}, p::Panels, wraps, cols,
             title[:title] = text
             title[:titlevisible] = true
         else
-            push!(cells, (cell(p, panel)..., Top()) => facet_label(panel_attributes(p, panel, 1), text, :top))
+            push!(cells, (cell(p, panel)..., Top()) => named!(facet_label(panel_attributes(p, panel, 1), text, :top), "label of $text"))
         end
     end
     if wraps !== nothing && wraps.settings[:legend]
@@ -470,14 +470,15 @@ function add_facet_labels!(cells::Vector{Pair{Any,Any}}, p::Panels, wraps, cols,
         for (index, text) in zip(plotvalues(rows)::Vector{Any}, datalabels(rows))
             last_panel = CartesianIndex(index::Int, ncols)
             position = beside ? (p.panel_rows[index::Int], total[2]) : (cell(p, last_panel)..., Right())
-            push!(cells, position => facet_label(panel_attributes(p, last_panel, 1), text, :right; tellheight=!beside))
+            push!(cells, position => named!(facet_label(panel_attributes(p, last_panel, 1), text, :right; tellheight=!beside), "label of $text"))
         end
     end
 end
 
 # Add the blocks of the axes to `cells`, with the labels in `spans` that several of them share. Returns the
-# groups of x axes and of y axes that `link` and the modes of the panels link.
-function add_axis_blocks!(cells::Vector{Pair{Any,Any}}, p::Panels, spans::Vector{SharedLabel}, link::Vector{Vector{Symbol}}, build)
+# groups of x axes and of y axes that `link` and the modes of the panels link. `name_of` gives the names of the
+# facets of a panel.
+function add_axis_blocks!(cells::Vector{Pair{Any,Any}}, p::Panels, spans::Vector{SharedLabel}, link::Vector{Vector{Symbol}}, build, name_of)
     nrows, ncols, _ = size(p.grid)
     panels = CartesianIndices(p.present)
     blocks = Dict{Any,Makie.BlockSpec}()
@@ -494,6 +495,7 @@ function add_axis_blocks!(cells::Vector{Pair{Any,Any}}, p::Panels, spans::Vector
         p.kept[panel, k] || continue
         p.is2d && exactly!(panel_attributes(p, panel, k), cell(p, panel))
         block = blocks[(panel, k)] = build(CartesianIndex(panel, k))
+        named!(block, panel_part("axis", name_of(panel), k == 1 ? "" : join(p.runs[k], " ")))
         push!(cells, cell(p, panel) => block)
         p.is2d || continue
         block.then(AxisNames(p.runs[k]))
@@ -508,6 +510,7 @@ function add_axis_blocks!(cells::Vector{Pair{Any,Any}}, p::Panels, spans::Vector
         spec, position = p.further[(name, panel)]
         exactly!(spec.attributes, position)
         block = blocks[(name, panel)] = _axis_spec(spec, Makie.PlotSpec[])
+        named!(block, panel_part("axis", name_of(panel), string(name)))
         block.then(AxisNames(axis_letter(name) === :x ? (name, nothing) : (nothing, name)))
         push!(cells, position => block)
         link!(name, panel, block)
@@ -567,8 +570,9 @@ function place_panels(grid::Array{AxisSpecEntries,3}, runs::Vector{Tuple{Symbol,
     total = (size_of_panels[1], size_of_panels[2] + beside)
     beside && (p.gaps[(2, total[2] - 1)] = Fixed(0))
     cells = Pair{Any,Any}[]
+    name_of(panel) = facet_name(wraps, rows, cols, panel)
     facets && add_facet_labels!(cells, p, wraps, cols, rows, total, beside)
-    xaxislinks, yaxislinks = add_axis_blocks!(cells, p, shared_labels!(p), link, build)
+    xaxislinks, yaxislinks = add_axis_blocks!(cells, p, shared_labels!(p), link, build, name_of)
 
     row(i) = i < 1 ? i : i > nrows ? total[1] + i - nrows : p.panel_rows[i]
     col(j) = j < 1 ? j : j > ncols ? total[2] + j - ncols : p.panel_cols[j]
@@ -737,7 +741,7 @@ function span_label(edges::Vector{Makie.BlockSpec}, attributes, name::Symbol, at
     hook = _SpanLabelHook(WeakKeyDict{Any,_SpanLabelState}(), length(edges), name, at)
     foreach(edge -> edge.then(hook), edges)
     label.then(hook)
-    return label
+    return named!(label, "label of $name")
 end
 
 # Marks the spec of a Makie axis with the names of the axes it draws, such as `(:x, :y2)`, so that a
