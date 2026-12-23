@@ -103,6 +103,16 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
                 enter(page, id, "Ada")
                 @test shows(page, id, r"Hello Ada truetrue"; timeout=60)
                 @test clear(page, id)
+                ## After a program that ends at once, the prompt gets each key as it comes again: Ctrl+A goes
+                ## to the start of the line, and Ctrl+K deletes the line.
+                for _ in 1:5
+                    enter(page, id, "run(`$(Sys.iswindows() ? "cmd /c exit" : "true")`);")
+                    sleep(0.5)
+                    type(page, id, "1 + 2\x01\x0b")
+                    enter(page, id, "3 + 4")
+                    @test shows(text -> endswith(strip(text), "julia> 3 + 4\n7\n\njulia>") && !occursin("^A", text), page, id)
+                    @test clear(page, id)
+                end
                 ## Ctrl+C stops code that waits, and the REPL goes on.
                 enter(page, id, "sleep(1000)")
                 sleep(1)

@@ -137,10 +137,10 @@ tell(relay::Relay) = Base.disable_sigint(() -> @lock relay.lock send_text(relay)
 function set_raw!(relay::Relay, raw::Bool)
     @lock relay.lock begin
         ## The text printed before may hold the start of a prompt, which sets `raw`.
-        tell(relay)
+        send_text(relay)
         relay.raw == raw && return
         relay.raw = raw
-        tell(relay, raw ? 'r' : 'l')
+        send_message(relay, raw ? 'r' : 'l', UInt8[])
     end
     return
 end
@@ -357,7 +357,7 @@ function spawn(file, command::Cmd, streams)
     relay = @something relay_of_program() error("the REPL has no terminal any more")
     tell(relay, 'p')
     wait(relay.granted)
-    relay.raw = false
+    @lock relay.lock relay.raw = false
     process = try
         in_terminal(relay) do input, output
             given = copy(streams)
@@ -373,9 +373,12 @@ function spawn(file, command::Cmd, streams)
     @lock relay.lock push!(relay.programs, process)
     errormonitor(Threads.@spawn begin
         wait(process)
-        ## The prompt may have come back while the program ran on.
-        last = @lock relay.lock (filter!(!=(process), relay.programs); isempty(relay.programs))
-        last && !relay.raw && tell(relay, 'l')
+        @lock relay.lock begin
+            filter!(!=(process), relay.programs)
+            ## The prompt may have come back already, which the text printed before shows. It needs single keys.
+            send_text(relay)
+            isempty(relay.programs) && !relay.raw && send_message(relay, 'l', UInt8[])
+        end
     end)
     return process
 end
