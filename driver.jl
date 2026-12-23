@@ -22,12 +22,12 @@ B = console("B", ["-e", "sleep(600)"]); C = console("C", ["-e", "sleep(600)"])
 sleep(5)
 A = console("A", ["-t4,1", ARGS[1], string(B.p.pid), string(C.p.pid)])
 else
-A = console("A", ["/c", julia, "--startup-file=no", "-t4,1", ARGS[1]], "cmd.exe"); sleep(1)
+A = console("A", ["parent.jl", ARGS[1]]); sleep(1)
 B = console("B", ["relay.jl", "B"]); C = console("C", ["relay.jl", "C"])
 end
 done() = occursin("HOST DONE", read(log, String)) || exited(A.p) !== nothing
 seen = 0
-deadline = time() + 110
+deadline = time() + 60
 while !done() && time() < deadline
     lines = readlines(log)
     for line in lines[seen+1:end]
