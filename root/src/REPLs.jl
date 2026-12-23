@@ -385,7 +385,13 @@ end
     function in_terminal(f, relay::Relay)
         open_file(name) = @ccall "kernel32".CreateFileW(push!(transcode(UInt16, name), 0x0000)::Ptr{UInt16}, 0xc0000000::UInt32, 3::UInt32,
             C_NULL::Ptr{Cvoid}, 3::UInt32, 0::UInt32, C_NULL::Ptr{Cvoid})::Ptr{Cvoid}
-        move(process) = (@ccall("kernel32".FreeConsole()::Cint); @ccall("kernel32".AttachConsole((process % UInt32)::UInt32)::Cint) != 0)
+        function move(process)
+            @ccall "kernel32".FreeConsole()::Cint
+            attached = @ccall "kernel32".AttachConsole((process % UInt32)::UInt32)::Cint
+            ## A process that changes its console loses its handler of Ctrl+C, and Ctrl+C would then end it.
+            @ccall jl_install_sigint_handler()::Cvoid
+            return attached != 0
+        end
         @lock CONSOLE_LOCK begin
             had = @ccall("kernel32".GetConsoleCP()::UInt32) != 0
             handles = Ptr{Cvoid}[]

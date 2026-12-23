@@ -152,6 +152,9 @@ function print_at_once()
     return
 end
 
+# The end of the pipe where C libraries print. Julia would close it once nothing refers to it.
+const PRINTED = Ref{Base.PipeEndpoint}()
+
 # Let all other code of Julia read and print through `relay`.
 function print_through!(relay::Relay)
     ## C libraries, and the programs that other code than the REPL runs, use the standard streams of the
@@ -159,9 +162,9 @@ function print_through!(relay::Relay)
     ## empties the pipe, so that their text shows while Julia computes.
     relay.output, input = Base.link_pipe(true, false)
     redirect_stdin(devnull)
-    pipe = Base.PipeEndpoint(input)
-    redirect_stdout(pipe)
-    redirect_stderr(pipe)
+    printed = PRINTED[] = Base.PipeEndpoint(input)
+    redirect_stdout(printed)
+    redirect_stderr(printed)
     print_at_once()
     thread = Ref{UInt}(0)
     @ccall uv_thread_create(thread::Ref{UInt}, @cfunction(follow_printed, Cvoid, (Ptr{Cvoid},))::Ptr{Cvoid}, C_NULL::Ptr{Cvoid})::Cint
