@@ -1,16 +1,15 @@
-# Which C runtime does Julia print with, and when does its text reach a pipe?
-handle(name) = @ccall "kernel32".GetModuleHandleA(name::Cstring)::Ptr{Cvoid}
-symbol(library, name) = handle(library) == C_NULL ? C_NULL : @ccall "kernel32".GetProcAddress(handle(library)::Ptr{Cvoid}, name::Cstring)::Ptr{Cvoid}
-println(stderr, "puts of Julia ", cglobal(:puts), " setvbuf ", cglobal(:setvbuf), " iob ", cglobal(:__iob_func))
-for library in ("msvcrt", "ucrtbase"), name in ("puts", "setvbuf", "__iob_func", "__acrt_iob_func"); println(stderr, library, " ", name, " ", symbol(library, name)); end
-stream = @ccall(__iob_func()::Ptr{Cvoid}) + 48
-output = Pipe(); Base.link_pipe!(output; reader_supports_async=true, writer_supports_async=false)
-old = stdout; redirect_stdout(output.in)
-got = Channel{String}(Inf); @async while !eof(output.out); put!(got, String(readavailable(output.out))); end
-all() = (sleep(0.5); s = ""; while isready(got); s *= take!(got); end; s)
-fileno = @ccall _fileno(stream::Ptr{Cvoid})::Cint
-println(stderr, "fileno ", fileno)
-println(stderr, "setvbuf ", @ccall setvbuf(stream::Ptr{Cvoid}, C_NULL::Ptr{UInt8}, 4::Cint, 0::Csize_t)::Cint)
-ccall(:puts, Cint, (Cstring,), "one"); println(stderr, "after puts: ", repr(all()))
-Libc.flush_cstdio(); println(stderr, "after flush: ", repr(all()))
-println(stdout, "julia"); println(stderr, "println: ", repr(all()))
+# Does the C library still print into a pipe after Julia left its console?
+log(x...) = open(io -> println(io, x...), ENV["TRIAL_LOG"], "a")
+r, w = Base.link_pipe(true, false); keep = Base.PipeEndpoint(w)
+std() = [@ccall("kernel32".GetStdHandle((-9 - k)::Int32)::Ptr{Cvoid}) for k in 1:3]
+os() = [@ccall(_get_osfhandle(k::Cint)::Ptr{Cvoid}) for k in 0:2]
+kind(h) = @ccall "kernel32".GetFileType(h::Ptr{Cvoid})::UInt32
+state(t) = log(t, " std ", std(), " fd ", os(), " kinds ", kind.(std()), kind.(os()), " puts ", ccall(:puts, Cint, (Cstring,), "x"))
+log("pipe ", w); state("start")
+redirect_stdout(keep); state("after redirect")
+@ccall setvbuf((@ccall(__iob_func()::Ptr{Cvoid}) + 48)::Ptr{Cvoid}, C_NULL::Ptr{UInt8}, 4::Cint, 0::Csize_t)::Cint; state("after setvbuf")
+s = std(); foreach(k -> (@ccall "kernel32".SetStdHandle((-9 - k)::Int32, C_NULL::Ptr{Cvoid})::Cint), 1:3); state("hidden")
+@ccall "kernel32".FreeConsole()::Cint; state("after free")
+@ccall "kernel32".AllocConsole()::Cint; state("after alloc")
+foreach((k, h) -> (@ccall "kernel32".SetStdHandle((-9 - k)::Int32, h::Ptr{Cvoid})::Cint), 1:3, s); state("restored")
+redirect_stdin(devnull); state("after devnull")

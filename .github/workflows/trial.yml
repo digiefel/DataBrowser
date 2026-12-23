@@ -33,5 +33,6 @@ jobs:
           echo "==== LOG"
 
           export TRIAL_LOG=$PWD/interrupt.log
+          echo "(crt)"; julia --startup-file=no e2e/crt.jl; cat $TRIAL_LOG; rm $TRIAL_LOG
           julia --startup-file=no --project=env e2e/drive.jl || true
           cat $TRIAL_LOG

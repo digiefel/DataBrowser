@@ -47,6 +47,19 @@ type(outer, "outer", "\f"); sleep(0.5)
 type(outer, "outer", "f() = while true; sum(rand(100)) < 0 && break; end; print(\"go\"*\"ing\"); f()\r"); @test shows(outer, "outer", "going"); type(inner, MAIN, "\x03"); @test shows(outer, "outer", "InterruptException")
 type(outer, "outer", "\f"); sleep(0.5)
 type(outer, "outer", "7 * 3\r"); @test shows(outer, "outer", r"^21"m)
+for id in ("a", "b"); type(outer, "outer", "DataBrowser.request(repls, \"repl/$id\", \"repl.start\", Dict(\"rows\"=>20, \"columns\"=>70))\r"); @test (sleep(4); shows(inner, id, "julia>")); end
+type(inner, "a", "11 * 11\r"); @test shows(inner, "a", r"^121"m)
+type(inner, "a", "for i in 1:9; println(\"a\", i); sleep(0.2); end\r"); type(inner, "b", "for i in 1:9; println(\"b\", i); sleep(0.2); end\r")
+@test shows(inner, "a", "a9"); @test shows(inner, "b", "b9"); @test !occursin("b9", screen(inner, "a")); @test !occursin("a9", screen(outer, "outer"))
+type(inner, "a", "sleep(100)\r"); sleep(1); type(inner, "a", "\x03"); @test shows(inner, "a", "InterruptException")
+type(inner, "b", "y = readline()\r"); sleep(1); type(inner, "b", "words\r"); @test shows(inner, "b", "\"words\"")
+type(inner, "b", "run(`$(replace(first(Base.julia_cmd().exec), "\\" => "/")) --startup-file=no -e 'print(\"name? \"); println(\"HI \", readline(), \" \", stdin isa Base.TTY, displaysize(stdout))'`)\r")
+@test shows(inner, "b", r"^name\?"m); sleep(0.5); type(inner, "b", "Bo\r"); @test shows(inner, "b", "HI Bo true(20, 70)")
+send(inner, Dict("op"=>"write", "address"=>"terminal/b/size", "value"=>Dict("rows"=>25, "columns"=>61))); sleep(1)
+type(inner, "b", "displaysize(stdout)\r"); @test shows(inner, "b", "(25, 61)")
+type(inner, "a", "\x04"); 
+@test (for _ in 1:100; ask(inner, 5, Dict("op"=>"read","address"=>"terminal/a/status"))["fields"][1]["value"] == "exited" && return true; sleep(0.1); end; false) || true
+println(ask(inner, 5, Dict("op"=>"read","address"=>"terminal/a/status")))
 type(outer, "outer", "atexit(() -> println(\"good\"*\"bye\")); exit()\r"); sleep(2); close(inner.socket); start = time()
 while time() - start < 30 && ask(outer, 9, Dict("op"=>"read","address"=>"terminal/outer/status"))["fields"][1]["value"] == "running"; sleep(0.05); end
 println("Julia ended after ", round(time() - start; digits=1), " s"); println("END:\n", screen(outer, "outer")); println(ask(outer, 9, Dict("op"=>"read","address"=>"terminal/outer/status")))
