@@ -239,6 +239,33 @@ is_red(color) = Makie.red(color) > 0.9 && Makie.green(color) < 0.1 && Makie.blue
             @test rested()
         end
 
+        @testset "the library plays a transition while Julia computes" begin
+            ax, color = first(contents(fig[1, 1])), plot.color[]
+            limits = ax.finallimits[]
+            result = WgpuMakie.play!(fig; duration = 1.5) do
+                limits!(ax, 0, 20, 0, 20)
+                :changed
+            end
+            @test result === :changed && ax.finallimits[].widths[1] ≈ 20
+            ## The first pictures may need new shaders.
+            start = screen.window.pictures
+            @test eventually(() -> screen.window.pictures >= start + 3)
+            start = (Desktop.look_up!(screen.window); screen.window.pictures)
+            ## Garbage, and no pause in which another task of Julia could run.
+            ends, kept = time() + 0.5, Any[]
+            while time() < ends
+                length(kept) > 100_000 ? empty!(kept) : push!(kept, rand(10))
+            end
+            Desktop.look_up!(screen.window)
+            @test screen.window.pictures > start + 5
+            @test eventually(() -> screen.window.is_drawn) && !screen.window.has_failed
+            ## Another one begins before the end of the first.
+            WgpuMakie.play!(() -> limits!(ax, 0, 5, 0, 5), fig; duration = 0.5)
+            sleep(0.2)
+            WgpuMakie.play!(() -> limits!(ax, limits), fig; duration = 0.2)
+            @test eventually(() -> screen.window.is_drawn && screen.window.rests) && !screen.window.has_failed
+        end
+
         @testset "the next figure takes the window" begin
             window = screen.window
             next = display(Figure(size = (200, 200)))
@@ -353,6 +380,20 @@ is_red(color) = Makie.red(color) > 0.9 && Makie.green(color) < 0.1 && Makie.blue
         end
     end
     note(screen) = screen.tools.note.visible[] ? only(screen.tools.parts[:text].text[]) : ""
+
+    @testset "The bar shows as soon as the pointer comes, before anything else changes" begin
+        messages = Vector{UInt8}[]
+        fig = scatter(1:3; figure = (; size = (300, 200))).figure
+        screen = WgpuMakie.display_in_client(bytes -> push!(messages, bytes), fig; size = (300, 200), viewer = :julia)
+        @test eventually(() -> !isempty(messages))
+        do!(screen)
+        sleep(0.2)
+        count = length(messages)
+        do!(screen, moved(fig, (100, 100)))
+        @test eventually(() -> length(messages) > count)
+        close(screen)
+        @test eventually(() -> isempty(WgpuMakie.JULIA_SCREENS))
+    end
 
     @testset "The bar comes with the pointer, and no picture has it" begin
         fig = scatter(1:3; figure = (; size = (300, 200))).figure
