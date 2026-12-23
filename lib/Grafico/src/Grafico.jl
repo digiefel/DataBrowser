@@ -91,6 +91,7 @@ include("motion/morph/blend.jl")
 include("motion/morph/layout.jl")
 include("motion/morph/render.jl")
 include("motion/morph/snapshot.jl")
+include("motion/play.jl")
 include("save.jl")
 
 @setup_workload begin
@@ -132,6 +133,13 @@ include("save.jl")
         editor(fig)(Dict("cmd" => "set_visual", "layer_id" => 1, "key" => "markersize", "expr" => "12"))
         editor(fig)(Dict("cmd" => "layout_handles"))
         editor(fig)(Dict("cmd" => "seek", "to" => 0))
+        ## A timeline that plays, and a time between two plots. The edit comes from code, because Julia evaluates no text of a command here.
+        graphic(fig)[] = set_visual(ordinary, 1, :markersize, 12)
+        seek!(timeline(fig), 0)
+        playing = timeline(fig).playing = Playing(timeline(fig))
+        foreach(_ -> step!(playing), 1:2)
+        seek!(timeline(fig), 0.5)
+        seek!(timeline(fig), 1)
         EditorPanel.click_through!(plot_editor(fig))
         fig = Makie.Figure()
         axis = Makie.Axis(fig[1, 1])
@@ -141,7 +149,7 @@ include("save.jl")
         editor(fig)(Dict("cmd" => "seek", "to" => 0))
     end
     ## Julia saves what these hold with the compiled code, and that would be every figure above.
-    foreach(empty!, (AXIS_ATTRIBUTES, DRAWN_LINES, PART_NAMES))
+    foreach(empty!, (AXIS_ATTRIBUTES, DRAWN_LINES, PART_NAMES, FIGURES))
 end
 
 end
