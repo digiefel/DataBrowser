@@ -9,7 +9,7 @@ os() = [@ccall(_get_osfhandle(k::Cint)::Ptr{Cvoid}) for k in 0:2]
 kind(h) = @ccall "kernel32".GetFileType(h::Ptr{Cvoid})::UInt32
 hex(p) = string(UInt(p); base=16)
 state(t) = log(rpad(t, 16), " std ", join(hex.(std()), ' '), " fd ", join(hex.(os()), ' '), " kinds ", join(Int.(kind.(std())), ' '), " / ", join(Int.(kind.(os())), ' '), " puts ", ccall(:puts, Cint, (Cstring,), "x"))
-log("pipe ", w); state("start")
+state("start")
 state("start")
 end
 app = DataBrowser.DESKTOP_APP[] = DataBrowser.start_desktop_app()
