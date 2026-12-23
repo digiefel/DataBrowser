@@ -18,10 +18,8 @@ from a script. This page makes the computation the one way in which Core works o
 - A view is a Julia struct, with a method of `output` that returns what a window needs to draw,
   the *output* of the view. Today the output of a workspace view is already the result of a
   computation that Core keeps and computes again, as it does for `process`.
-- Every view has two addresses: `view/<id>/output`, its output, and `view/<id>/selection`, its
-  *selection*, which is whatever the view gives to other views. The selection of a tree is the ids
-  that the person picked, and the selection of a plot is the region that the person drew on it.
-  Every other field of a view is state.
+- A plot view gets a *selection*, as a tree and a table have today: the region that the person drew
+  on the plot, at the address `view/<id>/selection`.
 - A *workspace view* reads the workspace. A *data view* reads one value, such as a table, an image or
   a signal, for each of the items that a person selects; the data view `SmartView` routes each value
   to the data view that fits it.
@@ -616,7 +614,7 @@ values that it keeps by their total size in bytes. Today, it limits their number
 and their metadata, and runs its fits in the workspace, so it needs the workspace. Each view gains
 the state `mime`: with a MIME type, its `output` returns the bytes of a file instead of a figure.
 
-Its `read` does what a plot window does today. It finds the plot from the types of the items, without
+Its `output` does what a plot window does today. It finds the plot from the types of the items, without
 loading their data, calls the existing `Figure(plot, workspace, ids)`, and applies `limits`
 to the axes. Its output is `(; figure, plots, results)`: a Makie figure, or `nothing` when no plot
 takes the items; the labels of the plots that fit these items; and the result of each named line,
@@ -663,7 +661,7 @@ Its code is the first part of Grafico's `resolve(plot, input)`, which already ru
 it draws. In a check, calling this code for a plot that was already computed, and then drawing the
 plot, added no computations.
 
-A workspace view can call `results(plot, workspace[view.items])` in its `read`, and so can the
+A workspace view can call `results(plot, workspace[view.items])` in its `output`, and so can the
 function of any computation. To use a value from a fit of one item in a
 filter, a sort or another plot's color, the project calculates it in `analyze` of `register_item!`.
 The value is then metadata, which all of them can use, and both the project and the plot can use the
@@ -675,7 +673,7 @@ same curve function.
 | --- | --- | --- |
 | each value in its own section | nobody | `SmartView` |
 | one value made from several items, with or without metadata | the person or project author | a computation (section 3.1), shown in a `SmartView` |
-| several items in one drawing, with only what is on screen | view author | a workspace view, which can call the `read` of a data view |
+| several items in one drawing, with only what is on screen | view author | a workspace view, which can call the `output` of a data view |
 | a plot of items | the person or project author | `GraficoView` with `@plot`, or `MakieView` with `register_plot!` |
 
 For example, the function `together` of section 3.1 makes one table from data and metadata, where
@@ -723,14 +721,14 @@ window.
 
 ### 7.1 A mod in DBLive
 
-Core knows view types, methods of `read`, state and computations. Any client can use them, and each
+Core knows view types, methods of `output`, state and computations. Any client can use them, and each
 client has its own renderers, and a project adds its own to DBLive as mods. Today a client can also
 declare a view type that has no Julia code, as `docs/views.md` describes. The renderers that come with DBLive are
 to take the form of a mod too.
 
 Core has no mods. Its part is the Julia code: a package or script defines the struct and the method,
 and Revise loads each change. A mod connects drawing code to those Julia functions: a call of
-`view.subscribe` in JavaScript leads to the computation of `read` in Julia, and both can change while
+`view.subscribe` in JavaScript leads to the computation of `output` in Julia, and both can change while
 the workspace is open. If Core also had mods, it would need its own way to load code, beside the one
 that Julia already has.
 
@@ -941,11 +939,11 @@ These smaller variants of the proposed model were also considered:
 | Choice | Why it isn't used |
 | --- | --- |
 | `output(workspace, view; keywords...)` | The view author can't know how large the window is, so the renderer has to choose the values. Julia does not give Core the types of keywords. If a client sends `3`, an author's keyword `from::Float64` throws an error. The same value would also need both a keyword and a state field that saves it. |
-| output that Core works out at each request and does not keep, as today | Each window and each request calls `read` again, a revision says only that something changed, and the work has no priority among the other computations. |
+| output that Core works out at each request and does not keep, as today | Each window and each request calls `output` again, a revision says only that something changed, and the work has no priority among the other computations. |
 | a separate type for each request | It would hold a second list of the same fields, such as the range of the signal and the saved zoom. |
 | one supertype, with Core telling the two apart by their methods of `output` | It saves one name. But a view with only `output(data, view)` would still need fields for items and selections, and so know about items. |
 | data views that also receive metadata | Section 6.3. |
-| a function that says whether a view can show a value | A method of `read` already says so, and `AbstractDataView(data)` chooses the default. |
+| a function that says whether a view can show a value | A method of `output` already says so, and `AbstractDataView(data)` chooses the default. |
 | one copy of state for each window | A view that is shown in two windows should look the same in both. Splitting a window already copies its view, when each should have its own state. |
 | values that clients can turn into other types, as `cast` does today | Multiple dispatch gives each view a method for each type it can show. To use another value, a function makes it. |
 

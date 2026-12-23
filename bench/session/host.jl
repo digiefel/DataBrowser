@@ -120,7 +120,7 @@ for line in eachline(stdin)
         columns = sum(last, fields; init=0.0)
         live = Base.gc_live_bytes() ÷ 2^20
         ## `memory empty` also empties the cache, which tells how much its values hold.
-        kept = [workspace.stores.cache_values]
+        kept = [workspace.stores.cache]
         held, left = sum(store -> length(store.values), kept; init=0), live
         if !isempty(rest)
             for store in kept

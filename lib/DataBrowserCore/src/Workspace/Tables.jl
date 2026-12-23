@@ -686,22 +686,22 @@ end
     Stores(project, folder, cache, config)
 
 The stores chosen by `project` for each value type, whose files are in `folder`, opened lazily under a lock.
-`stores[T]` returns the store for values of type `T`, the cache of the workspace, `cache_values`, when
+`stores[T]` returns the store for values of type `T`, the cache of the workspace, `cache`, when
 the project chooses none (see [`Consumers.jl`](Consumers.md)), or `nothing` when values of `T` are
 made each time something takes them; `close(stores)` closes all opened stores.
 """
 struct Stores
     project::AbstractProject
     folder::String
-    cache::WorkspaceCache
+    cache_files::WorkspaceCache
     by_type::IdDict{Type,Union{Nothing,AbstractStore}}
-    cache_values::MemoryCache
+    cache::MemoryCache
     lock::ReentrantLock
     ## For the write limits of each `DuckDBStore` that opens.
     config::ProjectConfig
 end
-Stores(project::AbstractProject, folder::String, cache::WorkspaceCache, config::ProjectConfig) =
-    Stores(project, folder, cache, IdDict{Type,Union{Nothing,AbstractStore}}(), MemoryCache(), ReentrantLock(), config)
+Stores(project::AbstractProject, folder::String, cache_files::WorkspaceCache, config::ProjectConfig) =
+    Stores(project, folder, cache_files, IdDict{Type,Union{Nothing,AbstractStore}}(), MemoryCache(), ReentrantLock(), config)
 
 # ## The bookkeeper and the workers
 

@@ -727,7 +727,7 @@ function describe_view!(workspace::Workspace, type::AbstractString, kind::Symbol
     existing, kept = @lock views.lock begin
         views.described[described.type] = described
         views.descriptions += 1
-        views.revisions["viewtypes"] = Int(Base.get_world_counter()) + views.descriptions
+        views.revisions["viewtypes"] = viewtypes_revision(views)
         [x for (x, view) in views.views if view isa ClientView && view.type == described.type],
         [x => entry for (x, entry) in views.lost if get(get(entry, "view", Dict()), "described", nothing) == described.type]
     end
@@ -1019,6 +1019,10 @@ end
 # bookkeeper, which sees the lower count.
 done_task!(views::Views) = (@atomic views.tasks -= 1; notify(views.event); nothing)
 
+# The revision of the address `viewtypes`. A view type that a package or a script defines adds a
+# method of `kind`, and a description of a client's view type adds to `views.descriptions`.
+viewtypes_revision(views::Views)::Int = Int(Base.get_world_counter()) + views.descriptions
+
 # Give a new revision to each input that moved, to the output of each view that follows it, and to
 # the addresses that follow the whole workspace. Return whether a value that an input follows got a
 # new revision, so that the next pass gives that input its own. The caller holds the lock of the views.
@@ -1026,8 +1030,7 @@ function raise_revisions!(views::Views, workspace::Workspace, inputs, moved::Set
     for address in ("status", "types", "errors", "inbox", "failed", "tags", "metadata", "grouptypes")
         views.revisions[address] = generation(workspace)
     end
-    ## A view type that a package or a script defines is a new method of `kind`.
-    views.revisions["viewtypes"] = Int(Base.get_world_counter()) + views.descriptions
+    views.revisions["viewtypes"] = viewtypes_revision(views)
     ## A command that a project adds or edits comes with a new method too.
     views.revisions["commands"] = Int(Base.get_world_counter())
     for (address, input, _) in inputs.declared
@@ -1592,7 +1595,7 @@ function read_address(workspace::Workspace, ::Val{:status}; columns=nothing, ask
         version.counts.sources, version.counts.read, version.counts.items, completed, total,
         errors=length(version.errors), workers=length(workspace.workers),
         working=count(worker -> (@atomic worker.started) != 0, workspace.workers), heap=Base.gc_live_bytes(),
-        cache=workspace.stores.cache_values.bytes[])); asked...)
+        cache=workspace.stores.cache.bytes[])); asked...)
 end
 
 function read_address(workspace::Workspace, ::Val{:types}; range=nothing, columns=nothing, _...)

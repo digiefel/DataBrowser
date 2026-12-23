@@ -209,11 +209,10 @@ end
 @testitem "a DuckDB store writes the changes of one key in their order" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
-        # With a small memory limit, a value of 1 MiB fills the queue of the store, so its write
+        # With a small write limit, a value of 1 MiB fills the queue of the store, so its write
         # starts at once, and the delete and the next write of its key come in later writes.
-        limit = DataBrowserCache.CACHE_MEMORY_LIMIT_MIB[]
-        set_cache_memory_limit!(8)
-        store = try DuckDBStore(path) finally set_cache_memory_limit!(limit) end
+        store = DuckDBStore(path)
+        DataBrowserCache.set_write_limits!(store, DataBrowserCache.WriteLimits(bytes=512 * 2^10))
         text(c) = string(c)^(2^20)
         for key in 1:3
             write(store, key, TextItem("first", text('a'), Dict()))

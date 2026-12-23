@@ -925,7 +925,7 @@ Start a task that drops values from the cache of `workspace` when it holds more 
 `cache_memory_limit` of its [`ProjectConfig`](@ref), until it holds three quarters of it.
 """
 function relieve_memory!(workspace::Workspace)::Nothing
-    cache, limit = workspace.stores.cache_values, @atomic workspace.cache_limit
+    cache, limit = workspace.stores.cache, @atomic workspace.cache_limit
     cache.bytes[] > limit && !(@atomic workspace.dropping) || return nothing
     seconds = IdDict{Type,Float64}(T => total / jobs for (T, (total, jobs)) in workspace.computed)
     ## The bookkeeper alone changes the tables, so it lists the needed values before the task starts.
@@ -1428,8 +1428,8 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     ## The values of a job that failed, or whose computation left, belong to no computation.
     if (failed(done) || catalog.state[c] == REMOVED) && job.kind != DESCRIBE && !done.same
         foreach(outs) do out
-            workspace.stores[typeof(out.value)] === workspace.stores.cache_values &&
-                delete!(workspace.stores.cache_values, typeof(out.value), value_revision(out.id, job.revision))
+            workspace.stores[typeof(out.value)] === workspace.stores.cache &&
+                delete!(workspace.stores.cache, typeof(out.value), value_revision(out.id, job.revision))
         end
     end
     if catalog.state[c] == REMOVED
@@ -1482,7 +1482,7 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
     ## A source item that was read leaves the cache when its source has a method that gives it
     ## again: only another run of the read needs it. Any other source item stays.
     reported = job.kind == READ ? job.arguments[3] : nothing
-    if reported isa Reported && workspace.stores[reported.type] === workspace.stores.cache_values &&
+    if reported isa Reported && workspace.stores[reported.type] === workspace.stores.cache &&
             any(opened -> opened.source === reported.source && opened.gives_again, workspace.sources)
         forget!(workspace, reported.type, reported.at)
     end

@@ -239,8 +239,8 @@ illustrates that style (the newer group, recipe, and tab signatures remain subje
 plans):
 
 ```julia
-config    = ProjectConfig(sources=[DirectorySource("data")])
-project   = define_project("ruo2.toml"; config)
+sources   = [DirectorySource("data")]
+project   = define_project("ruo2"; sources)
 workspace = open_workspace(project)           # one live opening
 
 ids   = query(workspace, "SELECT id FROM items WHERE polarity = 'up'").id

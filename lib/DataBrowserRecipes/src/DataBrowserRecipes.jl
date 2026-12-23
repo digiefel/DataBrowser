@@ -22,7 +22,6 @@ using DataBrowserAPI:
     AbstractDataSourceItem,
     AbstractGroup,
     AbstractProject,
-    SourceGroup,
     @timed_dbg
 import DataBrowserAPI:
     id,
