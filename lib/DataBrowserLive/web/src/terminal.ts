@@ -26,7 +26,7 @@
 
 import { onPixels } from '../../../WgpuMakie/web/pixels.js'
 import './terminal.css'
-import { keyName, keys } from './commands'
+import { bound } from './commands'
 import { BOLD, Emulator, FAINT, INVERSE, INVISIBLE, ITALIC, load, STRIKETHROUGH, UNDERLINE } from './ghostty'
 import { renderer } from './renderer'
 import { whole } from './runtime'
@@ -81,7 +81,7 @@ export default renderer('terminal', async (el, rt, view) => {
     if (state === 'running' && emulator) for (const text of early.splice(0)) send(text())
   }
   input.addEventListener('keydown', event => {
-    if ((keys.has(keyName(event)) && (event.altKey || !event.ctrlKey)) || event.metaKey) return
+    if ((event.altKey && bound(event)) || event.metaKey) return
     // A key that starts or continues a letter of several keys, such as ´ before e, or a word of an
     // input method, gives its text to the field. Safari marks the last one only by its code, 229.
     if (event.isComposing || event.key === 'Dead' || event.keyCode === 229) return
@@ -328,9 +328,9 @@ export default renderer('terminal', async (el, rt, view) => {
     emulator?.free()
   })
 
-  // The keys go to the process, except the keys of the commands of the shell and the keys of
-  // the system, such as the one that pastes. Ctrl with a key and without Alt goes to the process,
-  // as Ctrl+C and Ctrl+Z, also where Ctrl+Z undoes a change of the windows.
+  // The keys go to the process, except the keys with Alt that run a command of the shell and the
+  // keys with Cmd, which the system takes too, such as the one that pastes. A key without Alt goes
+  // to the process, as Ctrl+C and F1, also where it runs a command in the other windows.
   const send = (text: string) => {
     if (!text) return
     if (emulator.scrolled().back) emulator.scroll('bottom')
