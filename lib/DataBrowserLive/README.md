@@ -261,13 +261,18 @@ From `lib/DataBrowserLive`:
 ```bash
 npm --prefix web test                             # the shell, the renderers and the mods
 node web/test/check-terminal.mjs pictures         # the terminal alone, with pictures in the folder `pictures`
+PICTURES=pictures node web/test/check-tree.mjs sort    # the steps of the tree whose name contains "sort", with a picture of each that fails
 julia --project=test -e 'using Pkg; Pkg.instantiate()'    # once
 julia --project=test test/runtests.jl                     # the desktop app; under xvfb-run on Linux without a display
 ```
 
 The checks start the Julia host `web/test/host.jl` on a temporary folder. `npm test` checks
 the types, then drives the web client in headless Chromium. `web/test/check-host.mjs` checks the shell, the
-tree, the table, the plot and the value, `web/test/check-mods.mjs` checks a mod of each form and how
+tree, the table, the plot and the value. Three checks press the keys and the mouse of each action, on the
+host `web/test/features.jl`: `web/test/check-windows.mjs` for the commands of the windows,
+`web/test/check-tree.mjs` for the tree, the metadata table and the status, and `web/test/check-data.mjs` for the
+data views, the plots, the plot editor and the REPL. A step that fails there does not stop the later ones.
+`web/test/check-mods.mjs` checks a mod of each form and how
 it loads again when its file changes, and `web/test/check-terminal.mjs` checks the terminal against
 the desktop app DataBrowserLive, which `web/test/desktop.mjs` starts without a window: typing, a new size,
 50 MB of output and a web client that loads again.

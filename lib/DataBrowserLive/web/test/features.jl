@@ -1,0 +1,74 @@
+# The Julia host of the checks of single features: it serves a workspace with values of many types,
+# and opens no window.
+#
+#     julia --project=examples --threads=auto -i lib/DataBrowserLive/web/test/features.jl FOLDER
+#
+# FOLDER is the folder of the project. The source items are files that this script writes below it:
+# runs in two folders, `north` and `south`, one file that cannot be read, and a value of each other
+# type in `values`.
+using DataBrowser
+# The functions that a client of the workspace calls, beside those of a project script.
+using DataBrowser: wait_workspace_idle!, Selection, visualize!, TreeView, MetadataTable, MakieView, SmartView, serve, tag!, Tag
+using DataFrames: DataFrame
+using Makie
+
+folder = only(ARGS)
+# The project keeps its views in `databrowser.toml`, in the folder of the active Julia environment.
+Base.set_active_project(joinpath(folder, "Project.toml"))
+
+files = mkpath(joinpath(folder, "files"))
+for (place, pulse) in [("north", 1), ("north", 2), ("north", 10), ("south", 3), ("south", 4)]
+    write(joinpath(mkpath(joinpath(files, place)), "run $pulse.run"), "$pulse")
+end
+write(joinpath(files, "south", "broken.run"), "no number")
+mkpath(joinpath(files, "values"))
+foreach(name -> touch(joinpath(files, "values", "$name.value")), ["image", "text", "settings", "number", "page", "bytes"])
+
+struct Page end
+Base.show(io::IO, ::MIME"text/html", ::Page) = print(io, "<h1>A page</h1>")
+
+value(name) =
+    name == "image" ? [Float64(x + y) for y in 1:20, x in 1:30] :
+    name == "text" ? join(("line $i" for i in 1:5000), '\n') :
+    name == "settings" ? (gain=2, inside=(offset=0.5, steps=collect(1:4))) :
+    name == "number" ? 42 :
+    name == "page" ? Page() : UInt8[0x00:0x1f;]
+
+project = define_project("Features"; sources=[files])
+project.values = joinpath(folder, "values.duckdb")
+register_item!(project, :run;
+    detect=file -> endswith(file.filename, ".run"),
+    read=function (file)
+        pulse = parse(Int, read(file.filepath, String))
+        time = 0.0:0.1:1.0
+        return (data=DataFrame(time=time, signal=pulse .* time), metadata=(pulse=pulse, operator=isodd(pulse) ? "Ada" : "Bo"))
+    end,
+    label=(data, metadata) -> "run $(metadata[:pulse])",
+)
+register_item!(project, :value;
+    detect=file -> endswith(file.filename, ".value"),
+    read=file -> value(first(splitext(file.filename))),
+    label=(data, metadata) -> first(splitext(metadata[:filename])),
+)
+register_plot!(project, :run; label="Signal",
+    setup=(data, metadata) -> Figure(),
+    draw=function (data, metadata, figure)
+        axis = Axis(figure[1, 1]; xlabel="Time", ylabel="Signal")
+        foreach(d -> lines!(axis, d.time, d.signal), data)
+    end)
+
+workspace = open_workspace(project; cache=false)
+wait_workspace_idle!(workspace)
+tag!(workspace, Tag("check"; color="#d62728"))
+tag!(workspace, "files/north/run 2.run", "check")
+visualize!(workspace, TreeView(; selection=Selection(["files/north/run 1.run"])); id="tree")
+visualize!(workspace, MetadataTable(; items="view/tree/selection"); id="table")
+visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
+visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
+
+server = serve(workspace)
+# The checks read the address of the runtime interface from this line.
+println("Runtime interface at ", DataBrowser.address(server))
+while !isinteractive()
+    sleep(1)
+end
