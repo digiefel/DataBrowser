@@ -131,9 +131,9 @@ function describe!(description::Description, figure::Union{Makie.Figure, Makie.F
     end
     return describe_scenes!(description, root)
 end
-function describe!(description::Description, root::Scene)
+function describe!(description::Description, root::Scene; over = ())
     find_names!(() -> merge!(description.names, part_names(root)), description, root)
-    return describe_scenes!(description, root)
+    return describe_scenes!(description, root, over)
 end
 
 # Call `find!` if a part of the figure has no name yet.
@@ -150,11 +150,15 @@ function find_names!(find!, description::Description, root::Scene)
     return
 end
 
-function describe_scenes!(description::Description, root::Scene)
+# Parts of the viewer can lie `over` the figure, such as the tools. `scene_over` gives the scene of each.
+function describe_scenes!(description::Description, root::Scene, over = ())
     batch = empty!(description.batch)
     empty!(description.new_arrays)
     scenes, plots = UInt32[], Set{UInt64}()
-    @lock FIGURE_LOCK put_scenes!(description, root, 0, scenes, plots)
+    @lock FIGURE_LOCK begin
+        put_scenes!(description, root, 0, scenes, plots)
+        foreach(part -> put_scenes!(description, scene_over(part, root, !isempty(batch)), 0, scenes, plots), over)
+    end
     remove_missing!(description, scenes, plots)
     put_array!(description, OUTLINES, all_outlines(description))
     put_if_new!(description, UInt32(0)) do

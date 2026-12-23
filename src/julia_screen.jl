@@ -21,8 +21,12 @@
 A Makie screen that draws with the viewer written in Julia, for `WgpuMakie.activate!(viewer = :julia)`. It draws figures
 in a window, in a web page ([`display_in_client`](@ref)) and into pictures.
 
-TODO: It lacks what the program in Rust adds to Makie: the toolbar, the plot editor, tooltips and the selection by a
-rectangle.
+While the pointer is over a figure, a bar in its corner has tools to zoom, to select points and to read their values: see
+[`Tools`](@ref). The user can also drag the legends and plots of a figure to another place: see [`Move`](@ref).
+In a figure of Grafico, the plus button of the bar adds text and shapes.
+
+The plot editor in a panel of the window is only in the viewer in Rust. Here, a button of the bar opens Grafico's own editor. Only the
+viewer in Rust saves SVG files too.
 """
 mutable struct JuliaScreen <: Makie.MakieScreen
     config::ScreenConfig
@@ -49,11 +53,19 @@ mutable struct JuliaScreen <: Makie.MakieScreen
     updated::Observable{Nothing}
     # What Grafico's panel of the plot editor asks of a window.
     services::NamedTuple
+    # The tools over the figure, once the user has moved the pointer there.
+    tools::Union{Nothing, Tools}
+    # How many pictures the window draws in a second, if the user wants to see it.
+    rate::Union{Nothing, FrameRate}
+    # The elevation and the azimuth of each 3D axis before the user turned it.
+    views::IdDict{Makie.Axis3, NTuple{2, Float64}}
+    # The Cmd keys that the user holds during a click, while Makie takes them for Ctrl.
+    cmd::Vector{Makie.Keyboard.Button}
 end
 
 function make_screen(::Val{:julia}, scene, config; shares_window)
     updated = Observable(nothing)
-    return JuliaScreen(config, scene, nothing, Description(), nothing, nothing, nothing, nothing, 0.0, time_ns(), time_ns(), true, Base.Event(), shares_window, updated, window_services(updated))
+    return JuliaScreen(config, scene, nothing, Description(), nothing, nothing, nothing, nothing, 0.0, time_ns(), time_ns(), true, Base.Event(), shares_window, updated, window_services(updated), nothing, nothing, IdDict{Makie.Axis3, NTuple{2, Float64}}(), Makie.Keyboard.Button[])
 end
 
 Base.show(io::IO, screen::JuliaScreen) = print(io, "WgpuMakie.JuliaScreen(", isopen(screen) ? "open" : "closed", ")")
@@ -112,6 +124,20 @@ function Base.display(screen::JuliaScreen, scene::Scene; figure = nothing, unuse
     return screen
 end
 
+# Makie's own methods leave out the figure, so its editor and the setting `scroll` would not work.
+function Base.display(screen::Union{Screen, JuliaScreen}, figure::Makie.FigureLike; update = true, unused...)
+    update && Makie.update_state_before_display!(figure)
+    return display(screen, Makie.get_scene(figure); figure = Makie.get_figure(figure), unused...)
+end
+function Makie.colorbuffer(screen::JuliaScreen, format::Makie.ImageStorageFormat; settings...)
+    picture = Makie.colorbuffer(screen; settings...)
+    return format == Makie.GLNative ? Makie.jl_to_gl_format(picture) : picture
+end
+
+function Makie.backend_show(::JuliaScreen, ::IO, ::MIME"image/svg+xml", ::Scene, figure = nothing)
+    return error("The viewer in Julia saves no SVG files. Save the figure as a PNG, or as an SVG with `WgpuMakie.activate!(viewer = :rust)` or with CairoMakie.")
+end
+
 function attach!(screen::JuliaScreen, scene::Scene, figure)
     ## `save` passes on what the user gave it, for example the result of `scatter(…)`, which contains the figure.
     figure = something(Makie.get_figure(figure), screen.figure, Some(Makie.get_figure(scene)))
@@ -119,6 +145,7 @@ function attach!(screen::JuliaScreen, scene::Scene, figure)
         start_drawing!(screen)
     end
     screen.scene, screen.figure = scene, figure
+    screen.config.fps && isnothing(screen.rate) && (screen.rate = FrameRate(size(scene)))
     screen.open = true
     set_scroll!(screen)
     return
@@ -178,7 +205,9 @@ function Base.empty!(screen::JuliaScreen)
         isnothing(screen.unseen) || empty!(screen.unseen)
         screen.drawing = screen.unseen = nothing
         forget!(screen.description)
-        screen.scene = screen.figure = nothing
+        unfollow!(screen.tools)
+        screen.scene = screen.figure = screen.tools = screen.rate = nothing
+        empty!(screen.views)
     end
     return
 end
@@ -251,6 +280,14 @@ function show_changes!(screen::JuliaScreen)
     end
     time() < screen.next_try && return
     try
+        isnothing(screen.tools) || update_tools!(screen.tools, screen)
+    catch error
+        @error "The tools over the figure failed" exception = (error, catch_backtrace())
+        unfollow!(screen.tools)
+        screen.tools = nothing
+    end
+    isnothing(screen.rate) || (screen.rate.is_next[] = true)
+    try
         tell_library!(screen)
     catch error
         @error "Failed to describe the figure" exception = (error, catch_backtrace())
@@ -277,11 +314,14 @@ function lay_out!(screen::JuliaScreen)
     return
 end
 
+# What the viewer draws over the figure.
+over(screen::JuliaScreen) = filter(!isnothing, (screen.tools, screen.rate))
+
 # Tell the library what changed in the figure. The library's thread then draws it.
 function tell_library!(screen::JuliaScreen)
     try
         batch = screen.description.batch
-        describe!(screen.description, screen.scene)
+        describe!(screen.description, screen.scene; over = over(screen))
         isempty(batch) && return
         Desktop.tell!(screen.drawing, batch.bytes, screen.description.new_arrays; last = batch.used)
         empty!(screen.description.new_arrays)
@@ -290,8 +330,7 @@ function tell_library!(screen::JuliaScreen)
         start_drawing!(screen)
         rethrow()
     end
-    isnothing(screen.window) && return
-    wake(screen.window)
+    isnothing(screen.window) || wake(screen.window)
     notify(screen.updated)
     return
 end
@@ -299,7 +338,13 @@ end
 # ## What the user does
 
 function take_events!(screen::JuliaScreen)
-    foreach(event -> take_event!(screen, Makie.events(screen.scene), event), Desktop.events!(screen.window))
+    for event in Desktop.events!(screen.window)
+        if isnothing(screen.tools) && screen.config.toolbar && event isa Desktop.Moved
+            screen.tools = Tools(screen)
+        end
+        (!isnothing(screen.tools) && use!(screen.tools, screen, event)) && continue
+        take_event!(screen, Makie.events(screen.scene), event)
+    end
     return
 end
 
@@ -316,9 +361,39 @@ function take_event!(screen, events, event::Desktop.Moved)
 end
 # Makie numbers the buttons of the mouse and the keys as GLFW does.
 function take_event!(screen, events, event::Desktop.ButtonPressed)
+    is_left = event.button == Int(Makie.Mouse.left)
+    is_left && event.pressed && remember_views!(screen)
+    ## Makie resets an axis at a click with Ctrl, which on macOS is a click with the right button. So during a
+    ## click with Cmd, Makie hears of Ctrl instead.
+    cmd = is_left && event.pressed ? filter(in(events.keyboardstate), [Keyboard.left_super, Keyboard.right_super]) : Keyboard.Button[]
+    if !isempty(cmd) && !(Keyboard.left_control in events.keyboardstate)
+        screen.cmd = cmd
+        foreach(key -> press!(events, key, Keyboard.release), cmd)
+        press!(events, Keyboard.left_control, Keyboard.press)
+    end
+    ## Makie resets the zoom of a 3D axis, and leaves how the user turned it. This turns it back.
+    is_reset = is_left && event.pressed && !isempty(intersect((Keyboard.left_control, Keyboard.right_control), events.keyboardstate))
+    is_reset && turn_back!(screen, events.mouseposition[])
     events.mousebutton[] = Makie.MouseButtonEvent(Makie.Mouse.Button(event.button), event.pressed ? Makie.Mouse.press : Makie.Mouse.release)
+    if is_left && !event.pressed && !isempty(screen.cmd)
+        press!(events, Keyboard.left_control, Keyboard.release)
+        foreach(key -> press!(events, key, Keyboard.press), screen.cmd)
+        screen.cmd = Keyboard.Button[]
+    end
     return
 end
+
+# The user turns a 3D axis with the left button. So before the first press, each axis is as the code left it.
+axes_3d(screen) = isnothing(screen.figure) ? Makie.Axis3[] : filter(block -> block isa Makie.Axis3, screen.figure.content)
+remember_views!(screen) = foreach(axis -> get!(() -> (axis.elevation[], axis.azimuth[]), screen.views, axis), axes_3d(screen))
+function turn_back!(screen, place)
+    for axis in axes_3d(screen)
+        place in Rect2f(place_of(axis.scene)[2]...) || continue
+        axis.elevation[], axis.azimuth[] = screen.views[axis]
+    end
+    return
+end
+
 take_event!(screen, events, event::Desktop.KeyPressed) = press!(events, Makie.Keyboard.Button(event.key), Makie.Keyboard.Action(Int(event.action)))
 press!(events, key, action) = (events.keyboardbutton[] = Makie.KeyEvent(key, action); nothing)
 take_event!(screen, events, event::Desktop.Typed) = (events.unicode_input[] = event.character; nothing)
@@ -368,8 +443,11 @@ function Makie.colorbuffer(screen::JuliaScreen; update = true, px_per_unit = not
             picture = screen.picture = Desktop.Picture(Desktop.device(), width, height; is_bgra)
         end
         isnothing(screen.drawing) && start_drawing!(screen)
-        tell_library!(screen)
-        Desktop.draw!(screen.drawing, picture, px)
+        ## The window can show one picture without the tools, too.
+        show_alone(over(screen)) do
+            tell_library!(screen)
+            Desktop.draw!(screen.drawing, picture, px)
+        end
         colors = reinterpret(Colors.RGBA{FixedPointNumbers.N0f8}, Desktop.pixels(picture))
         return Colors.RGB{FixedPointNumbers.N0f8}.(permutedims(colors))
     end
@@ -399,7 +477,12 @@ function pieces_near(screen::JuliaScreen, xy, range)
         end
         plots = Dict(known.number => known.plot for known in values(screen.description.plots) if known.shows)
         for (number, piece) in sort!(collect(keys(distances)); by = number -> (distances[number], number))
-            push!(pieces, (plots[number], Int(piece) + 1))
+            plot = get(plots, number, nothing)
+            isnothing(plot) && continue
+            ## The tools are over the figure, and no part of it.
+            root = Makie.root(Makie.parent_scene(plot))
+            any(part -> part.scene === root, over(screen)) && continue
+            push!(pieces, (plot, Int(piece) + 1))
         end
     end
     return pieces
