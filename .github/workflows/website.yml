@@ -1,0 +1,70 @@
+# Publish the website of DataBrowser and the page of the benchmark with GitHub Pages:
+#
+#     website/           ──┬─▶ https://digiefel.github.io/DataBrowser/
+#     viewer of WgpuMakie ─┘
+#     notes of all runs  ────▶ https://digiefel.github.io/DataBrowser/benchmarks/
+#
+# A deployment replaces the whole site, so each run publishes both. The website is the one on `main`.
+# `bench/timeline.jl` builds the page of the benchmark from the git notes that the workflow `test`
+# saves, on every branch, so this workflow also runs each time `test` has finished.
+name: website
+
+on:
+  push:
+    branches: [main]
+    paths: [website/**, bench/timeline.*, .github/workflows/website.yml]
+  workflow_run:
+    workflows: [test]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  # `deploy-pages` finds the page that `upload-pages-artifact` gave through the API of the run.
+  actions: read
+
+# GitHub Pages refuses a deployment while another one is in progress.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          # The page of the benchmark lists the commits of every branch.
+          fetch-depth: 0
+      - run: git fetch origin 'refs/notes/*:refs/notes/*'
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: "1.13"
+      - run: |
+          sh website/viewer.sh
+          julia --startup-file=no bench/timeline.jl
+          mkdir website/benchmarks
+          cp bench/results/timeline.html website/benchmarks/index.html
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: website
+      # GitHub can take a few seconds to list a new artifact, and `deploy-pages` fails if it finds none.
+      - name: Wait until GitHub lists the page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" \
+              --jq '.artifacts[].name' | grep -qx github-pages && exit 0
+            sleep 5
+          done
+          echo "GitHub did not list the artifact github-pages within a minute" >&2
+          exit 1
+      - id: deploy
+        uses: actions/deploy-pages@v5

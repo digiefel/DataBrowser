@@ -158,6 +158,26 @@ Only the repository of WgpuMakie builds its released viewers, which people who i
 `add` get. So after a change to its Rust code, their plots can fail until WgpuMakie has a new release and
 `lib/WgpuMakie/Artifacts.toml` names it.
 
+## The websites
+
+DataBrowser, Grafico and WgpuMakie each have a website. Its files are in the folder `website` of the
+package's own repository: plain HTML, CSS and JavaScript, so to change the page you edit a file and reload.
+To see the page on your computer, start a local web server:
+
+```bash
+sh website/viewer.sh   # once, to download the viewer that draws the live figure; Grafico needs none
+python3 -m http.server --directory website
+```
+
+When a change to this folder reaches `main`, the workflow `website.yml` of the repository publishes the
+page with GitHub Pages:
+
+| Repository | Address of the website | Also at this address |
+| --- | --- | --- |
+| DataBrowser | https://digiefel.github.io/DataBrowser/ | `benchmarks/`, the results of every benchmark run |
+| Grafico | https://digiefel.github.io/Grafico/ | `dev/`, the documentation |
+| WgpuMakie | https://digiefel.github.io/WgpuMakie/ | |
+
 ## Environments
 
 The packages of DataBrowser in `lib` and the benchmark in `bench` share one environment, a Julia

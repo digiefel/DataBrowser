@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<!-- The home page of DataBrowser. Each section has one of three forms, set by its class: `wide` is text above a picture,
+     `beside` is text next to a picture, and `narrow` is a column of text or code. So a section can be added, moved or taken out
+     without a change elsewhere. The views at the top are in views.js, and their layouts in planets.js.
+     To see the page on your computer, download the viewer of the live figure once, and start a web server:
+       sh website/viewer.sh
+       python3 -m http.server --directory website -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DataBrowser</title>
+<meta name="description" content="An app for scientific data exploration, written in Julia. Look through your data in tables and plots, and analyse it with your own code.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta property="og:title" content="DataBrowser">
+<meta property="og:description" content="An app for scientific data exploration, written in Julia. Look through your data in tables and plots, and analyse it with your own code.">
+<meta property="og:image" content="https://digiefel.github.io/DataBrowser/figs/share.jpg">
+<meta property="og:url" content="https://digiefel.github.io/DataBrowser/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23f3f4f6' d='M0 0h32v32H0z'/%3E%3Cpath fill='%23d9dce2' d='M13 0h2v32h-2zM15 17h17v2H15z'/%3E%3Cpath fill='%232563eb' d='M9 13h10v10H9z'/%3E%3C/svg%3E">
+<script>
+// data-look is the theme of the page, light or dark: the one that the reader chose, or else the one of their system.
+{ const root = document.documentElement, night = matchMedia('(prefers-color-scheme: dark)')
+  let chosen; try { chosen = localStorage.getItem('look') } catch {}
+  const follow = () => { root.dataset.look = night.matches ? 'dark' : 'light' }
+  if (chosen) root.dataset.look = chosen; else { follow(); night.addEventListener('change', follow) } }
+</script>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<main>
+  <div class="hero" id="planets">
+    <div class="intro"><h1>DataBrowser</h1>
+      <p class="lead">DataBrowser is an app for scientific data exploration, written in Julia. <span class="more">Look through your data in tables and plots, and analyse it with your own code.</span></p>
+      <div class="buttons"><a class="button" href="#install">Install</a><a class="button quiet" href="https://github.com/digiefel/DataBrowser/tree/main/docs">Documentation</a></div></div>
+    <div class="stage"><canvas aria-hidden="true"></canvas></div>
+    <div class="status"><span></span><small>Drawn by <a href="https://digiefel.github.io/WgpuMakie/">WgpuMakie</a></small></div>
+  </div>
+  <div class="rest">
+  <div class="sheet">
+
+  <section class="wide">
+    <div class="two"><h2>Look through your data</h2>
+      <p>All your data, from any number of sources, appears in the views you prefer. Sort, filter or group it by any value, and compare what you select in one plot.</p></div>
+    <div class="view" id="examples"><header class="tabs" role="group" aria-label="Examples"></header><p></p><div></div></div>
+  </section>
+
+  <section class="wide">
+    <div class="two"><h2>Analyse it with your own code</h2>
+      <p>DataBrowser runs your functions in parallel, starting with the data you are looking at, and updates the results whenever the code changes, thanks to <a href="https://timholy.github.io/Revise.jl/stable/">Revise</a>.</p></div>
+    <div class="fit"><div class="loop" id="script">
+      <div class="pane"><header><b>Stars</b></header><div class="mini list names" role="listbox" tabindex="0" aria-label="Stars"></div></div>
+      <div class="pane"><header><b>planets.jl</b></header>
+<pre data-code="julia" data-numbers="5">function remove_slow_changes(data)
+    days = <span class="step"><button type="button" aria-label="Fewer days">−</button><output>1.0</output><button type="button" aria-label="More days">+</button></span>
+    slow = map(data.time) do t
+        median(data.brightness[abs.(data.time .- t) .&lt; days / 2])
+    end
+    return transform(data, :brightness =&gt; (b -&gt; b ./ slow) =&gt; :flat)
+end
+
+function fold(data)
+    period = <span class="step"><button type="button" aria-label="Shorter period">−</button><output>1.93</output><button type="button" aria-label="Longer period">+</button></span>
+    return transform(data,
+        :time =&gt; (t -&gt; mod.(t ./ period, 1)) =&gt; :phase)
+end
+
+register_item!(project, :star; eager = true,
+    detect  = file -&gt; endswith(file.filename, ".csv"),
+    read    = file -&gt; DataFrame(CSV.File(file.filepath)),
+    process = (data, metadata) -&gt; fold(remove_slow_changes(data)),
+)</pre></div>
+      <div class="pane"><header><b>Star 04</b></header><canvas role="img" aria-label="The brightness of the selected star over 27 days, before and after the function removed the slow changes"></canvas></div>
+      <div class="pane"><header><b>One orbit</b></header><canvas role="img" aria-label="The brightness of the selected star, with all orbits of its planet on top of each other"></canvas></div>
+    </div></div>
+  </section>
+
+  <section class="beside flip">
+    <div class="text"><h2>Work seamlessly between the REPL and the app</h2>
+      <p>The REPL stays free while the app is open. Select data or open a plot from the REPL, and it appears in the app. Select any data in the app, and the REPL is notified about it. Scripts and coding agents can control the app too, under your supervision, with instant feedback.</p></div>
+    <div class="fit"><div class="panes" id="prompt">
+      <div class="pane"><header><b>REPL</b></header>
+<pre data-code="julia"><b>julia&gt;</b> using DataBrowser.DataBrowserCore: views, select!
+
+<b>julia&gt;</b> <span class="typed">large = query(workspace, "SELECT id FROM items WHERE radius &gt; 0.1").id</span>
+<span class="result">4-element Vector{String}:
+ "stars/Star 01.csv"
+ "stars/Star 10.csv"
+ "stars/Star 06.csv"
+ "stars/Star 04.csv"</span>
+
+<b>julia&gt;</b> <span class="typed">select!(views(workspace)["Stars"], large)</span></pre></div>
+      <div class="pair"><div class="pane"><header><b>Stars</b></header><div class="mini list names"></div></div>
+      <div class="pane"><header><b>One orbit</b></header><canvas role="img" aria-label="The brightness of the four selected stars over one orbit of their planets"></canvas></div></div>
+    </div></div>
+  </section>
+
+  <section class="wide">
+    <div class="two"><h2>Build plots in code or in the editor</h2>
+      <p>Change a plot in the editor, and DataBrowser edits its definition, thanks to <a href="https://digiefel.github.io/Grafico/">Grafico</a> and <a href="https://makie.org/">Makie</a>. Change the code, and the plot follows.</p></div>
+    <div class="fit"><div class="panes" id="editor">
+      <div class="view"><img loading="lazy" src="figs/editor-layers.webp" width="2160" height="1380" alt="The plot editor beside a plot of two signals over time"></div>
+      <div class="pane"><header><b>plots/signals.jl</b></header>
+<pre data-code="julia"># The plot editor of DataBrowser writes this file after each edit.
+@plot mapping(:data.time =&gt; "Time (s)", :data.signal =&gt; "Signal (V)"; color = binned(:sample) =&gt; "Sample") begin
+    visual(Scatter; markersize = 9)
+    visual(Lines; linewidth = 2)
+    Scales(color = [:darkorange, :steelblue])
+    Theme(Legend = (; position = :top))
+end</pre></div>
+    </div></div>
+  </section>
+
+  <section class="wide">
+    <div class="two"><h2>Tables, images, plots, and your own viewers</h2>
+      <p>To show data in your own way, write a viewer with Makie or HTML/JS, or seamlessly mix HTML and arbitrary Julia. Or have an agent write it for you. Views connect to each other, so what you select in one shows in the next.</p></div>
+    <div class="fit"><div class="grid" id="views">
+      <div class="pane stars"><header><b>Stars</b></header><div class="mini list names" role="listbox" tabindex="0" aria-label="Stars"></div></div>
+      <div class="pane days"><header><b></b></header><div class="brushed"><canvas role="img" aria-label="The brightness of the selected star over 27 days"></canvas><div class="brush" role="slider" tabindex="0" aria-label="Selected days" aria-valuemin="0" aria-valuemax="27"></div></div></div>
+      <div class="pane part"><header><b>Selected days</b></header><canvas role="img" aria-label="The brightness of the selected star over the selected days"></canvas></div>
+      <div class="pane script"><header><b>planets.jl</b></header>
+<pre data-code="julia" data-numbers="25">    analyze = function (data, metadata)
+        period = find_period(data.time, data.flat)
+        middle = abs.(data.phase .- 0.5) .&lt; 0.005
+        hidden = 1 - median(data.flat[middle])
+        return (; period, radius = sqrt(max(hidden, 0)))
+    end,</pre></div>
+      <div class="pane camera"><header><b></b></header><canvas role="img" aria-label="A picture of the selected star, taken by a telescope"></canvas></div>
+      <div class="pane rows"><header><b>Table</b></header><div class="mini"><table><thead><tr><th>time<th>brightness<th>flat</thead><tbody></tbody></table></div></div>
+      <div class="pane terminal"><header><b>Terminal</b></header>
+<pre><b>&gt;</b> Draw the planet of the star I select.
+
+<i>●</i> Read planets.jl
+<i>●</i> Wrote <button type="button" class="path" aria-haspopup="dialog">mods/transit.html</button>
+
+The view follows the selection in the list, and takes the period and the radius from the metadata of the star.
+
+<b>&gt;</b> <u></u></pre></div>
+      <div class="pane page"><header><b>Transit</b></header><div class="transit" id="transit"></div></div>
+      <div class="floating" id="source" role="dialog" aria-label="mods/transit.html" hidden><header><b>mods/transit.html</b><button type="button" aria-label="Close">×</button></header><pre data-code="html" data-numbers="1" tabindex="0" aria-label="The code of the view Transit"></pre></div>
+    </div></div>
+  </section>
+
+  <section class="beside">
+    <div class="text"><h2>Use any Julia package</h2>
+      <p>DataBrowser runs your functions as ordinary Julia code, so the packages you already use work as they always do.</p></div>
+    <div class="fit"><div class="panes" id="packages">
+      <div class="pane"><header class="tabs" role="group" aria-label="Packages"><button type="button" data-name="dsp" aria-pressed="true">DSP</button><button type="button" data-name="lsqfit" aria-pressed="false">LsqFit</button><button type="button" data-name="cells" aria-pressed="false">ImageMorphology</button></header>
+        <div class="stack">
+<pre data-name="dsp" data-code="julia">using DSP
+
+function loudness(song)
+    return spectrogram(song.sound, 512, 312; fs = 22050, window = hanning)
+end</pre>
+<pre data-name="lsqfit" data-code="julia">using LsqFit
+
+swing(t, (size, decay, period)) = @. size * exp(-t / decay) * cos(2π * t / period)
+
+function fit_swing(data)
+    fit = curve_fit(swing, data.time, data.angle, [1.0, 10.0, 3.0])
+    return transform(data, :time =&gt; (t -&gt; swing(t, coef(fit))) =&gt; :fit)
+end</pre>
+<pre data-name="cells" data-code="julia">using ImageMorphology
+
+function find_cells(photo)
+    return label_components(opening(photo .&gt; 0.5))
+end</pre></div></div>
+      <div class="pane"><header><b class="name"></b></header>
+        <div class="stack">
+          <div data-name="dsp" data-title="Song of a blackbird" role="img" aria-label="The spectrogram of a song"></div>
+          <div data-name="lsqfit" data-title="Pendulum" role="img" aria-label="The angle of a pendulum over time, with the curve of the fit"></div>
+          <div data-name="cells" data-title="45 cells" role="img" aria-label="A photo of cells, each in the colour of its number"></div>
+        </div></div>
+    </div></div>
+  </section>
+
+  <section class="wide">
+    <div class="two"><h2>DataBrowser is a pre-alpha</h2>
+      <p>Most of what you see on this page works today, and all of it still changes often. These are planned, and the <a href="https://github.com/digiefel/DataBrowser/issues">issues on GitHub</a> have the rest.</p></div>
+    <div class="plans" id="plans">
+      <div><i data-pixels="scope"></i><p>Streaming data sources, and reading and controlling instruments as they run</p></div>
+      <div><i data-pixels="peaks"></i><p>Domain-specific packages for selected scientific workflows</p></div>
+      <div><i data-pixels="python"></i><p>Enhanced support for Python integration</p></div>
+      <div><i data-pixels="agent"></i><p>Coding agents that work with you in the REPL, with skill files to guide them</p></div>
+    </div>
+  </section>
+
+  <section class="narrow"><h2>Questions</h2>
+    <div class="questions">
+      <details name="q"><summary>Can it scale to my data volume?</summary><p>Your data can be larger than your memory, because DataBrowser only holds the part that is in use. A <a href="https://digiefel.github.io/DataBrowser/benchmarks/">benchmark</a> runs after every change to the code. In it, a project with a million small items takes about three minutes the first time, and opens again in two seconds.</p></details>
+      <details name="q"><summary>Can I use it with ChatGPT, Claude or another AI?</summary><p>Yes. Open Claude Code, Codex or another coding agent in a terminal inside DataBrowser. When it edits your script, the results update, as they do after an edit of your own. It can also write a viewer for your data. If you connect it to your Julia session, it can query the data, select items and open plots.</p></details>
+      <details name="q"><summary>How do I export my plots and results?</summary><p>With a click or one line of Julia. <code>save</code> writes a plot as an SVG or PNG file. The data of an item is an ordinary Julia value, so you can write it with CSV.jl, Arrow.jl or any other package.</p></details>
+      <details name="q"><summary>Is it free?</summary><p>Yes, and open source. <a class="github" href="https://github.com/digiefel/DataBrowser"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>digiefel/DataBrowser</a></p></details>
+    </div>
+  </section>
+
+  <section class="narrow" id="install"><h2>Install</h2>
+    <div class="pane code"><header><b>Julia</b></header><button class="copy" type="button">Copy</button><pre data-code="julia">using Pkg
+Pkg.add(url = "https://github.com/digiefel/DataBrowser.git")</pre></div>
+    <p class="dim">macOS with Apple silicon, Linux and Windows with x86-64.</p>
+  </section>
+
+  </div>
+  <footer>
+    <nav aria-label="DataBrowser"><b>DataBrowser</b><a href="https://github.com/digiefel/DataBrowser/tree/main/docs">Documentation</a><a href="https://github.com/digiefel/DataBrowser">Source code</a><a href="https://digiefel.github.io/DataBrowser/benchmarks/">Benchmarks</a><a href="https://github.com/digiefel/DataBrowser/issues">Report a problem</a><a href="https://github.com/digiefel/DataBrowser/blob/main/LICENSE">License: AGPL-3.0</a></nav>
+    <nav aria-label="Related packages"><b>Related</b><a href="https://digiefel.github.io/Grafico/">Grafico, plots written as expressions</a><a href="https://digiefel.github.io/WgpuMakie/">WgpuMakie, a Makie backend that draws with wgpu</a><a href="https://makie.org/">Makie, plotting for Julia</a></nav>
+    <button id="theme" type="button"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9 2a7 7 0 0 1 0 14z" fill="currentColor"/></svg>Light or dark</button>
+  </footer>
+  </div>
+</main>
+<script type="module" src="site.js"></script>
+</body>
+</html>
