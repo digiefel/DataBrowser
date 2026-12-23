@@ -136,6 +136,8 @@ tell(relay::Relay) = Base.disable_sigint(() -> @lock relay.lock send_text(relay)
 # Whether the relay sends each key as it comes, or whole lines.
 function set_raw!(relay::Relay, raw::Bool)
     @lock relay.lock begin
+        ## The text printed before may hold the start of a prompt, which sets `raw`.
+        tell(relay)
         relay.raw == raw && return
         relay.raw = raw
         tell(relay, raw ? 'r' : 'l')
@@ -451,10 +453,12 @@ function route_streams!()
     stderr isa REPLsStream || redirect_stderr(REPLsStream(stderr))
     WORLD_BEFORE[] == 0 || return
     WORLD_BEFORE[] = Base.get_world_counter()
+    ## The methods belong to the modules of Julia, so that DataBrowser does not take them for code of the
+    ## project, which would have changed: it would compute every result again.
     ## TODO: `Base.spawn_opts_inherit` and `Base._spawn_primitive` are internal to Julia.
-    @eval Base.spawn_opts_inherit() = $program_streams()
-    @eval Base._spawn_primitive(file, command::Cmd, streams::Base.SpawnIOs) = $spawn(file, command, streams)
-    @eval REPL.Terminals.raw!(t::REPL.Terminals.TTYTerminal, raw::Bool) = $raw_keys!(t, raw)
+    Core.eval(Base, :(spawn_opts_inherit() = $program_streams()))
+    Core.eval(Base, :(_spawn_primitive(file, command::Cmd, streams::SpawnIOs) = $spawn(file, command, streams)))
+    Core.eval(REPL.Terminals, :(raw!(t::TTYTerminal, raw::Bool) = $raw_keys!(t, raw)))
     return
 end
 

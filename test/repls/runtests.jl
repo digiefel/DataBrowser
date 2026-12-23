@@ -81,6 +81,8 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
             @test shows(app, "main", r"^55"m) && shows(user, "outer", r"^55"m)
             enter(user, "outer", "displaysi\t(stdout)")
             @test shows(user, "outer", "(30, 100)")
+            enter(user, "outer", "\"same revision: \$(same_revision())\"")
+            @test shows(user, "outer", "same revision: true")
         end
 
         for (page, id) in [(user, "outer"), (app, "a"), (app, "b")]
