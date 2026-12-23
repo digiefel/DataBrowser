@@ -1,0 +1,43 @@
+# Plays the desktop app: makes three pseudo consoles. Julia ("host.jl") starts in A; B and C each
+# have only a process that sleeps, by whose pid the host attaches.
+include("pty_windows.jl")
+const julia = joinpath(Sys.BINDIR, "julia.exe")
+const log = abspath("host.log"); write(log, "")
+say(x) = (println(x); flush(stdout))
+function console(name, args)
+    p = spawn(julia, ["--startup-file=no"; args], pwd(), Dict("TRIAL_LOG" => log), 30, 100)
+    text = IOBuffer(); l = ReentrantLock()
+    @async while true
+        piece = take!(p.pieces); isempty(piece) && break
+        @lock l write(text, piece)
+        # Windows asks for the cursor's place and waits for the answer
+        occursin("\e[6n", String(copy(piece))) && write_input(p, Vector{UInt8}("\e[1;1R"))
+    end
+    say("$name pid $(p.pid)")
+    return (; p, text, l, name)
+end
+shown(c) = @lock c.l String(copy(c.text.data[1:c.text.size]))
+B = console("B", ["-e", "sleep(600)"]); C = console("C", ["-e", "sleep(600)"])
+sleep(5)
+A = console("A", ["-t4,1", ARGS[1], string(B.p.pid), string(C.p.pid)])
+done() = occursin("HOST DONE", read(log, String)) || exited(A.p) !== nothing
+seen = 0
+deadline = time() + 240
+while !done() && time() < deadline
+    lines = readlines(log)
+    for line in lines[seen+1:end]
+        # "KEYS B text": the host asks for keys in a console
+        m = match(r"^KEYS (\w) (.*)$", line)
+        m === nothing || write_input(Dict("A"=>A,"B"=>B,"C"=>C)[m[1]].p, Vector{UInt8}(unescape_string(m[2])))
+        m = match(r"^KILL (\w)$", line)
+        m === nothing || run(`taskkill /F /PID $(Dict("B"=>B,"C"=>C)[m[1]].p.pid)`)
+        m = match(r"^SIZE (\w) (\d+) (\d+)$", line)
+        m === nothing || resize(Dict("A"=>A,"B"=>B,"C"=>C)[m[1]].p, parse(Int, m[2]), parse(Int, m[3]))
+    end
+    global seen = length(lines)
+    sleep(0.1)
+end
+sleep(2)
+say("exit of host: $(exited(A.p))"); say("==== LOG"); say(read(log, String))
+for c in (A, B, C); say("==== SHOWN IN $(c.name)"); say(repr(shown(c))); end
+ccall(:_exit, Cvoid, (Cint,), 0)
