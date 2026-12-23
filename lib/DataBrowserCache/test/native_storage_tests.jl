@@ -209,15 +209,23 @@ end
 @testitem "a DuckDB store writes the changes of one key in their order" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
-        # With a small write limit, a value of 1 MiB fills the queue of the store, so its write
-        # starts at once, and the delete and the next write of its key come in later writes.
         store = DuckDBStore(path)
-        DataBrowserCache.set_write_limits!(store, DataBrowserCache.WriteLimits(bytes=512 * 2^10))
+        # Whether the file has every change made to the store. The store merges the changes of a
+        # key that wait in memory, so each change waits for the one before it to be in the file.
+        written() = isempty(Dict(store.queue.pending)) && all(@atomic store.writer.stores) do table
+            buffers = @atomic table.buffers
+            isempty(buffers.queued) && buffers.writing === nothing
+        end
+        wait_for_write() = @test timedwait(written, 30) === :ok
         text(c) = string(c)^(2^20)
         for key in 1:3
             write(store, key, TextItem("first", text('a'), Dict()))
+            wait_for_write()
             delete!(store, TextItem, key)
-            key == 3 || write(store, key, TextItem("second", text('b'), Dict()))
+            wait_for_write()
+            key == 3 && continue
+            write(store, key, TextItem("second", text('b'), Dict()))
+            wait_for_write()
         end
         close(store)
         store = DuckDBStore(path)
