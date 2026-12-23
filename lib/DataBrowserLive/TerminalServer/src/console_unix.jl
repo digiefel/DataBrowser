@@ -35,8 +35,8 @@ end
 
 console_path(::Console)::String = (path = ccall(:ttyname, Ptr{UInt8}, (Cint,), 0); path == C_NULL ? "" : unsafe_string(path))
 
-# Get each key as it comes, without the terminal showing it. The output keeps its settings, with which a line feed also returns to
-# the first column.
+# Get each key as it comes, without the terminal showing it. The output keeps its settings, with which a
+# line feed also returns to the first column.
 function take_keys(console::Console)
     raw = copy(console.settings)
     ccall(:cfmakeraw, Cvoid, (Ptr{UInt8},), raw)
