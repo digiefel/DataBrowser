@@ -21,7 +21,7 @@ end
 
 function _append_inset_axes!(cells::Vector, pos::Tuple{Int,Int},
         base_plots::Vector{Makie.PlotSpec}, insets::AbstractVector{InsetSpec})
-    for ins in insets
+    for (number, ins) in enumerate(insets)
         ins.visible || continue
         b = ins.bbox
         w = clamp(b[2] - b[1], 0.08, 0.94)
@@ -45,7 +45,7 @@ function _append_inset_axes!(cells::Vector, pos::Tuple{Int,Int},
             backgroundcolor=bg,
             extra...,
         )
-        push!(cells, pos => inset_ax)
+        push!(cells, pos => named!(inset_ax, "inset $number"))
     end
     return cells
 end
@@ -79,7 +79,7 @@ function _legend_block_spec(sections, legend;
     for (key, value) in pairs(legend)
         key in (:show, :position, :merge) || (settings[key] = value)
     end
-    return S.Legend(Vector{Vector{LegendElement}}[s.samples for s in sections], Vector{Any}[s.texts for s in sections], titles; settings...)
+    return named!(S.Legend(Vector{Vector{LegendElement}}[s.samples for s in sections], Vector{Any}[s.texts for s in sections], titles; settings...), "legend")
 end
 
 # The line of the plot that drew each Makie plot of a figure, such as `:f` or `Symbol("line 1")`, as a
@@ -234,6 +234,7 @@ function panels_spec(plot::Graphic; axis=(;), legend=(;), colorbar=(;), facet=(;
                 k <= count || continue
                 plot_slots[offset + k] = pl
                 DRAWN_LINES[pl] = ase.processedlayers[k].line
+                PART_NAMES[pl] = layer_name(ase.processedlayers[k])
             end
             label_inspector!(axis, ase; inspector_spec=plot.inspector)
         end))
@@ -321,7 +322,7 @@ function with_colorbars(grid::Makie.GridLayoutSpec, ae::Array{AxisSpecEntries,3}
     options = (; (key => value for (key, value) in pairs(colorbar) if key ∉ (:show, :position, :vertical))...)
     cells = Pair{Any,Any}[]
     for (i, guide) in enumerate(guides)
-        push!(cells, Pair{Any,Any}(vertical ? (1, i) : (i, 1), S.Colorbar(; guide..., vertical, options...)))
+        push!(cells, Pair{Any,Any}(vertical ? (1, i) : (i, 1), named!(S.Colorbar(; guide..., vertical, options...), i == 1 ? "colorbar" : "colorbar $i")))
     end
     bars = S.GridLayout(cells)::Makie.GridLayoutSpec
     both = position === :left ? [(1, 1) => bars, (1, 2) => grid] :
