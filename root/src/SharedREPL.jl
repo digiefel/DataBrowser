@@ -94,9 +94,9 @@ end
     function read_pipe(output::Base.OS_HANDLE, bytes::Vector{UInt8}, event::Ptr{Cvoid})::Bool
         state, count = overlapped(event), Ref{UInt32}(0)
         GC.@preserve bytes state begin
-            ok = @ccall "kernel32".ReadFile(output.handle::Ptr{Cvoid}, pointer(bytes)::Ptr{UInt8}, length(bytes)::UInt32, C_NULL::Ptr{UInt32}, pointer(state)::Ptr{UInt})::Cint
+            ok = @ccall "kernel32".ReadFile(output::Base.OS_HANDLE, pointer(bytes)::Ptr{UInt8}, length(bytes)::UInt32, C_NULL::Ptr{UInt32}, pointer(state)::Ptr{UInt})::Cint
             ok == 0 && Libc.GetLastError() != 997 && return false  # ERROR_IO_PENDING
-            return @ccall(gc_safe=true, "kernel32".GetOverlappedResult(output.handle::Ptr{Cvoid}, pointer(state)::Ptr{UInt}, count::Ref{UInt32}, 1::Cint)::Cint) != 0
+            return @ccall(gc_safe=true, "kernel32".GetOverlappedResult(output::Base.OS_HANDLE, pointer(state)::Ptr{UInt}, count::Ref{UInt32}, 1::Cint)::Cint) != 0
         end
     end
     # A read of no bytes ends once the pipe holds some, and leaves them there.
@@ -110,7 +110,7 @@ end
     end
     function take_printed(output::Base.OS_HANDLE)::Vector{UInt8}
         count = Ref{UInt32}(0)
-        @ccall "kernel32".PeekNamedPipe(output.handle::Ptr{Cvoid}, C_NULL::Ptr{Cvoid}, 0::UInt32, C_NULL::Ptr{UInt32}, count::Ref{UInt32}, C_NULL::Ptr{UInt32})::Cint
+        @ccall "kernel32".PeekNamedPipe(output::Base.OS_HANDLE, C_NULL::Ptr{Cvoid}, 0::UInt32, C_NULL::Ptr{UInt32}, count::Ref{UInt32}, C_NULL::Ptr{UInt32})::Cint
         bytes = zeros(UInt8, count[])
         isempty(bytes) && return bytes
         event = new_event()
