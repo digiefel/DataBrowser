@@ -87,7 +87,7 @@ jobs:
           restore-keys: ${{ env.JULIA_CPU_TARGET }}-${{ matrix.package }}-
       # The package DataBrowser is the root of the repository.
       - run: julia --startup-file=no --project=${{ matrix.package == 'DataBrowser' && '.' || format('lib/{0}', matrix.package) }} -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
-      - if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-02p8os') && steps.cache.outputs.cache-hit != 'true' }}
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ env.DEPOT }}
@@ -133,7 +133,7 @@ jobs:
           for environment in examples lib/DataBrowserLive; do
             julia --startup-file=no --project=$environment -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
           done
-      - if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-02p8os') && steps.cache.outputs.cache-hit != 'true'
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ env.DEPOT }}
@@ -169,7 +169,7 @@ jobs:
           key: ${{ env.JULIA_CPU_TARGET }}-benchmark-${{ hashFiles('Manifest.toml') }}
           restore-keys: ${{ env.JULIA_CPU_TARGET }}-benchmark-
       - run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
-      - if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-02p8os') && steps.cache.outputs.cache-hit != 'true'
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ env.DEPOT }}
