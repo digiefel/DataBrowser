@@ -43,7 +43,7 @@ DataBrowserAPI.label(view::MakieView)::String =
     GraficoView(plot::Graphic; items=String[])
 
 A view of kind `:grafico`: a plot made by `@plot` of Grafico, drawn with the items of its input
-`items`. `Grafico.figure` turns the plot into a Makie figure, and the view shows that figure as a
+`items`. `Figure(plot)` turns the plot into a Makie figure, and the view shows that figure as a
 [`MakieView`](@ref) shows its own, with the plot editor of Grafico beside it.
 
 - The state `file` holds the path of a Julia file, from the folder of `databrowser.toml`, whose
@@ -134,7 +134,7 @@ end
 function shown(workspace, found, files::Vector{String})
     isempty(found.waiting) || Workspace.processed(workspace, found.waiting)
     ready = isempty(found.waiting) && found.plot !== nothing && (!isempty(found.drawn) || draws_without_items(found.chosen))
-    made = ready ? figure(found.plot, workspace, found.drawn) : nothing
+    made = ready ? Makie.Figure(found.plot, workspace, found.drawn) : nothing
     message = made === nothing && isempty(found.waiting) ? missing_figure(workspace, found) : ""
     return (; figure=made, message, found.plot, found.drawn, found.waiting, found.failed, found.labels, files)
 end

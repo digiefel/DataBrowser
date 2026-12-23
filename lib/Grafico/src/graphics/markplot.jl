@@ -1,4 +1,3 @@
-using Dictionaries: Dictionaries
 # Marks: a struct whose fields are fixed in `visual` or filled from the mapping, drawn by a method
 # of `visual` that returns shapes.
 
@@ -48,18 +47,17 @@ visual(mark::Type; fields...) = transformation(MarkVisual(mark, NamedTuple(field
 # into groups as any categorical role does, then gives its value to each row of its group.
 function (m::MarkVisual)(input::ProcessedLayer)
     unscaled(key) = mark_channel(m.mark, key) === nothing && hardcoded_mapping(key) === nothing
-    named = map(pairs(input.named)) do (key, groups)
-        unscaled(key) ? map(group -> Verbatim[verbatim(v) for v in group], groups) : groups
-    end
+    named = NamedArguments(key => unscaled(key) ? map(group -> Verbatim[verbatim(v) for v in group], groups) : groups
+        for (key, groups) in pairs(input.named))
     primary = copy(input.primary)
     sizes = _group_sizes(input)
     for key in collect(keys(primary))
         unscaled(key) || continue
-        insert!(named, key, [Verbatim[verbatim(value) for _ in 1:n] for (value, n) in zip(primary[key], sizes)])
+        named[key] = [Verbatim[verbatim(value) for _ in 1:n] for (value, n) in zip(primary[key], sizes)]
         delete!(primary, key)
     end
     return ProcessedLayer(input; plottype = MarkPlot, named, primary,
-        attributes = merge(input.attributes, dictionary([:mark => m.mark, :fields => m.constants])))
+        attributes = merge(input.attributes, Dict{Symbol,Any}(:mark => m.mark, :fields => m.constants)))
 end
 
 # The number of rows of each group of a layer.
@@ -72,22 +70,22 @@ end
 # The settings of a mark that are no field and go through a scale, as the attributes of the same name
 # do for a plot type.
 plot_attribute_channels(::Type{<:MarkPlot}) =
-    Pair{Any,Any}[:color => ColorChannel, :markersize => SizeChannel, :linewidth => LineWidthChannel,
-                  :linestyle => LineStyleChannel, :marker => MarkerChannel]
+    Pair{Any,Any}[:color => :color, :markersize => :markersize, :linewidth => :linewidth,
+                  :linestyle => :linestyle, :marker => :marker]
 
 """
-    mark_channel(Mark, name) -> Union{Type,Nothing}
+    mark_channel(Mark, name) -> Union{Symbol,Nothing}
 
-The channel through whose scale the column mapped to `name` goes, for the mark type `Mark`: the
-channel type of the field `name`, such as `ColorChannel` for `color::ColorChannel`, or `nothing`
+The role through whose scale the column mapped to `name` goes, for the mark type `Mark`: the
+role of the type of the field `name`, such as `:color` for `color::ColorChannel`, or `nothing`
 for a field of any other type, whose column arrives as it is. A setting that is no field goes
 through the scale of the Makie attribute of the same name, such as `color`.
 """
 mark_channel(M::Type, name::Symbol) = name in fieldnames(M) ? _field_channel(fieldtype(M, name)) :
     get(Dict(plot_attribute_channels(MarkPlot)), name, nothing)
 _field_channel(::Type) = nothing
-_field_channel(C::Type{<:ValueChannel}) = C
-_field_channel(::Type{<:AbstractVector{C}}) where {C<:ValueChannel} = C
+_field_channel(C::Type{<:ValueChannel}) = role(C)
+_field_channel(::Type{<:AbstractVector{C}}) where {C<:ValueChannel} = role(C)
 
 # The channels of a mark come from the types of the fields of its struct.
 function channel_mapping(P::Type{<:MarkPlot}, attributes, scitypes::Vector{ScientificType})::ChannelMapping
@@ -95,20 +93,20 @@ function channel_mapping(P::Type{<:MarkPlot}, attributes, scitypes::Vector{Scien
     mapping = channel_mapping(P, scitypes...)
     for name in fieldnames(M)
         channel = mark_channel(M, name)
-        channel === nothing || name in (:x, :y, :z) || Dictionaries.set!(mapping, name, channel)
+        channel === nothing || name in (:x, :y, :z) || (mapping[name] = channel)
     end
     return mapping
 end
 
 # The fields of the mark join `fields`, the attribute of the recipe that holds them, so that the
 # plots that draw the mark do not take them as their own attributes.
-function to_entry(P::Type{MarkPlot}, p::ProcessedLayer, categoricalscales::Dictionary, continuousscales::Dictionary)
-    entry = invoke(to_entry, Tuple{Any,ProcessedLayer,Dictionary,Dictionary}, P, p, categoricalscales, continuousscales)
+function to_entry(P::Type{MarkPlot}, p::ProcessedLayer, categoricalscales::AbstractDict, continuousscales::AbstractDict)
+    entry = invoke(to_entry, Tuple{Any,ProcessedLayer,AbstractDict,AbstractDict}, P, p, categoricalscales, continuousscales)
     known = Makie.attribute_names(MarkPlot)
     named = NamedArguments()
     extra = Pair{Symbol,Any}[]
     for (key, value) in pairs(entry.named)
-        key in known || key === :cycle ? insert!(named, key, value) : push!(extra, key => value)
+        key in known || key === :cycle ? (named[key] = value) : push!(extra, key => value)
     end
     fields = merge(get(named, :fields, (;)), NamedTuple(extra))
     named[:fields] = fields
@@ -210,7 +208,7 @@ _named(fields::Makie.Attributes) = (; (Symbol(k) => Makie.to_value(v) for (k, v)
 # A mark with all its fields fixed in `visual` is a shape, which `T`, `U` and `R` move.
 _fixes_all(m::MarkVisual, ::Layer) = all(name -> name in (:x, :y) || haskey(m.constants, name), fieldnames(m.mark))
 _at_origin(::MarkVisual, layer::Layer) =
-    layer.data === nothing && fixes_all(layer) ? Layer(layer.transformation, nothing, Any[[0.0], [0.0]], layer.named, false) : nothing
+    layer.data === nothing && fixes_all(layer) ? Layer(layer.steps, nothing, Any[[0.0], [0.0]], layer.named, false) : nothing
 _fixed_shape(m::MarkVisual, ::Layer) = _mark_shape(m.mark, (), m.constants, identity)
 
 # A mark appears in a legend as a circle, with the colour and the size that the scales of its roles
@@ -223,7 +221,7 @@ function legend_elements(T::Type{MarkPlot}, attributes, scale_args::MixedArgumen
         end
         return fallback
     end
-    return [MarkerElement(color = scaled_value(ColorChannel, :black), marker = :circle, markersize = scaled_value(SizeChannel, 12))]
+    return [MarkerElement(color = scaled_value(:color, :black), marker = :circle, markersize = scaled_value(:markersize, 12))]
 end
 
 ## Marks of Grafico

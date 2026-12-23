@@ -109,6 +109,9 @@ is_axis_name(key::Symbol) = occursin(r"^([xy]([2-9]|[1-9]\d+)?|z)$", String(key)
 axis_letter(name::Symbol) = Symbol(first(String(name)))
 axis_number(name::Symbol) = length(String(name)) == 1 ? 1 : parse(Int, String(name)[2:end])
 
+# The axis types that `Axes` takes.
+const AxisType = Union{Type{Makie.Axis},Type{Makie.Axis3},Type{Makie.PolarAxis}}
+
 function _axis_attributes(axis::Type{<:Makie.Block})
     axis in (Makie.Axis, Makie.Axis3, Makie.PolarAxis) || invoke(_axis_attributes, Tuple{Type}, axis)
     return keys(Makie.default_attribute_values(axis, nothing))
@@ -194,6 +197,11 @@ end
 # The groups of `link = (:y, :y2)` or `link = [(:y, :y2), (:y3, :y4)]`.
 _link_groups(link) = link isa AbstractVector && !(eltype(link) <: Union{Symbol,Scaled}) ? link : isempty(link) ? () : (link,)
 
+# The groups of axes that `link` gives, as `panel_settings` keeps them: each name is a `Symbol`, or a `Scaled`
+# for an axis that shares its places with the others of the group.
+const LinkGroups = Vector{Vector{Union{Symbol,Scaled}}}
+link_groups(link)::LinkGroups = LinkGroups([Union{Symbol,Scaled}[name for name in group] for group in _link_groups(link)])
+
 # A Makie theme multiplies a plot, as `plot * Theme(fontsize = 18)`, and sets its appearance and
 # default Legend / Colorbar settings. Multiple `Theme`s merge recursively.
 PlotTheme(theme::Makie.Attributes) = PlotTheme(nothing, theme_settings(theme))
@@ -251,14 +259,13 @@ const PlotSpecObject = Union{AbstractAlgebraic, Result, Graphic}
 Graphic(plot::Graphic) = plot
 Graphic(plot::Union{AbstractAlgebraic, Result}) = Graphic([PlotLine(InputLine(plot, nothing), Symbol[], true)])
 
-function _merge_scale_entry(scales_vec::Vector{Pair{Symbol,Any}}, role::Symbol, nt::NamedTuple)
-    isempty(nt) && return scales_vec
+function _merge_scale_entry(scales_vec::Vector{Pair{Symbol,NamedArguments}}, role::Symbol, settings::NamedArguments)
+    isempty(settings) && return scales_vec
     i = findlast(pair -> first(pair) === role, scales_vec)
     if i === nothing
-        push!(scales_vec, role => nt)
+        push!(scales_vec, role => settings)
     else
-        prev = last(scales_vec[i])
-        scales_vec[i] = role => (prev isa NamedTuple ? merge(prev, nt) : nt)
+        scales_vec[i] = role => merge(last(scales_vec[i]), settings)
     end
     return scales_vec
 end
@@ -272,10 +279,9 @@ function apply_modifier(plot::Graphic, s::Scales)
         if haskey(d, :labels)
             filter!(pair -> first(pair) !== k, texts)
             push!(texts, k => d[:labels])
-            rest = (; (rk => rv for (rk, rv) in pairs(d) if rk !== :labels)...)
-            _merge_scale_entry(scales_vec, k, rest)
+            _merge_scale_entry(scales_vec, k, filter(pair -> first(pair) !== :labels, d))
         else
-            _merge_scale_entry(scales_vec, k, NamedTuple(pairs(d)))
+            _merge_scale_entry(scales_vec, k, copy(d))
         end
     end
     return Accessors.setproperties(plot; scales = scales_vec, texts)
@@ -324,14 +330,19 @@ Marks can be combined with `+`, positioned with [`anchor`](@ref), [`above`](@ref
 abstract type AbstractMark end
 abstract type _SpatialPlot end
 
-const WholePlot = Union{_SpatialPlot, AbstractAlgebraic, Result, Graphic, Makie.GridLayoutSpec}
+const WholePlot = Union{_SpatialPlot, AbstractAlgebraic, Result, Graphic}
+
+"""
+Every kind of plot that Grafico draws. `Observable{Grafico.ComposablePlot}(plot)` can hold any of them, so
+the plot that it holds can change to one of another type.
+"""
 const ComposablePlot = Union{AbstractMark, WholePlot}
 
 Graphic(plots::AbstractMatrix) = Graphic(vec([Tuple(index) => plots[index] for index in CartesianIndices(plots)]))
 Graphic(plots::AbstractVector) = Graphic(reshape(plots, :, 1))
 function Graphic(cells::AbstractVector{<:Pair})
     for (_, plot) in cells
-        plot isa Union{ComposablePlot,Makie.Observable,Nothing} || throw(ArgumentError(
+        plot isa Union{ComposablePlot,Makie.GridLayoutSpec,Makie.Observable,Nothing} || throw(ArgumentError(
             "A grid holds plots, shapes, Observables of plots, and `nothing`, not a $(typeof(plot))."))
     end
     return Graphic(PlotLine[]; cells=Pair{Any,Any}[cell for cell in cells])
@@ -349,15 +360,16 @@ child_spec(child, _...; options...) = spec(child; options...)
 Base.convert(::Type{Makie.LayoutableSpec}, plot::Union{AbstractMark,_SpatialPlot,AbstractAlgebraic,Result,Graphic}) =
     Base.inferencebarrier(spec)(plot)::Makie.LayoutableSpec
 
-shares_legend(settings::NamedTuple)::Bool = _unobserve(get(settings, :sharelegend, false))
+shares_legend(settings::NamedArguments)::Bool = _unobserve(get(settings, :sharelegend, false))
 
-grid_settings(plot::Graphic, layout) =
-    merge(plot.layout === nothing ? (;) : plot.layout.settings, layout isa Layout ? layout.settings : (; layout...))
+grid_settings(plot::Graphic, layout)::NamedArguments =
+    merge(plot.layout === nothing ? NamedArguments() : plot.layout.settings, layout isa Layout ? layout.settings : NamedArguments(pairs(layout)))
 
 # The grid `plot`, whose plots are drawn as `cells`. Makie's `S.GridLayout` places them, and Grafico adds what its
 # plots share: the legend, and the limits, ticks and labels of the axes.
-function grid_spec(plot::Graphic, cells, settings::NamedTuple)
+function grid_spec(plot::Graphic, cells, settings::NamedArguments)
     legend = legend_settings(plot.theme, settings)
+    cells = [position => named_within(child, "plot $(join(position[1:2], " "))") for (position, child) in cells]
     grid, beside = _apply_grid_guides(S.GridLayout(cells), plot.theme, legend, shares_legend(settings))
     grid = _layout_spec(grid, settings)
     return beside === nothing ? grid : beside_grid(grid, beside, get(legend, :position, :right))
@@ -377,7 +389,7 @@ draws_alone(_) = true
 
 Base.showable(mime::MIME, plot::DisplayedPlot) = draws_alone(plot) && showable(mime, Makie.Figure())
 Base.showable(::MIME"text/plain", ::DisplayedPlot) = true
-Base.show(io::IO, mime::MIME, plot::DisplayedPlot) = show(io, mime, figure(plot))
+Base.show(io::IO, mime::MIME, plot::DisplayedPlot) = show(io, mime, Figure(plot))
 Base.show(io::IO, ::MIME"text/plain", plot::DisplayedPlot) = show(io, plot)
 Base.display(plot::DisplayedPlot; options...) =
-    draws_alone(plot) ? display(figure(plot); options...) : invoke(display, Tuple{Any}, plot)
+    draws_alone(plot) ? display(Figure(plot); options...) : invoke(display, Tuple{Any}, plot)

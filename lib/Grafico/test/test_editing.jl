@@ -8,7 +8,7 @@ mapped(code) = only(Grafico.evaluate_code("@plot mapping($code)").lines).layers.
 
 @testset "A line without a mapping draws nothing until it has one" begin
     plot = Grafico.add_line(Graphic(Grafico.PlotLine[]; header=mapping()), visual(Scatter))
-    fig = figure(plot, editing_items)
+    fig = Figure(plot, editing_items)
     @test isempty(plots_of(fig, Scatter))
     source = Grafico.graphic(fig)
     source[] = Grafico.set_mapping(Grafico.set_mapping(plot, nothing, :x, mapped(":data.x")), nothing, :y, mapped(":data.y"))
@@ -17,7 +17,7 @@ end
 
 @testset "A drawn line takes a second position" begin
     plot = Grafico.add_line(Graphic(Grafico.PlotLine[]; header=mapping(mapped(":data.x"))), visual(Scatter))
-    fig = figure(plot, editing_items)
+    fig = Figure(plot, editing_items)
     source = Grafico.graphic(fig)
     source[] = Grafico.set_mapping(plot, 1, :y, mapped(":data.y"))
     points = only(plots_of(fig, Scatter))[1][]
@@ -39,7 +39,7 @@ end
 @testset "A line waits until its mapping has all its arguments" begin
     plot = Grafico.add_line(Graphic(Grafico.PlotLine[]; header=mapping()), visual(Lines))
     with_x = Grafico.set_mapping(plot, nothing, :x, mapped(":data.x"))
-    fig = figure(with_x, editing_items)
+    fig = Figure(with_x, editing_items)
     source = Grafico.graphic(fig)
     @test isempty(plots_of(fig, Lines))
     source[] = Grafico.set_mapping(with_x, nothing, :y, mapped(":data.y"))
@@ -49,7 +49,7 @@ end
         mapping(y = :data.y) * visual(Lines)
         mapping(lower2 = :data.y) * visual(Band)
     end
-    fig = figure(band, editing_items)
+    fig = Figure(band, editing_items)
     @test length(plots_of(fig, Lines)) == 1 && isempty(plots_of(fig, Band))
 end
 
@@ -58,7 +58,7 @@ end
         visual(Lines; settings...)
         visual(Scatter)
     end
-    fig = figure(lines())
+    fig = Figure(lines())
     source = Grafico.graphic(fig)
     axis, line, points = only(axes_of(fig)), only(plots_of(fig, Lines)), only(plots_of(fig, Scatter))
     drawn() = [plot for plot in axis.scene.plots if plot isa Union{Lines, Scatter}]

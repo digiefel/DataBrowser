@@ -46,7 +46,7 @@ item indices for workspace computations.
 unnest_items(_; columns...) = unnest(; columns...)
 
 struct Scaled
-    channel::Any
+    channel::Symbol
 end
 
 """
@@ -144,8 +144,8 @@ category(value, raw) = !(value isa Pair) ? raw : first(value) isa Union{Pair,Bin
 # The roles of `named` and the positions that divide the rows of `columns` into groups: `group`,
 # binned ones, such as `x = binned(:diameter, 0:5:50)`, and the roles of categories, such as
 # `wrap = :site`. A role of numbers, such as a continuous color, does not divide the rows.
-grouping(named::Vector, columns, positional::Vector = Any[]) = Pair{Symbol,Any}[role => value
-    for (role, value) in [named; [Symbol(:position, i) => v for (i, v) in enumerate(positional) if isbinned(v)]]
+grouping(named::Vector, columns, positional::Vector = Any[]) = Pair{Symbol,Any}[Pair{Symbol,Any}(role, value)
+    for (role, value) in [named; [Pair{Symbol,Any}(Symbol(:position, i), v) for (i, v) in enumerate(positional) if isbinned(v)]]
     if column(value) isa Symbol && haskey(columns, column(value)) &&
        (role === :group || isbinned(value) || !all(v -> v isa Number || ismissing(v), columns[column(value)]))]
 
@@ -169,7 +169,7 @@ columns by name. It is a Tables.jl table.
 """
 struct Result
     ## The columns, by name.
-    table::NamedTuple
+    table::Table
     ## The values the rows mapped to positions, such as `:diameter`, for those of its columns.
     positional::Vector{Any}
     ## The named roles of its columns, such as `:color => :species`.
@@ -178,10 +178,12 @@ struct Result
     keys::Vector{Symbol}
 end
 
+Result(table::NamedTuple, positional, named, keys) = Result(table_of(table), positional, named, keys)
+
 # A column, such as `c.diameter`.
 Base.getproperty(result::Result, name::Symbol) = getfield(result, :table)[name]
 Base.propertynames(result::Result) = keys(getfield(result, :table))
-Base.length(result::Result) = isempty(getfield(result, :table)) ? 0 : length(first(getfield(result, :table)))
+Base.length(result::Result) = isempty(getfield(result, :table)) ? 0 : length(first(values(getfield(result, :table))))::Int
 Tables.istable(::Type{Result}) = true
 Tables.columnaccess(::Type{Result}) = true
 Tables.columns(result::Result) = getfield(result, :table)
@@ -278,7 +280,7 @@ function channel_value(channel::Symbol, columns, rows, positional::Vector, named
         get(Dict(named), channel, nothing)
     value === nothing && not_mapped(channel)
     source = column(value)
-    raw = row_values(value, (; (name => columns[name][rows] for name in (source isa Symbol ? (source,) : source))...))
+    raw = row_values(value, Table(name => columns[name][rows] for name in (source isa Symbol ? (source,) : source)))
     settings = get(axes, channel, (;))
     scale = _unobserve(get(settings, :scale, identity))
     return scale_value.(Ref(scale), raw), get(() -> unscaled(scale), settings, :inverse), source isa Symbol ? source : nothing
@@ -305,7 +307,7 @@ end
 # data space, and the name its column takes without a name.
 function arguments(source, columns, rows, positional, named, axes, form = Tables.columntable)
     ## The whole group, as the kind of table that was given.
-    source === nothing && return (form((; (name => columns[name][rows] for name in keys(columns))...)),), identity, nothing
+    source === nothing && return (form(Table(name => columns[name][rows] for name in keys(columns))),), identity, nothing
     source isa Symbol && return (columns[source][rows],), identity, source
     source isa AbstractVector && return Tuple(columns[s][rows] for s in source), identity, nothing
     source isa Tuple && return Tuple(columns[s][rows] for s in source), identity, nothing
@@ -318,53 +320,63 @@ end
 
 # The columns of a value of `f` that is a table of its own: a named tuple of columns, a single row,
 # or a vector of rows. Any other value gives `nothing`.
-own_columns(value::NamedTuple) = value
-own_columns(value::AbstractVector{<:NamedTuple}) = Tables.columntable(value)
+own_columns(value::NamedTuple) = OrderedDict{Symbol,Any}(pairs(value))
+own_columns(value::AbstractVector{<:NamedTuple}) = OrderedDict{Symbol,Any}(pairs(Tables.columntable(value)))
 own_columns(_) = nothing
 
 # The table of one group: the values the computations of `step` give for the rows `rows` of
 # `columns`, with the group's `key` columns.
-function group_table(step::Apply, columns, rows::Vector{Int}, key::NamedTuple, positional, named, axes, form, repeat::Bool = false)::NamedTuple
+function group_table(step::Apply, columns::Table, rows::Vector{Int}, key::Vector{Pair{Symbol,Any}}, positional, named, axes, form,
+        repeat::Bool = false)::Table
     per_row = repeat
-    computed = map(step.computations) do computation
+    ## The value of each name, in the order the computations first give it; a later one replaces it.
+    merged = OrderedDict{Symbol,Any}()
+    for computation in step.computations
         source, f, name = parts(computation)
         args, back, default = arguments(source, columns, rows, positional, named, axes, form)
         value = f(args...)
         table = own_columns(value)
-        table === nothing || return table
+        if table !== nothing
+            merge!(merged, table)
+            continue
+        end
         value isa AbstractArray && !(value isa AbstractVector) && throw(ArgumentError(
             "`$(something(name, sprint(code_of_computation, computation)))` gives a $(join(size(value), "×")) $(value isa AbstractMatrix ? "matrix" : "array") instead of a column."))
         per_row |= value isa AbstractVector
         target = something(name, default, Some(nothing))
         target === nothing && error("Name the value of $(sprint(code_of_computation, computation)), as `=> :name`: its source has several columns")
-        placed = value isa AbstractVector ? back.(value) : back(value)
-        return NamedTuple{(target,)}((placed,))
+        merged[target] = value isa AbstractVector ? back.(value) : back(value)
     end
-    merged = merge(computed...)
     lengths = [v isa AbstractVector ? length(v) : 1 for v in values(merged)]
     if per_row
         ## A vector for each row keeps the other columns of the rows.
         all(==(length(rows)), lengths[[v isa AbstractVector for v in values(merged)]]) ||
             error("apply: a vector has one value for each row of its group; this group has $(length(rows)) rows, the vectors have $(lengths)")
-        base = (; (name => columns[name][rows] for name in keys(columns))...)
-        return merge(base, (; (k => (v isa AbstractVector ? v : fill(v, length(rows))) for (k, v) in pairs(merged))...))
+        table = Table(name => columns[name][rows] for name in keys(columns))
+        for (k, v) in merged
+            table[k] = v isa AbstractVector ? v : fill(v, length(rows))
+        end
+        return table
     end
     count = maximum(lengths; init = 1)
     all(l -> l == 1 || l == count, lengths) || error("apply: the columns of a named tuple have different lengths: $lengths")
-    filled = (; (k => (v isa AbstractVector ? collect(v) : fill(v, count)) for (k, v) in pairs(merged))...)
-    return merge((; (k => fill(v, count) for (k, v) in pairs(key))...), filled)
+    table = Table(k => fill(v, count) for (k, v) in key)
+    for (k, v) in merged
+        table[k] = v isa AbstractVector ? collect(v) : fill(v, count)
+    end
+    return table
 end
 
 # The result of `step` over `columns`, a table whose columns `positional` and `named` map: one
 # table for each group of rows, put together. `axes` holds the settings of the x and y scales.
-function Result(step::Apply, columns::NamedTuple, positional::Vector, named::Vector; axes = (;), form = Tables.columntable)::Result
+function Result(step::Apply, columns::Table, positional::Vector, named::Vector; axes = (;), form = Tables.columntable)::Result
     roles = grouping(named, columns, positional)
     ## A group is the rows with equal values of the roles, each read as the role reads it: with
     ## `group = :diameter => bin`, the rows of one bin. The key column holds that value.
     keyed = unique(Symbol[column(v) for (_, v) in roles])
     readers = [roles[findfirst(((_, v),) -> column(v) === k, roles)][2] for k in keyed]
-    count = isempty(columns) ? 0 : length(first(columns))
-    keys_of(row) = NamedTuple{Tuple(keyed)}(Tuple(category(v, columns[k][row]) for (k, v) in zip(keyed, readers)))
+    count = isempty(columns) ? 0 : length(first(values(columns)))
+    keys_of(row) = Pair{Symbol,Any}[Pair{Symbol,Any}(k, category(v, columns[k][row])) for (k, v) in zip(keyed, readers)]
     row_keys = keys_of.(1:count)
     ## A single value repeats on each row when the layer maps a column that varies within a group.
     varies(value) = column(value) isa Symbol && haskey(columns, column(value)) && !(column(value) in keyed)
@@ -373,7 +385,7 @@ function Result(step::Apply, columns::NamedTuple, positional::Vector, named::Vec
               for rows in group_rows(row_keys)]
     names = unique(reduce(vcat, [collect(keys(t)) for t in tables]; init = Symbol[]))
     all(t -> Set(keys(t)) == Set(names), tables) || error("apply: each group gives the same columns")
-    table = (; (name => identity.(reduce(vcat, [t[name] for t in tables]; init = Any[])) for name in names)...)
+    table = Table(name => identity.(reduce(vcat, [t[name] for t in tables]; init = Any[])) for name in names)
     ## The result keeps the roles of the columns it has. A role of a column that the rows lack, such
     ## as `:share` in `apply(:count => share => :share) * mapping(:share)`, waits for a later
     ## computation to make it. Positions stop at the first column the result dropped.
@@ -384,12 +396,12 @@ function Result(step::Apply, columns::NamedTuple, positional::Vector, named::Vec
         push!(kept, value)
     end
     ## `group` only splits the rows for the computation.
-    carried = Pair{Symbol,Any}[role => value for (role, value) in named if role !== :group && keeps(value)]
+    carried = Pair{Symbol,Any}[Pair{Symbol,Any}(role, value) for (role, value) in named if role !== :group && keeps(value)]
     return Result(table, kept, carried, keyed)
 end
 
 # A result draws as a layer: its table, with the mapping of its columns' roles.
-layer_of(result::Result) = data(getfield(result, :table)) *
+layer_of(result::Result)::Layer = data(getfield(result, :table)) *
     mapping(getfield(result, :positional)...; getfield(result, :named)...)
 
 Base.:*(result::Result, layer::AbstractAlgebraic) = layer_of(result) * layer

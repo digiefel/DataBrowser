@@ -8,7 +8,7 @@ function _chart_frozen(plot::Makie.PlotSpec, captured; keep_entry = false)
         entry = only(plot.args)
         if keep_entry
             frozen_entry = Entry(entry.plottype, map(value -> _chart_frozen(value, captured), entry.positional),
-                map(value -> _chart_frozen(value, captured), entry.named))
+                NamedArguments(key => _chart_frozen(value, captured) for (key, value) in pairs(entry.named)))
             return Makie.PlotSpec(LiveEntry, frozen_entry)
         end
         return Makie.PlotSpec(entry.plottype, map(value -> _chart_frozen(value, captured), entry.positional)...;
@@ -141,6 +141,7 @@ function _prepare_chart!(transition, figure, args...;
     get!(transition.prepared, context) do
         previous = Makie.current_figure()
         endpoints = Any[]
+        _capture_live_charts!(transition)
         try
             source = _native_chart_endpoint(transition.source_snapshot, transition.start_values,
                                             figure, args...; _bounds, options...)

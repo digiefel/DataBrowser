@@ -7,13 +7,14 @@ module GraficoCairoMakieExt
 using Grafico, CairoMakie
 import Makie
 using CairoMakie: Cairo
+using PrecompileTools: @compile_workload
 
 function Grafico._write_states(path, states; size)
     w, h = size
     io = IOBuffer()
     println(io, """<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="$w" height="$h" viewBox="0 0 $w $h">""")
     for (i, (state, plot)) in enumerate(states)
-        fig = Grafico.figure(plot)
+        fig = Makie.Figure(plot)
         Makie.resize!(fig.scene, w, h)
         Makie.update_state_before_display!(fig)
         # A browser that opens the file shows the first state.
@@ -69,5 +70,21 @@ function fragment(draw, base, prefix)
 end
 
 escape(s) = replace(s, "&" => "&amp;", "\"" => "&quot;", "<" => "&lt;")
+
+## Draw the kinds of plot that a user meets first, so that CairoMakie's code for them is compiled.
+@compile_workload begin
+    rows = [(x = x, y = 2x + offset, chip = chip) for (chip, offset) in (("A", 1.0), ("B", 3.0)) for x in (1.0, 2.0, 3.0)]
+    groups = data(rows) * mapping(:x => "X", :y; color = binned(:chip))
+    colorbuffer(Figure(groups * visual(Scatter)))
+    colorbuffer(Figure(groups * visual(Lines)))
+    colorbuffer(Figure(data(rows) * mapping(:y) * visual(Hist; bins = 4)))
+    colorbuffer(Figure(data(rows) * mapping(:x, :y; col = :chip) * visual(Lines)))
+    colorbuffer(Figure(Graphic([groups * visual(Scatter) data(rows) * mapping(binned(:chip), :y) * apply(:y => sum) * visual(BarPlot)])))
+    colorbuffer(Figure(data(rows) * mapping(binned(:chip), :y) * visual(BoxPlot)))
+    colorbuffer(Figure(data(rows) * mapping(binned(:chip), :y) * visual(Violin)))
+    colorbuffer(Figure(data(rows) * mapping(:y; color = binned(:chip)) * visual(Density)))
+    colorbuffer(Figure(data(rows) * mapping(:x, binned(:chip), :y) * visual(Heatmap)))
+    colorbuffer(Figure(data(rows) * mapping(:x, :y; color = :y) * visual(Scatter)))
+end
 
 end

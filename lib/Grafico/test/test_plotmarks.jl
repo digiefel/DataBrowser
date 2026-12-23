@@ -21,7 +21,7 @@ frames_of(fig) = filter(block -> block isa Grafico._GraficoPlotFrame, fig.conten
     window = Observable((0., 1.))
     placement = Observable(T(0, 0) * U(1))
     detail = graph * Axes(x = (limits = window,))
-    fig = figure(T(0, 0) * graph + placement * detail; figure_kw = (size = (700, 450),))
+    fig = Figure(T(0, 0) * graph + placement * detail; size = (700, 450))
     frames = frames_of(fig)
     native_axes = only.(frame_axes.(frames))
     native_plots = [copy(axis.scene.plots) for axis in native_axes]
@@ -54,14 +54,14 @@ end
     graph = data((x = [0., .5, 1.], y = [0., 1., 0.])) *
         mapping(:x, :y) * visual(Scatter)
     placed = T(.5, .5) * U(.45) * graph
-    fig = figure([graph graph + placed]; layout = (colgaps = 0, linkyaxes = :rowwise,))
+    fig = Figure(Graphic([graph graph + placed]); layout = (colgaps = 0, linkyaxes = :rowwise,))
     host_axes = axes_of(fig)
     @test length(host_axes) == 2
     @test host_axes[1].yticklabelsvisible[]
     @test !host_axes[2].yticklabelsvisible[]
     @test only(frame_axes(only(frames_of(fig)))).yticklabelsvisible[]
 
-    diagram = figure(beside(graph, graph))
+    diagram = Figure(beside(graph, graph))
     areas = [only(frame_axes(frame)).scene.viewport[] for frame in frames_of(diagram)]
     @test length(areas) == 2
     @test areas[1].origin[1] + areas[1].widths[1] < areas[2].origin[1]
@@ -76,7 +76,7 @@ end
     graph = data(rows) * mapping(:x, :y) * transformation(p -> (calls[] += 1; p)) *
         visual(Lines) * Axes(x = (limits = window,))
     listeners = length(Makie.Observables.listeners(placement))
-    fig = figure(placement * graph)
+    fig = Figure(placement * graph)
     frame = only(frames_of(fig))
     axis = only(frame_axes(frame))
     delete!(frame)
@@ -94,18 +94,18 @@ end
 
 @testset "Complete chart placement reports unsupported transforms" begin
     graph = data((x = [0., 1.], y = [0., 1.])) * mapping(:x, :y) * visual(Lines)
-    @test_throws ArgumentError figure(R(.2) * graph)
-    @test_throws ArgumentError figure(U(-1) * graph)
-    @test_throws ArgumentError figure(T(0, 0) * Makie.SpecApi.GridLayout([(1, 1) => Makie.SpecApi.Axis3()]))
+    @test_throws ArgumentError Figure(R(.2) * graph)
+    @test_throws ArgumentError Figure(U(-1) * graph)
+    @test_throws ArgumentError Figure(T(0, 0) * Makie.SpecApi.GridLayout([(1, 1) => Makie.SpecApi.Axis3()]))
     primitive = T(.5, .5) * (visual(CircleMark; r=.2) + T(.2, 0) * visual(RectMark; w=.2, h=.2))
     @test boundingbox(primitive).xmin ≈ .3
-    @test colorbuffer(figure(primitive)) isa AbstractArray
+    @test colorbuffer(Figure(primitive)) isa AbstractArray
 end
 
 @testset "Empty chart sources stay empty and chart templates accept input" begin
     graph = data((x=[0., 1.], y=[0., 1.])) * mapping(:x, :y) * visual(Lines)
     source = Observable{Any}(nothing)
-    fig = figure(T(0, 0) * graph + T(.5, .5) * U(.4) * source)
+    fig = Figure(T(0, 0) * graph + T(.5, .5) * U(.4) * source)
     frame = frames_of(fig)[2]
     backdrop = only(frame.blockscene.plots)
     @test !backdrop.visible[]
@@ -123,7 +123,7 @@ end
         visual(Scatter)
     end
     inputs = (x = [0., 1.], y = [2., 3.])
-    templated = figure(T(0, 0) * template, inputs)
+    templated = Figure(T(0, 0) * template, inputs)
     native = only(plots_of_frame(only(frames_of(templated)), Scatter))
     @test native[1][] ≈ Point2d[(0, 2), (1, 3)]
 end

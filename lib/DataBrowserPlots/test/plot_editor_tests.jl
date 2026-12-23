@@ -1,9 +1,8 @@
 @testsetup module PlotEditorTests
 
-using Test, DataBrowserAPI, DataBrowserCore, DataBrowserPlots, Grafico, MsgPack, WgpuMakie
+using Test, DataBrowserAPI, DataBrowserCore, DataBrowserPlots, Grafico, Makie, MsgPack, WgpuMakie
 
-# Two sweeps, each with its device in its metadata and its points as data. No plot is registered
-# for them, so a plot window shows them only once the user builds a plot in the plot editor.
+# A sweep, with its device in its metadata and its points as data.
 struct EditorTestSweep <: AbstractDataItem
     name::String
     device::String
@@ -26,6 +25,9 @@ DataBrowserAPI.config(project::EditorTestProject) = DataBrowserAPI.ProjectConfig
 DataBrowserAPI.sources(project::EditorTestProject) = [project.source]
 DataBrowserAPI.project_folder(project::EditorTestProject) = project.folder
 DataBrowserAPI.project_name(::EditorTestProject) = "plot editor"
+DataBrowserPlots.item_plots(::EditorTestProject, ::Type{EditorTestSweep}) = [ItemPlot("Sweeps",
+    (data, metadata) -> Makie.Figure(),
+    (data, metadata, figure) -> foreach(d -> Makie.lines(figure[1, 1], d.x, d.y), data))]
 struct EditorTestSource <: DataBrowserAPI.AbstractDataSource
     sweeps::Vector{EditorTestSweep}
 end
@@ -84,7 +86,7 @@ function plot_of_closed_workspace(folder::AbstractString)::Grafico.Graphic
     return plot
 end
 
-export @plot, DataBrowserCore, EditorTestProject, EditorTestSource, EditorTestSweep, Grafico, Graphic, Lines, OUTPUT, Selection, close_workspace!, data, editor_command, editor_messages, editor_visible_becomes, figure, height, id, items, mapping, open_workspace, plot_of_closed_workspace, subscribe, text, viewer_input, views, visual, visualize!, wait_workspace_idle!, width, windows_under_test
+export @plot, DataBrowserCore, EditorTestProject, EditorTestSource, EditorTestSweep, Grafico, Graphic, Lines, OUTPUT, Selection, close_workspace!, data, editor_command, editor_messages, editor_visible_becomes, height, id, items, mapping, open_workspace, plot_of_closed_workspace, subscribe, text, viewer_input, views, visual, visualize!, wait_workspace_idle!, width, windows_under_test
 
 end
 
@@ -177,6 +179,24 @@ end
         ## The end of the subscription closes the window.
         close(watch)
         @test_throws ErrorException state()
+    finally
+        close(windows)
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "a plot that the project draws with Makie has a plot editor" setup=[PlotEditorTests] begin
+    project = EditorTestProject(EditorTestSource([EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0])]), mktempdir(), false)
+    workspace = open_workspace(project)
+    windows = windows_under_test[] = DataBrowserPlots.plot_windows(workspace)
+    try
+        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        visualize!(workspace, MakieView(; items=["item/a"]); id="plot")
+        window = DataBrowserPlots.client_window(windows, "w")
+        subscribe(_ -> nothing, window, OUTPUT; width=400, height=300)
+        @test timedwait(() -> read(window, OUTPUT).state == "drawn", 60) === :ok
+        editor_state() = last(m["state"] for m in editor_messages(windows) if get(m, "op", "") == "sync_editor_state")
+        @test editor_state()["error"] === nothing
     finally
         close(windows)
         close_workspace!(workspace)

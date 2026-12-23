@@ -36,7 +36,7 @@ live =
     visual(ScatterLines) *
     Inspector(:cup, :minute, :temperature; title = "Cooling curve", digits = 3)
 
-fig = figure(live)
+fig = Figure(live)
 live_rows[] = cups
 fig
 #-
@@ -74,7 +74,7 @@ wave_plot =
     visual(Lines; color = :steelblue, linewidth = 2.5) *
     Axes(y = (; limits = (-1.8, 1.8)))
 
-fig = figure(wave_plot)
+fig = Figure(wave_plot)
 playback = Grafico.plan(
     sequence(
         together(to(phase => 2π; duration = 1.6), to(amp => 1.5; duration = 0.8)),
@@ -98,7 +98,7 @@ cosine_plot =
     mapping(:x => "x", :y => "y") *
     visual(Lines; color = Cycled(4), linewidth = 4)
 
-fig = figure(sine_plot)
+fig = Figure(sine_plot)
 playback = Grafico.plan(
     sequence(
         to(fig => cosine_plot; duration = 1.5),
@@ -122,7 +122,7 @@ tide = data((; time, level))
 source = tide * mapping(:time => "Time", :level => "Level") * visual(Lines)
 hist = tide * mapping(:level => "Level") * visual(Hist; direction = :x)
 view = Observable{Any}(nothing)
-fig = figure([view source])
+fig = Figure(Graphic([view source]))
 
 playback = Grafico.plan(to(view => hist; from = source, duration = 4.0))
 animation(fig, playback, "derived_hist.gif") #hide

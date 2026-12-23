@@ -1,5 +1,3 @@
-using Dictionaries: AbstractDictionary
-
 _is_missing_or_nan(::Missing) = true
 _is_missing_or_nan(v::Number) = isnan(v)
 _is_missing_or_nan(_) = false
@@ -41,7 +39,7 @@ _row_aligned(col, nrows) = col isa AbstractVector && length(col) == nrows
 # Categorical columns are never filtered themselves — `missing` is a value
 # there — but get the same row mask so they stay aligned with continuous
 # columns.
-function _drop_missing_nan_rows(positional, named::AbstractDictionary)
+function _drop_missing_nan_rows(positional, named::AbstractDict)
     isempty(positional) && return positional, named
     nrows = length(first(positional))
     keep = trues(nrows)

@@ -74,7 +74,7 @@ counted_contacts(gap, R) = (fit_calls[] += 1; contacts(gap, R))
 
 half_range(values) = (maximum(values) - minimum(values)) / 2
 
-export CHIPS, Errorbars, FitTestDevice, Legend, Lines, Point2f, R, Scales, Scatter, @plot, apply, average, axis, binned, contacts, content, counted_contacts, data, figure, fit_calls, half_range, in_workspace, label, mapping, plot, plots, visual
+export Figure, CHIPS, Errorbars, FitTestDevice, Legend, Lines, Point2f, R, Scales, Scatter, @plot, apply, average, axis, binned, contacts, content, counted_contacts, data, fit_calls, half_range, in_workspace, label, mapping, plot, plots, visual
 
 end
 
@@ -85,7 +85,7 @@ end
         fitted * visual(Lines)
         Scales(color = (; labels = "$(:Chip) on $(:Wafer): $(round(fitted.Rc))"))
     end
-    legend = in_workspace((workspace, devices) -> only(filter(c -> c isa Legend, DataBrowserPlots.figure(plot, workspace, devices).content)), CHIPS)
+    legend = in_workspace((workspace, devices) -> only(filter(c -> c isa Legend, Figure(plot, workspace, devices).content)), CHIPS)
     @test [entry.label[] for (_, entries) in legend.entrygroups[] for entry in entries] == ["A on WA: 300.0", "B on WB: 50.0"]
 end
 
@@ -97,14 +97,14 @@ end
             Scales(color = (; palette, labels = "$(round(fitted.Rc))"))
         end
         labels(drawn) = [entry.label[] for (_, entries) in only(filter(c -> c isa Legend, drawn.content)).entrygroups[] for entry in entries]
-        @test labels(DataBrowserPlots.figure(plot([:red, :blue]), workspace, devices)) == ["300.0", "50.0"]
+        @test labels(Figure(plot([:red, :blue]), workspace, devices)) == ["300.0", "50.0"]
         @test fit_calls[] == 2
         fit_calls[] = 0
-        DataBrowserPlots.figure(plot([:green, :orange]), workspace, devices)
+        Figure(plot([:green, :orange]), workspace, devices)
         @test fit_calls[] == 0
         # A new fit, R = Rc + Rsh * gap, gives each chip twice the Rc.
         @eval FittingTests counted_contacts(gap, R) = (fit_calls[] += 1; c = contacts(gap, R); (; c..., Rc=2c.Rc))
-        @test labels(DataBrowserPlots.figure(plot([:red, :blue]), workspace, devices)) == ["600.0", "100.0"]
+        @test labels(Figure(plot([:red, :blue]), workspace, devices)) == ["600.0", "100.0"]
     end
 end
 
@@ -113,7 +113,7 @@ end
     plot = @plot data(rows) * mapping(:gap, :R) begin
         apply([:gap, :R] => contacts) * visual(Lines)
     end
-    curve = only(p for p in axis(figure(plot)).scene.plots if p isa Lines)[1][]
+    curve = only(p for p in axis(Figure(plot)).scene.plots if p isa Lines)[1][]
     @test first(curve) ≈ Point2f(5, 1100)
 end
 
@@ -122,7 +122,7 @@ end
     plot = @plot mapping(:gap, :R; color=binned(:Chip)) begin
         mapping(; color=nothing) * apply([:gap, :R] => contacts) * visual(Lines)
     end
-    curve = in_workspace((workspace, devices) -> only(p for p in axis(DataBrowserPlots.figure(plot, workspace, devices)).scene.plots if p isa Lines)[1][], CHIPS)
+    curve = in_workspace((workspace, devices) -> only(p for p in axis(Figure(plot, workspace, devices)).scene.plots if p isa Lines)[1][], CHIPS)
     @test first(curve) ≈ Point2f(5, 850)
 end
 
@@ -133,7 +133,7 @@ end
             result * visual(Scatter)
             mapping(result.gap, result.R, result.half_range) * visual(Errorbars)
         end
-        drawn = DataBrowserPlots.figure(plot, workspace, devices)
+        drawn = Figure(plot, workspace, devices)
         plots(type, drawn=drawn) = [p for p in axis(drawn).scene.plots if p isa type]
         @test sort(Tuple.(reduce(vcat, [p[1][] for p in plots(Scatter)]))) == [(5.0, 2.0), (5.0, 2.0), (10.0, 2.0), (10.0, 2.0)]
         @test length(plots(Errorbars)) == 2

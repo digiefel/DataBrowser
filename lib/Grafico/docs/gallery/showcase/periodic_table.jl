@@ -124,7 +124,7 @@ bars = chart(
     value = (align = (:left, :center), color = RGBAf(0.58, 0.64, 0.72, 1)),
 )
 
-fig = figure(table)
+fig = Figure(table)
 playback = Grafico.plan(
     sequence(
         hold(2),

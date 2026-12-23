@@ -1,8 +1,6 @@
 using Base: tail
 using Dates: Dates, Date, DateTime, Millisecond, Period, Time, TimeType
-using Dictionaries: Dictionary
 using GeometryBasics: AbstractGeometry
-using GeoInterface: isgeometry
 using Makie: Makie, Automatic, Point, RGBAf, WilkinsonTicks, automatic, cgrad
 using PlotUtils: AbstractColorList
 import Accessors
@@ -10,12 +8,10 @@ import NaturalSort
 
 ## Channels
 
-# A *channel* is a kind of visual quantity that a mapped column can drive, such as the x position or
-# the colour. Each channel has its own scale, which turns data values into values Makie draws.
-# Every channel type ends in `Channel`; the name without that suffix is the key of its scale in
-# `scales(...)`, for example `Color` for `ColorChannel`.
+# A plot draws the values of each mapped column in a *role*, such as the x position or the colour.
+# `ROLES` below lists them. Each role has its own scale, which turns data values into values Makie draws.
 #
-# The channels that a field of a mark can take are also wrappers of a value, so that the type of a
+# A *channel* is a type of a field of a mark. It wraps a value, so that the type of the
 # field says which scale its mapped column goes through: `r::DeltaXChannel` holds a length on the x
 # axis. A wrapper of a number is a `Real` and a wrapper of a colour a `Colorant`, so the code that
 # draws a mark computes with its fields as with plain values.
@@ -68,7 +64,6 @@ Base.convert(::Type{ColorChannel}, value::ColorChannel) = value
 Base.convert(::Type{ColorChannel}, value) = ColorChannel(value)
 Base.convert(::Type{ColorChannel}, value::Makie.Colorant) = ColorChannel(value)
 Base.convert(::Type{RGBAf}, c::ColorChannel) = c.value
-Makie.to_color(c::ColorChannel) = c.value
 
 """
     MarkerChannel
@@ -126,54 +121,31 @@ Base.promote_rule(::Type{<:NumberChannel}, ::Type{T}) where {T<:Real} = promote_
 Base.show(io::IO, c::NumberChannel) = (print(io, nameof(typeof(c)), "("); show(io, c.value); print(io, ")"))
 _measure(c::NumberChannel) = _measure(c.value)
 
-struct DeltaZChannel end
-struct WrapChannel end
-struct RowChannel end
-struct ColChannel end
-struct GroupChannel end
-struct DodgeXChannel end
-struct DodgeYChannel end
-struct StackChannel end
-struct LineWidthChannel end
-# The rotation of each marker or text, in radians. Its default scale passes numbers unchanged.
-struct RotationChannel end
+# The roles of the values that a plot draws, as `mapping` names them. A role that is not an argument or an
+# attribute of Makie only tells groups apart, as `col` does, or places a value for Grafico, as `dodge_x` does.
+const ROLES = (:x, :y, :z, :deltax, :deltay, :deltaz, :wrap, :row, :col, :group, :color, :marker, :markersize,
+    :dodge_x, :dodge_y, :stack, :linestyle, :linewidth, :rotation, :side, :contourcolor, :placeholder, :intercept,
+    :slope, :offsetx, :offsety)
 
-# all these plot specific ones seem kind of unnecessary, but not sure what to do with them yet,
-# maybe channels that completely avoid scales
-struct ViolinSideChannel end
-struct ContourColorChannel end # this is just so the third contour argument doesn't conflict with other things for now, it's complex to handle in its interplay with `color` and `levels`
-struct PlaceholderChannel end # choropleth for example takes as first arg only geometries which avoid scales, but for now we still have to give a channel to 1, so this can serve for that purpose
-struct ABInterceptChannel end
-struct ABSlopeChannel end
-struct AnnotationOffsetXChannel end
-struct AnnotationOffsetYChannel end
-
-const VisualChannel = Union{
-    XChannel, YChannel, ZChannel, DeltaXChannel, DeltaYChannel, DeltaZChannel, WrapChannel, RowChannel,
-    ColChannel, GroupChannel, ColorChannel, MarkerChannel, SizeChannel, DodgeXChannel, DodgeYChannel,
-    StackChannel, LineStyleChannel, LineWidthChannel, RotationChannel, ViolinSideChannel, ContourColorChannel,
-    PlaceholderChannel, ABInterceptChannel, ABSlopeChannel, AnnotationOffsetXChannel, AnnotationOffsetYChannel}
-
-"""
-    scale_key(channel::Type)
-
-Return the internal scale key for `channel` (its type name without the `Channel` suffix, e.g.
-`:Color` for `ColorChannel`). User-facing scale configuration uses lowercase role names in
-[`Scales`](@ref).
-"""
-scale_key(channel::Type{<:VisualChannel}) = Symbol(chopsuffix(string(nameof(channel)), "Channel"))
+# The role of each channel type that a field of a mark can have: the field `x::XChannel` goes through the
+# scale of `x`, and `size::SizeChannel` through that of `markersize`.
+const _FIELD_ROLES = Dict{Type,Symbol}(XChannel => :x, YChannel => :y, ZChannel => :z, DeltaXChannel => :deltax,
+    DeltaYChannel => :deltay, SizeChannel => :markersize, ColorChannel => :color, MarkerChannel => :marker,
+    LineStyleChannel => :linestyle)
+role(channel::Type) = _FIELD_ROLES[channel]
 
 struct Scales
-    dict::Dictionary{Symbol, Dictionary{Symbol, Any}}
+    dict::OrderedDict{Symbol, OrderedDict{Symbol, Any}}
 end
 
+# The roles that `Scales` sets, by the names it takes: `size` is another name for `markersize`.
 const _USER_SCALE_ROLES = Dict(
-    :color => :Color,
-    :marker => :Marker,
-    :linestyle => :LineStyle,
-    :markersize => :Size,
-    :size => :Size,
-    :linewidth => :LineWidth,
+    :color => :color,
+    :marker => :marker,
+    :linestyle => :linestyle,
+    :markersize => :markersize,
+    :size => :markersize,
+    :linewidth => :linewidth,
 )
 
 const _DISALLOWED_SCALE_ROLES = Dict(
@@ -185,13 +157,13 @@ const _DISALLOWED_SCALE_ROLES = Dict(
     :wrap => "Layout",
 )
 
-function _normalize_scale_value(kw::Symbol, value)
-    if value isa NamedTuple || value isa AbstractDict || value isa Dictionary
+function _normalize_scale_value(kw::Symbol, value)::OrderedDict{Symbol, Any}
+    if value isa NamedTuple || value isa AbstractDict
         return _kwdict(value, kw)
     elseif kw in (:size, :markersize, :linewidth)
-        return Dictionary{Symbol, Any}([:range], Any[value])
+        return OrderedDict{Symbol, Any}(:range => value)
     else
-        return Dictionary{Symbol, Any}([:palette], Any[value])
+        return OrderedDict{Symbol, Any}(:palette => value)
     end
 end
 
@@ -227,13 +199,13 @@ Pass a `NamedTuple` (or dictionary) to combine options for a role:
 - `categories`: Explicit category order or subset.
 - `ticks`, `tickformat`: Custom ticks and tick formatting for continuous colorbars.
 - `lowclip`, `highclip`, `nan_color`: Colors for out-of-range and `NaN` values.
-- `legend`: Legend-specific overrides for this role (e.g. `(; titlevisible = false)`).
+- `legend`: Whether the legend shows the scale (default `true`).
 
 Axis settings (`x`, `y`, `y2`, `z`, ...) belong in [`Axes`](@ref), and facet grid settings
 (`col`, `row`, `wrap`) belong in [`Layout`](@ref).
 """
 function Scales(; kwargs...)
-    dict = Dictionary{Symbol, Dictionary{Symbol, Any}}()
+    dict = OrderedDict{Symbol, OrderedDict{Symbol, Any}}()
     for (kw, value) in pairs(kwargs)
         if haskey(_DISALLOWED_SCALE_ROLES, kw)
             owner = _DISALLOWED_SCALE_ROLES[kw]
@@ -242,18 +214,43 @@ function Scales(; kwargs...)
         haskey(_USER_SCALE_ROLES, kw) || throw(ArgumentError(
             "Scales does not recognize `$kw`; it takes $(join(sort(collect(keys(_USER_SCALE_ROLES))), ", ")). " *
             "To give a layer a scale of its own, multiply it by its own Scales and add it to the others."))
-        insert!(dict, kw, _normalize_scale_value(kw, value))
+        dict[kw] = _normalize_scale_value(kw, value)
     end
     return Scales(dict)
 end
 
-# Internal constructor accepting raw channel keys (`:X`, `:Y`, `:Color`, `:Wrap`, ...).
+# The settings of the scales of any roles, such as `:x` and `:wrap`, by role.
 function _internal_scales(; kwargs...)
-    dict = Dictionary{Symbol, Dictionary{Symbol, Any}}()
+    dict = OrderedDict{Symbol, OrderedDict{Symbol, Any}}()
     for (kw, value) in pairs(kwargs)
-        insert!(dict, kw, _kwdict(value, kw))
+        dict[kw] = _kwdict(value, kw)
     end
     return Scales(dict)
+end
+
+## The scales of a figure
+
+# A scale of a figure: its role, and its name when a sum of plots has several scales for that role,
+# such as `Symbol("color 2")` for the second color scale.
+struct ScaleKey
+    role::Union{Nothing, Symbol}
+    name::Union{Nothing, Symbol}
+end
+role(key::ScaleKey) = key.role
+
+# The scales of a figure by their key, in the order in which the plots give them.
+const ScaleDict{T} = OrderedDict{ScaleKey, T}
+
+# The one scale of `role` in `scales`, or `nothing` if there is none. Rows, columns and wraps of panels
+# take one scale each.
+function extract_single(role::Symbol, scales::ScaleDict)
+    found = nothing
+    for (key, scale) in scales
+        key.role === role || continue
+        found === nothing || error("Found more than one scale for channel $role for which only one scale is allowed")
+        found = scale
+    end
+    return found
 end
 
 ## Categorical Scales
@@ -265,7 +262,7 @@ mutable struct Cycler{K, V}
     idx::Int
 end
 
-function Cycler(p)
+function Cycler(p)::Cycler
     defaults = vec(collect(Any, p))
     pairs = splice!(defaults, findall(val -> val isa Pair, defaults))
     return Cycler(map(first, pairs), map(last, pairs), defaults, 0)
@@ -418,154 +415,102 @@ inner bins then pick their colors from the wrapped palette.
 """
 clipped(palette; high = nothing, low = nothing) = Clipped(palette, high === nothing ? nothing : Makie.to_color(high), low === nothing ? nothing : Makie.to_color(low))
 
-abstract type CategoricalChannelProps end
-struct CategoricalScaleProps
-    channelprops::CategoricalChannelProps
-    label # nothing or any type workable as a label
-    legend::Bool
-    hide_unused_legend::Bool
-    categories::Union{Nothing, Function, Vector}
-    palette # nothing or any type workable as a palette
-    dim_labels::Union{Nothing, Dict{DimsIndex, Any}} # labels for dims selectors, indexed by DimsIndex
-end
+## The settings of a scale
 
-function Base.:(==)(a::CategoricalScaleProps, b::CategoricalScaleProps)
-    return a.channelprops == b.channelprops &&
-        a.label == b.label &&
-        a.legend == b.legend &&
-        a.hide_unused_legend == b.hide_unused_legend &&
-        a.categories == b.categories &&
-        a.palette == b.palette # &&
-    # TODO: currently this fails with rich text, need to wait for equality implementation in Makie before adding this back, it's just a guard rail anyway so disabling this field for now
-    # a.dim_labels == b.dim_labels
-end
+const _default_markersize_ticks = WilkinsonTicks(5; k_min = 4, k_max = 6)
 
-struct EmptyCategoricalProps <: CategoricalChannelProps end
-
-categorical_channel_props_type(::Type{<:VisualChannel}) = EmptyCategoricalProps
-
-categorical_channel_props(type::Type{<:VisualChannel}, props_dict::Dictionary{Symbol, Any}) = channel_props(Val(:categorical), type, props_dict)
-
-const _CATEGORICAL_COMMON_SCALE_KEYS = (:legend, :show_labels, :hide_unused_legend, :label, :title, :labels, :categories, :palette, :colormap, :dim_labels)
-const _CONTINUOUS_COMMON_SCALE_KEYS = (:legend, :label, :title, :labels, :unit, :palette, :range)
-
-function _inactive_kind_scale_keys(::Val{:categorical}, type::Type{<:VisualChannel})
-    return (_CONTINUOUS_COMMON_SCALE_KEYS..., fieldnames(continuous_channel_props_type(type))...)
-end
-function _inactive_kind_scale_keys(::Val{:continuous}, type::Type{<:VisualChannel})
-    return (_CATEGORICAL_COMMON_SCALE_KEYS..., fieldnames(categorical_channel_props_type(type))...)
-end
-
-function channel_props(kind::Val, type::Type{<:VisualChannel}, props_dict::Dictionary{Symbol, Any})
-    f_T(::Val{:categorical}) = categorical_channel_props_type
-    f_T(::Val{:continuous}) = continuous_channel_props_type
-    T = f_T(kind)(type)
-    valid_fields = fieldnames(T)
-    inactive_keys = _inactive_kind_scale_keys(kind, type)
-    filtered_pairs = Pair{Symbol, Any}[
-        k => v for (k, v) in pairs(props_dict) if (k in valid_fields) || !(k in inactive_keys)
-    ]
-    local invalid_keys
-    try
-        return T(; filtered_pairs...)
-    catch e
-        is_kw_error = @static if isdefined(Core, :kwcall)
-            e isa MethodError && e.f === Core.kwcall
-        else
-            e isa MethodError && endswith(string(e.f), "#kw")
+# The settings that a categorical scale and a continuous scale take, with their defaults: first those
+# of every role, then those of some roles only.
+_categorical_defaults(role::Symbol) = Dict{Symbol,Any}(:legend => true, :hide_unused_legend => false, :label => nothing,
+    :categories => nothing, :palette => nothing, :dim_labels => nothing,
+    (role in (:dodge_x, :dodge_y) ? (:width => nothing,) : role === :color ? (:colorbar => Makie.automatic,) : ())...)
+function _continuous_defaults(role::Symbol)
+    settings = Dict{Symbol,Any}(:legend => true, :label => nothing)
+    if role === :color
+        for key in (:colormap, :colorrange, :scale, :lowclip, :highclip, :nan_color)
+            settings[key] = nothing
         end
-        if is_kw_error
-            invalid_keys = setdiff(keys(e.args[1]), fieldnames(T))
-        else
-            rethrow(e)
+    elseif role in (:markersize, :linewidth)
+        settings[:sizerange] = role === :markersize ? (5.0, 20.0) : (0.5, 5.0)
+        settings[:ticks] = _default_markersize_ticks
+        settings[:tickformat] = Makie.automatic
+    elseif role in (:x, :y, :z)
+        settings[:scale] = identity
+        settings[:ticks] = nothing
+        settings[:tickformat] = Makie.automatic
+    end
+    return settings
+end
+
+# The settings of a scale of `role` from those that the user gives, `given`: the defaults, with each given
+# value in place of its default. `Scales(color = ...)` sets one role for both kinds of scale, so a name
+# that only the other kind takes is left out; a name that neither kind takes is an error.
+function scale_settings(categorical::Bool, role::Symbol, given::AbstractDict)::Dict{Symbol,Any}
+    settings = categorical ? _categorical_defaults(role) : _continuous_defaults(role)
+    other = categorical ? _continuous_defaults(role) : _categorical_defaults(role)
+    rest = Dict{Symbol,Any}(given)
+    ## Names that mean the same as another: `title` for `label`, and some that depend on the role.
+    pop!(rest, :labels, nothing)
+    haskey(rest, :title) && (rest[:label] = something(get(rest, :label, nothing), pop!(rest, :title)))
+    if categorical
+        if role in (:row, :col, :wrap) && haskey(rest, :show_labels)
+            haskey(rest, :legend) && throw(ArgumentError("Found `show_labels` and `legend` keyword for the $role scale, these are aliases and may not be set at the same time. Use of `legend` is suggested for consistency with other scales."))
+            rest[:legend] = pop!(rest, :show_labels)
+        end
+        role === :color && haskey(rest, :colormap) && (cmap = pop!(rest, :colormap); get(rest, :palette, nothing) === nothing && (rest[:palette] = cmap))
+    else
+        if role === :color
+            haskey(rest, :palette) && (pal = pop!(rest, :palette); pal === nothing || haskey(rest, :colormap) || (rest[:colormap] = pal))
+            haskey(rest, :range) && (rng = pop!(rest, :range); rng === nothing || haskey(rest, :colorrange) || (rest[:colorrange] = rng))
+        elseif role in (:markersize, :linewidth)
+            haskey(rest, :range) && (rng = pop!(rest, :range); rng === nothing || haskey(rest, :sizerange) || (rest[:sizerange] = rng))
         end
     end
-    sym(::Val{<:S}) where {S} = S
-    throw(ArgumentError("Unknown scale$(length(invalid_keys) == 1 ? "" : "s") attribute $(join((repr(key) for key in invalid_keys), ", ", " and ")) for $(sym(kind)) scale with channel $type. $(isempty(fieldnames(T)) ? "$T does not accept any attributes." : "Available attributes for $T are $(join((repr(key) for key in fieldnames(T)), ", ", " and ")).")"))
+    unknown = Symbol[]
+    for (key, value) in rest
+        if haskey(settings, key)
+            settings[key] = value
+        elseif !(haskey(other, key) || key in (:show_labels, :colormap, :range, :palette, :title, :labels))
+            push!(unknown, key)
+        end
+    end
+    isempty(unknown) || throw(ArgumentError("Unknown scale attribute$(length(unknown) == 1 ? "" : "s") " *
+        "$(join(repr.(sort(unknown)), ", ", " and ")) for the $(categorical ? "categorical" : "continuous") scale of `$role`. " *
+        "It takes $(join(repr.(sort(collect(keys(settings)))), ", ", " and "))."))
+    ## Numbers that the code reads with a known type.
+    haskey(settings, :sizerange) && (settings[:sizerange] = Tuple{Float64,Float64}(settings[:sizerange]))
+    width = get(settings, :width, nothing)
+    width === nothing || (settings[:width] = Float64(width))
+    return settings
 end
 
-struct CategoricalScale{S, T}
-    data::S
-    plot::T
+# Whether two scales have the same settings. The labels of `dims` are left out, because Makie cannot
+# compare rich text.
+same_settings(a::Dict{Symbol,Any}, b::Dict{Symbol,Any}) =
+    keys(a) == keys(b) && all(key -> key === :dim_labels || isequal(a[key], b[key]), keys(a))
+
+# A scale holds a few values, so it keeps them in a `Vector{Any}`, and the functions that take a scale
+# compile once for any data and any palette. The code that gives the values of the palette to Makie
+# narrows them first with `map(identity, values)`, so that Makie gets the type of its values, such as
+# a vector of colors.
+struct CategoricalScale
+    data::Vector{Any}
+    plot::Union{Nothing, Vector{Any}}
     label::Union{AbstractString, Nothing}
-    props::CategoricalScaleProps
-    channel::Type{<:VisualChannel}
+    settings::Dict{Symbol, Any}
+    channel::Symbol
+    CategoricalScale(data, plot, label, settings, channel) =
+        new(collect(Any, data), plot === nothing ? nothing : collect(Any, plot), label, settings, channel)
 end
 
-function _pop!(d::Dictionary, key, default)
-    return if haskey(d, key)
-        val = d[key]
-        delete!(d, key)
-        val
-    else
-        default
-    end
-end
-
-# delete! on a `copy`ed dict modifies original
-_dictcopy(dict::T) where {T <: Dictionary} = T(copy(keys(dict)), copy(values(dict)))
-
-function CategoricalScaleProps(channeltype::Type{<:VisualChannel}, props::Dictionary)
-    props_copy = _dictcopy(props)
-    if channeltype <: Union{RowChannel, ColChannel, WrapChannel}
-        if haskey(props_copy, :show_labels) && haskey(props_copy, :legend)
-            error("Found `show_labels` and `legend` keyword for the $channeltype scale, these are aliases and may not be set at the same time. Use of `legend` is suggested for consistency with other scales.")
-        elseif haskey(props_copy, :show_labels)
-            legend = props_copy[:show_labels]
-            delete!(props_copy, :show_labels)
-        else
-            legend = _pop!(props_copy, :legend, true)
-        end
-    else
-        legend = _pop!(props_copy, :legend, true)
-    end
-    hide_unused_legend = _pop!(props_copy, :hide_unused_legend, false)
-    _pop!(props_copy, :labels, nothing)
-    title = _pop!(props_copy, :title, nothing)
-    label = _pop!(props_copy, :label, title)
-    categories = _pop!(props_copy, :categories, nothing)
-    palette = _pop!(props_copy, :palette, nothing)
-    if channeltype === ColorChannel
-        cmap = _pop!(props_copy, :colormap, nothing)
-        palette === nothing && (palette = cmap)
-    end
-    dim_labels = _pop!(props_copy, :dim_labels, nothing)
-    channel_props = categorical_channel_props(channeltype, props_copy)
-    return CategoricalScaleProps(
-        channel_props,
-        label,
-        legend,
-        hide_unused_legend,
-        categories,
-        palette,
-        dim_labels,
-    )
-end
-
-Base.@kwdef struct DodgeXCategoricalProps <: CategoricalChannelProps
-    width::Union{Nothing, Float64} = nothing
-end
-Base.@kwdef struct DodgeYCategoricalProps <: CategoricalChannelProps
-    width::Union{Nothing, Float64} = nothing
-end
-Base.@kwdef struct ColorCategoricalProps <: CategoricalChannelProps
-    colorbar::Union{Makie.Automatic, Bool} = Makie.automatic
-end
-
-categorical_channel_props_type(::Type{DodgeXChannel}) = DodgeXCategoricalProps
-categorical_channel_props_type(::Type{DodgeYChannel}) = DodgeYCategoricalProps
-categorical_channel_props_type(::Type{ColorChannel}) = ColorCategoricalProps
-
-
-function CategoricalScale(channeltype::Type{<:VisualChannel}, data, label::Union{AbstractString, Nothing}, props)
-    props_typed = CategoricalScaleProps(channeltype, props)
-    return CategoricalScale(data, nothing, label, props_typed, channeltype)
+function CategoricalScale(channeltype::Symbol, data, label::Union{AbstractString, Nothing}, given)
+    return CategoricalScale(data, nothing, label, scale_settings(true, channeltype, given), channeltype)
 end
 
 category_value(v) = v
 category_value(p::Pair) = p[1]
 category_label(v) = string(v)
-category_label(p::Pair) = p[2]
+category_label(p::Pair) = to_datalabel(p[2])
 
 # Final processing step of a categorical scale
 function fitscale(c::CategoricalScale)
@@ -573,20 +518,24 @@ function fitscale(c::CategoricalScale)
     # this is a bit weird maybe, but we look up the palette for the possibly transformed
     # data and store the normal data again, probably storing the palette is actually not
     # necessary but that can be a later refactor
-    palette = get_categorical_palette(c.channel, c.props.palette)
+    palette = get_categorical_palette(c.channel, c.settings[:palette])
     plot = apply_palette(palette, possibly_transformed_data)
-    return CategoricalScale(c.data, plot, c.label, c.props, c.channel)
+    return CategoricalScale(c.data, plot, c.label, c.settings, c.channel)
 end
 
-function datavalues(c::CategoricalScale)
-    return if c.props.categories === nothing
+# The categories that the setting `categories` of `c` gives, a list or a function of the data, or `nothing`.
+function given_categories(c::CategoricalScale)::Union{Nothing,Vector{Any}}
+    categories = c.settings[:categories]
+    categories === nothing && return nothing
+    return collect(Any, categories isa Function ? categories(c.data) : categories)
+end
+
+function datavalues(c::CategoricalScale)::Vector{Any}
+    given = given_categories(c)
+    return if given === nothing
         c.data
     else
-        if c.props.categories isa Function
-            catvalues = map(category_value, c.props.categories(c.data))
-        else
-            catvalues = map(category_value, c.props.categories)
-        end
+        catvalues = Any[category_value(v) for v in given]
         extraneous = filter(d -> !any(cv -> unwrap_isequal(cv, d), catvalues), c.data)
         if !isempty(extraneous)
             throw(ArgumentError("Custom categories were given but there were more categories in the data, which is not allowed. The additional categories were $extraneous"))
@@ -602,194 +551,44 @@ function datavalues(c::CategoricalScale)
 end
 plotvalues(c::CategoricalScale) = c.plot
 
-to_datalabel(x::AbstractString) = x
-to_datalabel(x::Makie.RichText) = x
-to_datalabel(x) = string(x)
-to_datalabel(s::Sorted) = to_datalabel(s.value)
+# The text of a label, such as a legend entry, a facet title or the title of a scale: a `String`, Makie's
+# `RichText`, or a `LaTeXString`. With a union of three concrete types, Julia compiles a static call for
+# each when a function takes a label.
+const LabelText = Union{String, Makie.RichText, Makie.LaTeXString}
 
-function datalabels(c::CategoricalScale)
-    # If we have dimensional labels for DimsIndex values, use them
-    if c.props.dim_labels !== nothing
-        dv = datavalues(c)
-        return map(dv) do v
-            if v isa DimsIndex && haskey(c.props.dim_labels, v)
-                # Look up the label for this DimsIndex in the dim_labels dict
-                label = c.props.dim_labels[v]
-                return to_datalabel(label)
-            else
-                # Fallback to default string representation
-                return to_datalabel(v)
-            end
-        end
-    end
+to_datalabel(x::Makie.LaTeXString)::LabelText = x
+to_datalabel(x::AbstractString)::LabelText = String(x)
+to_datalabel(x::Makie.RichText)::LabelText = x
+to_datalabel(x)::LabelText = string(x)
+to_datalabel(s::Sorted)::LabelText = to_datalabel(s.value)
 
-    return if c.props.categories === nothing
-        to_datalabel.(datavalues(c))
-    elseif c.props.categories isa Function
-        map(category_label, c.props.categories(c.data))
-    else
-        map(category_label, c.props.categories)
+# The label of each category of `c`: the label that `dims()` gives a column, the one that `categories`
+# gives, or the category itself as text.
+function datalabels(c::CategoricalScale)::Vector{LabelText}
+    dim_labels = c.settings[:dim_labels]::Union{Nothing,Dict{DimsIndex,Any}}
+    if dim_labels !== nothing
+        return LabelText[v isa DimsIndex && haskey(dim_labels, v) ? to_datalabel(dim_labels[v]) : to_datalabel(v) for v in datavalues(c)]
     end
+    given = given_categories(c)
+    given === nothing && return LabelText[to_datalabel(v) for v in datavalues(c)]
+    return LabelText[category_label(v) for v in given]
 end
 
 ## Continuous Scales
 
-abstract type ContinuousChannelProps end
-struct ContinuousScaleProps
-    channelprops::ContinuousChannelProps
-    label # nothing or any type workable as a label
-    legend::Bool
-    unit # nothing or any type workable as a unit
-end
-
-is_unit(::Nothing) = true
-is_unit(_) = false
-
-function ContinuousScaleProps(channeltype::Type{<:VisualChannel}, props::Dictionary)
-    props_copy = _dictcopy(props)
-    legend = _pop!(props_copy, :legend, true)
-    _pop!(props_copy, :labels, nothing)
-    title = _pop!(props_copy, :title, nothing)
-    label = _pop!(props_copy, :label, title)
-    unit = _pop!(props_copy, :unit, nothing)
-    if channeltype === ColorChannel
-        pal = _pop!(props_copy, :palette, nothing)
-        pal !== nothing && !haskey(props_copy, :colormap) && insert!(props_copy, :colormap, pal)
-        rng = _pop!(props_copy, :range, nothing)
-        rng !== nothing && !haskey(props_copy, :colorrange) && insert!(props_copy, :colorrange, rng)
-    elseif channeltype <: Union{SizeChannel, LineWidthChannel}
-        rng = _pop!(props_copy, :range, nothing)
-        rng !== nothing && !haskey(props_copy, :sizerange) && insert!(props_copy, :sizerange, rng)
-    end
-    is_unit(unit) || error("`is_unit` returned false for unit = $unit passed to $channeltype scale.")
-    channel_props = continuous_channel_props(channeltype, props_copy)
-    return ContinuousScaleProps(
-        channel_props,
-        label,
-        legend,
-        unit,
-    )
-end
-
-struct EmptyContinuousProps <: ContinuousChannelProps end
-Base.@kwdef struct ColorContinuousProps <: ContinuousChannelProps
-    colormap = nothing
-    colorrange = nothing
-    scale = nothing
-    lowclip = nothing
-    highclip = nothing
-    nan_color = nothing
-end
-
-const _default_markersize_ticks = WilkinsonTicks(5; k_min = 4, k_max = 6)
-
-Base.@kwdef struct SizeContinuousProps <: ContinuousChannelProps
-    sizerange::Tuple{Float64, Float64} = (5.0, 20.0)
-    ticks = _default_markersize_ticks # if we construct the ticks here, we get mismatching props errors later because WilkinsonTicks(5) != WilkinsonTicks(5)
-    tickformat = Makie.automatic
-end
-
-Base.@kwdef struct LineWidthContinuousProps <: ContinuousChannelProps
-    sizerange::Tuple{Float64, Float64} = (0.5, 5.0)
-    ticks = _default_markersize_ticks # if we construct the ticks here, we get mismatching props errors later because WilkinsonTicks(5) != WilkinsonTicks(5)
-    tickformat = Makie.automatic
-end
-
-Base.@kwdef struct XYZContinuousProps <: ContinuousChannelProps
-    scale = identity
-    ticks = nothing
-    tickformat = Makie.automatic
-end
-
-continuous_channel_props_type(::Type{<:VisualChannel}) = EmptyContinuousProps
-continuous_channel_props_type(::Type{ColorChannel}) = ColorContinuousProps
-continuous_channel_props_type(::Type{SizeChannel}) = SizeContinuousProps
-continuous_channel_props_type(::Type{LineWidthChannel}) = LineWidthContinuousProps
-continuous_channel_props_type(::Type{<:Union{XChannel, YChannel, ZChannel}}) = XYZContinuousProps
-
-continuous_channel_props(type::Type{<:VisualChannel}, props_dict::Dictionary{Symbol, Any}) = channel_props(Val(:continuous), type, props_dict)
-
+# `T` is the type of the values of the scale: `Float64`, as `as_float` makes the numbers of a table, or a
+# type of date or time. The code that reads `extrema` compiles once for each `T`.
 struct ContinuousScale{T}
-    extrema::NTuple{2, T}
+    extrema::Tuple{T, T}
     label # nothing or some kind of label object
     force::Bool
-    props::ContinuousScaleProps
+    settings::Dict{Symbol, Any}
 end
 
-ContinuousScale(extrema, label, props; force = false) = ContinuousScale(extrema, label, force, props)
+ContinuousScale(channeltype::Symbol, extrema, label, given; force = false) =
+    ContinuousScale(extrema, label, force, scale_settings(false, channeltype, given))
 
-function ContinuousScale(channeltype::Type{<:VisualChannel}, extrema, label, props; force = false)
-    props_typed = ContinuousScaleProps(channeltype, props)
-    return ContinuousScale(extrema, label, force, props_typed)
-end
-
-function append_unit_string(s::String, u::String)
-    return s * " [$u]"
-end
-
-getunit(c::ContinuousScale) = nothing
-# Allow callers that hold a unit-bearing array (rather than a scale) to query its unit
-# the same way. Overridden in the Unitful / DynamicQuantities extensions.
-getunit(::AbstractVector) = nothing
-
-function unit_string end
-
-dimensionally_compatible(::Nothing, ::Nothing) = true
-dimensionally_compatible(_, _) = false
-
-# unit of a ratio channel (e.g. an ABLines slope is unit(YChannel) / unit(XChannel)).
-# `/` and `^-1` work for both Unitful's `FreeUnits` and DynamicQuantities' `Quantity`,
-# so no extension methods are needed.
-divide_units(::Nothing, ::Nothing) = nothing
-divide_units(u1, ::Nothing) = u1
-divide_units(::Nothing, u2) = u2^-1
-divide_units(u1, u2) = u1 / u2
-
-struct DimensionMismatch{X1, X2} <: Exception
-    x1::X1
-    x2::X2
-end
-
-function align_scale_unit(lead::ContinuousScale, follow::ContinuousScale)
-    ulead = getunit(lead)
-    ufollow = getunit(follow)
-    if dimensionally_compatible(ulead, ufollow)
-        return Accessors.@set follow.props.unit = ulead
-    else
-        throw(DimensionMismatch(ulead, ufollow))
-    end
-end
-
-# align `follow` to the unit of `numerator / denominator`, used for ratio channels
-# like an ABLines slope whose unit must equal unit(YChannel) / unit(XChannel).
-function align_ratio_unit(numerator::ContinuousScale, denominator::ContinuousScale, follow::ContinuousScale)
-    target = divide_units(getunit(numerator), getunit(denominator))
-    ufollow = getunit(follow)
-    if dimensionally_compatible(target, ufollow)
-        return Accessors.@set follow.props.unit = target
-    else
-        throw(DimensionMismatch(target, ufollow))
-    end
-end
-
-function getlabel(c::ContinuousScale)
-    l = c.props.label === nothing ? something(c.label, "") : c.props.label
-    unit = getunit(c)
-    unit === nothing && return l
-    suffix = unit_string(unit)
-    return append_unit_string(l, suffix)
-end
-
-
-function getlabel_with_merged_unit(c::ContinuousScale, unit_from::ContinuousScale)
-    l = c.props.label === nothing ? something(c.label, "") : c.props.label
-    unit = getunit(unit_from)
-    unit === nothing && return l
-    suffix = unit_string(unit)
-    return append_unit_string(l, suffix)
-end
-
-getlabel(c::CategoricalScale) = c.props.label === nothing ? something(c.label, "") : c.props.label
+getlabel(c::Union{ContinuousScale, CategoricalScale})::LabelText = to_datalabel(something(c.settings[:label], c.label, ""))
 
 # recentering hack to avoid Float32 conversion errors on recent dates
 # TODO: remove once Makie supports dates
@@ -835,15 +634,15 @@ struct ScaleDomainError <: Exception
     forward::Any
     value::Any
     analysis::Union{Nothing, Symbol}
-    channel::Union{Nothing, Type}
+    channel::Union{Nothing, Symbol}
 end
 ScaleDomainError(forward, value) = ScaleDomainError(forward, value, nothing, nothing)
 
 function Base.showerror(io::IO, e::ScaleDomainError)
-    on_channel = e.channel === nothing ? "" : " set for channel `$(channelname(e.channel))`"
+    on_channel = e.channel === nothing ? "" : " set for channel `$(e.channel)`"
     fit_by = e.analysis === nothing ? "Analyses fit" : "`$(e.analysis)` fits"
     hint = e.channel === nothing ? "a display-only axis scale attribute (e.g. `axis = (; yscale = log10)`)" :
-        "`axis = (; $(lowercase(channelname(e.channel)))scale = $(e.forward))`"
+        "`axis = (; $(e.channel)scale = $(e.forward))`"
     return print(
         io,
         "The scale function `$(e.forward)`$on_channel is not finite at the data value `$(e.value)`. ",
@@ -894,7 +693,7 @@ function rescale(values, c::CategoricalScale; allow_continuous = true)
             error("Value $(values[i]) was not found in categorical scale with datavalues $(datavalues(c))")
         end
     end
-    return plotvalues(c)[idxs]
+    return map(identity, plotvalues(c)[idxs])
 end
 
 _isempty(s::AbstractString) = isempty(s)
@@ -922,13 +721,11 @@ function mergescales(c1::CategoricalScale, c2::CategoricalScale)
     data = possibly_mergesorted(c1.data, c2.data)
     plot = assert_equal(c1.plot, c2.plot)
     label = mergelabels(c1.label, c2.label)
-    if c1.props != c2.props
-        error("Expected props of merging categorical scales to match, got $(c1.props) and $(c2.props)")
-    end
+    same_settings(c1.settings, c2.settings) || error("Expected the settings of merging categorical scales to match, got $(c1.settings) and $(c2.settings)")
     if c1.channel != c2.channel
         error("Expected channel types of merging categorical scales to match, got $(c1.channel) and $(c2.channel)")
     end
-    return CategoricalScale(data, plot, label, c1.props, c1.channel)
+    return CategoricalScale(data, plot, label, c1.settings, c1.channel)
 end
 
 struct ExtendExtremaError <: Exception
@@ -952,10 +749,8 @@ function mergescales(c1::ContinuousScale, c2::ContinuousScale)
         result
     end
     label = mergelabels(c1.label, c2.label)
-    if c1.props != c2.props
-        error("Expected props of merging continuous scales to match, got $(c1.props) and $(c2.props)")
-    end
-    return ContinuousScale(extrema, label, force, c1.props)
+    same_settings(c1.settings, c2.settings) || error("Expected the settings of merging continuous scales to match, got $(c1.settings) and $(c2.settings)")
+    return ContinuousScale(extrema, label, force, c1.settings)
 end
 
 # Logic to create ticks from a scale
@@ -963,8 +758,8 @@ end
 function ticks(scale::CategoricalScale)
     labels = datalabels(scale)
     plotvals = plotvalues(scale)
-    positions = if plotvals isa AbstractVector{<:Real}
-        plotvals
+    positions = if !isempty(plotvals) && all(value -> value isa Real, plotvals)
+        map(identity, plotvals)
     else
         axes(labels, 1)
     end
@@ -972,8 +767,8 @@ function ticks(scale::CategoricalScale)
 end
 
 function ticks(scale::ContinuousScale)
-    _ticks = scale.props.channelprops.ticks
-    _fmt = scale.props.channelprops.tickformat
+    _ticks = scale.settings[:ticks]
+    _fmt = scale.settings[:tickformat]
     if scale.extrema isa NTuple{2, TimeType}
         T = typeof(first(scale.extrema))
         if _ticks isa Tuple{AbstractVector{<:TimeType}, AbstractVector}
@@ -1068,6 +863,10 @@ const continuous = Continuous()
 const geometrical = Geometrical()
 const Normal = Union{Categorical, Continuous}
 
+# Whether a package for maps reads shapes as values of this type. The extension for GeoInterface.jl
+# answers this for each type.
+is_map_shape(::Any) = false
+
 """
     scientific_type(T::Type)
 
@@ -1081,7 +880,7 @@ function scientific_type(::Type{T}) where {T}
     NT <: Verbatim && return geometrical
     NT <: Union{Makie.StaticVector, Point, AbstractGeometry} && return geometrical
     NT <: AbstractArray && eltype(NT) <: Union{Point, AbstractGeometry} && return geometrical
-    isgeometry(NT) && return geometrical
+    is_map_shape(NT) && return geometrical
     return categorical
 end
 
@@ -1100,13 +899,18 @@ iscontinuous(u) = scientific_eltype(u) === continuous
 
 extend_extrema((l1, u1), (l2, u2)) = promote(min(l1, l2), max(u1, u2))
 
+# The smallest and largest finite value of `v`, leaving out `missing`.
 function extrema_finite(v::AbstractArray)
-    iter = Iterators.filter(isfinite, skipmissing(v))
-    init = typemax(eltype(iter)), typemin(eltype(iter))
-    return mapreduce(t -> (t, t), extend_extrema, iter; init)
+    T = nonmissingtype(eltype(v))
+    low, high = typemax(T), typemin(T)
+    for value in v
+        (value === missing || !isfinite(value)) && continue
+        low, high = extend_extrema((low, high), (value, value))
+    end
+    return low, high
 end
 
-push_different!(v, val) = !isempty(v) && isequal(last(v), val) || push!(v, val)
+push_different!(v, val) = (!isempty(v) && isequal(last(v), val) || push!(v, val); v)
 
 natural_lt(x, y) = isless(x, y)
 natural_lt(x::AbstractString, y::AbstractString) = NaturalSort.natural(x, y)

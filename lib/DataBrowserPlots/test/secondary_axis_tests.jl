@@ -2,7 +2,7 @@
 
 using Test, DataBrowserPlots, Grafico, Makie
 
-export Axes, Axis, Legend, Lines, Scatter, Theme, @invisible, @plot, content, data, dims, figure, left, mapping, plots, right, scale, visual, widths, xlims!, ydims
+export Figure, Axes, Axis, Legend, Lines, Scatter, Theme, @invisible, @plot, content, data, dims, left, mapping, plots, right, scale, visual, widths, xlims!, ydims
 
 end
 
@@ -11,7 +11,7 @@ end
         visual(Lines)
         Axes(x=(;label="Time (s)"), y=(;label="Voltage (V)"), y2=(;position=:right, label="Current (A)"))
     end
-    f = figure(p)
+    f = Figure(p)
     axes = filter(a -> a isa Axis, f.content)
     @test length(axes) == 2
     left = only(filter(a -> a.yaxisposition[] == :left, axes))
@@ -36,7 +36,7 @@ end
         visual(Lines)
         Axes(y=(;label="Left", reversed=true), y7=(;label="Right", scale=log10, position=:right, limits=(10.,1000.)))
     end
-    axes = filter(a -> a isa Axis, figure(p).content)
+    axes = filter(a -> a isa Axis, Figure(p).content)
     @test length(axes) == 2
     left = only(filter(a -> a.yaxisposition[] == :left, axes))
     right = only(filter(a -> a.yaxisposition[] == :right, axes))
@@ -55,7 +55,7 @@ end
         visual(Scatter)
         Axes(y=(;scale=log10, label="Shared"))
     end
-    axis = only(filter(a -> a isa Axis, figure(p).content))
+    axis = only(filter(a -> a isa Axis, Figure(p).content))
     @test axis.yscale[] === log10
     @test axis.ylabel[] == "Shared"
     @test sort(reduce(vcat, [last.(plot[1][]) for plot in axis.scene.plots])) == [1.,10.,10.,100.]
@@ -67,12 +67,12 @@ end
         @invisible mapping(; y2=:y) * visual(Scatter)
         Axes(y2=(;position=:right))
     end
-    @test length(filter(a -> a isa Axis, figure(p).content)) == 1
+    @test length(filter(a -> a isa Axis, Figure(p).content)) == 1
     rightonly = @plot data((x=[0.,1.], y=[0.,1e-6])) * mapping(; x=:x, y2=:y) begin
         visual(Lines)
         Axes(y2=(;position=:right))
     end
-    axes = filter(a -> a isa Axis, figure(rightonly).content)
+    axes = filter(a -> a isa Axis, Figure(rightonly).content)
     right = only(filter(a -> a.yaxisposition[] == :right, axes))
     @test last.(only(right.scene.plots)[1][]) ≈ [0.,1e-6]
     @test right.targetlimits[].widths[2] < 2e-6
@@ -85,5 +85,5 @@ end
         Axes(y2=(;position=:right))
         Theme(Legend=(;show=false))
     end
-    @test !any(c -> c isa Legend, figure(hidden).content)
+    @test !any(c -> c isa Legend, Figure(hidden).content)
 end

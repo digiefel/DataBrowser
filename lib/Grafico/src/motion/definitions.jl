@@ -18,7 +18,7 @@ and acceleration at each endpoint. Numerical values, tuples, compatible arrays,
 colours and rectangles interpolate; other values change at the end of the clip.
 The call constructs a motion without writing to its Observables.
 
-A Makie figure returned by `figure(plot)` can be the target: `to(fig => next_plot)`
+A Makie figure returned by `Figure(plot)` can be the target: `to(fig => next_plot)`
 morphs its contents. Plot-valued Observables target single plots of a grid.
 Corresponding panels keep their native axes; compatible data, colours, widths, and limits
 interpolate. Makie resolves omitted defaults and palette indices in the figure's
@@ -73,10 +73,10 @@ end
 _motion_target(observable::Makie.Observable) = observable
 function _motion_target(figure::Makie.Figure)
     haskey(figure.attributes, :_grafico_compilation) || throw(ArgumentError(
-        "to(fig => plot) needs a figure returned by Grafico.figure(plot)."))
+        "to(fig => plot) needs a figure returned by Figure(plot)."))
     _figure_compilation(figure).declaration
 end
-_motion_target(value) = throw(ArgumentError("to targets ordinary Observables or a figure returned by Grafico.figure."))
+_motion_target(value) = throw(ArgumentError("to targets ordinary Observables or a figure returned by Figure(plot)."))
 
 struct _AlongMotion{F} <: Motion
     observable::Makie.Observable

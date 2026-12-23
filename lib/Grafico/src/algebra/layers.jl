@@ -1,4 +1,3 @@
-using Dictionaries: Dictionary, dictionary, set!
 using Makie: Makie, Axis, Axis3, PolarAxis, BarPlot, BoxPlot, CrossBar, Heatmap, HLines, RGBAf, Violin, VLines, automatic, to_value
 import Accessors
 
@@ -53,7 +52,7 @@ struct ProcessedLayers <: AbstractDrawable
     layers::Vector{ProcessedLayer}
 end
 
-function ProcessedLayers(a::AbstractAlgebraic, axis_transforms = Dictionary{Type{<:VisualChannel}, Base.Callable}())
+function ProcessedLayers(a::AbstractAlgebraic, axis_transforms = OrderedDict{Symbol, Base.Callable}())
     layers::Layers = a
     processedlayers_array = map(layer -> process(layer, axis_transforms), layers)
     return ProcessedLayers(reduce(vcat, [processedlayer.layers for processedlayer in processedlayers_array]))
@@ -79,8 +78,14 @@ ProcessedLayers(p::ProcessedLayers, ::Any) = p
 
 function compute_processedlayers_grid(processedlayers, categoricalscales)
     gridpositions = compute_grid_positions(categoricalscales)
-    indices = CartesianIndices((maximum(first, gridpositions), maximum(last, gridpositions)))
-    pls_grid = map(_ -> ProcessedLayer[], indices)
+    rows, cols = 0, 0
+    for (i, j) in gridpositions
+        rows, cols = max(rows, i), max(cols, j)
+    end
+    pls_grid = Matrix{Vector{ProcessedLayer}}(undef, rows, cols)
+    for index in eachindex(pls_grid)
+        pls_grid[index] = ProcessedLayer[]
+    end
     for processedlayer in processedlayers
         append_processedlayers!(pls_grid, processedlayer, categoricalscales)
     end
@@ -92,31 +97,35 @@ function compute_entries_continuousscales(pls_grid, categoricalscales, scale_pro
     # the categorical scales have been applied, but not
     # the continuous scales
 
-    rescaled_pls_grid = map(_ -> ProcessedLayer[], pls_grid)
-    continuousscales_grid = map(_ -> MultiChannelScaleDict{ContinuousScale}(), pls_grid)
+    rescaled_pls_grid = similar(pls_grid)
+    continuousscales_grid = similar(pls_grid, ScaleDict{ContinuousScale})
+    for idx in eachindex(pls_grid)
+        rescaled_pls_grid[idx] = ProcessedLayer[]
+        continuousscales_grid[idx] = ScaleDict{ContinuousScale}()
+    end
 
     for idx in eachindex(pls_grid), pl in pls_grid[idx]
         check_scale_channels(pl)
         # Apply continuous transformations
-        positional = map(contextfree_rescale, pl.positional)
-        named = map(contextfree_rescale, pl.named)
+        positional = Any[contextfree_rescale(value) for value in pl.positional]
+        named = NamedArguments()
+        for (k, v) in pairs(pl.named)
+            store!(named, k, contextfree_rescale(v))
+        end
         mapped_channels = channel_mapping(pl)
 
         continuousscales = Grafico.continuousscales(pl, scale_props)
 
         for (key, scale) in pairs(continuousscales)
             channel = mapped_channels[key]
-            scaledict = continuousscales_grid[idx]
-            if !haskey(scaledict, channel)
-                insert!(scaledict, channel, eltype(scaledict)())
-            end
-            dict = scaledict[channel]
+            dict = continuousscales_grid[idx]
             scale_id = get(pl.scale_mapping, key, nothing)
-            if !haskey(dict, scale_id)
-                insert!(dict, scale_id, scale)
+            found = ScaleKey(channel, scale_id)
+            if !haskey(dict, found)
+                dict[found] = scale
             else
                 err = try
-                    dict[scale_id] = mergescales(dict[scale_id], scale)
+                    dict[found] = mergescales(dict[found], scale)::ContinuousScale
                     nothing
                 catch err
                     if err isa ExtendExtremaError
@@ -135,88 +144,15 @@ function compute_entries_continuousscales(pls_grid, categoricalscales, scale_pro
         push!(rescaled_pls_grid[idx], ProcessedLayer(pl; positional, named))
     end
 
-    # there are some scales that must match in unit or the plot will be incorrect,
-    # in all of these pairings there is one scale that is the "lead" and one which is the "follow"
-    # scale. For example, XChannel is lead and DeltaXChannel is follow. If those two appear together in a facet,
-    # we force DeltaXChannel to take the unit of XChannel.
-    for i in eachindex(continuousscales_grid)
-        scales = continuousscales_grid[i]
-        for (channel_lead, channel_follow) in [(XChannel, DeltaXChannel), (YChannel, DeltaYChannel), (ZChannel, DeltaZChannel), (YChannel, ABInterceptChannel)]
-            lead = extract_single(channel_lead, scales)
-            follow = extract_single(channel_follow, scales)
-            if lead !== nothing && follow !== nothing
-                local err
-                follow_aligned = try
-                    align_scale_unit(lead, follow)
-                catch e
-                    if e isa DimensionMismatch
-                        err = e
-                        nothing
-                    else
-                        rethrow(e)
-                    end
-                end
-                if follow_aligned === nothing
-                    error("While aligning the units of continuous scales, found units with incompatible dimensions for $(nameof(channel_lead)) and $(nameof(channel_follow)) scales. $(nameof(channel_lead)) had unit \"$(err.x1)\" and $(nameof(channel_follow)) had unit \"$(err.x2)\". Such an alignment error could happen if, for example, an errorbar layer had incompatible units for the errorbar position (YChannel) and error size (DeltaYChannel).")
-                end
-                dict = scales[channel_follow]
-                key = only(keys(dict))
-                dict[key] = follow_aligned
-            end
-        end
-
-        # an ABLines slope is a ratio of the y and x channels, so its unit must equal
-        # unit(YChannel) / unit(XChannel). align it to that derived unit when all three scales exist.
-        yscale = extract_single(YChannel, scales)
-        xscale = extract_single(XChannel, scales)
-        slopescale = extract_single(ABSlopeChannel, scales)
-        if yscale !== nothing && xscale !== nothing && slopescale !== nothing
-            local err
-            slope_aligned = try
-                align_ratio_unit(yscale, xscale, slopescale)
-            catch e
-                if e isa DimensionMismatch
-                    err = e
-                    nothing
-                else
-                    rethrow(e)
-                end
-            end
-            if slope_aligned === nothing
-                error("While aligning the units of continuous scales, found an ABLines slope whose unit is not dimensionally compatible with unit(YChannel) / unit(XChannel). The expected slope unit was \"$(err.x1)\" but the slope had unit \"$(err.x2)\".")
-            end
-            dict = scales[ABSlopeChannel]
-            key = only(keys(dict))
-            dict[key] = slope_aligned
-        end
-    end
-
-
     # Compute merged continuous scales, as it may be needed to use global extrema
-    merged_continuousscales = MultiChannelScaleDict{ContinuousScale}()
-    for multichannelscaledict in continuousscales_grid
-        for (channel, scaledict) in pairs(multichannelscaledict)
-            existing = if !haskey(merged_continuousscales, channel)
-                d = Dictionary{Union{Nothing, Symbol}, ContinuousScale}()
-                insert!(merged_continuousscales, channel, d)
-                d
-            else
-                merged_continuousscales[channel]
-            end
-            for (scale_id, scale) in pairs(scaledict)
-                if !haskey(existing, scale_id)
-                    insert!(existing, scale_id, scale)
-                else
-                    existing[scale_id] = mergescales(existing[scale_id], scale)
-                end
-            end
-        end
+    merged_continuousscales = ScaleDict{ContinuousScale}()
+    for dict in continuousscales_grid, (key, scale) in dict
+        merged_continuousscales[key] = haskey(merged_continuousscales, key) ? mergescales(merged_continuousscales[key], scale)::ContinuousScale : scale
     end
 
-    entries_grid = map(rescaled_pls_grid, CartesianIndices(rescaled_pls_grid)) do processedlayers, idx
-        map(processedlayers) do processedlayer
-            to_entry(processedlayer, categoricalscales, merged_continuousscales)
-        end
+    entries_grid = similar(rescaled_pls_grid, Vector{Entry})
+    for idx in eachindex(rescaled_pls_grid)
+        entries_grid[idx] = Entry[to_entry(processedlayer, categoricalscales, merged_continuousscales) for processedlayer in rescaled_pls_grid[idx]]
     end
 
     return entries_grid, continuousscales_grid, merged_continuousscales
@@ -225,16 +161,16 @@ end
 # The function of each axis that is not `identity`, for the analyses that fit on the axis, given `scale_of`,
 # which gives the function of an axis by its name, and the names of the x and y axis.
 function axis_transforms(scale_of, (x, y)::Tuple{Symbol, Symbol} = (:x, :y))
-    transforms = Dictionary{Type{<:VisualChannel}, Base.Callable}()
-    for (name, channel) in ((x, XChannel), (y, YChannel), (:z, ZChannel))
+    transforms = OrderedDict{Symbol, Base.Callable}()
+    for (name, channel) in ((x, :x), (y, :y), (:z, :z))
         forward = scale_of(name)
         forward === identity && continue
         Makie.inverse_transform(forward) === nothing && error("Scale function `$forward` of the axis `$name` has no inverse registered with `Makie.inverse_transform`, so analyses cannot back-transform their fit into data space. Use a scale with a known inverse (e.g. `log10`, `log2`, `log`, `sqrt`).")
-        insert!(transforms, channel, forward)
+        transforms[channel] = forward
     end
     return transforms
 end
-axis_transforms(scales::Scales) = axis_transforms(name -> get(get(scales.dict, Symbol(uppercase(string(name))), (;)), :scale, identity))
+axis_transforms(scales::Scales) = axis_transforms(name -> get(get(scales.dict, name, (;)), :scale, identity))
 
 positional_transform(transforms, ::Nothing) = nothing
 positional_transform(transforms, channel::DataType) = haskey(transforms, channel) ? (channel => transforms[channel]) : nothing
@@ -246,15 +182,15 @@ positional_transform(transforms, channel::DataType) = haskey(transforms, channel
 function position_channels(plottype, attributes, arity::Int)
     scitypes = ScientificType[Continuous() for _ in 1:arity]
     am = channel_mapping(plottype, merge(mandatory_attributes(plottype), attributes), scitypes)
-    out = Dictionary{Int, Type{<:VisualChannel}}()
+    out = OrderedDict{Int, Symbol}()
     for (k, v) in pairs(am)
-        k isa Int && v isa Type{<:VisualChannel} && insert!(out, k, v)
+        k isa Int && v isa Symbol && (out[k] = v)
     end
     return out
 end
 
 # Whether the layer has a position on z, so that its axis is an `Axis3`.
-is3d(pl::ProcessedLayer) = any(==(ZChannel), position_channels(pl.plottype, pl.attributes, length(pl.positional)))
+is3d(pl::ProcessedLayer) = any(==(:z), values(position_channels(pl.plottype, pl.attributes, length(pl.positional))))
 
 output_channel(plottype, attributes, arity::Int, idx::Int) =
     get(position_channels(plottype, attributes, arity), idx, nothing)
@@ -270,7 +206,7 @@ tag_scale_channels(pls::ProcessedLayers, fit::Bool) =
 # A downstream transformation (a `visual` switching plot type or orientation) can resolve a positional to a
 # different channel than the analysis assumed when it chose its scale space. Compare the assumed mapping to
 # the resolved one and error if a positional moved on or off a scaled channel, since the fit and the display
-# would then disagree. VisualChannel-preserving changes (color, marker, a plot type with the same position mapping)
+# would then disagree. Changes that keep the roles of the positions (color, marker, a plot type with the same position mapping)
 # don't trip it.
 function check_scale_channels(pl::ProcessedLayer)
     isempty(pl.scale_assumed_channel) && return
@@ -280,31 +216,27 @@ function check_scale_channels(pl::ProcessedLayer)
         actual = get(resolved, idx, nothing)
         if actual !== assumed && (assumed in scaled || (actual !== nothing && actual in scaled))
             error(
-                "A downstream transformation (e.g. a `visual` changing plot type or orientation) altered the channel mapping of an analysis layer that was fit in a transformed scale space: positional $idx was fit assuming channel `$(nameof(assumed))` but the layer resolves it to `$(actual === nothing ? "none" : nameof(actual))`, so the fit no longer matches the display. Set the plot type and orientation on the analysis itself instead of via a downstream `visual`."
+                "A downstream transformation (e.g. a `visual` changing plot type or orientation) altered the channel mapping of an analysis layer that was fit in a transformed scale space: positional $idx was fit assuming the role `$assumed` but the layer resolves it to `$(something(actual, "none"))`, so the fit no longer matches the display. Set the plot type and orientation on the analysis itself instead of via a downstream `visual`."
             )
         end
     end
     return
 end
 
+# The role that the settings `Scales` gives under the name `s` belong to, or `nothing` if `s` names a scale
+# of a sum of plots, such as `Symbol("color 2")`.
 function channel_for_symbol(s::Symbol)
-    canonical = get(_USER_SCALE_ROLES, s, s)
-    channelsym = Symbol(canonical, "Channel")
-    t = isdefined(Grafico, channelsym) ? getproperty(Grafico, channelsym) : nothing
-    if !(t isa Type{<:VisualChannel})
-        return nothing
-    else
-        t
-    end
+    role = get(_USER_SCALE_ROLES, s, s)
+    return role in ROLES ? role : nothing
 end
 
 
-function compute_scale_properties(processedlayers::Vector{ProcessedLayer}, scales::Scales, header_labels = Dict{Type{<:VisualChannel}, Any}())
+function compute_scale_properties(processedlayers::Vector{ProcessedLayer}, scales::Scales, header_labels = Dict{Symbol, Any}())
 
     # allow specifying named scales just by symbol, we can find out what channel that maps
     # to by checking the processed layers
-    named_scales = Dictionary{Union{Symbol, Int}, Type{<:VisualChannel}}()
-    unnamed_channel = Set{Type{<:VisualChannel}}()
+    named_scales = OrderedDict{Union{Symbol, Int}, Symbol}()
+    unnamed_channel = Set{Symbol}()
 
     for processedlayer in processedlayers
         mapped_channels = channel_mapping(processedlayer)
@@ -323,23 +255,19 @@ function compute_scale_properties(processedlayers::Vector{ProcessedLayer}, scale
                     error("Found two different channels for scale key $key, $channel and $existing_channel")
                 end
                 if existing_channel === nothing
-                    insert!(named_scales, symbol, channel)
+                    named_scales[symbol] = channel
                 end
             else
                 channel = hardcoded_or_mapped_channel(processedlayer, key, mapped_channels)
                 push!(unnamed_channel, channel)
             end
         end
-        foreach(p!, pairs(processedlayer.positional))
-        foreach(p!, pairs(processedlayer.primary))
-        foreach(p!, pairs(processedlayer.named))
+        for arguments in (pairs(processedlayer.positional), pairs(processedlayer.primary), pairs(processedlayer.named)), pair in arguments
+            p!(pair)
+        end
     end
 
-    dict = MultiChannelScaleDict{Any}()
-
-    fn(value::Pair{<:Type, <:Any}) = nothing, value[1], value[2]
-    fn(value::Pair{<:Tuple{<:Type, Symbol}, <:Any}) = value[1][2], value[1][1], value[2]
-    fn(value::Pair{Symbol, <:Any}) = value[1], named_scales[value[1]], value[2]
+    dict = Dict{ScaleKey, Any}()
 
     for (sym, value) in pairs(scales.dict)
         channel = channel_for_symbol(sym)
@@ -356,62 +284,37 @@ function compute_scale_properties(processedlayers::Vector{ProcessedLayer}, scale
             scale_id = nothing
         end
 
-        if !haskey(dict, channel)
-            insert!(dict, channel, Dictionary{Union{Nothing, Symbol}, Any}())
-        end
-        subdict = dict[channel]
-        if haskey(subdict, scale_id)
-            error("Found more than one scale for channel $channel and scale id $scale_id")
-        end
-        insert!(subdict, scale_id, value)
+        found = ScaleKey(channel, scale_id)
+        haskey(dict, found) && error("Found more than one scale for channel $channel and scale id $scale_id")
+        dict[found] = value
     end
 
     for (channel, lbl) in header_labels
         channel in unnamed_channel || continue
-        subdict = haskey(dict, channel) ? dict[channel] : (insert!(dict, channel, Dictionary{Union{Nothing, Symbol}, Any}()); dict[channel])
-        if haskey(subdict, nothing)
-            props = subdict[nothing]
+        found = ScaleKey(channel, nothing)
+        if haskey(dict, found)
+            props = dict[found]
             if !haskey(props, :label) && !haskey(props, :title)
                 props_copy = copy(props)
-                insert!(props_copy, :label, lbl)
-                subdict[nothing] = props_copy
+                props_copy[:label] = lbl
+                dict[found] = props_copy
             end
         else
-            insert!(subdict, nothing, Dictionary{Symbol, Any}([:label], Any[lbl]))
+            dict[found] = OrderedDict{Symbol, Any}(:label => lbl)
         end
     end
-
-    # layout = Dictionary((layout=wrap,))
-    # theme_palettes = map(to_value, Dictionary(Makie.current_default_theme()[:palette]))
-    # user_palettes = Dictionary(palettes)
-    # return foldl(merge!, (layout, theme_palettes, user_palettes), init=NamedArguments())
 
     return dict
 end
 
-function compute_axes_grid(
-        fig, d::AbstractDrawable, scales::Scales = _internal_scales();
-        axis = NamedTuple(), facet = NamedTuple()
-    )
-
-    axes_grid = compute_axes_grid(d, scales; axis, facet)
-    sz = size(axes_grid)
-    if sz != (1, 1) && fig isa Axis
-        msg = "You can only pass an `Axis` to `draw!` if the calculated layout only contains one element. Elements: $(sz)"
-        throw(ArgumentError(msg))
-    end
-
-    return map(ae -> AxisEntries(ae, fig), axes_grid)
-end
-
 hardcoded_mapping(_::Int) = nothing
 function hardcoded_mapping(key::Symbol)
-    return key === :wrap ? WrapChannel :
-        key === :row ? RowChannel :
-        key === :col ? ColChannel :
-        key === :group ? GroupChannel :
-        key === :dodge_x ? DodgeXChannel :
-        key === :dodge_y ? DodgeYChannel :
+    return key === :wrap ? :wrap :
+        key === :row ? :row :
+        key === :col ? :col :
+        key === :group ? :group :
+        key === :dodge_x ? :dodge_x :
+        key === :dodge_y ? :dodge_y :
         nothing
 end
 
@@ -428,14 +331,13 @@ end
 # Resolve any *deferred* (linear-index) Wrap scale positions into proper `(row, col)`
 # tuples using the given `aspect`. Replaces the Wrap entry in `categoricalscales` with
 # fresh `CategoricalScale`s whose `plot` field holds tuples.
-function _resolve_lazy_layout!(categoricalscales::MultiChannelScaleDict{CategoricalScale}, aspect::Real)
-    haskey(categoricalscales, WrapChannel) || return
-    scaledict = categoricalscales[WrapChannel]
-    for (key, scale) in pairs(scaledict)
+function _resolve_lazy_layout!(categoricalscales::ScaleDict{CategoricalScale}, aspect::Real)
+    for (key, scale) in categoricalscales
+        key.role === :wrap || continue
         plot = scale.plot
-        eltype(plot) <: Integer || continue  # already resolved
-        new_plot = resolve_lazy_wrap(plot, length(plot), aspect)
-        scaledict[key] = CategoricalScale(scale.data, new_plot, scale.label, scale.props, scale.channel)
+        !isempty(plot) && all(value -> value isa Integer, plot) || continue  # already resolved
+        new_plot = resolve_lazy_wrap(map(identity, plot), length(plot), aspect)
+        categoricalscales[key] = CategoricalScale(scale.data, new_plot, scale.label, scale.settings, scale.channel)
     end
     return
 end
@@ -449,29 +351,80 @@ function _apply_facet_size!(axis_dict, facet_size::FacetSize, n_rows::Int, n_col
     if user_w isa Number && user_h isa Number
         return  # both supplied, nothing to do
     elseif user_w isa Number
-        insert!(axis_dict, :height, round(Int, user_w / aspect))
+        axis_dict[:height] = round(Int, user_w / aspect)
     elseif user_h isa Number
-        insert!(axis_dict, :width, round(Int, user_h * aspect))
+        axis_dict[:width] = round(Int, user_h * aspect)
     else
         h = facet_size.height(n_rows, n_cols)
-        insert!(axis_dict, :height, h)
-        insert!(axis_dict, :width, round(Int, h * aspect))
+        axis_dict[:height] = h
+        axis_dict[:width] = round(Int, h * aspect)
     end
     return
 end
 
-function compute_axes_grid(d::AbstractDrawable, scales::Scales = _internal_scales(); axis = NamedTuple(), facet = NamedTuple(), header_labels = Dict{Type{<:VisualChannel}, Any}(),
-        runs::Union{Nothing, Vector{Tuple{Symbol, Symbol}}} = nothing, axes::Vector{NamedArguments} = [axis isa NamedArguments ? copy(axis) : dictionary(pairs(axis))])
+# The categorical scales of the processed layers, each fitted to the values of all layers that share it.
+function fitted_categorical_scales(processedlayers::Vector{ProcessedLayer}, scale_props)::ScaleDict{CategoricalScale}
+    categoricalscales = ScaleDict{CategoricalScale}()
+    for processedlayer in processedlayers
+        mapped_channels = channel_mapping(processedlayer)
+        for (key, scale) in pairs(Grafico.categoricalscales(processedlayer, scale_props, mapped_channels))
+            scale_id = get(processedlayer.scale_mapping, key, nothing)
+            channel = hardcoded_or_mapped_channel(processedlayer, key, mapped_channels)
+            found = ScaleKey(channel, scale_id)
+            categoricalscales[found] = haskey(categoricalscales, found) ? mergescales(categoricalscales[found], scale::CategoricalScale) : scale::CategoricalScale
+        end
+    end
+    ## The plot values of a scale come from the data values of all layers.
+    for (key, scale) in categoricalscales
+        categoricalscales[key] = fitscale(scale)
+    end
+    return categoricalscales
+end
 
+# Set the label, the ticks and the scale of each axis of the Makie axis `ae`, whose pair of axes is `run`, unless
+# its attributes already have them. The ticks of a continuous axis are those of `merged`, the scales of all panels.
+function label_axes!(ae::AxisSpecEntries, run::Tuple{Symbol,Symbol}, merged_continuousscales::ScaleDict{ContinuousScale})
+    names = (run..., :z)
+    for dim in 1:(isaxis2d(ae) ? 2 : 3)
+        channel = (:x, :y, :z)[dim]
+        key = ScaleKey(channel, axis_scale(names[dim]))
+        merged = get(merged_continuousscales, key, nothing)
+        ## The scale of the panel, or of all panels in one without data, whose axis still shows it.
+        if haskey(ae.categoricalscales, key)
+            scale = ae.categoricalscales[key]
+            label = getlabel(scale)
+            ## Makie cuts off the categories of an axis where nothing is drawn, so invisible scatters keep them.
+            isempty(ae.entries) || categorical_limits_pseudo_entry!(ae, channel, scale)
+            tick_values = ticks(scale)
+        else
+            own = get(ae.continuousscales, key, merged)
+            own === nothing && continue
+            ## The label is that of the scale of the panel, and the ticks those of the scale of all panels.
+            label = getlabel(own)
+            scale = merged::ContinuousScale
+            ## Axis3 has no settings for the scale of its axes.
+            isaxis2d(ae) && get!(ae.axis.attributes, Symbol(channel, "scale"), scale.settings[:scale])
+            scale.extrema isa NTuple{2, TimeType} || get!(ae.axis.attributes, Symbol(channel, "tickformat"), scale.settings[:tickformat])
+            tick_values = ticks(scale)
+        end
+        get!(ae.axis.attributes, Symbol(channel, :label), label)
+        get!(ae.axis.attributes, Symbol(channel, :ticks), tick_values)
+    end
+end
+
+# The Makie axes of the panels of the processed layers `d`: element `[i, j, k]` is the `k`-th Makie axis of the
+# panel in row `i` and column `j`, which draws on the pair of axes `runs[k]` and has the attributes `axes[k]`.
+function compute_axes_grid(d::ProcessedLayers, scales::Scales, axes::Vector{Dict{Symbol,Any}}, runs::Vector{Tuple{Symbol,Symbol}},
+        facet::AbstractDict, header_labels::Dict{Symbol,Any})::Array{AxisSpecEntries,3}
     ## The attributes of each Makie axis of a panel. All of them have the same size.
     axis_dict = first(axes)
-    # Extract optional `facet_size::FacetSize`. User-supplied `width`/`height` in `axis` take precedence.
+    ## The size of each panel, if `facet` gives one. Sizes given in the attributes of the axis come first.
     facet_size = get(facet, :size, nothing)
 
     processedlayers = ProcessedLayers(d, axis_transforms(scales)).layers
     ## A layer with a position on z, such as three columns for `Scatter` or `Surface`, draws in 3D.
     if any(is3d, processedlayers) && !haskey(axis_dict, :type)
-        insert!(axis_dict, :type, Axis3)
+        axis_dict[:type] = Axis3
         ## Settings of a flat axis, such as those of a theme's `Axis` or the side of the y axis, do not
         ## apply to a 3D axis, which takes its theme from `Axis3`.
         known = keys(Makie.default_attribute_values(Axis3, nothing))
@@ -481,126 +434,56 @@ function compute_axes_grid(d::AbstractDrawable, scales::Scales = _internal_scale
     end
 
     scale_props = compute_scale_properties(processedlayers, scales, header_labels)
+    categoricalscales = fitted_categorical_scales(processedlayers, scale_props)
 
-    categoricalscales = MultiChannelScaleDict{CategoricalScale}()
-
-    for processedlayer in processedlayers
-        mapped_channels = channel_mapping(processedlayer)
-        catscales = Grafico.categoricalscales(processedlayer, scale_props, mapped_channels)
-
-        for (key, scale) in pairs(catscales)
-            scale_id = get(processedlayer.scale_mapping, key, nothing)
-            channel = hardcoded_or_mapped_channel(processedlayer, key, mapped_channels)
-            if !haskey(categoricalscales, channel)
-                insert!(categoricalscales, channel, eltype(categoricalscales)())
-            end
-            scaledict = categoricalscales[channel]
-            if !haskey(scaledict, scale_id)
-                insert!(scaledict, scale_id, scale)
-            else
-                scaledict[scale_id] = mergescales(scaledict[scale_id], scale)
-            end
-        end
-    end
-    # fit categorical scales (compute plot values using all data values)
-    for scaledict in values(categoricalscales)
-        map!(fitscale, scaledict, scaledict)
-    end
-
-    # Resolve any deferred (linear-index) Wrap positions to (row, col) using the effective aspect:
-    #   1. User-supplied `width` and `height` in `axis` (both required)
-    #   2. `FacetSize.aspect` if `facet_size` is a `FacetSize`
-    #   3. `1.0` (matches the prior squareish wrap)
-    layout_aspect = let
-        user_w = get(axis_dict, :width, nothing)
-        user_h = get(axis_dict, :height, nothing)
-        if user_w isa Number && user_h isa Number
-            user_w / user_h
-        elseif facet_size isa FacetSize
-            facet_size.aspect
-        else
-            1.0
-        end
-    end
+    ## The places of wrapped facets follow the shape of the panels: that of the width and height of the axis,
+    ## or of `facet_size`, or else a square.
+    user_w, user_h = get(axis_dict, :width, nothing), get(axis_dict, :height, nothing)
+    layout_aspect = user_w isa Number && user_h isa Number ? Float64(user_w / user_h) :
+        facet_size isa FacetSize ? Float64(facet_size.aspect) : 1.0
     _resolve_lazy_layout!(categoricalscales, layout_aspect)
 
     set_dodge_width_default!(categoricalscales, processedlayers)
     compute_plot_dependent_attributes!(processedlayers)
 
-    pls_grid = compute_processedlayers_grid(processedlayers, categoricalscales)
-    ## With `runs`, the pairs of axes that the layers draw on, the grid has a third dimension: the Makie
-    ## axes of each panel, from the first to the last.
-    if runs !== nothing
-        pls_grid = [filter(p -> p.axes == index, pls) for pls in pls_grid, index in eachindex(runs)]
+    ## The layers of each Makie axis of each panel.
+    panels_grid = compute_processedlayers_grid(processedlayers, categoricalscales)
+    pls_grid = Array{Vector{ProcessedLayer},3}(undef, size(panels_grid, 1), size(panels_grid, 2), length(runs))
+    for c in CartesianIndices(pls_grid)
+        pls_grid[c] = ProcessedLayer[p for p in panels_grid[c[1], c[2]] if p.axes == c[3]]
     end
     entries_grid, continuousscales_grid, merged_continuousscales =
         compute_entries_continuousscales(pls_grid, categoricalscales, scale_props)
 
-    # Apply `facet_size` now that we know the grid dimensions
     if facet_size !== nothing
         n_rows, n_cols = size(pls_grid)
-        foreach(attributes -> _apply_facet_size!(attributes, facet_size, n_rows, n_cols), axes)
+        for attributes in axes
+            _apply_facet_size!(attributes, facet_size, n_rows, n_cols)
+        end
     end
 
-    indices = CartesianIndices(pls_grid)
-    axes_grid = map(indices) do c
-
-        # for the subsequent logic, the x,y,z scales are kept per-facet, while
-        # for all other scales the merged versions are picked (for example to keep
-        # colorbars synchronized in pagination)
+    axes_grid = Array{AxisSpecEntries,3}(undef, size(pls_grid))
+    for c in CartesianIndices(pls_grid)
+        ## The x, y and z scales are those of each panel. The others are those of all panels, so that for
+        ## example the colorbars of all panels agree.
         mixed_continuousscales = copy(merged_continuousscales)
-        for channel in (XChannel, YChannel, ZChannel)
-            if haskey(continuousscales_grid[c], channel)
-                mixed_continuousscales[channel] = continuousscales_grid[c][channel]
+        own = continuousscales_grid[c]
+        for channel in (:x, :y, :z)
+            any(key -> key.role === channel, keys(own)) || continue
+            for key in collect(keys(mixed_continuousscales))
+                key.role === channel && delete!(mixed_continuousscales, key)
+            end
+            for (key, scale) in own
+                key.role === channel && (mixed_continuousscales[key] = scale)
             end
         end
-
-        return AxisSpecEntries(
-            AxisSpec((c[1], c[2]), axes[get(Tuple(c), 3, 1)]),
-            entries_grid[c],
-            categoricalscales,
-            mixed_continuousscales,
-            pls_grid[c],
-        )
+        axis = AxisSpec((c[1], c[2]), axes[c[3]])
+        axes_grid[c] = AxisSpecEntries(axis, entries_grid[c], categoricalscales, mixed_continuousscales, pls_grid[c])
     end
-
-    # Axis labels and ticks
-    for (c, ae) in pairs(axes_grid)
-        ndims = isaxis2d(ae) ? 2 : 3
-        names = runs === nothing ? (:x, :y, :z) : (runs[c[3]]..., :z)
-        for (channel, var, name) in zip((XChannel, YChannel, ZChannel)[1:ndims], (:x, :y, :z), names)
-            scale_id = axis_scale(name)
-            find(dict) = get(get(dict, channel, Dictionary()), scale_id, nothing)
-            merged = find(merged_continuousscales)
-            ## The scale of the panel, or of all panels in one without data, whose axis still shows it.
-            scale = @something find(ae.categoricalscales) find(ae.continuousscales) merged Some(nothing)
-            scale === nothing && continue
-            if scale isa CategoricalScale
-                label = getlabel(scale)
-                # Makie might cut off parts of a categorical scale if no data is plotted there, so we plot
-                # that data ourselves in the form of invisible scatters
-                isempty(ae.entries) || categorical_limits_pseudo_entry!(ae, channel, scale)
-            else
-                # the units are equalized in the merged scales, but the labels are in each separate scale
-                # so we have to assemble the label out of each component separately
-                label = getlabel_with_merged_unit(scale, merged)
-                # Use global scales for ticks for now
-                # TODO: requires a nicer mechanism that takes into account axis linking
-                scale = merged
-                # Only set attribute if it was not present beforehand
-                ndims == 2 && get!(ae.axis.attributes, Symbol(var, "scale"), scale.props.channelprops.scale) # TODO: remove ndims == 2 when Axis3 supports scales
-                if !(scale.extrema isa NTuple{2, TimeType})
-                    get!(ae.axis.attributes, Symbol(var, "tickformat"), scale.props.channelprops.tickformat)
-                end
-            end
-            for (k, v) in pairs((label = label, ticks = ticks(scale)))
-                # Only set attribute if it was not present beforehand
-                get!(ae.axis.attributes, Symbol(var, k), v)
-            end
-        end
+    for c in CartesianIndices(axes_grid)
+        label_axes!(axes_grid[c], runs[c[3]], merged_continuousscales)
+        axis_attributes!(axes_grid[c].axis.type, axes_grid[c].axis.attributes)
     end
-
-    foreach(ae -> axis_attributes!(ae.axis.type, ae.axis.attributes), axes_grid)
     return axes_grid
 end
 
@@ -612,7 +495,7 @@ function axis_attributes!(type::Type{PolarAxis}, attributes)
     renamed = [Symbol(replace(string(key), r"^x" => "theta", r"^y" => "r")) => value for (key, value) in pairs(attributes)]
     empty!(attributes)
     for (key, value) in renamed
-        key in known && value !== automatic && set!(attributes, key, value)
+        key in known && value !== automatic && (attributes[key] = value)
     end
     return attributes
 end
@@ -622,15 +505,13 @@ function categorical_limits_pseudo_entry!(ae::AxisSpecEntries, channel, scale::C
     # currently we don't have a VLines or HLines for z but giving NaN to the other dimensions in
     # let's say Scatter causes the dimensions we care about to be ignored as well by Makie, which
     # was my first implementation attempt
-    channel === ZChannel && return
+    channel === :z && return
     positional = Any[collect(lims)]
-    named = NamedArguments((; color = :transparent))
-    ptype(::Type{XChannel}) = VLines
-    ptype(::Type{YChannel}) = HLines
-    return push!(ae.entries, Entry(ptype(channel), positional, named))
+    named = Dict{Symbol,Any}(:color => :transparent)
+    return push!(ae.entries, Entry(channel === :x ? VLines : HLines, positional, named))
 end
 
-function to_entry(p::ProcessedLayer, categoricalscales::Dictionary, continuousscales::Dictionary)
+function to_entry(p::ProcessedLayer, categoricalscales::AbstractDict, continuousscales::AbstractDict)
     entry = with_pixels(to_entry(p.plottype, p, categoricalscales, continuousscales))
     # Grafico supplies mapped channels itself. Explicit palette indices still
     # need Makie's native cycle conversion, including Observable attributes.
@@ -638,7 +519,7 @@ function to_entry(p::ProcessedLayer, categoricalscales::Dictionary, continuoussc
         value isa Makie.Observable ? Makie.Cycled <: eltype(value) : value isa Makie.Cycled
     end
     if !haskey(entry.named, :cycle) && !requests_cycle
-        insert!(entry.named, :cycle, nothing)
+        entry.named[:cycle] = nothing
     end
     haskey(entry.named, :marker) && (entry.named[:marker] = _marker(entry.named[:marker]))
     for key in (:group, :wrap, :row, :col, :dodge_x, :dodge_y, :legend)
@@ -656,63 +537,67 @@ _marker(marker) = marker
 _marker(corners::AbstractVector{<:Tuple{Real,Real}}) =
     Makie.BezierPath([Makie.MoveTo(Point2f(first(corners))); [Makie.LineTo(Point2f(c)) for c in corners[2:end]]; Makie.ClosePath()])
 
-function to_entry(P, p::ProcessedLayer, categoricalscales::Dictionary, continuousscales::Dictionary)
+function to_entry(P, p::ProcessedLayer, categoricalscales::AbstractDict, continuousscales::AbstractDict)
     mapped_channels = channel_mapping(p)
     scale_mapping = p.scale_mapping
 
-    positional = map(eachindex(p.positional)) do i
-        full_rescale(p.positional[i], i, mapped_channels, scale_mapping, categoricalscales, continuousscales)
-    end
-    named = map(pairs(p.named)) do (key, value)
-        full_rescale(value, key, mapped_channels, scale_mapping, categoricalscales, continuousscales)
-    end
-    primary = map(pairs(p.primary)) do (key, values)
-        if key in (:group, :wrap, :col, :row, :dodge_x, :dodge_y)
-            return values
-        end
+    positional = Any[full_rescale(p.positional[i], i, mapped_channels, scale_mapping, categoricalscales, continuousscales)
+        for i in eachindex(p.positional)]
+    named = Dict{Symbol,Any}(key => full_rescale(value, key, mapped_channels, scale_mapping, categoricalscales, continuousscales) for (key, value) in pairs(p.named))
+    primary = Dict{Symbol,Any}()
+    for (key, values) in pairs(p.primary)
+        primary[key] = if key in (:group, :wrap, :col, :row, :dodge_x, :dodge_y)
+            values
         # seems that there can be vectors here for concatenated layers, but for unconcatenated these should
         # be scalars
-        if values isa AbstractVector
+        elseif values isa AbstractVector
             full_rescale(values, key, mapped_channels, scale_mapping, categoricalscales, continuousscales)
         else
-            values = [values]
-            rescaled = full_rescale(values, key, mapped_channels, scale_mapping, categoricalscales, continuousscales)
+            rescaled = full_rescale([values], key, mapped_channels, scale_mapping, categoricalscales, continuousscales)
             rescaled[]
         end
     end
 
     for dodge in (:dodge_x, :dodge_y)
-        dodge_channel = dodge === :dodge_x ? DodgeXChannel : DodgeYChannel
-        axis_channel = dodge === :dodge_x ? XChannel : YChannel
+        dodge_channel = dodge === :dodge_x ? :dodge_x : :dodge_y
+        axis_channel = dodge === :dodge_x ? :x : :y
         if haskey(primary, dodge)
-            positional = map(eachindex(positional)) do i
-                mapped_channels[i] == axis_channel || return positional[i]
-                return compute_dodge(positional[i], dodge, primary[dodge], scale_mapping, categoricalscales, dodge_channel)
+            for i in eachindex(positional)
+                mapped_channels[i] == axis_channel || continue
+                positional[i] = compute_dodge(positional[i], dodge, primary[dodge], scale_mapping, categoricalscales, dodge_channel)
             end
-            named = map(pairs(named)) do (key, values)
-                mapped_channels[key] == axis_channel || return values
-                return compute_dodge(values, dodge, primary[dodge], scale_mapping, categoricalscales, dodge_channel)
-            end
+            named = Dict{Symbol,Any}(key => mapped_channels[key] == axis_channel ? compute_dodge(values, dodge, primary[dodge], scale_mapping, categoricalscales, dodge_channel) : values
+                for (key, values) in pairs(named))
         end
     end
 
     return Entry(P, positional, merge(p.attributes, named, primary))
 end
 
-function get_scale(key, channel, scale_mapping, categoricalscales, continuousscales)
-    scale_id = get(scale_mapping, key, nothing)
-    scale = if haskey(categoricalscales, channel) && haskey(categoricalscales[channel], scale_id)
-        categoricalscales[channel][scale_id]
-    elseif haskey(continuousscales, channel) && haskey(continuousscales[channel], scale_id)
-        continuousscales[channel][scale_id]
-    else
-        # this should mean that the data were passed `verbatim` so there is no scale
-        nothing
+# Makie draws the dodged or stacked groups of a histogram as one plot, which takes a color for each bar, while
+# `mapping` gives one for each row. The bars come group by group, in the order in which the groups appear.
+function to_entry(P::Type{<:Makie.Hist}, p::ProcessedLayer, categoricalscales::AbstractDict, continuousscales::AbstractDict)
+    entry = invoke(to_entry, Tuple{Any, ProcessedLayer, AbstractDict, AbstractDict}, P, p, categoricalscales, continuousscales)
+    color = get(entry.named, :color, nothing)
+    group_roles = [entry.named[role] for role in (:stack, :dodge) if get(entry.named, role, nothing) isa AbstractVector]
+    color isa AbstractVector && !isempty(group_roles) || return entry
+    rows_of = OrderedDict{Any, Vector{Int}}()
+    for (row, group) in enumerate(zip(group_roles...))
+        push!(get!(() -> Int[], rows_of, group), row)
     end
-    return scale
+    all(rows -> allequal(view(color, rows)), values(rows_of)) ||
+        error("The bars of a histogram with `dodge` or `stack` have one color for each group: map `color` to the same column.")
+    bins = get(entry.named, :bins, Makie.default_theme(nothing, P)[:bins][])
+    bars = length(Makie.pick_hist_edges(only(entry.positional), bins)) - 1
+    entry.named[:color] = [color[first(rows)] for rows in values(rows_of) for _ in 1:bars]
+    return entry
 end
 
-strip_units(scale, data) = scale, data
+function get_scale(key, channel, scale_mapping, categoricalscales, continuousscales)
+    scale_id = get(scale_mapping, key, nothing)
+    ## Without a scale, the data were passed `verbatim`.
+    return @something get(categoricalscales, ScaleKey(channel, scale_id), nothing) get(continuousscales, ScaleKey(channel, scale_id), nothing) Some(nothing)
+end
 
 function full_rescale(data, key, mapped_channels, scale_mapping, categoricalscales, continuousscales)
     is_verbatim(data) && return data
@@ -723,9 +608,6 @@ function full_rescale(data, key, mapped_channels, scale_mapping, categoricalscal
     end
     scale = get_scale(key, channel, scale_mapping, categoricalscales, continuousscales)
     scale === nothing && return data
-    if scale isa ContinuousScale
-        scale, data = strip_units(scale, data)
-    end
     return full_rescale(data, channel, scale)
 end
 
@@ -733,11 +615,13 @@ function default_colormap()
     return Makie.current_default_theme().colormap[]
 end
 
-full_rescale(data, channel, scale::CategoricalScale) = rescale(data, scale)
+# The numbers of a role that only tells groups apart, such as a year for `dodge`, are categories, while a number
+# on an axis of categories is a place between them.
+full_rescale(data, role::Symbol, scale::CategoricalScale) =
+    rescale(data, scale; allow_continuous = !(role in (:dodge_x, :dodge_y, :stack, :side)))
 
 function nonsingular_colorrange(scale::ContinuousScale)
-    props = scale.props.channelprops::ColorContinuousProps
-    cr = @something(props.colorrange, scale.extrema)
+    cr = @something(scale.settings[:colorrange], scale.extrema)
     return nonsingular_limits(cr)
 end
 
@@ -760,38 +644,24 @@ function nonsingular_limits(r)
     end
 end
 
-# An argument without a channel reaches the plot type as it is.
-full_rescale(data, ::Type{PlaceholderChannel}, ::ContinuousScale) = data
-
-function full_rescale(data, channel::Type{ColorChannel}, scale::ContinuousScale)
-    props = scale.props.channelprops::ColorContinuousProps
-    colormap = Makie.to_colormap(@something(props.colormap, default_colormap()))
-    colorrange = Makie.Vec2(nonsingular_colorrange(scale))
-    colorscale = props.scale
-    lowclip = Makie.to_color(@something(props.lowclip, first(colormap)))
-    highclip = Makie.to_color(@something(props.highclip, last(colormap)))
-    nan_color = Makie.to_color(@something(props.nan_color, RGBAf(0, 0, 0, 0)))
-    interpolate = true
-    return Makie.numbers_to_colors(
-        Makie.convert_single_argument(collect(data)),
-        colormap,
-        colorscale,
-        colorrange,
-        lowclip,
-        highclip,
-        nan_color,
-        interpolate,
-    )
-end
-
-function full_rescale(data, ::Type{SizeChannel}, scale::ContinuousScale)
-    props = scale.props.channelprops::SizeContinuousProps
-    return values_to_markersizes(data, props.sizerange, nonsingular_limits(scale.extrema))
-end
-
-function full_rescale(data, ::Type{LineWidthChannel}, scale::ContinuousScale)
-    props = scale.props.channelprops::LineWidthContinuousProps
-    return values_to_linewidth(data, props.sizerange, nonsingular_limits(scale.extrema))
+# The values that Makie draws for `data` through the continuous scale of `role`: colours for `color`, sizes for
+# `markersize` and `linewidth`. Positions and the other roles reach the plot type as they are.
+function full_rescale(data, role::Symbol, scale::ContinuousScale)
+    if role === :color
+        props = scale.settings
+        colormap = Makie.to_colormap(@something(props[:colormap], default_colormap()))
+        colorrange = Makie.Vec2(nonsingular_colorrange(scale))
+        lowclip = Makie.to_color(@something(props[:lowclip], first(colormap)))
+        highclip = Makie.to_color(@something(props[:highclip], last(colormap)))
+        nan_color = Makie.to_color(@something(props[:nan_color], RGBAf(0, 0, 0, 0)))
+        return Makie.numbers_to_colors(Makie.convert_single_argument(collect(data)), colormap, props[:scale], colorrange,
+            lowclip, highclip, nan_color, true)
+    elseif role === :markersize
+        return values_to_markersizes(data, scale.settings[:sizerange]::Tuple{Float64,Float64}, nonsingular_limits(scale.extrema))
+    elseif role === :linewidth
+        return values_to_linewidth(data, scale.settings[:sizerange]::Tuple{Float64,Float64}, nonsingular_limits(scale.extrema))
+    end
+    return data
 end
 
 function values_to_linewidth(data, sizerange, extrema)
@@ -800,15 +670,12 @@ function values_to_linewidth(data, sizerange, extrema)
     widthspan = widthmax - widthmin
     scalemin, scalemax = extrema
     scalewidth = scalemax - scalemin
-    return map(data) do value
-        fraction = ((value - scalemin) / scalewidth)
-        linewidth = widthmin + fraction * widthspan
-        return linewidth
+    widths = similar(data, Float64)
+    for i in eachindex(data, widths)
+        widths[i] = widthmin + (data[i] - scalemin) / scalewidth * widthspan
     end
+    return widths
 end
-
-full_rescale(data, channel::Type{<:Union{ContourColorChannel, ABInterceptChannel, ABSlopeChannel}}, scale::ContinuousScale) = data # passthrough, this channel is a mock one anyway
-full_rescale(data, ::Type{RotationChannel}, ::ContinuousScale) = data
 
 function values_to_markersizes(data, sizerange, extrema)
     # we scale the area linearly with the values
@@ -816,16 +683,12 @@ function values_to_markersizes(data, sizerange, extrema)
     areawidth = areamax - areamin
     scalemin, scalemax = extrema
     scalewidth = scalemax - scalemin
-    return map(data) do value
-        fraction = ((value - scalemin) / scalewidth)
-        markerarea = areamin + fraction * areawidth
-        markersize = sqrt(markerarea)
-        return markersize
+    ## The area of a marker grows with the value.
+    sizes = similar(data, Float64)
+    for i in eachindex(data, sizes)
+        sizes[i] = sqrt(areamin + (data[i] - scalemin) / scalewidth * areawidth)
     end
-end
-
-function full_rescale(data, channel::Type{<:Union{XChannel, YChannel, ZChannel, DeltaXChannel, DeltaYChannel, DeltaZChannel, AnnotationOffsetXChannel, AnnotationOffsetYChannel}}, scale::ContinuousScale)
-    return data
+    return sizes
 end
 
 function numerical_rescale(values, key, mapped_channels, scale_mapping, categoricalscales, continuousscales)
@@ -844,15 +707,15 @@ function numerical_rescale(values, key, mapped_channels, scale_mapping, categori
     return indices, scale
 end
 
-function to_entry(P::Type{Heatmap}, p::ProcessedLayer, categoricalscales::Dictionary, continuousscales::Dictionary)
+function to_entry(P::Type{Heatmap}, p::ProcessedLayer, categoricalscales::AbstractDict, continuousscales::AbstractDict)
     mapped_channels = channel_mapping(p)
     scale_mapping = p.scale_mapping
 
     z_indices, scale = numerical_rescale(p.positional[3], 3, mapped_channels, scale_mapping, categoricalscales, continuousscales)
 
     if scale isa CategoricalScale
-        colormap = plotvalues(scale)
-        color_attributes = dictionary(
+        colormap = map(identity, plotvalues(scale))
+        color_attributes = Dict{Symbol,Any}(
             [
                 :colormap => colormap,
                 :colorrange => (1, length(colormap)),
@@ -860,14 +723,14 @@ function to_entry(P::Type{Heatmap}, p::ProcessedLayer, categoricalscales::Dictio
             ]
         )
     else
-        color_attributes = dictionary(
+        color_attributes = Dict{Symbol,Any}(
             [
-                :colormap => @something(scale.props.channelprops.colormap, default_colormap()),
+                :colormap => @something(scale.settings[:colormap], default_colormap()),
                 :colorrange => nonsingular_colorrange(scale),
-                :colorscale => @something(scale.props.channelprops.scale, identity),
-                :nan_color => @something(scale.props.channelprops.nan_color, :transparent),
-                :lowclip => @something(scale.props.channelprops.lowclip, Makie.automatic),
-                :highclip => @something(scale.props.channelprops.highclip, Makie.automatic),
+                :colorscale => @something(scale.settings[:scale], identity),
+                :nan_color => @something(scale.settings[:nan_color], :transparent),
+                :lowclip => @something(scale.settings[:lowclip], Makie.automatic),
+                :highclip => @something(scale.settings[:highclip], Makie.automatic),
             ]
         )
     end
@@ -882,10 +745,10 @@ function to_entry(P::Type{Heatmap}, p::ProcessedLayer, categoricalscales::Dictio
 end
 
 
-scale_setting_name(scale_id, channel::Type{<:VisualChannel}) = scale_id !== nothing ? scale_id : string(scale_key(channel))
+scale_setting_name(scale_id, channel::Symbol) = something(scale_id, channel)
 
 # If the user wrote the generic `dodge_x` / `dodge_y` on a plot that also has its own
-# `:dodge` attribute mapping to the matching `DodgeXChannel` / `DodgeYChannel`, rename the key
+# `:dodge` attribute mapping to the same role, `:dodge_x` or `:dodge_y`, rename the key
 # to `:dodge` so the plot's native dodge mechanism (e.g. BarPlot's width narrowing) is
 # used. Layers where the plot has no matching `:dodge` (e.g. Scatter), or whose `:dodge`
 # maps to the other axis, keep the generic key and use the manual-offset fallback path.
@@ -894,8 +757,8 @@ function reroute_generic_dodge(p::ProcessedLayer)
 
     channel_map = channel_mapping(p)
     haskey(channel_map, :dodge) || return p
-    native_dodge_channel = channel_map[:dodge]::Type{<:VisualChannel}
-    native_dodge_channel in (DodgeXChannel, DodgeYChannel) || return p
+    native_dodge_channel = channel_map[:dodge]::Symbol
+    native_dodge_channel in (:dodge_x, :dodge_y) || return p
 
     has_native_dodge = haskey(p.primary, :dodge) || haskey(p.named, :dodge)
 
@@ -903,22 +766,22 @@ function reroute_generic_dodge(p::ProcessedLayer)
     scale_mapping = copy(p.scale_mapping)
     labels = copy(p.labels)
 
-    for (key, channel) in ((:dodge_x, DodgeXChannel), (:dodge_y, DodgeYChannel))
+    for (key, channel) in ((:dodge_x, :dodge_x), (:dodge_y, :dodge_y))
         haskey(primary, key) || continue
         channel === native_dodge_channel || continue
 
         if has_native_dodge
-            error("Layer with plot type `$(Makie.plotsym(p.plottype))` received both `$key` and `dodge` mappings, which both target the $(channelname(channel)) channel. Use only one.")
+            error("Layer with plot type `$(Makie.plotsym(p.plottype))` received both `$key` and `dodge` mappings, which both target the $channel channel. Use only one.")
         end
 
-        insert!(primary, :dodge, primary[key])
+        store!(primary, :dodge, primary[key])
         delete!(primary, key)
         if haskey(scale_mapping, key)
-            insert!(scale_mapping, :dodge, scale_mapping[key])
+            scale_mapping[:dodge] = scale_mapping[key]
             delete!(scale_mapping, key)
         end
         if haskey(labels, key)
-            insert!(labels, :dodge, labels[key])
+            store!(labels, :dodge, labels[key])
             delete!(labels, key)
         end
     end
@@ -928,17 +791,16 @@ end
 
 function compute_dodge(data, key::Symbol, dodgevalues, scale_mapping, categoricalscales, dodge_channel)
     scale_id = get(scale_mapping, key, nothing)
-    scale = categoricalscales[dodge_channel][scale_id]
+    scale = categoricalscales[ScaleKey(dodge_channel, scale_id)]
 
-    indices = rescale(dodgevalues isa AbstractArray ? dodgevalues : [dodgevalues], scale)
+    indices = rescale(dodgevalues isa AbstractArray ? dodgevalues : [dodgevalues], scale; allow_continuous = false)
 
-    props = scale.props.channelprops
     n = length(datavalues(scale))
     n == 1 && return data
-    width = if props.width !== nothing
-        props.width
+    width = if scale.settings[:width] !== nothing
+        scale.settings[:width]::Float64
     else
-        error("Tried to compute dodging offsets but the `width` attribute of the dodging scale was `nothing`. This happens if only plots participate in the dodge that do not have an inherent width. For example, a scatter plot has no width but a barplot does. You can pass a width manually like `draw(..., scales($(scale_setting_name(scale_id, dodge_channel)) = (; width = 0.6))`.")
+        error("Tried to compute dodging offsets but the `width` attribute of the dodging scale was `nothing`. This happens if only plots participate in the dodge that do not have an inherent width. For example, a scatter plot has no width but a barplot does. You can pass a width manually like `Scales($(scale_setting_name(scale_id, dodge_channel)) = (; width = 0.6))`.")
     end
     # scale to 0-1, center around 0, shrink to width (like centers of bins that added together result in width)
     offsets = ((indices .- 1) ./ (n - 1) .- 0.5) .* width * (n - 1) / n
@@ -946,12 +808,11 @@ function compute_dodge(data, key::Symbol, dodgevalues, scale_mapping, categorica
 end
 
 function set_dodge_width_default!(categoricalscales, processedlayers)
-    for dodgetype in (DodgeXChannel, DodgeYChannel)
-        haskey(categoricalscales, dodgetype) || continue
-        scales = categoricalscales[dodgetype]
-        for (scale_id, scale) in pairs(scales)
-            props = scale.props.channelprops
-            props.width === nothing || continue
+    for dodgetype in (:dodge_x, :dodge_y)
+        for (key, scale) in categoricalscales
+            key.role === dodgetype || continue
+            scale_id = key.name
+            scale.settings[:width] === nothing || continue
             n_dodge = length(datavalues(scale))
             width::Union{Float64, Nothing} = nothing
             for p in processedlayers
@@ -959,11 +820,11 @@ function set_dodge_width_default!(categoricalscales, processedlayers)
                 if width === nothing
                     width = _width
                 elseif _width !== nothing
-                    width == _width || error("Determined at least two different auto-widths for the `$(scale_setting_name(scale_id, dodgetype))` scale, $width and $_width. Grafico tried to determine dodge with because you specified that a width-less plot type such as Scatter or Errorbars should be dodged. Some plot types like Barplot may have an inherent width for dodging which can often be auto-determined, so Grafico looked for such widths in all other plot types in this plot. Because multiple such widths were detected, Grafico gives up and you have to specify the dodge width for your width-less plots manually, like `draw(..., scales($(scale_setting_name(scale_id, dodgetype)) = (; width = 0.5))`")
+                    width == _width || error("Determined at least two different auto-widths for the `$(scale_setting_name(scale_id, dodgetype))` scale, $width and $_width. Grafico tried to determine dodge with because you specified that a width-less plot type such as Scatter or Errorbars should be dodged. Some plot types like Barplot may have an inherent width for dodging which can often be auto-determined, so Grafico looked for such widths in all other plot types in this plot. Because multiple such widths were detected, Grafico gives up and you have to specify the dodge width for your width-less plots manually, like `Scales($(scale_setting_name(scale_id, dodgetype)) = (; width = 0.5))`")
                 end
             end
             if width !== nothing
-                scales[scale_id] = update_width(scale, width)
+                categoricalscales[key] = update_width(scale, width)
             end
         end
     end
@@ -971,7 +832,9 @@ function set_dodge_width_default!(categoricalscales, processedlayers)
 end
 
 function update_width(scale::CategoricalScale, width)
-    return Accessors.@set scale.props.channelprops.width = width
+    settings = copy(scale.settings)
+    settings[:width] = Float64(width)
+    return CategoricalScale(scale.data, scale.plot, scale.label, settings, scale.channel)
 end
 
 function determine_dodge_width(p::ProcessedLayer, dodgetype, n_dodge)::Union{Float64, Nothing}
@@ -988,7 +851,7 @@ end
 determine_dodge_width(anyplot, p::ProcessedLayer, mapped_channels, dodgetype, n_dodge) = nothing
 
 attribute_or_plot_default(plottype, attributes, key) = get(attributes, key) do
-    to_value(Makie.default_theme(nothing, plottype)[key])
+    _unobserve(Makie.default_theme(nothing, plottype)[key])
 end
 
 function determine_dodge_width(T::Type{<:Union{BarPlot, BoxPlot, CrossBar, Violin}}, p::ProcessedLayer, mapped_channels, dodgetype, n_dodge)
@@ -997,8 +860,7 @@ function determine_dodge_width(T::Type{<:Union{BarPlot, BoxPlot, CrossBar, Violi
     dodge_gap = attribute_or_plot_default(T, p.attributes, :dodge_gap)
     dodge_width = Makie.scale_width(dodge_gap, n_dodge)
     if width === Makie.automatic
-        corresponding_channel(::Type{DodgeXChannel}) = XChannel
-        corresponding_channel(::Type{DodgeYChannel}) = YChannel
+        corresponding_channel(role::Symbol) = role === :dodge_x ? :x : :y
         if length(p.positional) == 1 # Makie goes 1:n automatically if only one arg is given
             w = 1
         end
@@ -1031,7 +893,8 @@ function compute_plot_dependent_attributes!(::Type{T}, pl::ProcessedLayer) where
 
     flat = _concat_data(vec(xdata))
     isempty(flat) && return
-    return insert!(pl.attributes, :width, _data_width(flat))
+    pl.attributes[:width] = _data_width(flat)
+    return
 end
 
 function _data_width(values)
