@@ -12,7 +12,9 @@ mutable struct EngineProject <: AbstractProject
     # The file that keeps processed items across openings, or `nothing` to keep them in memory.
     values::Union{Nothing,String}
     source::AbstractDataSource
+    save::Bool
 end
+EngineProject(name, reads, values, source; save=true) = EngineProject(name, reads, values, source, save)
 EngineProject(name, reads, values=nothing) = EngineProject(name, reads, values, EngineSource("engine", 1, false))
 DataBrowserAPI.project_name(p::EngineProject) = p.name
 DataBrowserAPI.sources(p::EngineProject) = [p.source]
@@ -44,7 +46,7 @@ DataBrowserAPI.id(i::EngineItem) = i.key
 DataBrowserAPI.data(i::EngineItem) = i.data
 DataBrowserAPI.metadata(i::EngineItem) = i.meta
 DataBrowserAPI.reconstruct(::Type{T}, key::AbstractString, data, meta::Dict) where {T<:EngineItem} = T(key, data, meta)
-DataBrowserAPI.storage(p::EngineProject, ::Type{<:EngineItem}) =
+DataBrowserAPI.storage(p::EngineProject, ::Type{<:EngineItem}, _) =
     p.values === nothing ? MemoryCache() : DuckDBStore(p.values)
 function DataBrowserAPI.read(p::EngineProject, ::EngineSource, s::EngineSourceItem)
     p.reads += 1
@@ -158,7 +160,7 @@ struct LostProject <: AbstractProject end
 DataBrowserAPI.project_name(::LostProject) = "lost"
 DataBrowserAPI.sources(::LostProject) = [EngineSource("engine", 1, false)]
 DataBrowserAPI.read(::LostProject, ::EngineSource, ::EngineSourceItem) = EngineItem("source", (x=[lost_count()],), Dict())
-DataBrowserAPI.storage(::LostProject, ::Type{<:EngineItem}) = DuckDBStore(joinpath(dirname(Base.active_project()), "values.duckdb"))
+DataBrowserAPI.storage(::LostProject, ::Type{<:EngineItem}, folder) = DuckDBStore(joinpath(folder, "values.duckdb"))
 DataBrowserAPI.process(::LostProject, i::EngineItem{:read}) =
     [EngineItem{:processed}(string(n), (x=[n],), Dict(:n => n)) for n in 1:only(i.data.x)]
 DataBrowserAPI.eager(::LostProject, ::EngineItem) = true
@@ -203,7 +205,7 @@ struct DataOnlyProject <: AbstractProject end
 DataBrowserAPI.project_name(::DataOnlyProject) = "data only"
 DataBrowserAPI.sources(::DataOnlyProject) = [EngineSource("engine", 1, false)]
 DataBrowserAPI.eager(::DataOnlyProject, ::AbstractDataItem) = true
-DataBrowserAPI.storage(::DataOnlyProject, ::Type{DataOnlyItem}) = MemoryCache()
+DataBrowserAPI.storage(::DataOnlyProject, ::Type{DataOnlyItem}, _) = MemoryCache()
 DataBrowserAPI.read(::DataOnlyProject, source::EngineSource, item::EngineSourceItem) =
     DataBrowserAPI.read(TypedProject(), source, item)
 
@@ -249,7 +251,7 @@ mutable struct LabeledProject <: AbstractProject
 end
 DataBrowserAPI.project_name(::LabeledProject) = "labeled"
 DataBrowserAPI.sources(::LabeledProject) = [EngineSource("engine", 1, false)]
-DataBrowserAPI.storage(p::LabeledProject, ::Type{<:EngineItem}) = p.stored ? MemoryCache() : nothing
+DataBrowserAPI.storage(p::LabeledProject, ::Type{<:EngineItem}, _) = p.stored ? MemoryCache() : nothing
 function DataBrowserAPI.read(p::LabeledProject, ::EngineSource, ::EngineSourceItem)
     p.reads += 1
     return EngineItem("source", (x=[1],), Dict())
@@ -276,7 +278,7 @@ function DataBrowserAPI.read(::ClosedProject, ::EngineSource, ::EngineSourceItem
     Threads.atomic_add!(CLOSED_READS, 1)
     return EngineItem("source", (x=[closed_count()],), Dict())
 end
-DataBrowserAPI.storage(::ClosedProject, ::Type{<:EngineItem}) = DuckDBStore(joinpath(dirname(Base.active_project()), "values.duckdb"))
+DataBrowserAPI.storage(::ClosedProject, ::Type{<:EngineItem}, folder) = DuckDBStore(joinpath(folder, "values.duckdb"))
 DataBrowserAPI.process(::ClosedProject, i::EngineItem{:read}) =
     [EngineItem{:processed}(string(n), (x=[n * closed_scale()],), Dict()) for n in 1:only(i.data.x)]
 DataBrowserAPI.eager(::ClosedProject, ::EngineItem) = true
@@ -375,6 +377,14 @@ end
 # A workspace keeps its catalog and its settings in the folder of the active environment. A test
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
+# The projects of these tests save only in a folder that a test made for them.
+DataBrowserAPI.config(::Union{
+        TypedProject, ObservedProject, GatedProject, RetypedProject, LostProject,
+        HeldRowsProject, FallbackProject, LateProject, DataOnlyProject, HelperProject,
+        LabeledProject, SharedNameProject, ClosedProject, StreamProject, NamedStreamProject,
+        PairProject, ManyProject, LongCallsProject}) =
+    ProjectConfig(save=Base.active_project() != ENVIRONMENT)
+DataBrowserAPI.config(project::EngineProject) = ProjectConfig(save=project.save && Base.active_project() != ENVIRONMENT)
 
 export ENVIRONMENT, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LongCallsProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, ObservedProject, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, W, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled, check_code, watched_pair, watched_stream
 
@@ -384,8 +394,7 @@ end
     busy = Ref(false)
     # `process` runs only after `ws` below is assigned.
     project = ObservedProject(() -> (busy[] = W.workspace_status(ws).busy), false)
-    ws = W.open_workspace(project;
-        cache=false)
+    ws = W.open_workspace(project)
     try
         settled(ws)
         W.materialize_items(ws, ["only"])
@@ -397,7 +406,7 @@ end
 end
 
 @testitem "reading and writing the workspace do not wait for a busy bookkeeper" setup=[WorkspaceTests] begin
-    ws = W.open_workspace(EngineProject("held", 0); cache=false)
+    ws = W.open_workspace(EngineProject("held", 0))
     try
         settled(ws)
         held, release = Base.Event(), Base.Event()
@@ -555,7 +564,7 @@ end
 end
 
 @testitem "an item whose process method goes away shows the label and metadata of its read again" setup=[WorkspaceTests] begin
-    ws = W.open_workspace(FallbackProject(); cache=false)
+    ws = W.open_workspace(FallbackProject())
     try
         settled(ws)
         @eval DataBrowserAPI.process(::FallbackProject, i::EngineItem{:read}) =
@@ -563,6 +572,8 @@ end
         check_code(ws)
         @test W.label(ws, "only") == "only · total 7"
         @test W.metadata(ws, "only")[:total] == 7
+        ## `items` has a column for `total` once a query has seen the item with it.
+        @test found(ws, "total = 7") == ["only"]
         Base.delete_method(which(DataBrowserAPI.process, Tuple{FallbackProject,EngineItem{:read}}))
         check_code(ws)
         @test W.label(ws, "only") == "only · total ?"
@@ -574,7 +585,7 @@ end
 end
 
 @testitem "processing code defined and changed after the workspace opens updates its results" setup=[WorkspaceTests] begin
-    ws = W.open_workspace(LateProject(); cache=false)
+    ws = W.open_workspace(LateProject())
     processed() = data(only(W.materialize_items(ws, ["only"]))).x
     try
         settled(ws)
@@ -592,7 +603,7 @@ end
 
 @testitem "a result isequal to the last one, with other metadata, replaces the value in its store" setup=[WorkspaceTests] begin
     @eval DataBrowserAPI.process(::DataOnlyProject, i::EngineItem{:read}) = DataOnlyItem("only", i.data, Dict(:phase => 1))
-    ws = W.open_workspace(DataOnlyProject(); cache=false)
+    ws = W.open_workspace(DataOnlyProject())
     try
         settled(ws)
         @test metadata(only(W.materialize_items(ws, ["only"])))[:phase] == 1
@@ -609,7 +620,7 @@ end
 @testitem "a process method changed for another project leaves the results current" setup=[WorkspaceTests] begin
     calls = Threads.Atomic{Int}(0)
     project = ObservedProject(() -> Threads.atomic_add!(calls, 1), true)
-    ws = W.open_workspace(project; cache=false)
+    ws = W.open_workspace(project)
     try
         settled(ws)
         @test calls[] == 1
@@ -622,7 +633,7 @@ end
 end
 
 @testitem "a function that a `process` calls, changed after the workspace opens, replaces its results" setup=[WorkspaceTests] begin
-    ws = W.open_workspace(HelperProject(); cache=false)
+    ws = W.open_workspace(HelperProject())
     processed() = data(only(W.materialize_items(ws, ["only"]))).x
     try
         settled(ws)
@@ -663,28 +674,30 @@ end
     @test revision(one) == revision(two)
 end
 
-@testitem "what a package notes about the values in use is no part of the code revision" setup=[WorkspaceTests] begin
-    revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
-    shown = Ref(1)
-    @test revision(WeakKeyDict(shown => "shown")) == revision(WeakKeyDict{typeof(shown),String}())
-end
-
 @testitem "a function that captures a workspace has the same code revision for any workspace" setup=[WorkspaceTests] begin
     revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
-    one = W.open_workspace(EngineProject("captured one", 1); cache=false)
+    one = W.open_workspace(EngineProject("captured one", 1))
     first = try
         settled(one)
         revision(one)
     finally
         W.close_workspace!(one)
     end
-    two = W.open_workspace(EngineProject("captured two", 2); cache=false)
+    two = W.open_workspace(EngineProject("captured two", 2))
     try
         settled(two)
         @test revision(two) == first
     finally
         W.close_workspace!(two)
     end
+end
+
+@testitem "a function that notes something about live objects keeps its code revision" setup=[WorkspaceTests] begin
+    using DataBrowserCore.CodeRevisions: code_revision
+    ## A new table each time: a table keeps the hash that it had when first seen.
+    revision(notes) = code_revision(Any[x -> notes[x]]).hash
+    figure = Ref(1)
+    @test revision(WeakKeyDict{Any,String}(figure => "on screen")) == revision(WeakKeyDict{Any,String}())
 end
 
 @testitem "a function that holds a method keeps its code revision while Julia compiles the method" setup=[WorkspaceTests] begin
@@ -722,7 +735,7 @@ end
 end
 
 @testitem "a read may return the item itself" setup=[WorkspaceTests] begin
-    ws = W.open_workspace(TypedProject(); cache=false)
+    ws = W.open_workspace(TypedProject())
     try
         settled(ws)
         @test data(only(W.materialize_items(ws, items_of(ws)))).x == [1]
@@ -753,7 +766,7 @@ end
 @testitem "an edited label method labels the items again, and reads them only when their store lost them" setup=[WorkspaceTests] begin
     @testset "an edited label method labels the items again, and reads them only when their store lost them (stored=$stored)" for stored in (true, false)
         project = LabeledProject(stored, 0)
-        ws = W.open_workspace(project; cache=false)
+        ws = W.open_workspace(project)
         try
             settled(ws)
             @eval DataBrowserAPI.label(::LabeledProject, ::EngineItem) = $("label $stored")
@@ -789,7 +802,7 @@ end
 end
 
 @testitem "a `process` may call a name that two modules export" setup=[WorkspaceTests] begin
-    ws = W.open_workspace(SharedNameProject(); cache=false)
+    ws = W.open_workspace(SharedNameProject())
     try
         settled(ws)
         @test data(only(W.materialize_items(ws, ["only"]))).x == [3]
@@ -837,12 +850,12 @@ end
 end
 
 @testitem "reconstruction, reuse and source replacement" setup=[WorkspaceTests] begin
-    @testset "reconstruction, reuse and source replacement (cache=$cache)" for cache in (true, false)
+    @testset "reconstruction, reuse and source replacement (save=$save)" for save in (true, false)
         mktempdir() do depot
             Base.set_active_project(joinpath(depot, "Project.toml"))
             try
-                project = EngineProject("engine", 0, joinpath(depot, "values.duckdb"), EngineSource("engine", 2, false))
-                ws = W.open_workspace(project; cache)
+                project = EngineProject("engine", 0, joinpath(depot, "values.duckdb"), EngineSource("engine", 2, false); save)
+                ws = W.open_workspace(project)
                 try
                     settled(ws)
                     @test items_of(ws) == ["1", "2", "source"]
@@ -851,11 +864,11 @@ end
                 finally
                     W.close_workspace!(ws)
                 end
-                ws = W.open_workspace(project; cache)
+                ws = W.open_workspace(project)
                 try
                     settled(ws)
                     @test metadata(only(W.materialize_items(ws, ["1"])))[:total] == 4
-                    @test project.reads == (cache ? 1 : 2)
+                    @test project.reads == (save ? 1 : 2)
                     project.source = EngineSource("engine", 1, false)
                     W.modify_workspace!(ws)
                     settled(ws)
@@ -881,14 +894,14 @@ end
 end
 
 @testitem "failure reuse and recovery" setup=[WorkspaceTests] begin
-    @testset "failure reuse and recovery (cache=$cache)" for cache in (true, false)
+    @testset "failure reuse and recovery (save=$save)" for save in (true, false)
         # The failing read is expected: its error log is hidden.
         Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do depot
             Base.set_active_project(joinpath(depot, "Project.toml"))
             try
-                project = EngineProject("failure", 0, nothing, EngineSource("engine", 1, true))
+                project = EngineProject("failure", 0, nothing, EngineSource("engine", 1, true); save)
                 for _ in 1:2
-                    ws = W.open_workspace(project; cache)
+                    ws = W.open_workspace(project)
                     try
                         settled(ws)
                         @test !isempty(W.workspace_status(ws).errors)
@@ -899,8 +912,8 @@ end
                         W.close_workspace!(ws)
                     end
                 end
-                @test project.reads == (cache ? 1 : 2)
-                ws = W.open_workspace(project; cache)
+                @test project.reads == (save ? 1 : 2)
+                ws = W.open_workspace(project)
                 try
                     settled(ws)
                     @test !isempty(W.workspace_status(ws).errors)
@@ -911,7 +924,7 @@ end
                     W.close_workspace!(ws)
                 end
                 project.source = EngineSource("engine", 1, false)
-                ws = W.open_workspace(project; cache)
+                ws = W.open_workspace(project)
                 try
                     settled(ws)
                     @test isempty(W.workspace_status(ws).errors)
@@ -928,7 +941,7 @@ end
 
 @testitem "a source item is an item until its read gives items" setup=[WorkspaceTests] begin
     project = GatedProject(Base.Event(), GatedSource())
-    ws = W.open_workspace(project; cache=false)
+    ws = W.open_workspace(project)
     try
         wait(project.source.listed)
         @test sort(items_of(ws)) == ["folder/a", "folder/b"]
@@ -943,7 +956,7 @@ end
 
 @testitem "waiting for an idle workspace throws when its timeout passes while work remains" setup=[WorkspaceTests] begin
     project = GatedProject(Base.Event(), GatedSource())
-    ws = W.open_workspace(project; cache=false)
+    ws = W.open_workspace(project)
     try
         @test_throws ErrorException W.wait_workspace_idle!(ws; timeout=0.1)
         notify(project.gate)
@@ -1154,7 +1167,7 @@ end
 @testitem "tags apply to items and are kept in tags.txt" setup=[WorkspaceTests] begin
     names(found) = [tag.name for tag in found]
     project = TagProject()
-    ws = W.open_workspace(project; cache=false)
+    ws = W.open_workspace(project)
     try
         settled(ws)
         a, b = "a", "b"
@@ -1175,7 +1188,7 @@ end
         W.close_workspace!(ws)
     end
     @test isfile(joinpath(project.folder, "tags.txt"))
-    ws = W.open_workspace(project; cache=false)
+    ws = W.open_workspace(project)
     try
         settled(ws)
         @test names(tags(ws)) == ["leaky", "bad"]
@@ -1189,7 +1202,7 @@ end
 end
 
 @testitem "a read may give more items than the queue of a worker holds" setup=[WorkspaceTests] begin
-    ws = W.open_workspace(ManyProject(); cache=false)
+    ws = W.open_workspace(ManyProject())
     try
         settled(ws)
         @test issubset(["item-1", "item-5000"], W.items(ws))
@@ -1200,11 +1213,11 @@ end
 
 @testitem "long process calls keep every worker busy" setup=[WorkspaceTests] begin
     # A first opening compiles the code of the workers, so that the second measures only the calls.
-    ws = W.open_workspace(LongCallsProject(); cache=false)
+    ws = W.open_workspace(LongCallsProject())
     settled(ws)
     W.close_workspace!(ws)
     project = LongCallsProject()
-    ws = W.open_workspace(project; cache=false)
+    ws = W.open_workspace(project)
     try
         settled(ws)
         # The calls compute without waiting, so as many run at once as there are threads for them.

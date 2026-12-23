@@ -18,8 +18,7 @@ part of a client that draws one kind of view.
                                     databrowser.toml
 ```
 
-The examples of this page continue the script `examples/live.jl` of the repository, which opens a
-workspace on a folder of CSV files:
+The examples of this page use a workspace on `measurements`, a folder of CSV files:
 
 ```julia
 using DataBrowser                       # the project, the workspace and the browser
@@ -28,14 +27,14 @@ using DataBrowserPlots: MakieView, GraficoView
 using CSV
 using DataFrames: DataFrame
 
-project = define_project("Live"; sources=["test/fixtures/TASE"])
+project = define_project("Measurements"; sources=["measurements"])
 register_item!(project, :iv;
     detect=file -> endswith(file.filename, ".csv"),
     read=file -> DataFrame(CSV.File(file.filepath)),
     label=(data, metadata) -> metadata[:filename],
 )
 
-workspace = open_workspace(project; cache=false)
+workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
 files = sort(filter(endswith(".csv"), items(workspace)))    # the ids of the items read from the files
 ```
@@ -334,12 +333,12 @@ columns:
 
 ```julia
 table = visualize!(workspace, TableView(); items="view/tree/selection", id="table")
-select!(table, [view(workspace["TASE/a.csv"], 3:5, :)])
+select!(table, [view(workspace["measurements/a.csv"], 3:5, :)])
 ```
 
 ```text
-    "view/table/selection"               Selection   members: ["view/table/selection/TASE/a.csv"]
-    "view/table/selection/TASE/a.csv"    SubItem     data: view(data(workspace["TASE/a.csv"]), 3:5, :)
+    "view/table/selection"               Selection   members: ["view/table/selection/measurements/a.csv"]
+    "view/table/selection/measurements/a.csv"    SubItem     data: view(data(workspace["measurements/a.csv"]), 3:5, :)
 ```
 
 A view that takes `selection(table)` shows the subitems. A `TableView` shows their data, which is the
@@ -361,8 +360,8 @@ item, is a change of the item, so the address `item/{item}` gets a new revision 
 reads again:
 
 ```julia
-read(workspace, "item/TASE%2Fa.csv/subitems").subitems
-# [(id = "view/table/selection/TASE/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
+read(workspace, "item/measurements%2Fa.csv/subitems").subitems
+# [(id = "view/table/selection/measurements/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
 ```
 
 A client writes what a person selects to the output of the view. A tree or a metadata table writes the
@@ -371,8 +370,8 @@ of the data. An index is a list of positions, `":"` for all of them, or a value 
 type under `type`, such as `Dict("type" => "Grafico.Within", "x" => "V", "from" => 0.2, "to" => 0.5)`:
 
 ```julia
-write!(workspace, "view/tree/selection", ["TASE/a.csv", "TASE/b.csv"])
-write!(workspace, "view/table/selection", Dict("TASE/a.csv" => [[3, 4, 5], ":"]))
+write!(workspace, "view/tree/selection", ["measurements/a.csv", "measurements/b.csv"])
+write!(workspace, "view/table/selection", Dict("measurements/a.csv" => [[3, 4, 5], ":"]))
 ```
 
 A read of the output gives the selection in the same form, whether a client or a script made it.
@@ -647,14 +646,14 @@ file is in the folder of the Julia environment that is active when the workspace
 - the value written last to each state whose value differs from the declared one, and to each output
   that holds no selection;
 - for each output that holds a selection, the id of the selection;
-- the settings of the project that differ from their defaults;
+- the settings of the project that differ from those that its code gives;
 - for each client, a section with its own settings, such as its layout.
 
 A workspace reads the file when it opens, so it has the same views with the same values as when
-it closed. The catalog of the workspace keeps each selection with its subitems, and the output gets
-back the value that made it. A workspace opened with `cache=false` writes no `catalog.lmdb`, so it saves
-the value of each output in the file, and makes the selections again from it. After a `visualize!` or a `write!`, the workspace writes the file within about a
-second, and it writes the file again when it closes.
+it closed. If the project saves nothing (see [`ProjectConfig`](api.md#Project-config)), the workspace
+reads the file and never writes it. The catalog of the workspace keeps each selection with its subitems, and the output gets
+back the value that made it. After a `visualize!` or a `write!`, the workspace writes the file within
+about a second, and it writes the file again when it closes.
 
 The code decides which views can exist, and the file only gives their settings. A workspace
 rebuilds each view from the name of its type, so the type has to be defined before the workspace
@@ -717,8 +716,9 @@ REPL. The command `repl.new` (Alt+R) opens one in a new window, and closing its 
 it. What the code prints shows in the REPL, and Ctrl+C stops code that waits, such as `sleep`. The
 REPL ends with the Julia process, and `exit()` ends that process.
 
-The whole example runs with:
+The script `examples/transistors/transistors.jl` of the repository opens a tree, two plots and a
+table of metadata on measured data:
 
 ```bash
-julia --project=examples --threads=auto examples/live.jl
+julia --project=examples --threads=auto examples/transistors/transistors.jl
 ```

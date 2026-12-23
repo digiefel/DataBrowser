@@ -36,10 +36,18 @@ end
 Base.close(::AbstractStore) = nothing
 
 """
-    storage(project, ::Type{T}) -> Union{Nothing,AbstractStore}
+    storage(project, ::Type{T}, folder) -> Union{Nothing,AbstractStore}
     storage(::Type{T}) -> Union{Nothing,AbstractStore}
 
 The store for computation results of type `T`: items, and any other value a computation returns.
+`folder` is where the workspace saves its data: the [`project_folder`](@ref), or a temporary folder
+that it deletes when it closes, if the project saves nothing (see [`ProjectConfig`](@ref)). A store
+that writes files puts them there:
+
+```julia
+DataBrowserAPI.storage(::MyProject, ::Type{MyFit}, folder) = DuckDBStore(joinpath(folder, "fits.duckdb"))
+```
+
 The project form defaults to `storage(T)`, which gives `nothing`: the results of type `T` have no
 store, and the workspace holds them in memory only while something still has to take them, such as
 a `process` that waits to run or a view that shows them. It computes them again when something
@@ -48,7 +56,7 @@ it throws, the workspace warns and keeps the results of type `T` in memory until
 """
 function storage end
 
-storage(::AbstractProject, type::Type) = storage(type)
+storage(::AbstractProject, type::Type, _) = storage(type)
 storage(::Type) = nothing
 
 """

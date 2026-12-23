@@ -18,7 +18,10 @@ DataBrowserAPI.reconstruct(::Type{EditorTestSweep}, name::AbstractString, data, 
 struct EditorTestProject <: DataBrowserAPI.AbstractProject
     source::DataBrowserAPI.AbstractDataSource
     folder::String
+    save::Bool
 end
+EditorTestProject(source, folder) = EditorTestProject(source, folder, true)
+DataBrowserAPI.config(project::EditorTestProject) = DataBrowserAPI.ProjectConfig(save=project.save)
 DataBrowserAPI.sources(project::EditorTestProject) = [project.source]
 DataBrowserAPI.project_folder(project::EditorTestProject) = project.folder
 DataBrowserAPI.project_name(::EditorTestProject) = "plot editor"
@@ -75,7 +78,7 @@ const windows_under_test = Ref{Any}()
 
 # The plot of the file of a new plot, read in a workspace that is closed and no longer used.
 function plot_of_closed_workspace(folder::AbstractString)::Grafico.Graphic
-    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), folder); cache=false)
+    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), folder))
     mkpath(joinpath(folder, "plots"))
     write(joinpath(folder, "plots", "a.jl"), "@plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end\n")
     plot = DataBrowserPlots.read_plot_file(workspace, "plots/a.jl")
@@ -90,7 +93,7 @@ end
 @testitem "a plot built in the plot editor draws the items of its view, and is saved in its file" setup=[PlotEditorTests] begin
     sweeps = [EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0]), EditorTestSweep("b", "D2", [0.0, 1.0, 2.0], [3.0, 4.0, 5.0])]
     project = EditorTestProject(EditorTestSource(sweeps), mktempdir())
-    workspace = open_workspace(project; cache=false)
+    workspace = open_workspace(project)
     windows = windows_under_test[] = DataBrowserPlots.plot_windows(workspace)
     window() = DataBrowserPlots.client_window(windows, "w")
     state() = read(window(), OUTPUT).state
@@ -165,7 +168,7 @@ end
 
     ## The view keeps the path of the file in `databrowser.toml`, so it draws the plot again after
     ## the workspace opens again.
-    workspace = open_workspace(project; cache=false)
+    workspace = open_workspace(project)
     windows = windows_under_test[] = DataBrowserPlots.plot_windows(workspace)
     try
         @test file() == "plots/plot.jl"
@@ -183,8 +186,8 @@ end
 end
 
 @testitem "a plot that the project draws with Makie has a plot editor" setup=[PlotEditorTests] begin
-    project = EditorTestProject(EditorTestSource([EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0])]), mktempdir())
-    workspace = open_workspace(project; cache=false)
+    project = EditorTestProject(EditorTestSource([EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0])]), mktempdir(), false)
+    workspace = open_workspace(project)
     windows = windows_under_test[] = DataBrowserPlots.plot_windows(workspace)
     try
         DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
@@ -194,6 +197,27 @@ end
         @test timedwait(() -> read(window, OUTPUT).state == "drawn", 60) === :ok
         editor_state() = last(m["state"] for m in editor_messages(windows) if get(m, "op", "") == "sync_editor_state")
         @test editor_state()["error"] === nothing
+    finally
+        close(windows)
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "the plot editor writes no file for a project that saves nothing" setup=[PlotEditorTests] begin
+    sweeps = [EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0])]
+    folder = mktempdir()
+    workspace = open_workspace(EditorTestProject(EditorTestSource(sweeps), folder, false))
+    windows = windows_under_test[] = DataBrowserPlots.plot_windows(workspace)
+    state() = read(DataBrowserPlots.client_window(windows, "w"), OUTPUT).state
+    plot() = @lock workspace.views.lock get(workspace.views.values, "view/plot/state/plot", nothing)
+    try
+        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        visualize!(workspace, GraficoView(; items=["item/a"]); id="plot")
+        DataBrowserCore.subscribe(_ -> nothing, DataBrowserPlots.client_window(windows, "w"), OUTPUT; width=400, height=300)
+        @test timedwait(() -> state() == "drawn", 60) === :ok
+        editor_command(Dict("cmd" => "add_layer", "plottype_expr" => "Scatter"))
+        @test timedwait(() -> plot() isa Graphic && occursin("Scatter", repr(plot())), 60) === :ok
+        @test isempty(readdir(folder))
     finally
         close(windows)
         close_workspace!(workspace)
@@ -216,7 +240,7 @@ end
 end
 
 @testitem "a zoom counts from the moment the plot appears" setup=[PlotEditorTests] begin
-    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir()); cache=false)
+    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir(), false))
     windows = DataBrowserPlots.plot_windows(workspace)
     window = DataBrowserPlots.client_window(windows, "w")
     zoomed = Ref(false)

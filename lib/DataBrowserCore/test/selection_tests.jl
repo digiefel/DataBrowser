@@ -46,7 +46,7 @@ export ChipsProject, Sweep, W, DataBrowserAPI
 end
 
 @testitem "workspace[ids] gives the items as the project made them" setup=[SelectionTests] begin
-    workspace = W.open_workspace(ChipsProject(); cache=false)
+    workspace = W.open_workspace(ChipsProject())
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         sweeps = workspace[["IV_A", "IV_B"]]
@@ -61,7 +61,7 @@ end
 end
 
 @testitem "query finds items by metadata and tags" setup=[SelectionTests] begin
-    workspace = W.open_workspace(ChipsProject(); cache=false)
+    workspace = W.open_workspace(ChipsProject())
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         found(sql) = W.query(workspace, sql)
@@ -79,7 +79,7 @@ end
 end
 
 @testitem "a computation reads items of the workspace" setup=[SelectionTests] begin
-    workspace = W.open_workspace(ChipsProject(); cache=false)
+    workspace = W.open_workspace(ChipsProject())
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         sweeps = workspace[["IV_A", "IV_B"]]

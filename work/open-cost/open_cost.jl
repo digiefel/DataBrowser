@@ -6,7 +6,7 @@ include(joinpath(pwd(), "bench", "workloads.jl"))
 function open_cost(n)
     project = BenchProject(; source=prepared_source(n, 1))
     seconds = @elapsed begin
-        ws = Workspace.open_workspace(project; cache=false)
+        ws = Workspace.open_workspace(project)
         Workspace.wait_workspace_idle!(ws; timeout=3600)
     end
     Workspace.close_workspace!(ws)

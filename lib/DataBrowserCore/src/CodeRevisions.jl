@@ -635,15 +635,15 @@ const FIRST_SEEN = Dict{UInt,Tuple{WeakRef,String}}()
 """
     holds_state(x) -> Bool
 
-Whether `x` holds the state of the running program, such as a task, a stream or a lock: its contents
-change as the program runs and are no part of the code, so the hash of a value adds only its type.
+Whether `x` holds the state of the running program, such as a task, a stream, a lock or a
+`WeakKeyDict`, which says something about objects that exist now, such as the figures on screen: its
+contents change as the program runs and are no part of the code, so the hash of a value adds only
+its type.
 A package adds a method for a type of its own, as the workspace does, which a function of a project
 may capture.
 """
 holds_state(@nospecialize(x))::Bool = false
-holds_state(::Union{Task,IO,Base.AbstractLock,Ptr,Threads.Condition})::Bool = true
-# What a package notes about the values in use, such as the figures on show: each entry leaves with its key.
-holds_state(::WeakKeyDict)::Bool = true
+holds_state(::Union{Task,IO,Base.AbstractLock,Ptr,Threads.Condition,WeakKeyDict})::Bool = true
 
 """
 Add `x` to `context`; a `context` of `nothing` only follows the functions and types inside `x`.

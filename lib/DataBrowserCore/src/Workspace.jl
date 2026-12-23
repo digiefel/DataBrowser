@@ -33,6 +33,7 @@ using DataBrowserAPI: ComputationExecution
 import DataBrowserAPI: last_execution, cache_info
 using DataBrowserAPI: AbstractStore
 import DataBrowserAPI: computation, inputs, evaluate
+using DataBrowserAPI: ProjectConfig, settings, byte_count, seconds
 using DataBrowserAPI: Command, commands
 import DataBrowserAPI
 import DataBrowserAPI:
@@ -81,14 +82,11 @@ A write replaces the shared state whole with [`share!`](@ref), so a reader loads
 const Shared = @NamedTuple{tags::TagState, tags_error::String, generation::Int}
 
 """
-The cache of a workspace: whether it saves its catalog to `catalog.lmdb` while it runs
-(`persistent`; see [`Catalog.jl`](Workspace/Catalog.md)), the error that keeps a store file from use, such
-as an old layout, for which the browser offers a rebuild, and whether the last opening loaded the
-saved tables (`:update`) or started empty (`:rebuild`). A store sets `disk_error` when it first
-opens, from any thread.
+The cache of a workspace: the error that keeps a store file from use, such as an old layout, for
+which the browser offers a rebuild, and whether the last opening loaded the saved tables (`:update`)
+or started empty (`:rebuild`). A store sets `disk_error` when it first opens, from any thread.
 """
 mutable struct WorkspaceCache
-    persistent::Bool
     @atomic disk_error::Union{Nothing,Exception}
     operation::Symbol
 end
@@ -652,10 +650,11 @@ run, with `post!` or `onbookkeeper` (see [`Engine.jl`](Workspace/Engine.md)).
 Base.@kwdef mutable struct EngineState
     const project::AbstractProject
     const sources::Vector{OpenSource} = OpenSource[]
-    ## The folder of the project, which holds its saved data, such as `tags.txt` and
-    ## `databrowser.toml`; and the file whose lock says that the project is open (see
-    ## `lock_project`).
+    ## The folder of the project, with its `tags.txt` and `databrowser.toml`; the folder with the
+    ## catalog and the stores, which is the same one, or a temporary one when the project saves
+    ## nothing; and the file there whose lock says that the project is open (see `lock_project`).
     const folder::String
+    const saved_folder::String
     const locked::IOStream
     const catalog::Catalog
     ## The workers and the bookkeeper task; whether it sleeps, and the event that wakes it; the
@@ -708,11 +707,9 @@ Base.@kwdef mutable struct EngineState
     ## The orders of the items of the views, under its lock.
     const orders::Base.Lockable{ViewOrders,ReentrantLock} = Base.Lockable(ViewOrders())
     const cache::WorkspaceCache
-    ## The open file `catalog.lmdb`, which saves `catalog` while the workspace runs with a cache.
+    ## The open file `catalog.lmdb`, which saves `catalog` while the workspace runs. It is `nothing`
+    ## once the workspace closed the file or failed to write it.
     catalog_file::Union{Nothing,CatalogFile}
-    ## Requested disk cache. Kept even when a schema error falls back to a memory cache, so a
-    ## rebuild can open a real disk cache again.
-    const disk_cache::Bool
     ## The tasks that `stop!` waits for; see `track_task!`.
     const background_tasks::Base.Lockable{Vector{Task},ReentrantLock} = Base.Lockable(Task[])
     ## The last computed status with the generation it reflects, replaced as one value so that
@@ -782,11 +779,11 @@ Base.propertynames(::Workspace, private::Bool=false) =
     (filter(own_field, fieldnames(Workspace))..., fieldnames(EngineState)...)
 
 # What a package of views, such as DataBrowserPlots, calls besides the functions that DataBrowserCore
-# exports: the project of a workspace, the readiness and the type of its items, the items of a
-# view input, the current states of a view, the items that a window shows, revisions, and the hooks
-# for values of its own types in computations and in `databrowser.toml`. These names are public, so
-# their meaning is kept, and unexported, because a project script has no use for them.
-public project, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
+# exports: the project of a workspace and whether it is saved, the readiness and the type of its
+# items, the items of a view input, the current states of a view, the items that a window shows,
+# revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
+# These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
+public project, saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
     label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, item_address
 
 """
@@ -803,56 +800,58 @@ project(workspace::Workspace)::AbstractProject = workspace.project
 CodeRevisions.holds_state(::Workspace) = true
 
 """
-Create the state of `project` with its sources `opened`, with the computations that the cache saved
-in `folder`. The lock of the project, `locked`, is held already. Nothing runs until
-[`start!`](@ref), and the bookkeeper then finishes opening (see [`finish_opening!`](@ref)).
+Create the state of `project` in `folder` with its sources `opened` and its `config`, with the
+computations that its catalog in `saved` has. The lock of the project, `locked`, is held already.
+Nothing runs until [`start!`](@ref), and the bookkeeper then finishes opening (see [`finish_opening!`](@ref)).
 """
 function Workspace(
     project::AbstractProject,
     opened::Vector{AbstractDataSource},
+    config::ProjectConfig,
     folder::String,
+    saved::String,
     locked::IOStream;
     rebuild::Bool=false,
-    cache::Bool=true,
 )::Workspace
     workspace = Workspace(ReentrantLock(), (; tags(project, folder)..., generation=0), ReentrantLock(), Views(project, folder),
-        Base.Threads.Atomic{Int}(0), EngineState(project, opened, folder, locked; rebuild, cache))
-    setfield!(workspace.config, :changed, () -> apply_config!(workspace))
+        Base.Threads.Atomic{Int}(0), EngineState(project, opened, config, folder, saved, locked; rebuild))
+    setfield!(config, :changed, () -> apply_config!(workspace))
     return workspace
 end
 
 """
-    EngineState(project, opened, folder, locked; rebuild=false, cache=true)
+    EngineState(project, opened, config, folder, saved, locked; rebuild=false)
 
-Internal. The engine state of a workspace of `project` with its sources `opened`, with the
-computations that the cache saved in `folder`, as `Workspace` and `modify_workspace!` build it.
+Internal. The engine state of a workspace of `project` in `folder` with its sources `opened` and its
+`config`, with the computations that its catalog in the folder `saved` has, as `Workspace` and
+`modify_workspace!` build it.
 """
 function EngineState(
     project::AbstractProject,
     opened::Vector{AbstractDataSource},
+    config::ProjectConfig,
     folder::String,
+    saved::String,
     locked::IOStream;
     rebuild::Bool=false,
-    cache::Bool=true,
 )::EngineState
     ## A rebuild empties the tables that `catalog.lmdb` saved for this project.
-    catalog_file = cache ? open_catalog_file(joinpath(folder, CATALOG_FILENAME), project; rebuild) : nothing
-    catalog = catalog_file === nothing ? fresh_catalog(project) : load_catalog(catalog_file, project)
-    cache_state = WorkspaceCache(cache, nothing, rebuild ? :rebuild : :update)
-    config = ProjectConfig(project, folder)
+    catalog_file = open_catalog_file(joinpath(saved, CATALOG_FILENAME), project; rebuild)
+    catalog = load_catalog(catalog_file, project)
+    cache_state = WorkspaceCache(nothing, rebuild ? :rebuild : :update)
     ## The milliseconds since 1970: a session takes fewer generations than it lasts milliseconds.
-    base = max(round(Int, 1000time()), catalog_file === nothing ? 0 : (@atomic catalog_file.generation) + 1)
+    base = max(round(Int, 1000time()), (@atomic catalog_file.generation) + 1)
     ## `@kwdef` gives no defaults to atomic fields.
     return EngineState(;
-        project, folder, locked, catalog, config,
+        project, folder, saved_folder=saved, locked, catalog, config,
         sleeping=false, stopping=false, first_call=nothing, code_changes=0, work=(0, 0, 0), deleting=0, dropping=false, status=-1 => WorkspaceStatus(),
         cache_limit=byte_count(config.cache_memory_limit),
-        stores=Stores(project, cache_state, config),
+        stores=Stores(project, saved, cache_state, config),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
-        items=Items(catalog, Threads.@spawn(item_table(folder, project, catalog_file, base)), base,
-            catalog_file === nothing ? -1 : (@atomic catalog_file.generation),
+        items=Items(catalog, Threads.@spawn(item_table(saved, project, catalog_file, base)), base,
+            @atomic(catalog_file.generation),
             byte_count(config.store_write_memory_limit, Val(:store_write_memory_limit))),
-        cache=cache_state, catalog_file, disk_cache=cache,
+        cache=cache_state, catalog_file,
         pending_sources=opened,
     )
 end
@@ -874,7 +873,7 @@ function finish_opening!(workspace::Workspace)::Nothing
     ## The source items of the sources that the project no longer has leave. Finding them reads
     ## the owner of every item, so it happens only when a source that the catalog saved at the last
     ## opening left, in batches between the other work of the bookkeeper.
-    left = catalog_file === nothing ? Int32[] : setdiff(saved_sources(catalog_file), (opened.idkey.index for opened in workspace.sources))
+    left = setdiff(saved_sources(catalog_file), (opened.idkey.index for opened in workspace.sources))
     ## The catalog saves the new list of sources in the same batch as the last removal of an item of
     ## a source that left, so that a session that ends before removes the rest at the next opening.
     save_sources!() = push!(empty!(catalog.written.sources), join((opened.idkey.index for opened in workspace.sources), ','))
@@ -887,7 +886,7 @@ function finish_opening!(workspace::Workspace)::Nothing
     isempty(left) ? save_sources!() : post!(() -> in_slices!(leave, workspace, 1, () -> length(catalog.ids), save_sources!), workspace)
     ## Each view saved in `databrowser.toml` follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
-    catalog_file === nothing || restore_selections!(workspace)
+    restore_selections!(workspace)
     restore_outputs!(workspace)
     workspace.pending_sources = nothing
     ## Windows and scripts start from the items of the catalog.
@@ -926,6 +925,14 @@ function published(workspace::Workspace)::Version
     return @atomic workspace.items.version
 end
 
+"""
+    saves(workspace) -> Bool
+
+Whether `workspace` saves the project in its folder, as the setting `save` of its
+[`ProjectConfig`](@ref) says.
+"""
+saves(workspace::Workspace)::Bool = workspace.saved_folder == workspace.folder
+
 # Whether the workspace has every source item that its sources had when it opened.
 sources_listed(workspace::Workspace)::Bool = all(opened -> opened.listed, workspace.sources)
 
@@ -953,7 +960,7 @@ Base.show(io::IO, workspace::Workspace) = print(
 
 function Base.show(io::IO, ::MIME"text/plain", workspace::Workspace)
     println(io, "Workspace · ", project_name(workspace.project))
-    println(io, "  folder:       ", workspace.folder)
+    println(io, "  folder:       ", workspace.folder, saves(workspace) ? "" : " (saves nothing)")
     println(io, "  sources:      ", join((opened.id for opened in workspace.sources), ", "))
     println(io, "  listed:       ", sources_listed(workspace))
     println(io, "  items:        ", items_count(workspace))

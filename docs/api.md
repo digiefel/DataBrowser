@@ -52,6 +52,7 @@ DataBrowserAPI.AbstractProject
 DataBrowserAPI.sources
 DataBrowserAPI.project_name
 DataBrowserAPI.project_folder
+DataBrowserAPI.config
 ```
 
 #### Items
@@ -195,10 +196,11 @@ DataBrowserCore.untag!
 
 ### Project config
 
-`workspace.config` holds the settings of the project, which the workspace saves in `databrowser.toml`.
+A project gives its settings, and the workspace holds them at `workspace.config`, where the user
+changes them.
 
 ```@docs
-DataBrowserCore.ProjectConfig
+DataBrowserAPI.ProjectConfig
 ```
 
 ### Views

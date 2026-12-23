@@ -4,7 +4,10 @@ using Test, DataBrowserCore
 using DataBrowserAPI: DataBrowserAPI, AbstractProject, members, selection
 import DataBrowserCore.Workspace as W
 
-struct CommandProject <: AbstractProject end
+struct CommandProject <: AbstractProject
+    save::Bool
+end
+DataBrowserAPI.config(project::CommandProject) = DataBrowserAPI.ProjectConfig(save=project.save)
 DataBrowserAPI.sources(::CommandProject) = DataBrowserAPI.AbstractDataSource[]
 DataBrowserAPI.commands(::CommandProject) = [
     Command("count"; title="Count the selected items", run=(workspace, view) -> view === nothing ? 0 : length(members(selection(view)))),
@@ -17,7 +20,7 @@ end
 
 @testitem "commands: a project lists its commands, and a script runs them by name" setup=[CommandTests] begin
     using DataBrowserCore
-    workspace = open_workspace(CommandProject(); cache=false)
+    workspace = open_workspace(CommandProject(false))
     try
         @test [command.name for command in commands(workspace)] == ["count", "fail"]
         table = read(workspace, "commands").table
@@ -37,7 +40,8 @@ end
     using DataBrowserCore
     struct GrowingProject <: AbstractProject end
     DataBrowserAPI.sources(::GrowingProject) = DataBrowserAPI.AbstractDataSource[]
-    workspace = open_workspace(GrowingProject(); cache=false)
+    DataBrowserAPI.config(::GrowingProject) = DataBrowserAPI.ProjectConfig(save=false)
+    workspace = open_workspace(GrowingProject())
     try
         listed = Channel{Vector{String}}(Inf)
         subscribe(_ -> put!(listed, read(workspace, "commands").table.name), workspace, "commands")
@@ -61,10 +65,10 @@ end
     ## A chord, a key with a sign, and a key that runs nothing.
     keys = Dict("Ctrl+K G" => "count", "Alt+/" => "window.zoom", "Alt+Z" => "")
     try
-        workspace = open_workspace(CommandProject(); cache=false)
+        workspace = open_workspace(CommandProject(true))
         write!(workspace, "client/DataBrowserLive/keys", keys)
         close_workspace!(workspace)
-        workspace = open_workspace(CommandProject(); cache=false)
+        workspace = open_workspace(CommandProject(true))
         @test JSON.parse(read(workspace, "client/DataBrowserLive/keys").text) == keys
         close_workspace!(workspace)
     finally

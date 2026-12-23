@@ -19,6 +19,7 @@ struct PlotTestProject <: DataBrowserAPI.AbstractProject
 end
 DataBrowserAPI.sources(project::PlotTestProject) = [project.source]
 DataBrowserAPI.project_name(::PlotTestProject) = "registered plot"
+DataBrowserAPI.config(::PlotTestProject) = DataBrowserAPI.ProjectConfig(save=false)
 struct PlotTestSource <: DataBrowserAPI.AbstractDataSource
     traces::Vector{PlotTestTrace}
 end
@@ -59,7 +60,7 @@ end
 @testitem "a plot of a type of item draws the data and the metadata of each item" setup=[RegisteredPlotTests] begin
     traces = [PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "D2", [3.0, 4.0, 5.0])]
     project = PlotTestProject(PlotTestSource(traces))
-    workspace = open_workspace(project; cache=false)
+    workspace = open_workspace(project)
     try
         ## The ids of the traces exist once the source has reported them.
         DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
@@ -89,7 +90,7 @@ end
 
 @testitem "a view without a figure says why" setup=[RegisteredPlotTests] begin
     project = PlotTestProject(PlotTestSource([PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "broken", [3.0])]))
-    workspace = open_workspace(project; cache=false)
+    workspace = open_workspace(project)
     try
         DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
         message(; view...) = output(workspace, MakieView(; view...)).message
@@ -134,11 +135,11 @@ end
 end
 
 @testitem "an open workspace looks for a plot registered with functions that exist already" setup=[RegisteredPlotTests] begin
-    import DataBrowserRecipes
+    import DataBrowserAPI, DataBrowserRecipes
     using DataBrowserCore.Workspace: CODE_CHANGED
-    project = DataBrowserRecipes.define_project("plots registered late"; sources=String[])
+    project = DataBrowserRecipes.define_project("plots registered late"; sources=String[], config=DataBrowserAPI.ProjectConfig(save=false))
     setup, draw = (data, metadata) -> Figure(), (data, metadata, figure) -> nothing
-    workspace = open_workspace(project; cache=false)
+    workspace = open_workspace(project)
     try
         ## The plot windows wait for `CODE_CHANGED`. The first plots can still pass because of the
         ## methods defined before them.

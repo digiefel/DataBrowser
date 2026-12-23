@@ -24,7 +24,7 @@ function _precompile_project()
     return project
 end
 
-const PRECOMPILE_FIXTURES = joinpath(@__DIR__, "..", "test", "fixtures", "TASE")
+const PRECOMPILE_FIXTURES = joinpath(@__DIR__, "..", "test", "fixtures", "measurements")
 
 # Serve `workspace` with the views of `open_browser`, and send the server one message of each kind
 # that DataBrowserLive sends: when it opens, while the workspace works, and as a person selects,
