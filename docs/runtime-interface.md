@@ -403,8 +403,8 @@ The requests of the terminal server:
 | `terminal.start` | `terminal/x` | starts the process of the terminal `x`, from the arguments `command`, `args`, `folder`, `env`, `rows`, `columns`, `limit` and `outputs`, the folder of its output files; a terminal that runs stays as it is |
 | `terminal.open` | `terminal/x` | as `terminal.start`, except for a terminal with a snapshot from an earlier session: its screen comes back, in the state `ended`, without a process |
 | `terminal.stop` | `terminal/x` | stops the process, and deletes the output and the snapshot |
-| `terminal.attach` | `terminal/x` | shows the process `pid`, which runs already in the terminal emulator at the path `terminal`, such as `/dev/ttys003`; the result gives in `device` the path of a PTY that the process opens and uses in place of that emulator, which keeps showing it. Without `terminal`, the PTY has the size `rows` and `columns`, and only the clients show it |
-| `terminal.detach` | `terminal/x` | gives the terminal emulator back to the process of `terminal.attach`, once it shows everything that the process printed; the terminal then ends, once the process has closed the PTY too |
+| `terminal.attach` | `terminal/x` | as `terminal.start`, and also shows the terminal in the terminal emulator where the program `pid` runs, at the path `terminal`, such as `/dev/ttys003`, or without a path on Windows |
+| `terminal.detach` | `terminal/x` | gives the terminal emulator back to the program `pid` of `terminal.attach`, once it shows everything that the process of the terminal printed, and ends that process |
 | `terminal.list` | `terminal/` | gives the terminals that it holds |
 | `server.stop` | `terminal/` | saves the snapshots, stops every process and ends |
 
@@ -416,13 +416,12 @@ new process in the saved folder, which prints below the old screen.
 The docstring of the package `TerminalServer` describes the server and its files.
 
 The Julia host uses `terminal.attach` for `terminal/main`, the REPL of the terminal where Julia
-started, once `open_browser` runs in such a REPL, on macOS and Linux. That terminal and the windows
+started, once `open_browser` runs in such a REPL. That terminal and the windows
 show the same text and both take keys. The size of the terminal is the one of the side that a person
 uses: a client writes `terminal/main/size` only while its window has the keyboard focus, and the
 terminal where Julia started takes the size back when it gets the focus. That terminal also answers
 the questions of the process, such as the place of the cursor. `terminal.start` and `terminal.stop`
-leave such a terminal as it is: it ends with its process. The host also uses `terminal.attach`,
-without `terminal`, for each of its [REPLs](#REPLs).
+leave such a terminal as it is: it ends with Julia.
 
 ### Windows
 
@@ -488,16 +487,16 @@ that it removed by adding the result of `view.remove` under the old id:
 
 A *REPL* with the id `x` is a Julia REPL that runs in the process of the workspace, on the terminal
 `terminal/x` of the desktop app, which a client shows as any other terminal. The host makes that
-terminal with `terminal.attach` when it starts the REPL, and the REPLs end with the process. After
-Ctrl+D, the status of the terminal is `exited`. The requests for a REPL go to the host:
+terminal with `terminal.start` when it starts the REPL. The process in the terminal is a *relay*, a
+small process that passes the keys to the REPL and prints its text. The REPLs end with the process of
+the workspace. After Ctrl+D, the status of the terminal is `exited`. The requests for a REPL go to the host:
 
 | `name` | `address` | What the host does |
 | --- | --- | --- |
 | `repl.start` | `repl/x` | starts the REPL `x`, with the size `rows` and `columns`; a REPL that runs stays as it is |
 | `repl.stop` | `repl/x` | stops the REPL at its next prompt, and stops its terminal |
-| `repl.interrupt` | `repl/x` | stops the evaluation that runs at its next wait, such as `sleep` or `println` |
 
-A client sends `repl.interrupt` along with the key Ctrl+C. The REPL of the terminal where Julia
+The key Ctrl+C stops the evaluation that runs at its next wait, such as `sleep` or `println`. The REPL of the terminal where Julia
 started is the terminal `terminal/main` of [Terminals](#Terminals).
 
 ### Plot windows

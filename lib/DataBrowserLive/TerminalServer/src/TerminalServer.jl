@@ -53,11 +53,10 @@ A request names its terminal by the address `terminal/<id>`, where the id is any
 and deletes its output and snapshot, `terminal.list`
 at `terminal/` lists the terminals, and `server.stop` at `terminal/` ends the server.
 
-A terminal can also show a program that runs already in a terminal emulator of the user, such as
-the Julia REPL: `terminal.attach` makes a PTY that the program opens, and the server passes the keys
-and the text between that emulator and the PTY, as `pty_unix.jl` describes. `terminal.detach` gives
-the emulator back to the program. Without an outer terminal, only the pages show the PTY, as for the
-further REPLs of the Julia host.
+The process of a terminal can also be the relay of a REPL that runs in the Julia host, as `relay.jl`
+describes. `terminal.attach` starts such a terminal for the REPL of the terminal emulator where Julia
+started: the server passes the keys and the text between that emulator and the terminal, as
+`pty_unix.jl` describes, so both show the REPL. `terminal.detach` gives the emulator back to Julia.
 
 A program that also opens windows, such as DataBrowserLive, runs the server inside itself with
 [`start_server`](@ref) and answers the requests at the address `window/` with its own methods of
@@ -99,6 +98,8 @@ function run_task(body::F)::Task where {F}
     return task
 end
 
+include("relay.jl")
+
 """
     Terminal
 
@@ -107,8 +108,7 @@ The settings and the state of one terminal. `starts` counts the processes that i
 `resizes` counts the changes of size. `sizes` holds the position of the output at which each size
 starts, with its rows and columns, from the oldest that the kept output needs. `input` holds the bytes that wait for the process to read
 them. `current` is the folder that the process was last seen in, or "" before the server knows it.
-`attached` is the outer terminal of a program that ran before the terminal, which `terminal.attach`
-shows, or `nothing` for a process that the server started.
+`attached` is the outer terminal that shows the terminal too, after `terminal.attach`, or `nothing`.
 
 `emulator` reads all the output, as the page does, and so always holds the screen and the
 scrollback of the terminal. The server saves it as a snapshot, and `saved` is the position of the
@@ -415,18 +415,14 @@ function save_output(server::Server, terminal::Terminal, process::TerminalProces
         ## The emulator answers the questions of the program, such as the place of the cursor. An
         ## outer terminal answers them itself.
         attached = terminal.attached
-        outer = attached !== nothing && has_outer(attached)
-        if outer
+        if attached !== nothing
             forward(attached, view(bytes, 1:count))
             @lock server.lock attached.written += count
         end
-        isempty(answer) || !isopen(input) || outer || put!(input, answer)
+        isempty(answer) || !isopen(input) || attached !== nothing || put!(input, answer)
         notify(server, "terminal/" * terminal.id * "/output")
     end
-    ## A program without an outer terminal, such as a REPL of the Julia host, runs on: its PTY ended
-    ## when it detached.
-    attached = terminal.attached
-    exit = attached !== nothing && !has_outer(attached) ? Exit(0, nothing) : exited(process)
+    exit = exited(process)
     while exit === nothing
         ## Julia's own `sleep` waits on a timer of libuv, Julia's event loop, which only the main
         ## thread runs. Reseau's poller has a thread of its own, so its `sleep` ends on time while
@@ -524,7 +520,7 @@ earlier session stays without a process, in the state `ended`, until `terminal.s
 function start(server::Server, id::String, arguments::Value; restore::Bool=false)::Value
     @lock server.lock begin
         known = haskey(server.terminals, id)
-        ## A terminal of a program that ran before it ends with the program.
+        ## The REPL that an outer terminal shows starts with `terminal.attach` alone.
         known && server.terminals[id].attached !== nothing && return describe(server.terminals[id])
         terminal, restored = hold(server, id, arguments)
         ## A terminal that the server held before without ever starting it has a restored screen.
@@ -560,7 +556,7 @@ function remove(server::Server, id::String)
         terminal = get(server.terminals, id, nothing)
         terminal === nothing && error("no such terminal")
         terminal.attached === nothing || terminal.process === nothing ||
-            error("the terminal of a program that ran before it ends with the program")
+            error("the terminal of the main REPL ends with Julia")
         delete!(server.terminals, id)
         process = terminal.process
         process === nothing || hang_up(process)
@@ -620,8 +616,6 @@ end
 function type!(terminal::Terminal, bytes::Vector{UInt8})
     input = terminal.input
     isopen(input) || error("the process has exited")
-    attached = terminal.attached
-    attached === nothing || (bytes = interrupted(attached, bytes))
     isempty(bytes) || put!(input, bytes)
     return nothing
 end
@@ -645,29 +639,31 @@ end
 """
     attach(server::Server, id::String, arguments::Value) -> Value
 
-Answer `terminal.attach`: show the program `pid` that runs in the outer terminal at the path
-`terminal` as the terminal `id`, with `limit` and `outputs` as for `terminal.start`. The result
-gives in `device` the path of the PTY that the program opens and uses in place of the outer terminal.
-Without `terminal`, the PTY has the size `rows` and `columns`, and only the pages show it. As with
-`terminal.open`, a terminal saved in an earlier session gets its old screen back, and the program
-prints below it.
+Answer `terminal.attach`: start the terminal `id` with the settings of `terminal.start`, and show it
+also in the outer terminal of the program `pid`, at the path `terminal`, or in its console on Windows.
+The terminal takes the size of the outer terminal. A terminal saved in an earlier session gets its old
+screen back, and the process prints below it.
 """
 function attach(server::Server, id::String, arguments::Value)::Value
     return @lock server.lock begin
         old = get(server.terminals, id, nothing)
         (old === nothing || old.process === nothing) || error("the terminal " * id * " runs")
-        outer = setting(arguments, "terminal", "")
-        process, attached, device = attach(outer, setting(arguments, "pid", 0), setting(arguments, "rows", 24), setting(arguments, "columns", 80))
-        shown, restored = hold(server, id, arguments)
-        restored && shown.starts == 0 && show_output(shown, codeunits(BELOW_OLD_SCREEN))
-        shown.attached = attached
-        resize(server, shown, terminal_size(attached)...)
-        run!(server, shown, process)
-        if !isempty(outer)
-            run_task(@noinline () -> pass_keys(server, shown, attached))
-            run_task(@noinline () -> follow_size(server, shown, attached))
+        terminal, restored = hold(server, id, arguments)
+        attached = attach(setting(arguments, "terminal", ""), setting(arguments, "pid", 0))
+        try
+            restored && terminal.starts == 0 && show_output(terminal, codeunits(BELOW_OLD_SCREEN))
+            resize(server, terminal, terminal_size(attached)...)
+            forward(attached, codeunits(REPORT_FOCUS))
+            terminal.attached = attached
+            launch(server, terminal)
+        catch
+            detach(attached)
+            terminal.attached = nothing
+            rethrow()
         end
-        map_value("device" => Value(device))
+        run_task(@noinline () -> pass_keys(server, terminal, attached))
+        run_task(@noinline () -> follow_size(server, terminal, attached))
+        describe(terminal)
     end
 end
 
@@ -704,19 +700,22 @@ end
 """
     detach(server::Server, id::String)
 
-Answer `terminal.detach`: give the outer terminal of the terminal `id` back to its program, once it
-has all the output that the program printed. The program stops using the PTY before.
+Answer `terminal.detach`: give the outer terminal of the terminal `id` back to its program. This
+happens once the process of the terminal, which the program ended before, has printed everything.
 """
 function detach(server::Server, id::String)
     terminal = @lock server.lock get(server.terminals, id, nothing)
     attached = terminal === nothing ? nothing : terminal.attached
-    attached === nothing && error("the terminal " * id * " shows no program that ran before it")
-    ## The output that the program printed reaches the outer terminal soon after the server reads it.
-    for _ in 1:100
-        @lock(server.lock, !has_outer(attached) || attached.written >= terminal.output.stop) && break
+    (terminal === nothing || attached === nothing) && error("no outer terminal shows the terminal " * id)
+    for _ in 1:200
+        attached.detached && break
         Reseau.IOPoll.sleep(0.01)
     end
-    @lock server.lock detach(attached)
+    @lock server.lock begin
+        detach(attached)
+        process = terminal.process
+        process === nothing || hang_up(process)
+    end
     return nothing
 end
 
@@ -957,7 +956,8 @@ function stop_server(server::Server)
         process = terminal.process
         attached = terminal.attached
         ## The program of an outer terminal goes on there.
-        attached === nothing ? (process === nothing || hang_up(process)) : detach(attached)
+        attached === nothing || detach(attached)
+        process === nothing || hang_up(process)
     end
     rm(address_file(server.folder); force=true)
     return nothing
@@ -1015,6 +1015,26 @@ Leave the session of the process that started this one, so that this process out
 """
 detach_from_parent() = (@static Sys.iswindows() ? nothing : ccall(:setsid, Cint, ()); nothing)
 
+"""
+    relay_main(args::Vector{String}) -> Bool
+
+Do the work of a relay if `args` ask for it, and say whether they did. `--repl` joins the terminal of
+this process to the REPL at the address that the variable `DATABROWSER_REPL` holds. The variable
+`DATABROWSER_REPL_PROCESS` holds the number of the Julia process if Ctrl+C interrupts all of it, and
+`DATABROWSER_PROGRAM` then the command of this program, which Windows needs for that. The address is a secret, which other users of the computer could read in an argument. `--interrupt`, with
+the number of a process, sends Ctrl+C to the console of that process, on Windows.
+"""
+function relay_main(args::Vector{String})::Bool
+    interrupted = tryparse(Int, argument(args, "--interrupt"))
+    if interrupted !== nothing
+        interrupt_console(interrupted)
+        return true
+    end
+    "--repl" in args || return false
+    run_relay(get(ENV, "DATABROWSER_REPL", ""), something(tryparse(Int, get(ENV, "DATABROWSER_REPL_PROCESS", "")), 0))
+    return true
+end
+
 const USAGE = "usage: julia -m TerminalServer --folder FOLDER [--idle-seconds NUMBER]"
 
 # The value that follows `name` in `args`, or "".
@@ -1026,6 +1046,7 @@ function argument(args::Vector{String}, name::String)::String
 end
 
 function (@main)(args::Vector{String})::Cint
+    relay_main(args) && return 0
     folder = argument(args, "--folder")
     if isempty(folder)
         println(Core.stderr, USAGE)

@@ -718,11 +718,10 @@ and Ctrl+C stops the code at its next wait, such as `sleep`, a read of a file or
 REPL evaluates on a thread of its own, beside the other REPLs, and Julia can stop code on such a
 thread only while it waits, so a computation that never waits runs to its end. A program of its shell mode, such as `vim`, gets
 the keys of the window. The REPL ends with the Julia process, and `exit()` ends that process. The
-next `open_browser` shows its old screen, with a new REPL below it, as for a shell. REPLs work on
-macOS and Linux.
+next `open_browser` shows its old screen, with a new REPL below it, as for a shell.
 
-When you call `open_browser` from a Julia REPL in a terminal, a window can show that same REPL, on
-macOS and Linux: "Open view" (Alt+O) lists it as `main REPL`. The terminal and the window show the
+When you call `open_browser` from a Julia REPL in a terminal, a window can show that same REPL:
+"Open view" (Alt+O) lists it as `main REPL`. The terminal and the window show the
 same text and the same line while you type, in either of them. The REPL has the size of the one that
 you use, and goes on when you close the window.
 

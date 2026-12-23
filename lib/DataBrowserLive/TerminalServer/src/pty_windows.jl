@@ -13,9 +13,6 @@
 # to exit and then closes the pseudo console, which ends the output. Julia runs the code of these
 # threads as foreign threads that it adopts.
 
-const KERNEL32 = "kernel32"
-const INFINITE = UInt32(0xffffffff)
-const WAIT_OBJECT_0 = UInt32(0)
 const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = UInt(0x00020016)
 const EXTENDED_STARTUPINFO_PRESENT = UInt32(0x00080000)
 const CREATE_UNICODE_ENVIRONMENT = UInt32(0x00000400)
@@ -30,12 +27,6 @@ const PIECE = 64 << 10
 struct Coord
     x::Int16
     y::Int16
-end
-
-# Throw the error of the Windows function `call` when it returned false.
-function check_win(result::Integer, call::String)
-    result == 0 && error(call * ": " * Libc.FormatMessage(Libc.GetLastError()))
-    return result
 end
 
 """
@@ -127,9 +118,6 @@ function quote_argument(argument::String)::String
     write(quoted, "\\"^(2backslashes), '"')
     return String(take!(quoted))
 end
-
-# `text` in UTF-16 with a closing zero, as the wide functions of Windows take it.
-wide(text::String)::Vector{UInt16} = push!(transcode(UInt16, text), 0x0000)
 
 """
     spawn(command, args, folder, env, rows, columns) -> ConsoleProcess
@@ -309,22 +297,86 @@ sequences that the process prints, and this gives "".
 """
 current_folder(process::ConsoleProcess)::String = ""
 
-# A program that runs already, in a console of the user. A server on Windows cannot show it yet.
-# TODO: move the program to a pseudo console of the server, with a helper process that stays in the
-# console of the user and passes its keys and text along.
+# The *outer terminal*: the console of the user where a program such as Julia started, which
+# `pty_unix.jl` describes. The server is a child of that program, so it is attached to the same console, and
+# reads its keys on a thread of the operating system, as it reads the output of a pseudo console.
+
+# What ends the modes that the text of the terminal set in the outer terminal: a pseudo console also
+# asks for each key with its number, in a form of Windows alone.
+const LAST_TEXT = IGNORE_FOCUS * "\e[?9001l"
+
+"""
+    Attached
+
+The outer terminal. `console` is the console, and `keys` holds the pieces of keys that the reading
+thread read, then an empty piece at the end. `in_use` says whether a person uses the outer terminal, and `written`
+the position of the output that the outer terminal has. After `detached`, the outer terminal gets
+nothing more.
+"""
 mutable struct Attached
+    const console::Console
+    const keys::Channel{Vector{UInt8}}
     in_use::Bool
     written::Int
     detached::Bool
 end
-attach(outer::String, pid::Integer, rows::Int, columns::Int)::Tuple{ConsoleProcess,Attached,String} =
-    error("a terminal shows a program that runs already on macOS and Linux only")
-terminal_size(::Attached)::Tuple{Int,Int} = (24, 80)
-has_outer(::Attached) = false
-forward(::Attached, ::AbstractVector{UInt8}) = nothing
-interrupted(::Attached, bytes::Vector{UInt8})::Vector{UInt8} = bytes
-read_keys!(::Attached, ::Vector{UInt8})::Int = 0
-detach(::Attached) = nothing
-ignore_interrupts() = nothing
-const FOCUSED = "\e[I"
-const UNFOCUSED = "\e[O"
+
+# The outer terminal that the reading thread reads. A process has one console, so there is one at most.
+const OUTER = Ref{Union{Attached,Nothing}}(nothing)
+
+# The body of the reading thread of the outer terminal.
+function read_outer(::Ptr{Cvoid})::UInt32
+    attached = OUTER[]
+    attached === nothing && return UInt32(0)
+    bytes = Vector{UInt8}(undef, 4096)
+    while !attached.detached
+        count = wait_for_keys!(attached.console, bytes, true)
+        count == CLOSED && break
+        count > 0 && put!(attached.keys, bytes[1:count])
+    end
+    put!(attached.keys, UInt8[])
+    return UInt32(0)
+end
+
+"""
+    attach(path::String, pid::Integer) -> Attached
+
+Take the console of the program `pid` as the outer terminal. `path` is empty on Windows.
+"""
+function attach(::String, pid::Integer)::Attached
+    ## This fails when the server is in that console already.
+    @ccall KERNEL32.AttachConsole(UInt32(pid)::UInt32)::Cint
+    console = open_console()
+    take_keys(console)
+    attached = Attached(console, Channel{Vector{UInt8}}(Inf), true, 0, false)
+    OUTER[] = attached
+    start_thread(@cfunction(read_outer, UInt32, (Ptr{Cvoid},)), UInt(0))
+    return attached
+end
+
+# The rows and columns of the window of the outer terminal.
+function terminal_size(attached::Attached)::Tuple{Int,Int}
+    ## CONSOLE_SCREEN_BUFFER_INFO: 11 numbers of 16 bits, of which 6 to 9 are the left, top, right and
+    ## bottom cell that the window shows.
+    info = zeros(Int16, 11)
+    GC.@preserve info @ccall KERNEL32.GetConsoleScreenBufferInfo(attached.console.output::Ptr{Cvoid}, pointer(info)::Ptr{Int16})::Cint
+    return Int(info[9]) - Int(info[7]) + 1, Int(info[8]) - Int(info[6]) + 1
+end
+
+# Write `bytes` to the outer terminal.
+write_outer(attached::Attached, bytes::Vector{UInt8}) = print_text(attached.console, bytes)
+
+"""
+    read_keys!(attached::Attached, bytes::Vector{UInt8}) -> Int
+
+Wait for keys of the outer terminal, copy them into `bytes` and return their count; 0 once the
+outer terminal closed or was detached.
+"""
+function read_keys!(attached::Attached, bytes::Vector{UInt8})::Int
+    keys = take!(attached.keys)
+    copyto!(bytes, keys)
+    return length(keys)
+end
+
+# Give the outer terminal back its modes, and end the wait for its keys.
+close_outer(attached::Attached) = (leave_keys(attached.console); wake(attached.console))

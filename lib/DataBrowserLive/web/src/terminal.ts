@@ -16,7 +16,7 @@
 //
 // A REPL of the workspace, which `repl.new` opens as `repl/<id>`, runs in the Julia host, on the
 // terminal `terminal/<id>` of the desktop app. The window shows that terminal, and asks the host
-// to start the REPL with `repl.start`, and to stop its evaluation with `repl.interrupt` at Ctrl+C.
+// to start the REPL with `repl.start`.
 //
 // A drag selects text, a double click a word and a triple click a line. The selected text goes into
 // the text area that takes the keys, where the system copies it, as with Cmd+C.
@@ -335,7 +335,6 @@ export default renderer('terminal', async (el, rt, view) => {
     if (emulator.scrolled().back) emulator.scroll('bottom')
     if (input.value) (input.value = ''), emulator.deselect()
     resize()
-    if (repl && text.includes('\x03')) rt.request(view.id, 'repl.interrupt', {})
     rt.write(`${address}/input`, text)
     draw()
   }

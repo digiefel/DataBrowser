@@ -163,6 +163,8 @@ function argument(args::Vector{String}, name::String)::String
 end
 
 function (@main)(args::Vector{String})::Cint
+    ## A terminal of the desktop app runs this program too, as the relay of a REPL.
+    TerminalServer.relay_main(args) && return 0
     given = argument(args, "--folder")
     if isempty(given)
         print_line(2, USAGE)

@@ -1,20 +1,21 @@
 # A *REPL of the host* is the Julia REPL, with its help, package and shell modes, running in the
 # process that serves the workspace and evaluating in `Main`, where the script that opened the
 # workspace defined `workspace`. The command `repl.new` of a client opens one in a window as
-# `repl/<id>`. The desktop app DataBrowserLive gives it a terminal, as it gives one to the REPL of
-# the terminal where Julia started (`SharedREPL.jl`): the app makes a PTY, a terminal device that
-# Julia opens by its name, and the REPL reads its keys there and prints there. The windows show the
-# PTY as the terminal `terminal/<id>` of the app, with its screen and scrollback:
+# `repl/<id>`. The desktop app DataBrowserLive gives it the terminal `terminal/<id>`, with its screen
+# and scrollback, as it gives one to the REPL of the terminal where Julia started (`SharedREPL.jl`).
+# The process in that terminal is a *relay*, a small process that passes the keys and the text along:
 #
-#     each window ──keys──▶ ┌─────────────┐            ┌─────┐
-#     each window ◀──text── │ desktop app │ ── master ═│ PTY │═ the REPL <id>, in Julia
-#                           └─────────────┘            └─────┘
+#     each window ──keys──▶ ┌─────────────┐            ┌───────┐ ──keys──▶
+#     each window ◀──text── │ desktop app │ ══ PTY ══ │ relay │ ◀──text── the REPL <id>, in Julia
+#                           └─────────────┘            └───────┘
 #
-# The host answers three requests at `repl/<id>`: `repl.start` starts the REPL, `repl.stop` stops it
-# at its next prompt, and `repl.interrupt` stops the evaluation that runs, which a window asks for at
-# Ctrl+C. Each REPL evaluates on a thread of its own, so the REPLs run side by side. Julia can stop
-# code on another thread only while it waits: the evaluation stops at its next wait, such as `sleep`,
-# reading a file or printing, and a computation that never waits runs to its end.
+# So Julia itself opens no terminal, which it could not do for several REPLs on Windows: a process
+# there can use one terminal only. `relay.jl` of TerminalServer describes the relay and its messages.
+#
+# The host answers two requests at `repl/<id>`: `repl.start` starts the REPL, and `repl.stop` stops it
+# at its next prompt. Each REPL evaluates on a thread of its own, so the REPLs run side by side. Julia
+# can stop code on another thread only while it waits: at Ctrl+C the evaluation stops at its next wait,
+# such as `sleep`, reading a file or printing, and a computation that never waits runs to its end.
 #
 # The value of an input shows in the REPL that ran it, and so does what the input prints or gives to
 # `display`, also from the tasks and the processes that it starts:
@@ -24,60 +25,265 @@
 #     an input in the terminal where Julia started  ──▶ that terminal
 #     any other code, such as `process` in a scan   ──▶ that terminal
 #
-# TODO: what a C library prints itself, without `stdout` of Julia, goes to the terminal where Julia
-# started, since the process has one standard output.
+# A program that an input runs, such as `vim` in the shell mode, gets the terminal of its REPL, and the
+# relay leaves the keys to it until it ends.
+#
+# TODO: what a C library prints itself, without `stdout` of Julia, goes to the REPL of the terminal where
+# Julia started, since the process has one standard output.
 # TODO: `exit()` ends the process that serves the workspace.
 # TODO: Ctrl+C stops an evaluation only while it waits, such as in `sleep`, and not a loop that computes.
-# TODO: Windows, where the desktop app cannot make a PTY for Julia yet.
+# TODO: a program that an input leaves running, as with `run(command; wait=false)`, gets no keys.
 
+import HTTP
 import REPL
 import Logging
 using Base.ScopedValues: ScopedValue, @with
+using RuntimeTransport: new_token
 import DataBrowserCore: request
 
 # The output that the desktop app keeps for a REPL; beyond it, the oldest half goes.
 const REPL_LIMIT = 64 << 20
 
-const O_RDWR = Cint(2)
-const O_NOCTTY = Sys.isapple() ? Cint(0x20000) : Cint(0o400)
-const F_SETFD, FD_CLOEXEC = Cint(2), Cint(1)
-# The settings of a terminal device, `struct termios`: more bytes than any system uses, the place of
-# the word of its local flags, and in it the flag with which Ctrl+C sends a signal.
-const TERMIOS_SIZE = 256
-const LOCAL_FLAGS, ISIG = Sys.isapple() ? (25, 0x80) : (13, 0x01)
+"""
+    Relay
 
-# Open the PTY at `path`, which the desktop app made. The processes that Julia starts get it through
-# their standard streams only.
-function open_device(path::AbstractString)::Cint
-    fd = ccall(:open, Cint, (Cstring, Cint), path, O_RDWR | O_NOCTTY)
-    fd == -1 && error("cannot open ", path)
-    @ccall fcntl(fd::Cint, F_SETFD::Cint; FD_CLOEXEC::Cint)::Cint
-    return fd
+The connection of a REPL to its relay. `repl` is the *frontend*, the part of Julia's REPL that reads the
+keys and draws the prompt, and `evaluating` the task that evaluates its inputs. The frontend reads
+the pipe `keys` and prints into `text`. `size` holds the rows and columns of the terminal, and `raw`
+whether the relay sends each key as it comes, as the prompt needs, or whole lines. `process` is the
+number of the relay's process and `path` that of its terminal on macOS and Linux, which are known once
+`connected` is notified. The relay answers `granted` when a program can have the terminal, `programs`
+holds the programs that have it, and `interrupt` is what Ctrl+C calls while Julia evaluates. For the
+REPL of the terminal where Julia started, `output` is a pipe with what C libraries print.
+"""
+mutable struct Relay
+    const id::String
+    const token::String
+    const keys::Pipe
+    const text::Base.BufferStream
+    const lock::ReentrantLock
+    const connected::Base.Event
+    const granted::Base.Event
+    const ended::Base.Event
+    const programs::Vector{Base.Process}
+    repl::Union{Nothing,REPL.LineEditREPL}
+    evaluating::Union{Nothing,Task}
+    interrupt::Any
+    socket::Union{Nothing,HTTP.WebSockets.WebSocket}
+    size::Tuple{Int,Int}
+    raw::Bool
+    process::Int
+    path::String
+    output::Union{Nothing,Base.OS_HANDLE}
+end
+function Relay(id::String, size::Tuple{Int,Int})
+    keys = Base.link_pipe!(Pipe(); reader_supports_async=true, writer_supports_async=true)
+    return Relay(id, new_token(), keys, Base.BufferStream(), ReentrantLock(), Base.Event(), Base.Event(true), Base.Event(),
+        Base.Process[], nothing, nothing, () -> nothing, nothing, size, false, 0, "", nothing)
 end
 
-# Three streams on the PTY `device`, for the keys, the output and the errors. libuv opens a terminal
-# device again by its name, and leaves the descriptor that it got open: it closes here, so that the
-# PTY ends once the streams and `device` close.
-function tty_streams(device::Cint)::NTuple{3,Base.TTY}
-    return ntuple(3) do _
-        fd = ccall(:dup, Cint, (Cint,), device)
-        ## The processes that Julia starts get the PTY through their standard streams only.
-        @ccall fcntl(fd::Cint, F_SETFD::Cint; FD_CLOEXEC::Cint)::Cint
-        stream = Base.TTY(RawFD(fd))
-        Base._fd(stream) == RawFD(fd) || ccall(:close, Cint, (Cint,), fd)
-        stream
+# Send the relay a message: the letter `kind`, then `bytes`. The messages arrive in the order in which they are
+# sent, after what the frontend and C libraries printed before, so a program starts below the text that Julia printed. Ctrl+C
+# waits until the message is whole.
+function tell(relay::Relay, kind::Char, bytes::AbstractVector{UInt8}=UInt8[])
+    Base.disable_sigint() do
+        @lock relay.lock begin
+            send_text(relay)
+            send_message(relay, kind, bytes)
+        end
     end
+    return nothing
+end
+function send_message(relay::Relay, kind::Char, bytes::AbstractVector{UInt8})
+    relay.socket === nothing && return
+    try
+        HTTP.WebSockets.send(relay.socket, pushfirst!(Vector{UInt8}(bytes), UInt8(kind)))
+    catch
+        ## The relay ended, which `join_relay` notices.
+    end
+    return
 end
 
-# Draw the prompt of `repl` again at the size that its PTY `device` has now, unless the REPL
+# Send the relay what C libraries and the frontend printed. The caller holds the lock of `relay`.
+function send_text(relay::Relay)
+    if relay.output !== nothing
+        printed = take_printed(relay.output)
+        isempty(printed) || send_message(relay, 'o', printed)
+    end
+    bytesavailable(relay.text) == 0 && return
+    text = readavailable(relay.text)
+    ## The frontend starts each prompt with the escape sequence that turns bracketed paste on. The frontend
+    ## of the REPL that ran before DataBrowser was loaded shows in no other way that it needs single keys,
+    ## since Julia runs its loop with the functions of that time.
+    if !relay.raw && findfirst(b"\e[?2004h", text) !== nothing
+        relay.raw = true
+        send_message(relay, 'r', UInt8[])
+    end
+    send_message(relay, 'o', text)
+    return
+end
+
+# Send what the frontend prints until `relay` ends. One task runs on an interactive thread, so that the prompt
+# answers while the other threads compute, and one on another thread, so that the text shows
+# while the REPL of the terminal computes on the interactive thread.
+send_text_as_it_comes(relay::Relay) = foreach((:interactive, :default)) do pool
+    errormonitor(Threads.@spawn pool while !eof(relay.text)
+        tell(relay)
+    end)
+end
+tell(relay::Relay) = Base.disable_sigint(() -> @lock relay.lock send_text(relay))
+
+# Whether the relay sends each key as it comes, or whole lines.
+function set_raw!(relay::Relay, raw::Bool)
+    @lock relay.lock begin
+        relay.raw == raw && return
+        relay.raw = raw
+        tell(relay, raw ? 'r' : 'l')
+    end
+    return
+end
+
+# Let `repl` read and print through `relay`. The frontend that ran before DataBrowser was loaded knows the
+# types of Julia only, so these streams have such types.
+function use_relay!(repl::REPL.LineEditREPL, relay::Relay)
+    relay.repl = repl
+    repl.t.in_stream = relay.keys.out
+    repl.t.out_stream = repl.t.err_stream = IOContext(relay.text, :color => true, :displaysize => relay.size)
+    return
+end
+
+# The standard stream of the inputs of a REPL, which gives its keys and prints its text, with colors and with the
+# size of the terminal. Printing sends the text itself, on the thread that prints, so that text shows at once even
+# when a long computation follows it.
+struct RelayStream <: IO
+    relay::Relay
+end
+function Base.unsafe_write(stream::RelayStream, bytes::Ptr{UInt8}, count::UInt)
+    count == 0 || tell(stream.relay, 'o', unsafe_wrap(Vector{UInt8}, bytes, count))
+    return Int(count)
+end
+Base.write(stream::RelayStream, byte::UInt8) = (tell(stream.relay, 'o', [byte]); 1)
+Base.isopen(stream::RelayStream) = stream.relay.socket !== nothing
+Base.iswritable(stream::RelayStream) = isopen(stream)
+Base.isreadable(stream::RelayStream) = isreadable(stream.relay.keys.out)
+Base.close(::RelayStream) = nothing
+Base.flush(::RelayStream) = nothing
+Base.eof(stream::RelayStream) = eof(stream.relay.keys.out)
+Base.read(stream::RelayStream, ::Type{UInt8}) = read(stream.relay.keys.out, UInt8)
+Base.peek(stream::RelayStream, ::Type{UInt8}) = peek(stream.relay.keys.out, UInt8)
+Base.readavailable(stream::RelayStream) = readavailable(stream.relay.keys.out)
+Base.bytesavailable(stream::RelayStream) = bytesavailable(stream.relay.keys.out)
+Base.wait_readnb(stream::RelayStream, count::Int) = Base.wait_readnb(stream.relay.keys.out, count)
+Base.start_reading(stream::RelayStream) = Base.start_reading(stream.relay.keys.out)
+Base.stop_reading(stream::RelayStream) = Base.stop_reading(stream.relay.keys.out)
+Base.displaysize(stream::RelayStream) = stream.relay.size
+Base.get(::RelayStream, key::Symbol, default) = key === :color ? true : default
+Base.haskey(::RelayStream, key::Symbol) = key === :color
+Base.getindex(::RelayStream, key::Symbol) = key === :color ? true : throw(KeyError(key))
+Base.in(pair::Pair, ::RelayStream) = pair == (:color => true)
+
+# The WebSocket where the relays of this process connect, and those that the host waits for or has, by
+# the token of their address.
+const RELAY_SERVER = Ref{Union{Nothing,HTTP.WebSockets.Server}}(nothing)
+const RELAYS = Dict{String,Relay}()
+const RELAYS_LOCK = ReentrantLock()
+
+# The address where `relay` connects.
+function relay_address(relay::Relay)::String
+    server = @lock RELAYS_LOCK begin
+        RELAYS[relay.token] = relay
+        if RELAY_SERVER[] === nothing
+            known(request, origin) = origin === nothing && haskey(RELAYS, chopprefix(request.target, "/"))
+            RELAY_SERVER[] = HTTP.WebSockets.listen!(socket -> wait(errormonitor(Threads.@spawn :interactive join_relay(socket))), "127.0.0.1", 0; check_origin=known)
+        end
+        RELAY_SERVER[]
+    end
+    return "ws://" * HTTP.WebSockets.server_addr(server) * "/" * relay.token
+end
+
+# Pass the keys of the relay at `socket` to its REPL until the relay ends. The interactive thread does it, so that
+# the prompt answers while the other threads compute.
+function join_relay(socket)
+    relay = @lock RELAYS_LOCK get(RELAYS, chopprefix(something(socket.handshake_request).target, "/"), nothing)
+    relay === nothing && return nothing
+    try
+        for message in socket
+            isempty(message) && continue
+            kind, bytes = Char(message[1]), message[2:end]
+            if kind == 'k'
+                write(relay.keys.in, bytes)
+            elseif kind == 'c'
+                relay.interrupt()
+            elseif kind == 'p'
+                notify(relay.granted)
+            elseif kind == 'h'
+                process, path = split(String(bytes), '\n')
+                relay.process, relay.path = parse(Int, process), path
+                @lock relay.lock relay.socket = socket
+                send_text_as_it_comes(relay)
+                notify(relay.connected)
+            end
+        end
+    catch error
+        error isa Union{HTTP.WebSockets.WebSocketError,Base.IOError,EOFError,SystemError} || rethrow()
+    finally
+        @lock RELAYS_LOCK delete!(RELAYS, relay.token)
+        @lock relay.lock relay.socket = nothing
+        ## A REPL without a terminal ends at its next prompt.
+        close(relay.keys.in)
+        close(relay.text)
+        foreach(notify, (relay.connected, relay.granted, relay.ended))
+    end
+    return nothing
+end
+
+# Start `relay` in its terminal of the desktop app with the request `name`, `terminal.start` or
+# `terminal.attach`, and wait until it connects.
+function start_relay!(app, relay::Relay, name::String, arguments::Dict{String,Any}; variables...)
+    program = desktop_command()
+    environment = Dict{String,String}("DATABROWSER_REPL" => relay_address(relay))
+    foreach(((key, value),) -> environment[String(key)] = value, variables)
+    try
+        request(app, "terminal/$(relay.id)", name, merge(Dict{String,Any}("command" => program.exec[1], "args" => [program.exec[2:end]; "--repl"],
+            "env" => environment, "limit" => REPL_LIMIT), arguments))
+        timer = Timer(_ -> notify(relay.connected), 60)
+        wait(relay.connected)
+        close(timer)
+        relay.socket === nothing && error("the terminal of the REPL did not connect to Julia")
+    catch
+        @lock RELAYS_LOCK delete!(RELAYS, relay.token)
+        rethrow()
+    end
+    return nothing
+end
+
+# Follow the size of the terminal of `relay`, and draw the prompt again after each change.
+function follow_size!(app, relay::Relay)
+    subscription, sizes = start(app, Dict{String,Any}("op" => "subscribe", "address" => "terminal/$(relay.id)/size"))
+    errormonitor(Threads.@spawn try
+        for _ in sizes
+            fields = ask(app, Dict{String,Any}("op" => "read", "address" => "terminal/$(relay.id)/size"))
+            haskey(fields, "fields") || continue
+            size = Tuple(Int(field["value"]) for field in fields["fields"])
+            size == relay.size && continue
+            relay.size = size
+            use_relay!(relay.repl, relay)
+            redraw_prompt(relay.repl, relay)
+        end
+    catch error
+        ## The desktop app ended.
+        error isa InvalidStateException || rethrow()
+    end)
+    return () -> (forget(app, subscription); close(sizes))
+end
+
+# Draw the prompt of `repl` again at the size that its terminal has now, unless the REPL
 # evaluates. Julia knows how many rows the half-typed line took at the old width, while the terminal
 # has laid them out again for the new one: Julia counts them again for the new width, in a buffer
 # that nothing shows, before it draws.
-function redraw_prompt(repl::REPL.LineEditREPL, device::Cint)
+function redraw_prompt(repl::REPL.LineEditREPL, relay::Relay)
     state = repl.mistate
-    settings = zeros(UInt8, TERMIOS_SIZE)
-    ccall(:tcgetattr, Cint, (Cint, Ptr{UInt8}), device, settings)
-    (state === nothing || settings[LOCAL_FLAGS] & ISIG != 0) && return
+    (state === nothing || !relay.raw) && return
     @lock state.line_modify_lock begin
         mode = REPL.LineEdit.state(state)
         mode isa Union{REPL.LineEdit.PromptState,REPL.LineEdit.PrefixSearchState} || return
@@ -87,51 +293,170 @@ function redraw_prompt(repl::REPL.LineEditREPL, device::Cint)
     return
 end
 
-# The REPL that runs the input that the current task evaluates, also in the tasks that the input
+# The relay of the REPL that runs the input that the current task evaluates, also in the tasks that the input
 # starts, or `nothing` outside the REPLs of the host.
-const EVALUATING = ScopedValue{Union{Nothing,REPL.LineEditREPL}}(nothing)
+const EVALUATING = ScopedValue{Union{Nothing,Relay}}(nothing)
 
-# The standard output or error of the process, for all REPLs at once: what a task prints goes to the
-# REPL that runs the task, and for other code to `usual`, the stream from before the first REPL.
+# The standard input, output or error of the process, for all REPLs at once: a task reads the keys of the
+# REPL that runs it and prints there, and other code uses `usual`, the stream from before the first REPL.
 struct REPLsStream <: Base.AbstractPipe
     usual::IO
 end
-function Base.pipe_writer(stream::REPLsStream)
-    usual = getfield(stream, :usual)
-    EVALUATING[] === nothing && return usual
+function repl_stream(stream::REPLsStream)::IO
+    relay = EVALUATING[]
     ## A task can outlive the REPL that started it.
-    terminal = EVALUATING[].t.out_stream
-    return isopen(terminal) ? terminal : usual
+    return relay === nothing || relay.socket === nothing ? usual(stream) : RelayStream(relay)
 end
-Base.pipe_reader(stream::REPLsStream) = Base.pipe_writer(stream)
-Base.displaysize(stream::REPLsStream) = displaysize(Base.pipe_writer(stream))
+Base.pipe_reader(stream::REPLsStream) = repl_stream(stream)
+Base.pipe_writer(stream::REPLsStream) = repl_stream(stream)
+# The stream that code outside the further REPLs uses.
+usual(stream::REPLsStream) = getfield(stream, :usual)
+usual(stream::IO) = stream
+Base.displaysize(stream::REPLsStream) = displaysize(repl_stream(stream))
 Base.haskey(stream::REPLsStream, key::Symbol) = get(stream, key, nothing) !== nothing
 Base.getindex(stream::REPLsStream, key::Symbol) = @something get(stream, key, nothing) throw(KeyError(key))
 Base.in((key, value)::Pair, stream::REPLsStream) = get(stream, key, nothing) === value
 function Base.get(stream::REPLsStream, key::Symbol, default)
-    writer = Base.pipe_writer(stream)
+    shown = repl_stream(stream)
     ## Julia draws the progress of Pkg only on a `TTY`, or where a stream asks for it.
-    key === :force_fancyprint && return writer isa Base.TTY && get(ENV, "CI", nothing) != "true"
-    return get(writer, key, default)
+    key === :force_fancyprint && return shown isa Union{Base.TTY,RelayStream} && get(ENV, "CI", nothing) != "true"
+    return get(shown, key, default)
 end
 
-# Let `stdout`, `stderr` and the programs of `run` print in the REPL that runs the task.
+# The relay of a stream, or `nothing` for a stream of another kind.
+relay_of(stream::RelayStream) = stream.relay
+relay_of(stream::REPLsStream) = relay_of(repl_stream(stream))
+relay_of(stream::Base.PipeEndpoint) = @lock RELAYS_LOCK get(filter(relay -> relay.keys.out === stream, collect(values(RELAYS))), 1, nothing)
+relay_of(::Any) = nothing
+
+# The relay whose terminal a program gets that the current task runs: the one of the REPL whose input this
+# task evaluates. A program that another task runs, such as one of `process`, gets no keys, so
+# that it cannot take them from the prompt.
+function relay_of_program()::Union{Nothing,Relay}
+    relay = @something EVALUATING[] shared_relay() return nothing
+    return relay.socket !== nothing && relay.evaluating === current_task() ? relay : nothing
+end
+
+# What stands for the terminal of a REPL among the streams that `run` gives a program: no open file has
+# these numbers. `spawn` puts the streams of the terminal in their place.
+const TERMINAL_STREAMS = Sys.iswindows() ? Base.OS_HANDLE.(Ptr{Cvoid}.((-101, -102, -103))) : RawFD.((-101, -102, -103))
+
+# The streams that `run` gives a program that asks for none, also in the shell mode. Other code
+# gets the same as before.
+function program_streams()
+    relay_of_program() === nothing || return Base.spawn_opts_inherit(TERMINAL_STREAMS...)
+    return EVALUATING[] === nothing ? Base.spawn_opts_inherit(RawFD(0)) : Base.spawn_opts_inherit(devnull, stdout, stderr)
+end
+
+# Start a program as `Base._spawn_primitive` does, and give it the terminal of the REPL where `streams` ask
+# for it. The relay leaves the keys to the program until it ends or the prompt comes back.
+function spawn(file, command::Cmd, streams)
+    any(in(TERMINAL_STREAMS), streams) || return before_repls(Base._spawn_primitive, file, command, streams)
+    relay = @something relay_of_program() error("the REPL has no terminal any more")
+    tell(relay, 'p')
+    wait(relay.granted)
+    relay.raw = false
+    process = try
+        in_terminal(relay) do input, output
+            given = copy(streams)
+            for (k, stream) in enumerate(given)
+                stream in TERMINAL_STREAMS && (given[k] = stream == TERMINAL_STREAMS[1] ? input : output)
+            end
+            before_repls(Base._spawn_primitive, file, command, given)
+        end
+    catch
+        tell(relay, 'l')
+        rethrow()
+    end
+    @lock relay.lock push!(relay.programs, process)
+    errormonitor(Threads.@spawn begin
+        wait(process)
+        ## The prompt may have come back while the program ran on.
+        last = @lock relay.lock (filter!(!=(process), relay.programs); isempty(relay.programs))
+        last && !relay.raw && tell(relay, 'l')
+    end)
+    return process
+end
+
+@static if Sys.iswindows()
+    # A process of Windows starts in the console of the process that starts it. So Julia goes to the console of
+    # the relay, starts the program, and goes back to its own, which takes about 2 ms.
+    const CONSOLE_LOCK = ReentrantLock()
+    function in_terminal(f, relay::Relay)
+        open_file(name) = @ccall "kernel32".CreateFileW(push!(transcode(UInt16, name), 0x0000)::Ptr{UInt16}, 0xc0000000::UInt32, 3::UInt32,
+            C_NULL::Ptr{Cvoid}, 3::UInt32, 0::UInt32, C_NULL::Ptr{Cvoid})::Ptr{Cvoid}
+        function move(process)
+            @ccall "kernel32".FreeConsole()::Cint
+            attached = @ccall "kernel32".AttachConsole((process % UInt32)::UInt32)::Cint
+            ## A process that changes its console loses its handler of Ctrl+C, and Ctrl+C would then end it.
+            @ccall jl_install_sigint_handler()::Cvoid
+            return attached != 0
+        end
+        @lock CONSOLE_LOCK begin
+            had = @ccall("kernel32".GetConsoleCP()::UInt32) != 0
+            handles = Ptr{Cvoid}[]
+            ## Windows closes the standard streams that a process got with its console as the process leaves
+            ## it, by the numbers of their handles, which now belong to other streams. So Julia protects them.
+            standard = [@ccall("kernel32".GetStdHandle((-9 - k)::Int32)::Ptr{Cvoid}) for k in 1:3]
+            protect(yes) = foreach(handle -> @ccall("kernel32".SetHandleInformation(handle::Ptr{Cvoid}, 2::UInt32, (yes ? 2 : 0)::UInt32)::Cint), standard)
+            protect(true)
+            try
+                move(relay.process) || error("the terminal of the REPL ended")
+                append!(handles, (open_file("CONIN\$"), open_file("CONOUT\$")))
+                return f(Base.OS_HANDLE(handles[1]), Base.OS_HANDLE(handles[2]))
+            finally
+                foreach(handle -> @ccall("kernel32".CloseHandle(handle::Ptr{Cvoid})::Cint), handles)
+                ## The desktop app is in the console where Julia started, so that console still exists.
+                app = DESKTOP_APP[]
+                had && app !== nothing ? move(getpid(app.process)) : @ccall "kernel32".FreeConsole()::Cint
+                foreach((k, handle) -> @ccall("kernel32".SetStdHandle((-9 - k)::Int32, handle::Ptr{Cvoid})::Cint), 1:3, standard)
+                protect(false)
+            end
+        end
+    end
+    # Windows sends Ctrl+C to the programs of a console itself.
+    interrupt_programs(::Relay) = nothing
+else
+    function in_terminal(f, relay::Relay)
+        fd = ccall(:open, Cint, (Cstring, Cint), relay.path, 2 | (Sys.isapple() ? 0x20000 : 0o400))  # O_RDWR | O_NOCTTY
+        fd == -1 && error("cannot open ", relay.path)
+        @ccall fcntl(fd::Cint, 2::Cint; 1::Cint)::Cint  # F_SETFD, FD_CLOEXEC
+        try
+            return f(RawFD(fd), RawFD(fd))
+        finally
+            ccall(:close, Cint, (Cint,), fd)
+        end
+    end
+    interrupt_programs(relay::Relay) = @lock relay.lock foreach(process -> process_running(process) && kill(process, Base.SIGINT), relay.programs)
+end
+
+# Switch the terminal `t` between single keys and whole lines, as `REPL.Terminals.raw!` does. A REPL of a
+# relay asks the relay to do so.
+function raw_keys!(t::REPL.Terminals.TTYTerminal, raw::Bool)::Bool
+    relay = relay_of(t.in_stream)
+    relay === nothing && return before_repls(REPL.Terminals.raw!, t, raw)
+    set_raw!(relay, raw)
+    return true
+end
+
+# Call `f` as it was before the first REPL of the host replaced some functions of Julia.
+before_repls(f, arguments...) = Base.invoke_in_world(WORLD_BEFORE[], f, arguments...)
+const WORLD_BEFORE = Ref{UInt}(0)
+
+# Let the standard streams and the programs of `run` belong to the REPL that runs the task.
 # TODO: Pkg shows no progress bar for a download from here on, as it draws one only on a `TTY`.
-function route_output!()
+function route_streams!()
+    stdin isa REPLsStream || redirect_stdin(REPLsStream(stdin))
     stdout isa REPLsStream || redirect_stdout(REPLsStream(stdout))
     stderr isa REPLsStream || redirect_stderr(REPLsStream(stderr))
-    ## Without streams, `run` gives a program the standard streams of the process, also in the shell
-    ## mode, so this replaces the method of Julia that chooses them. Other code gets the same as before.
-    ## TODO: `Base.spawn_opts_inherit` is internal to Julia.
-    RUN_ROUTED[] && return
-    RUN_ROUTED[] = true
+    WORLD_BEFORE[] == 0 || return
+    WORLD_BEFORE[] = Base.get_world_counter()
+    ## TODO: `Base.spawn_opts_inherit` and `Base._spawn_primitive` are internal to Julia.
     @eval Base.spawn_opts_inherit() = $program_streams()
+    @eval Base._spawn_primitive(file, command::Cmd, streams::Base.SpawnIOs) = $spawn(file, command, streams)
+    @eval REPL.Terminals.raw!(t::REPL.Terminals.TTYTerminal, raw::Bool) = $raw_keys!(t, raw)
     return
 end
-const RUN_ROUTED = Ref(false)
-# A program that a REPL of the host runs, such as vim in its shell mode, reads the keys of that REPL.
-program_streams() = EVALUATING[] === nothing ? Base.spawn_opts_inherit(RawFD(0)) :
-    Base.spawn_opts_inherit(EVALUATING[].t.in_stream, stdout, stderr)
 
 # The display of the REPLs of the host, one for all of them in Julia's list of displays. It shows a
 # value in the REPL that runs the input. For other code it throws a `MethodError`, after which Julia
@@ -139,11 +464,11 @@ program_streams() = EVALUATING[] === nothing ? Base.spawn_opts_inherit(RawFD(0))
 struct REPLsDisplay <: AbstractDisplay end
 function Base.display(d::REPLsDisplay, x)
     EVALUATING[] === nothing && throw(MethodError(display, (d, x)))
-    return display(REPL.REPLDisplay(EVALUATING[]), x)
+    return display(REPL.REPLDisplay(EVALUATING[].repl), x)
 end
 function Base.display(d::REPLsDisplay, mime::MIME"text/plain", x)
     EVALUATING[] === nothing && throw(MethodError(display, (d, mime, x)))
-    return display(REPL.REPLDisplay(EVALUATING[]), mime, x)
+    return display(REPL.REPLDisplay(EVALUATING[].repl), mime, x)
 end
 
 # What a REPL of the host shows the value of an input with: Julia's list of displays. A REPL without
@@ -152,12 +477,12 @@ struct ListedDisplays <: AbstractDisplay end
 Base.display(::ListedDisplays, x) = display(x)
 
 # One REPL of the host: the frontend, which reads the keys and draws the prompt, the backend, which
-# evaluates, and the PTY. `ended` is notified once the REPL ended and gave back its PTY, and
+# evaluates, and the relay. `ended` is notified once the REPL and its relay ended, and
 # `interrupting` holds while a Ctrl+C waits to stop the evaluation.
 struct HostREPL
     frontend::REPL.LineEditREPL
     backend::REPL.REPLBackend
-    device::Cint
+    relay::Relay
     ended::Base.Event
     interrupting::Threads.Atomic{Bool}
 end
@@ -180,61 +505,65 @@ function request(repls::REPLs, address::AbstractString, name::AbstractString, ar
         ## The REPL ends when its keys end, then the desktop app forgets its terminal.
         app = DESKTOP_APP[]
         errormonitor(@async begin
-            repl === nothing || (close(repl.frontend.t.in_stream); wait(repl.ended))
+            repl === nothing || (close(repl.relay.keys.in); wait(repl.ended))
             app === nothing || try
                 request(app, "terminal/$id", "terminal.stop", Dict{String,Any}())
             catch
                 ## The desktop app never held it, or ended.
             end
         end)
-    elseif name == "repl.interrupt"
-        ## Julia can throw into a task of another thread only while the task waits: a task that runs
-        ## would be scheduled twice, and Julia would hang. So the interrupt waits for the evaluation
-        ## to wait.
-        ## FIXME: if the task wakes between the check and `schedule`, the queue of its wait changes
-        ## under the lock of the code that wakes it.
-        if repl !== nothing && repl.backend.in_eval && !Threads.atomic_xchg!(repl.interrupting, true)
-            errormonitor(@async try
-                while repl.backend.in_eval
-                    task = repl.backend.backend_task
-                    if task.queue isa Base.IntrusiveLinkedList{Task}
-                        schedule(task, InterruptException(); error=true)
-                        break
-                    end
-                    sleep(0.05)
-                end
-            finally
-                repl.interrupting[] = false
-            end)
-        end
     else
         error("The host has no request '$name'")
     end
     return nothing
 end
 
-# Start the REPL `id` on a PTY of the desktop app, with `rows` and `columns`. A REPL with the id of
+# Stop the evaluation of `repl`, and the programs that it runs, after Ctrl+C. Julia can throw into a
+# task of another thread only while the task waits: a task that runs would be scheduled twice, and
+# Julia would hang. So the interrupt waits for the evaluation to wait.
+# FIXME: if the task wakes between the check and `schedule`, the queue of its wait changes under the lock
+# of the code that wakes it.
+function interrupt!(repl::HostREPL)
+    interrupt_programs(repl.relay)
+    (repl.backend.in_eval && !Threads.atomic_xchg!(repl.interrupting, true)) || return
+    errormonitor(@async try
+        while repl.backend.in_eval
+            task = repl.backend.backend_task
+            ## An interrupt while the task sends a message would leave half of it.
+            if task.queue isa Base.IntrusiveLinkedList{Task} && repl.relay.lock.locked_by !== task
+                schedule(task, InterruptException(); error=true)
+                break
+            end
+            sleep(0.05)
+        end
+    finally
+        repl.interrupting[] = false
+    end)
+    return
+end
+
+# Start the REPL `id` in a terminal of the desktop app, with `rows` and `columns`. A REPL with the id of
 # one from an earlier session prints below its old screen, which the desktop app saved.
 function start!(repls::REPLs, id::String, rows::Int, columns::Int)
     app = @something DESKTOP_APP[] error("A REPL of the host needs the desktop app DataBrowserLive")
-    attached = request(app, "terminal/$id", "terminal.attach",
-        Dict{String,Any}("pid" => getpid(), "rows" => rows, "columns" => columns, "limit" => REPL_LIMIT, "outputs" => repls.outputs))
-    device = open_device(attached["device"])
-    streams = tty_streams(device)
-    frontend = REPL.LineEditREPL(REPL.Terminals.TTYTerminal("xterm-256color", streams...), true)
+    relay = Relay(id, (rows, columns))
+    start_relay!(app, relay, "terminal.start", Dict{String,Any}("rows" => rows, "columns" => columns, "outputs" => repls.outputs))
+    frontend = REPL.LineEditREPL(REPL.Terminals.TTYTerminal("xterm-256color", devnull, devnull, devnull), true)
+    use_relay!(frontend, relay)
     frontend.specialdisplay = ListedDisplays()
     REPLsDisplay() in Base.Multimedia.displays || pushdisplay(REPLsDisplay())
-    route_output!()
+    route_streams!()
     backend = REPL.REPLBackend()
-    repl = HostREPL(frontend, backend, device, Base.Event(), Threads.Atomic{Bool}(false))
+    repl = HostREPL(frontend, backend, relay, Base.Event(), Threads.Atomic{Bool}(false))
+    relay.interrupt = () -> interrupt!(repl)
     @lock REPLS_LOCK repls.repls[id] = repl
 
     ## The backend evaluates on a thread of its own, so that the interactive thread keeps answering
     ## the clients. Its loop is the one of `REPL.start_repl_backend`.
     ## TODO: `REPL.eval_user_input` is internal to Julia's REPL.
     logger = Logging.ConsoleLogger(stderr)
-    evaluating = @with EVALUATING => frontend Threads.@spawn :default begin
-        backend.backend_task = current_task()
+    evaluating = @with EVALUATING => relay Threads.@spawn :default begin
+        backend.backend_task = relay.evaluating = current_task()
         while true
             task_local_storage()[:SOURCE_PATH] = nothing
             asked, show_value = try
@@ -259,12 +588,10 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
     end
     errormonitor(evaluating)
 
-    ## Draw the prompt again after each change of size.
-    subscription, sizes = start(app, Dict{String,Any}("op" => "subscribe", "address" => "terminal/$id/size"))
-    errormonitor(Threads.@spawn foreach(_ -> redraw_prompt(frontend, device), sizes))
+    unfollow = follow_size!(app, relay)
 
     ## The frontend reads the keys and draws the prompt. It ends with Ctrl+D, or when `repl.stop`
-    ## closes the keys. The REPL then gives back its PTY, and the windows see it exit.
+    ## closes the keys. The relay then ends, and the windows see it exit.
     errormonitor(@async begin
         try
             ## Pkg gives its mode to the REPL that the process started with only, so this REPL asks for it as Pkg does.
@@ -272,24 +599,28 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
             frontend.interface = REPL.setup_interface(frontend)
             extension = REPL.load_pkg()
             extension isa Module && Base.invokelatest(extension.repl_init, frontend)
-            REPL.run_frontend(frontend, REPL.REPLBackendRef(backend))
+            Base.invokelatest(REPL.run_frontend, frontend, REPL.REPLBackendRef(backend))
         catch error
             error isa Union{EOFError,Base.IOError} || rethrow()
             put!(backend.repl_channel, (nothing, -1))
         end
         wait(evaluating)
         @lock REPLS_LOCK delete!(repls.repls, id)
-        forget(app, subscription)
-        close(sizes)
-        foreach(close, streams)
-        ccall(:close, Cint, (Cint,), device)
-        try
-            request(app, "terminal/$id", "terminal.detach", Dict{String,Any}())
-        catch
-            ## The desktop app ended.
-        end
+        unfollow()
+        end_relay(relay)
         notify(repl.ended)
     end)
+    return nothing
+end
+
+# End `relay` once its terminal has all that the REPL printed.
+function end_relay(relay::Relay)
+    if relay.socket !== nothing
+        tell(relay, 'x')
+        timer = Timer(_ -> notify(relay.ended), 5)
+        wait(relay.ended)
+        close(timer)
+    end
     return nothing
 end
 

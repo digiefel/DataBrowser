@@ -31,8 +31,8 @@
 # before it, a click gets its answer while the read of a table still waits, and two reads can
 # get their answers in either order.
 #
-# The requests `repl.start`, `repl.stop` and `repl.interrupt` at `repl/<id>` start a REPL of the
-# host, stop it, and stop its evaluation, as `REPLs.jl` describes. Every other address names a value
+# The requests `repl.start` and `repl.stop` at `repl/<id>` start a REPL of the host and stop it, as
+# `REPLs.jl` describes. Every other address names a value
 # of the workspace. A message with a field `window`, the id of a window of the client, goes to that
 # window: the host keeps a figure for each window that shows a `MakieView` or a `GraficoView`, as
 # `client_window` of DataBrowserPlots describes. Its subscription to `view/<id>/output`, whose

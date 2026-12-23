@@ -327,7 +327,7 @@ window shows the old screen, with a new REPL below it.
 When `open_browser` runs in a Julia REPL in a terminal, that REPL is the terminal `terminal/main`,
 which "Open view" lists as `main REPL`. The terminal and the windows show the same text, and both
 take keys. Ctrl+D in a window of the main REPL closes that window, and the REPL keeps running in its
-terminal. REPLs work on macOS and Linux.
+terminal.
 
 Ctrl+C stops what the REPL runs. The main REPL stops any code, as Julia does in a terminal. Each
 further REPL evaluates on a thread of its own, so the REPLs run side by side, and Julia can stop code

@@ -255,7 +255,7 @@ the table show every item and select together, and the two others show the selec
 A call from the REPL also shows that REPL in the windows, where the command "Open view" lists it as
 `main REPL`. The terminal and the windows show the same text and the same line while you type, in
 either of them, and the REPL has the size of the one that you use. It stays when no window shows it,
-and the desktop app then runs without windows until Julia ends. This works on macOS and Linux.
+and the desktop app then runs without windows until Julia ends.
 
 `close` on the returned `Browser` closes the window and ends the server. Closing the window
 ends the server too, and the end of the Julia process closes the window. After the last window of
