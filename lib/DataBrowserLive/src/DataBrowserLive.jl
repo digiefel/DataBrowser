@@ -182,4 +182,8 @@ function (@main)(args::Vector{String})::Cint
     return 0
 end
 
+# Compile the program while the package precompiles, so that the desktop app, and the relay of each REPL,
+# start in about a second also where Julia runs them from the source.
+precompile(main, (Vector{String},))
+
 end
