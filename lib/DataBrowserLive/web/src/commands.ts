@@ -246,7 +246,7 @@ function change(name: string) {
   box.onkeydown = event => {
     event.preventDefault()
     event.stopPropagation()
-    if (modifier(event)) return
+    if (modifier(event) || event.repeat) return
     const key = keyName(event)
     if (key === 'Escape') return close()
     if (key === 'Backspace') return clear()
@@ -304,7 +304,7 @@ document.addEventListener(
     if (!begun || modifier(event)) return
     event.preventDefault()
     event.stopPropagation()
-    press(`${begun} ${keyName(event)}`)
+    if (!event.repeat) press(`${begun} ${keyName(event)}`)
   },
   true,
 )
@@ -318,5 +318,8 @@ document.addEventListener('keydown', event => {
   if (!bound(event) || document.querySelector('db-picker') || event.defaultPrevented) return
   if (!event.altKey && (event.target as HTMLElement).closest?.('input')) return
   event.preventDefault()
-  press(keyName(event))
+  // The browser repeats the event while the user holds the key. Only the commands of this client run
+  // again, for example to keep resizing a window: a command of the project runs once for each press.
+  const pressed = keyName(event)
+  if (!event.repeat || commands.has(keys.get(pressed) ?? '')) press(pressed)
 })

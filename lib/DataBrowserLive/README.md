@@ -121,7 +121,6 @@ and Cmd the Command key.
 | `Alt+T` | `terminal.new` | Open a new terminal in a window below the focused one |
 | `Alt+R` | `repl.new` | Open a new REPL of the workspace in a window below the focused one |
 | `Alt+C` | `metadata.columns` | Pick a column of the metadata table in the focused window, to hide it or show it again |
-
 | | `keys.change` | Choose the keys of a command |
 
 The arrow keys work in place of `H`, `J`, `K` and `L`.
