@@ -410,7 +410,8 @@ end
 function _moved(old::Measure, value, unit)
     value === nothing && return old
     unit = something(unit, something(_coordinate(old), (0, :data))[2])
-    v = round(Float64(value); sigdigits=6)
+    ## A difference of two places can end in many digits, such as `0.2999999999999998`.
+    v = round(Float64(value); sigdigits=14)
     return unit === :relative ? relative(v) : _measure(v)
 end
 
