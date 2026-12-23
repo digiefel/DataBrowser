@@ -13,6 +13,6 @@ jobs:
       - uses: julia-actions/setup-julia@v3
         with: {version: "1.13"}
       - if: runner.os == 'Windows'
-        run: julia --startup-file=no -t4 driver.jl loop.jl
+        run: julia --startup-file=no -t4 driver.jl hop.jl
       - if: runner.os != 'Windows'
         run: python3 driver_unix.py

@@ -21,6 +21,9 @@ if ARGS[1] == "handles.jl"
 B = console("B", ["-e", "sleep(600)"]); C = console("C", ["-e", "sleep(600)"])
 sleep(5)
 A = console("A", ["-t4,1", ARGS[1], string(B.p.pid), string(C.p.pid)])
+elseif ARGS[1] == "hop.jl"
+B = console("B", ["-e", "sleep(600)"]); C = B; sleep(4)
+A = console("A", ["parent.jl", ARGS[1], string(B.p.pid)])
 else
 A = console("A", ["parent.jl", ARGS[1]]); sleep(1)
 B = console("B", ["relay.jl", "B"]); C = console("C", ["relay.jl", "C"])
