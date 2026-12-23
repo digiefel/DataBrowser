@@ -2,7 +2,7 @@
 
 using Test, DataBrowserPlots, Grafico, Makie
 
-export Axes, Axis, Legend, Lines, Scatter, Theme, @invisible, @plot, content, data, dims, figure, left, mapping, plots, right, scale, visual, widths, xlims!, ydims
+export Figure, Axes, Axis, Legend, Lines, Scatter, Theme, @invisible, @plot, content, data, dims, left, mapping, plots, right, scale, visual, widths, xlims!, ydims
 
 end
 

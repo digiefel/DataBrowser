@@ -282,12 +282,12 @@ declaration of Grafico, which `@plot` writes and `Figure` draws, also takes the 
 workspace as its data, after `using Grafico`.
 
 ```@docs
-Makie.Figure(::Union{Grafico.ComposablePlot, Grafico.ObservablePlot}, ::Any...)
+Grafico.Makie.Figure(::Union{Grafico.ComposablePlot, Grafico.ObservablePlot}, ::Any...)
 Grafico.@plot
 Grafico.@invisible
 DataBrowserPlots.ItemPlot
 DataBrowserPlots.item_plots
-Makie.Figure(::DataBrowserPlots.ItemPlot, ::DataBrowserCore.Workspace.Workspace, ::AbstractVector{<:AbstractString})
+DataBrowserPlots.Makie.Figure(::DataBrowserPlots.ItemPlot, ::DataBrowserCore.Workspace.Workspace, ::AbstractVector{<:AbstractString})
 DataBrowserPlots.MakieView
 DataBrowserPlots.GraficoView
 DataBrowserPlots.plot_windows

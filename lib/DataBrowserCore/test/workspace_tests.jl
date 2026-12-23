@@ -663,6 +663,12 @@ end
     @test revision(one) == revision(two)
 end
 
+@testitem "what a package notes about the values in use is no part of the code revision" setup=[WorkspaceTests] begin
+    revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
+    shown = Ref(1)
+    @test revision(WeakKeyDict(shown => "shown")) == revision(WeakKeyDict{typeof(shown),String}())
+end
+
 @testitem "a function that captures a workspace has the same code revision for any workspace" setup=[WorkspaceTests] begin
     revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
     one = W.open_workspace(EngineProject("captured one", 1); cache=false)

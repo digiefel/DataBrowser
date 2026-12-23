@@ -642,6 +642,8 @@ may capture.
 """
 holds_state(@nospecialize(x))::Bool = false
 holds_state(::Union{Task,IO,Base.AbstractLock,Ptr,Threads.Condition})::Bool = true
+# What a package notes about the values in use, such as the figures on show: each entry leaves with its key.
+holds_state(::WeakKeyDict)::Bool = true
 
 """
 Add `x` to `context`; a `context` of `nothing` only follows the functions and types inside `x`.

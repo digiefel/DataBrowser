@@ -4,7 +4,7 @@ using Test, DataBrowserPlots, Grafico, Makie
 
 plotted(drawn, type) = [p for p in only(filter(c -> c isa Axis, drawn.content)).scene.plots if p isa type]
 
-export Axes, Axis, Figure, Graphic, Hist, LineSegments, Lines, Makie, Menu, Observable, Scales, Scatter, Slider, Theme, Toggle, @invisible, @manipulate, @plot, apply, binned, content, data, dims, figure, mapping, plot, plotted, scale, series, spec, visual, ydims
+export Axes, Axis, Figure, Graphic, Hist, LineSegments, Lines, Makie, Menu, Observable, Scales, Scatter, Slider, Theme, Toggle, @invisible, @manipulate, @plot, apply, binned, content, data, dims, mapping, plot, plotted, scale, series, spec, visual, ydims
 
 end
 

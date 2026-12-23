@@ -10,7 +10,7 @@ end
 
 lines(pairs) = [(V=v, I=v / R, Chip=c, Site=s) for (c, s, R) in pairs for v in (0.0, 1.0)]
 
-export Lines, R, Scales, Scatter, Theme, @plot, binned, bottom, data, figure, lines, mapping, plot, sections, visual
+export Figure, Lines, R, Scales, Scatter, Theme, @plot, binned, bottom, data, lines, mapping, plot, sections, visual
 
 end
 
