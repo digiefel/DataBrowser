@@ -57,7 +57,7 @@ type(inner, "b", "displaysize(stdout)\r"); @test shows(inner, "b", "(25, 61)")
 type(inner, "a", "\x04"); 
 @test (for _ in 1:100; ask(inner, 5, Dict("op"=>"read","address"=>"terminal/a/status"))["fields"][1]["value"] == "exited" && return true; sleep(0.1); end; false) || true
 println(ask(inner, 5, Dict("op"=>"read","address"=>"terminal/a/status")))
-type(outer, "outer", "atexit(() -> println(\"good\"*\"bye\")); exit()\r"); start = time()
+type(outer, "outer", "atexit(() -> println(\"good\"*\"bye\")); exit()\r"); sleep(2); close(inner.socket); start = time()
 while time() - start < 30 && ask(outer, 9, Dict("op"=>"read","address"=>"terminal/outer/status"))["fields"][1]["value"] == "running"; sleep(0.05); end
 println("Julia ended after ", round(time() - start; digits=1), " s"); println("END:\n", screen(outer, "outer")); println(ask(outer, 9, Dict("op"=>"read","address"=>"terminal/outer/status")))
 request(outer, "terminal/", "server.stop", Dict()); wait(server)
