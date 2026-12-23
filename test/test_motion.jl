@@ -151,7 +151,7 @@ end
     counted = transformation(p -> (calls[] += 1; p))
     graph = data(rows) * mapping(:x, :y) * counted * visual(Scatter; alpha, color = Cycled(1)) *
             Axes(x = (limits = window,), y = (limits = (-2., 2.),))
-    fig = figure(graph)
+    fig = Figure(graph)
     axis, points = only(axes_of(fig)), only(plots_of(fig, Scatter))
     planned = Grafico.plan(sequence(
         together(to(angle => π / 2, stretch => 1.5; duration = 2, ease = identity)),
@@ -187,7 +187,7 @@ end
     # Changing both column lengths must never expose a mismatched table.
     horizontal = Observable([0.0, 1.0])
     vertical = Observable([1.0, 2.0])
-    fig = figure(data((x = horizontal, y = vertical)) * mapping(:x, :y) * visual(Lines))
+    fig = Figure(data((x = horizontal, y = vertical)) * mapping(:x, :y) * visual(Lines))
     line = only(plots_of(fig, Lines))
     lengths = Grafico.plan(to(horizontal => [0.0, 1.0, 2.0], vertical => [3.0, 4.0, 5.0]))
     Grafico.seek!(lengths, Grafico.duration(lengths))

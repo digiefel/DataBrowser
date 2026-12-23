@@ -51,8 +51,8 @@ keeps its theme and text size.
 A plot can be moved and resized by positive factors, and only when its axes are 2D: rotating or
 reflecting a plot, and placing 3D axes, raise an error.
 """
-Base.:*(placement::MarkTransform, plot::Union{WholePlot,Makie.Observable}) = _PlotMark(plot, placement)
-Base.:*(placement::Makie.Observable{<:MarkTransform}, plot::Union{WholePlot,Makie.Observable}) =
+Base.:*(placement::MarkTransform, plot::Union{WholePlot,Makie.GridLayoutSpec,Makie.Observable}) = _PlotMark(plot, placement)
+Base.:*(placement::Makie.Observable{<:MarkTransform}, plot::Union{WholePlot,Makie.GridLayoutSpec,Makie.Observable}) =
     _MovingMark(placement, MarkTransform() * plot)
 
 primitives(m::_MovingMark) = primitives(_unobserve(m.placement) * m.child)
@@ -67,11 +67,10 @@ end
 boundingbox(m::_PlotMark) = _transformed_bounds(m.placement, (; xmin=0., xmax=1., ymin=0., ymax=1.))
 boundingbox(m::_MovingMark) = _transformed_bounds(m.placement, boundingbox(m.child))
 
-_hasobs(m::_PlotMark) = _hasobs((m.plot, m.placement))
-_hasobs(m::_MovingMark) = _hasobs((m.child, m.placement))
-_hasobs(m::CompositeMark) = any(_hasobs, m.marks)
-_sources!(out, m::_MovingMark) = (_sources!(out, m.placement); _sources!(out, m.child); out)
-_sources!(out, m::CompositeMark) = (foreach(child -> _sources!(out, child), m.marks); out)
+_hasobs(m::AbstractMark) = !isempty(_sources(m))
+_sources!(out::Vector{Makie.Observable}, m::_PlotMark) = (_sources!(out, m.plot); _sources!(out, m.placement); out)
+_sources!(out::Vector{Makie.Observable}, m::_MovingMark) = (_sources!(out, m.placement); _sources!(out, m.child); out)
+_sources!(out::Vector{Makie.Observable}, m::CompositeMark) = (foreach(child -> _sources!(out, child), m.marks); out)
 _snapshot(m::_MovingMark) = _unobserve(m.placement) * _snapshot(m.child)
 _snapshot(m::CompositeMark) = CompositeMark(AbstractMark[_snapshot(child) for child in m.marks])
 
@@ -171,8 +170,6 @@ function _compile_plot(overlay::_PlotOverlay, args...; options...)
 end
 
 spec(overlay::_PlotOverlay, args...; options...) = _compile_plot(overlay, args...; options...).specification[]
-figure(overlay::_PlotOverlay, args...; figure_kw=(;), options...) =
-    _reactive_figure(overlay, args...; figure_kw, options...)
 
 function _motion_mix(a::MarkTransform, b::MarkTransform, u)
     MarkTransform(_motion_mix(a.a, b.a, u), _motion_mix(a.b, b.b, u),

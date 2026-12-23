@@ -42,7 +42,7 @@ _placed_of(ax) = [p for p in ax.scene.plots if p isa Grafico.PlacedMark]
 
     s = spec(p)
     @test s isa Makie.GridLayoutSpec
-    fig = figure(p)
+    fig = Figure(p)
     img = CairoMakie.colorbuffer(fig)
     @test size(img, 1) > 0 && size(img, 2) > 0
     @test length(_axes_of(fig)) == 2
@@ -50,7 +50,7 @@ _placed_of(ax) = [p for p in ax.scene.plots if p isa Grafico.PlacedMark]
     # Continuous color + Theme(Colorbar = ...) modifier
     p_cb = data(df) * mapping(:x, :y; color = :z) * visual(Scatter) *
         Theme(Colorbar = (; position = :bottom, label = "Metric"))
-    fig_cb = figure(p_cb)
+    fig_cb = Figure(p_cb)
     @test any(b -> b isa Colorbar && b.label[] == "Metric", fig_cb.content)
 end
 
@@ -64,8 +64,8 @@ end
         annotate(Makie.Text, 50.0, 200.0; text = "Far away")
     end
 
-    fig_plain = figure(p_plain)
-    fig_ann = figure(p_ann)
+    fig_plain = Figure(p_plain)
+    fig_ann = Figure(p_ann)
     ax_plain = only(_axes_of(fig_plain))
     ax_ann = only(_axes_of(fig_ann))
 
@@ -82,19 +82,19 @@ end
 
     # Opt-in autolimits = true expands limits
     p_auto = p_plain + annotate(HLines, 0.0; autolimits = true)
-    fig_auto = figure(p_auto)
+    fig_auto = Figure(p_auto)
     ax_auto = only(_axes_of(fig_auto))
     @test ax_auto.finallimits[].origin[2] < 10.0
 
     # plot * annotate(...) and @invisible annotate(...) work
     p_mul = p_plain * annotate(VLines, 3.0; linestyle = :dot)
-    @test length(_placed_of(only(_axes_of(figure(p_mul))))) == 1
+    @test length(_placed_of(only(_axes_of(Figure(p_mul))))) == 1
 
     p_inv = @plot data(df) * mapping(:x, :y) begin
         visual(Scatter)
         @invisible annotate(HLines, 103.0)
     end
-    @test isempty(_placed_of(only(_axes_of(figure(p_inv)))))
+    @test isempty(_placed_of(only(_axes_of(Figure(p_inv)))))
 end
 
 @testset "Mixed units, result-driven Callout/LabelBox, facets, reactivity, and repr" begin
@@ -110,7 +110,7 @@ end
         annotate(VLines, scaled("oak"); linestyle = :dash)
         annotate(VSpan, scaled("oak") + 0.1, scaled("pine") - 0.1; color = (:gold, 0.15))
     end
-    @test length(_placed_of(only(_axes_of(figure(cat_ann))))) == 2
+    @test length(_placed_of(only(_axes_of(Figure(cat_ann))))) == 2
 
     # Result-driven Callout + LabelBox + Observable reactivity + faceting
     xs = collect(range(0.0, 4.0; length = 21))
@@ -128,7 +128,7 @@ end
     end
 
     input = Makie.Observable{Any}(d1)
-    fig = figure(decl, input)
+    fig = Figure(decl, input)
     img1 = copy(CairoMakie.colorbuffer(fig))
     input[] = d2
     @test copy(CairoMakie.colorbuffer(fig)) != img1
@@ -143,7 +143,7 @@ end
         f * visual(Lines)
         annotate(LabelBox, f; x = relative(0.05), y = relative(0.92))
     end
-    fig_f = figure(p_facet)
+    fig_f = Figure(p_facet)
     @test length(_axes_of(fig_f)) == 2
     @test all(ax -> length(_placed_of(ax)) >= 1, _axes_of(fig_f))
 

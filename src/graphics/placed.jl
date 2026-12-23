@@ -30,10 +30,12 @@ shape(::Type{<:PlacedMark}, arguments, attributes) = CompositeMark(AbstractMark[
 
 # Resolve category / temporal references inside `Measure.refs` against an axis's scales so
 # `PlacedMark` receives plain numeric coordinates in scale space.
-function _resolve_scaled_ref(ref, channel::Type{<:VisualChannel}, ase)
-    cat_dict = get(ase.categoricalscales, channel, nothing)
-    if cat_dict !== nothing && !isempty(cat_dict)
-        scale = first(values(cat_dict))
+function _resolve_scaled_ref(ref, channel::Symbol, ase)
+    scale = nothing
+    for (key, found) in ase.categoricalscales
+        key.role === channel && (scale = found; break)
+    end
+    if scale !== nothing
         dv = datavalues(scale)
         pv = plotvalues(scale)
         idx = findfirst(d -> unwrap_isequal(d, ref), dv)
@@ -42,15 +44,15 @@ function _resolve_scaled_ref(ref, channel::Type{<:VisualChannel}, ase)
             idx = findfirst(l -> isequal(l, ref), dl)
         end
         idx !== nothing && return Float64(pv[idx])
-        axis_name = channel === XChannel ? "x" : "y"
+        axis_name = channel === :x ? "x" : "y"
         throw(ArgumentError("scaled($(repr(ref))) does not match any category on the $axis_name axis; available categories are $(join(repr.(dv), ", "))."))
     end
     ref isa TimeType && return Float64(datetime2float(ref))
-    axis_name = channel === XChannel ? "x" : "y"
+    axis_name = channel === :x ? "x" : "y"
     throw(ArgumentError("scaled($(repr(ref))) requires a categorical $axis_name axis (or a real number)."))
 end
 
-function _resolve_measure(m::Measure, channel::Type{<:VisualChannel}, ase)
+function _resolve_measure(m::Measure, channel::Symbol, ase)
     isempty(m.refs) && return m
     val = m.data + sum(w * _resolve_scaled_ref(ref, channel, ase) for (ref, w) in m.refs; init = 0.0)
     return Measure(val, m.pixel, m.relative, m.origin)
@@ -58,9 +60,9 @@ end
 
 function _resolve_mark_measures(p::PrimitiveMark, ase)
     t = p.transform
-    tx = _resolve_measure(t.tx, XChannel, ase)
-    ty = _resolve_measure(t.ty, YChannel, ase)
-    points = [(_resolve_measure(x, XChannel, ase), _resolve_measure(y, YChannel, ase)) for (x, y) in p.points]
+    tx = _resolve_measure(t.tx, :x, ase)
+    ty = _resolve_measure(t.ty, :y, ase)
+    points = [(_resolve_measure(x, :x, ase), _resolve_measure(y, :y, ase)) for (x, y) in p.points]
     return PrimitiveMark(p.plottype, points, p.attributes, MarkTransform(t.a, t.b, tx, t.c, t.d, ty))
 end
 

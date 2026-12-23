@@ -18,6 +18,8 @@ struct _MorphedPlot <: _SpatialPlot
     progress::Float64
 end
 
+FigureEditing._data_tables(plot::_MorphedPlot) = FigureEditing._data_tables(plot.transition.source)
+
 function (curve::_ChartCurve)(start, u)
     u <= 0 && return curve.transition.source
     u >= 1 && return curve.transition.destination
@@ -31,18 +33,27 @@ _can_morph_charts(a, b) = _chart_declaration(a) && _chart_declaration(b) && !(a 
 
 function _chart_curve(observable, source, destination, ease)
     _MorphedPlot <: eltype(observable) || throw(ArgumentError(
-        "A morphing plot view needs Observable{Any}, so it can hold intermediate charts."))
+        "A morphing plot view needs an Observable that can hold any plot, such as Observable{Grafico.ComposablePlot}(plot)."))
     transition = _ChartTransition(source, destination, nothing, nothing,
         IdDict{Any,Any}(), IdDict{Any,Any}(), WeakKeyDict{Any,Any}())
     _ChartCurve(transition, ease)
 end
 
-function _capture_chart!(curve::_ChartCurve, planned, segment)
+# A step of a figure's edits has no captured plots: it morphs between the plots themselves, whose
+# Observables have their present values.
+function _capture_live_charts!(transition::_ChartTransition)
+    transition.source_snapshot === transition.destination_snapshot === nothing || return
+    transition.source_snapshot = _capture_chart_value(_derive_declaration(transition.source), transition.start_values)
+    transition.destination_snapshot = _capture_chart_value(_derive_declaration(transition.destination), transition.end_values)
+    nothing
+end
+
+function _capture_chart!(curve::_ChartCurve, timeline, segment)
     transition = curve.transition
     transition.start_values = IdDict{Any,Any}(channel.observable => _motion_value(channel, segment.start)
-                                              for channel in planned.channels)
+                                              for channel in timeline.channels)
     transition.end_values = IdDict{Any,Any}(channel.observable => _motion_value(channel, segment.stop)
-                                            for channel in planned.channels)
+                                            for channel in timeline.channels)
     source = _derive_declaration(transition.source, transition.start_values)
     destination = _derive_declaration(transition.destination, transition.end_values)
     source, destination = _snapshot_derivation_data(source, destination)
@@ -132,5 +143,3 @@ function spec(value::_MorphedPlot, args...; options...)
     prepared = _prepare_chart!(value.transition, nothing, args...; options...)
     _chart_specification(prepared,value.progress)
 end
-figure(value::_MorphedPlot, args...; figure_kw = (;), options...) =
-    _reactive_figure(value, args...; figure_kw, options...)

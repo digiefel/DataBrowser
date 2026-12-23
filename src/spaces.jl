@@ -5,31 +5,35 @@
 
 # The plot type of the last `visual` of a layer, or `nothing`.
 function plottype_of(layer::Layer)
-    visuals = [step for step in steps(layer.transformation) if step isa Visual && step.plottype !== Plot{plot}]
-    return isempty(visuals) ? nothing : last(visuals).plottype
+    found = nothing
+    for step in layer.steps
+        step isa Visual && step.plottype !== Plot{plot} && (found = step.plottype)
+    end
+    return found
 end
 
 # The layer that Grafico processes for `layer`: the `text` role gives each row its value as text,
 # the `weights` role gives each row its value as it is, for plot types that weigh rows, such as `Hist`,
 # a role that reads the elements of the plot type draws those elements, and a role in `pixels`
 # waits for the other roles to be drawn.
-function prepared(layer::Layer)
+function prepared(layer::Layer)::Layer
     named = layer.named
     if haskey(named, :text) && !(named[:text] isa Pixels)
         named = copy(named)
-        named[:text] = as_text(named[:text])
+        store!(named, :text, as_text(named[:text]))
     end
     if haskey(named, :weights)
         named = copy(named)
-        named[:weights] = as_given(named[:weights], identity)
+        store!(named, :weights, as_given(named[:weights], identity))
     end
-    layer = Layer(layer.transformation, layer.data, layer.positional, named, layer.inherited)
+    layer = Layer(layer.steps, layer.data, layer.positional, named, layer.inherited)
     any(v -> v isa Scaled, values(named)) && return elements_layer(layer)
-    pixel_roles = [key => value for (key, value) in pairs(named) if value isa Pixels]
-    isempty(pixel_roles) && return layer
-    kept = NamedArguments(Symbol[k for (k, v) in pairs(named) if !(v isa Pixels)], Any[v for v in named if !(v isa Pixels)])
-    computations = [(key, pixel_source(p.channel)...) for (key, p) in pixel_roles]
-    return Layer(layer.transformation ⨟ Visual(; _grafico_pixels = computations), layer.data, layer.positional, kept, layer.inherited)
+    kept, computations = NamedArguments(), PixelRole[]
+    for (key, value) in pairs(named)
+        value isa Pixels ? push!(computations, PixelRole(key, pixel_source(value.channel)...)) : store!(kept, key, value)
+    end
+    isempty(computations) && return layer
+    return Layer(Any[layer.steps; Visual(; _grafico_pixels = computations)], layer.data, layer.positional, kept, layer.inherited)
 end
 prepared(layer) = layer
 
@@ -43,21 +47,28 @@ as_given(value::Pair, g) = last(value) isa Union{AbstractString,Symbol} ? as_giv
 as_given(value, g) = value => (x -> verbatim(g(x)))
 
 # The channel that a `pixels` role reads and the function of its drawn value.
-pixel_source(source::Pair) = (first(source), last(source))
+pixel_source(source::Pair) = (first(source)::Symbol, last(source))
 pixel_source(source::Symbol) = (source, identity)
+
+# A role of a layer in `pixels`: the role, the channel it reads, and the function of the drawn value.
+struct PixelRole
+    role::Symbol
+    channel::Symbol
+    f::Any
+end
 
 # The drawn values of the `pixels` roles of an entry, from the values of the channels they read.
 function with_pixels(entry::Entry)
     haskey(entry.named, :_grafico_pixels) || return entry
     named = copy(entry.named)
-    computations = named[:_grafico_pixels]
+    computations = named[:_grafico_pixels]::Vector{PixelRole}
     delete!(named, :_grafico_pixels)
-    for (key, channel, f) in computations
+    for (; role, channel, f) in computations
         haskey(named, channel) || error(channel isa Symbol && is_axis_name(channel) ?
             "pixels(:$channel) reads a position. It takes a role that is drawn, such as :color or :markersize." :
             "pixels(:$channel) reads the role $channel, which the `mapping` of the layer does not give")
         drawn = drawn_values(channel, named[channel], named)
-        set!(named, key, drawn isa AbstractVector ? map(f, drawn) : f(drawn))
+        named[role] = drawn isa AbstractVector ? map(f, drawn) : f(drawn)
     end
     return Entry(entry.plottype, entry.positional, named)
 end
@@ -97,21 +108,25 @@ element_settings(_) = ()
 # `visual(Hist)`: the elements of each group of rows, drawn by the plot type of the elements, with
 # each such role reading a column of the elements: the axis of the values has the bins, and the other one
 # the counts.
-function elements_layer(layer::Layer)
+function elements_layer(layer::Layer)::Layer
     P = plottype_of(layer)
     P === nothing && error("scaled(...) in a named role reads the elements of the plot type, so it needs a visual")
     layer.data isa Columns || error("scaled(...) in a named role needs rows: data and a mapping")
-    visuals = [step for step in steps(layer.transformation) if step isa Visual]
+    visuals = [step for step in layer.steps if step isa Visual]
     attributes = Dict{Symbol,Any}(k => v for v in visuals for (k, v) in pairs(v.attributes))
     ## The bars of `mapping(y = :height)` lie along x.
     lying = get(attributes, :direction, :y) === :x
     delete!(attributes, :direction)
-    shaping = Dict{Symbol,Any}(k => v for (k, v) in attributes if k in element_settings(P))
-    drawing = (; (k => v for (k, v) in attributes if !(k in element_settings(P)))...)
+    ## The attributes that shape the elements, such as the bins of `Hist`, and those that draw them.
+    shapes = collect(Symbol, element_settings(P))::Vector{Symbol}
+    shaping, drawing = Dict{Symbol,Any}(), Dict{Symbol,Any}()
+    for (k, v) in attributes
+        k in shapes ? (shaping[k] = v) : (drawing[k] = v)
+    end
     columns = Tables.columntable(layer.data.columns)
     length(layer.positional) == 1 || error("scaled(...) reads the elements of $P, which takes one column of values")
     value = only(layer.positional)
-    named = Pair{Symbol,Any}[role => v for (role, v) in pairs(layer.named)]
+    named = Pair{Symbol,Any}[Pair{Symbol,Any}(role, v) for (role, v) in pairs(layer.named)]
     roles = grouping([r => v for (r, v) in named if !(v isa Scaled)], columns)
     keyed = unique(Symbol[column(v) for (_, v) in roles])
     count = length(first(columns))

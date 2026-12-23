@@ -1,38 +1,53 @@
 # Observable inputs remain ordinary Observables. Compilation is scoped to a
 # panel; display attributes are passed to Makie without recompiling analyses.
 
+# Whether `x` holds an Observable. For tuples and named tuples, Julia knows the answer from their types, so
+# `mapping` and `data` return either a `Layer` or an `Observable`, which it can infer.
 _hasobs(x) = false
 _hasobs(::Makie.Observable) = true
 _hasobs(x::Tuple) = any(_hasobs, x)
 _hasobs(x::NamedTuple) = any(_hasobs, values(x))
 _hasobs(x::Pair) = _hasobs(first(x)) || _hasobs(last(x))
 _hasobs(x::InputLine) = _hasobs(x.layer)
-_hasobs(x::Graphic) = any(_hasobs ∘ last, x.cells) || any(line -> _hasobs(line.layers), x.lines) || any(step -> haskey(step,:points) && _hasobs(step.points),x.axes)
+_hasobs(x::Graphic) = !isempty(_sources(x))
 
-_unobserve(x) = x
-_unobserve(x::Makie.Observable) = _unobserve(x[])
-_unobserve(x::Tuple) = map(_unobserve, x)
-_unobserve(x::NamedTuple) = map(_unobserve, x)
-_unobserve(x::Pair) = _unobserve(first(x)) => _unobserve(last(x))
+# The value that `x` holds now, inside tuples, named tuples and pairs too. One method takes a value of any
+# type, such as a setting read from a `Dict{Symbol,Any}`, so Julia calls it directly.
+function _unobserve(@nospecialize(x))
+    x isa Makie.Observable && return _unobserve(x[])
+    x isa Union{Tuple,NamedTuple} && return map(_unobserve, x)
+    x isa Pair && return _unobserve(first(x)) => _unobserve(last(x))
+    return x
+end
 
-_sources!(out, x) = out
-function _sources!(out, x::Makie.Observable)
-    any(y -> y === x, out) || push!(out, x)
-    out
+# The Observables that `x` holds, each once, in the order the walk meets them. The walk compiles once
+# for the values of any type that a plot holds.
+function _sources!(out::Vector{Makie.Observable}, @nospecialize(x))
+    if x isa Makie.Observable
+        any(y -> y === x, out) || push!(out, x)
+    elseif x isa Union{Tuple,NamedTuple}
+        for value in x
+            _sources!(out, value)
+        end
+    elseif x isa Pair
+        _sources!(out, first(x))
+        _sources!(out, last(x))
+    elseif x isa InputLine
+        _sources!(out, x.layer)
+    elseif x isa Graphic
+        for cell in x.cells
+            _sources!(out, last(cell))
+        end
+        for line in x.lines
+            _sources!(out, line.layers)
+        end
+        for step in x.axes
+            haskey(step, :points) && _sources!(out, step.points)
+        end
+    end
+    return out
 end
-function _sources!(out, x::Union{Tuple,NamedTuple})
-    foreach(v -> _sources!(out, v), x)
-    out
-end
-_sources!(out, x::Pair) = (_sources!(out, first(x)); _sources!(out, last(x)); out)
-_sources!(out, x::InputLine) = _sources!(out, x.layer)
-function _sources!(out,x::Graphic)
-    foreach(cell -> _sources!(out, last(cell)), x.cells)
-    foreach(line -> _sources!(out, line.layers), x.lines)
-    foreach(step -> haskey(step,:points) && _sources!(out,step.points),x.axes)
-    out
-end
-_sources(x) = _sources!(Makie.Observable[], x)
+_sources(@nospecialize(x)) = _sources!(Makie.Observable[], x)
 
 # Keep the operation and its operands, rather than closing over Observable
 # containers and reading them again in the callback. Besides avoiding hidden
@@ -180,9 +195,9 @@ end
 
 _entry_argument(value) = value
 
-function _entry_spec(entry)
+function _entry_spec(entry)::Makie.PlotSpec
     entry = Entry(entry.plottype, map(_entry_argument, entry.positional),
-                  map(_entry_argument, entry.named))
+                  Dict{Symbol,Any}(k => _entry_argument(v) for (k, v) in pairs(entry.named)))
     if any(value -> value isa Makie.Observable,values(entry.named))
         Makie.PlotSpec(LiveEntry,entry)
     else
@@ -232,7 +247,7 @@ end
 function _axis_spec(axis,plots)
     kw = Dict{Symbol, Any}()
     for (key, value) in pairs(axis.attributes)
-        kw[key] = Makie.to_value(_unobserve(value))
+        kw[key] = _unobserve(value)
     end
     plot_vec = plots isa Vector{Makie.PlotSpec} ? plots : Makie.PlotSpec[p for p in plots]
     block = Makie.BlockSpec(nameof(axis.type), kw, plot_vec)
@@ -411,11 +426,15 @@ function _update_native_layout!(layout, specification, reusable, current)
             same = [entries for (content, entries) in drawn if isequal(content, hook.content)]
             length(same) == 1 && (child_spec.kwargs[:entrygroups] = only(same))
         end
-        _drop_plots_of_other_arguments!(specification, current)
         Makie.update_gridlayout!(layout, specification, reusable, current)
-        for ((_, _, child_spec), (block, _)) in current
+        for ((_, _, child_spec), (block, plots)) in current
             child_spec isa Makie.BlockSpec || continue
             (block isa Axis || block isa Axis3) || continue
+            ## Makie has just drawn the plots of a new axis, and `_AxisPlots` draws each change of them.
+            if !any(((_, f),) -> f isa _AxisPlots, plots.listeners)
+                empty!(plots.listeners)
+                Makie.on(_AxisPlots(block.scene, [spec => plot for (spec, plot) in zip(plots[], block.scene.plots)]), block.scene, plots)
+            end
             # Makie sets the limits before it swaps the plots, and does not fit the axis to the new
             # plots: without this, the end of a morph keeps the limits of the plots before it.
             # TODO: this also undoes a zoom by the reader whenever the figure changes.
@@ -434,27 +453,37 @@ function _update_native_layout!(layout, specification, reusable, current)
     end
 end
 
-# Makie draws a new plot spec in a drawn plot of the same type, and fails when the number of its
-# arguments differs, as when the plot editor adds y to a `Scatter` of x alone: `update_plot!` in
-# Makie's specapi.jl reads the argument of the old spec at each place of the new one (Makie 0.24).
-# The axis whose plots change their number of arguments drops its plots, so it draws them anew.
-function _drop_plots_of_other_arguments!(specification::Makie.GridLayoutSpec, current)
-    new = Tuple{Symbol,Int}[]
-    _foreach_plot_spec(plot -> push!(new, (plot.type, length(plot.args))), specification)
-    for (_, (_, plots)) in current
-        plots isa Makie.Observable{Vector{Makie.PlotSpec}} || continue
-        other(old) = any(((type, count),) -> type === old.type && count != length(old.args), new)
-        any(other, plots[]) && (plots[] = Makie.PlotSpec[])
-    end
+# Draws the plot specs of an axis, in place of the code of Makie that does so. `drawn` holds each spec
+# that the axis shows next to its plot in `scene`. A drawn plot takes a new spec if both have the same
+# attributes and arguments, with values of the same types, and any other spec gets a new plot: Makie
+# fixes the types when it draws a plot, so a line with one color fails to take one color for each point
+# (Makie 0.24). The plots of `scene` stay in the order of the specs, which the hooks of the axis need.
+struct _AxisPlots <: Function
+    scene::Makie.Scene
+    drawn::Vector{Pair{Makie.PlotSpec,Makie.Plot}}
 end
-_drop_plots_of_other_arguments!(_, _) = nothing
-
-# Calls `f(plot)` for each plot spec in the axes of `grid` and of the grids inside it.
-function _foreach_plot_spec(f, grid::Makie.GridLayoutSpec)
-    for (_, child) in grid.content
-        child isa Makie.GridLayoutSpec && _foreach_plot_spec(f, child)
-        child isa Makie.BlockSpec && foreach(f, child.plots)
+function ((; scene, drawn)::_AxisPlots)(specs)
+    left = copy(drawn)
+    empty!(drawn)
+    for spec in specs
+        ## Makie counts at least 1 for each attribute or argument that only one of the two specs has, 100
+        ## for a value of another type, and less than 1 for all other changes together.
+        scores = [old.type === spec.type ? Makie.distance_score(old, spec, nothing; maxscore = 1) : Inf for (old, _) in left]
+        if any(<(1), scores)
+            old, plot = popat!(left, argmin(scores))
+            Makie.update_plot!(plot, old, spec)
+        else
+            plot = Makie.to_plot_object(spec)
+            Makie.connect_plot!(scene, plot)
+            push!(scene.plots, plot)
+            Makie.push_without_add!(scene, plot)
+        end
+        push!(drawn, spec => plot)
     end
+    foreach(((_, plot),) -> delete!(scene, plot), left)
+    plots = map(last, drawn)
+    scene.plots[:] = [plots; filter(∉(plots), scene.plots)]
+    return nothing
 end
 
 # Calls `f(spec, hook)` for each legend of `grid` and of the grids inside it.
@@ -506,12 +535,57 @@ function _resolve_cycled!(plot::Makie.PlotSpec, scene)
     return plot
 end
 
-function _reactive_figure(plot,args...;figure_kw=(;),figure=(;),kwargs...)
-    contents = Makie.Observable{Any}(plot)
-    compiled = _compile_plot(contents,args...;kwargs...)
-    fig = Figure(;figure...,figure_kw...)
+"""
+    Figure(plot, [input]; settings...) -> Makie.Figure
+
+Draw a Grafico plot in a new Makie figure:
+
+```julia
+fig = Figure(plot; size = (700, 450))
+```
+
+A plot displays without this call. Make the figure yourself to keep hold of it, for example to animate it
+with `to(fig => next_plot)`, to edit it, or to add a block of Makie. When an `Observable` in the plot
+changes, the figure changes too.
+
+`plot` can be an `Observable` that holds a plot. The figure then shows each plot that you set in it, and
+the edits of the plot editor set it too. To animate the figure, make an Observable that can hold any plot,
+because an animation also sets the states between two plots:
+
+```julia
+shown = Observable{Grafico.ComposablePlot}(plot)
+fig = Figure(shown)
+shown[] = other_plot
+```
+
+A grid needs `Graphic`, as in `Figure(Graphic([a b]))`.
+
+A plot that `@plot` writes without `data(...)` reads the paths, such as `:data.V`, from `input`. The settings
+`axis`, `legend`, `colorbar`, `facet` and `layout` replace those of the plot. The others, such as `size`, are
+settings of Makie's `Figure`.
+"""
+function Makie.Figure(plot::Union{ComposablePlot,ObservablePlot}, input...; settings...)
+    plot isa Result && return Figure(drawable(plot), input...; settings...)
+    drawn = Makie.to_value(plot)
+    of_plot = (; (key => value for (key, value) in pairs(settings) if key in PLOT_SETTINGS)...)
+    of_figure = (; (key => value for (key, value) in pairs(settings) if !(key in PLOT_SETTINGS))...)
+    draw() = _reactive_figure(plot, input, of_figure, of_plot)
+    ## The theme builds the figure, so that settings read only when Makie builds a figure or block, such
+    ## as `size` or the camera of an `Axis3`, take effect.
+    theme = drawn isa Graphic ? drawn.theme : nothing
+    return theme === nothing ? draw() : Makie.with_theme(draw, makie_theme(theme))
+end
+const PLOT_SETTINGS = (:axis, :legend, :colorbar, :facet, :layout)
+
+# The figure of `plot`, drawn over `args`, the input of the plot if it takes one.
+function _reactive_figure(plot, args, figure_settings, plot_settings)
+    ## An Observable that can hold any plot is the plot of the figure itself, so that edits set it. One of
+    ## layers, such as `data(observable) * mapping(:x, :y)`, follows its parts, and edits must not set it.
+    contents = plot isa Makie.Observable && Graphic <: eltype(plot) ? plot : Makie.Observable{Any}(plot)
+    compiled = _compile_plot(contents, args...; plot_settings...)
+    fig = Figure(; figure_settings...)
     fig.attributes[:_grafico_compilation] = compiled
-    ## The input of `figure(plot, input)`, such as the items of a workspace, for `graphic_input`.
+    ## The input of `Figure(plot, input)`, such as the items of a workspace, for `graphic_input`.
     isempty(args) || (fig.attributes[:_grafico_input] = first(args))
     _set_figure!(compiled, fig)
     _connect_native_layout!(fig, compiled.specification)
@@ -524,6 +598,8 @@ function _reactive_figure(plot,args...;figure_kw=(;),figure=(;),kwargs...)
     if plot isa Makie.Observable && plot[] isa Graphic && plot[].theme !== nothing
         _apply_figure_theme!(fig, plot[].theme; legend_overrides = _theme_legend_settings(plot[].theme))
     end
+    ## A window finds the editor in the attributes of the figure.
+    editor(fig)
     fig
 end
 
@@ -532,9 +608,4 @@ child_spec(x::Makie.Observable,args...;kwargs...) = child_spec(x[],args...;kwarg
 spec(::Nothing,args...;kwargs...) = child_spec(nothing)
 # A matrix or vector of plots is a grid.
 spec(plots::AbstractVecOrMat,args...;kwargs...) = spec(Graphic(plots),args...;kwargs...)
-figure(plots::AbstractVecOrMat,args...;kwargs...) = figure(Graphic(plots),args...;kwargs...)
 _compile_plot(plots::AbstractVecOrMat,args...;kwargs...) = _compile_plot(Graphic(plots),args...;kwargs...)
-
-figure(plot::Makie.GridLayoutSpec, args...; options...) = _reactive_figure(plot, args...; options...)
-
-figure(plot::Nothing, args...; options...) = _reactive_figure(plot, args...; options...)

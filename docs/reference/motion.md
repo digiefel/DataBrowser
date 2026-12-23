@@ -1,7 +1,7 @@
 # Motion, Morphing & Derived Animations
 
 Motion specifications target ordinary Makie `Observable`s, whole figures returned by
-[`figure`](@ref), or plot-valued `Observable` children in a composition. Compile a motion once with
+`Figure(plot)`, or plot-valued `Observable` children in a composition. Compile a motion once with
 [`Grafico.plan`](@ref) and scrub directly to any timestamp with [`Grafico.seek!`](@ref).
 
 ## Clip & Composition Primitives
@@ -20,8 +20,11 @@ retime
 ## Planning & Playback (`public` API)
 
 ```@docs
-MotionPlan
 Grafico.plan
+Timeline
+Base.push!(::Timeline, ::Motion)
 Grafico.seek!
 Grafico.duration
+Grafico.previous_step
+Grafico.next_step
 ```
