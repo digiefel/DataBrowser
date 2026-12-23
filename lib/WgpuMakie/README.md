@@ -87,6 +87,29 @@ be handled on the main thread, which is the REPL's: a task there hands them to t
 but its figure still draws every change that Julia sends from another thread. The same messages
 reach a viewer in a desktop client or a web page.
 
+## The viewer in Julia
+
+A second viewer, written in Julia, is going to replace the Rust library. It draws figures in windows, pictures and web
+pages:
+
+```julia
+WgpuMakie.activate!(viewer = :julia)
+```
+
+[StaticCompiler](https://github.com/tshort/StaticCompiler.jl) compiles it to one file for the desktop, which draws with the
+library of [wgpu-native](https://github.com/gfx-rs/wgpu-native), and to one for web pages. Neither contains Julia or its garbage
+collector, so other programs can use the viewer too. In a clone, build the one for the
+desktop first, and again after each change in `src/viewer` or `src/host`:
+
+```bash
+julia --project=gen/core -e 'using Pkg; Pkg.instantiate()'
+julia --project=gen/core gen/core/build.jl library
+```
+
+On Linux and Windows the windows have a thread of the library, so they follow their size, show their figure and close while the
+REPL computes or collects garbage. Makie answers the user on Julia's main thread, so zooming waits for the REPL. On macOS, the
+windows wait for the main thread, and the thread of the library only draws. The docstring of `WgpuMakie.JuliaScreen` says what the viewer lacks so far.
+
 ## The Rust crates
 
 The viewer is a set of crates in [`crates/`](crates/):

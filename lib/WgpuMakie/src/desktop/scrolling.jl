@@ -9,21 +9,8 @@
 #                                │
 #                                └──────▶ GLFW, for every other event
 #
-# TODO: On Linux with X11, GLFW reports a touchpad as a wheel with whole steps. On Wayland it reports small steps, but
-# not when the fingers leave the touchpad.
-
-# The user scrolled by `x` to the right and `y` up: by points with a touchpad, and by steps with a wheel. `phase` is
-# `:started`, `:moved` or `:ended` for a touchpad, and `:wheel` for a wheel. macOS goes on sending the movement after
-# a flick, from another `:started` to another `:ended`.
-struct Scrolled <: Event
-    x::Float64
-    y::Float64
-    phase::Symbol
-end
-# Two fingers moved apart: the picture should grow by the factor `1 + growth`.
-struct Pinched <: Event
-    growth::Float64
-end
+# On Linux with X11, a second connection to X11 reads the small steps of a touchpad: see `x11.jl`.
+# With Wayland, a second pointer reads when the fingers touch and leave the touchpad: see `src/host/wayland.jl`.
 
 @static if Sys.isapple()
     # ## AppKit
@@ -42,7 +29,7 @@ end
     end
 
     # The layer of a window that Metal draws on, the graphics interface of macOS. The view of the window gets one.
-    function metal_layer(window)
+    function metal_layer(window)::Ptr{Cvoid}
         dlopen_framework("QuartzCore")
         view = send(Ptr{Cvoid}, window, "contentView")
         layer = send(Ptr{Cvoid}, class("CAMetalLayer"), "layer")
@@ -51,6 +38,44 @@ end
         send(Cvoid, view, "setWantsLayer:", true)
         return layer
     end
+    # Let `draw()` draw the frame for the new size of the window, and show it together with that size.
+    #
+    # Without this, macOS shows the last frame until the next one is ready, stretched to the new size, so everything in it
+    # moves while the user drags the edge of the window. If a frame comes late, the last one stays at the upper left:
+    #
+    #     last frame    default            here
+    #     ┌──────┐      ┌─────────┐        ┌──────┬──┐
+    #     │ text │      │         │        │ text │  │
+    #     └──────┘      │  text   │        ├──────┘  │
+    #                   └─────────┘        └─────────┘
+    function draw_with_new_size(draw, window)
+        layer = send(Ptr{Cvoid}, send(Ptr{Cvoid}, window, "contentView"), "layer")
+        ## Core Animation calls the edge with the larger y the top, and a flipped layer counts y down.
+        corner = send(Bool, layer, "contentsAreFlipped") ? "kCAGravityBottomLeft" : "kCAGravityTopLeft"
+        send(Cvoid, layer, "setContentsGravity:", unsafe_load(Ptr{Ptr{Cvoid}}(Libdl.dlsym(dlopen_framework("QuartzCore"), corner))))
+        send(Cvoid, layer, "setPresentsWithTransaction:", true)
+        try
+            return draw()
+        finally
+            send(Cvoid, layer, "setPresentsWithTransaction:", false)
+        end
+    end
+    # The library calls this when a window has a new size.
+    function resized_window(address)::Cvoid
+        haskey(WINDOWS, address) || return
+        window = look_up!(WINDOWS[address])
+        try
+            draw_with_new_size(window.native) do
+                Base.invokelatest(window.resized)
+                @viewer viewer_draw_window(address::Address)::Cvoid
+            end
+        catch error
+            @error "Failed to change the size of a window" exception = (error, catch_backtrace())
+        end
+        return
+    end
+    # What the library calls on the main thread: see `App` in `src/host/app.jl`.
+    functions_for_library() = (@cfunction(resized_window, Cvoid, (Address,)), @cfunction(metal_layer, Ptr{Cvoid}, (Ptr{Cvoid},)))
     dlopen_framework(name) = ccall(:dlopen, Ptr{Cvoid}, (Cstring, Cint), "/System/Library/Frameworks/$name.framework/$name", 1)
 
     # A block, a function of Objective-C as an object. AppKit calls `invoke` for each event.
@@ -75,8 +100,8 @@ end
     function watch_event(_, event::Ptr{Cvoid})::Ptr{Cvoid}
         native = send(Ptr{Cvoid}, event, "window")
         for window in values(WINDOWS)
-            ccall((:glfwGetCocoaWindow, libglfw), Ptr{Cvoid}, (GLFW.Window,), window.handle) == native || continue
-            push!(window.events, touch_event(event))
+            window.native == native || continue
+            note!(window, touch_event(event))
             return C_NULL
         end
         return event
@@ -94,7 +119,7 @@ end
         return now & (BEGAN | MAY_BEGIN) != 0 ? :started : now & (ENDED | CANCELLED) != 0 ? :ended : :moved
     end
 
-    function listen_to_scrolls!(::Window)
+    function listen_to_scrolls!()
         isnothing(MONITOR[]) || return
         isa = cglobal(:_NSConcreteGlobalBlock)
         invoke = @cfunction(watch_event, Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}))
@@ -103,7 +128,22 @@ end
             selector("addLocalMonitorForEventsMatchingMask:handler:"), 1 << SCROLL_WHEEL | 1 << MAGNIFY, pointer_from_objref(block))
         return
     end
+elseif Sys.islinux()
+    include("x11.jl")
+    "Whether the windows belong to Wayland. If not, they belong to X11."
+    on_wayland() = (app = Desktop.app().app; @viewer(viewer_is_on_wayland(app::Address)::UInt32) == 1)
+    function listen_to_scrolls!()
+        (on_wayland() || !isnothing(X11_SCROLLS[])) && return
+        X11_SCROLLS[] = X11Scrolls()
+        ## Otherwise GLFW would report the steps of a wheel a second time.
+        app = Desktop.app().app
+        isnothing(X11_SCROLLS[]) || @viewer viewer_reads_scrolls(app::Address)::Cvoid
+        return
+    end
+    # Take the scrolls that come around GLFW.
+    read_scrolls!() = isnothing(X11_SCROLLS[]) || read_scrolls!(X11_SCROLLS[])
 else
-    listen_to_scrolls!(window::Window) =
-        GLFW.SetScrollCallback(window.handle, (_, x, y) -> push!(window.events, Scrolled(x, y, :wheel)))
+    listen_to_scrolls!() = nothing
 end
+Sys.islinux() || (read_scrolls!() = nothing)
+Sys.isapple() || (functions_for_library() = (C_NULL, C_NULL))

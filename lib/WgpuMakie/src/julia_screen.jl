@@ -1,0 +1,442 @@
+# # The screen of the viewer in Julia
+#
+# `describe!` writes what changed in the figure. The viewer's library, which `Desktop` calls, reads it and draws the figure in a window or
+# into a picture:
+#
+#                          user moves the pointer, types, scrolls
+#            ┌─────────────────────────────────────────────────────────────────┐
+#            ▼                                                                 │
+#     Makie's events ──▶ axis, camera ──▶ figure ──▶ describe! ──▶ library ──▶ window
+#                                           ▲                          │
+#     code of the user, such as `x[] = 3` ──┘                          └─────▶ picture, for `save`
+#
+# One task, `show_windows`, does this for all figures with a window, each time that its screen shows a new frame. It runs on
+# Julia's main thread, as the code of the user does, because that code can change a figure at any time. The thread of the library
+# then draws the figures that changed. So while the REPL computes or Julia collects garbage, zooming waits, and the window still
+# follows its size, shows its figure and closes. On macOS, the window belongs to the main thread and waits too.
+
+"""
+    JuliaScreen
+
+A Makie screen that draws with the viewer written in Julia, for `WgpuMakie.activate!(viewer = :julia)`. It draws figures
+in a window, in a web page ([`display_in_client`](@ref)) and into pictures.
+
+TODO: It lacks what the program in Rust adds to Makie: the toolbar, the plot editor, tooltips and the selection by a
+rectangle.
+"""
+mutable struct JuliaScreen <: Makie.MakieScreen
+    config::ScreenConfig
+    scene::Union{Nothing, Scene}
+    figure::Union{Nothing, Makie.Figure}
+    # What the library was told about the figure, and the figure there.
+    description::Description
+    drawing::Union{Nothing, Desktop.Figure, PageFigure}
+    window::Union{Nothing, Desktop.Window, Page}
+    # Where `colorbuffer` draws.
+    picture::Union{Nothing, Desktop.Picture}
+    # The screen that draws pictures of a figure in a web page, because Julia can't read those of the page.
+    unseen::Union{Nothing, JuliaScreen}
+    # The time of the next try after the figure could not be drawn.
+    next_try::Float64
+    # The times of the first and of the last tick of the figure, by `time_ns()`.
+    opened::UInt64
+    ticked::UInt64
+    open::Bool
+    closed::Base.Event
+    # Whether the screen takes the window of the figure displayed before it, as `display(fig)` does.
+    shares_window::Bool
+    # Tells when the window or the page got a change of the figure.
+    updated::Observable{Nothing}
+    # What Grafico's panel of the plot editor asks of a window.
+    services::NamedTuple
+end
+
+function make_screen(::Val{:julia}, scene, config; shares_window)
+    updated = Observable(nothing)
+    return JuliaScreen(config, scene, nothing, Description(), nothing, nothing, nothing, nothing, 0.0, time_ns(), time_ns(), true, Base.Event(), shares_window, updated, window_services(updated))
+end
+
+Base.show(io::IO, screen::JuliaScreen) = print(io, "WgpuMakie.JuliaScreen(", isopen(screen) ? "open" : "closed", ")")
+Base.isopen(screen::JuliaScreen) = screen.open
+Base.size(screen::JuliaScreen) = isnothing(screen.scene) ? screen.config.size : size(screen.scene)
+Makie.isvisible(screen::JuliaScreen) = screen.config.visible
+
+function Makie.apply_screen_config!(screen::JuliaScreen, config::ScreenConfig, scene::Scene, args...)
+    if config.viewer != :julia
+        close(screen)
+        return Screen(scene, config)
+    end
+    screen.config = config
+    set_scroll!(screen)
+    return screen
+end
+# Let a scroll over the axes zoom or pan, as the setting `scroll` says.
+function set_scroll!(screen::JuliaScreen)
+    isnothing(screen.figure) && return
+    foreach(block -> block isa Makie.Axis && _set_scroll!(block, Val(screen.config.scroll)), screen.figure.content)
+    return
+end
+
+const MAIN_SCALE = Base.OncePerProcess{Float64}(Desktop.main_scale)
+
+function Makie.px_per_unit(screen::JuliaScreen)::Float64
+    scale = screen.config.px_per_unit
+    scale isa Makie.Automatic || return scale
+    return isnothing(screen.window) ? MAIN_SCALE() : screen.window.scale
+end
+
+# ## Showing a figure
+
+# The screen whose window the next figure takes, and all screens with a window, both under `FIGURE_LOCK`.
+const SHARED_JULIA_WINDOW = Ref{Union{Nothing, JuliaScreen}}(nothing)
+const JULIA_SCREENS = JuliaScreen[]
+const SHOWING = Ref{Union{Nothing, Task}}(nothing)
+
+function Base.display(screen::JuliaScreen, scene::Scene; figure = nothing, unused...)
+    @lock FIGURE_LOCK begin
+        attach!(screen, scene, figure)
+        Makie.push_screen!(scene, screen)
+        ## This also takes back the user's zoom, so `colorbuffer` doesn't do it.
+        isnothing(screen.figure) || Makie.update_state_before_display!(screen.figure)
+        screen.config.visible || return screen
+        isnothing(screen.window) && open_window!(screen)
+        Makie.events(scene).window_open[] = true
+        take_events!(screen)
+        tell_library!(screen)
+        ## The thread of the library draws the figure in the window, just after `display` returns.
+        Desktop.show!(screen.window, screen.drawing)
+        if isnothing(SHOWING[]) || istaskdone(SHOWING[])
+            SHOWING[] = Desktop.start_on_main_thread(show_windows)
+        end
+    end
+    return screen
+end
+
+function attach!(screen::JuliaScreen, scene::Scene, figure)
+    ## `save` passes on what the user gave it, for example the result of `scatter(…)`, which contains the figure.
+    figure = something(Makie.get_figure(figure), screen.figure, Some(Makie.get_figure(scene)))
+    if screen.scene !== scene && !isnothing(screen.drawing)
+        start_drawing!(screen)
+    end
+    screen.scene, screen.figure = scene, figure
+    screen.open = true
+    set_scroll!(screen)
+    return
+end
+
+# Start with an empty figure in the library, for the window or for a picture.
+function start_drawing!(screen::JuliaScreen, target = something(screen.window, screen.picture))
+    forget!(screen.description)
+    screen.description = Description()
+    old, screen.drawing = screen.drawing, new_drawing(target)
+    isnothing(screen.window) || Desktop.show!(screen.window, screen.drawing)
+    isnothing(old) || close(old)
+    return
+end
+
+new_drawing(target) = Desktop.Figure(Desktop.device(), target)
+
+function open_window!(screen::JuliaScreen)
+    size = Base.size(screen.scene)
+    other = screen.shares_window ? SHARED_JULIA_WINDOW[] : nothing
+    if isnothing(other)
+        screen.window = Desktop.Window(screen.config.title, size...)
+    else
+        window = screen.window = other.window
+        Desktop.show!(window, nothing)
+        Desktop.title!(window, screen.config.title)
+        resize!(window, size...)
+        other.window = nothing
+        close(other)
+    end
+    screen.shares_window && (SHARED_JULIA_WINDOW[] = screen)
+    push!(JULIA_SCREENS, screen)
+    ## A shader fits one order of colors, and the window may have another one than the pictures so far.
+    if isnothing(screen.drawing) || screen.drawing.is_bgra != screen.window.is_bgra
+        start_drawing!(screen)
+    end
+    screen.window.resized = () -> lay_out!(screen)
+    screen.closed = Base.Event()
+    return
+end
+
+# Makie calls these when it changes the figure. `describe!` finds the change, and the window shows it with its next picture.
+Base.insert!(::JuliaScreen, ::Scene, @nospecialize(plot::AbstractPlot)) = nothing
+Base.delete!(::JuliaScreen, ::Scene, @nospecialize(plot::AbstractPlot)) = nothing
+Base.delete!(::JuliaScreen, ::Scene) = nothing
+
+# Makie resized the figure, so the window gets the same size.
+function Base.resize!(screen::JuliaScreen, width::Integer, height::Integer)
+    isnothing(screen.window) || resize!(screen.window, width, height)
+    return
+end
+
+function Base.empty!(screen::JuliaScreen)
+    @lock FIGURE_LOCK begin
+        isnothing(screen.window) || Desktop.show!(screen.window, nothing)
+        isnothing(screen.drawing) || close(screen.drawing)
+        isnothing(screen.unseen) || empty!(screen.unseen)
+        screen.drawing = screen.unseen = nothing
+        forget!(screen.description)
+        screen.scene = screen.figure = nothing
+    end
+    return
+end
+
+function Base.close(screen::JuliaScreen; reuse = false)
+    @lock FIGURE_LOCK begin
+        screen.open || return
+        screen.open = false
+        scene, window = screen.scene, screen.window
+        SHARED_JULIA_WINDOW[] === screen && (SHARED_JULIA_WINDOW[] = nothing)
+        filter!(other -> other !== screen, JULIA_SCREENS)
+        screen.window = nothing
+        isnothing(window) || close(window)
+        empty!(screen)
+        if !isnothing(scene)
+            filter!(other -> other !== screen, scene.current_screens)
+            Makie.events(scene).window_open[] = false
+        end
+        notify(screen.closed)
+    end
+    return
+end
+
+"""
+    wait(screen::WgpuMakie.JuliaScreen)
+
+Wait until the window of `screen` closes.
+"""
+Base.wait(screen::JuliaScreen) = (isopen(screen) && !isnothing(screen.window) && wait(screen.closed); screen)
+
+# ## The pictures of the windows
+
+function show_windows()
+    while !isempty(JULIA_SCREENS)
+        ## While another task changes a figure, the windows keep their picture.
+        if trylock(FIGURE_LOCK)
+            try
+                Desktop.take_input!()
+                foreach(show_changes!, copy(JULIA_SCREENS))
+            finally
+                unlock(FIGURE_LOCK)
+            end
+        end
+        wait(Desktop.LOOK)
+    end
+    return
+end
+
+# Take what the user did, and tell the library what changed in the figure.
+function show_changes!(screen::JuliaScreen)
+    isopen(screen.window) || return close(screen)
+    screen.window.refreshed || return
+    screen.window.refreshed = false
+    try
+        take_events!(screen)
+        state = screen.window.is_drawn ? Makie.SkippedRenderTick : Makie.RegularRenderTick
+        screen.ticked = Makie.next_tick!(Makie.events(screen.scene).tick, state, screen.opened, screen.ticked)
+    catch error
+        @error "A listener of the figure's events failed" exception = (error, catch_backtrace())
+    end
+    ## A listener can close the window.
+    isnothing(screen.window) && return
+    if screen.window.has_failed
+        try
+            Desktop.check(screen.drawing, 0)
+        catch error
+            @error "Failed to draw the figure" exception = error
+        end
+        try_later!(screen)
+    end
+    time() < screen.next_try && return
+    try
+        tell_library!(screen)
+    catch error
+        @error "Failed to describe the figure" exception = (error, catch_backtrace())
+        try_later!(screen)
+    end
+    return
+end
+# Start again after a failure. Until then the window keeps its picture.
+function try_later!(screen)
+    start_drawing!(screen)
+    screen.next_try = time() + 1
+    return
+end
+
+# macOS shows a window at its new size when this returns and the library has drawn the figure. Elsewhere, the library
+# shows the old layout until `show_windows` has told it the new one.
+function lay_out!(screen::JuliaScreen)
+    (isnothing(screen.window) || !trylock(FIGURE_LOCK)) && return
+    try
+        show_changes!(screen)
+    finally
+        unlock(FIGURE_LOCK)
+    end
+    return
+end
+
+# Tell the library what changed in the figure. The library's thread then draws it.
+function tell_library!(screen::JuliaScreen)
+    try
+        batch = screen.description.batch
+        describe!(screen.description, screen.scene)
+        isempty(batch) && return
+        Desktop.tell!(screen.drawing, batch.bytes, screen.description.new_arrays; last = batch.used)
+        empty!(screen.description.new_arrays)
+    catch
+        ## An attribute can have a wrong value. By then the description counts changes as told that the library never got.
+        start_drawing!(screen)
+        rethrow()
+    end
+    isnothing(screen.window) && return
+    wake(screen.window)
+    notify(screen.updated)
+    return
+end
+
+# ## What the user does
+
+function take_events!(screen::JuliaScreen)
+    foreach(event -> take_event!(screen, Makie.events(screen.scene), event), Desktop.events!(screen.window))
+    return
+end
+
+function take_event!(screen, events, event::Desktop.Resized)
+    min(event.width, event.height) > 0 || return
+    size = round.(Int, (event.width, event.height) ./ screen.window.scale)
+    size == widths(events.window_area[]) || (events.window_area[] = Makie.Rect2i(0, 0, size...))
+    return
+end
+function take_event!(screen, events, event::Desktop.Moved)
+    scale = screen.window.scale
+    events.mouseposition[] = (event.x / scale, (screen.window.height - event.y) / scale)
+    return
+end
+# Makie numbers the buttons of the mouse and the keys as GLFW does.
+function take_event!(screen, events, event::Desktop.ButtonPressed)
+    events.mousebutton[] = Makie.MouseButtonEvent(Makie.Mouse.Button(event.button), event.pressed ? Makie.Mouse.press : Makie.Mouse.release)
+    return
+end
+take_event!(screen, events, event::Desktop.KeyPressed) = press!(events, Makie.Keyboard.Button(event.key), Makie.Keyboard.Action(Int(event.action)))
+press!(events, key, action) = (events.keyboardbutton[] = Makie.KeyEvent(key, action); nothing)
+take_event!(screen, events, event::Desktop.Typed) = (events.unicode_input[] = event.character; nothing)
+take_event!(screen, events, event::Desktop.Entered) = (events.entered_window[] = event.inside; nothing)
+take_event!(screen, events, event::Desktop.Focused) = (events.hasfocus[] = event.focused; nothing)
+take_event!(screen, events, event::Desktop.Dropped) = (events.dropped_files[] = event.files; nothing)
+
+# A touchpad tells how many points the fingers moved, and a wheel how many steps it turned.
+function take_event!(screen, events, event::Desktop.Scrolled)
+    wheel = event.phase === :wheel
+    steps = (event.x, event.y) .* (wheel ? 1.0 : screen.window.scale / PIXELS_PER_SCROLL_STEP)
+    Base.ScopedValues.with(() -> give_scroll!(screen, events, steps), FINGERS => wheel ? nothing : (; event.phase, points = event.y))
+    return
+end
+# Two fingers that move apart zoom as a scroll with Ctrl held does, by as much as they moved.
+function take_event!(screen, events, event::Desktop.Pinched)
+    held = Keyboard.left_control in events.keyboardstate
+    held || press!(events, Keyboard.left_control, Keyboard.press)
+    give_scroll!(screen, events, (0.0, log(max(1 + event.growth, 1.0e-3)) / -log(1 - ZOOM_PER_STEP)))
+    held || press!(events, Keyboard.left_control, Keyboard.release)
+    return
+end
+# The share of an axis that a step of a scroll leaves out, by Makie's default for `zoomspeed`.
+const ZOOM_PER_STEP = 0.1
+
+function give_scroll!(screen::JuliaScreen, events, steps)
+    set_scroll!(screen)
+    events.scroll[] = clamp.(steps, -5.0, 5.0)
+    return
+end
+
+# ## Pictures
+
+function Makie.colorbuffer(screen::JuliaScreen; update = true, px_per_unit = nothing, figure = nothing)
+    scene = screen.scene
+    isnothing(scene) && error("The screen shows no figure")
+    px = something(px_per_unit, Makie.px_per_unit(screen))
+    @lock FIGURE_LOCK begin
+        Makie.push_screen!(scene, screen)
+        screen = for_pictures(screen, screen.window)
+        attach!(screen, scene, figure)
+        width, height = max.(1, round.(Int, size(scene) .* px))
+        is_bgra = !isnothing(screen.drawing) && screen.drawing.is_bgra
+        picture = screen.picture
+        if isnothing(picture) || (picture.width, picture.height, picture.is_bgra) != (width, height, is_bgra)
+            isnothing(picture) || close(picture)
+            picture = screen.picture = Desktop.Picture(Desktop.device(), width, height; is_bgra)
+        end
+        isnothing(screen.drawing) && start_drawing!(screen)
+        tell_library!(screen)
+        Desktop.draw!(screen.drawing, picture, px)
+        colors = reinterpret(Colors.RGBA{FixedPointNumbers.N0f8}, Desktop.pixels(picture))
+        return Colors.RGB{FixedPointNumbers.N0f8}.(permutedims(colors))
+    end
+end
+
+
+# ## What is at a place
+
+# The pieces of plots within `range` of `xy`, a place in the figure, from the nearest to the farthest.
+function pieces_near(screen::JuliaScreen, xy, range)
+    pieces = Tuple{AbstractPlot, Int}[]
+    @lock FIGURE_LOCK begin
+        isnothing(screen.drawing) && return pieces
+        width, height, px = shown_size(screen)
+        screen = for_pictures(screen, screen.window)
+        tell_library!(screen)
+        x, y, reach = floor(Int, xy[1] * px), height - 1 - floor(Int, xy[2] * px), ceil(Int, range * px)
+        left, top = max(x - reach, 0), max(y - reach, 0)
+        area = (left, top, min(x + reach + 1, width) - left, min(y + reach + 1, height) - top)
+        min(area[3], area[4]) > 0 || return pieces
+        numbers = Desktop.piece_numbers(screen.drawing, width, height, px, area)
+        distances = Dict{NTuple{2, UInt32}, Int}()
+        for (place, number) in pairs(numbers)
+            distance = (left + place[1] - 1 - x)^2 + (top + place[2] - 1 - y)^2
+            (number[1] == 0 || distance > reach^2) && continue
+            distances[number] = min(distance, get(distances, number, typemax(Int)))
+        end
+        plots = Dict(known.number => known.plot for known in values(screen.description.plots) if known.shows)
+        for (number, piece) in sort!(collect(keys(distances)); by = number -> (distances[number], number))
+            push!(pieces, (plots[number], Int(piece) + 1))
+        end
+    end
+    return pieces
+end
+# The size of the figure in pixels, and the pixels of a point, as the user sees it.
+function shown_size(screen::JuliaScreen)
+    window = screen.window
+    isnothing(window) || return max(window.width, 1), max(window.height, 1), window.scale
+    px = Makie.px_per_unit(screen)
+    return (max.(1, round.(Int, size(screen) .* px))..., px)
+end
+
+Makie.pick(scene::Scene, screen::JuliaScreen, xy::Makie.VecTypes{2}) = Makie.pick_closest(scene, screen, xy, 0)
+Makie.pick_closest(scene::Scene, screen::JuliaScreen, xy, range) = something(iterate(pieces_near(screen, xy, range)), ((nothing, 0),))[1]
+Makie.pick_sorted(scene::Scene, screen::JuliaScreen, xy, range) = pieces_near(screen, xy, range)
+
+# ## In a web page
+
+function open_page!(screen::JuliaScreen, send)
+    page = Page(send, size(screen.scene)...)
+    screen.window, screen.shares_window = page, false
+    start_drawing!(screen)
+    push!(JULIA_SCREENS, screen)
+    open!(page)
+    return
+end
+receive!(screen::JuliaScreen, bytes::AbstractVector{UInt8}) = (page = screen.window; page isa Page && receive!(page, bytes); nothing)
+confirm!(screen::JuliaScreen, count::Integer) = (page = screen.window; page isa Page && confirm!(page, count); nothing)
+
+for_pictures(screen::JuliaScreen, window) = screen
+function for_pictures(screen::JuliaScreen, page::Page)
+    unseen = screen.unseen
+    if isnothing(unseen)
+        unseen = screen.unseen = make_screen(Val(:julia), screen.scene, screen.config; shares_window = false)
+        width, height, px = shown_size(screen)
+        unseen.picture = Desktop.Picture(Desktop.device(), width, height)
+        start_drawing!(unseen)
+    end
+    return unseen
+end

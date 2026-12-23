@@ -1,14 +1,23 @@
-# The desktop host of the Julia viewer: it runs lists of commands with wgpu, and draws into pictures and windows.
+# The library of the Julia viewer: it writes commands as the core in Julia does, runs them with wgpu, and draws into pictures and windows.
 #
 # The shaders in the folder `desktop` are those of the experiment of 22 December, which draws an axis in a web page.
-using Test
-using WgpuMakie: Desktop, ViewerCore
+using Libdl, Test
+using WgpuMakie
+using WgpuMakie: Desktop, Description, describe!
+include("core.jl")
 
 const DEVICE = Desktop.device()
 println(DEVICE)
 
 shader(name) = read(joinpath(@__DIR__, "desktop", name * ".wgsl"), String)
 bytes(values...) = collect(reinterpret(UInt8, Float32[number for value in values for number in value]))
+
+# An array for `Desktop.run!` whose bytes Julia keeps in one place. Those of a plain vector count as computed.
+struct InPlace
+    bytes::Vector{UInt8}
+end
+Desktop.count_bytes(array::InPlace) = length(array.bytes)
+Desktop.memory(array::InPlace) = pointer(array.bytes)
 
 # The values that all pieces of a plot share, as `Uniforms` in the shaders has them, for a plot in the units of a picture
 # of 200 x 100 points with 2 pixels each. `cap` is the shape of the ends of a line, and `segments` tells whether a line is
@@ -32,7 +41,7 @@ function draw_all!(list, width = 400, height = 200)
         ViewerCore.pipeline!(list, id, shader(name), reads(length(arrays)); targets, topology, samples = 4)
         buffers = map((shared, arrays...)) do values
             ViewerCore.buffer!(list, next[] += 1, length(values), values === shared ? uniform : storage)
-            ViewerCore.write!(list, next[], 0, values)
+            ViewerCore.write!(list, next[], 0, reinterpret(Float32, values))
             next[]
         end
         ViewerCore.group!(list, id, id, buffers...)
@@ -65,8 +74,8 @@ const CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGra
 @testset "Desktop host" begin
     @testset "Triangles, lines, markers and curves in a picture" begin
         picture = Desktop.Picture(DEVICE, 400, 200)
-        host = Desktop.Host(DEVICE, picture)
-        Desktop.run!(host, draw_all!(ViewerCore.Commands()))
+        figure = Desktop.Figure(DEVICE, picture)
+        Desktop.run!(figure, picture, draw_all!(ViewerCore.Commands()).words)
         colors = Desktop.pixels(picture)
         ## The color at a place in points, with y up.
         at(x, y) = Int.(colors[2x + 1, 200 - 2y][1:3])
@@ -79,16 +88,16 @@ const CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGra
         @test at(164, 30) == (0, 0, 0)
         ## The share of a pixel that a curve covers makes soft edges.
         @test any(c -> c[1] == c[2] == c[3] && 50 < c[1] < 200, colors[320:380, 100:180])
-        close(host)
+        close(figure)
     end
 
     @testset "A computation fills a buffer that a shader draws from" begin
         picture = Desktop.Picture(DEVICE, 16, 16)
-        host = Desktop.Host(DEVICE, picture)
-        host.arrays[7] = bytes(-1, -1, 1, -1, -1, 1, 1, 1)
+        figure = Desktop.Figure(DEVICE, picture)
+        arrays = Dict(0x00000007 => bytes(-1, -1, 1, -1, -1, 1, 1, 1))
         list = ViewerCore.Commands()
         ViewerCore.buffer!(list, 1, 32, ViewerCore.STORAGE)
-        ViewerCore.fill!(list, 1, 0, 7, 0, 32)
+        ViewerCore.fill!(list, 1, 7, 32)
         ViewerCore.buffer!(list, 2, 32, ViewerCore.STORAGE)
         ViewerCore.compute_pipeline!(list, 1, """
             @group(0) @binding(0) var<storage, read> given: array<vec2f>;
@@ -107,21 +116,71 @@ const CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGra
         ViewerCore.render!(list, ViewerCore.Attachment(ViewerCore.SCREEN; clear = (1.0f0, 1.0f0, 1.0f0, 1.0f0)))
         ViewerCore.draw!(list, 2, 2, 4)
         ViewerCore.finish!(list)
-        Desktop.run!(host, list)
+        Desktop.run!(figure, picture, list.words, arrays)
         colors = Desktop.pixels(picture)
         @test all(==((0x00, 0x00, 0xff, 0xff)), colors[1:8, :])
         @test all(==((0xff, 0xff, 0xff, 0xff)), colors[9:16, :])
-        close(host)
+        close(figure)
+    end
+
+    @testset "An array reaches its buffer whole" begin
+        ## Each pixel shows the four bytes of one number. The array is longer than the pieces that wgpu gets at a time.
+        width, height = 700, 501
+        picture = Desktop.Picture(DEVICE, width, height)
+        figure = Desktop.Figure(DEVICE, picture)
+        count = 4 * width * height - 3
+        list = ViewerCore.Commands()
+        ViewerCore.buffer!(list, 1, count, ViewerCore.STORAGE)
+        ViewerCore.pipeline!(list, 1, """
+            @group(0) @binding(0) var<storage, read> numbers: array<u32>;
+            @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(vec2u(i & 1, i >> 1)) * 2 - 1, 0, 1); }
+            @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f { return unpack4x8unorm(numbers[u32(at.y) * $(width) + u32(at.x)]); }
+            """, (ViewerCore.Binding(ViewerCore.READS_BUFFER, ViewerCore.FRAGMENT),); targets = (ViewerCore.Target(ViewerCore.SCREEN_FORMAT, ViewerCore.REPLACE),))
+        ViewerCore.group!(list, 1, 1, 1)
+        Desktop.run!(figure, picture, list.words)
+        list = ViewerCore.Commands()
+        ViewerCore.fill!(list, 1, 3, count)
+        ViewerCore.render!(list, ViewerCore.Attachment(ViewerCore.SCREEN; clear = (1.0f0, 1.0f0, 1.0f0, 1.0f0)))
+        ViewerCore.draw!(list, 1, 1, 4)
+        ViewerCore.finish!(list)
+        for kind in (identity, InPlace)
+            values = rand(UInt8, count)
+            Desktop.run!(figure, picture, list.words, Dict(0x00000003 => kind(values)))
+            @test reinterpret(UInt8, vec(Desktop.pixels(picture)))[1:count] == values
+        end
+        @test_throws ErrorException Desktop.run!(figure, picture, list.words, Dict(0x00000003 => zeros(UInt8, 4)))
+        close(figure)
+    end
+
+    @testset "A window takes its first format of 8 bits that converts no colors" begin
+        ## The numbers of the formats in `webgpu.h`.
+        rgba, bgra, converted, wide = 0x00000016, 0x0000001b, 0x0000001c, 0x00000028
+        plain(formats...) = @ccall $(Libdl.dlsym(Desktop.LIBRARY(), :viewer_plain_format))(UInt32[formats...]::Ptr{UInt32}, length(formats)::UInt32)::UInt32
+        @test plain(converted, bgra, rgba, wide) == bgra
+        @test plain(converted, wide) == 0
     end
 
     @testset "A fault in a shader is an error, and the host goes on" begin
-        host = Desktop.Host(DEVICE, Desktop.Picture(DEVICE, 400, 200))
+        picture = Desktop.Picture(DEVICE, 400, 200)
+        figure = Desktop.Figure(DEVICE, picture)
         faulty = ViewerCore.Commands()
         ViewerCore.pipeline!(faulty, 1, "nonsense", (); targets = ())
-        @test_throws ErrorException Desktop.run!(host, faulty)
-        Desktop.run!(host, draw_all!(ViewerCore.Commands()))
-        @test Desktop.pixels(host.screen)[61, 141][1:3] == (0xff, 0x00, 0x00)
-        close(host)
+        @test_throws ErrorException Desktop.run!(figure, picture, faulty.words)
+        Desktop.run!(figure, picture, draw_all!(ViewerCore.Commands()).words)
+        @test Desktop.pixels(picture)[61, 141][1:3] == (0xff, 0x00, 0x00)
+        close(figure)
+    end
+
+    @testset "A message that is no figure is an error, and the library goes on" begin
+        picture = Desktop.Picture(DEVICE, 100, 100)
+        figure = Desktop.Figure(DEVICE, picture)
+        ## Messages of a real figure that end too early.
+        message = copy(describe!(Description(), Figure(size = (100, 100))))
+        for part in (4, 2, 1)
+            @test_throws ErrorException Desktop.tell!(figure, message[1:(end - 1) ÷ part])
+        end
+        close(figure)
+        @test length(Desktop.pixels(picture)) == 100 * 100
     end
 
     @static if Sys.isapple()
@@ -144,28 +203,129 @@ const CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGra
         end
     end
 
-    @testset "A window follows its size" begin
-        window = Desktop.Window(DEVICE, "WgpuMakie test", 200, 100)
-        host = Desktop.Host(DEVICE, window.surface)
-        list = draw_all!(ViewerCore.Commands(), window.surface.width, window.surface.height)
-        Desktop.run!(host, list)
-        Desktop.GLFW.SetWindowSize(window.handle, 300, 150)
-        resized = false
-        for _ in 1:100
-            resized |= any(event -> event isa Desktop.Resized, Desktop.events!(window))
-            ## The size of the last frame must be that of the window, or wgpu reports a fault.
-            size = Desktop.GLFW.GetFramebufferSize(window.handle)
-            empty!(list)
-            ViewerCore.render!(list, ViewerCore.Attachment(ViewerCore.SCREEN; clear = (1.0f0, 0.0f0, 0.0f0, 1.0f0)))
-            ViewerCore.finish!(list)
-            Desktop.run!(host, list)
-            resized && (window.surface.width, window.surface.height) == (size.width, size.height) && break
-            sleep(0.02)
+    if Sys.islinux()
+        @testset "A touchpad on X11 scrolls by fractions of a step, and an emulated wheel doesn't add to it" begin
+            touchpad, mouse = Cint(6), Cint(7)
+            axes = [Desktop.ScrollAxis(2, false, 120), Desktop.ScrollAxis(3, true, 120)]
+            scrolls = Desktop.X11Scrolls(C_NULL, 0, Dict(touchpad => axes, mouse => Desktop.ScrollAxis[]))
+            mask, values = UInt8[0b1101], [5.0, 30.0, -60.0]
+            event(kind, device, button = 0, flags = 0) = Desktop.XRawEvent(0, 0, 0, C_NULL, 0, kind, 0, device, 0, button, flags, 1, pointer(mask), pointer(values), C_NULL)
+            GC.@preserve mask values begin
+                @test Desktop.steps(scrolls, event(Desktop.RAW_MOTION, touchpad)) == (-0.25, 0.5)
+                @test Desktop.steps(scrolls, event(Desktop.RAW_MOTION, mouse)) == (0, 0)
+                @test Desktop.steps(scrolls, event(Desktop.RAW_BUTTON, touchpad, 4, Desktop.EMULATED)) == (0, 0)
+                @test Desktop.steps(scrolls, event(Desktop.RAW_BUTTON, mouse, 5)) == (0, -1)
+                @test Desktop.steps(scrolls, event(Desktop.RAW_BUTTON, mouse, 1)) == (0, 0)
+            end
         end
-        @test resized
+    end
+
+    @testset "A window follows its size" begin
+        window = Desktop.Window("WgpuMakie test", 200, 100)
+        figure = Desktop.Figure(DEVICE, window)
+        fig = Figure(size = (200, 100))
+        scatter!(Scene(fig.scene; viewport = Rect2i(0, 0, 200, 100), camera = campixel!), Point2f(50, 50))
+        description = Description()
+        Desktop.tell!(figure, copy(describe!(description, fig)), description.new_arrays)
+        Desktop.show!(window, figure)
+        ## The thread of the library draws it.
+        @test timedwait(() -> (Desktop.take_input!(); window.is_drawn), 20; pollint = 0.02) === :ok
+        before = size(window)
+        resize!(window, 300, 150)
+        ## The library draws the figure at the new size, although Julia lays it out for no other one.
+        @test timedwait(20; pollint = 0.02) do
+            Desktop.take_input!()
+            return size(window) != before && window.is_drawn
+        end === :ok
+        @test any(event -> event == Desktop.Resized(size(window)...), Desktop.events!(window))
         @test isopen(window)
-        close(host)
+        Desktop.ask_to_close(window)
+        @test !isopen(Desktop.look_up!(window))
         close(window)
+        close(figure)
         @test !isopen(window)
     end
+
+    @testset "A window lives on after its figure failed" begin
+        window = Desktop.Window("WgpuMakie test", 200, 100)
+        fig = Figure(size = (200, 100))
+        scatter!(Scene(fig.scene; viewport = Rect2i(0, 0, 200, 100), camera = campixel!), Point2f(50, 50))
+        description = Description()
+        message = copy(describe!(description, fig))
+        ## A scene that is its own parent. The core reads the message, and fails when the window has already begun a frame.
+        damaged = copy(message)
+        name = findfirst(codeunits("parent"), damaged)
+        damaged[last(name) + 5] = 1
+        shows(condition) = timedwait(() -> (Desktop.take_input!(); Desktop.look_up!(window); condition()), 20; pollint = 0.02) === :ok
+        bad, good = Desktop.Figure(DEVICE, window), Desktop.Figure(DEVICE, window)
+        Desktop.tell!(bad, damaged, description.new_arrays)
+        Desktop.show!(window, bad)
+        @test shows(() -> window.has_failed)
+        before = size(window)
+        resize!(window, 300, 150)
+        @test shows(() -> size(window) != before)
+        Desktop.tell!(good, message, description.new_arrays)
+        Desktop.show!(window, good)
+        @test shows(() -> window.is_drawn && !window.has_failed)
+        foreach(close, (window, bad, good))
+    end
+
+    @testset "A program can close a window while it ends" begin
+        ## Julia calls the functions of `atexit` from the last to the first, so this one runs after the viewer has ended its thread.
+        program = """
+            using WgpuMakie
+            using WgpuMakie: Desktop
+            atexit(() -> (Desktop.title!(window, "Last title"); close(window); print("closed")))
+            window = Desktop.Window("WgpuMakie test", 200, 100)
+            """
+        output = Pipe()
+        julia = run(pipeline(`$(Base.julia_cmd()) --project=$(Base.active_project()) -e $program`; stdout = output, stderr); wait = false)
+        close(output.in)
+        ends = timedwait(() -> process_exited(julia), 120) === :ok
+        ends || kill(julia, Base.SIGKILL)
+        @test ends && success(julia)
+        @test read(output, String) == "closed"
+    end
+end
+
+# ## The core in the library
+
+symbol(name) = Libdl.dlsym(Desktop.LIBRARY(), name)
+function read_message(core, message, state)
+    room = ccall(symbol(:viewer_room), Ptr{UInt8}, (Ptr{Cvoid}, UInt32), core, length(message))
+    GC.@preserve message unsafe_copyto!(room, pointer(message), length(message))
+    return ccall(symbol(:viewer_read), Ptr{UInt64}, (Ptr{Cvoid}, UInt32, UInt32), core, length(message), state)
+end
+# The library returns where the address of the commands is, and after it the number of their words.
+function words(list::Ptr{UInt64})
+    return copy(unsafe_wrap(Array, Ptr{UInt32}(unsafe_load(list, 1)), unsafe_load(list, 2)))
+end
+draw(core, moment, width, height, px) = words(ccall(symbol(:viewer_draw), Ptr{UInt64},
+    (Ptr{Cvoid}, UInt32, UInt32, Float32, UInt32, UInt32, Float32), core, 1, 2, moment, width, height, px))
+draw_numbers(core, width, height, px, (x, y, columns, rows)) = words(ccall(symbol(:viewer_draw_numbers), Ptr{UInt64},
+    (Ptr{Cvoid}, UInt32, UInt32, UInt32, Float32, UInt32, UInt32, UInt32, UInt32), core, 1, width, height, px, x, y, columns, rows))
+
+function busy_figure(title, color)
+    fig = Figure(size = (400, 300))
+    ax = Axis(fig[1, 1]; title)
+    x = 0:0.1:10
+    lines!(ax, x, sin.(x); linestyle = :dash, linewidth = 3, color)
+    scatter!(ax, x, cos.(x); marker = :star5, markersize = 20, color = x, strokewidth = 1)
+    heatmap!(Axis(fig[1, 2]), [i * j for i in 1:9, j in 1:9])
+    mesh!(LScene(fig[2, 1]), Sphere(Point3f(0), 1); color = (:red, 0.5), transparency = true)
+    volume!(LScene(fig[2, 2]), [Float32(i * j * k) for i in 1:9, j in 1:9, k in 1:9])
+    return fig
+end
+
+@testset "The library writes the same commands as the core in Julia" begin
+    viewer, core = ViewerCore.Viewer(), ccall(symbol(:viewer_open), Ptr{Cvoid}, ())
+    for (state, fig) in enumerate((busy_figure("Before", :blue), busy_figure("After it", :red)))
+        message = copy(describe!(Description(; transitions = true), fig))
+        @test words(read_message(core, message, state)) == ViewerCore.read!(viewer, message, state).words
+    end
+    for moment in (0, 0, 0.3, 0.7, 1)
+        @test draw(core, moment, 800, 600, 2) == ViewerCore.draw_between!(viewer, 1, 2, Float32(moment), 800, 600, 2.0f0).words
+    end
+    @test draw_numbers(core, 800, 600, 2, (10, 20, 30, 40)) == ViewerCore.draw_numbers!(viewer, 800, 600, 2.0f0, (10, 20, 30, 40)).words
+    ccall(symbol(:viewer_close), Cvoid, (Ptr{Cvoid},), core)
 end

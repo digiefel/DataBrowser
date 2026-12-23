@@ -1,5 +1,8 @@
-# The test argument "desktop" runs only the tests of the desktop host of the Julia viewer, which need no Rust.
+# The test argument "desktop" runs only the tests of the Julia viewer, which need no Rust.
 include("desktop.jl")
+include("viewer.jl")
+include("memory.jl")
+include("julia_screen.jl")
 "desktop" in ARGS && exit()
 
 using Test
@@ -218,6 +221,21 @@ editor_state(screen) = WgpuMakie._editor(screen)(Dict("cmd" => "read_state"))
         @test count_non_white(img) > 500
         scr = Makie.getscreen(fig.scene)
         !isnothing(scr) && close(scr)
+    end
+
+    # In a transition, parts with the same name are the same thing.
+    @testset "The groups of a Grafico plot keep their names when another group appears" begin
+        table = (x = 1.0:6.0, y = [1.0, 3, 2, 5, 4, 6], group = ["odd", "even", "odd", "even", "odd", "even"])
+        odd = (; (column => values[1:2:end] for (column, values) in pairs(table))...)
+        "The number of markers under each name in the axis."
+        function markers(table)
+            fig = Figure(data(table) * mapping(:x, :y; color = binned(:group)) * visual(Scatter))
+            names = WgpuMakie.part_names(fig)
+            axis = only(block for block in fig.content if block isa Axis)
+            return sort([names[objectid(plot)] => length(plot[1][]) for plot in axis.scene.plots])
+        end
+        @test markers(odd) == ["axis/plots/line 1/odd" => 3]
+        @test markers(table) == ["axis/plots/line 1/even" => 3, "axis/plots/line 1/odd" => 3]
     end
 
     @testset "Grafico inspector metadata + plot and input updates" begin

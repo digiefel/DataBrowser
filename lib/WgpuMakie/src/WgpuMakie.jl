@@ -27,6 +27,7 @@ const _DEFAULT_CONFIG = Makie.Attributes(
     interpolate = true,
     toolbar = true,
     fps = false,
+    viewer = :rust,
 )
 
 """
@@ -46,16 +47,19 @@ figure = @lock WgpuMakie.FIGURE_LOCK scatter(1:10)
 const FIGURE_LOCK = ReentrantLock()
 
 include("viewers.jl")
-include("viewer/ViewerCore.jl")
 include("desktop/Desktop.jl")
 include("protocol.jl")
 include("batch.jl")
 include("transport.jl")
 include("primitives.jl")
 include("scene_sync.jl")
+include("names.jl")
+include("describe.jl")
 include("events.jl")
 include("scroll.jl")
 include("screen.jl")
+include("page.jl")
+include("julia_screen.jl")
 include("offline.jl")
 include("editor.jl")
 
@@ -150,7 +154,31 @@ export Screen, ScreenConfig
 
         _clear_observers!(scr)
         scr.open = false
+
+        ## The Julia viewer, as far as it gets without a graphics card.
+        Makie.heatmap(fig[2, 1], rand(Float32, 3, 3))
+        Makie.poly!(ax, Makie.Rect2f(0, 0, 1, 1); color = :red, strokewidth = 1)
+        Makie.text!(ax, 1, 1; text = "Text")
+        deep = Makie.Figure(size = (400, 300))
+        Makie.surface(deep[1, 1], xs, ys, rand(Float32, 4, 4))
+        Makie.meshscatter(deep[1, 2], xs, ys, xs; color = ys)
+        Makie.volume(deep[1, 3], rand(Float32, 3, 3, 3))
+        for (figure, changes) in ((fig, sc_plot), (deep, nothing))
+            viewer = make_screen(Val(:julia), figure.scene, ScreenConfig("WgpuMakie", false, 1.0f0, (400, 300), :zoom); shares_window = false)
+            for color in (:red, :blue)
+                isnothing(changes) || (changes.color = color)
+                describe!(viewer.description, figure)
+            end
+            forget!(viewer.description)
+        end
     end
 end
+# What needs a graphics card or a window.
+precompile(Tuple{typeof(tell_library!), JuliaScreen})
+precompile(Tuple{typeof(Makie.colorbuffer), JuliaScreen})
+precompile(Tuple{typeof(show_changes!), JuliaScreen})
+precompile(Tuple{typeof(open_window!), JuliaScreen})
+precompile(Tuple{typeof(attach!), JuliaScreen, Makie.Scene, Makie.Figure})
+precompile(Tuple{typeof(Desktop.device)})
 
 end # module WgpuMakie

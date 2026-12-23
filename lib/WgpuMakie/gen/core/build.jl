@@ -1,0 +1,87 @@
+# Compile the viewer to a file that needs no Julia. StaticCompiler does it, which leaves out Julia's runtime: the garbage
+# collector, the compiler and the errors. So the build fails if the viewer needs one of them, and then says where.
+#
+#     julia --project=gen/core -e 'using Pkg; Pkg.instantiate()'
+#     julia --project=gen/core gen/core/build.jl web               web/core.wasm, for web pages: the core
+#     julia --project=gen/core gen/core/build.jl library           the library in `native`, with which WgpuMakie draws on the desktop:
+#                                                                  the core and the host. It uses the library of wgpu
+#     julia --project=gen/core gen/core/build.jl library <folder>  the same library in another folder
+using StaticCompiler
+using StaticCompiler: @override, StaticTarget, LLDToolchain
+using StaticTools: StaticTools, StaticString
+using LLVM: LLVM, run!, ConstantMergePass, MergeFunctionsPass, GlobalDCEPass
+# StaticCompiler links with the compiler of Clang_jll and the linker of LLD_jll if they are loaded.
+import Clang_jll, LLD_jll, wgpu_native_jll
+
+const ROOT = dirname(dirname(@__DIR__))
+include(joinpath(ROOT, "src", "viewer", "ViewerCore.jl"))
+using .ViewerCore: Address
+
+end_program() = Base.llvmcall(("""
+    declare void @llvm.trap()
+    define void @entry() #0 {
+      call void @llvm.trap()
+      unreachable
+    }
+    attributes #0 = { alwaysinline noreturn }""", "entry"), Union{}, Tuple{})
+
+# StaticCompiler lets a failed division print a message and leave the program. Here it ends as `fault` does.
+@override Base.println(message::StaticString) = nothing
+@override StaticTools.exit(code::Int32) = ViewerCore.fault()
+
+# Julia checks the names of keyword arguments with a vector, and only when the function runs. The names are right: the tests
+# in a Julia session would fail otherwise. So no name is given that the function doesn't know.
+@override Base.diff_names(given::Tuple{Vararg{Symbol}}, known::Tuple{Vararg{Symbol}}) = ()
+
+# StaticCompiler compiles each function of the library with all that it calls, and puts them together. Keep one copy of the
+# tables, and then one of each function: once no two copies of the smallest functions are left, those that call them are equal.
+function merge_copies!(program::LLVM.Module)
+    run!(ConstantMergePass(), program)
+    for _ in 1:20
+        run!(MergeFunctionsPass(), program)
+        run!(GlobalDCEPass(), program)
+    end
+    return
+end
+
+if ARGS[1] == "web"
+    # A page has no errors of Julia, so its core ends.
+    @override @noinline ViewerCore.fault() = end_program()
+    # The memory of a page's core grows by pages of 2^16 bytes, and never shrinks. The instruction that does it is unknown to
+    # Julia, so the function `grow_memory` comes from a program in LLVM's language, which joins the core at the end.
+    @override function ViewerCore.take(bytes::Int)
+        page = ccall("extern grow_memory", llvmcall, UInt32, (UInt32,), ((bytes + 0xffff) >> 16) % UInt32)
+        return page == typemax(UInt32) ? Address(0) : (page % Address) << 16
+    end
+    @override ViewerCore.let_go(block::Address) = nothing
+    function finish!(program)
+        LLVM.link!(program, parse(LLVM.Module, """
+            target triple = "wasm32-unknown-unknown"
+            declare i32 @llvm.wasm.memory.grow.i32(i32, i32)
+            define i32 @grow_memory(i32 %pages) {
+              %page = call i32 @llvm.wasm.memory.grow.i32(i32 0, i32 %pages)
+              ret i32 %page
+            }"""))
+        merge_copies!(program)
+        ## A page has no functions of the system or of Julia.
+        missing_functions = filter(!startswith("llvm."), [LLVM.name(f) for f in LLVM.functions(program) if LLVM.isdeclaration(f)])
+        isempty(missing_functions) || error("A page does not have these functions, which the core calls: ", join(missing_functions, ", "))
+    end
+    exports = ["--export=$(nameof(f))" for (f, _) in ViewerCore.LIBRARY]
+    ## Without `--strip-all`, the file has the names of its functions, for a debugger.
+    target = StaticTarget("wasm32-unknown-unknown"; toolchain = LLDToolchain(:wasm; flags = `$exports --strip-all`), retarget = true)
+    folder = joinpath(ROOT, "web")
+    path = compile_executable(ViewerCore.LIBRARY, mktempdir(), "core"; target, llvm_finalize = finish!)
+else
+    @override ViewerCore.take(bytes::Int) = Address(StaticTools.malloc(bytes))
+    @override ViewerCore.let_go(block::Address) = (StaticTools.free(Ptr{Cvoid}(block)); nothing)
+    include("link.jl")
+    function finish!(program)
+        LLVM.link!(program, parse(LLVM.Module, VARIABLES))
+        merge_copies!(program)
+    end
+    folder = mkpath(get(ARGS, 2, joinpath(ROOT, "native")))
+    path = compile_shlib([ViewerCore.LIBRARY; ViewerHost.LIBRARY], mktempdir(), "wgpu_makie_desktop"; llvm_finalize = finish!, cflags = link_wgpu())
+end
+file = cp(path, joinpath(folder, basename(path)); force = true)
+println(file, ": ", filesize(file) ÷ 1000, " kB")

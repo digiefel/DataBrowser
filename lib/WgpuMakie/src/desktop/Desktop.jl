@@ -1,19 +1,23 @@
 """
-The host of the viewer in a Julia process. It runs the commands of the viewer core with wgpu, whose C library
-comes with `wgpu_native_jll`, and draws in a window of GLFW or into a picture.
+The viewer on the desktop: it draws figures with the graphics card, in windows and into pictures.
+
+The work happens in a library, which `gen/core/build.jl` compiles from `ViewerCore` and `ViewerHost`. It draws with the library of wgpu, and has
+a thread of its own for the windows, which Julia never stops. This module calls the library:
+
+    ┌───────────────────────────┐  messages about the figure   ┌──────────────────────────────┐
+    │ Julia: Makie, `describe!` │ ───────────────────────────▶ │ library: core, host, windows │ ──▶ graphics card
+    │                           │ ◀─────────────────────────── │                              │ ◀── user
+    └───────────────────────────┘  what the user did           └──────────────────────────────┘
 """
 module Desktop
 
-include("C.jl")
-using .C
-using GLFW: GLFW
-using GLFW.GLFW_jll: libglfw
-using wgpu_native_jll: libwgpu_native
-import ..ViewerCore
+using Libdl: Libdl
+using wgpu_native_jll: wgpu_native_jll
+import ..desktop_viewer_path
 
-include("device.jl")
-include("host.jl")
-include("surface.jl")
+include("library.jl")
+include("glfw.jl")
+include("refresh.jl")
 include("window.jl")
 include("scrolling.jl")
 

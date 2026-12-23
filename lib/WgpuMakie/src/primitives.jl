@@ -261,8 +261,11 @@ end
 function _glyph_outline(font::Makie.NativeFont, glyph::UInt64)
     FT = Makie.FreeTypeAbstraction.FreeType
     segments = Tuple{Symbol, Vector{Point2f}}[]
+    ## Makie shows nothing for a character that the font lacks, such as a line break. The font has a box for it.
+    glyph == 0 && return segments
     @lock font.lock begin
-        FT.FT_Load_Glyph(font, glyph, FT.FT_LOAD_NO_SCALE) == 0 || return segments
+        ## CairoMakie leaves its last rotation in the font.
+        FT.FT_Load_Glyph(font, glyph, FT.FT_LOAD_NO_SCALE | FT.FT_LOAD_IGNORE_TRANSFORM) == 0 || return segments
         outline = unsafe_load(font.glyph).outline
         em = Float32(font.units_per_EM)
         points = [Point2f(p.x, p.y) / em for p in unsafe_wrap(Array, outline.points, outline.n_points)]
@@ -418,7 +421,11 @@ function plot_message!(batch::Batch, screen, scene::Scene, @nospecialize(plot::M
 end
 
 const MeshPlots = Union{Makie.Surface, Heatmap, Image, Makie.Mesh}
-drawn_by_viewer(@nospecialize(plot)) = plot isa Union{Lines, LineSegments, Scatter, Makie.Text, MeshPlots, MeshScatter, Makie.Volume, Makie.Voxels}
+# Each look at a figure asks this for every plot. To compare a type of plot with this union takes Julia a microsecond, so
+# `DRAWN` remembers the answers.
+const DrawnPlots = Union{Lines, LineSegments, Scatter, Makie.Text, MeshPlots, MeshScatter, Makie.Volume, Makie.Voxels}
+const DRAWN = IdDict{DataType, Bool}()
+drawn_by_viewer(@nospecialize(plot)) = get!(() -> plot isa DrawnPlots, DRAWN, typeof(plot))::Bool
 has_normals(@nospecialize(plot)) = plot isa Union{MeshPlots, MeshScatter}
 
 # Before the message of a plot, add the computations that it reads to the attributes of the plot, and
