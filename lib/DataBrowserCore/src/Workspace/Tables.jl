@@ -70,7 +70,7 @@ end
 const NO_ID, NO_COMPUTATION, NO_EDGE, NO_ITEM = IdKey(0), ComputationKey(0), EdgeKey(0), ItemKey(0)
 
 # The metadata of the row of an item without a value (see `row!`), which no caller changes.
-const NO_METADATA = Dict{Symbol,Any}()
+const NO_METADATA = SavedMetadata()
 Base.isless(a::K, b::K) where {K<:Key} = a.index < b.index
 # Whether `key` is the key of no entry.
 isnone(key::Key) = key.index == 0
@@ -156,6 +156,13 @@ function Saved(pages::Integer, read)
     unread = AtomicMemory{Bool}(undef, pages)
     foreach(n -> @atomic(unread[n] = true), 1:pages)
     return Saved(unread, ReentrantLock(), read, Int[])
+end
+
+# Whether no task has read the page of the cell `key` of `column` from `catalog.lmdb` yet, so that
+# the file holds the cell as it is.
+function is_unread(column::AbstractVector, key::Integer)::Bool
+    saved, page = column.saved, (Int(key) - 1) >> PAGE_BITS + 1
+    return saved !== nothing && page <= length(saved.unread) && @atomic(:acquire, saved.unread[page])
 end
 
 # Read the page `page` of the table of `saved` unless a task read it already.
@@ -676,15 +683,16 @@ function Base.pop!(queue::PriorityQueue, lowest::Integer=1)::ComputationKey
 end
 
 """
-    Stores(project, cache, config)
+    Stores(project, folder, cache, config)
 
-The stores chosen by `project` for each value type, opened lazily under a lock.
+The stores chosen by `project` for each value type, whose files are in `folder`, opened lazily under a lock.
 `stores[T]` returns the store for values of type `T`, the cache of the workspace, `cache_values`, when
 the project chooses none (see [`Consumers.jl`](Consumers.md)), or `nothing` when values of `T` are
 made each time something takes them; `close(stores)` closes all opened stores.
 """
 struct Stores
     project::AbstractProject
+    folder::String
     cache::WorkspaceCache
     by_type::IdDict{Type,Union{Nothing,AbstractStore}}
     cache_values::MemoryCache
@@ -692,8 +700,8 @@ struct Stores
     ## For the write limits of each `DuckDBStore` that opens.
     config::ProjectConfig
 end
-Stores(project::AbstractProject, cache::WorkspaceCache, config::ProjectConfig) =
-    Stores(project, cache, IdDict{Type,Union{Nothing,AbstractStore}}(), MemoryCache(), ReentrantLock(), config)
+Stores(project::AbstractProject, folder::String, cache::WorkspaceCache, config::ProjectConfig) =
+    Stores(project, folder, cache, IdDict{Type,Union{Nothing,AbstractStore}}(), MemoryCache(), ReentrantLock(), config)
 
 # ## The bookkeeper and the workers
 
@@ -816,9 +824,9 @@ const FAILED_LIST = (0xff, Int32(0), Int32(0))
 """
 One value that a job gave, as the worker describes it: the value, its id and label; the ids that
 [`members`](@ref) gives, or `nothing` for a value without a `members` method, and the ids that
-[`groups`](@ref) gives, each sorted without repeats; its metadata, and whether it is
-[`eager`](@ref). For a `SubItem`, also the id of its parent, or `""`, and where it is in the data
-of its parent (see [`positions`](@ref)).
+[`groups`](@ref) gives, each sorted without repeats; its metadata, in the form that `catalog.duckdb`
+saves, and whether it is [`eager`](@ref). For a `SubItem`, also the id of its parent, or `""`, and
+where it is in the data of its parent (see [`positions`](@ref)).
 """
 struct Out
     value::Any
@@ -827,7 +835,7 @@ struct Out
     members::Union{Nothing,Vector{String}}
     groups::Vector{String}
     hash::UInt64
-    metadata::Dict{Symbol,Any}
+    metadata::SavedMetadata
     eager::Bool
     parent::String
     parentindices::Vector{Vector{StepRange{Int,Int}}}
@@ -837,7 +845,7 @@ end
 const NO_IDS = String[]
 const NO_PARENTINDICES = Vector{StepRange{Int,Int}}[]
 const NO_SUBITEMS = ItemKey[]
-const NO_OUT = Out(nothing, "", "", nothing, NO_IDS, UInt64(0), Dict{Symbol,Any}(), false, "", NO_PARENTINDICES)
+const NO_OUT = Out(nothing, "", "", nothing, NO_IDS, UInt64(0), NO_METADATA, false, "", NO_PARENTINDICES)
 
 """
     positions(index) -> Vector{StepRange{Int,Int}}
@@ -916,7 +924,9 @@ One worker task, with the jobs that the bookkeeper gives it and the jobs it give
 job. `started` is the `time_ns` at the start of its current job, 0 between jobs, and `busy` the
 nanoseconds of the jobs that it ran, for the timeline and the status. The worker accepts jobs of the priority `lowest`
 or a higher one. `waiting` counts the waits of its job for other results, during which its task runs
-the jobs that the wait needs (see [`nested_job!`](@ref)).
+the jobs that the wait needs (see [`nested_job!`](@ref)). `called` holds the [`call_types`](@ref) of
+the calls that the worker of the interactive thread made, each with the number of code changes before
+it.
 """
 mutable struct Worker
     const lowest::UInt8
@@ -941,6 +951,8 @@ mutable struct Worker
     const sent::Vector{Tuple{Int,Job}}
     const popped_outs::Vector{Out}
     task::Union{Nothing,Task}
+    ## Owned by the worker.
+    const called::Set{Tuple{Int,Vector{Any}}}
 end
 
 """
@@ -1030,7 +1042,6 @@ mutable struct Catalog
     const metadata_signatures::Vector{Vector{Pair{Symbol,Type}}}
     const signature_numbers::Dict{Vector{Pair{Symbol,Type}},Int32}
     const signature_counts::Vector{Int}
-    const signature::Vector{Pair{Symbol,Type}}
     const name_types::Dict{Symbol,Dict{Type,Int}}
     const changed_names::Set{Symbol}
     ## The type of the column of each metadata name in `catalog.duckdb`. A row leaves out a value of
@@ -1141,7 +1152,7 @@ mutable struct Catalog
     ## The rows of `catalog.duckdb` that the bookkeeper made since it last handed them to their
     ## writer, in order, by item: the label and the metadata of a value that a worker described, or
     ## under `NO_ITEM` the label of an item that has no value with a result yet, such as a source item before its read (see `row!` and `hand_rows!`).
-    const value_rows::Vector{Pair{IdKey,Pair{ItemKey,ValueRow}}}
+    const value_rows::Vector{Pair{IdKey,Pair{ItemKey,SavedRow}}}
     ## The items whose groups, or whose latest version's inputs, changed since the last publish:
     ## their rows of `members` and `inputs` in `catalog.duckdb` are written again. A state change
     ## alone writes only their row of `states`.
@@ -1320,10 +1331,9 @@ mutable struct CatalogFile
     ## killed Julia.
     const closed::Bool
     const type_numbers::IdDict{Type,UInt32}
-    const numbered_types::Vector{Type}
-    ## Held to add a type to `numbered_types`, and to read it from another task than the
-    ## bookkeeper, as when a window reads a page of items (see `Saved`).
-    const types_lock::ReentrantLock
+    ## A column, as any task can read a type while the bookkeeper adds another, when it reads a page
+    ## of items (see `Saved`).
+    numbered_types::Column{Type,UInt32}
     const batch::Batch
     @atomic writing::Bool
     ## When the bookkeeper last took a batch (see `save_changes!`).

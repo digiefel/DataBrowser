@@ -1,0 +1,133 @@
+@testsetup module SavingTests
+
+using Test, DataBrowserAPI, DataBrowserCore
+using DataBrowserCache: DuckDBStore
+import DataBrowserCore.Workspace as W
+
+# A project in `folder` with one item, whose data the project keeps in a `DuckDBStore`.
+struct SavingProject <: AbstractProject
+    folder::String
+    save::Bool
+end
+struct SavingSource <: AbstractDataSource end
+struct SavingFile <: AbstractDataSourceItem end
+struct SavingItem <: AbstractDataItem
+    data::@NamedTuple{x::Vector{Int}}
+end
+DataBrowserAPI.sources(::SavingProject) = [SavingSource()]
+DataBrowserAPI.project_folder(project::SavingProject) = project.folder
+DataBrowserAPI.config(project::SavingProject) = ProjectConfig(save=project.save)
+DataBrowserAPI.id(::SavingSource) = "files"
+DataBrowserAPI.label(::SavingSource) = "files"
+DataBrowserAPI.watch_source(::SavingSource, on_change; cancel_token) =
+    on_change(DataBrowserAPI.SourceChanges([SavingFile()]; complete=true))
+DataBrowserAPI.id(::SavingFile) = "a.csv"
+DataBrowserAPI.label(::SavingFile) = "a.csv"
+DataBrowserAPI.fingerprint(::SavingFile) = 1
+DataBrowserAPI.id(::SavingItem) = "a"
+DataBrowserAPI.data(item::SavingItem) = item.data
+DataBrowserAPI.reconstruct(::Type{SavingItem}, ::AbstractString, data, ::Dict) = SavingItem((; x=collect(data.x)))
+
+const READS = Threads.Atomic{Int}(0)
+function DataBrowserAPI.read(::SavingProject, ::SavingSource, ::SavingFile)
+    Threads.atomic_add!(READS, 1)
+    return SavingItem((; x=[1, 2]))
+end
+DataBrowserAPI.storage(::SavingProject, ::Type{SavingItem}, folder) = DuckDBStore(joinpath(folder, "values.duckdb"))
+
+# What `f` gives for the workspace of `project`, which then closes.
+function in_workspace(f, project)
+    workspace = W.open_workspace(project)
+    try
+        W.wait_workspace_idle!(workspace)
+        return f(workspace)
+    finally
+        W.close_workspace!(workspace)
+    end
+end
+
+# The ids of the items selected in the tree.
+selected(workspace) = members(selection(views(workspace)["tree"]))
+
+# The files in `folder` with their text.
+contents(folder) = Dict(file => read(joinpath(folder, file), String) for file in readdir(folder))
+
+export READS, SavingProject, W, contents, data, in_workspace, members, selected
+
+end
+
+@testitem "a project that saves nothing leaves its folder as it is, and starts from what is there" setup=[SavingTests] begin
+    mktempdir() do folder
+        in_workspace(SavingProject(folder, true)) do workspace
+            tag!(workspace, Tag("good"))
+            visualize!(workspace, TreeView(); id="tree")
+        end
+        foreach(file -> startswith(file, "catalog") && rm(joinpath(folder, file); recursive=true), readdir(folder))
+        rm(joinpath(folder, "values.duckdb"))
+        before = contents(folder)
+
+        # Two workspaces of the project can be open at once, since they share no file.
+        for _ in 1:2
+            in_workspace(SavingProject(folder, false)) do workspace
+                in_workspace(SavingProject(folder, false)) do other
+                    tag!(other, Tag("bad"))
+                    @test [tag.name for tag in tags(workspace)] == ["good"]
+                end
+                @test workspace["a"].data.x == [1, 2]
+                @test read(workspace, "views").table.id == ["tree"]
+                tag!(workspace, "a", "good")
+                unvisualize!(workspace, "tree")
+                workspace.config.cache_memory_limit = "2 GB"
+                W.rebuild_cache!(workspace)
+                @test workspace.config.cache_memory_limit == "2 GB"
+                @test contents(folder) == before
+            end
+            @test contents(folder) == before
+        end
+    end
+end
+
+@testitem "a change of the setting `save` counts from then on, and at the next opening" setup=[SavingTests] begin
+    mktempdir() do folder
+        project = SavingProject(folder, false)
+        temporary = in_workspace(project) do workspace
+            tag!(workspace, Tag("good"))
+            select!(visualize!(workspace, TreeView(); id="tree"), ["a"])
+            temporary = workspace.saved_folder
+            @test isempty(readdir(folder))
+            workspace.config.save = true
+            W.wait_workspace_idle!(workspace)
+            @test !isdir(temporary)
+            @test workspace["a"].data.x == [1, 2]
+            @test selected(workspace) == ["a"]
+            @test_throws ErrorException W.open_workspace(SavingProject(folder, true))
+        end
+        READS[] = 0
+        in_workspace(project) do workspace
+            @test workspace.config.save
+            @test [tag.name for tag in tags(workspace)] == ["good"]
+            @test read(workspace, "views").table.id == ["tree"]
+            @test selected(workspace) == ["a"]
+            @test workspace["a"].data.x == [1, 2]
+            @test READS[] == 0
+            workspace.config.save = false
+            tag!(workspace, Tag("bad"))
+        end
+        in_workspace(project) do workspace
+            @test !workspace.config.save
+            @test [tag.name for tag in tags(workspace)] == ["good"]
+        end
+    end
+end
+
+@testitem "a workspace cannot start to save a project that another one has open" setup=[SavingTests] begin
+    mktempdir() do folder
+        in_workspace(SavingProject(folder, true)) do _
+            in_workspace(SavingProject(folder, false)) do workspace
+                @test_throws ErrorException workspace.config.save = true
+                @test !workspace.config.save
+                @test workspace["a"].data.x == [1, 2]
+            end
+        end
+    end
+end

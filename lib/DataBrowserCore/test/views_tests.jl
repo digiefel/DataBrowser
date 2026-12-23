@@ -44,7 +44,7 @@ end
 DataBrowserAPI.kind(::Type{ReadingView}) = :reading
 const READ_WORKSPACE = Ref{Any}(nothing)
 function DataBrowserAPI.label(view::ReadingView)
-    reading = Threads.@spawn read(READ_WORKSPACE[], "layout")
+    reading = Threads.@spawn read(READ_WORKSPACE[], "config")
     return timedwait(() -> istaskdone(reading), 5) === :ok ? view.name : "waited for the workspace"
 end
 
@@ -95,7 +95,7 @@ export ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, JSON, Lots, NotesProje
 end
 
 @testitem "views: subscribe, read and write" setup=[ViewTests] begin
-    workspace = W.open_workspace(WafersProject(); cache=false)
+    workspace = W.open_workspace(WafersProject())
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         tree = W.visualize!(workspace, W.TreeView(); id="tree")
@@ -133,7 +133,7 @@ end
         W.select!(tree, ["w1"])
         @test read(workspace, "view/linked/input/items").table.id == ["w2"]
         @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", "view/nowhere/output")
-        @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", "layout")
+        @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", "status")
         @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", ["w1"])
         W.select!(tree, ["w2", "w1"])
         W.write!(workspace, "view/linked/input/items", "view/table/selection")
@@ -199,7 +199,7 @@ end
 end
 
 @testitem "views: the files of the project" setup=[ViewTests] begin
-    workspace = W.open_workspace(WafersProject(); cache=false)
+    workspace = W.open_workspace(WafersProject())
     try
         # A file that does not exist reads as an empty text, and a write makes it, with its folder.
         @test read(workspace, "file/plots/a.jl").text == ""
@@ -272,7 +272,7 @@ end
         W.write!(workspace, "view/code/state/file", "plots/b.jl")
         @test labels()["code"] == "b.jl"
         W.write!(workspace, "view/code/label", "Fit code")
-        @test read(workspace, "view/code/label").text == "Fit code"
+        @test read(workspace, "view/code/label").text == "Fit code" == labels()["code"]
         W.write!(workspace, "view/code/label", "")
         @test read(workspace, "view/code/label").text == "b.jl"
 
@@ -290,7 +290,7 @@ end
 end
 
 @testitem "views: a chain of views, each with its own code" setup=[ViewTests] begin
-    workspace = W.open_workspace(WafersProject(); cache=false)
+    workspace = W.open_workspace(WafersProject())
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.MetadataTable(); id="table")
@@ -345,8 +345,28 @@ end
     end
 end
 
+@testitem "views: a view that leaves during reads of its output" setup=[ViewTests] begin
+    workspace = W.open_workspace(WafersProject())
+    try
+        W.wait_workspace_idle!(workspace; timeout=20)
+        W.visualize!(workspace, W.MetadataTable(); id="table")
+        W.visualize!(workspace, SlowCount(); id="slow")
+        reads = [Threads.@spawn read(workspace, "view/slow/output") for _ in 1:4]
+        sleep(0.1)
+        W.unvisualize!(workspace, "slow")
+        # Each read ends, with the output or an error, and the workspace goes on with other work.
+        @test timedwait(() -> all(istaskdone, reads), 20) === :ok
+        W.wait_workspace_idle!(workspace; timeout=20)
+        W.visualize!(workspace, SlowCount(); id="slow")
+        @test read(workspace, "view/slow/output").output == (; count=[0])
+    finally
+        W.close_workspace!(workspace)
+        rm(joinpath(FOLDER, "databrowser.toml"))
+    end
+end
+
 @testitem "views: the work by type, and the errors" setup=[ViewTests] begin
-    workspace = W.open_workspace(FlakyProject(); cache=false)
+    workspace = W.open_workspace(FlakyProject())
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         # One row for each type that a computation takes: the source, its files and their items.
@@ -367,24 +387,26 @@ end
 end
 
 @testitem "views: a workspace that opens again has its views and their values" setup=[ViewTests] begin
-    workspace = W.open_workspace(WafersProject(); cache=false)
+    workspace = W.open_workspace(WafersProject())
     try
         W.visualize!(workspace, W.MetadataTable(; items="item/w2"); id="table", replace=true)
         W.write!(workspace, "view/table/selection", ["w1"])
         W.write!(workspace, "view/table/state/range", 120:219)
         W.visualize!(workspace, Lots(; wafers=["item/w1"]); id="lots", replace=true)
         W.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
-        # The layout has a revision for each write.
+        # Each client has its own layout, which has a revision for each write.
         told = Channel{Int}(Inf)
-        W.subscribe(revision -> put!(told, revision), workspace, "layout")
+        W.subscribe(revision -> put!(told, revision), workspace, "client/DataBrowserLive/layout")
         first = take!(told)
-        @test read(workspace, "layout").value === missing
-        W.write!(workspace, "layout", Dict("split" => "row", "windows" => ["table", nothing]))
+        @test read(workspace, "client/DataBrowserLive/layout").value === missing
+        W.write!(workspace, "client/DataBrowserLive/layout", Dict("split" => "row", "windows" => ["table", nothing]))
         @test take!(told) > first
+        W.write!(workspace, "client/terminal/layout", "one window")
+        W.write!(workspace, "client/terminal/colors", ["red", "blue"])
     finally
         W.close_workspace!(workspace)
     end
-    workspace = W.open_workspace(WafersProject(); cache=false)
+    workspace = W.open_workspace(WafersProject())
     try
         views = read(workspace, "views").table
         @test views.id == ["table", "lots"]
@@ -393,7 +415,10 @@ end
         @test read(workspace, "view/table/state/range").values == 120:219
         @test only(read(workspace, "view/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Float64", value=200.0)
         @test read(workspace, "view/table/state/hidden").values == ["id", "readiness"]
-        @test JSON.parse(read(workspace, "layout").text) == Dict("split" => "row", "windows" => ["table", nothing])
+        # TOML has no null, so the layout comes back without it.
+        @test JSON.parse(read(workspace, "client/DataBrowserLive/layout").text) == Dict("split" => "row", "windows" => ["table"])
+        @test JSON.parse(read(workspace, "client/terminal/layout").text) == "one window"
+        @test JSON.parse(read(workspace, "client/terminal/colors").text) == ["red", "blue"]
         # A view declared again under its id keeps the values.
         W.visualize!(workspace, W.MetadataTable(); id="table", replace=true)
         @test read(workspace, "view/table/state/range").values == 120:219
@@ -405,7 +430,7 @@ end
 
 @testitem "views: a view type that a client describes" setup=[ViewTests] begin
     folder = mktempdir()
-    workspace = W.open_workspace(NotesProject(folder); cache=false)
+    workspace = W.open_workspace(NotesProject(folder))
     try
         # A client describes the type, the list of view types shows it, and a view of it keeps its
         # states as a view of a Julia type does.
@@ -428,8 +453,8 @@ end
     finally
         W.close_workspace!(workspace)
     end
-    # The file keeps the view, which comes back with its values once the type is described again.
-    workspace = W.open_workspace(NotesProject(folder); cache=false)
+    # The view stays in the file, and comes back with its values once the type is described again.
+    workspace = W.open_workspace(NotesProject(folder))
     try
         @test isempty(read(workspace, "views").table.id)
         W.describe_view!(workspace, "Typst", :Typst, [:file => "", :zoom => 2.0, :page => 1])

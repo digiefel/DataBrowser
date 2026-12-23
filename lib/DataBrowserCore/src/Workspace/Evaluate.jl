@@ -35,7 +35,7 @@
 #
 # A store keeps each value under its revision. The same revision means the same value, in any
 # workspace and session: workspaces can share a store, and a store can keep its values from one
-# session to the next. `storage(project, T)` chooses the store for values of type `T`: items, or any
+# session to the next. `storage(project, T, folder)` chooses the store for values of type `T`: items, or any
 # other Julia value. By default, a type has no store: its values go to the cache of the workspace,
 # where they stay while something still has to take them (see [`Consumers.jl`](Consumers.md)), and the
 # computation runs again when something needs its value later. A project made with
@@ -43,7 +43,7 @@
 # project can choose another store:
 #
 # ```julia
-# DataBrowserAPI.storage(::MyProject, ::Type{MyFit}) = DuckDBStore(joinpath(@__DIR__, "results.duckdb"))
+# DataBrowserAPI.storage(::MyProject, ::Type{MyFit}, folder) = DuckDBStore(joinpath(folder, "fits.duckdb"))
 # ```
 #
 # When `storage` throws, as when another Julia process has the file of a `DuckDBStore`
@@ -174,7 +174,7 @@ again after a code change.
 code!(workspace::Workspace, signature::Type, f)::Code = get!(workspace.catalog.code, signature) do
     roots = code_roots(workspace.project, signature, f)
     code = Code(f, Base.invokelatest(function_name, f), roots, Base.get_world_counter(), code_revision(roots))
-    warn_untracked(signature, code)
+    warn_untracked(code, values(workspace.catalog.code))
     code
 end
 
@@ -253,7 +253,9 @@ function build_job(workspace::Workspace, c::ComputationKey)::Job
     catalog = workspace.catalog
     at = revision(workspace, c)
     describe = at == catalog.revision[c] && catalog.kind[c] != EVALUATE && catalog.outputs[c] >= 0
-    return Job(workspace, c, describe ? DESCRIBE : catalog.kind[c], catalog.outputs[c] >= 0 ? Stored(workspace, c) : nothing, at)
+    kind = describe ? DESCRIBE : catalog.kind[c]
+    previous = catalog.outputs[c] >= 0 ? Stored(workspace, c) : nothing
+    return Job(workspace, c, kind, previous, at; takes=kind == PROCESS && only_consumer(workspace, c))
 end
 
 """
@@ -261,9 +263,10 @@ end
 
 The job that runs the computation `c` with `revision`, with its arguments as a worker reads them, a
 [`Stored`](@ref) for each value. A group process takes the values of its
-members as a [`Members`](@ref) vector.
+members as a [`Members`](@ref) vector. With `takes`, the job of a `process` takes its item out of the
+cache (see [`only_consumer`](@ref)).
 """
-function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at::UInt64=workspace.catalog.revision[c])::Job
+function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at::UInt64=workspace.catalog.revision[c]; takes::Bool=false)::Job
     catalog, project = workspace.catalog, workspace.project
     if catalog.kind[c] in (EVALUATE, ASSIGNED)
         value = catalog.computation[c]
@@ -277,7 +280,7 @@ function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at:
         arguments = Arguments(project, source_of(workspace, catalog.target[c]), read_item(workspace, catalog.target[c]))
         return Job(c, kind, read, arguments, (;), previous, at, catalog.result[c])
     end
-    value = prepare_argument(workspace, catalog.argument[c])
+    value = Stored(workspace, catalog.maker[catalog.argument[c]], catalog.argument[c]; takes)
     arguments = catalog.kind[c] == PROCESS ? Arguments(project, value) : Arguments(project, value,
         catalog.kind[c] == MEMBER ? prepare_argument(workspace, catalog.group_value[c]) : Members(workspace, c))
     return Job(c, kind, process, arguments, (;), previous, at, catalog.result[c])
@@ -286,24 +289,26 @@ end
 # ## Arguments and results
 
 """
-    Stored(workspace, c, v=NO_ITEM)
+    Stored(workspace, c, v=NO_ITEM; takes=false)
 
 The result of the computation `c`, or with `v` its value `v`, as a worker reads it without the
 tables: the type and the revision of each value in its store. [`fetch_argument`](@ref) gives the result, and [`read_stored`](@ref) gives it when the
-stores have it.
+stores have it. With `takes`, `fetch_argument` takes the one value out of the cache instead of
+copying it.
 """
 struct Stored
     computation::ComputationKey
     id::String
     parts::Vector{Tuple{Type,UInt64}}
     vector::Bool
+    takes::Bool
 end
-function Stored(workspace::Workspace, c::ComputationKey, v::ItemKey=NO_ITEM)
+function Stored(workspace::Workspace, c::ComputationKey, v::ItemKey=NO_ITEM; takes::Bool=false)
     catalog = workspace.catalog
     keys = v == NO_ITEM ? collect(values_of(catalog, c)) : ItemKey[v]
     return Stored(c, v == NO_ITEM ? "" : catalog.ids[catalog.idkey[v]], Tuple{Type,UInt64}[(catalog.value_type[k], catalog.value_revision[k]) for k in keys],
         ## The result of `evaluate` is one value, also when it is a vector.
-        v == NO_ITEM && catalog.kind[c] != EVALUATE && catalog.result_type[c] <: AbstractVector)
+        v == NO_ITEM && catalog.kind[c] != EVALUATE && catalog.result_type[c] <: AbstractVector, takes)
 end
 
 # An argument as a worker reads it.
@@ -429,7 +434,7 @@ function fetch_argument(workspace::Workspace, x::Stored)
     type, at = x.parts[1]
     place = workspace.stores[type]
     value = place === nothing ? nothing : try
-        only(read(place, type, [at]))
+        x.takes && place === workspace.stores.cache_values ? pop!(place, type, at) : only(read(place, type, [at]))
     catch error
         @warn("A store could not read results: they are computed again", type, exception=(error, catch_backtrace()), maxlog=1)
         nothing
@@ -547,7 +552,7 @@ script, a worker makes it, in an `INTERACTIVE` job. A part of an item, as `view`
 is made at once, as it takes no time.
 """
 function recompute_unstored!(workspace::Workspace, c::ComputationKey)
-    on_worker = any(worker -> worker.task === current_task(), workspace.workers)
+    on_worker = this_worker(workspace) !== nothing
     ## `here` says whether this task makes the result itself: a job of a worker, or a part of an item.
     remake, here = onbookkeeper(workspace) do
         catalog = workspace.catalog
@@ -558,7 +563,7 @@ function recompute_unstored!(workspace::Workspace, c::ComputationKey)
             return found, on_worker
         end
         places = Dict{String,UInt64}(catalog.ids[catalog.idkey[v]] => catalog.value_revision[v] for v in values_of(catalog, c))
-        new = workspace.remaking[(c, at)] = Remake(Job(workspace, c, catalog.kind[c], nothing, at), places, false, Base.Event(), Base.Event(), 1, nothing)
+        new = workspace.remaking[(c, at)] = Remake(Job(workspace, c, catalog.kind[c], Stored(workspace, c), at), places, false, Base.Event(), Base.Event(), 1, nothing)
         makes = on_worker || new.job.f in (view, pick, SubItem)
         if !makes
             push!(workspace.prepared, Job(c, REMAKE, new, Arguments(), (;), nothing, at, at))
@@ -641,11 +646,11 @@ function Base.getindex(stores::Stores, type::Type)::Union{Nothing,AbstractStore}
     return @lock stores.lock get!(stores.by_type, type) do
         place = try
             try
-                Base.invokelatest(DataBrowserAPI.storage, stores.project, type)
+                Base.invokelatest(DataBrowserAPI.storage, stores.project, type, stores.folder)
             catch error
                 error isa ProjectCacheSchemaError && stores.cache.operation === :rebuild || rethrow()
                 DataBrowserCache._remove_cache_files!(error.path)
-                Base.invokelatest(DataBrowserAPI.storage, stores.project, type)
+                Base.invokelatest(DataBrowserAPI.storage, stores.project, type, stores.folder)
             end
         catch error
             if error isa ProjectCacheSchemaError
@@ -731,18 +736,22 @@ function check_code!(workspace::Workspace)::Nothing
     current = IdDict{Type,Code}()
     for (signature, code) in known
         roots = code_roots(workspace.project, signature, code.f)
-        current[signature] = Code(code.f, code.name, roots, world, code_revision(roots))
-        warn_untracked(signature, current[signature], code)
+        checked = Code(code.f, code.name, roots, world, code_revision(roots))
+        warn_untracked(checked, Iterators.flatten((values(known), values(current))))
+        current[signature] = checked
     end
     answers = ProcessMethods[ProcessMethods(workspace.project, found.T) for found in asked]
     foreach(((found, answer),) -> foreach(G -> takes(answer, G), keys(found.groups)), zip(asked, answers))
     onbookkeeper(workspace) do
         catalog = workspace.catalog
         changed = Set{Type}(signature for (signature, code) in current if code.revision.hash != catalog.code[signature].revision.hash)
-        for signature in changed
-            before, after = catalog.code[signature].revision.parts, current[signature].revision.parts
-            @info("The code of a computation changed: its results are computed again",
-                signature, changes=sort!(unique!(first.(symdiff(before, after)))))
+        ## One message for each function, with the names of the methods and types that changed.
+        for name in unique(current[signature].name for signature in changed)
+            parts = [first(part) for signature in changed if current[signature].name == name
+                     for part in symdiff(catalog.code[signature].revision.parts, current[signature].revision.parts)]
+            filter!(!startswith("package "), parts)
+            changes = sort!(unique!([startswith(part, r"type |captured by ") ? part : String(first(split(part, ' '))) for part in parts]))
+            @info("The code that `$name` runs changed, so DataBrowser computes its results again", changes)
         end
         merge!(catalog.code, current)
         empty!(catalog.codes)
@@ -766,6 +775,7 @@ function check_code!(workspace::Workspace)::Nothing
             end
         end
         isempty(changed) && return nothing
+        @atomic workspace.code_changes = @atomic(workspace.code_changes) + 1
         described_by = Set{Type}(fieldtypes(signature)[3] for signature in changed if signature <: Tuple{typeof(label),Any,Any})
         for c in eachkey(ComputationKey, catalog.computations)
             catalog.state[c] == REMOVED && continue
@@ -833,15 +843,14 @@ function confirm_code!(workspace::Workspace)::Nothing
 end
 
 """
-Warn when code that a computation runs may change without the workspace noticing, once for each
-new reason.
+Warn when code that a computation runs may change without the workspace noticing. The reasons that
+the codes `known` have were in an earlier warning.
 
 TODO: show this in the browser, next to the computation.
 """
-function warn_untracked(signature::Type, code::Code, previous=nothing)::Nothing
-    reasons = setdiff(code.revision.untracked, previous === nothing ? String[] : previous.revision.untracked)
-    isempty(reasons) || @warn("Some code of a computation is not tracked: after changing it, reopen the workspace",
-        signature, reasons)
+function warn_untracked(code::Code, known)::Nothing
+    because = setdiff(code.revision.untracked, (other.revision.untracked for other in known)...)
+    isempty(because) || @warn("`$(code.name)` uses something that can change without DataBrowser noticing. After changing it, reopen the workspace.", because)
     return nothing
 end
 
@@ -1009,21 +1018,26 @@ public(workspace::Workspace, x::AbstractVector{T}) where {T} =
     isconcretetype(T) && !(T <: Union{ComputationKey,ItemKey,Tuple,AbstractVector}) ? x : map(v -> public(workspace, v), x)
 public(::Workspace, x) = x
 
+# The worker of `workspace` whose job this task runs, or `nothing`.
+function this_worker(workspace::Workspace)::Union{Nothing,Worker}
+    found = get(task_local_storage(), :databrowser_worker, nothing)
+    return found !== nothing && first(found) === workspace ? last(found) : nothing
+end
+
 # Wait until `ready()` is true, between two passes of the bookkeeper. A job of a worker that waits runs
 # the jobs that the wait needs on its own task (see `nested_job!`), and sleeps only while other
 # workers run them.
 function waited(ready, workspace::Workspace)::Nothing
     items = workspace.items
     @lock(items.lock, ready()) && return nothing
-    found = get(task_local_storage(), :databrowser_worker, nothing)
-    worker = found !== nothing && first(found) === workspace ? last(found) : nothing
+    worker = this_worker(workspace)
     worker === nothing || onbookkeeper(() -> waiting!(workspace, worker, 1), workspace)
     try
         while true
             if worker !== nothing
                 job = onbookkeeper(() -> nested_job!(workspace, worker), workspace)
                 if job !== NO_JOB
-                    done = run_job!(workspace, worker, job)
+                    done = do_job!(workspace, worker, job)
                     onbookkeeper(() -> apply_nested!(workspace, worker, done), workspace)
                     @lock(items.lock, ready()) && return nothing
                     continue
@@ -1262,7 +1276,7 @@ function materialize_items(workspace::Workspace, ids::AbstractVector{<:AbstractS
                     Stored(workspace, catalog.maker[v], v)
                 end for x in ids]
             end
-            delivered = Vector{AbstractDataItem}(fetch_argument(workspace, stored))
+            delivered = Vector{AbstractDataItem}(fetch_stored(workspace, stored))
             revision(workspace, ids) == at && return delivered
         end
     finally

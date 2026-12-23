@@ -15,7 +15,7 @@ import DataBrowserCore.Workspace as Workspace
 Base.cumulative_compile_timing(true)
 compiled = first(Base.cumulative_compile_time_ns())
 Base.set_active_project(joinpath(folder, "Project.toml"))
-project = define_project("Startup"; sources=[joinpath(pkgdir(DataBrowser), "test", "fixtures", "TASE")])
+project = define_project("Startup"; sources=[joinpath(pkgdir(DataBrowser), "test", "fixtures", "measurements")])
 register_item!(project, :sweep;
     detect=file -> endswith(file.filename, ".csv"),
     read=file -> DataFrame(CSV.File(file.filepath; ntasks=1)),

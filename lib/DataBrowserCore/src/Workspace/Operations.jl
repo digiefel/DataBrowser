@@ -1,5 +1,5 @@
 """
-    open_workspace(project; rebuild=false, cache=true) -> Workspace
+    open_workspace(project; rebuild=false) -> Workspace
 
 Open `project`, and return its workspace: the project while it is open. The workspace reads the
 source items of each of the project's [`sources`](@ref DataBrowserAPI.sources), and follows their
@@ -8,8 +8,7 @@ changes, until it closes.
 A project has one workspace at a time: `open_workspace` throws when the project is already open, in
 this Julia process or in another one. If Julia crashed, the project opens again as usual.
 
-With `rebuild=true`, empty the cache first. With `cache=false`, keep the cache in memory and discard
-it on close; `catalog.lmdb` stays as it is.
+With `rebuild=true`, empty the cache first.
 
 Close the workspace with [`close_workspace!`](@ref). A workspace that is still open when Julia exits
 is closed then.
@@ -17,8 +16,11 @@ is closed then.
 The project saves what it computes in its catalog, `catalog.lmdb` in its
 [`project_folder`](@ref DataBrowserAPI.project_folder), as it computes, and its next opening reuses
 it. When a source was added since then, only its source items are read. When a source was removed,
-its items leave. So a session that ends in any way, even when Julia is killed, loses only the work of its last
-fraction of a second.
+its items leave. So a session that ends in any way, even when Julia is killed, loses only the work
+of its last fraction of a second.
+
+If the setting `save` of the [`ProjectConfig`](@ref) is `false`, the project saves nothing, and each
+opening computes everything again. Such a project can also be open more than once at a time.
 
 Saved edits to code tracked by Revise, including files loaded with `Revise.includet`, are loaded
 automatically while the workspace is open. The workspace then reads the affected source items
@@ -26,15 +28,17 @@ again, in the background. It processes the affected items again when a window sh
 script reads them, or the project makes them [`eager`](@ref), and computes a computation given to
 `evaluate` again at its next call.
 """
-function open_workspace(project::AbstractProject; rebuild::Bool=false, cache::Bool=true)::Workspace
+function open_workspace(project::AbstractProject; rebuild::Bool=false)::Workspace
     ## The first opening logs a line, so that a script run from a shell shows that it goes on.
     @info "Opening workspace" maxlog=1
     folder = project_folder(project)
-    locked = lock_project(folder, project)
+    config = saved_config(project, folder)
+    saved = saved_folder(config, folder)
+    locked = lock_project(saved, project)
     workspace = try
-        open_sources(opened -> Workspace(project, opened, folder, locked; rebuild, cache), project)
+        open_sources(opened -> Workspace(project, opened, config, folder, saved, locked; rebuild), project)
     catch
-        close(locked)
+        leave_folder(saved, folder, locked)
         rethrow()
     end
     try
@@ -66,43 +70,51 @@ function open_sources(f, project::AbstractProject)
 end
 
 """
-    modify_workspace!(workspace; rebuild=false, cache=nothing)
+    modify_workspace!(workspace; rebuild=false)
 
-Rebuild `workspace` in place, with the sources that its project has now. Omitted `cache` stays as it
-is. `rebuild=true` empties the cache first; it is not a stored setting. The selections and the tags
-stay. If a source does not open, the workspace closes.
+Rebuild `workspace` in place, with the sources that its project has now. `rebuild=true` empties the
+cache first. The selections, the tags and the config stay. When the setting `save` changed, the
+workspace continues in the other folder with the catalog that is there: it computes what that
+catalog lacks, and with `save=true` it also saves the tags and the views. If a source does not open,
+the workspace closes.
 
 A failed rebuild leaves the workspace closed. Changes to project code do not need a rebuild: an open
 workspace notices them (see [`check_code!`](@ref)).
 """
-function modify_workspace!(
-    workspace::Workspace;
-    rebuild::Bool=false,
-    cache::Union{Nothing,Bool}=nothing,
-)::Nothing
+function modify_workspace!(workspace::Workspace; rebuild::Bool=false)::Nothing
     lock(workspace.lifecycle_lock) do
         workspace.closed && error("Cannot modify a closed workspace")
+        config, folder, left, unlocked = workspace.config, workspace.folder, workspace.saved_folder, workspace.locked
+        moves = config.save != saves(workspace)
+        saved = moves ? saved_folder(config, folder) : left
+        ## Another workspace can have the project open in `folder`: this one then stays as it is.
+        locked = try
+            moves ? lock_project(saved, workspace.project) : unlocked
+        catch
+            setfield!(config, :save, !config.save)
+            rethrow()
+        end
         ## Whether the workspace is stopped: it stops only once, since that closes its files.
         stopped = true
         try
             ## The sources close before they open again, since the project may give the same ones.
             stop!(workspace)
             engine = open_sources(workspace.project) do opened
-                EngineState(workspace.project, opened, workspace.folder, workspace.locked; rebuild,
-                    cache=something(cache, workspace.disk_cache))
+                EngineState(workspace.project, opened, config, folder, saved, locked; rebuild)
             end
             assigned = @atomic workspace.catalog.assigned
             ## What a browser keeps of the workspace stays: its lock, its shared state, its views, its
             ## generation. Everything else is in the engine state, which a frame that reads the
             ## workspace finds old or new, whole.
-            setfield!(engine.config, :changed, () -> apply_config!(workspace))
             @atomic workspace.engine = engine
             stopped = false
+            moves && leave_folder(left, folder, unlocked)
+            moves && config.save && save_all(workspace)
             changed!(workspace)
             start!(workspace)
-            ## The items that views and scripts assigned stay, such as selections. Without
-            ## `catalog.lmdb`, only the workspace itself has those that no view selects. The
-            ## bookkeeper assigns them once it has finished opening.
+            ## The items that views and scripts assigned stay, such as selections: the catalog of
+            ## another folder does not have them. The bookkeeper assigns them once it has finished
+            ## opening.
             onbookkeeper(() -> foreach(((x, value),) -> assign!(workspace, x, value), assigned), workspace)
         catch
             workspace.closed = true
@@ -110,10 +122,28 @@ function modify_workspace!(
                 stopped || stop!(workspace)
             catch
             end
-            close(workspace.locked)
+            moves && workspace.saved_folder == left && leave_folder(saved, folder, locked)
+            leave_folder(workspace.saved_folder, folder, workspace.locked)
             rethrow()
         end
     end
+    return nothing
+end
+
+# Unlock the project, and delete `saved`, the folder with its saved data, unless it is `folder`, the
+# folder of the project itself. The files in `saved` are closed already.
+function leave_folder(saved::String, folder::String, locked::IOStream)::Nothing
+    close(locked)
+    saved == folder || rm(saved; recursive=true, force=true)
+    return nothing
+end
+
+# Save what a workspace that saved nothing until now has in memory: its tags and its views.
+function save_all(workspace::Workspace)::Nothing
+    ## A `tags.txt` that could not be read stays as it is.
+    isempty((@atomic workspace.shared).tags_error) && change_tags!(identity, workspace)
+    @lock workspace.views.lock workspace.views.unsaved = true
+    save(workspace.views, workspace)
     return nothing
 end
 
@@ -136,7 +166,7 @@ function close_workspace!(workspace::Workspace)::Nothing
         try
             stop!(workspace)
         finally
-            close(workspace.locked)
+            leave_folder(workspace.saved_folder, workspace.folder, workspace.locked)
         end
         return nothing
     end
@@ -157,14 +187,13 @@ function start!(workspace::Workspace)::Nothing
     return nothing
 end
 
-# Start the tasks that serve windows and scripts, and those that watch the sources and the code of
-# the project, once the bookkeeper has finished opening (see `finish_opening!`).
+# Start the tasks that serve windows and scripts, and the one that watches the code of the project,
+# once the bookkeeper has finished opening (see `finish_opening!`).
 function start_tasks!(workspace::Workspace)::Nothing
     @atomic workspace.views.closed = false
     track_task!(workspace, Threads.@spawn :interactive tell!(workspace.views, workspace))
     track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
     track_task!(workspace, Threads.@spawn :interactive record!(workspace.timeline, workspace))
-    foreach(opened -> track_task!(workspace, Threads.@spawn watch!(workspace, opened)), workspace.sources)
     track_task!(workspace, watch_code(workspace))
     return nothing
 end
@@ -210,21 +239,18 @@ function stop!(workspace::Workspace)::Nothing
         ## A workspace that closes before it finished opening has not read all its values, so the
         ## stores keep every value; its catalog closes all the same, with its stamp.
         opened = workspace.pending_sources === nothing
-        if workspace.cache.persistent
-            ## A session that closes deletes each value that it replaced, so only a session that ended
-            ## in another way, such as a killed Julia, leaves earlier versions of values in the
-            ## stores. After such a session, the
-            ## stores delete those versions now, which takes the time of every value.
-            ## TODO: a session with `cache=false` can leave earlier versions too.
-            catalog, live = workspace.catalog, Dict{Type,Set{UInt64}}()
-            if opened && workspace.catalog_file !== nothing && !workspace.catalog_file.closed
-                for v in eachkey(ItemKey, catalog.values)
-                    catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
-                end
+        ## A session that closes deletes each value that it replaced, so only a session that ended
+        ## in another way, such as a killed Julia, leaves earlier versions of values in the stores.
+        ## After such a session, the stores delete those versions now, which takes the time of every
+        ## value.
+        catalog, live = workspace.catalog, Dict{Type,Set{UInt64}}()
+        if opened && workspace.catalog_file !== nothing && !workspace.catalog_file.closed
+            for v in eachkey(ItemKey, catalog.values)
+                catalog.value_revision[v] == 0 || push!(get!(Set{UInt64}, live, catalog.value_type[v]), catalog.value_revision[v])
             end
-            close_catalog!(workspace)
-            foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique!(Any[workspace.stores[T] for T in keys(live)]))
         end
+        close_catalog!(workspace)
+        foreach(place -> place === nothing || DataBrowserCache.prune!(place, live), unique!(Any[workspace.stores[T] for T in keys(live)]))
         close(workspace.stores)
     finally
         ## The sources of a workspace whose opening failed are still in `pending_sources`.
@@ -275,11 +301,12 @@ the write buffer, and closing the workspace drains it.
 function wait_workspace_idle!(workspace::Workspace; timeout::Real=60)::Workspace
     deadline = time() + Float64(timeout)
     items = workspace.items
-    ## The call waits for a pass of the bookkeeper that ends after it and finds no work left.
+    ## The call waits for a pass of the bookkeeper that starts after it and finds no work left: a pass
+    ## that runs already may have taken a step, such as `relieve_memory!`, before the last change.
     idle = @lock items.lock begin
         timer = Timer(_ -> @lock(items.lock, notify(items.published)), max(deadline - time(), 0))
         try
-            asked = items.passes
+            asked = @atomic items.passes
             wake_bookkeeper!(workspace)
             while items.idle <= asked && !items.closed && time() < deadline
                 wait(items.published)
@@ -302,7 +329,7 @@ bookkeeper applies each batch with [`apply!`](@ref), the batches found when the 
 those that come later alike. A failure of the source shows in the status of the workspace.
 
 Until its first complete batch, a source reports again the source items that `catalog.lmdb` saved.
-This task compares them with the file, on its own thread, and the bookkeeper gets only those that
+This task compares them with the file, on the default threads, and the bookkeeper gets only those that
 are new or changed; it only counts the others as reported. The bookkeeper applies the
 rest of a large batch in slices of at most `SLICE_NS`, so that between two slices it serves windows
 and scripts, as when a source with a million files opens.
@@ -390,12 +417,13 @@ function take_changes!(watch::SourceWatch, changes)
     upserts, unchanged, upserted, gone = changes.upserts, empty(changes.upserts), String[], String[]
     ## The removals come first, as when an id is both removed and upserted in one batch.
     watch.comparing && union!(watch.handed, changes.removals)
+    upserts, keys, found = watch.comparing ? compare_saved!(watch, upserts) : (upserts, Int32[], unchanged)
     ## A session that ended before the list of the source was complete left no fingerprint.
     watch.comparing && (watch.incomplete |= report(() -> catalog.fingerprint[opened.idkey] == 0, watch, false))
     isempty(changes.removals) || report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), changes.removals, false)), watch)
     if watch.comparing
-        upserts, found = compare_saved!(watch, upserts)
-        opened.gives_again || append!(unchanged, values(found))
+        keep!(watch, upserts, keys, found)
+        opened.gives_again || append!(unchanged, found)
     end
     store_source_items!(workspace, upserts, unchanged)
     ## The source items of the batch, 64 at a time until the slice ends.
@@ -423,40 +451,88 @@ function take_changes!(watch::SourceWatch, changes)
     report(() -> apply!(workspace, opened, SourceChanges(empty(upserts), String[], changes.complete); upserted, gone), watch)
 end
 
+# The source items that one task compares at a time with those that `catalog.lmdb` saved.
+const COMPARED = 4096
+
 # Compare the source items `upserts` with those that `catalog.lmdb` saved. A source item is
 # unchanged when the file gives it to this source, with the same fingerprint: its read keeps the
 # result that it has, and the bookkeeper never sees it. Return the other source items, and the
-# unchanged ones by their keys.
+# unchanged ones with their keys. The tasks of all default threads share the work, as each call of
+# `read` does: a source can report a million source items at once when the workspace opens.
 function compare_saved!(watch::SourceWatch, upserts::AbstractVector)
-    catalog, catalog_file, opened, handed = watch.workspace.catalog, watch.workspace.catalog_file, watch.opened, watch.handed
-    found = Dict{Int,eltype(upserts)}()
-    changed = transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
-        filter(upserts) do source_item
+    known = Vector{Int32}(undef, length(upserts))
+    parts = collect(Iterators.partition(eachindex(upserts), COMPARED))
+    taken = Threads.Atomic{Int}(0)
+    compare() = while (n = Threads.atomic_add!(taken, 1) + 1) <= length(parts)
+        compare_part!(known, watch, upserts, parts[n])
+    end
+    helpers = [Threads.@spawn(:default, compare()) for _ in 2:min(Threads.nthreads(:default), length(parts))]
+    try
+        compare()
+        foreach(wait, helpers)
+    catch error
+        ## The other tasks stop after their part.
+        taken[] = length(parts)
+        foreach(task -> wait(task; throw=false), helpers)
+        throw(error isa TaskFailedException ? error.task.result : error)
+    end
+    ## An id that the batch holds again after a change goes to the bookkeeper again.
+    changed, others = Int[], BitSet()
+    keys, unchanged = Int32[], empty(upserts)
+    for (i, k) in zip(eachindex(upserts), known)
+        if k > 0 && !(k in others)
+            push!(keys, k)
+            push!(unchanged, upserts[i])
+        else
+            k == 0 || push!(others, abs(k))
+            push!(changed, i)
+            push!(watch.handed, String(project_call(id, upserts[i])))
+        end
+    end
+    return upserts[changed], keys, unchanged
+end
+
+# Set `known[i]` for each `i` of `part` to the key of the source item `upserts[i]`: positive when
+# the source item is unchanged, negative when it changed, and 0 when the file does not have its id.
+function compare_part!(known::Vector{Int32}, watch::SourceWatch, upserts::AbstractVector, part)::Nothing
+    catalog_file, owner = watch.workspace.catalog_file, watch.opened.idkey.index
+    transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
+        for i in part
+            source_item = upserts[i]
             x = String(project_call(id, source_item))
-            k = x in handed ? Int32(0) : LMDB.get(txn, catalog_file.ids, x, Int32, Int32(0))
-            saved = k == 0 ? UInt128(0) : LMDB.get(txn, catalog_file.listed, Ref(UInt32(k)), UInt128, UInt128(0))
-            saved == listed_entry(opened.idkey.index, stable_hash(repr(project_call(fingerprint, source_item)))) || return (push!(handed, x); true)
-            found[k] = source_item
-            return false
+            k = LMDB.get(txn, catalog_file.ids, x, Int32, Int32(0))
+            same = k != 0 && !(x in watch.handed) &&
+                LMDB.get(txn, catalog_file.listed, Ref(UInt32(k)), UInt128, UInt128(0)) == listed_entry(owner, stable_hash(repr(project_call(fingerprint, source_item))))
+            known[i] = same ? k : -k
         end
     end
-    ## The bookkeeper may have given a source item to another source that reported its id in this
-    ## session, before the file has it: such a source item goes to the bookkeeper too, which shows
-    ## that two sources give one id.
-    moved = report(watch, Int[]) do
-        others = Int[]
-        for k in keys(found)
-            catalog.owner[IdKey(k)] == opened.idkey ? (push!(opened.reported, k); push!(opened.seen, k)) : push!(others, k)
+    return nothing
+end
+
+# Count the unchanged source items, with the keys `keys`, as reported. The bookkeeper may have given
+# one to another source that reported its id in this session, before the file has it: such a source
+# item joins `upserts`, as the bookkeeper shows that two sources give one id.
+function keep!(watch::SourceWatch, upserts::AbstractVector, keys::Vector{Int32}, unchanged::AbstractVector)::Nothing
+    catalog, opened, moved = watch.workspace.catalog, watch.opened, Int[]
+    parts = collect(Iterators.partition(eachindex(keys), COMPARED))
+    in_slices(watch, () -> length(parts)) do n
+        for i in parts[n]
+            k = keys[i]
+            ## An item whose page no task read yet has the owner that the file gives it.
+            if is_unread(catalog.owner, k) || catalog.owner[IdKey(k)] == opened.idkey
+                push!(opened.reported, k)
+                push!(opened.seen, k)
+            else
+                push!(moved, i)
+            end
         end
-        others
     end
-    for k in moved
-        source_item = pop!(found, k)
-        push!(changed, source_item)
-        push!(handed, String(project_call(id, source_item)))
-    end
-    union!(watch.kept, keys(found))
-    return changed, found
+    append!(upserts, unchanged[moved])
+    foreach(source_item -> push!(watch.handed, String(project_call(id, source_item))), unchanged[moved])
+    deleteat!(unchanged, moved)
+    deleteat!(keys, moved)
+    union!(watch.kept, keys)
+    return nothing
 end
 
 # Write each source item that the bookkeeper gets to the store of its type, where its read finds it
@@ -551,6 +627,8 @@ function watch_code(workspace::Workspace)::Task
                     if world != Base.get_world_counter()
                         world = Base.get_world_counter()
                         @lock CODE_CHANGED notify(CODE_CHANGED)
+                        ## The view types and the commands of the project can be others now.
+                        notify(workspace.views.event)
                     end
                 end
             catch error

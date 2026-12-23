@@ -22,7 +22,7 @@ its own. The design is in
 | --- | --- |
 | `web/src/main.ts` | The shell: the tiling layout, windows, and the commands that change them |
 | `web/src/layout.ts` | The layout as a value: a tree of splits |
-| `web/src/commands.ts` | Commands, key bindings and the command palette |
+| `web/src/commands.ts` | Commands, the keys that run them, and the command palette |
 | `web/src/picker.ts` | The picker: a list that filters as the user types |
 | `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
 | `web/src/renderer.ts` | The renderers of this client, one for each kind of view |
@@ -79,9 +79,10 @@ are Ctrl+Z and Ctrl+Shift+Z. The client keeps the changes in memory until it clo
 a REPL that undo brings back starts again, without its old output, since closing its last window
 stopped it.
 
-The layout is stored in the workspace, at the address `layout`, so the arrangement survives a
-restart and every client of the workspace shows the same one. Its value is a tree, or `null` for a
-screen without windows. A window is `{ id, view }`, where `view` is the id of the view it shows,
+The workspace stores the layout with the settings of this client, at the address
+`client/DataBrowserLive/layout`, so the arrangement survives a restart, and every DataBrowserLive
+connected to the workspace shows the same one. Another client keeps a layout of its own. The value
+of the layout is a tree, or `null` for a screen without windows. A window is `{ id, view }`, where `view` is the id of the view it shows,
 and the first window of a view has the id `w-<view>`. A *split* divides its area between two
 layouts: `second` is to the right of `first`, or below it, and `ratio` is the share of `first`.
 
@@ -97,7 +98,10 @@ layouts: `second` is to the right of `first`, or below it, and `ratio` is the sh
 
 A *command* is a named function. Keys, the command palette and the buttons of the shell all run
 commands by name. The command palette lists every command with its key, filters the list as you
-type, and runs the chosen command with Enter. Alt is the Option key on a Mac, and Cmd the Command key.
+type, and runs the chosen command with Enter. A project can add commands of its own, and you can
+change every key: see [Choose the keys](#choose-the-keys) and
+[Add a command](#add-a-command). The table gives the default keys. Alt is the Option key on a Mac,
+and Cmd the Command key.
 
 | Key | Command | What it does |
 | --- | --- | --- |
@@ -117,6 +121,7 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac, an
 | `Alt+T` | `terminal.new` | Open a new terminal in a window below the focused one |
 | `Alt+R` | `repl.new` | Open a new REPL of the workspace in a window below the focused one |
 | `Alt+C` | `metadata.columns` | Pick a column of the metadata table in the focused window, to hide it or show it again |
+| | `keys.change` | Choose the keys of a command |
 
 The arrow keys work in place of `H`, `J`, `K` and `L`.
 
@@ -184,8 +189,7 @@ click with Shift to select every row from the last one clicked, and click with C
 rows to the selection or remove one. Cmd-A or Ctrl-A selects every row of every table of the view,
 and Escape or a click beside the rows clears the selection. The view writes the selection
 once, when you release the mouse. A data view that follows the selection then shows the selected
-rows, and every window that shows the data of the item as a table tints them. In
-`examples/live.jl`, the views `data` and `part` show this.
+rows, and every window that shows the data of the item as a table tints them.
 
 A `SmartView` shows each value through a data view: as a table, an image, text, an HTML page or a
 list of fields. The button at the right of the title of an item shows which one, and a click on it
@@ -193,8 +197,69 @@ opens the list of the data views that can show the value. The choice then applie
 that type in the view, and "Automatic" takes it back. If a value cannot show in the chosen way, the
 view shows the error, and the button still changes the choice.
 
-The key bindings are the table `keys` in `src/commands.ts`, from a key to the name of a command,
-and the commands are the table `commands`.
+### Choose the keys
+
+Run "Change keys" from the command palette, pick a command, press the keys that should run it, and
+press Enter. The new keys take the place of the ones that the command had, and the panel lists the
+other commands that lose their keys. If you press several keys one after the other, they become a
+*chord*, a sequence of keys that runs one command, such as Ctrl+K and then G. If you press Enter
+without any other key, the command has no key any more.
+
+The workspace saves your keys in `databrowser.toml`, with the other settings of DataBrowserLive in
+this project. The file holds only what differs from the table above. For example, for a project
+named `wafers`:
+
+```toml
+[wafers.clients.DataBrowserLive.keys]
+"Alt+G" = "tag-good"           # Alt+G runs the command "tag-good" of the project
+"Ctrl+K Z" = "window.zoom"     # Ctrl+K, then Z, zooms the window
+"Alt+Z" = ""                   # Alt+Z runs nothing
+```
+
+You can also edit the file while the project is closed. While it is open, a script changes the keys,
+and the windows follow at once. The dictionary replaces the whole table of the file:
+
+```julia
+using DataBrowser: write!
+write!(workspace, "client/DataBrowserLive/keys", Dict("Alt+G" => "tag-good", "Alt+Z" => ""))
+```
+
+A key is written as its modifiers, `Ctrl`, `Alt`, `Cmd` and `Shift`, and then its place on a US
+keyboard, such as `G`, `5`, `F2`, `Left`, `Space` or `/`. `Mod` stands for Cmd on a Mac and for Ctrl
+on Linux and Windows, so one file works on all of them.
+
+While a chord waits for its next key, the status bar shows the keys pressed so far, and Escape or a
+click ends the chord. A key that starts a chord only starts it: with `Alt+Z R` in the table, Alt+Z
+alone runs nothing.
+
+A terminal takes every key without Alt or Cmd, and a text field every key without Alt. So a key that
+should also work there needs Alt.
+
+### Add a command
+
+A command of the project is a Julia function that gets the workspace and the view in the focused
+window. When that window shows a terminal or a REPL, the view is `nothing`. This command tags the
+items that are selected in the view:
+
+```julia
+using DataBrowser
+using DataBrowser: Tag, tag!, members, selection
+
+function tag_good(workspace, view)
+    tag!(workspace, Tag("good"))
+    tag!(workspace, members(selection(view)), "good")
+end
+register_command!(project, "tag-good"; title="Tag as good", run=tag_good)
+```
+
+The command palette then lists "Tag as good", and a key can run it by its name, `tag-good`. A project
+made with types gives its commands with a method of `DataBrowserAPI.commands`. If you edit the
+function while the project is open, the next press of the key runs the new code.
+
+The function runs in the Julia process of the workspace, and DataBrowserLive stays usable
+meanwhile. The status bar shows the title until the function returns, or the error if it fails; the
+Julia REPL also shows the stack trace. From Julia, `commands(workspace)` lists the commands of the
+project, and `run_command(workspace, "tag-good"; view)` runs one.
 
 ## Run
 
@@ -203,7 +268,7 @@ artifact that the workflow `.github/workflows/build.yml` builds for macOS on App
 Linux and for Windows, each time the version in `Project.toml` is raised. The example of the repository opens it:
 
 ```bash
-julia --project=examples --threads=auto examples/live.jl    # from the repository
+julia --project=examples --threads=auto examples/transistors/transistors.jl    # from the repository
 ```
 
 The artifact holds the desktop app in `bin` and the web client in `page`. To work on either, build
@@ -239,9 +304,9 @@ of Julia. When the desktop app has no display, as on a server, it opens no windo
 terminals alone.
 
 A window that shows a terminal starts from a snapshot of the screen and the scrollback, up to 16
-MiB, which the desktop app keeps, then reads the bytes that the process prints. In a terminal, the keys of the
-table above run their commands, and every other key goes to the process. So does Ctrl with a key
-and without Alt, as Ctrl+C and Ctrl+Z, also on Linux and Windows, where Ctrl+Z undoes elsewhere.
+MiB, which the desktop app keeps, then reads the bytes that the process prints. In a terminal, a key
+with Alt or Cmd runs its command, and every other key goes to the process. For example, Ctrl+Z goes
+to the process, also on Linux and Windows, where it is the key for undo in the other windows.
 Cmd+Delete deletes to the start of the line.
 
 Drag across a terminal or a REPL to select text, double-click to select a word, and triple-click to
@@ -276,18 +341,24 @@ From `lib/DataBrowserLive`:
 ```bash
 npm --prefix web test                             # the shell, the renderers and the mods
 node web/test/check-terminal.mjs pictures         # the terminal alone, with pictures in the folder `pictures`
+PICTURES=pictures node web/test/check-tree.mjs sort    # the steps of the tree whose name contains "sort", with a picture of each that fails
 julia --project=test -e 'using Pkg; Pkg.instantiate()'    # once
 julia --project=test test/runtests.jl                     # the desktop app; under xvfb-run on Linux without a display
 ```
 
 The checks start the Julia host `web/test/host.jl` on a temporary folder. `npm test` checks
 the types, then drives the web client in headless Chromium. `web/test/check-host.mjs` checks the shell, the
-tree, the table, the plot and the value, `web/test/check-mods.mjs` checks a mod of each form and how
+tree, the table, the plot and the value. Three checks press the keys and the mouse of each action, on the
+host `web/test/features.jl`: `web/test/check-windows.mjs` for the commands of the windows,
+`web/test/check-tree.mjs` for the tree, the metadata table and the status, and `web/test/check-data.mjs` for the
+data views, the plots, the plot editor and the REPL. A step that fails there does not stop the later ones.
+`web/test/check-mods.mjs` checks a mod of each form and how
 it loads again when its file changes, and `web/test/check-terminal.mjs` checks the terminal against
 the desktop app DataBrowserLive, which `web/test/desktop.mjs` starts without a window: typing, a new size,
 50 MB of output and a web client that loads again.
 The plots need the web viewer of WgpuMakie, which `sh scripts/build.sh` in the repository builds.
 The first run needs the browser of Playwright: `npx playwright install chromium`.
+The workflow `.github/workflows/test.yml` runs `npm test` on GitHub on each push.
 
 ## Mods
 

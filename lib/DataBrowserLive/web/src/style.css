@@ -205,6 +205,14 @@ db-window > .empty {
   color: var(--dim);
 }
 
+/* The page of an HTML mod fills its window. */
+iframe.mod {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
 /* An empty screen shows one button, which opens a first window. */
 db-tiling > .screen > .blank {
   position: absolute;
@@ -273,6 +281,21 @@ footer .work {
 }
 
 footer .work.failed {
+  color: light-dark(#d1343f, #f0616d);
+}
+
+/* What the keys do: the start of a chord, the command that runs, or why one failed. */
+footer .notice {
+  flex: 1;
+  align-self: center;
+  margin: 0 12px;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+footer .notice.failed {
   color: light-dark(#d1343f, #f0616d);
 }
 
@@ -376,6 +399,83 @@ db-picker li:not(.group):hover {
 
 db-picker li.current {
   background: var(--selected);
+}
+
+/* The panel that asks for the keys of a command. */
+db-picker .keys {
+  outline: none;
+}
+
+db-picker .keys header {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+db-picker .keys kbd {
+  display: inline-block;
+  min-width: 10px;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--background);
+  text-align: center;
+}
+
+db-picker .keys kbd + kbd {
+  margin-left: 3px;
+}
+
+/* The keys pressed so far, with a wider space between the steps of a chord. */
+db-picker .keys .pressed {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  height: 64px;
+  color: var(--dim);
+  font-size: 13px;
+}
+
+db-picker .keys .pressed kbd {
+  padding: 3px 8px;
+  color: var(--text);
+  font-size: 15px;
+}
+
+db-picker .keys ul {
+  padding: 0 12px 12px;
+  color: var(--dim);
+}
+
+db-picker .keys ul:empty {
+  display: none;
+}
+
+db-picker .keys li,
+db-picker .keys li:hover {
+  justify-content: center;
+  gap: 6px;
+  background: none;
+}
+
+db-picker .keys footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+}
+
+db-picker .keys footer button {
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+db-picker .keys footer button:hover {
+  background: var(--hover);
 }
 
 db-picker .detail {
@@ -518,6 +618,12 @@ db-status h3 {
   color: var(--dim);
   font-size: 11px;
   font-weight: 600;
+}
+
+db-status .status-failure {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 db-status .status-activity {

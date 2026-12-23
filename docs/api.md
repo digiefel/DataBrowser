@@ -53,6 +53,7 @@ DataBrowserAPI.AbstractProject
 DataBrowserAPI.sources
 DataBrowserAPI.project_name
 DataBrowserAPI.project_folder
+DataBrowserAPI.config
 ```
 
 #### Items
@@ -197,10 +198,11 @@ DataBrowserCore.untag!
 
 ### Project config
 
-`workspace.config` holds the settings of the project, which `databrowser.toml` keeps.
+A project gives its settings, and the workspace holds them at `workspace.config`, where the user
+changes them.
 
 ```@docs
-DataBrowserCore.ProjectConfig
+DataBrowserAPI.ProjectConfig
 ```
 
 ### Views
@@ -230,6 +232,16 @@ DataBrowserCore.ImageView
 DataBrowserCore.TextView
 DataBrowserCore.PageView
 DataBrowserCore.StructureView
+```
+
+### Commands
+
+A command is an action of the project that a user starts from a client, or a script by its name.
+
+```@docs
+DataBrowserAPI.Command
+DataBrowserAPI.commands
+DataBrowserCore.run_command
 ```
 
 ### The desktop application
@@ -263,6 +275,7 @@ DataBrowserRecipes.register_item!
 DataBrowserRecipes.register_collection!
 DataBrowserRecipes.register_csv!
 DataBrowserRecipes.register_plot!
+DataBrowserRecipes.register_command!
 ```
 
 ### Plots

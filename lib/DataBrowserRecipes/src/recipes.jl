@@ -44,16 +44,15 @@ end
 
 """
 A project made of registrations: the `read` and `process` methods of its type run the callbacks
-given to `register_item!` and `register_collection!`, and `plots` holds the plots of
-`register_plot!`, which DataBrowserPlots shows once it is loaded.
+given to `register_item!` and `register_collection!`, `plots` holds the plots of
+`register_plot!`, which DataBrowserPlots shows once it is loaded, and `commands` holds the commands
+of `register_command!`.
 
 `recipes` keeps the order of registration, in which `read` asks the `detect` callbacks: the first
 that accepts a source item wins.
 
-`folder` holds the saved data of the project, and `sources` the origins of its source items.
-
-`values` is the file of the `DuckDBStore` that keeps what `process` gives, so it stays available
-when the workspace opens again. What `read` gives is kept in the default store.
+`folder` holds the saved data of the project, `sources` the origins of its source items, and `config`
+the settings that it starts with.
 
 `Name` is the name of the project as a `Symbol`. The registrations define methods for
 `Project{Name}`, so projects with different names have methods of their own, while projects with
@@ -67,12 +66,15 @@ mutable struct Project{Name} <: AbstractProject
     recipes::Vector{ItemRecipe}
     collections::Vector{CollectionRecipe}
     plots::Vector{PlotRecipe}
-    values::String
+    commands::Vector{Command}
+    config::ProjectConfig
 end
 
-# What `process` gives is kept in the `DuckDBStore` of the project. What `read` gives, and every
-# other value, is kept in the default store.
-DataBrowserAPI.storage(project::Project, ::Type{<:RegisteredDataItem{<:Any,<:Processed}}) = DuckDBStore(project.values)
-DataBrowserAPI.storage(project::Project, ::Type{<:NamedCollection{<:Any,<:Processed}}) = DuckDBStore(project.values)
+# What `process` gives is kept in the `DuckDBStore` of the project, so it stays available when the
+# workspace opens again. What `read` gives, and every other value, is kept in the default store.
+DataBrowserAPI.storage(project::Project, ::Type{<:Union{RegisteredDataItem{<:Any,<:Processed},NamedCollection{<:Any,<:Processed}}}, folder) =
+    DuckDBStore(joinpath(folder, "$(project.name).values.duckdb"))
+DataBrowserAPI.config(project::Project) = project.config
+DataBrowserAPI.commands(project::Project)::Vector{Command} = copy(project.commands)
 # A tree groups the items by their collections.
 DataBrowserAPI.groupby(::Project, ::Type{<:NamedCollection}) = true

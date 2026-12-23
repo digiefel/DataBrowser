@@ -11,11 +11,11 @@ using TOML
 const ROOT = dirname(@__DIR__)
 const SHARED = ("Project.toml", ".github/workflows/test.yml")
 
-# The folder of each package of the workspace, of Grafico and of WgpuMakie, and the packages that its code
+# The folder of each package: DataBrowser itself, those of the workspace, Grafico and WgpuMakie, and the packages that its code
 # and its tests load.
 folders = Dict{String,String}()
 loads = Dict{String,Set{String}}()
-for folder in [TOML.parsefile(joinpath(ROOT, "Project.toml"))["workspace"]["projects"]; "lib/Grafico"; "lib/WgpuMakie"]
+for folder in ["."; TOML.parsefile(joinpath(ROOT, "Project.toml"))["workspace"]["projects"]; "lib/Grafico"; "lib/WgpuMakie"]
     project = TOML.parsefile(joinpath(ROOT, folder, "Project.toml"))
     name = get(project, "name", nothing)
     name === nothing && continue
@@ -29,7 +29,8 @@ changed = filter(!isempty, readlines(stdin))
 selected = if any(in(SHARED), changed)
     Set(keys(folders))
 else
-    Set(name for (name, folder) in folders if any(file -> startswith(file, folder * "/"), changed))
+    ## The code of DataBrowser itself is in the folders `src` and `test` of the repository.
+    Set(name for (name, folder) in folders if any(startswith(folder == "." ? r"(src|test)/.*\.jl$" : folder * "/"), changed))
 end
 # The packages that load a selected package, until no package is added.
 while true

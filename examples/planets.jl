@@ -20,11 +20,6 @@ using Grafico, Makie
 using Random: Xoshiro
 using Statistics: median
 
-# The views, the results and the files of the stars go to a temporary folder, so each run starts
-# in the same way.
-folder = mktempdir()
-Base.set_active_project(joinpath(folder, "Project.toml"))
-
 # The brightness of a star every 30 minutes, 1 on average: slow changes of the star, random noise,
 # and a planet that hides a part of the star for `duration` days in each orbit. The edge of a star
 # is darker than its middle, so the planet hides less light there.
@@ -37,7 +32,7 @@ function brightness(time, rng; period, radius, duration, start)
 end
 
 # The radius of a planet is a share of the radius of its star, so it hides `radius^2` of the light.
-stars = mkpath(joinpath(folder, "stars"))
+stars = mkpath(joinpath(mktempdir(), "stars"))
 rng = Xoshiro(7)
 time = 0:1/48:60
 for n in 1:12
@@ -67,8 +62,8 @@ function clarity(time, flat, period)
 end
 find_period(time, flat) = argmax(period -> clarity(time, flat, period), 1.2:0.002:10)
 
-project = define_project("Planets"; sources=[stars])
-project.values = joinpath(folder, "values.duckdb")
+# The project saves nothing, so each run starts in the same way.
+project = define_project("Planets"; sources=[stars], config=ProjectConfig(save=false))
 register_item!(project, :star; eager=true,
     detect=file -> endswith(file.filename, ".csv"),
     read=file -> (data=DataFrame(CSV.File(file.filepath)), metadata=(; star=first(splitext(file.filename)))),
@@ -89,7 +84,7 @@ register_item!(project, :star; eager=true,
     label=(data, metadata) -> metadata[:star],
 )
 
-workspace = open_workspace(project; cache=false)
+workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
 all_stars = sort(filter(x -> endswith(x, ".csv"), items(workspace)))
 
@@ -107,11 +102,11 @@ visualize!(workspace, GraficoView(over_time; items="view/tree/selection"); id="t
 visualize!(workspace, GraficoView(one_orbit; items="view/tree/selection"); id="orbit", replace=true, label="One orbit")
 visualize!(workspace, GraficoView(planets; items=item_address.(all_stars)); id="planets", replace=true, label="All planets")
 
-# How the windows of the application divide the screen. Each window has an id of its own, and
-# `ratio` is the share of the first part of a split.
+# How the windows of DataBrowserLive, the desktop client, divide the screen. Each window has an id
+# of its own, and `ratio` is the share of the first part of a split.
 window(view) = (; id="w-$view", view)
 split(direction, ratio, first, second) = (; split=direction, ratio, first, second)
-write!(workspace, "layout", split("right", 0.16, window("tree"),
+write!(workspace, "client/DataBrowserLive/layout", split("right", 0.16, window("tree"),
     split("down", 0.5, window("time"), split("right", 0.5, window("orbit"), window("planets")))))
 
 browser = open_browser(workspace)

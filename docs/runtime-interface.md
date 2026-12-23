@@ -97,12 +97,26 @@ The answers that wait take turns, one part each, so a small answer does not wait
 large one. In Julia, the package RuntimeTransport cuts answers into parts and puts them
 together again, and checks the token of each client, for the host and for the desktop app alike.
 
+A read can wait seconds for a computation, so the host starts each read and goes on to the next
+message. A read sees every write that the client sent before it, but two reads can get their answers
+in either order:
+
+```text
+    client                                               host
+    read 1: the output of a view that computes        ─▶
+    write 2: the item that the user clicked           ─▶
+                                                      ◀─ 2: {}
+    read 3: the status                                ─▶
+                                                      ◀─ 3: the status
+                                                      ◀─ 1: the output, once it is computed
+```
+
 | Message from the client | What the host does | Answer |
 | --- | --- | --- |
 | `subscribe` | follows the value at `address` for this client | `{revision}`, at once and at each new revision |
 | `unsubscribe` | stops following the value of the subscription `id` | none |
 | `read` | reads the part `part` of the value at `address` | the kind of the value and the part |
-| `write` | gives the output, the state, the layout or the selection at `address` the value `value` | `{}` once the host has the value, when the write has an `id`; none without one |
+| `write` | gives the output, the state, the selection or the setting of a client at `address` the value `value` | `{}` once the host has the value, when the write has an `id`; none without one |
 | `request` | does what `name` names to what `address` names, with `arguments` | `{result}` |
 
 A `subscribe`, `read` or `write` can also have a field `window`, the id of a window of the client
@@ -231,9 +245,10 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | --- | --- | --- |
 | `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address; `follows`, the same from the name of each input that follows a value to the id of the selection or item that it follows, or to the address of another value, such as the output of a view; and `selects`, the same from the name of each output that holds a selection to an object with its `id` and with `of`, what it holds: `items`, or `parts` of their data |
 | `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.MakieView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
-| `layout` | `text` | the layout as JSON text; a scalar null before the first write |
-| `config` | `text` | the settings of the project as JSON text, such as `{"cache_memory_limit":"1 GB","store_write_interval":"0.5 s"}`; a `write` takes the settings to change |
-| `status` | `text` | how far the workspace has got, as the JSON text of an object: `label`, the word of `workspace_status`; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
+| `commands` | `table` | one row for each command of the project, with the columns `name` and `title`; it gets a new revision when a method is defined in the host |
+| `client/<client name>/<setting>` | `text` | a setting of a client, as JSON text; a scalar null before the first write |
+| `config` | `text` | the settings of the project as JSON text, such as `{"save":true,"cache_memory_limit":"1 GB"}`; a `write` takes the settings to change |
+| `status` | `text` | how far the workspace has got, as the JSON text of an object: `level`, `label` and `detail` of `workspace_status`: when `level` is `error`, `label` says what failed, such as `Source Error`, and `detail` why; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
 | `errors` | `table` | one row for each computation that failed, ordered by `id`, the item that it gives or the source item that it reads; the other columns are `call`, `read`, `process` or `evaluate`; `summary`, the error: the second line of the message, after the line that names the call, as in `Failed to read a.csv from DirectorySource("data")`; and `message`, with the stack trace |
 | `timeline` | `table` | one row for each second of the last 10 minutes, oldest first: what the engine did in it. `time` is the end of the second, counted from the opening of the workspace; `reads` and `processes` count the reads and the calls of `process` that ended; `workers` is the number of workers that ran a job, on average; `bookkeeper` the seconds of work of the bookkeeper, and `pass` its longest pass; `gc` the seconds of the garbage collector; `queued`, `given` and `unwritten` the longest queues: computations ready to run, jobs at the workers, and results that wait for their stores; `gap` the longest time in which work remained and the items were not published. The other columns are described in `Timeline.jl` |
@@ -241,7 +256,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `failed` | `items` | one entry for each source item whose read failed, in the same form |
 | `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key`; `number`, whether its values are numbers; and `range`, whether Julia reads them from text and compares them, as numbers and dates |
-| a view, such as `view/metadata` | `view` | `view`, the view as `databrowser.toml` keeps it: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
+| a view, such as `view/metadata` | `view` | `view`, the view as saved in `databrowser.toml`: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
 | an input, such as `view/metadata/input/items` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the output of a view, such as `view/tree/output` | `output` | `output`, what the view shows, whose tables `tables` lists as for any reply. See [The output of a view](#The-output-of-a-view) |
 | an item, such as `item/a.csv` | `structure` | `data` and `metadata` of the latest version of the item |
@@ -288,7 +303,7 @@ an input of the view change, or any item for a view without inputs, and when a s
 
 ### Writing
 
-A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to `layout`. An empty label gives the view its default name again, such as `Plot`. A write to a file of the project, such as `file/plots/plot.jl`, saves the text as the file, and makes its folder when needed. The
+A `write` gives a new value, with a new revision, to an output, to a state, to the label of a view or to a setting of a client. An empty label gives the view its default name again, such as `Plot`. A write to a file of the project, such as `file/plots/plot.jl`, saves the text as the file, and makes its folder when needed. The
 host sends no reply, and the subscribers of the address get the new revision. `value` is any JSON
 value. A state takes it made into the type of its field in Julia, such as a range `[first, last]` for
 `range`, or the text of a SQL `ORDER BY` for the state `sort`, such as `"pulse DESC, label"`, and a SQL condition for the state `filter`, such as
@@ -309,9 +324,11 @@ shares or follows it (see [Selecting items](views.md#Selecting-items)). The colu
 Every output that shares the selection gets a new revision, and a read of it gives the selection in
 the same form. When a script selects something with `select!`, the outputs change in the same way.
 
-The address `layout` holds one value for the client, in which it keeps which windows it shows,
-and where. The host keeps this value as the client wrote it and returns it in a read as JSON
-text. DataBrowserLive writes a tree of splits there, which `lib/DataBrowserLive/README.md` describes.
+Each client keeps its settings at the addresses `client/<client name>/<setting>`, under a name that
+it chooses, and `databrowser.toml` has a section for each client. The host keeps a setting as the
+client wrote it and returns it in a read as JSON text. For example, DataBrowserLive keeps which windows
+it shows, and where, at `client/DataBrowserLive/layout`, as a tree of splits that
+`lib/DataBrowserLive/README.md` describes.
 
 `status`, `types`, `errors`, `inbox`, `failed`, `tags` and `metadata` get a new revision at each
 change of the workspace, and `timeline` each second.
@@ -418,6 +435,20 @@ and closes when that connection closes.
 | --- | --- | --- |
 | `window.open` | `window/` | opens a window on the page of the folder `folder`, or of the address `url`, with the title `title`, and runs the JavaScript `script` in the page before the page's own scripts; the result is the number of the window |
 | `window.close` | `window/` | closes the window numbered `window` |
+
+### Running a command of the project
+
+A command is a function of the project with a name, which `commands` lists. The request
+`command.run` at `commands` runs the command `name` on the view with the id `view`, or on no view
+when `view` is left out. The answer comes when the function returns, and holds no result. If the
+function fails, the answer is an error with its message. The host answers the other messages of the
+client meanwhile.
+
+```text
+    {"op":"request","id":6,"address":"commands",
+     "name":"command.run","arguments":{"name":"tag-good","view":"tree"}}  ─▶
+                                                      ◀─ 6: {"result":null}
+```
 
 ### Adding and removing views
 
@@ -536,11 +567,11 @@ The reply also holds the status of the window: `state`, `message`, `failed` and 
 | `state` | Meaning |
 | --- | --- |
 | `loading` | the host waits for the items, or draws the figure |
-| `no plot` | no plot takes the items, or there are no items to draw |
+| `no plot` | the window has no items, every item failed, or no plot draws them; `message` says why, and is empty for a window without items |
 | `failed` | the plot threw an error, and `message` is its first line |
 | `drawn` | the window has a figure |
 
-`failed` lists the items that failed, each as its label and the first line of its error. The list
+`failed` lists the items that failed, each as its label and one line that says why it failed. The list
 holds 100 items at most, and `failures` is the number of all the items that failed.
 
 `openViewer` in `web/viewer.js` of WgpuMakie is the viewer for a web page: it draws the messages

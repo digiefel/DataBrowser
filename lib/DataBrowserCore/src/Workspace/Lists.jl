@@ -30,8 +30,7 @@
 #                group in it
 # ```
 
-# A SQL string literal of `text`, and a SQL list of such literals for `IN`.
-sql_text(text::AbstractString)::String = "'" * replace(text, "'" => "''") * "'"
+# A SQL list of `texts` for `IN`.
 sql_list(texts)::String = isempty(texts) ? "(NULL)" : "(" * join(map(sql_text, collect(texts)), ", ") * ")"
 # The name of the temporary table `part` of the view `id`.
 view_table(id::AbstractString, part::AbstractString)::String = DataBrowserCache._quote_identifier("_view $id $part")
@@ -74,7 +73,7 @@ split_filter(run, "pulse > 2 AND NOT contains(label, 'old')")
 """
 function split_filter(run, filter::AbstractString)::FilterParts
     isempty(strip(filter)) && return FilterParts(filter, "true", "true", false, true)
-    text = only(run("SELECT CAST(json_serialize_sql(CAST(? AS VARCHAR)) AS VARCHAR) AS j", ("SELECT 1 WHERE (\n$filter\n)",)).j)
+    text = only(run("SELECT CAST(json_serialize_sql(CAST($(sql_text("SELECT 1 WHERE (\n$filter\n)")) AS VARCHAR)) AS VARCHAR) AS j").j)
     parsed = JSON.parse(text)
     parsed["error"] && throw(ArgumentError("The filter \"$filter\" is not a SQL condition: $(parsed["error_message"])"))
     node = parsed["statements"][1]["node"]
@@ -84,13 +83,15 @@ function split_filter(run, filter::AbstractString)::FilterParts
         isempty(chosen) && return "true"
         node["where_clause"] = length(chosen) == 1 ? only(chosen) :
             Dict("class" => "CONJUNCTION", "type" => "CONJUNCTION_AND", "alias" => "", "query_location" => 0, "children" => chosen)
-        statement = only(run("SELECT json_deserialize_sql(CAST(CAST(? AS VARCHAR) AS JSON)) AS s", (JSON.json(parsed),)).s)
+        statement = only(run("SELECT json_deserialize_sql(CAST(CAST($(sql_text(JSON.json(parsed))) AS VARCHAR) AS JSON)) AS s").s)
         found = "(" * chopprefix(statement, "SELECT 1 WHERE ") * ")"
         ## An item whose value the condition cannot compare, such as "n/a" with 2, does not meet it.
         ## DuckDB has no TRY around a subquery.
         return occursin("\"class\":\"SUBQUERY\"", text) ? found : "TRY$found"
     end
-    istrue(x) = x["class"] == "CONSTANT" && x["value"]["value"] === true
+    ## DuckDB 2 writes a constant of the condition as its text, and DuckDB 1.5 as its value.
+    istrue(x) = x["class"] == "CONSTANT" &&
+        (haskey(x, "literal") ? x["literal"]["kind"] == "BOOLEAN" && x["literal"]["text"] == "true" : x["value"]["value"] === true)
     hides(part) = part["type"] == "OPERATOR_NOT" || part["type"] == "COMPARE_DISTINCT_FROM" && istrue(part["right"])
     alone = all(==("tags"), (lowercase(m[1]) for m in eachmatch(r"\"table_name\":\"([^\"]+)\"", text)))
     return FilterParts(filter, sql(parts), sql(Base.filter(hides, parts)), !all(hides, parts), alone)

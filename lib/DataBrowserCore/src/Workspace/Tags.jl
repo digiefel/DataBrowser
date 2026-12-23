@@ -70,14 +70,14 @@ function tag_name(workspace::Workspace, tag::Union{Tag,AbstractString})::String
     return name
 end
 
-"""Apply `change` to a copy of the tags of a workspace, write it to `tags.txt` and share it."""
+"""Apply `change` to a copy of the tags of a workspace, write it to `tags.txt` when the workspace saves, and share it."""
 function change_tags!(change::Function, workspace::Workspace)::Nothing
     share!(workspace) do shared
         isempty(shared.tags_error) ||
             error("Tags cannot change until tags.txt is fixed: $(shared.tags_error)")
         state = deepcopy(shared.tags)
         change(state)
-        Tags.save(workspace.folder, project_name(workspace.project), state)
+        saves(workspace) && Tags.save(workspace.folder, project_name(workspace.project), state)
         (; tags=state)
     end
 end

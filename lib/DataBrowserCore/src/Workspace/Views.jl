@@ -5,14 +5,16 @@
 #
 # Each input, output and state of a view is a value with an *address*, a string that names it, and a
 # *revision*, a number that increases each time the value changes. The list of the views has the
-# address `views`, the address `layout` holds one value that a client writes to keep which
-# windows it shows, and where, and the address `status` holds the [`workspace_status`](@ref) of
-# the workspace. For a `MetadataTable` added under the id `metadata1`:
+# address `views`, and the address `status` holds the [`workspace_status`](@ref) of the workspace.
+# Besides, each client keeps settings of its own in the workspace, at the addresses
+# `client/<client name>/<setting>`. For example, the desktop client, DataBrowserLive, keeps its
+# *layout*, which windows it shows and where, at `client/DataBrowserLive/layout`. These are the
+# addresses of a workspace with one view, a `MetadataTable` added under the id `metadata1`:
 #
 # ```text
 #     address                         value                                   new revision
 #     views                           the views                               visualize!
-#     layout                          what a client wrote last                write!
+#     client/<client name>/<setting>  what the client wrote last              write!
 #     status                          how far the workspace has got           a read, a process, a batch
 #     view/metadata1/output          what the view shows                     its items, tags, its states
 #     view/metadata1/selection what is selected in the view            select!, write!
@@ -40,7 +42,7 @@
 #                              merges their data
 # ```
 #
-# The workspace keeps the views, the values written to them and their revisions in the file
+# The workspace saves the views and the values written to them in the file
 # `databrowser.toml`, so that a workspace that closes and opens again has the same views with the same
 # values; see [Keeping the views in a file](#Keeping-the-views-in-a-file).
 #
@@ -252,7 +254,7 @@ Internal. An address of a value of the view with the id `view`. `string` writes 
 
 | `part` | `name` | address | the value |
 |:---|:---|:---|:---|
-| `:view` | none | `view/tree` | the view as `databrowser.toml` keeps it |
+| `:view` | none | `view/tree` | the view as saved in `databrowser.toml` |
 | `:label` | none | `view/tree/label` | its label |
 | `:output` | none | `view/tree/output` | what `output(workspace, view)` gives |
 | `:output` | a field | `view/tree/selection` | an output field, such as the selection |
@@ -280,7 +282,7 @@ field_address(x::AbstractString, field::ViewField)::String = string(ViewAddress(
     view_address(address) -> Union{Nothing,ViewAddress}
 
 Internal. The [`ViewAddress`](@ref) that the text `address` writes, or `nothing` for an address of
-another kind, such as `layout`. Whether the view and its field exist is not checked.
+another kind, such as `status`. Whether the view and its field exist is not checked.
 """
 function view_address(address::AbstractString)::Union{Nothing,ViewAddress}
     words = split(address, '/')
@@ -295,13 +297,45 @@ function view_address(address::AbstractString)::Union{Nothing,ViewAddress}
     return words[3] in ("input", "state") ? ViewAddress(x, Symbol(words[3]), Symbol(words[4])) : nothing
 end
 
+"""
+    ClientSetting(client, name)
+
+Internal. The address of the setting `name` of the client `client`, `client/<client name>/<setting>`,
+in its parts. `string` writes the address, and [`client_setting`](@ref) reads one. For example,
+`ClientSetting("DataBrowserLive", "layout")` is `client/DataBrowserLive/layout`.
+"""
+struct ClientSetting
+    client::String
+    name::String
+end
+Base.string(x::ClientSetting) = "client/$(escape_word(x.client))/$(escape_word(x.name))"
+
+"""
+    client_setting(address) -> Union{Nothing,ClientSetting}
+
+Internal. The [`ClientSetting`](@ref) that the text `address` writes, or `nothing` for an address of
+another kind. A client can write any setting, so every such address exists.
+"""
+function client_setting(address::AbstractString)::Union{Nothing,ClientSetting}
+    words = split(address, '/')
+    (length(words) == 3 && words[1] == "client" && !isempty(words[2]) && !isempty(words[3])) || return nothing
+    return ClientSetting(unescape_word(words[2]), unescape_word(words[3]))
+end
+
+# The address of the setting of a client that `address` names, in its one form, or `nothing`.
+function setting_address(address::AbstractString)::Union{Nothing,String}
+    setting = client_setting(address)
+    return setting === nothing ? nothing : string(setting)
+end
+
 # The view and the name of the field at `address`, such as "view/metadata1/input/items" or
-# "view/tree/selection". The caller holds the lock of the views.
+# "view/tree/selection". A state can hold `nothing`, such as the state `plot` of a `GraficoView` whose plot
+# is in a file, until something writes it. The caller holds the lock of the views.
 function located(views::Views, address::AbstractString)
     found = view_address(address)
     view = found === nothing || found.name === Symbol("") ? nothing : get(views.views, found.view, nothing)
     field = view === nothing ? nothing : view_field(view, found.name)
-    field !== nothing && field.role === found.part && field.value !== nothing ||
+    field !== nothing && field.role === found.part && (field.role === :state || field.value !== nothing) ||
         error("The workspace has no value at the address '$address'")
     return view, found.name
 end
@@ -604,7 +638,7 @@ end
 
 Add the view that `stored` holds, with its label and the value of each of its outputs and states,
 under `id`, and return the view of the workspace. A selection that other views still use keeps
-what is selected now. `stored` is a view as `databrowser.toml` keeps it, which
+what is selected now. `stored` is a view as saved in `databrowser.toml`, which
 [`unvisualize!`](@ref) returns and a read of the address `view/<id>` gives. `id` and `replace` are
 as for a view of a type.
 
@@ -635,9 +669,10 @@ end
     unvisualize!(workspace, id) -> Dict{String,Any}
 
 Remove the view `id` from `workspace`, with the values of its outputs, its states and its label,
-also from `databrowser.toml`, and return the view as `databrowser.toml` kept it. The selection
+also from `databrowser.toml`, and return the view as it was saved in `databrowser.toml`. The selection
 of the view stays while another view shares or follows it, and otherwise leaves the workspace.
-Removing a view gives the address `views` a new revision.
+Removing a view gives the address `views` a new revision. A saved view that could not open, because
+its type is not defined, leaves `databrowser.toml` in the same way.
 
 ```julia
 visualize!(workspace, MakieView(); id="second")
@@ -647,6 +682,12 @@ visualize!(workspace, removed; id="second")    # back, with its values
 """
 function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any}
     views = workspace.views
+    ## A saved view that could not open has only its entry in the file.
+    entry = @lock views.lock begin
+        found = findfirst(lost -> lost.first == id, views.lost)
+        found === nothing ? nothing : (views.unsaved = true; popat!(views.lost, found).second)
+    end
+    entry === nothing || (notify(views.changed); return entry)
     removed = @lock views.lock begin
         view = get(views.views, id, nothing)
         view === nothing && error("The workspace has no view with the id '$id'")
@@ -679,7 +720,7 @@ views of a Julia type: `viewtypes` lists the type, and the request `view.add` ad
 A description of a type that the workspace has already replaces it. Each view of the type then
 takes the new states, and keeps the value of each state that the description before gave the same
 starting value, as when a script calls `visualize!` again with a changed view. A view that
-`databrowser.toml` keeps comes back when the description of its type arrives.
+is saved in `databrowser.toml` comes back when the description of its type arrives.
 """
 function describe_view!(workspace::Workspace, type::AbstractString, kind::Symbol, states::AbstractVector{<:Pair{Symbol}})::Nothing
     views, described = workspace.views, ClientView(String(type), kind, Pair{Symbol,Any}[states...])
@@ -744,9 +785,8 @@ followed_base(workspace::Workspace, base::AbstractString) =
 The revision of the value at `address`: a number that increases each time the value changes.
 
 - `views` counts the views added and removed, and the labels written.
-- `viewtypes` counts the methods defined in the Julia process, at the next change of the
-  workspace.
-- `layout`, `config`, an output, a state or a label counts its writes. An output that holds a selection
+- `viewtypes` and `commands` count the methods defined in the Julia process.
+- `config`, a setting of a client, an output, a state or a label counts its writes. An output that holds a selection
   counts the changes of the selection, whichever view or script makes them.
 - `status`, `types`, `errors`, `inbox`, `failed` and `grouptypes` count the changes
   of the workspace: a read, a `process` or a batch of source items.
@@ -765,7 +805,7 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     ## An address without a value throws here.
     is_item_address(base) && !haskey(workspace, item_id(base)) && error("The workspace has no item with the id '$(item_id(base))'")
     @lock views.lock begin
-        is_item_address(base) || base in FIXED_ADDRESSES ||
+        is_item_address(base) || base in FIXED_ADDRESSES || client_setting(base) !== nothing ||
             file_address(base) !== nothing || folder_address(base) !== nothing || viewed(views, base, :label) !== nothing || viewed(views, base, :output) !== nothing || viewed(views, base, :view) !== nothing || located(views, base)
         return get(views.revisions, base, 0)
     end
@@ -918,6 +958,19 @@ function tell!(views::Views, workspace::Workspace)::Nothing
     end
 end
 
+# Tell the subscribers of `status` that the workspace failed to open, until it closes. The other
+# addresses have no value then.
+function tell_status!(views::Views, workspace::Workspace)::Nothing
+    while !(@atomic views.closed)
+        @lock views.lock begin
+            views.revisions["status"] = generation(workspace)
+            call_subscribers!(views)
+        end
+        wait(views.event)
+    end
+    return nothing
+end
+
 # The items that changed since the last pass, with a version of the table `items` that shows the
 # changes: the items that `publish!` gave, and those whose tags changed.
 function changed_items!(told::Told, workspace::Workspace)
@@ -975,6 +1028,8 @@ function raise_revisions!(views::Views, workspace::Workspace, inputs, moved::Set
     end
     ## A view type that a package or a script defines is a new method of `kind`.
     views.revisions["viewtypes"] = Int(Base.get_world_counter()) + views.descriptions
+    ## A command that a project adds or edits comes with a new method too.
+    views.revisions["commands"] = Int(Base.get_world_counter())
     for (address, input, _) in inputs.declared
         input in moved && raise!(views, address)
     end
@@ -1256,7 +1311,7 @@ whether a later value is on its way.
 | an output that holds a selection | the ids of the selected items, or for parts of data, the indices for the id of each item, as [`write!`](@ref) takes them | `:array` or `:structure` |
 | any other output, or a state | what was written last, or `missing` for an output that was never written | the kind of that value |
 | `views` | the views of the workspace | `:views` |
-| `layout` | what was written last, as JSON text, or `missing` before the first write | `:text` |
+| `client/<client name>/<setting>` | a setting of a client: what was written last, as JSON text, or `missing` before the first write | `:text` |
 | `config` | the settings of the project (see [`ProjectConfig`](@ref)), as JSON text | `:text` |
 | `status` | the [`workspace_status`](@ref) of the workspace, with its workers and the bytes of its Julia heap and of its cache, as JSON text | `:text` |
 | `types` | one row for each type of value that a computation of the pipeline takes | `:table` |
@@ -1407,7 +1462,7 @@ of the list, of the length of the list.
 in which they were added: its `id`, its `kind`, and `inputs`, `outputs` and `state`, each a
 dictionary from the name of a field to its address; and `total`, the number of views.
 
-**A view.** The address `view/{view}` gives the view as `databrowser.toml` keeps it, with the
+**A view.** The address `view/{view}` gives the view as saved in `databrowser.toml`, with the
 kind `:view`: `view` is a dictionary with the view as it was declared under `"view"`, its label,
 and the value of each output and state that was written, under `"output"` and `"state"`.
 [`visualize!`](@ref) takes this dictionary to add the view again, or a copy of it. The address
@@ -1419,6 +1474,10 @@ to the workspace, with one row for each: `type`, its name with the modules that 
 `AbstractView`, in the loaded modules, that have a method of `kind` and that their keyword
 constructor makes with no arguments, sorted by kind. A read goes through the names of every loaded
 module, and the address gets a new revision when a method is defined.
+
+**The commands.** The table at `commands` has one row for each command of the project, with the
+columns `name` and `title`. [`run_command`](@ref) runs one of them. The address gets a new revision when
+a method is defined.
 
 `read` takes the time of the part that it returns, whatever the number of items and the size of
 the value, with these exceptions:
@@ -1443,6 +1502,8 @@ function read(workspace::Workspace, address::AbstractString; asked...)
     file === nothing || return read_file(workspace, file, revision(workspace, file); asked...)
     folder = folder_address(address)
     folder === nothing || return read_folder(workspace, folder, revision(workspace, folder); asked...)
+    setting = client_setting(address)
+    setting === nothing || return read_setting(workspace, setting; asked...)
     ## Until the bookkeeper has finished opening, the outputs of the views are not restored yet. The
     ## status never waits.
     address == "status" || published(workspace)
@@ -1463,14 +1524,14 @@ followed(_) = nothing
 # The addresses of the workspace that hold one value each, which a method of `read_address` reads:
 # `read_address(workspace, Val(:status); columns, asked...)` gives the reply to a read of
 # `status`, without `revision` and `working`.
-const FIXED_ADDRESSES = ("views", "viewtypes", "layout", "config", "status", "types", "errors", "timeline", "inbox", "failed",
+const FIXED_ADDRESSES = ("views", "viewtypes", "commands", "config", "status", "types", "errors", "timeline", "inbox", "failed",
     "tags", "grouptypes", "metadata")
 
 function read_address(workspace::Workspace, ::Val{:views}; range=nothing, columns=nothing, _...)
     views = workspace.views
     total, declared, from = @lock views.lock let declared = Pair{String,AbstractView}[x => views.views[x] for x in views.order]
         shown = declared[within(range, length(declared))]
-        length(declared), shown, [label_from(views, x) for (x, _) in shown]
+        length(declared), shown, Union{String,AbstractView}[label_from(views, x) for (x, _) in shown]
     end
     addresses(x, view, asked) = Dict{String,String}(String(field.name) => field_address(x, field)
         for field in view_fields(view) if field.role === asked && field.value !== nothing)
@@ -1509,9 +1570,12 @@ function read_address(workspace::Workspace, ::Val{:viewtypes}; range=nothing, co
     return part((; type=last.(types), kind=first.(types)); rows=range, columns)
 end
 
-function read_address(workspace::Workspace, ::Val{:layout}; columns=nothing, asked...)
-    value = @lock workspace.views.lock get(workspace.views.values, "layout", missing)
-    return part(value === missing ? missing : JSON.json(value); asked...)
+# The reply to a read of a setting of a client. The revision is read before the value, as `read` does.
+function read_setting(workspace::Workspace, setting::ClientSetting; columns=nothing, asked...)
+    address = string(setting)
+    at = revision(workspace, address)
+    value = @lock workspace.views.lock get(workspace.views.values, address, missing)
+    return merge(part(value === missing ? missing : JSON.json(value); asked...), (; revision=at, working=false))
 end
 
 read_address(workspace::Workspace, ::Val{:config}; columns=nothing, asked...) =
@@ -1520,11 +1584,11 @@ read_address(workspace::Workspace, ::Val{:config}; columns=nothing, asked...) =
 function read_address(workspace::Workspace, ::Val{:status}; columns=nothing, asked...)
     ## The errors are counted, not listed: the address `errors` lists them.
     version = @atomic workspace.items.version
-    _, label, _, busy, _ = activity(workspace, version.counts, !isempty(version.errors))
+    level, label, detail, busy, _ = activity(workspace, version.counts, !isempty(version.errors))
     completed, total, _ = work_counts(workspace)
     ## The counts of the source items found and read, of the items, and of the calls done and
     ## asked for; the workers, and those with a job now.
-    return part(JSON.json((; label, busy, finding=!sources_listed(workspace),
+    return part(JSON.json((; level, label, detail, busy, finding=!sources_listed(workspace),
         version.counts.sources, version.counts.read, version.counts.items, completed, total,
         errors=length(version.errors), workers=length(workspace.workers),
         working=count(worker -> (@atomic worker.started) != 0, workspace.workers), heap=Base.gc_live_bytes(),
@@ -1833,6 +1897,9 @@ function compute_output(workspace::Workspace, x::AbstractString, given::NamedTup
     catalog, value = workspace.catalog, Computation(view_output, OutputOf(x, view))
     while true
         c = onbookkeeper(workspace) do
+            ## The view can leave the workspace during the read. `keep_output!` forgets the outputs of such a
+            ## view, so two reads of it would forget each other's computation and ask again without end.
+            @lock views.lock haskey(views.views, x) || error("The workspace has no view '$x'")
             c = intern_evaluated!(workspace, value)
             keep_output!(workspace, String(x), c)
             ## An output computed before follows the latest revision of its address: when that
@@ -1894,9 +1961,9 @@ type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? Strin
 # ```
 #
 # The bookkeeper assigns these items, and a read of the output makes the written form from them
-# (see `output`). `catalog.lmdb` keeps them, as it keeps every item that a script assigns. A
-# workspace without that file, as with `cache=false`, keeps the written form in `databrowser.toml`, and makes
-# the items from it when it opens (see `restore_outputs!`).
+# (see `output`). `catalog.lmdb` keeps them, as it keeps every item that a script assigns. When
+# the workspace fails to write that file, it saves the written form in `databrowser.toml` instead, and
+# makes the items from it when it opens (see `restore_outputs!`).
 
 # The selection of each output of `view`, which has the id `x`: the name of the output, the id of
 # its selection, and `type`, what it selects.
@@ -2085,7 +2152,7 @@ function reselected!(workspace::Workspace, x::AbstractString)::Nothing
 end
 
 # Remove each selection that a removed view had, once no view uses it. The bookkeeper runs it. A
-# view whose type is not defined keeps its selections, as `databrowser.toml` keeps the view.
+# view whose type is not defined keeps its selections, as the view stays in `databrowser.toml`.
 function release_selections!(workspace::Workspace)::Nothing
     used, lost = @lock workspace.views.lock used_selections(workspace.views), first.(workspace.views.lost)
     for (x, value) in (@atomic workspace.catalog.assigned)
@@ -2099,7 +2166,7 @@ end
 """
     restore_outputs!(workspace)
 
-Make the selections that `databrowser.toml` keeps, as a workspace without `catalog.lmdb` keeps them. The
+Make the selections saved in `databrowser.toml`, as a workspace without `catalog.lmdb` keeps them. The
 workspace calls `restore_outputs!` once, when it opens. A selection that cannot be made is dropped
 with a warning.
 """
@@ -2221,15 +2288,20 @@ write!(workspace, "view/data/state/views/Matrix{Float64}", ImageView())
 write!(workspace, "view/data/state/views/Matrix{Float64}", nothing)
 ```
 
-    write!(workspace, "layout", value)
+    write!(workspace, "client/<client name>/<setting>", value)
 
-Make `value` the value at the address `layout`, where a client keeps which windows it shows, and
-where. `value` is any value that JSON can hold: dictionaries, vectors, strings and numbers. The
-workspace keeps it as it is, gives it revisions and subscribers as it does for an output, and
-[`read`](@ref read(::Workspace, ::AbstractString)) returns it as JSON text.
+Make `value` the setting `<setting>` of the client `<client name>`. A client chooses its name and the
+names of its settings, and `value` is any value that JSON can hold: dictionaries, vectors, strings and
+numbers. The workspace keeps the value as it is, gives it revisions and subscribers as it does for
+an output, and [`read`](@ref read(::Workspace, ::AbstractString)) returns it as JSON text. In
+`databrowser.toml`, each client has a section with its settings. TOML has no null, so the workspace
+leaves out each `nothing` when it saves a setting.
+
+For example, DataBrowserLive keeps its layout, which windows it shows and where, in the setting
+`layout`. This layout has one window, which shows one view:
 
 ```julia
-write!(workspace, "layout", Dict("split" => "row", "windows" => ["metadata1", "plot1"]))
+write!(workspace, "client/DataBrowserLive/layout", (; id="w-<view id>", view="<view id>"))
 ```
 
     write!(workspace, "config", settings)
@@ -2241,6 +2313,8 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     address == "config" && return foreach(((name, x),) -> setproperty!(workspace.config, Symbol(name), x), pairs(value))
     file = file_address(address)
     file === nothing || return write_file(workspace, file, value)
+    setting = client_setting(address)
+    setting === nothing || return write_setting!(workspace, setting, value)
     base, rest = split_address(address)
     isempty(rest) || return write_piece!(workspace, base, rest, value)
     views = workspace.views
@@ -2262,9 +2336,7 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     ## the write: a label can follow the states.
     stated = relabeled = nothing
     @lock views.lock begin
-        if address == "layout"
-            views.values[address] = value
-        elseif viewed(views, address, :label) !== nothing
+        if viewed(views, address, :label) !== nothing
             ## The label is part of the table `views`, which so has a new revision too.
             isempty(value) ? delete!(views.values, address) : (views.values[address] = String(value))
             raise!(views, "views")
@@ -2278,7 +2350,7 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
         end
         raise!(views, address)
         ## The view as a whole changes with each of its values.
-        address == "layout" || raise!(views, string(ViewAddress(view_address(address).view, :view)))
+        raise!(views, string(ViewAddress(view_address(address).view, :view)))
         views.unsaved = true
     end
     ## The table `views` holds the label, so a changed label gives it a new revision.
@@ -2287,6 +2359,18 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
         view_label(before, x) == view_label(after, x) || @lock views.lock raise!(views, "views")
     end
     stated === nothing || stated!(workspace, view_address(address).view, stated)
+    notify(views.event)
+    notify(views.changed)
+    return nothing
+end
+
+function write_setting!(workspace::Workspace, setting::ClientSetting, value)::Nothing
+    views, address = workspace.views, string(setting)
+    @lock views.lock begin
+        views.values[address] = value
+        raise!(views, address)
+        views.unsaved = true
+    end
     notify(views.event)
     notify(views.changed)
     return nothing
@@ -2314,7 +2398,7 @@ end
 with_piece(x, rest::Vector{String}, _) = error("A write to a piece of a value takes a key of a dictionary, and a value of the type $(typeof(x)) has none")
 
 # Follow a change of the config of the project: the cache takes its new limit at once, the clients
-# read the settings again, and `databrowser.toml` keeps them.
+# read the settings again, and the workspace saves them in `databrowser.toml`.
 function apply_config!(workspace::Workspace)::Nothing
     views = workspace.views
     @atomic workspace.cache_limit = byte_count(workspace.config.cache_memory_limit)
@@ -2330,6 +2414,8 @@ function apply_config!(workspace::Workspace)::Nothing
     notify(views.event)
     notify(views.changed)
     wake_bookkeeper!(workspace)
+    ## A change of `save` moves the saved data to another folder.
+    workspace.config.save == saves(workspace) || modify_workspace!(workspace)
     return nothing
 end
 
@@ -2385,45 +2471,38 @@ stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 #
 # The views live in `databrowser.toml`, the file of the settings of the workspace, in the folder of
 # the workspace, next to `tags.txt`. The file has one table for each project, by its name. That
-# table keeps the ids of the views in their order, the layout as JSON text, the config of
-# the project (see `Config.jl`), and one table for each view: its
-# label, when it has one, the view as it was declared, with the name of its type and of the type of each input, then the value
-# written last to each output and each state, and the revision of each address. A value that was
-# never written has no key. For a project named `wafers`:
+# table holds the ids of the views in their order, the settings of the project that differ from those
+# that its code gives (see `Config.jl`), one table for each client with its settings, at
+# `[<project name>.clients.<client name>]`, and one table for each view. The table of a view holds its
+# label, when it has one, and the view as it was declared, with the name of its type and the fields
+# that differ from the defaults of the type. It also holds the value written last to
+# each output, and to each state whose value differs from the declared one. A value that was never
+# written has no key, and neither does a field that holds `nothing`, since TOML has no null. For
+# example, for a project named `wafers`, with one view that DataBrowserLive shows in one window:
 #
 # ```toml
 # [wafers]
 # order = ["metadata1"]
 #
-# layout = '{"split":"row","windows":["metadata1"]}'
-#
 # [wafers.config]
 # cache_memory_limit = "2 GB"
 #
-# [wafers.revisions]
-# layout = 1
-# views = 1
+# [wafers.clients.DataBrowserLive.layout]
+# id = "w-metadata1"
+# view = "metadata1"
 #
 # [wafers.views.metadata1]
 # label = "Wafers"
 #
 # [wafers.views.metadata1.view]
 # type = "DataBrowserCore.Workspace.MetadataTable"
-# first = 1
-# count = 100
-# selection = {id = "", start = ""}
+# columns = ["thickness", "date"]
 #
 # [wafers.views.metadata1.output]        # without a catalog, which otherwise keeps the selection
 # selection = ["w1"]
 #
 # [wafers.views.metadata1.state]
-# first = 12
-#
-# [wafers.views.metadata1.revisions]
-# label = 1
-# view = 5
-# output = {selection = 1}
-# state = {first = 2}
+# range = [11, 110]
 # ```
 #
 # A workspace reads the file when it opens. `visualize!` and `write!` only mark the views as
@@ -2433,7 +2512,7 @@ stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 #
 # TODO: a value comes back from the file as TOML gives it: a state as the type of its field, and an
 # output as lists, tables, strings and numbers. Give each output a type.
-# TODO: TOML has no null: an output keeps a list without the `nothing` that it held.
+# TODO: TOML has no null: an output and a setting of a client keep a list without the `nothing` that it held.
 
 const SETTINGS_FILENAME = "databrowser.toml"
 
@@ -2459,12 +2538,12 @@ qualified(x)::String = join((fullname(parentmodule(x))..., nameof(x)), '.')
 """
     stored(value)
 
-`value` as `databrowser.toml` keeps it, made from what `StructUtils.lower` gives: numbers and
+`value` as saved in `databrowser.toml`, made from what `StructUtils.lower` gives: numbers and
 strings as they are, a symbol as its text, a function as its name, a list element by element, a
 pair as a list of its two values, and a dictionary as a table. Any other value is a table of its
 fields with the name of its type under `type`, such as "DataBrowserAPI.FixedItems", so that the workspace
 finds the type again when it opens. A field, a key or an element that `stored` gives as `nothing` is
-left out, so a type whose values the file keeps nowhere defines `stored` to give `nothing`:
+left out, so a type whose values are never saved in the file defines `stored` to give `nothing`:
 
 ```julia
 DataBrowserCore.Workspace.stored(::MyPlot) = nothing
@@ -2542,12 +2621,8 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
         @warn "The setting '$name' of $whose is left out: the type $T has no such field"
         views.unsaved = true
     end
-    for field in fields
-        ## The file leaves out a field that holds `nothing`.
-        (haskey(declared, String(field.name)) || Nothing <: field.type) && continue
-        @warn "The setting '$(field.name)' of $whose takes its default: it is not given"
-        views.unsaved = true
-    end
+    ## The file leaves out a field that can hold `nothing` when it holds `nothing`, and any other
+    ## field when it holds its default.
     view = with_fields(defaults, [haskey(declared, String(field.name)) ? setting(field.name, field.type, declared[String(field.name)], field.value) :
         Nothing <: field.type ? nothing : field.value for field in fields])
     ## Each state takes the type of its field again, and the value of its field when it was never
@@ -2579,9 +2654,12 @@ function restored_described(views::Views, entry::AbstractDict, type::AbstractStr
     return view, values
 end
 
-# The views of `project` in the `databrowser.toml` of `folder`, with their values and revisions.
-# A view whose type is not defined, such as one of a package that is not loaded yet, is not shown:
-# the file keeps it as it is until a view with its id replaces it.
+# The views of `project` in the `databrowser.toml` of `folder`, with their values. Their revisions
+# start again from 0: a client of the earlier session saw them, and the clients of this one read each
+# address at its first revision.
+# A view whose type is not defined, such as one of a package that is not loaded yet, does not open:
+# its entry stays in the file until a view with its id replaces it, or until `unvisualize!` removes
+# it. A client describes the types of its mods after it connects, and their views open then.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
@@ -2589,26 +2667,22 @@ function Views(project::AbstractProject, folder::String)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing && return views
-    haskey(table, "layout") && (views.values["layout"] = JSON.parse(table["layout"]))
-    merge!(views.revisions, get(table, "revisions", Dict{String,Int}()))
+    for (client, written) in get(table, "clients", Dict()), (name, value) in written
+        views.values[string(ClientSetting(client, name))] = value
+    end
     for x in get(table, "order", String[])
         entry = get(get(table, "views", Dict()), x, Dict{String,Any}())
         found = restored(views, entry, "the view '$x' of $path")
         if found === nothing
-            @warn "The view '$x' of $path is not shown, and the file keeps it: its type $(repr(get(get(entry, "view", Dict()), "type", nothing))) is not a view type of the loaded code"
+            declared = get(entry, "view", Dict())
+            haskey(declared, "described") ||
+                @warn "Could not open the saved view '$x': its type, $(get(declared, "type", "which $path does not name")), is not defined. If a package defines it, load that package before you open the workspace. If you no longer need the view, remove it with `unvisualize!(workspace, \"$x\")`."
             push!(views.lost, x => entry)
             continue
         end
         view, values = found
         for ((part, name), value) in values
             views.values[string(ViewAddress(x, part, name))] = value
-        end
-        for (part, revisions) in get(entry, "revisions", Dict())
-            ## The view and its label have one revision; an output and a state have one for each field.
-            part in ("view", "label") && (views.revisions[string(ViewAddress(x, Symbol(part)))] = revisions; continue)
-            for (name, revision) in revisions
-                views.revisions[string(ViewAddress(x, Symbol(part), Symbol(name)))] = revision
-            end
         end
         views.views[x] = view
         push!(views.order, x)
@@ -2618,32 +2692,38 @@ function Views(project::AbstractProject, folder::String)
     return views
 end
 
-# The view `x` as `databrowser.toml` keeps it: a table with the view as it was declared under
-# `view`, its label, the value written last to each output and each state under `output` and
-# `state`, and the revision of each address under `revisions`. A value that was never written has
-# no key. Without `selections`, the view has no values of its selections. The caller holds the
-# lock of the views.
+# The view `x` as saved in `databrowser.toml`: a table with the view as it was declared under
+# `view`, without the fields that hold the defaults of its type, its label, and the value written
+# last to each output, and to each state whose value differs from the declared one, under `output`
+# and `state`. A value that was never written has no key. Without `selections`, the view has no
+# values of its selections. The caller holds the lock of the views.
 function stored(workspace::Workspace, x::AbstractString; selections::Bool=true)::Dict{String,Any}
     views = workspace.views
     view = views.views[x]
-    entry = Dict{String,Any}("view" => stored(view), "revisions" => Dict{String,Any}())
-    whole, label = string(ViewAddress(x, :view)), string(ViewAddress(x, :label))
+    declared = stored(view)
+    ## The file leaves out a field that holds the default of its type. A field that can hold
+    ## `nothing` stays, since the file leaves it out when it holds `nothing`, and a view of a type
+    ## without a constructor that takes no arguments keeps every field.
+    T = typeof(view) <: OnItems ? typeof(view.view) : typeof(view)
+    defaults = hasmethod(T, Tuple{}) ? stored(as_view(T())) : Dict{String,Any}()
+    nullable(name) = any(S -> hasfield(S, Symbol(name)) && Nothing <: fieldtype(S, Symbol(name)), (typeof(view), T))
+    entry = Dict{String,Any}("view" => filter(((name, value),) -> name == "type" || nullable(name) || get(defaults, name, nothing) != value, declared))
+    label = string(ViewAddress(x, :label))
     haskey(views.values, label) && (entry["label"] = views.values[label])
-    haskey(views.revisions, whole) && (entry["revisions"]["view"] = views.revisions[whole])
-    haskey(views.revisions, label) && (entry["revisions"]["label"] = views.revisions[label])
     for field in view_fields(view)
         part, address = String(field.role), field_address(x, field)
-        haskey(views.revisions, address) && (get!(Dict{String,Any}, entry["revisions"], part)[String(field.name)] = views.revisions[address])
         field.type <: SelectionOutput && !selections && continue
         saved = stored(address_value(workspace, address))
-        saved === nothing || saved === missing || (get!(Dict{String,Any}, entry, part)[String(field.name)] = saved)
+        (saved === nothing || saved === missing || field.role === :state && saved == stored(field.value)) && continue
+        get!(Dict{String,Any}, entry, part)[String(field.name)] = saved
     end
     return entry
 end
 
-# Write the views of `workspace`, their values and their revisions to `databrowser.toml`, when one
-# of them changed since the last write. The tables of the other projects in the file stay.
+# Write the views of `workspace` and their values to `databrowser.toml`, when one of them changed
+# since the last write and the workspace saves. The tables of the other projects in the file stay.
 function save(views::Views, workspace::Workspace)::Nothing
+    saves(workspace) || return nothing
     table = @lock views.lock begin
         views.unsaved || return nothing
         views.unsaved = false
@@ -2652,10 +2732,18 @@ function save(views::Views, workspace::Workspace)::Nothing
         for x in views.order
             entries[x] = stored(workspace, x; selections=workspace.catalog_file === nothing)
         end
-        table = Dict{String,Any}("order" => [views.order; first.(views.lost)], "views" => entries,
-            "revisions" => Dict{String,Any}(address => views.revisions[address] for address in ("views", "layout", "config") if haskey(views.revisions, address)))
-        haskey(views.values, "layout") && (table["layout"] = JSON.json(views.values["layout"]))
-        table["config"] = settings(workspace.config)
+        table = Dict{String,Any}("order" => [views.order; first.(views.lost)], "views" => entries)
+        clients = Dict{String,Any}()
+        for (address, value) in views.values
+            setting = client_setting(address)
+            ## A setting of `nothing`, such as the layout after the last window closed, has no key.
+            (setting === nothing || value === nothing) && continue
+            get!(Dict{String,Any}, clients, setting.client)[setting.name] = stored(value)
+        end
+        isempty(clients) || (table["clients"] = clients)
+        given = settings(project_call(DataBrowserAPI.config, workspace.project))
+        changed = filter(((name, value),) -> value != given[name], settings(workspace.config))
+        isempty(changed) || (table["config"] = changed)
         table
     end
     path = joinpath(workspace.folder, SETTINGS_FILENAME)

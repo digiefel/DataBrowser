@@ -23,7 +23,7 @@ Base.read(store::NativeItemStore{T}, ::Type{T}, keys::AbstractVector) where {T} 
 Base.delete!(store::NativeItemStore{T}, ::Type{T}, key::Integer) where {T} = delete!(store.values, T, key)
 DataBrowserAPI.stored_size(store::NativeItemStore{T}, ::Type{T}, key::Integer) where {T} =
     DataBrowserAPI.stored_size(store.values, T, key)
-function DataBrowserAPI.storage(project::ComputationProject, ::Type{T}) where {T}
+function DataBrowserAPI.storage(project::ComputationProject, ::Type{T}, _) where {T}
     push!(project.store_types, T)
     return NativeItemStore{T}(MemoryCache())
 end
@@ -66,9 +66,9 @@ end
 DataBrowserAPI.eager(::UncachedComputationProject, ::DataBrowserAPI.AbstractDataItem) = true
 DataBrowserAPI.project_name(::UncachedComputationProject) = "uncached-computation-graph"
 DataBrowserAPI.sources(::UncachedComputationProject) = [ComputationSource()]
-DataBrowserAPI.storage(::UncachedComputationProject, ::Type{<:ComputationItem}) = nothing
-DataBrowserAPI.storage(project::UncachedComputationProject, ::Type{T}) where {T} =
-    storage(project.project, T)
+DataBrowserAPI.storage(::UncachedComputationProject, ::Type{<:ComputationItem}, _) = nothing
+DataBrowserAPI.storage(project::UncachedComputationProject, ::Type{T}, folder) where {T} =
+    storage(project.project, T, folder)
 DataBrowserAPI.read(project::UncachedComputationProject, source::ComputationSource, file::ComputationFile) =
     read(project.project, source, file)
 DataBrowserAPI.process(project::UncachedComputationProject, value::ComputationItem{:read}) =
@@ -89,7 +89,7 @@ DataBrowserAPI.id(::PolicySource) = "policy-source"
 DataBrowserAPI.label(::PolicySource) = "policy-source"
 DataBrowserAPI.watch_source(source::PolicySource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges((source.scans[] += 1; [ComputationFile()]); complete=true))
 Base.read(::PolicySource, ids::Vector{String}) = read(ComputationSource(), ids)
-DataBrowserAPI.storage(project::PolicyProject, ::Type{<:ComputationItem}) = project.retain[] ? MemoryCache() : nothing
+DataBrowserAPI.storage(project::PolicyProject, ::Type{<:ComputationItem}, _) = project.retain[] ? MemoryCache() : nothing
 DataBrowserAPI.read(project::PolicyProject, ::PolicySource, file::ComputationFile) =
     read(project.project, ComputationSource(), file)
 DataBrowserAPI.process(project::PolicyProject, value::ComputationItem{:read}) = process(project.project, value)
@@ -144,7 +144,7 @@ DataBrowserAPI.sources(::KeptProject) = [ComputationSource()]
 DataBrowserAPI.read(::KeptProject, source::ComputationSource, file::ComputationFile) =
     read(ComputationProject(), source, file)
 DataBrowserAPI.process(::KeptProject, value::ComputationItem{:read}) = process(ComputationProject(), value)
-DataBrowserAPI.storage(project::KeptProject, ::Type) = DuckDBStore(project.values)
+DataBrowserAPI.storage(project::KeptProject, ::Type, _) = DuckDBStore(project.values)
 const KEPT_CALLS = Threads.Atomic{Int}(0)
 kept_total(value) = (Threads.atomic_add!(KEPT_CALLS, 1); sum(data(value).signal))
 
@@ -157,7 +157,7 @@ DataBrowserAPI.project_name(project::SharingProject) = project.name
 DataBrowserAPI.sources(::SharingProject) = [ComputationSource()]
 DataBrowserAPI.read(project::SharingProject, ::ComputationSource, ::ComputationFile) =
     ComputationItem("sample", (signal=[length(project.name)],), Dict{Symbol,Any}())
-DataBrowserAPI.storage(project::SharingProject, ::Type) = DuckDBStore(project.values)
+DataBrowserAPI.storage(project::SharingProject, ::Type, _) = DuckDBStore(project.values)
 
 const EQUAL_INPUTS = Threads.Atomic{Int}(0)
 const EQUAL_READERS = Threads.Atomic{Int}(0)
@@ -183,7 +183,7 @@ DataBrowserAPI.read(::RefusingProject, source::ComputationSource, file::Computat
     read(ComputationProject(), source, file)
 DataBrowserAPI.process(::RefusingProject, value::ComputationItem{:read}) = process(ComputationProject(), value)
 # The store refuses the results of `process`: the item of the read stays, and its processed value fails.
-DataBrowserAPI.storage(project::RefusingProject, ::Type{ComputationItem{:processed}}) = project.store
+DataBrowserAPI.storage(project::RefusingProject, ::Type{ComputationItem{:processed}}, _) = project.store
 
 # A store that saves each value in 1 ms, much more slowly than the source items are read.
 struct SlowStore <: AbstractStore
@@ -223,11 +223,16 @@ function DataBrowserAPI.read(project::SlowStoreProject, ::ManyFiles, file::ManyF
     Threads.atomic_max!(project.ahead, read - project.store.written[])
     return ComputationItem("f$(file.n)", (signal=[file.n],), Dict{Symbol,Any}())
 end
-DataBrowserAPI.storage(project::SlowStoreProject, ::Type) = project.store
+DataBrowserAPI.storage(project::SlowStoreProject, ::Type, _) = project.store
 
 # A workspace keeps its catalog and its settings in the folder of the active environment. A test
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
+# The projects of these tests save only in a folder that a test made for them.
+DataBrowserAPI.config(::Union{
+        ComputationProject, UncachedComputationProject, PolicyProject, VectorValueProject,
+        ReplayProject, KeptProject, SharingProject, RefusingProject, SlowStoreProject}) =
+    ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 
 export ENVIRONMENT, CW, ComputationItem, ComputationProject, DataBrowserAPI, EQUAL_INPUTS, EQUAL_READERS, KEPT_CALLS, KeptProject, MemoryCache, PolicyProject, PolicySource, RETURNED_B, RefusingProject, RefusingStore, ReplayProject, SharingProject, SlowStore, SlowStoreProject, UncachedComputationProject, scan!, VectorValueItem, VectorValueProject, code_calls, code_increment, data, equal_input, equal_reader, failing_fit, id, kept_total, made_a, made_b, metadata, process, used_b
 
@@ -249,7 +254,7 @@ end
     for cached in (true, false)
         counter = ComputationProject()
         project = cached ? counter : UncachedComputationProject(counter)
-        workspace = CW.open_workspace(project; cache=false)
+        workspace = CW.open_workspace(project)
         try
             CW.wait_workspace_idle!(workspace)
             step = computation(workspace, "sample")
@@ -317,7 +322,7 @@ end
 end
 
 @testitem "native vectors do not require a table payload encoding or reconstruction" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(VectorValueProject(); cache=false)
+    workspace = CW.open_workspace(VectorValueProject())
     try
         CW.wait_workspace_idle!(workspace)
         value = workspace["vector"]
@@ -331,7 +336,7 @@ end
 end
 
 @testitem "project and interactive work share traversable computations" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(ComputationProject(); cache=false)
+    workspace = CW.open_workspace(ComputationProject())
     try
         CW.wait_workspace_idle!(workspace)
         processed = computation(workspace, "sample")
@@ -365,7 +370,7 @@ end
 end
 
 @testitem "execution information includes failures without replaying them" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(ComputationProject(); cache=false)
+    workspace = CW.open_workspace(ComputationProject())
     try
         CW.wait_workspace_idle!(workspace)
         value = Computation(error, "deliberate execution failure")
@@ -387,7 +392,7 @@ end
 
 @testitem "pipeline computations compose without replaying retained inputs" setup=[ComputationTests] begin
     project = ComputationProject()
-    workspace = CW.open_workspace(project; cache=false)
+    workspace = CW.open_workspace(project)
     try
         CW.wait_workspace_idle!(workspace)
         process_step = computation(workspace, "sample")
@@ -411,7 +416,7 @@ end
     mktempdir() do root
         path = joinpath(root, "signal.dat")
         write(path, "1 2")
-        workspace = CW.open_workspace(ReplayProject(root); cache=false)
+        workspace = CW.open_workspace(ReplayProject(root))
         try
             CW.wait_workspace_idle!(workspace)
             history = CW.calls(workspace, ["vector"])
@@ -433,7 +438,7 @@ end
 end
 
 @testitem "evaluating a new computation caches its result" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(ComputationProject(); cache=false)
+    workspace = CW.open_workspace(ComputationProject())
     try
         CW.wait_workspace_idle!(workspace)
         count = Ref(0)
@@ -451,7 +456,7 @@ end
 end
 
 @testitem "a computation whose function evaluates others does not hold its worker while it waits" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(ComputationProject(); cache=false)
+    workspace = CW.open_workspace(ComputationProject())
     try
         CW.wait_workspace_idle!(workspace)
         # A chain of computations, each of which waits for the next, is longer than the number of
@@ -469,11 +474,27 @@ end
     end
 end
 
+@testitem "the first call of a function leaves the interactive thread to the windows" setup=[ComputationTests] begin
+    using .ComputationTests: ComputationProject, CW
+    using DataBrowserCore
+
+    ## The threads that called the function, which takes long to compile at its first call.
+    const POOLS = Symbol[]
+    pool(value::Int) = (push!(POOLS, Threads.threadpool()); value)
+    workspace = CW.open_workspace(ComputationProject())
+    try
+        @test [evaluate(workspace, Computation(pool, n)) for n in 1:3] == [1, 2, 3]
+        @test first(POOLS) == :default
+    finally
+        CW.close_workspace!(workspace)
+    end
+end
+
 @testitem "a computation follows changes to its inputs" setup=[ComputationTests] begin
     mktempdir() do root
         path = joinpath(root, "signal.dat")
         write(path, "1 2")
-        workspace = CW.open_workspace(ReplayProject(root); cache=false)
+        workspace = CW.open_workspace(ReplayProject(root))
         try
             CW.wait_workspace_idle!(workspace)
             source = computation(workspace, "vector")
@@ -490,7 +511,7 @@ end
 end
 
 @testitem "a computation is computed again when its code changes, and only then" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(ComputationProject(); cache=false)
+    workspace = CW.open_workspace(ComputationProject())
     try
         CW.wait_workspace_idle!(workspace)
         value = Computation(code_increment, 4)
@@ -506,7 +527,7 @@ end
 end
 
 @testitem "a value that went through a store never changes" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(ComputationProject(); cache=false)
+    workspace = CW.open_workspace(ComputationProject())
     try
         CW.wait_workspace_idle!(workspace)
         a = Computation(made_a)

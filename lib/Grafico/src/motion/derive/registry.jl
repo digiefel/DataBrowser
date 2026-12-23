@@ -64,7 +64,7 @@ function _source_node(figure, declaration)
     isempty(candidates) && throw(ArgumentError(
         "The plot given to from must be displayed in the same Grafico figure. Refer to the displayed plot declaration."))
     length(candidates) == 1 || throw(ArgumentError(
-        "The plot given to from is displayed more than once. Refer to a specific completed chart or composed panel."))
+        "The plot given to from is displayed more than once. Refer to a specific completed chart or plot of a grid."))
     only(candidates)
 end
 
@@ -144,10 +144,6 @@ end
 
 _activate_compiled_state!(node, state) = nothing
 
-_current_plot(plot::ComposedFigure, cache = IdDict{Any,Any}()) = ComposedFigure([
-    position => _current_plot(child, cache) for (position, child) in plot.cells])
-_map_derivation_data(f, plot::ComposedFigure) = ComposedFigure([
-    position => _map_derivation_data(f, child) for (position, child) in plot.cells])
 
 _render_compiled_state!(node, state) = nothing
 function _render_compilation!(node)

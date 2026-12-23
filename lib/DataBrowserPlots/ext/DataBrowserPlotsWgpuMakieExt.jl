@@ -34,8 +34,8 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: subscribe, views, write!
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserCore.Workspace: CODE_CHANGED, current_view, item_address, items, label, revision, shows!
-using DataBrowserPlots: ItemPlot, MakieView, GraficoView, faithful_code, fitting, unused_plot_file
+using DataBrowserCore.Workspace: CODE_CHANGED, current_view, items, label, revision, saves, shows!
+using DataBrowserPlots: ItemPlot, MakieView, GraficoView, faithful_code, fitting, item_error, unused_plot_file
 using DataBrowserPlots.Grafico: graphic
 using WgpuMakie: Makie
 
@@ -75,6 +75,8 @@ mutable struct PlotWindow
     const wake::Base.Event
     @atomic closed::Bool
     screen::Union{Nothing,WgpuMakie.Screen}
+    # The input for the current figure that came before `screen` was set; see `accept_input!`.
+    const early_input::Vector{Vector{UInt8}}
     subscriptions::Vector{Any}
 
     # The fields below belong to the task of the window, and to `own!`, which holds `owning`.
@@ -97,7 +99,7 @@ mutable struct PlotWindow
 end
 function PlotWindow(id::String, view::String, size::Tuple{Int,Int}, tell)
     loading = (; state="loading", message="", failed=Tuple{String,String}[], failures=0)
-    return PlotWindow(id, view, rand(UInt32), size, Vector{UInt8}[], 0, 0, loading, 0, tell, Base.Event(true), false, nothing, [],
+    return PlotWindow(id, view, rand(UInt32), size, Vector{UInt8}[], 0, 0, loading, 0, tell, Base.Event(true), false, nothing, [], [],
         nothing, ReentrantLock(), nothing, false, nothing, size, "", nothing)
 end
 total(window::PlotWindow) = window.dropped + length(window.messages)
@@ -194,15 +196,33 @@ function DataBrowserCore.write!(target::ClientWindow, address::AbstractString, v
         confirm!(windows, window)
     end
     if current && haskey(value, "input")
-        ## A message of a viewer whose figure was closed has nothing to change.
-        screen = window.screen
-        screen === nothing || WgpuMakie.receive!(screen, Vector{UInt8}(value["input"]))
+        input = Vector{UInt8}(value["input"])
+        ## The client shows a figure from its first messages, while the task of the window still
+        ## prepares its axes and its editor, so the input waits for `accept_input!`. A client that has
+        ## confirmed no message of the figure still shows the one before it, which is closed.
+        screen = @lock windows.lock begin
+            window.screen === nothing && window.dropped > window.start && push!(window.early_input, input)
+            window.screen
+        end
+        screen === nothing || WgpuMakie.receive!(screen, input)
     end
     if haskey(value, "width")
         @lock windows.lock window.size = size_of(value["width"], value["height"])
         notify(window.wake)
     end
     return nothing
+end
+
+# Give the window its `screen`, whose figure is ready for the input of the client, after the input
+# that came while the window prepared the figure, such as a zoom of a plot that had just appeared.
+function accept_input!(windows::PlotWindows, window::PlotWindow, screen::WgpuMakie.Screen)
+    while true
+        input = @lock windows.lock begin
+            isempty(window.early_input) && (window.screen = screen; return)
+            popfirst!(window.early_input)
+        end
+        WgpuMakie.receive!(screen, input)
+    end
 end
 
 # Tell the figure of `window` how many of its messages the client has confirmed.
@@ -245,6 +265,8 @@ function open!(windows::PlotWindows, id::String, view::String, size::Tuple{Int,I
                 ## The latest world, so that the plot can be a function defined after the window opened.
                 Base.invokelatest(draw!, windows, window)
             catch error
+                ## The view can go away together with its window while the window draws it.
+                (@atomic window.closed) && break
                 @error "Failed to draw the plot window '$id'" exception = (error, catch_backtrace())
                 window.read_at = nothing
                 clear!(windows, window)
@@ -273,7 +295,7 @@ first_line(error) = String(first(split(sprint(showerror, error), '\n')))
 # Give the window a new status, and a new revision. `failed` holds the ids of the items that failed.
 function status!(windows::PlotWindows, window::PlotWindow, state::String; message="", failed=String[])
     workspace = windows.workspace
-    explain(x) = (label(workspace, x), String(first(split(read(workspace, item_address(x) * "/data").message, '\n'))))
+    explain(x) = (label(workspace, x), item_error(workspace, x))
     status = (; state, message, failed=Tuple{String,String}[explain(x) for x in first(failed, 100)], failures=length(failed))
     status == window.status && return
     @lock windows.lock window.status = status
@@ -286,6 +308,7 @@ function clear!(windows::PlotWindows, window::PlotWindow)
         screen, window.screen = window.screen, nothing
         window.start = window.dropped = total(window)
         empty!(window.messages)
+        empty!(window.early_input)
         screen
     end
     screen === nothing || close(screen)
@@ -302,14 +325,16 @@ function stamp(workspace, window::PlotWindow)::Tuple{Int,UInt,String}
     plot, labels = window.plot, String[]
     viewed isa MakieView && ((; plot, labels) = fitting(workspace, items(workspace, viewed.items), viewed.plot))
     return (revision(workspace, "view/$(window.view)/output"), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text),
-        join([code_revision(functions(plot)).hash; labels], '\n'))
+        join([drawing_code(plot); labels], '\n'))
 end
 
-# The functions that draw a plot, whose code the window follows.
+# The hash of the code of the functions that draw a plot, which the window follows. A plot made by
+# `@plot` has no such function and skips the hash: after each new method, as each edit in the plot
+# editor makes, `code_revision` reads the whole method table, which takes tens of milliseconds.
 # TODO: a plot made by `@plot` can hold functions too, such as one in its mapping; follow them without
-# hashing the data that the plot holds.
-functions(plot::ItemPlot) = Any[plot.setup, plot.draw]
-functions(plot) = Any[]
+# hashing the data that the plot holds, and without delaying each edit.
+drawing_code(plot::ItemPlot) = code_revision(Any[plot.setup, plot.draw]).hash
+drawing_code(plot) = ""
 
 # Make a change to the view or to the file of its plot, which the figure shows already, so that
 # the window does not read the view again for it. An edit in the plot editor makes its change on
@@ -347,6 +372,7 @@ function draw!(windows::PlotWindows, window::PlotWindow)
         viewed = current_view(workspace, view)
         @lock WgpuMakie.FIGURE_LOCK DataBrowserAPI.output(workspace, viewed)
     catch error
+        (@atomic window.closed) && return
         @error "Failed to draw the view '$view' in the plot window '$id'" exception = (error, catch_backtrace())
         window.read_at = at
         clear!(windows, window)
@@ -359,11 +385,11 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     shows!(workspace, place(window), [found.drawn; found.waiting])
     offer!(workspace, window, viewed, found.labels)
     clear!(windows, window)
-    found.figure === nothing && return status!(windows, window, isempty(found.waiting) ? "no plot" : "loading"; found.failed)
+    found.figure === nothing && return status!(windows, window, isempty(found.waiting) ? "no plot" : "loading"; found.message, found.failed)
     screen = display!(windows, window, found.figure)
     restore_limits!(workspace, window, found.figure)
     attach_editor!(workspace, window, screen, found)
-    @lock windows.lock window.screen = screen
+    accept_input!(windows, window, screen)
     ## The client can have confirmed messages before the window had its screen.
     confirm!(windows, window)
     status!(windows, window, "drawn"; found.failed)
@@ -434,11 +460,13 @@ function attach_editor!(workspace, window::PlotWindow, screen::WgpuMakie.Screen,
     source === nothing && return
     files = found.files
     Makie.on(source) do plot
-        code = faithful_code(plot)
+        ## A workspace that saves nothing writes no file either.
+        ## TODO: once `workspace.config.save` becomes `true`, save the plots that were edited before.
+        code = saves(workspace) ? faithful_code(plot) : nothing
         if code === nothing
             ## A file would give another plot to a second window or after a reopen, so the
             ## view keeps the plot in memory, in its state `plot`, as before its first edit.
-            @warn "The plot of view '$view' uses values that its code cannot show, such as a table made outside `@plot`: it is kept until the workspace closes, and not saved to a file"
+            saves(workspace) && @warn "The plot of view '$view' uses values that its code cannot show, such as a table made outside `@plot`: it is kept until the workspace closes, and not saved to a file"
             own!(workspace, window) do
                 write!(workspace, "view/$view/state/plot", plot)
                 isempty(files) || write!(workspace, "view/$view/state/file", "")

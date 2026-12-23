@@ -60,7 +60,40 @@ function API.read(::TemperatureProject, ::ScannedFolder, file::SourceFile)
     return FileReading(String(name), (value=[1.0],), Dict(:temperature => temperature))
 end
 
-export API, FileProject, TemperatureProject, items_of, reading_is, scan!
+# A source that fails: while it watches for changes, or already in its `label`, which stops the engine.
+struct FailingSource <: API.AbstractDataSource
+    call::Symbol
+end
+API.id(::FailingSource) = "device"
+API.label(source::FailingSource) = source.call === :label ? error("the device has no name") : "Device"
+API.watch_source(::FailingSource, on_change; cancel_token) = error("the device does not answer")
+
+struct FailingProject <: API.AbstractProject
+    source::FailingSource
+end
+API.sources(project::FailingProject) = [project.source]
+API.project_name(::FailingProject) = "failures"
+
+# The status that a client reads at the address `status`, once it tells of a failure.
+function failed_status(project)
+    ws = open_workspace(project)
+    revisions = Channel{Int}(Inf)
+    subscription = subscribe(revision -> put!(revisions, revision), ws, "status")
+    try
+        while true
+            take!(revisions)
+            status = DataBrowserCore.Workspace.JSON.parse(read(ws, "status").text)
+            status.level == "error" && return status
+        end
+    finally
+        close(subscription)
+        close_workspace!(ws)
+    end
+end
+
+API.config(::Union{FileProject, TemperatureProject, FailingProject}) = ProjectConfig(save=false)
+
+export API, FileProject, TemperatureProject, FailingProject, FailingSource, failed_status, items_of, reading_is, scan!
 
 end
 
@@ -70,7 +103,7 @@ end
         write(a, "a 4")
         write(b, "b 9")
         project = FileProject(root)
-        ws = open_workspace(project; cache=false)
+        ws = open_workspace(project)
         # Report the files as they are now, and wait until the workspace has done the work.
         changed() = (scan!(project.source); wait_workspace_idle!(ws; timeout=20))
         try
@@ -98,7 +131,6 @@ end
             @test isempty(workspace_status(ws).errors)
         finally
             close_workspace!(ws)
-            rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
         end
     end
 end
@@ -108,7 +140,7 @@ end
         path = joinpath(root, "sample.dat")
         write(path, "sample -1")
         project = FileProject(root)
-        ws = open_workspace(project; cache=false)
+        ws = open_workspace(project)
         changed() = (scan!(project.source); wait_workspace_idle!(ws; timeout=20))
         try
             wait_workspace_idle!(ws; timeout=20)
@@ -150,7 +182,7 @@ end
         write(a, "sample 4")
         write(b, "sample 9")
         project = FileProject(root)
-        ws = open_workspace(project; cache=false)
+        ws = open_workspace(project)
         try
             wait_workspace_idle!(ws; timeout=20)
             # The tree shows each file in place of the item in conflict.
@@ -178,7 +210,7 @@ end
         write(b, "b 5")
         write(c, "c 4.5")
         project = TemperatureProject(root)
-        ws = open_workspace(project; cache=false)
+        ws = open_workspace(project)
         changed() = (scan!(project.source); wait_workspace_idle!(ws; timeout=20))
         try
             wait_workspace_idle!(ws; timeout=20)
@@ -202,6 +234,29 @@ end
             @test query(ws, "SELECT id FROM items WHERE temperature = 4.5").id == ["c"]
         finally
             close_workspace!(ws)
+        end
+    end
+end
+
+@testitem "a client reads why a source, tags.txt or the engine failed" setup=[SourceUpdateTests] begin
+    status = failed_status(FailingProject(FailingSource(:watch_source)))
+    @test status.label == "Source Error"
+    @test status.detail == "Device: the device does not answer"
+
+    # The bookkeeper calls `label` itself, so its error stops the engine.
+    status = failed_status(FailingProject(FailingSource(:label)))
+    @test status.label == "Engine Error"
+    @test startswith(status.detail, "The workspace stopped.")
+
+    mktempdir() do root
+        tags = joinpath(dirname(Base.active_project()), "tags.txt")
+        write(tags, "not a section\n")
+        try
+            status = failed_status(FileProject(root))
+            @test status.label == "Tags Error"
+            @test occursin("tags.txt at line 1", status.detail)
+        finally
+            rm(tags)
         end
     end
 end

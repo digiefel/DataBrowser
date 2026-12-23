@@ -2,8 +2,9 @@
 DataBrowser and all its parts, for a project described with the functions of DataBrowserRecipes.
 `using DataBrowser` exports what such a project script calls:
 
-- `define_project`, `register_item!`, `register_collection!`, `register_csv!` and `register_plot!`
-  of DataBrowserRecipes, which describe the project and its plots;
+- `define_project`, `register_item!`, `register_collection!`, `register_csv!`,
+  `register_plot!` and `register_command!` of DataBrowserRecipes, which describe the project, its
+  plots and its commands;
 - `open_workspace` and `close_workspace!` of DataBrowserCore, which open the project and close it,
   and [`open_browser`](@ref), which shows a workspace in a window of
   DataBrowserLive;
@@ -61,15 +62,15 @@ include("Precompile.jl")
 # The precompile workload serves a workspace, which sets the flag in the saved image.
 __init__() = (CLOSE_AT_EXIT[] = false; nothing)
 
-# The project and its plots
-export define_project, register_item!, register_collection!, register_csv!, register_plot!
+# The project, its settings and its plots
+export define_project, ProjectConfig, register_item!, register_collection!, register_csv!, register_plot!, register_command!
 # The workspace and the desktop application
 export open_workspace, close_workspace!, open_browser
 # Reading the workspace: `workspace[ids]` gives the items
 export items, query
-# The types of a workspace and of its settings, its background work, its views and its tags
+# The type of a workspace, its background work, its views and its tags
 const Workspace = DataBrowserCore.Workspace.Workspace
-export Workspace, ProjectConfig, workspace_status, wait_workspace_idle!
+export Workspace, workspace_status, wait_workspace_idle!
 export views, visualize!, unvisualize!, selection
 export TreeView, MetadataTable, SmartView, TableView, ImageView, TextView, PageView, StructureView, CodeView, MakieView
 export Tag, tags, tag!, untag!

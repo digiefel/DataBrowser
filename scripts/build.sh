@@ -63,9 +63,12 @@ build $wgpu/crates/target/release/$library \
     "cargo build --release --manifest-path $wgpu/crates/Cargo.toml -p wgpu-makie-library" $wgpu/crates
 build $wgpu/web/module "sh $wgpu/web/build.sh" $wgpu/crates $wgpu/web
 # The new app replaces the old one only when it is complete, and keeps its page.
+# macOS keeps the GPU programs that WebKit compiles, which takes seconds, in a folder named after the
+# identifier in the signature of the app. The same identifier for each build keeps them.
 build $live/build "cd $live && rm -rf build.new && julia --startup-file=no --project=. -e '$install' &&
     julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add(\"JuliaC\"); using JuliaC; JuliaC.main(ARGS)' -- \
         --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle build.new . &&
+    { [ $(uname) != Darwin ] || codesign --force --sign - --identifier databrowser-live build.new/bin/databrowser-live; } &&
     { [ ! -e build/page ] || mv build/page* build.new; } && rm -rf build && mv build.new build" \
     $live ":!$live/web"
 build $live/build/page "cd $live/web && npm install && npm run build && rm -rf ../build/page && cp -R dist ../build/page" \

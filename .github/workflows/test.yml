@@ -1,13 +1,20 @@
-# Run the tests of the packages that a push changed, and the engine benchmark, on GitHub's Linux
-# machines, in parallel jobs:
+# Run the tests of the packages that a push changed, the test of the app in a browser, and the engine
+# benchmark, on GitHub's Linux machines, in parallel jobs:
 #
 #     packages  ──▶ one job per package to test, all at once
+#     app       ──▶ DataBrowserLive in Chromium, used as a person would, with plots drawn without a GPU
 #     benchmark ──▶ status.txt of the commit as a git note ──▶ page: every run, on GitHub Pages
 #
 # The job `packages` lists the packages that the push changed, and the packages that load them:
 # `scripts/packages_to_test.jl` explains which. Each test job runs `Pkg.test` for one package.
-# Each job keeps its installed packages and compiled code in the Actions cache, with
-# `julia-actions/cache`, so a later run compiles again only what changed.
+#
+# Each job starts from the packages that the same job installed and compiled on `main`, and compiles
+# again only what changed:
+#
+#     run on main ──▶ saves its packages in the Actions cache ──▶ next runs, on every branch, restore them
+#
+# Only runs on `main` save, because the packages of one run take about 3 GB, and GitHub deletes the
+# caches used least recently when those of the repository pass 10 GB.
 name: test
 
 on:
@@ -20,7 +27,11 @@ env:
   # `Pkg.instantiate` would otherwise precompile with other options than `Pkg.test`, which then
   # compiles everything again.
   JULIA_PKG_PRECOMPILE_AUTO: "0"
-  # What the benchmark job keeps in the Actions cache: the installed packages and their compiled code.
+  # The processors that the compiled packages run on: every x86 processor with AVX2. Julia would
+  # otherwise compile for the processor of the machine alone, and GitHub's machines have several
+  # models, so most runs would compile again all the packages that they restore.
+  JULIA_CPU_TARGET: x86-64-v3
+  # What each job keeps in the Actions cache: the installed packages and their compiled code.
   DEPOT: |
     ~/.julia/artifacts
     ~/.julia/packages
@@ -66,10 +77,73 @@ jobs:
       - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ env.JULIA_VERSION }}
-      - uses: julia-actions/cache@v3
       # The root `Project.toml` says where Pkg finds each package.
       - run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.update()'
-      - run: julia --startup-file=no --project=lib/${{ matrix.package }} -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
+      - id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.DEPOT }}
+          key: ${{ env.JULIA_CPU_TARGET }}-${{ matrix.package }}-${{ hashFiles('Manifest.toml') }}
+          restore-keys: ${{ env.JULIA_CPU_TARGET }}-${{ matrix.package }}-
+      # The package DataBrowser is the root of the repository.
+      - run: julia --startup-file=no --project=${{ matrix.package == 'DataBrowser' && '.' || format('lib/{0}', matrix.package) }} -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.DEPOT }}
+          key: ${{ env.JULIA_CPU_TARGET }}-${{ matrix.package }}-${{ hashFiles('Manifest.toml') }}
+
+  # The whole app: a Julia host serves a small project, and Playwright opens the web client in Chromium
+  # and uses it with the mouse and the keyboard. The machine has no GPU, so Chromium draws the plots
+  # with SwiftShader, its own implementation of a GPU on the processor.
+  app:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # The web viewer of WgpuMakie, which draws the plots. The job builds it only if its code changed.
+      - id: viewer
+        uses: actions/cache@v6
+        with:
+          path: lib/WgpuMakie/web/module
+          key: web-viewer-${{ hashFiles('lib/WgpuMakie/crates/**', 'lib/WgpuMakie/web/build.sh') }}
+      - if: steps.viewer.outputs.cache-hit != 'true'
+        working-directory: lib/WgpuMakie
+        run: |
+          rustup target add wasm32-unknown-unknown
+          version=$(grep -A1 '^name = "wasm-bindgen"$' crates/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+          sh web/build.sh
+      - run: |
+          for environment in examples lib/DataBrowserLive; do
+            julia --startup-file=no --project=$environment -e 'using Pkg; Pkg.update()'
+          done
+      - id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.DEPOT }}
+          key: ${{ env.JULIA_CPU_TARGET }}-app-${{ hashFiles('examples/Manifest.toml', 'lib/DataBrowserLive/Manifest.toml') }}
+          restore-keys: ${{ env.JULIA_CPU_TARGET }}-app-
+      - run: |
+          for environment in examples lib/DataBrowserLive; do
+            julia --startup-file=no --project=$environment -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+          done
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.DEPOT }}
+          key: ${{ env.JULIA_CPU_TARGET }}-app-${{ hashFiles('examples/Manifest.toml', 'lib/DataBrowserLive/Manifest.toml') }}
+      - working-directory: lib/DataBrowserLive/web
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - run: npm --prefix lib/DataBrowserLive/web test
+        timeout-minutes: 15
 
   # The engine benchmark of each commit. The job saves the `status.txt` and `timeline.toml` of the
   # run as git notes on the commit, under `refs/notes/benchmarks` and `refs/notes/timelines`, also
@@ -92,14 +166,14 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.DEPOT }}
-          key: benchmark-${{ hashFiles('Manifest.toml') }}
-          restore-keys: benchmark-
+          key: ${{ env.JULIA_CPU_TARGET }}-benchmark-${{ hashFiles('Manifest.toml') }}
+          restore-keys: ${{ env.JULIA_CPU_TARGET }}-benchmark-
       - run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
-      - if: steps.cache.outputs.cache-hit != 'true'
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ env.DEPOT }}
-          key: benchmark-${{ hashFiles('Manifest.toml') }}
+          key: ${{ env.JULIA_CPU_TARGET }}-benchmark-${{ hashFiles('Manifest.toml') }}
       - run: julia --startup-file=no --project=bench bench/run.jl
       - name: Save the results as git notes
         # The benchmark writes status.txt only when it ran to the end. When another run pushes notes
@@ -152,5 +226,17 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
+      # GitHub can take a few seconds to list a new artifact, and `deploy-pages` fails if it finds none.
+      - name: Wait until GitHub lists the page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" \
+              --jq '.artifacts[].name' | grep -qx github-pages && exit 0
+            sleep 5
+          done
+          echo "GitHub did not list the artifact github-pages within a minute" >&2
+          exit 1
       - id: deploy
         uses: actions/deploy-pages@v5

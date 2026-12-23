@@ -680,7 +680,7 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
 | --- | --- |
 | [`Engine.jl`](code/lib/DataBrowserCore/src/Workspace/Engine.md) | Bookkeeper loop, worker loop, ring queues, stealing, edges, `propagate!`, `demand!`, `decide!`, `prepare_job!`, `apply_done!`, `fail_computation!`, and the `delete_from_stores!` task |
 | [`Consumers.jl`](code/lib/DataBrowserCore/src/Workspace/Consumers.md) | What stays in the cache: `needs_inputs`, `consumed`, `drop_unneeded!`, `hold!`, `release!`, and `shows!` for views |
-| [`Config.jl`](code/lib/DataBrowserCore/src/Workspace/Config.md) | `ProjectConfig`, the settings of a project, and how `databrowser.toml` keeps them |
+| [`Config.jl`](code/lib/DataBrowserCore/src/Workspace/Config.md) | How the workspace reads the `ProjectConfig` of a project and saves its changes in `databrowser.toml` |
 | [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | `Column`, `Links`, `Chain`, `IdTable`, `VersionTable`, `PriorityQueue`, `Stores`, `ComputationKey`, `ItemKey`, `State`, `Readiness`, `Job`, `Done`, `Out`, and `Catalog` |
 | [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | Source items, `SourceGroup`, versions, group member resolution, conflict detection, and metadata columns |
 | [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | Revisions, `reuse_if_unchanged!`, `DESCRIBE` jobs, `Stored`, `Members`, `recompute_unstored!`, stores, `check_code!`, and `evaluate` |
@@ -693,20 +693,28 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
 
 ### Where state lives
 
-A workspace separates the catalog, computed values, tags, and view settings across distinct files:
+A workspace separates the catalog, computed values, tags, and view settings across distinct files.
+`<folder>` is `project_folder(project)`, which Core asks for once, when the project opens:
 
 | State | Where it lives | Across Julia restarts |
 | --- | --- | --- |
-| The catalog (`Catalog`) | Saved after each pass to `<folder>/catalog.lmdb`, in LMDB databases of their own for each `project_name`; skipped with `open_workspace(...; cache=false)` | Restored for the same project when `cache=true` (and `rebuild=false`) |
-| Selections (`workspace[id] = …` and view outputs) | The `selections` database of `catalog.lmdb`; in `databrowser.toml` with `cache=false` | Kept, also by `rebuild=true` and a new catalog version |
+| The catalog (`Catalog`) | Saved after each pass to `<folder>/catalog.lmdb`, in LMDB databases of their own for each `project_name` | Restored for the same project, except with `rebuild=true` |
+| Selections (`workspace[id] = …` and view outputs) | The `selections` database of `catalog.lmdb` | Kept, also by `rebuild=true` and a new catalog version |
 | The cache (values whose type has no store, the default) | A `MemoryCache` of the workspace, in Julia RAM, only while something still has to take them (see [What stays in the cache](#what-stays-in-the-cache)) | Lost; computations re-execute on demand when results are read |
-| `DuckDBStore` (`DataBrowserRecipes`, for what `process` gives) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk (even when `open_workspace` receives `cache=false`, since `workspace.stores[T]` calls `storage(project, T)` unconditionally) |
+| `DuckDBStore` (`DataBrowserRecipes`, for what `process` gives) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk |
 | Tags (`tags.txt`) | `<folder>/tags.txt`, one section per `project_name` | Written immediately by `tag!` and `untag!` |
-| Views, window layout and project config (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written shortly after `visualize!`, `write!` or a change of `workspace.config`, and on close |
+| Views, project config and the settings of each client, such as its window layout (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written shortly after `visualize!`, `write!` or a change of `workspace.config`, and on close |
 
-`<folder>` is `project_folder(project)`, which Core asks for once, when the project opens. The
-default is `dirname(Base.active_project())` at that moment. `define_project` of DataBrowserRecipes
-keeps the folder of the environment that is active when it is called.
+The default folder is that of the Julia environment that is active when the project opens.
+`define_project` of DataBrowserRecipes keeps the folder of the environment that is active when it is
+called.
+
+A project can also save nothing, as an example or a quick look at some files does: its config then
+has `save=false`. The workspace still starts from the views, the layout and the tags in `<folder>`,
+but it writes none of these files there. Instead, it keeps the catalog and the values of the stores
+in a temporary folder, and deletes that folder when it closes. So such a project takes no more memory
+than one that is saved. The user can turn `save` on while the workspace is open, and the project is
+saved from then on.
 
 ### Stores, and recomputing lost values
 
@@ -720,7 +728,7 @@ queues a `delete!` of the old revision, which a `delete_from_stores!` task runs 
 An `EVALUATE` computation stores its single result whole under `result[c]`. Four kinds of results skip stores altogether: `nothing` (`Nothing`),
 a `Selection` and a `SubItem` (rebuilt on demand from
 their `ASSIGNED` computation), and `EVALUATE` calls whose function is `Base.view` or
-`DataBrowserCore.pick` (rebuilt on demand from their input item). When `storage(project, T)`
+`DataBrowserCore.pick` (rebuilt on demand from their input item). When `storage(project, T, folder)`
 returns `nothing`, as it does by default, `workspace.stores[T]` is the cache of the workspace; when
 `storage` throws, `workspace.stores[T]` warns and is a `MemoryCache` that keeps its values until the workspace closes (unless `rebuild=true` catches a `ProjectCacheSchemaError`,
 in which case it deletes the outdated DuckDB file and retries `storage`).
@@ -756,7 +764,7 @@ matters only when the consumers together need more, such as 100 selected items o
 workspace then drops some of the data, and makes it again when its consumer takes it.
 The setting is part of the config of the project, `workspace.config`, a [`ProjectConfig`](api.md#Project-config).
 Change it there, as in `workspace.config.cache_memory_limit = "2 GB"`, or in the Status window of the
-browser. The workspace follows it at once, and `databrowser.toml` keeps it:
+browser. The workspace follows it at once, and saves it in `databrowser.toml`:
 
 ```toml
 [wafers.config]
@@ -787,7 +795,7 @@ chain of computations whose functions change what they take and what they return
 - **`MemoryCache` (`MemoryCache.jl`).** Wraps `KeyedValues{Tuple{Type,UInt64},Any}`, a hash table
   that no task ever waits for: a write changes one slot or one entry with a compare-and-swap, and a
   read takes no lock. Each entry keeps the time of its last use. `write` keeps a safe copy
-  with its size, which `byte_size` adds up by following the types of the fields as `safe_copy` does.
+  with its size, which `safe_copy` adds up while it copies.
   The bookkeeper deletes the values that nothing has to take, and calls `relieve_memory!` in each
   pass for the others: when the cache of the workspace holds more than `cache_memory_limit`, a task
   drops values until it holds less. `drop!` orders them by whether a job that runs
@@ -1024,7 +1032,7 @@ field of the output, and `item/{item}/data` is the data of an item. Three functi
 `subscribe(f, workspace, address)` calls `f` whenever the value at the address changes, a piece of
 a value included; `read(workspace, address; asked...)` returns the part of the value that a window
 needs, and never waits for an item to compute or load; and `write!(workspace, address, value)`
-updates an output, a state, or `layout`. A background task (`tell!`) follows the workspace and the
+updates an output, a state, or a setting of a client. A background task (`tell!`) follows the workspace and the
 writes, and gives a new revision only to the values that changed.
 
 A data view (`AbstractDataView`) turns one value into what a client draws, such as a table or an
@@ -1053,9 +1061,10 @@ window of the desktop app DataBrowserLive, a compiled Julia program that holds t
 terminals of one Julia process and shows each page in the system's web view. The REPLs of the Julia
 process run on terminals of the app too: the REPL of the terminal where Julia started, which that
 terminal keeps showing, and each REPL that a window opens. The REPLs evaluate in Julia, while the
-app keeps their screens, so a REPL window shows its old screen after Julia starts again. Its *shell* manages
-tiling *windows* (screen panes that each display one view), the *layout* (saved in the workspace at
-address `layout`), commands, and key bindings, while each *renderer* draws one view kind (such as
+app keeps their screens, so a REPL window shows its old screen after Julia starts again.
+Its *shell* manages
+tiling *windows* (screen panes that each display one view), the *layout* (where the windows
+are, which the workspace saves with the settings of this client), commands, and key bindings, while each *renderer* draws one view kind (such as
 `:tree`, `:makie` or `:table`), or a terminal, which the client runs itself. The host gives each plot
 window a figure, and sends it as the messages of WgpuMakie. The plot renderer draws them with the
 viewer of WgpuMakie, compiled to WebAssembly.

@@ -54,8 +54,7 @@ visual(Hist; bins = 12, normalization = :pdf, alpha = 0.6)
 #
 # ## Coloring Histogram Bars by Count
 #
-# `scaled(:y)` reads the post-binning bar height computed by `Hist`, letting you encode bin count
-# directly in the color scale.
+# `scaled(:y)` is the value that the plot shows on y: for a histogram, the count of each bin.
 #
 #-
 data(trees) *
@@ -188,5 +187,5 @@ stacked = @plot data(survey) * mapping(
     Axes(title = "Stacked", y = (; label = "Responses"))
 end
 
-(dodged | stacked) * Theme(Legend = (; merge = true, position = :bottom))
+Graphic([dodged stacked]) * Layout(sharelegend = true, shareylabel = true, legendposition = :bottom)
 #-

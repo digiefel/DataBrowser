@@ -222,19 +222,19 @@ function compute_entries_continuousscales(pls_grid, categoricalscales, scale_pro
     return entries_grid, continuousscales_grid, merged_continuousscales
 end
 
-function axis_transforms_from_scales(scales::Scales)
+# The function of each axis that is not `identity`, for the analyses that fit on the axis, given `scale_of`,
+# which gives the function of an axis by its name, and the names of the x and y axis.
+function axis_transforms(scale_of, (x, y)::Tuple{Symbol, Symbol} = (:x, :y))
     transforms = Dictionary{Type{<:VisualChannel}, Base.Callable}()
-    for (sym, channel) in ((:X, XChannel), (:Y, YChannel), (:Z, ZChannel))
-        haskey(scales.dict, sym) || continue
-        sub = scales.dict[sym]
-        haskey(sub, :scale) || continue
-        forward = sub[:scale]
+    for (name, channel) in ((x, XChannel), (y, YChannel), (:z, ZChannel))
+        forward = scale_of(name)
         forward === identity && continue
-        Makie.inverse_transform(forward) === nothing && error("Scale function `$forward` set for channel `$sym` has no inverse registered with `Makie.inverse_transform`, so analyses cannot back-transform their fit into data space. Use a scale with a known inverse (e.g. `log10`, `log2`, `log`, `sqrt`).")
+        Makie.inverse_transform(forward) === nothing && error("Scale function `$forward` of the axis `$name` has no inverse registered with `Makie.inverse_transform`, so analyses cannot back-transform their fit into data space. Use a scale with a known inverse (e.g. `log10`, `log2`, `log`, `sqrt`).")
         insert!(transforms, channel, forward)
     end
     return transforms
 end
+axis_transforms(scales::Scales) = axis_transforms(name -> get(get(scales.dict, Symbol(uppercase(string(name))), (;)), :scale, identity))
 
 positional_transform(transforms, ::Nothing) = nothing
 positional_transform(transforms, channel::DataType) = haskey(transforms, channel) ? (channel => transforms[channel]) : nothing
@@ -460,13 +460,15 @@ function _apply_facet_size!(axis_dict, facet_size::FacetSize, n_rows::Int, n_col
     return
 end
 
-function compute_axes_grid(d::AbstractDrawable, scales::Scales = _internal_scales(); axis = NamedTuple(), facet = NamedTuple(), header_labels = Dict{Type{<:VisualChannel}, Any}())
+function compute_axes_grid(d::AbstractDrawable, scales::Scales = _internal_scales(); axis = NamedTuple(), facet = NamedTuple(), header_labels = Dict{Type{<:VisualChannel}, Any}(),
+        runs::Union{Nothing, Vector{Tuple{Symbol, Symbol}}} = nothing, axes::Vector{NamedArguments} = [axis isa NamedArguments ? copy(axis) : dictionary(pairs(axis))])
 
+    ## The attributes of each Makie axis of a panel. All of them have the same size.
+    axis_dict = first(axes)
     # Extract optional `facet_size::FacetSize`. User-supplied `width`/`height` in `axis` take precedence.
-    axis_dict::NamedArguments = axis isa NamedArguments ? copy(axis) : dictionary(pairs(axis))
     facet_size = get(facet, :size, nothing)
 
-    processedlayers = ProcessedLayers(d, axis_transforms_from_scales(scales)).layers
+    processedlayers = ProcessedLayers(d, axis_transforms(scales)).layers
     ## A layer with a position on z, such as three columns for `Scatter` or `Surface`, draws in 3D.
     if any(is3d, processedlayers) && !haskey(axis_dict, :type)
         insert!(axis_dict, :type, Axis3)
@@ -526,15 +528,19 @@ function compute_axes_grid(d::AbstractDrawable, scales::Scales = _internal_scale
     compute_plot_dependent_attributes!(processedlayers)
 
     pls_grid = compute_processedlayers_grid(processedlayers, categoricalscales)
+    ## With `runs`, the pairs of axes that the layers draw on, the grid has a third dimension: the Makie
+    ## axes of each panel, from the first to the last.
+    if runs !== nothing
+        pls_grid = [filter(p -> p.axes == index, pls) for pls in pls_grid, index in eachindex(runs)]
+    end
     entries_grid, continuousscales_grid, merged_continuousscales =
         compute_entries_continuousscales(pls_grid, categoricalscales, scale_props)
 
     # Apply `facet_size` now that we know the grid dimensions
     if facet_size !== nothing
         n_rows, n_cols = size(pls_grid)
-        _apply_facet_size!(axis_dict, facet_size, n_rows, n_cols)
+        foreach(attributes -> _apply_facet_size!(attributes, facet_size, n_rows, n_cols), axes)
     end
-    final_axis = axis_dict
 
     indices = CartesianIndices(pls_grid)
     axes_grid = map(indices) do c
@@ -550,7 +556,7 @@ function compute_axes_grid(d::AbstractDrawable, scales::Scales = _internal_scale
         end
 
         return AxisSpecEntries(
-            AxisSpec(c, final_axis),
+            AxisSpec((c[1], c[2]), axes[get(Tuple(c), 3, 1)]),
             entries_grid[c],
             categoricalscales,
             mixed_continuousscales,
@@ -559,73 +565,28 @@ function compute_axes_grid(d::AbstractDrawable, scales::Scales = _internal_scale
     end
 
     # Axis labels and ticks
-    for ae in axes_grid
+    for (c, ae) in pairs(axes_grid)
         ndims = isaxis2d(ae) ? 2 : 3
-        channels = [XChannel, YChannel, ZChannel]
-        hide_empty_axis = false
-        for (channel, var) in zip(channels[1:ndims], (:x, :y, :z)[1:ndims])
-            # Determine which scales of type XChannel, YChannel, ZChannel have actually been
-            # used by the processed layers in the current AxisSpecEntries.
-            # We can allow the usage of multiple of these scales in a facetted figure
-            # as long as each facet only uses one kind. That makes it possible to
-            # create facet plots in which adjacent facets don't share X and Y scales at all,
-            # like completely disjoint categories or categorical next to continuous data.
-            used_scale_ids = get_used_scale_ids(ae, channel)
-
-            if isempty(used_scale_ids)
-                # Empty facets still need ticks from merged scales so that linked
-                # datetime axes don't fall back to raw float labels (#471).
-                cont_scales = values(get(merged_continuousscales, channel, Dictionary()))
-                cat_scales = values(get(categoricalscales, channel, Dictionary()))
-                all_scales = merge(cont_scales, cat_scales)
-
-                if length(all_scales) == 1
-                    only_scale = only(all_scales)
-                    _ticks = ticks(only_scale)
-                    if _ticks !== automatic
-                        get!(ae.axis.attributes, Symbol(var, "ticks"), _ticks)
-                        if only_scale isa ContinuousScale && !(only_scale.extrema isa NTuple{2, TimeType})
-                            get!(ae.axis.attributes, Symbol(var, "tickformat"), only_scale.props.channelprops.tickformat)
-                        end
-                    end
-                elseif length(all_scales) > 1
-                    # Multiple candidate scales exist but we can't determine which
-                    # one's ticks to display. Mark the axis for hiding so the empty
-                    # facet appears as a blank cell. This is especially important when
-                    # the empty axis sits at the bottom row (for x) or the leftmost
-                    # column (for y), where its ticks would remain visible after
-                    # hideinnerdecorations! and could be misleading for neighboring axes.
-                    hide_empty_axis = true
-                end
-                continue
-            end
-            if length(used_scale_ids) > 1
-                error("Found more than two scales of type $channel used in one AxesSpecGrid, this is currently not supported. Scales were: $used_scale_ids")
-            end
-            used_scale_id = only(used_scale_ids)
-            if haskey(ae.categoricalscales, channel) && haskey(ae.categoricalscales[channel], used_scale_id)
-                catscales = ae.categoricalscales[channel]
-                scale = catscales[used_scale_id]
-            elseif haskey(ae.continuousscales, channel)
-                conscales = ae.continuousscales[channel]
-                scale = conscales[used_scale_id]
-            else
-                continue
-            end
+        names = runs === nothing ? (:x, :y, :z) : (runs[c[3]]..., :z)
+        for (channel, var, name) in zip((XChannel, YChannel, ZChannel)[1:ndims], (:x, :y, :z), names)
+            scale_id = axis_scale(name)
+            find(dict) = get(get(dict, channel, Dictionary()), scale_id, nothing)
+            merged = find(merged_continuousscales)
+            ## The scale of the panel, or of all panels in one without data, whose axis still shows it.
+            scale = @something find(ae.categoricalscales) find(ae.continuousscales) merged Some(nothing)
+            scale === nothing && continue
             if scale isa CategoricalScale
                 label = getlabel(scale)
                 # Makie might cut off parts of a categorical scale if no data is plotted there, so we plot
                 # that data ourselves in the form of invisible scatters
-                categorical_limits_pseudo_entry!(ae, channel, scale)
+                isempty(ae.entries) || categorical_limits_pseudo_entry!(ae, channel, scale)
             else
                 # the units are equalized in the merged scales, but the labels are in each separate scale
                 # so we have to assemble the label out of each component separately
-                label = getlabel_with_merged_unit(scale, merged_continuousscales[channel][used_scale_id])
-            end
-            # Use global scales for ticks for now
-            # TODO: requires a nicer mechanism that takes into account axis linking
-            (scale isa ContinuousScale) && (scale = merged_continuousscales[channel][used_scale_id])
-            if scale isa ContinuousScale
+                label = getlabel_with_merged_unit(scale, merged)
+                # Use global scales for ticks for now
+                # TODO: requires a nicer mechanism that takes into account axis linking
+                scale = merged
                 # Only set attribute if it was not present beforehand
                 ndims == 2 && get!(ae.axis.attributes, Symbol(var, "scale"), scale.props.channelprops.scale) # TODO: remove ndims == 2 when Axis3 supports scales
                 if !(scale.extrema isa NTuple{2, TimeType})
@@ -633,26 +594,8 @@ function compute_axes_grid(d::AbstractDrawable, scales::Scales = _internal_scale
                 end
             end
             for (k, v) in pairs((label = label, ticks = ticks(scale)))
-                keyword = Symbol(var, k)
                 # Only set attribute if it was not present beforehand
-                get!(ae.axis.attributes, keyword, v)
-            end
-        end
-
-        if hide_empty_axis
-            # When an empty facet has multiple candidate scales for at least one axis
-            # dimension (e.g., different X scales in different columns of a row/col layout),
-            # it's not possible to determine which scale's ticks to display. Hide all axis
-            # decorations so the cell appears blank, similar to unfilled cells in wrapped layouts.
-            for var in (:x, :y, :z)[1:ndims]
-                for attr in (:ticksvisible, :ticklabelsvisible, :labelvisible, :gridvisible, :minorgridvisible)
-                    set!(ae.axis.attributes, Symbol(var, attr), false)
-                end
-            end
-            if isaxis2d(ae)
-                for attr in (:topspinevisible, :bottomspinevisible, :leftspinevisible, :rightspinevisible)
-                    set!(ae.axis.attributes, attr, false)
-                end
+                get!(ae.axis.attributes, Symbol(var, k), v)
             end
         end
     end
@@ -685,20 +628,6 @@ function categorical_limits_pseudo_entry!(ae::AxisSpecEntries, channel, scale::C
     ptype(::Type{XChannel}) = VLines
     ptype(::Type{YChannel}) = HLines
     return push!(ae.entries, Entry(ptype(channel), positional, named))
-end
-
-function get_used_scale_ids(ae::AxisSpecEntries, channeltype)
-    scale_ids = Set{Union{Nothing, Symbol}}()
-    for p in ae.processedlayers
-        channel_map = channel_mapping(p)
-        for (key, value) in pairs(channel_map)
-            if value === channeltype
-                scale_id = get(p.scale_mapping, key, nothing)
-                push!(scale_ids, scale_id)
-            end
-        end
-    end
-    return scale_ids
 end
 
 function to_entry(p::ProcessedLayer, categoricalscales::Dictionary, continuousscales::Dictionary)

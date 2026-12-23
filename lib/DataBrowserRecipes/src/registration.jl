@@ -31,7 +31,7 @@ function Base.show(io::IO, ::MIME"text/plain", project::Project)
 end
 
 """
-    define_project(name; sources, description="") -> project
+    define_project(name; sources, description="", config=ProjectConfig()) -> project
 
 Create the project `name`, which reads its source items from `sources`. Each of them is the path of
 a folder, or any other source, such as a [`DirectorySource`](@ref DataBrowserSources.DirectorySource)
@@ -52,12 +52,17 @@ The values of the project are kept there in the file `<name>.values.duckdb`, so 
 when the workspace opens again. An item that `read` gives is not kept, unless the `process` or `analyze` of an `eager`
 registration takes it: a view that needs it reads its source item again.
 
+With `config=ProjectConfig(save=false)`, the project saves nothing: each opening starts from the views
+and the tags in the folder, and the changes last until the workspace closes. [`ProjectConfig`](@ref)
+lists the other settings.
+
 Each registration defines methods of `read`, `process` and `label` for the type of the project,
 which holds the name of the project. So projects with the same name share these methods. Also, a
 function that registers and then calls these methods itself needs `@invokelatest`, as for any
 method defined while the function runs.
 """
-function define_project(name::AbstractString; sources::AbstractVector, description::AbstractString="")::Project
+function define_project(name::AbstractString; sources::AbstractVector, description::AbstractString="",
+        config::ProjectConfig=ProjectConfig())::Project
     (isempty(name) || occursin(r"[/\\\0]", name)) &&
         throw(ArgumentError("The name of a project is part of the name of its file of values, so it cannot be $(repr(name))"))
     folder = dirname(Base.active_project())
@@ -69,7 +74,8 @@ function define_project(name::AbstractString; sources::AbstractVector, descripti
         ItemRecipe[],
         CollectionRecipe[],
         PlotRecipe[],
-        joinpath(folder, "$name.values.duckdb"),
+        Command[],
+        config,
     )
 end
 
@@ -222,6 +228,47 @@ function register_plot!(project::Project, kind::Symbol; label::AbstractString, s
     recipe = PlotRecipe(kind, String(label), setup, draw)
     index = findfirst(r -> r.kind === kind && r.label == recipe.label, project.plots)
     index === nothing ? push!(project.plots, recipe) : (project.plots[index] = recipe)
+    announce(project, caller()...)
+    return project
+end
+
+"""
+    register_command!(project, name; title=name, run) -> project
+
+Add a command, an action that the user starts from the command palette of DataBrowserLive or with a
+key. The palette shows it as `title`, and `run(workspace, view)` does the work. `view` is the view in the
+focused window, or `nothing` when that window shows a terminal or a REPL.
+
+This example tags the items that are selected in the view:
+
+```julia
+using DataBrowser
+using DataBrowser: Tag, tag!, members, selection
+
+function tag_good(workspace, view)
+    tag!(workspace, Tag("good"))
+    tag!(workspace, members(selection(view)), "good")
+end
+register_command!(project, "tag-good"; title="Tag as good", run=tag_good)
+```
+
+To run the command with a key, choose the key with the command "Change keys" of the palette, or
+write it in `databrowser.toml`:
+
+```toml
+[traces.clients.DataBrowserLive.keys]
+"Alt+G" = "tag-good"
+```
+
+In Julia, `run_command(workspace, "tag-good"; view)` runs the command, and `commands(workspace)`
+lists the commands of the project. Registering the same `name` again replaces the command, also
+while the workspace is open.
+"""
+function register_command!(project::Project, name::AbstractString; title::AbstractString=name, run)::Project
+    command = Command(name; title, run)
+    index = findfirst(c -> c.name == command.name, project.commands)
+    index === nothing ? push!(project.commands, command) : (project.commands[index] = command)
+    announce(project, caller()...)
     return project
 end
 

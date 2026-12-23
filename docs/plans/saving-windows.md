@@ -14,7 +14,7 @@ plot = @plot mapping(:data.time, :data.brightness; color = binned(:star)) begin
     visual(Scatter; markersize = 4)
 end
 visualize!(workspace, GraficoView(plot); id="time", label="Brightness")
-write!(workspace, "layout", (; id="w-time", view="time"))
+write!(workspace, "client/DataBrowserLive/layout", (; id="w-time", view="time"))
 open_browser(workspace)
 ```
 
@@ -24,7 +24,7 @@ time that they run the script, as they left it.
 
 ## Why a larger file does not solve this
 
-`databrowser.toml` keeps the settings of a view as text, numbers, lists and tables, so it keeps no
+`databrowser.toml` holds the settings of a view as text, numbers, lists and tables, so it holds no
 plot made by `@plot`, which can hold functions without a name and data. It could hold more, such as
 the code of each `@plot`. However, the same plot is then in two places: the script and the file.
 After a change in both, neither is clearly the right one. The code may also use variables and
@@ -58,11 +58,10 @@ save windows.
 The other documents agree that work is saved as code, but differ on the windows:
 
 - The [vision](../vision.md) saves workflows, such as selections and plots, as Julia code. It also
-  puts views and the layout in `databrowser.toml`.
+  puts the views and the layout of each client in `databrowser.toml`.
 - [Tabs](tabs.md#declarations-and-windows) proposes that opening or changing a window in the
   application writes code in the file of its tab. Loading tab files and "Saving and undo" are open.
-- The [roadmap](../roadmap.md) treats the layout of a client as separate from the code. If each
-  client has its own layout, one shared `layout` in the workspace does not fit.
+- The [roadmap](../roadmap.md) treats the layout of a client as separate from the code.
 - The [plot editor](../plot-editor.md#from-an-edit-to-the-file) describes how an edit changes the
   source file. The host does not yet know which code made a plot, so it cannot find that code.
 
@@ -74,8 +73,8 @@ The other documents agree that work is saved as code, but differ on the windows:
 2. **Which file holds the code?** It could be the script that opens the project, a tab file, or a
    file that the application writes and the script includes. This includes a view made in a project
    that has no declarations yet.
-3. **Does the code place the windows?** If it does, how do several clients with different layouts
-   open the same project? If it does not, where does each client keep its layout?
+3. **Does the code place the windows?** Each client has its own layout in `databrowser.toml`. If the
+   code also places windows, for which clients does it do so?
 4. **What code does each action write?** Splitting a window has to copy a view whose plot is a
    variable or a call. The new view could use the same plot, or get a plot of its own that can be
    edited separately. Closing a window could delete its declaration, or only hide the window.

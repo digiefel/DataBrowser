@@ -29,7 +29,7 @@ The message names and fields below are proposals:
 | `code changed` | host → DBCore | each function and its argument types whose code revision changed, the new code revision, updated answers to the code questions below, and warnings about untrackable code |
 | `source changed` | host → DBCore | source items that arrived, changed, or disappeared |
 | questions about code | DBCore → host | which functions accept a type, a function's code revision for given argument types, inferred return types when available, and subtype checks |
-| store requests | DBCore → host | write, read, or remove the result for a revision; DBCore decides when, and the host executes it through `storage(project, T)` |
+| store requests | DBCore → host | write, read, or remove the result for a revision; DBCore decides when, and the host executes it through `storage(project, T, folder)` |
 | `value` | client → DBCore → host, and back | a value, a slice of it, or one of its representations |
 
 DBCore starts each host and can terminate and restart it from outside. Terminating a host is how
@@ -163,10 +163,6 @@ description](https://viralinstruction.com/posts/cancellation/); Julia's source h
 
 ## Proposals
 
-- **Commands in the runtime interface.** The protocol has `subscribe`, `read`, `write` and
-  `request`, which asks a host for a named action such as `view.add` or `terminal.start`. Commands
-  that run project code in the host would become more requests, and Julia clients would call the
-  same commands as functions.
 - **Client-declared visible ids.** A client reports which ids it currently displays, letting DBCore
   prioritize those calls (form owned by [the client API](client-api.md)).
 - **WebAssembly components as plugins** for sources, stores, and transforms: language-neutral,

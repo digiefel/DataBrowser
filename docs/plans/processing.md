@@ -194,7 +194,7 @@ keeps only drawing specifications (mapping and plot type) while plotting code st
 4. Values unsuitable for memoization: values mutated in place and code that code revisions cannot
    follow.
 5. Whether Core needs a concrete `Group` type; today a computation's result keeps its own type and
-   `storage(project, T)` picks a store by that type.
+   `storage(project, T, folder)` picks a store by that type.
 7. Storage encoding and code-based function lookup across restarts (lookup by module and enclosing
    function, captured values in ids, and package-defined functions).
 8. First-use compilation cost in the full workspace, cache, and GUI, and whether generating a tiny

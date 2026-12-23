@@ -23,8 +23,7 @@ function grid(
   const spacer = element('div', 'spacer')
   const rows = element('div', 'rows')
   spacer.append(rows)
-  // The class that table.css styles.
-  body.classList.add('table')
+  body.classList.add('table') // the class of the rules in table.css
   body.replaceChildren(header, spacer)
   spacer.style.height = `${total * ROW_HEIGHT}px`
   header.style.width = rows.style.width = spacer.style.width = `${(count + 1) * WIDTH}px`
@@ -83,8 +82,10 @@ function grid(
     }
   }
   // A vertical scroll reads more rows only when the rows drawn no longer cover the screen and a screen around it.
-  body.onscroll = () => (body.scrollLeft !== left || around(body, body.scrollTop, ROW_HEIGHT, drawn, total) !== drawn) && draw()
-  new ResizeObserver(draw).observe(body)
+  // The view may show the item no longer: the next list of its items then removes the table.
+  const drawAgain = () => void draw().catch(() => {})
+  body.onscroll = () => (body.scrollLeft !== left || around(body, body.scrollTop, ROW_HEIGHT, drawn, total) !== drawn) && drawAgain()
+  new ResizeObserver(drawAgain).observe(body)
   return draw
 }
 

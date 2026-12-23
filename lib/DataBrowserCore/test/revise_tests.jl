@@ -20,7 +20,7 @@ end
         path = joinpath(root, "process.jl")
         write(path, "saved_process(data) = (x=data.x .* 2,)\n")
         Revise.includet(@__MODULE__, path)
-        project = define_project("saved code"; sources=[Source()])
+        project = define_project("saved code"; sources=[Source()], config=API.ProjectConfig(save=false))
         register_item!(project, :sample;
             detect = _ -> true,
             read = _ -> (x=[2],),
@@ -28,7 +28,7 @@ end
             analyze = (data, _) -> Dict(:total => sum(data.x)),
             eager = true,
         )
-        workspace = open_workspace(project; cache=false)
+        workspace = open_workspace(project)
         try
             wait_workspace_idle!(workspace; timeout=20)
             ids = setdiff(sort!(DataBrowserCore.Workspace.items(workspace)), ["saved code"])

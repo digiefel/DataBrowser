@@ -16,6 +16,7 @@ using Dates
 import Base: read
 
 include("project_contract.jl")
+include("project_config.jl")
 include("metadata_types.jl")
 include("source_contract.jl")
 include("item_contract.jl")
@@ -23,6 +24,7 @@ include("computation_contract.jl")
 include("storage_contract.jl")
 include("pipeline_contract.jl")
 include("view_contract.jl")
+include("command_contract.jl")
 include("timing_debug.jl")
 include("errors.jl")
 
@@ -47,6 +49,7 @@ Base.Experimental.@max_methods 1 function watch_source end
 Base.Experimental.@max_methods 1 function open_source end
 
 export AbstractProject,
+    ProjectConfig,
     AbstractDataSource,
     AbstractDataSourceItem,
     AbstractDataItem,
@@ -85,6 +88,8 @@ export AbstractProject,
     AbstractDataView,
     ViewInput,
     ViewOutput,
-    SelectionOutput
+    SelectionOutput,
+    Command,
+    commands
 
 end

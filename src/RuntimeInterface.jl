@@ -26,6 +26,11 @@
 # the bytes of the part. The answers that wait take turns, one part each, so that a small answer
 # does not wait for the end of a large one.
 #
+# The host does the messages of a client one after another, except the reads and the commands of the
+# project: each runs beside the messages after it, as it can take seconds. So a read sees every write sent
+# before it, a click gets its answer while the read of a table still waits, and two reads can
+# get their answers in either order.
+#
 # The requests `repl.start`, `repl.stop` and `repl.interrupt` at `repl/<id>` start a REPL of the
 # host, stop it, and stop its evaluation, as `REPLs.jl` describes. Every other address names a value
 # of the workspace. A message with a field `window`, the id of a window of the client, goes to that
@@ -34,17 +39,19 @@
 # `part` holds the size of the window, opens the window, and the end of the subscription closes it.
 # DEPRECATED: plot views are the only views with a protocol of their own; they will get an output
 # as every other view has, and the field `window` then goes away. The request `view.add` at `views` adds a view of a
-# type that `viewtypes` lists, or a view as `databrowser.toml` keeps it, and `view.remove` at
-# `view/<id>` removes the view `id`.
+# type that `viewtypes` lists, or a view as saved in `databrowser.toml`, and `view.remove` at
+# `view/<id>` removes the view `id`. The request `command.run` at `commands` runs a command of the
+# project.
 #
 # An *address* names a value of the workspace, such as `views`, `view/metadata1/output` or
 # `item/a.csv`, and continues into the value, as a path continues into a folder:
 # `view/data/output/a.csv` is a piece of the output of the view `data`. A *revision* is a
 # number that increases each time the value changes: see `subscribe`, `read` and `write!` of
 # DataBrowserCore, which answer these messages. A subscription to a piece hears of a revision only
-# when that piece changed. The address `layout` holds one value
-# for the client to keep which windows it shows, and where: a write gives it any value that JSON
-# can hold, and a read returns that value as JSON text.
+# when that piece changed. The address `client/<client name>/<setting>` holds a
+# setting of a client: a write gives it any value that JSON can hold, and a read returns that value
+# as JSON text. For example, DataBrowserLive keeps the layout of its windows at
+# `client/DataBrowserLive/layout`.
 #
 # A read gives a part of a value of any type. `part` is an open map: its fields are the keyword
 # arguments of `read` of DataBrowserCore, which name the part: `range`, `rows`, `columns`,
@@ -85,12 +92,38 @@ using RuntimeTransport: new_token, allowed, send_in_parts, Parts, receive!
 # TODO: the stores will give each value a type that Arrow holds.
 held(cell::Union{Missing,Real,AbstractString}) = cell
 held(cell::Symbol) = String(cell)
-# An empty list has no entry to take its type from.
+# An empty list has no entry to take its type from. A list of numbers of one type goes as it is.
 held(cell::AbstractVector) = isempty(cell) ? String[] : map(held, cell)
-held(cell::Pair) = JSON.json([held(cell.first), held(cell.second)])
-held(cell) = JSON.json(cell)
+held(cell::AbstractVector{<:Base.BitInteger}) = cell
+held(cell::AbstractVector{<:Base.IEEEFloat}) = cell
+held(cell) = JSON.json(stated(cell))
+# The value whose JSON text stands for `cell`.
+stated(cell::Pair) = [held(cell.first), held(cell.second)]
+stated(cell) = encoded(cell) ? cell : held(cell)
 # Whether `held` gives the JSON text of `cell`.
 encoded(cell) = !(cell isa Union{Missing,Real,AbstractString,Symbol,AbstractVector})
+
+# The JSON text of each cell of `column`, and `missing` for a missing cell. The texts stand one after
+# the other in the one string `text`, so a column of a million cells needs no string for each cell.
+struct JSONCells <: AbstractVector{Union{Missing,SubString{String}}}
+    text::String
+    # The text of cell `i` starts at `starts[i]` and ends before `starts[i+1]`. JSON text is never
+    # empty, so a cell without text is a missing one.
+    starts::Vector{Int}
+end
+function JSONCells(column::AbstractVector)
+    bytes, starts, next = UInt8[], sizehint!([1], length(column) + 1), 1
+    for cell in column
+        cell === missing || (next = JSON.json_into!(bytes, next, stated(cell)))
+        push!(starts, next)
+    end
+    return JSONCells(String(resize!(bytes, next - 1)), starts)
+end
+Base.size(cells::JSONCells) = (length(cells.starts) - 1,)
+Base.@propagate_inbounds function Base.getindex(cells::JSONCells, i::Int)
+    first, next = cells.starts[i], cells.starts[i+1]
+    return first == next ? missing : SubString(cells.text, first, next - 1)
+end
 
 # Bytes that MessagePack writes as one binary field: a vector, or the bytes of an `IOBuffer` from its
 # start, which an answer takes with no copy. A `Vector{UInt8}` alone would become a list of numbers.
@@ -114,37 +147,20 @@ function batch(table::TablePart, stream::IOBuffer=IOBuffer())::Binary
     names, columns, marked = Tables.columnnames(table), AbstractVector[], Dict{Symbol,Vector{Pair{String,String}}}()
     for name in names
         given = Tables.getcolumn(table, name)
-        ## A column of numbers or of strings is written as it is, with no copy.
-        column = eltype(given) <: Union{Missing,Real,AbstractString} ? given : map(held, given)
-        if !isconcretetype(nonmissingtype(eltype(column))) || column !== given && any(encoded, given)
-            ## A cell that `held` gave as JSON text stays as it is.
-            column = Union{Missing,String}[cell === missing ? missing : encoded(value) ? cell : JSON.json(cell) for (cell, value) in zip(column, given)]
+        ## A column of numbers or of strings is written as it is, with no copy. Arrow.jl throws an
+        ## error for text that is not valid UTF-8, such as that of a file in Latin-1.
+        plain = eltype(given) <: Union{Missing,Real,AbstractString}
+        column = plain ? given : any(encoded, given) ? nothing : map(held, given)
+        if column === nothing || !isconcretetype(nonmissingtype(eltype(column)))
+            column = JSONCells(given)
             marked[name] = ["json" => "true"]
         end
         push!(columns, column)
     end
-    ## The messages of the stream, as `Arrow.write` writes them: the schema, the values of each
-    ## dictionary-encoded column, the rows, and the end. `Arrow.write` gives each message to a
-    ## second task, and waking the thread of that task takes longer than writing a small table.
-    ## TODO: these functions are internal to Arrow.jl; ask Arrow.jl for a writer on the calling task.
-    ## TODO: Arrow.jl allocates about 8 KB for each stream, and copies of the columns: about 40 KB
-    ## for 200 lines of a tree. A writer of our own for columns of strings, numbers and booleans
-    ## would write them with no copy.
-    encodings, blocks = Dict{Int64,Any}(), (Arrow.Block[], Arrow.Block[])
     truncate(stream, 0)
-    rows = Arrow.toarrowtable(TablePart(names, columns), encodings, false, nothing, true, false, false, Arrow.DEFAULT_MAX_DEPTH, nothing,
-        Arrow._normalizecolmeta(isempty(marked) ? nothing : marked))
-    ## Arrow.jl gives its table a schema with the names in its type, for which Julia compiles the
-    ## functions that write the messages again; a stored schema keeps them out of the type.
-    schema = Ref(Tables.Schema(names, map(eltype, rows.cols); stored=true))
-    rows = Arrow.ToArrowTable(schema[], rows.cols, rows.metadata, rows.dictencodingdeltas)
-    write(stream, Arrow.makeschemamsg(schema[], rows), blocks, schema, 8)
-    for (id, encoding) in sort!(collect(encodings); by=first, rev=true)
-        values = encoding.value.data
-        write(stream, Arrow.makedictionarybatchmsg(Tables.Schema((:col,), (eltype(values),)), (col=values,), id, false, 8), blocks, schema, 8)
-    end
-    write(stream, Arrow.makerecordbatchmsg(schema[], rows, 8), blocks, schema, 8)
-    write(stream, Arrow.Message(UInt8[], nothing, 0, true, false, Arrow.Meta.Schema), blocks, schema, 8)
+    ## With `ntasks=1`, Arrow.jl writes on this task. Its other tasks would wait for the threads that
+    ## run the code of the project, and a person who scrolls a table must not wait for these.
+    Arrow.write(stream, TablePart(names, columns); ntasks=1, colmetadata=marked)
     return Binary(stream)
 end
 
@@ -305,10 +321,29 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
         ## SystemError, such as "write: Broken pipe".
         error isa Union{InvalidStateException,HTTP.WebSockets.WebSocketError,Base.IOError,EOFError,SystemError} || rethrow()
     end)
-    ## Each Arrow stream of a read is written into the same buffer as the one before, so that an
-    ## answer allocates little beyond its bytes.
-    stream = IOBuffer()
-    send(id, message) = isopen(answers) && put!(answers, UInt32(id) => MsgPack.pack(message))
+    ## The Arrow streams of a read are written into a buffer that an earlier read left, so that an
+    ## answer allocates little beyond its bytes. There is one buffer for each read that runs at once.
+    streams, streams_lock = IOBuffer[], ReentrantLock()
+    function send(id, message)
+        bytes = MsgPack.pack(message)
+        try
+            put!(answers, UInt32(id) => bytes)
+        catch error
+            ## The client left before a read ended.
+            error isa InvalidStateException || rethrow()
+        end
+        return nothing
+    end
+    ## Send what `work()` gives, or its error, as the answer to the message `id`.
+    function answered(work, id)
+        try
+            found = work()
+            found === nothing || send(id, found)
+        catch error
+            send(id, (; op="error", message=sprint(showerror, error)))
+        end
+        return nothing
+    end
     try
         for bytes in socket
             message = MsgPack.unpack(bytes)
@@ -316,7 +351,36 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
             ## The REPLs of the host, a plot window of the client, or the workspace.
             window = get(message, "window", nothing)
             target = window !== nothing ? DataBrowserPlots.client_window(windows, window) : startswith(address, "repl/") ? repls : workspace
-            try
+            if op == "read"
+                ## A read can wait, for the opening of the workspace, for the writer of `catalog.duckdb` or
+                ## for a computation, so it runs in a task of its own: the messages after it, such as a
+                ## click or a read of `status`, get their answers meanwhile.
+                errormonitor(Threads.@spawn :interactive begin
+                    stream = @lock streams_lock isempty(streams) ? IOBuffer() : pop!(streams)
+                    try
+                        answered(id) do
+                            part = something(get(message, "part", nothing), Dict{String,Any}())
+                            ## The fields that name the part are the keyword arguments of `read`.
+                            asked = [Symbol(name) => name in ("rows", "range", "fields") ? span(value) : name == "ranges" ? map(span, value) : value
+                                for (name, value) in part]
+                            wire_reply(read(target, address; asked...), stream)
+                        end
+                    finally
+                        ## `answered` has copied the bytes of the buffer into the answer, so another read
+                        ## can take it.
+                        @lock streams_lock push!(streams, stream)
+                    end
+                end)
+                continue
+            end
+            if op == "request" && address == "commands"
+                ## A command is code of the project and can compute for long, so it runs on another
+                ## thread than the answers.
+                errormonitor(Threads.@spawn answered(() -> (; result=request(target, address, message["name"], message["arguments"])), id))
+                continue
+            end
+            ## The other messages run one after another, so that a read sees the writes sent before it.
+            answered(id) do
                 if op == "subscribe"
                     ## A second subscription with a number replaces the first.
                     haskey(subscriptions, id) && close(pop!(subscriptions, id))
@@ -324,25 +388,18 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
                     subscriptions[id] = subscribe(target, address; (Symbol(name) => value for (name, value) in given)...) do revision
                         send(id, (; revision))
                     end
+                    nothing
                 elseif op == "unsubscribe"
                     haskey(subscriptions, id) && close(pop!(subscriptions, id))
-                elseif op == "read"
-                    part = something(get(message, "part", nothing), Dict{String,Any}())
-                    ## The fields that name the part are the keyword arguments of `read`.
-                    asked = (Symbol(name) => name in ("rows", "range", "fields") ? span(value) : name == "ranges" ? map(span, value) : value
-                        for (name, value) in part)
-                    send(id, wire_reply(read(target, address; asked...), stream))
+                    nothing
                 elseif op == "write"
                     write!(target, address, message["value"])
-                    id == 0 || send(id, Dict{String,Any}())
+                    id == 0 ? nothing : Dict{String,Any}()
                 elseif op == "request"
-                    result = request(target, address, message["name"], message["arguments"])
-                    send(id, (; result))
+                    (; result=request(target, address, message["name"], message["arguments"]))
                 else
                     error("The runtime interface has no op '$op'")
                 end
-            catch error
-                send(id, (; op="error", message=sprint(showerror, error)))
             end
         end
     catch error
@@ -356,11 +413,13 @@ end
 
 # Add a view, as `visualize!` adds it, or remove one. `view.add` at `views` makes the view type named
 # `type`, which `viewtypes` lists, as `linked` makes it with the selection whose id is `selection`,
-# or the view `view` as `databrowser.toml` keeps it, under the id `id`, which the client chooses;
-# with `replace` true, it replaces the view with that id. It gives the id of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as `databrowser.toml` kept it.
+# or the view `view` as saved in `databrowser.toml`, under the id `id`, which the client chooses;
+# with `replace` true, it replaces the view with that id. It gives the id of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as it was saved in `databrowser.toml`.
 # `viewtype.describe` at `viewtypes` adds the view type that a client describes, as `describe_view!`
 # adds it, with `type`, its name, `kind`, which is the name when not given, and `state`, the starting
 # value of each state by its name.
+# `command.run` at `commands` runs the command `name` of the project on the view with the id `view`, or
+# on no view. It gives nothing back, since a command can return any Julia value.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
     if name == "view.add" && address == "views" && haskey(arguments, "view")
         ## The type may come from a script that ran after this task started.
@@ -376,6 +435,16 @@ function request(workspace, address::AbstractString, name::AbstractString, argum
         describe_view!(workspace, arguments["type"], Symbol(get(arguments, "kind", arguments["type"])),
                        Pair{Symbol,Any}[Symbol(name) => states[name] for name in sort!(collect(keys(states)))])
         return (; type=arguments["type"])
+    elseif name == "command.run" && address == "commands"
+        view = get(arguments, "view", nothing)
+        try
+            run_command(workspace, arguments["name"]; view=view === nothing ? nothing : views(workspace)[view])
+        catch error
+            ## The client shows the message alone, and the REPL the stack trace too.
+            @error "The command '$(arguments["name"])' failed" exception = (error, catch_backtrace())
+            rethrow()
+        end
+        return nothing
     elseif name == "view.remove" && startswith(address, "view/") && count('/', address) == 1
         return unvisualize!(workspace, chopprefix(address, "view/"))
     end

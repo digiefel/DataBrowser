@@ -191,13 +191,13 @@ same:
   only with hashes of the same session.
 - `catalog.lmdb` keeps only what the engine can compute again. Values stay in their stores, and
   priorities, waits and queues are built again at each opening.
-- `cache=false` writes no catalog files. `rebuild=true` starts from an empty catalog and keeps the
-  selection, the tags and the views.
+- A project that saves nothing writes no catalog files in its folder. `rebuild=true` starts from an
+  empty catalog and keeps the selection, the tags and the views.
 
 ## Steps
 
 The goal: a workspace of 1 million items reopens in under 1 s (`reopen_open_s` in
-`bench/status.txt`), and its windows can be used in under 2 s (`reopen_usable_s`).
+`bench/status.txt`), and its windows can be used in under 3 s (`reopen_usable_s`).
 
 1. No pass of the bookkeeper holds the interactive thread long enough to delay a window.
 

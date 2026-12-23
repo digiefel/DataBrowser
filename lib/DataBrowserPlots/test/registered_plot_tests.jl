@@ -19,6 +19,7 @@ struct PlotTestProject <: DataBrowserAPI.AbstractProject
 end
 DataBrowserAPI.sources(project::PlotTestProject) = [project.source]
 DataBrowserAPI.project_name(::PlotTestProject) = "registered plot"
+DataBrowserAPI.config(::PlotTestProject) = DataBrowserAPI.ProjectConfig(save=false)
 struct PlotTestSource <: DataBrowserAPI.AbstractDataSource
     traces::Vector{PlotTestTrace}
 end
@@ -32,7 +33,8 @@ DataBrowserAPI.watch_source(source::PlotTestSource, on_change; cancel_token) =
 DataBrowserAPI.id(file::PlotTestFile) = file.trace.name
 DataBrowserAPI.label(file::PlotTestFile) = file.trace.name
 DataBrowserAPI.fingerprint(::PlotTestFile) = 1
-DataBrowserAPI.read(::PlotTestProject, ::PlotTestSource, file::PlotTestFile) = file.trace
+DataBrowserAPI.read(::PlotTestProject, ::PlotTestSource, file::PlotTestFile) =
+    file.trace.device == "broken" ? error("the device is broken") : file.trace
 
 # The plot of the traces, through the type API.
 DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestTrace}) = [ItemPlot("Traces",
@@ -51,14 +53,14 @@ DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestOther}) =
 DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestThird}) =
     [ItemPlot("Both", shared_setup, shared_draw), ItemPlot("Traces", shared_setup, (data, metadata, figure) -> 1)]
 
-export @plot, Axis, DataBrowserCore, Figure, FixedItems, Grafico, Lines, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, figure, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
+export @plot, Axis, DataBrowserCore, Figure, FixedItems, Grafico, Graphic, Lines, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, figure, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
 
 end
 
 @testitem "a plot of a type of item draws the data and the metadata of each item" setup=[RegisteredPlotTests] begin
     traces = [PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "D2", [3.0, 4.0, 5.0])]
     project = PlotTestProject(PlotTestSource(traces))
-    workspace = open_workspace(project; cache=false)
+    workspace = open_workspace(project)
     try
         ## The ids of the traces exist once the source has reported them.
         DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
@@ -74,14 +76,37 @@ end
         own = @plot mapping(1:3, [2.0, 4.0, 6.0]) begin
             visual(Lines)
         end
-        found = output(workspace, GraficoView(; items=["item/b", "item/a"], plot=own))
-        @test isempty(found.drawn) && found.figure isa Figure
+        for plot in (own, own + own, Graphic([own own]))
+            found = output(workspace, GraficoView(; items=["item/b", "item/a"], plot))
+            @test isempty(found.drawn) && found.figure isa Figure
+        end
         ## The plot editor lists the metadata and the fields of the data of the first item.
         columns = Grafico.sample_columns(workspace[["a"]])
         @test columns.device == ["D1"] && columns[Symbol("data.y")] == [1.0, 2.0]
     finally
         close_workspace!(workspace)
     end
+end
+
+@testitem "a view without a figure says why" setup=[RegisteredPlotTests] begin
+    project = PlotTestProject(PlotTestSource([PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "broken", [3.0])]))
+    workspace = open_workspace(project)
+    try
+        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        message(; view...) = output(workspace, MakieView(; view...)).message
+        @test message(; items=["item/a"]) == ""
+        @test message(; items=["item/a"], plot="Trace") == "These items have no plot 'Trace'. Their plots: Traces"
+        ## An item that failed is left out while others are drawn.
+        @test message(; items=["item/a", "item/b"]) == ""
+        @test message(; items=["item/b"]) == "The item failed. b: the device is broken"
+        ## An empty selection needs no explanation.
+        @test message() == ""
+    finally
+        close_workspace!(workspace)
+    end
+    ## A plot registered for another kind, as after a typing error, draws no item.
+    found = (; ids=["c"], drawn=["c"], failed=String[], types=Set{Type}([PlotTestTrace]), labels=String[], chosen="")
+    @test DataBrowserPlots.missing_figure(nothing, found) == "The project has no plot for items of the kind `PlotTestTrace`"
 end
 
 @testitem "items of several types take only the plots that every type shares" setup=[RegisteredPlotTests] begin
@@ -107,4 +132,26 @@ end
     draw = (data, metadata, figure) -> 1
     DataBrowserRecipes.register_plot!(project, :cv; label="C–V", setup=(data, metadata) -> Figure(), draw)
     @test only(DataBrowserPlots.item_plots(project, DataBrowserRecipes.RegisteredDataItem{:cv,DataBrowserRecipes.Read,Any})).draw === draw
+end
+
+@testitem "an open workspace looks for a plot registered with functions that exist already" setup=[RegisteredPlotTests] begin
+    import DataBrowserRecipes
+    using DataBrowserCore.Workspace: CODE_CHANGED
+    project = DataBrowserRecipes.define_project("plots registered late"; sources=String[], config=DataBrowserAPI.ProjectConfig(save=false))
+    setup, draw = (data, metadata) -> Figure(), (data, metadata, figure) -> nothing
+    workspace = open_workspace(project)
+    try
+        ## The plot windows wait for `CODE_CHANGED`. The first plots can still pass because of the
+        ## methods defined before them.
+        told = map(("First", "Second", "Third", "Fourth")) do label
+            sleep(1)
+            waiting = Threads.@spawn @lock CODE_CHANGED wait(CODE_CHANGED)
+            sleep(0.1)
+            DataBrowserRecipes.register_plot!(project, :iv; label, setup, draw)
+            timedwait(() -> istaskdone(waiting), 10) === :ok
+        end
+        @test all(told)
+    finally
+        close_workspace!(workspace)
+    end
 end

@@ -112,23 +112,49 @@ end
 #
 # ## Dual Vertical Axes
 #
-# Map secondary series with `y2` and distinguish them with `color = ydims()`. Adding `y2` inside
-# `Axes(...)` gives the secondary series its own right-hand axis and scale.
+# `y2` draws on a second y axis. `position` puts that axis on the right side of the panel, and `color`
+# colors its label, numbers, ticks and line.
 #
 #-
 oslo = filter(row -> row.city == "Oslo", weather)
 
-@plot data(oslo) * mapping(;
-    x = :month => "Month",
-    y = :temperature => "Temperature",
-    y2 = :rainfall => "Rainfall",
-    color = ydims(),
-) begin
-    visual(Lines; linewidth = 2.2)
+@plot data(oslo) * mapping(:month => "Month") begin
+    mapping(y = :temperature) * visual(Lines; color = :firebrick, linewidth = 2.2)
+    mapping(y2 = :rainfall) * visual(Lines; color = :steelblue, linewidth = 2.2)
     Axes(
         x = (; ticks = month_ticks),
-        y = (; label = "Temperature (°C)"),
-        y2 = (; label = "Rainfall (mm)"),
+        y = (; label = "Temperature (°C)", color = :firebrick),
+        y2 = (; label = "Rainfall (mm)", color = :steelblue, position = :right),
+    )
+end
+#-
+#
+# ## Four Vertical Axes
+#
+# An axis leaves room for the one before it, unless `offset` gives its distance from the panel in pixels.
+# With `offset = 0`, the rainfall axis lies on top of the temperature axis, and `ticklabelspace` moves the label
+# beyond the longer numbers.
+#
+#-
+bergen = (;
+    month = 1:12,
+    temperature = [2, 2, 4, 7, 11, 14, 16, 15, 12, 9, 5, 3],
+    rainfall = [255, 210, 200, 140, 105, 130, 155, 195, 280, 270, 265, 290],
+    wind = [5.1, 4.8, 4.6, 3.9, 3.6, 3.4, 3.2, 3.2, 3.8, 4.3, 4.6, 5.0],
+    sunshine = [20, 55, 95, 150, 190, 190, 175, 155, 95, 60, 25, 12],
+)
+
+@plot data(bergen) * mapping(:month => "Month") begin
+    mapping(y = :temperature) * visual(Lines; color = :firebrick, linewidth = 2.2)
+    mapping(y2 = :rainfall) * visual(Lines; color = :steelblue, linewidth = 2.2)
+    mapping(y3 = :wind) * visual(Lines; color = :darkgreen, linewidth = 2.2)
+    mapping(y4 = :sunshine) * visual(Lines; color = :darkorange, linewidth = 2.2)
+    Axes(
+        x = (; ticks = month_ticks),
+        y = (; label = "Temperature (°C), rainfall (mm)", color = :firebrick, labelcolor = :black, ticklabelspace = 32.0),
+        y2 = (; color = :steelblue, offset = 0, labelvisible = false),
+        y3 = (; label = "Wind (m/s)", color = :darkgreen, position = :right),
+        y4 = (; label = "Sunshine (h)", color = :darkorange, position = :right, offset = 80),
     )
 end
 #-
@@ -156,7 +182,7 @@ cf =
     visual(Contourf; levels = 12, colormap = :RdBu) *
     Axes(title = "Filled Contours", aspect = DataAspect())
 
-hm | cf
+Graphic([hm cf])
 #-
 #
 # ## Date Axes

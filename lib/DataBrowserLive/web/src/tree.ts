@@ -211,11 +211,14 @@ export default renderer('tree', (el, rt, view) => {
     view,
     height: LINE_HEIGHT,
     show: async (rows, chosen, cursor) => {
-      const found = await output(rt, view.output, { range: rows })
+      // The host refuses an order or a filter that is no SQL, and the tree shows why in place of its lines.
+      let refused = ''
+      const found = await output(rt, view.output, { range: rows }).catch(error => ((refused = String(error.message)), { total: 0 }))
       if (!found) return undefined
       first = rows[0]
-      shown = found.items.toArray().map(toLine)
-      empty.hidden = found.total > 0 || !(filter || field.value.trim())
+      shown = found.items?.toArray().map(toLine) ?? []
+      empty.textContent = refused || 'No matches'
+      empty.hidden = found.total > 0 || !(refused || filter || field.value.trim())
       lines.style.top = `${first * LINE_HEIGHT}px`
       place(lines, shown, first).forEach((div, i) => {
         div.classList.toggle('selected', chosen.has(shown[i].id))
@@ -398,11 +401,13 @@ export default renderer('tree', (el, rt, view) => {
     const total = list.total
     const start = Math.max(list.cursor, 0) + (typed ? 0 : 1)
     typed += letter.toLowerCase()
+    // `typed` can be empty again before the host answers, and every label starts with an empty text.
+    const letters = typed
     for (let searched = 0; searched < total; ) {
       const at = (start + searched) % total
       const end = Math.min(at + 1000, total)
       const labels = await output(rt, view.output, { range: [at, end], columns: ['label'] })
-      const found = labels ? labels.items.toArray().findIndex((row: any) => String(row.label).toLowerCase().startsWith(typed)) : -1
+      const found = labels ? labels.items.toArray().findIndex((row: any) => String(row.label).toLowerCase().startsWith(letters)) : -1
       if (found >= 0) return list.select(at + found)
       searched += end - at
     }
@@ -437,11 +442,14 @@ export default renderer('tree', (el, rt, view) => {
   // TODO: select a source item of the inbox, which reads it first.
   const inboxLines = inbox.querySelector<HTMLElement>('.tree-lines')!
   const inboxSpacer = inbox.querySelector<HTMLElement>('.tree-spacer')!
+  // The host can answer a later read of the inbox first: only the last read is drawn.
+  let inboxReads = 0
   const drawInbox = async () => {
     if (!inbox.hidden && !inboxList.clientHeight) return
+    const read = ++inboxReads
     const visible = around(inboxList, inboxList.scrollTop, LINE_HEIGHT)
     const batch = await rt.read('inbox', { range: visible })
-    if (batch.kind !== 'items') return
+    if (batch.kind !== 'items' || read !== inboxReads) return
     inbox.hidden = batch.total === 0
     inbox.querySelector('.tree-separator')!.textContent = `Inbox (${batch.total.toLocaleString('en-US')})`
     inboxSpacer.style.height = `${batch.total * LINE_HEIGHT}px`

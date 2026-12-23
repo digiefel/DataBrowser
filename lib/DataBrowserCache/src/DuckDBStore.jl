@@ -41,15 +41,16 @@ function _remove_cache_files!(path::AbstractString)::Nothing
     return nothing
 end
 
-# About the bytes that a change takes in memory: the bytes of its numbers, strings and arrays of
-# numbers, which take far less time to add up than `Base.summarysize`, about 20 µs for a small `Dict`.
+# About the bytes that a change takes in memory: the bytes of its numbers and strings, which take far
+# less time to add up than `Base.summarysize`: 2 µs less for each string of a table.
 _weight(row)::Int = isbits(row) ? sizeof(row) : Base.summarysize(row)
-_weight(row::Union{String,Array})::Int = isbitstype(eltype(row)) ? sizeof(row) + 32 : Base.summarysize(row)
+_weight(row::AbstractString)::Int = ncodeunits(row) + 32
+_weight(row::Array{T}) where {T} = isbitstype(T) || Base.isbitsunion(T) ? sizeof(row) + 32 : Base.summarysize(row)
+_weight(row::Array{<:Union{Missing,Nothing,AbstractString,Array}})::Int = 32 + sum(_weight, row; init=0)
 _weight(row::Union{Tuple,NamedTuple})::Int = sum(_weight, row; init=0)
-## A value of any other type counts as 64 bytes, which spares a dynamic dispatch for each entry.
-_weight(row::AbstractDict)::Int = sum(row; init=0) do (_, value)
-    64 + (value isa String || value isa Array{Float64} || value isa Array{Int} ? sizeof(value) : 64)
-end
+_weight(row::Dict)::Int = 64 + sum(_weight, row; init=0)
+_weight(row::Pair)::Int = _weight(first(row)) + _weight(last(row))
+_weight(row::SavedMetadata)::Int = row.bytes
 # Encoding helpers
 
 """The bytes of `value`, as Julia's `Serialization` writes it."""
@@ -122,16 +123,14 @@ _fixed_parts(::Type{S}) where {S<:AbstractDict} = _fixed_shape(keytype(S)) && _f
 _fixed_parts(::Type{<:AbstractArray}) = false
 _fixed_parts(::Type{S}) where {S} = all(_fixed_shape, fieldtypes(S))
 
-# Whether `value`, under the name `name` of a part row, is a cell: its saved form has a DuckDB type,
-# the same as the column of its type, or for a new type, the saved form builds the value again.
+# Whether `value`, under the name `name` of a part row, is a cell: DuckDB columns can hold its saved
+# form, which builds it again, and its type gives the type of the column.
 function _cell(rows::WideRowStore, name::Symbol, value)::Bool
     _fixed_shape(typeof(value)) || return false
-    ## `_saved` fails only for a type that `StructUtils` cannot lower.
-    sql = try _saved_sql(_saved(value)) catch; return false end
-    sql === nothing && return false
+    ## `_checked_saved` fails for a type that `StructUtils` cannot lower, or a number that is too big.
+    sql = try _saved_sql(_checked_saved(value), typeof(value)) catch; return false end
     known = column_sql(rows, name, typeof(value))
-    known === nothing || return known == sql
-    return _new_column(name, value) isa MetadataColumn
+    return known === nothing || known == sql
 end
 
 # Add the parts of `value` to `rows`: the part `parent` holds it under `key`.
@@ -258,13 +257,7 @@ end
 function _flush_to_db!(store::ForgottenKeys, batch::Dict{StoredKey,BufferMutation{Nothing}})::Nothing
     connection = store.writer.connection
     _run(connection, "CREATE OR REPLACE TEMP TABLE forgotten_keys (type VARCHAR, revision UBIGINT)")
-    _append_table!(connection, "forgotten_keys") do appender
-        for (type, revision) in keys(batch)
-            DuckDB.append(appender, type)
-            DuckDB.append(appender, revision)
-            DuckDB.end_row(appender)
-        end
-    end
+    _append(connection, "forgotten_keys", _columns_of(collect(keys(batch))))
     _delete_stored_keys!(connection, "forgotten_keys")
     return nothing
 end
@@ -478,7 +471,7 @@ function open_duckdb_store(path::String)
     return store
 end
 
-# The key under which the file keeps the item of type `T` and revision `key`. Each
+# The key in the file of the item of type `T` and revision `key`. Each
 # thread keeps the name of each type in `TYPE_TEXTS`: printing a type can take hundreds of
 # microseconds, and one lock for all threads would make them wait for each other.
 # FIXME: `string(T)` depends on the modules that Main uses ("DataFrame" after `using DataFrames`,
@@ -502,36 +495,35 @@ Base.write(store::DuckDBStore, key::Integer, value) = put!(store.queue, UInt64(k
 function learn!(store::DuckDBStore, keys::AbstractVector{StoredKey})::Nothing
     unknown = unique!([key for key in keys if !known(store, key)])
     isempty(unknown) && return nothing
-    items, serialized, parts = StoredKey[], StoredKey[], Dict{StoredKey,Int}()
-    _with_reader(store.writer) do lookup
-        _require_open(store.tables)
-        for batch in key_batches(unknown)
-            (; type, condition, parameters) = batch
-            for row in _execute_on_duckdb_threads(lookup, "SELECT revision FROM stored_item_types $condition", parameters)
-                push!(items, (type, UInt64(row.revision)))
-            end
-            for row in _execute_on_duckdb_threads(lookup, "SELECT revision FROM stored_values $condition", parameters)
-                push!(serialized, (type, UInt64(row.revision)))
-            end
-            for row in _execute_on_duckdb_threads(lookup,
-                    "SELECT revision, count(*) AS parts FROM stored_value_parts $condition GROUP BY revision", parameters)
-                parts[(type, UInt64(row.revision))] = Int(row.parts)
-            end
-        end
-    end
+    items, serialized, parts, locations = _at_once(
+        () -> _rows_of_keys(store, "stored_item_types", unknown),
+        () -> _rows_of_keys(store, "stored_values", unknown),
+        () -> _rows_of_keys(store, "stored_value_parts", unknown),
+        () -> read_locations(store.tables, unknown))
     ## The places of the data go in first: once a key is learned, the task of the queue may delete
     ## it, and only a place that it finds lets it delete the data rows too.
-    locations = read_locations(store.tables, unknown)
     learn_locations!(store.tables, locations)
-    items, serialized = Set(items), Set(serialized)
     learned = Set{StoredKey}(key for key in unknown
-        if insert_new!(store.keys, key, Held(key in items, _found_layout(key in items, key in serialized, get(parts, key, 0)), 0)))
+        if insert_new!(store.keys, key, Held(haskey(items, key), _found_layout(haskey(items, key), haskey(serialized, key), get(parts, key, 0)), 0)))
     ## A key that a write or a deletion made known meanwhile left the file by its key (see
     ## `ForgottenKeys`), data rows included: the place read from the file goes too, unless a write
     ## set a new one. Another read may have learned the key too, and then it keeps its place.
     from_file(found::Held) = found.write == 0 && found != NOT_HELD
     forget_locations!(store.tables, filter(found -> !(first(found) in learned) && !from_file(held(store, first(found))), locations))
     return nothing
+end
+
+# How many rows the table `table` of the file has for each of `keys`, without the keys that have none.
+function _rows_of_keys(store::DuckDBStore, table::String, keys::Vector{StoredKey})::Dict{StoredKey,Int}
+    found = Dict{StoredKey,Int}()
+    _with_reader(store.writer) do connection
+        _require_open(store.tables)
+        for batch in key_batches(keys), row in _execute_on_duckdb_threads(connection,
+                "SELECT revision, count(*) AS n FROM $table $(batch.condition) GROUP BY revision")
+            found[(batch.type, UInt64(row.revision))] = Int(row.n)
+        end
+    end
+    return found
 end
 
 # Add `value`, given to `write` under `key`, to the stores of the file, unless a later
@@ -564,7 +556,7 @@ function _save!(store::DuckDBStore, stored::StoredKey, item::DataBrowserAPI.Abst
     ## is kept whole, as a value that is not an item: all of it is data, with no metadata.
     DataBrowserAPI.reconstruct(typeof(item), id(item), data, given) === nothing &&
         return _save_whole!(store, stored, item, String(id(item)))
-    ## The layout is chosen first: when it fails, the file keeps what it had.
+    ## The layout is chosen first: when it fails, the file stays as it was.
     layout, content = _data_layout(store, data)
     ## After this deletion, `append!` writes a new key to the file without first deleting it there.
     fresh = held(store, stored).item ? () : (stored,)
@@ -605,7 +597,7 @@ end
 
 # The layout of the data of an item: a table when DuckDB columns can hold it, else as a whole value.
 _data_layout(store::DuckDBStore, data)::Pair{<:Layout,<:Any} =
-    can_store_payload(data) ? TableLayout() => data : _whole_layout(store, data)
+    can_store_payload(data) && _valid_text(data) ? TableLayout() => data : _whole_layout(store, data)
 
 # Queue the writes of `content`, saved in `layout` under `stored`; `id` is the id of the item, or
 # `missing` for a value that is not an item. The deletion of what the key held before is queued
@@ -656,42 +648,42 @@ function _read_values(store::DuckDBStore, @nospecialize(T::Type), keys::Abstract
             items[position] = safe_copy(something(found))
         end
     end
-    ## The id, the type and the metadata of the items among the rest, from the file or from the
-    ## queues of its writer: one query for each table, type and `READ_BATCH_IDS` keys.
-    shells, metadata = Dict{StoredKey,StoredShell}(), Dict{StoredKey,Dict{Symbol,Any}}()
     ## What the store knew of each key when the read started.
     known_keys = Dict(stored[position] => held(store, stored[position]) for position in remaining)
-    for batch in key_batches([stored[position] for position in remaining if known_keys[stored[position]].item])
-        merge!(shells, read(store.shell_rows, batch.condition, batch.parameters; wanted=batch))
-        merge!(metadata, read(store.metadata_rows, batch.condition, batch.parameters; wanted=batch))
+    ## The keys of the rest by the layout of their values.
+    by_layout = Dict{Type,Vector{StoredKey}}()
+    for (key, found) in known_keys
+        found.layout === nothing || push!(get!(Vector{StoredKey}, by_layout, typeof(found.layout)), key)
     end
-    ## The positions of the rest by the layout of their values. An item without its shell was
-    ## deleted meanwhile.
-    by_layout = Dict{Type,Vector{Int}}()
-    for position in remaining
-        found = known_keys[stored[position]]
-        (found.layout === nothing || found.item && !haskey(shells, stored[position])) && continue
-        push!(get!(Vector{Int}, by_layout, typeof(found.layout)), position)
-    end
+    ## The id and the type of the items among the rest, their metadata and the values, from the file or
+    ## from the queues of its writer: one query for each table, type and `READ_BATCH_IDS` keys.
+    batches = key_batches([key for (key, found) in known_keys if found.item])
+    shells, metadata, values = _at_once(
+        () -> _merged(StoredShell, batch -> read(store.shell_rows, batch.condition; wanted=batch), batches),
+        () -> _merged(Dict{Symbol,Any}, batch -> read(store.metadata_rows, batch.condition; wanted=batch), batches),
+        () -> _merged(Any, ((layout, keys),) -> _read_data(store, layout, keys, known_keys), by_layout))
     ## A value read from the file is new, so the caller may change it; it is not kept in memory.
-    for (layout, positions) in by_layout
-        found = _read_data(store, layout, [stored[position] for position in positions], known_keys)
-        for position in positions
-            ## A value that the read did not find was deleted meanwhile; the data of an item can be `nothing`.
-            haskey(found, stored[position]) || continue
-            _place!(items, T, position, store, keys[position], known_keys[stored[position]], found[stored[position]],
-                get(shells, stored[position], nothing), get(metadata, stored[position], nothing))
-        end
+    for position in remaining
+        key = stored[position]
+        ## A value that the read did not find, or an item without its shell, was deleted meanwhile; the
+        ## data of an item can be `nothing`.
+        haskey(values, key) && haskey(shells, key) == known_keys[key].item || continue
+        _place!(items, T, position, store, keys[position], known_keys[key], values[key],
+            get(shells, key, nothing), get(metadata, key, nothing))
     end
     return items
 end
+
+# The values by key that `read_part` gives for each of `parts`, in one `Dict`.
+_merged(::Type{V}, read_part, parts) where {V} =
+    foldl((found, part) -> merge!(found, read_part(part)), parts; init=Dict{StoredKey,V}())
 
 # A value in the file that this Julia or these packages cannot read back.
 struct Unreadable end
 
 # Put in `items[position]` the value of `key` read from `data`: the item of `shell`, with the metadata
 # `given`, or for a value that is not an item, `data` itself. The store knew the key as `found`.
-function _place!(items::Vector{Any}, @nospecialize(T::Type), position::Int, ::DuckDBStore, key, found::Held, data, shell, given)::Nothing
+function _place!(items::Vector{Any}, @nospecialize(T::Type), position::Int, ::DuckDBStore, key, found::Held, @nospecialize(data), shell, given)::Nothing
     value = shell === nothing ? data : _rebuilt(shell, data, given)
     value isa T && (items[position] = value)
     return nothing
@@ -716,12 +708,10 @@ _weight(row::SerializedRow)::Int = length(row.value)
 
 # The item of `shell`, rebuilt from `data` and its metadata `given`, or `nothing` when it was
 # deleted meanwhile, and `given` is `nothing`.
-function _rebuilt(shell::StoredShell, data, given)
+function _rebuilt(shell::StoredShell, @nospecialize(data), given)
     given === nothing && return nothing
     try
-        ## A copy of the metadata, so that a reader that changes the item never changes the store.
-        return DataBrowserAPI.reconstruct(_deserialize_type(shell.type_hex), shell.id, data,
-            safe_copy(given))
+        return DataBrowserAPI.reconstruct(_deserialize_type(shell.type_hex), shell.id, data, given)
     catch
         ## Written by another Julia or package version: compute it again.
         return nothing
@@ -743,7 +733,7 @@ function _read_serialized(store::DuckDBStore, keys::Vector{StoredKey}, ::Dict{St
         _require_open(store.serialized_rows)
         for batch in key_batches(written)
             for row in _execute_on_duckdb_threads(connection,
-                    "SELECT revision, value FROM stored_values $(batch.condition)", batch.parameters)
+                    "SELECT revision, value FROM stored_values $(batch.condition)")
                 bytes[(batch.type, UInt64(row.revision))] = row.value
             end
         end
@@ -760,7 +750,7 @@ function _read_parts(store::DuckDBStore, keys::Vector{StoredKey}, known_keys::Di
     found = Dict{StoredKey,Any}()
     rows = Dict{PartKey,Dict{Symbol,Any}}()
     for batch in key_batches(keys)
-        merge!(rows, read(store.part_rows, batch.condition, batch.parameters; wanted=batch))
+        merge!(rows, read(store.part_rows, batch.condition; wanted=batch))
     end
     for key in keys
         parts = [get(rows, (key..., UInt32(part)), nothing) for part in 1:known_keys[key].layout.parts]
@@ -849,13 +839,7 @@ end
 function _prune!(store::DuckDBStore, live::Dict{String,Set{UInt64}})::Nothing
     connection = store.serialized
     _run(connection, "CREATE OR REPLACE TEMP TABLE live_keys (type VARCHAR, revision UBIGINT)")
-    _append_table!(connection, "live_keys") do appender
-        for (type, revisions) in live, revision in revisions
-            DuckDB.append(appender, type)
-            DuckDB.append(appender, revision)
-            DuckDB.end_row(appender)
-        end
-    end
+    _append(connection, "live_keys", _columns_of(StoredKey[(type, revision) for (type, revisions) in live for revision in revisions]))
     _run(connection, """CREATE OR REPLACE TEMP TABLE earlier_keys AS
         SELECT s.type, s.revision FROM stored_item_types s
         WHERE (s.type, s.id) IN (SELECT t.type, t.id FROM stored_item_types t JOIN live_keys l ON t.type = l.type AND t.revision = l.revision)

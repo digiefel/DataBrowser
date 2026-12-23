@@ -29,12 +29,11 @@
 //
 // TODO: send the mouse to a process that asks for it.
 // TODO: a key that copies on Linux and Windows, where Ctrl+C goes to the process.
-// TODO: text typed through an input method, such as an accent typed with two keys.
 // TODO: follow a change of the appearance of the system from light to dark.
 
 import { onPixels } from '../../../WgpuMakie/web/pixels.js'
 import './terminal.css'
-import { keyName, keys, run } from './commands'
+import { bound, keyName, run } from './commands'
 import { BOLD, Emulator, FAINT, INVERSE, INVISIBLE, ITALIC, load, STRIKETHROUGH, UNDERLINE } from './ghostty'
 import { renderer } from './renderer'
 import { whole } from './runtime'
@@ -69,6 +68,65 @@ export default renderer('terminal', async (el, rt, view) => {
   el.classList.add('terminal')
   el.append(canvas, input, status, again)
   const context = canvas.getContext('2d', { alpha: false })!
+  // The state of the process, `''` until it is known, and the emulator, which exists once the window has
+  // read the first output.
+  let state = ''
+  let emulator: Emulator
+  // What the user typed before the process ran and the emulator had the first output: each function
+  // gives the bytes of one key, or a text.
+  const early: (() => string)[] = []
+  const type = (text: () => string) => {
+    if (state === 'exited' || state === 'ended') return
+    early.push(text)
+    typeEarly()
+  }
+  const typeEarly = () => {
+    // A shell that the user starts later does not get what was typed for the one that ended.
+    if (state === 'exited' || state === 'ended') early.length = 0
+    if (state === 'running' && emulator) for (const text of early.splice(0)) send(text())
+  }
+  input.addEventListener('keydown', event => {
+    // Cmd+Delete deletes to the start of the line, which is Ctrl+U for a process, as in Ghostty.
+    if (event.metaKey && event.code === 'Backspace') {
+      event.preventDefault()
+      return type(() => '\x15')
+    }
+    if ((event.altKey && bound(event)) || event.metaKey) return
+    // A key that starts or continues a letter of several keys, such as ´ before e, or a word of an
+    // input method, gives its text to the field. Safari marks the last one only by its code, 229.
+    if (event.isComposing || event.key === 'Dead' || event.keyCode === 229) return
+    event.preventDefault()
+    // Ctrl+D closes a window of the main REPL, as Ctrl+D closes the window of a shell, and leaves the
+    // REPL running in the terminal where Julia started: ending it would end Julia.
+    if (address === 'terminal/main' && keyName(event) === 'Ctrl+D') return run('window.close')
+    type(() => emulator.key(event))
+  })
+  // The text that reaches the field without a key of its own: a letter of several keys, a word of an input
+  // method, an emoji or dictated text.
+  const typed = () => {
+    const text = input.value
+    input.value = ''
+    // The field had the selected text, which the typed text has replaced.
+    emulator?.deselect()
+    type(() => text)
+  }
+  input.addEventListener('input', event => (event as InputEvent).isComposing || typed())
+  input.addEventListener('compositionend', typed)
+  input.addEventListener('paste', event => {
+    event.preventDefault()
+    const text = event.clipboardData?.getData('text') ?? ''
+    type(() => emulator.paste(text))
+  })
+  // The window has the keyboard focus, and passes it to the terminal.
+  const parent = el.parentElement
+  const focus = () => (el.isConnected ? input.focus({ preventScroll: true }) : parent?.removeEventListener('focus', focus))
+  parent?.addEventListener('focus', focus)
+  el.addEventListener('pointerdown', event => {
+    event.preventDefault()
+    focus()
+  })
+  if (document.activeElement === parent) focus()
+
   await load()
   if (!el.isConnected) return
 
@@ -93,7 +151,6 @@ export default renderer('terminal', async (el, rt, view) => {
   // The emulator holds the output from the position `first` to the position `position`, where
   // a position is the number of bytes printed before a byte. `kept` is the first position
   // that the server still keeps.
-  let emulator: Emulator
   let first = 0
   let position = -1
   let kept = 0
@@ -104,7 +161,6 @@ export default renderer('terminal', async (el, rt, view) => {
   let wanted = size
   // The sizes that this window gave, until the terminal gets one from elsewhere.
   const asked = new Set<string>()
-  let state = ''
   // Start the emulator again to read the output from the position `from`: empty, or with the
   // screen of `snapshot`, which ends at `from`.
   let snapshotted = false
@@ -117,6 +173,7 @@ export default renderer('terminal', async (el, rt, view) => {
     first = position = from
     snapshotted = !!snapshot
     all = true
+    typeEarly()
   }
   // Start from the snapshot of the screen. The result says whether it did.
   const fromScreen = async () => {
@@ -259,6 +316,7 @@ export default renderer('terminal', async (el, rt, view) => {
     if (state === 'exited') return void el.dispatchEvent(new CustomEvent('db-exited', { bubbles: true }))
     if (state === 'absent') await start('terminal.open')
     if (state === 'running') resize(true)
+    typeEarly()
     draw()
   })
 
@@ -269,9 +327,9 @@ export default renderer('terminal', async (el, rt, view) => {
     emulator?.free()
   })
 
-  // The keys go to the process, except the keys of the commands of the shell and the keys of
-  // the system, such as the one that pastes. Ctrl with a key and without Alt goes to the process,
-  // as Ctrl+C and Ctrl+Z, also where Ctrl+Z undoes a change of the windows.
+  // The keys go to the process, except the keys with Alt that run a command of the shell and the
+  // keys with Cmd, which the system takes too, such as the one that pastes. A key without Alt goes
+  // to the process, as Ctrl+C and F1, also where it runs a command in the other windows.
   const send = (text: string) => {
     if (!text) return
     if (emulator.scrolled().back) emulator.scroll('bottom')
@@ -281,29 +339,6 @@ export default renderer('terminal', async (el, rt, view) => {
     rt.write(`${address}/input`, text)
     draw()
   }
-  input.addEventListener('keydown', event => {
-    // Cmd+Delete deletes to the start of the line, which is Ctrl+U for a process, as in Ghostty.
-    if (event.metaKey && event.code === 'Backspace') {
-      event.preventDefault()
-      if (state === 'running' && emulator) send('\x15')
-      return
-    }
-    if ((keys.has(keyName(event)) && (event.altKey || !event.ctrlKey)) || event.metaKey) return
-    event.preventDefault()
-    // Ctrl+D closes a window of the main REPL, as Ctrl+D closes the window of a shell, and leaves the
-    // REPL running in the terminal where Julia started: ending it would end Julia.
-    if (address === 'terminal/main' && keyName(event) === 'Ctrl+D') return run('window.close')
-    // The emulator exists once the window has read the first output.
-    if (state === 'running' && emulator) send(emulator.key(event))
-  })
-  input.addEventListener('paste', event => {
-    event.preventDefault()
-    if (state === 'running') send(emulator.paste(event.clipboardData?.getData('text') ?? ''))
-  })
-  // The window has the keyboard focus, and passes it to the terminal.
-  const parent = el.parentElement
-  const focus = () => (el.isConnected ? input.focus({ preventScroll: true }) : parent?.removeEventListener('focus', focus))
-  parent?.addEventListener('focus', focus)
   // The mouse selects text while its left button is down.
   let mouse: { x: number; y: number; timer: number } | undefined
   const select = (type: 'press' | 'drag' | 'release' | 'tick') => {
@@ -316,8 +351,6 @@ export default renderer('terminal', async (el, rt, view) => {
     draw()
   }
   el.addEventListener('pointerdown', event => {
-    event.preventDefault()
-    focus()
     if (event.button !== 0) return
     el.setPointerCapture(event.pointerId)
     clearInterval(mouse?.timer)
@@ -345,7 +378,6 @@ export default renderer('terminal', async (el, rt, view) => {
     all = true
     draw()
   })
-  if (document.activeElement === parent) focus()
 
   // The wheel scrolls through the lines that the emulator holds.
   let turned = 0

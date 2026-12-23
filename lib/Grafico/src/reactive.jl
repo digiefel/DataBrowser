@@ -6,9 +6,8 @@ _hasobs(::Makie.Observable) = true
 _hasobs(x::Tuple) = any(_hasobs, x)
 _hasobs(x::NamedTuple) = any(_hasobs, values(x))
 _hasobs(x::Pair) = _hasobs(first(x)) || _hasobs(last(x))
-_hasobs(x::YScaleLayers) = any(p -> _hasobs(last(p)), x.layers)
 _hasobs(x::InputLine) = _hasobs(x.layer)
-_hasobs(x::Graphic) = any(line -> _hasobs(line.layers), x.lines) || any(step -> haskey(step,:points) && _hasobs(step.points),x.axes)
+_hasobs(x::Graphic) = any(_hasobs ∘ last, x.cells) || any(line -> _hasobs(line.layers), x.lines) || any(step -> haskey(step,:points) && _hasobs(step.points),x.axes)
 
 _unobserve(x) = x
 _unobserve(x::Makie.Observable) = _unobserve(x[])
@@ -26,9 +25,9 @@ function _sources!(out, x::Union{Tuple,NamedTuple})
     out
 end
 _sources!(out, x::Pair) = (_sources!(out, first(x)); _sources!(out, last(x)); out)
-_sources!(out, x::YScaleLayers) = (foreach(p -> _sources!(out,last(p)),x.layers); out)
 _sources!(out, x::InputLine) = _sources!(out, x.layer)
 function _sources!(out,x::Graphic)
+    foreach(cell -> _sources!(out, last(cell)), x.cells)
     foreach(line -> _sources!(out, line.layers), x.lines)
     foreach(step -> haskey(step,:points) && _sources!(out,step.points),x.axes)
     out
@@ -99,8 +98,7 @@ inherit(a::Layer,b::ObservablePlot) = _lift_call(inherit,a,b)
 
 _snapshot(x) = x
 _snapshot(x::Makie.Observable) = _snapshot(x[])
-_snapshot(x::YScaleLayers) = YScaleLayers([role => _snapshot(layer) for (role,layer) in x.layers])
-_snapshot(x::InputLine) = InputLine(_snapshot(x.layer), x.result, x.yroles)
+_snapshot(x::InputLine) = InputLine(_snapshot(x.layer), x.result)
 _snapshot(x::Graphic) = Accessors.setproperties(map_layers(_snapshot, x), axes =
     NamedTuple[(; (key => (key === :points ? _unobserve(value) : value) for (key,value) in pairs(step))...) for step in x.axes])
 
@@ -216,6 +214,21 @@ function _axis_obs(value)
 end
 
 # Coordinate display settings may contain Observables inside a tuple of limits.
+# The attributes that the settings of a plot give each drawn axis, which a theme leaves as they are.
+const AXIS_ATTRIBUTES = WeakKeyDict{Any,Set{Symbol}}()
+
+# The hook that keeps them when the axis is drawn.
+struct GivenAttributes <: Function
+    names::Set{Symbol}
+end
+(given::GivenAttributes)(axis) = (AXIS_ATTRIBUTES[axis] = given.names; nothing)
+
+function keep_attributes!(block::Makie.BlockSpec)
+    filter!(hook -> !(hook isa GivenAttributes), block.then_funcs)
+    block.then(GivenAttributes(Set(keys(block.kwargs))))
+    return block
+end
+
 function _axis_spec(axis,plots)
     kw = Dict{Symbol, Any}()
     for (key, value) in pairs(axis.attributes)
@@ -227,7 +240,7 @@ function _axis_spec(axis,plots)
         _hasobs(value) || continue
         block.then(_AxisBinding(key, _axis_obs(value)))
     end
-    block
+    return keep_attributes!(block)
 end
 
 # Makie keeps disconnected blocks for reuse, but removes them from Figure.content.
@@ -335,7 +348,7 @@ function _compile_plot(source::Makie.Observable,args...;kwargs...)
         _render_compilation!(replacement)
         fig = current.figure.value
         if fig !== nothing && _restyles_figure(value)
-            th = value isa Graphic ? value.theme : value isa ComposedFigure ? value.theme : nothing
+            th = value isa Graphic ? value.theme : nothing
             if th !== nothing || (haskey(fig.attributes, :_grafico_themed) && fig.attributes[:_grafico_themed][])
                 leg = _theme_legend_settings(th)
                 _apply_figure_theme!(fig, th; legend_overrides = leg)
@@ -345,27 +358,26 @@ function _compile_plot(source::Makie.Observable,args...;kwargs...)
     node
 end
 
-function _compile_plot(composed::ComposedFigure,args...;layout=(;),kwargs...)
-    effective_layout = _composed_layout_settings(composed, layout)
-    build_children() = [_compile_plot(child,args...;kwargs...) for (_,child) in composed.cells]
-    children = composed.theme === nothing ? build_children() : Makie.with_theme(build_children, makie_theme(composed.theme))
+_compile_plot(plot::Graphic,args...;kwargs...) =
+    is_grid(plot) ? _compile_grid(plot,args...;kwargs...) : _compile_plain_plot(plot,args...;kwargs...)
+
+function _compile_grid(plot::Graphic,args...;layout=(;),kwargs...)
+    settings = grid_settings(plot, layout)
+    build_children() = [_compile_plot(child,args...;kwargs...) for (_,child) in plot.cells]
+    children = plot.theme === nothing ? build_children() : Makie.with_theme(build_children, makie_theme(plot.theme))
     function assemble(nodes, changed = nothing)
         # Reserve unchanged native panels before SpecAPI matches a changing
         # child's new panels. Otherwise an identical new plot can take a sibling's
         # axis from the shared reuse cache.
         order = changed === nothing ? collect(eachindex(nodes)) :
             [filter(i -> i != changed,collect(eachindex(nodes))); changed]
-        make_grid() = begin
-            grid = S.GridLayout([first(composed.cells[i]) => nodes[i].specification[] for i in order])
-            grid = _apply_composed_guides(grid, composed.theme)
-            _layout_spec(grid, effective_layout)
-        end
-        composed.theme === nothing ? make_grid() : Makie.with_theme(make_grid, makie_theme(composed.theme))
+        make_grid() = grid_spec(plot, [first(plot.cells[i]) => nodes[i].specification[] for i in order], settings)
+        plot.theme === nothing ? make_grid() : Makie.with_theme(make_grid, makie_theme(plot.theme))
     end
-    node = _CompiledPlot(assemble(children); declaration = composed)
+    node = _CompiledPlot(assemble(children); declaration = plot)
     node.children=children
     weak=WeakRef(node)
-    for source in _sources(effective_layout)
+    for source in _sources(settings)
         push!(node.observers, Makie.on(source) do _
             current = weak.value
             current === nothing || (current.specification[] = assemble(current.children))
@@ -399,11 +411,15 @@ function _update_native_layout!(layout, specification, reusable, current)
             same = [entries for (content, entries) in drawn if isequal(content, hook.content)]
             length(same) == 1 && (child_spec.kwargs[:entrygroups] = only(same))
         end
-        _drop_plots_of_other_arguments!(specification, current)
         Makie.update_gridlayout!(layout, specification, reusable, current)
-        for ((_, _, child_spec), (block, _)) in current
+        for ((_, _, child_spec), (block, plots)) in current
             child_spec isa Makie.BlockSpec || continue
             (block isa Axis || block isa Axis3) || continue
+            ## Makie has just drawn the plots of a new axis, and `_AxisPlots` draws each change of them.
+            if !any(((_, f),) -> f isa _AxisPlots, plots.listeners)
+                empty!(plots.listeners)
+                Makie.on(_AxisPlots(block.scene, [spec => plot for (spec, plot) in zip(plots[], block.scene.plots)]), block.scene, plots)
+            end
             # Makie sets the limits before it swaps the plots, and does not fit the axis to the new
             # plots: without this, the end of a morph keeps the limits of the plots before it.
             # TODO: this also undoes a zoom by the reader whenever the figure changes.
@@ -422,27 +438,37 @@ function _update_native_layout!(layout, specification, reusable, current)
     end
 end
 
-# Makie draws a new plot spec in a drawn plot of the same type, and fails when the number of its
-# arguments differs, as when the plot editor adds y to a `Scatter` of x alone: `update_plot!` in
-# Makie's specapi.jl reads the argument of the old spec at each place of the new one (Makie 0.24).
-# The axis whose plots change their number of arguments drops its plots, so it draws them anew.
-function _drop_plots_of_other_arguments!(specification::Makie.GridLayoutSpec, current)
-    new = Tuple{Symbol,Int}[]
-    _foreach_plot_spec(plot -> push!(new, (plot.type, length(plot.args))), specification)
-    for (_, (_, plots)) in current
-        plots isa Makie.Observable{Vector{Makie.PlotSpec}} || continue
-        other(old) = any(((type, count),) -> type === old.type && count != length(old.args), new)
-        any(other, plots[]) && (plots[] = Makie.PlotSpec[])
-    end
+# Draws the plot specs of an axis, in place of the code of Makie that does so. `drawn` holds each spec
+# that the axis shows next to its plot in `scene`. A drawn plot takes a new spec if both have the same
+# attributes and arguments, with values of the same types, and any other spec gets a new plot: Makie
+# fixes the types when it draws a plot, so a line with one color fails to take one color for each point
+# (Makie 0.24). The plots of `scene` stay in the order of the specs, which the hooks of the axis need.
+struct _AxisPlots <: Function
+    scene::Makie.Scene
+    drawn::Vector{Pair{Makie.PlotSpec,Makie.Plot}}
 end
-_drop_plots_of_other_arguments!(_, _) = nothing
-
-# Calls `f(plot)` for each plot spec in the axes of `grid` and of the grids inside it.
-function _foreach_plot_spec(f, grid::Makie.GridLayoutSpec)
-    for (_, child) in grid.content
-        child isa Makie.GridLayoutSpec && _foreach_plot_spec(f, child)
-        child isa Makie.BlockSpec && foreach(f, child.plots)
+function ((; scene, drawn)::_AxisPlots)(specs)
+    left = copy(drawn)
+    empty!(drawn)
+    for spec in specs
+        ## Makie counts at least 1 for each attribute or argument that only one of the two specs has, 100
+        ## for a value of another type, and less than 1 for all other changes together.
+        scores = [old.type === spec.type ? Makie.distance_score(old, spec, nothing; maxscore = 1) : Inf for (old, _) in left]
+        if any(<(1), scores)
+            old, plot = popat!(left, argmin(scores))
+            Makie.update_plot!(plot, old, spec)
+        else
+            plot = Makie.to_plot_object(spec)
+            Makie.connect_plot!(scene, plot)
+            push!(scene.plots, plot)
+            Makie.push_without_add!(scene, plot)
+        end
+        push!(drawn, spec => plot)
     end
+    foreach(((_, plot),) -> delete!(scene, plot), left)
+    plots = map(last, drawn)
+    scene.plots[:] = [plots; filter(∉(plots), scene.plots)]
+    return nothing
 end
 
 # Calls `f(spec, hook)` for each legend of `grid` and of the grids inside it.
@@ -509,44 +535,19 @@ function _reactive_figure(plot,args...;figure_kw=(;),figure=(;),kwargs...)
     Makie.on(compiled.specification) do _
         GC.@preserve compiled nothing
     end
-    if plot isa Makie.Observable && (plot[] isa Graphic || plot[] isa ComposedFigure) && plot[].theme !== nothing
+    if plot isa Makie.Observable && plot[] isa Graphic && plot[].theme !== nothing
         _apply_figure_theme!(fig, plot[].theme; legend_overrides = _theme_legend_settings(plot[].theme))
     end
     fig
 end
 
-const ReactiveComposable = Union{ComposablePlot,ObservablePlot}
-Base.hcat(plots::ReactiveComposable...) = ComposedFigure([(1,j)=>p for (j,p) in enumerate(plots)])
-Base.vcat(plots::ReactiveComposable...) = ComposedFigure([(i,1)=>p for (i,p) in enumerate(plots)])
-function Base.hvcat(rows::Tuple{Vararg{Int}},plots::ReactiveComposable...)
-    cells=Pair{Tuple{Int,Int},Any}[]
-    index=1
-    for (row,ncols) in enumerate(rows), col in 1:ncols
-        push!(cells,(row,col)=>plots[index]); index+=1
-    end
-    ComposedFigure(cells)
-end
-Base.:|(a::Union{ComposablePlot,Makie.Observable},b::Union{ComposablePlot,Makie.Observable}) =
-    ComposedFigure([(1,1)=>a,(1,2)=>b])
-Base.:/(a::Union{ComposablePlot,Makie.Observable},b::Union{ComposablePlot,Makie.Observable}) =
-    ComposedFigure([(1,1)=>a,(2,1)=>b])
-Base.:|(a::Union{ComposablePlot,Makie.Observable},::Nothing) = ComposedFigure([(1,1)=>a,(1,2)=>nothing])
-Base.:|(::Nothing,b::Union{ComposablePlot,Makie.Observable}) = ComposedFigure([(1,1)=>nothing,(1,2)=>b])
-Base.:/(a::Union{ComposablePlot,Makie.Observable},::Nothing) = ComposedFigure([(1,1)=>a,(2,1)=>nothing])
-Base.:/(::Nothing,b::Union{ComposablePlot,Makie.Observable}) = ComposedFigure([(1,1)=>nothing,(2,1)=>b])
-
-function _grid(matrix::AbstractMatrix)
-    all(x -> x === nothing || x isa Union{ComposablePlot,Makie.Observable},matrix) ||
-        throw(ArgumentError("A Grafico grid contains plot declarations, Observables, or nothing."))
-    ComposedFigure(vec([Tuple(i)=>matrix[i] for i in CartesianIndices(matrix)]))
-end
-
 child_spec(::Nothing,args...;kwargs...) = S.GridLayout(Pair{Tuple{Int,Int},Any}[];tellwidth=false,tellheight=false)
 child_spec(x::Makie.Observable,args...;kwargs...) = child_spec(x[],args...;kwargs...)
 spec(::Nothing,args...;kwargs...) = child_spec(nothing)
-spec(matrix::AbstractMatrix,args...;kwargs...) = spec(_grid(matrix),args...;kwargs...)
-figure(matrix::AbstractMatrix,args...;kwargs...) = _reactive_figure(_grid(matrix),args...;kwargs...)
-_compile_plot(matrix::AbstractMatrix,args...;kwargs...) = _compile_plot(_grid(matrix),args...;kwargs...)
+# A matrix or vector of plots is a grid.
+spec(plots::AbstractVecOrMat,args...;kwargs...) = spec(Graphic(plots),args...;kwargs...)
+figure(plots::AbstractVecOrMat,args...;kwargs...) = figure(Graphic(plots),args...;kwargs...)
+_compile_plot(plots::AbstractVecOrMat,args...;kwargs...) = _compile_plot(Graphic(plots),args...;kwargs...)
 
 figure(plot::Makie.GridLayoutSpec, args...; options...) = _reactive_figure(plot, args...; options...)
 

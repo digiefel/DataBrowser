@@ -18,8 +18,7 @@ part of a client that draws one kind of view.
                                     databrowser.toml
 ```
 
-The examples of this page continue the script `examples/live.jl` of the repository, which opens a
-workspace on a folder of CSV files:
+The examples of this page use a workspace on `measurements`, a folder of CSV files:
 
 ```julia
 using DataBrowser                       # the project, the workspace and the browser
@@ -28,14 +27,14 @@ using DataBrowserPlots: MakieView, GraficoView
 using CSV
 using DataFrames: DataFrame
 
-project = define_project("Live"; sources=["test/fixtures/TASE"])
+project = define_project("Measurements"; sources=["measurements"])
 register_item!(project, :iv;
     detect=file -> endswith(file.filename, ".csv"),
     read=file -> DataFrame(CSV.File(file.filepath)),
     label=(data, metadata) -> metadata[:filename],
 )
 
-workspace = open_workspace(project; cache=false)
+workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
 files = sort(filter(endswith(".csv"), items(workspace)))    # the ids of the items read from the files
 ```
@@ -209,8 +208,8 @@ visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "
 The workspace saves its views in the file `databrowser.toml`, but not a plot made by `@plot`. The
 view shows that plot again once the script has added it.
 
-`unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as
-`databrowser.toml` kept it. The selection of the view also leaves the workspace, unless another
+`unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as it
+was saved in `databrowser.toml`. The selection of the view also leaves the workspace, unless another
 view shares or follows it.
 `visualize!` takes that form back, so the view returns with its values:
 
@@ -334,12 +333,12 @@ columns:
 
 ```julia
 table = visualize!(workspace, TableView(); items="view/tree/selection", id="table")
-select!(table, [view(workspace["TASE/a.csv"], 3:5, :)])
+select!(table, [view(workspace["measurements/a.csv"], 3:5, :)])
 ```
 
 ```text
-    "view/table/selection"               Selection   members: ["view/table/selection/TASE/a.csv"]
-    "view/table/selection/TASE/a.csv"    SubItem     data: view(data(workspace["TASE/a.csv"]), 3:5, :)
+    "view/table/selection"               Selection   members: ["view/table/selection/measurements/a.csv"]
+    "view/table/selection/measurements/a.csv"    SubItem     data: view(data(workspace["measurements/a.csv"]), 3:5, :)
 ```
 
 A view that takes `selection(table)` shows the subitems. A `TableView` shows their data, which is the
@@ -361,8 +360,8 @@ item, is a change of the item, so the address `item/{item}` gets a new revision 
 reads again:
 
 ```julia
-read(workspace, "item/TASE%2Fa.csv/subitems").subitems
-# [(id = "view/table/selection/TASE/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
+read(workspace, "item/measurements%2Fa.csv/subitems").subitems
+# [(id = "view/table/selection/measurements/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
 ```
 
 A client writes what a person selects to the output of the view. A tree or a metadata table writes the
@@ -371,8 +370,8 @@ of the data. An index is a list of positions, `":"` for all of them, or a value 
 type under `type`, such as `Dict("type" => "Grafico.Within", "x" => "V", "from" => 0.2, "to" => 0.5)`:
 
 ```julia
-write!(workspace, "view/tree/selection", ["TASE/a.csv", "TASE/b.csv"])
-write!(workspace, "view/table/selection", Dict("TASE/a.csv" => [[3, 4, 5], ":"]))
+write!(workspace, "view/tree/selection", ["measurements/a.csv", "measurements/b.csv"])
+write!(workspace, "view/table/selection", Dict("measurements/a.csv" => [[3, 4, 5], ":"]))
 ```
 
 A read of the output gives the selection in the same form, whether a client or a script made it.
@@ -382,18 +381,20 @@ Each view that shares a selection gives the same value.
 
 Each input, output and state of a view is a value with an *address*, a string that names it, and
 a *revision*, a number that increases each time the value changes. The address is made of the id
-of the view, the part of the view and the name of the field. Besides, the workspace has two
-addresses of its own: `views` is the list of the views, and `layout` holds one value in which a
-client keeps which windows it shows, and where.
+of the view, the part of the view and the name of the field. Besides, `views` is the address of the
+list of the views, and each client keeps its own settings at the addresses
+`client/<client name>/<setting>`. For example, DataBrowserLive keeps which windows it shows, and where,
+at `client/DataBrowserLive/layout`.
 
 For the view `metadata` of the example:
 
 | Address | Value | Gets a new revision when |
 | --- | --- | --- |
 | `views` | one row for each view | `visualize!` adds or replaces a view, `unvisualize!` removes one, or a view gets a new label |
-| `view/metadata` | the view as `databrowser.toml` keeps it | `visualize!` adds it, or one of its values is written |
+| `view/metadata` | the view as saved in `databrowser.toml` | `visualize!` adds it, or one of its values is written |
 | `viewtypes` | one row for each view type that a client can add | a method is defined, such as by a package that loads |
-| `layout` | the value that a client wrote last | a client writes it |
+| `commands` | one row for each command of the project | a method is defined, such as after an edit of the project |
+| `client/<client name>/<setting>` | a setting of a client | the client or a script writes it |
 | `config` | the settings of the project | a client or a script changes one |
 | `view/metadata/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/metadata/output` | what the view shows | an input of the view gets a new revision, or one of its states is written; for a view without inputs, any item of the workspace changes |
@@ -473,10 +474,11 @@ What `read` returns depends on the address:
 | an output that holds a selection | `:array` or `:structure` | the ids of the selected items, or the indices of the selected part of each item, by its id |
 | any other output, or a state | the kind of what was written | that value; `missing` for an output that was never written |
 | the label of a view | `:text` | `value`, the label |
-| a view, such as `view/metadata` | `:view` | `view`, the view as `databrowser.toml` keeps it: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value written to each output and state under `"output"` and `"state"` |
+| a view, such as `view/metadata` | `:view` | `view`, the view as saved in `databrowser.toml`: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value written to each output and state under `"output"` and `"state"` |
 | `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address, `follows`, from the name of each input that follows a value to the id of the selection or item, or to the address of any other value, and `selects`, from the name of each output that holds a selection to its `"id"` and to `"of"`, what it holds, `"items"` or `"parts"` |
 | `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.MakieView"`, and `kind` |
-| `layout` | `:text` | `text`, the layout as JSON text; `missing` before the first write |
+| `commands` | `:table` | `table`, with one row for each command of the project, and the columns `name` and `title` |
+| `client/<client name>/<setting>` | `:text` | `text`, the setting as JSON text; `missing` before the first write |
 | `config` | `:text` | `text`, the settings of the project as JSON text |
 | `grouptypes` | `:table` | `table`, with one row for each kind of the groups of the workspace, sorted by label, and the columns `kind`, the name that the state `groupby` of a tree takes, `label`, the name that the browser shows, and `groupby`, whether the project groups by it |
 
@@ -548,8 +550,8 @@ select!(tree, files[1:1])    # prints again, shortly after
 close(subscription)
 ```
 
-`write!(workspace, address, value)` gives an output, a state or `layout` a new value, with a new
-revision. `write!` returns at once, and the subscribers of the address are called afterwards. A
+`write!(workspace, address, value)` gives an output, a state or a setting of a client a new value,
+with a new revision. `write!` returns at once, and the subscribers of the address are called afterwards. A
 selection changes shortly after `write!` returns, so a script that reads it next calls `select!`,
 which waits for the change. A state takes the value converted to the type of its field. An input takes
 the address that it follows, or a list of the addresses of items, as
@@ -639,23 +641,25 @@ The workspace keeps the views in `databrowser.toml`, the settings file of the wo
 file is in the folder of the Julia environment that is active when the workspace opens, next to
 `tags.txt`. For each project, the file holds:
 
-- the views in the order in which they were added, each with its id, its type and the values of
-  its fields;
-- the value written last to each state and to `layout`, and to each output that holds no
-  selection;
+- the views in the order in which they were added, each with its id, its type and the fields
+  that differ from the defaults of the type;
+- the value written last to each state whose value differs from the declared one, and to each output
+  that holds no selection;
 - for each output that holds a selection, the id of the selection;
-- the revision of each address.
+- the settings of the project that differ from those that its code gives;
+- for each client, a section with its own settings, such as its layout.
 
 A workspace reads the file when it opens, so it has the same views with the same values as when
-it closed. The catalog of the workspace keeps each selection with its subitems, and the output gets
-back the value that made it. A workspace opened with `cache=false` writes no `catalog.lmdb`, so the file keeps
-the value of each output, and the workspace makes the selections again from it. After a `visualize!` or a `write!`, the workspace writes the file within about a
-second, and it writes the file again when it closes.
+it closed. If the project saves nothing (see [`ProjectConfig`](api.md#Project-config)), the workspace
+reads the file and never writes it. The catalog of the workspace keeps each selection with its subitems, and the output gets
+back the value that made it. After a `visualize!` or a `write!`, the workspace writes the file within
+about a second, and it writes the file again when it closes.
 
 The code decides which views can exist, and the file only gives their settings. A workspace
 rebuilds each view from the name of its type, so the type has to be defined before the workspace
-opens. A view whose type is not defined, such as one of a package that is not loaded yet, is not
-shown, with a warning, and the file keeps it as it is until a view with its id replaces it. Each setting of a view comes back from the file with the type of its field. A setting that
+opens. If a view has a type that is not defined, such as one of a package that is not loaded yet, the
+workspace opens without the view and prints a warning. The view stays in the file, and opens again
+once its type is defined. To remove it from the file, call `unvisualize!` with its id. Each setting of a view comes back from the file with the type of its field. A setting that
 the file lacks, holds with another type, or names with a type that is not defined takes the value
 that the keyword constructor of the view type gives, with a warning that names the setting, and a
 setting whose field the type no longer has is dropped with a warning too. The view itself always
@@ -695,8 +699,8 @@ both back as they were. Splitting a window gives the new window a copy of the vi
 choice of plot, columns and sort. The command `window.open-view` (Alt+O) replaces the view of a
 window with a new one: choosing `plot` adds a plot view. The client offers each kind
 that a view type of the workspace declares and that the client has a renderer for, so a view type
-that a script defines while the client runs joins the list. The client keeps the arrangement of
-its windows at the address `layout`, so the arrangement is the same after a restart.
+that a script defines while the client runs joins the list. DataBrowserLive keeps the arrangement of
+its windows at the address `client/DataBrowserLive/layout`, so the arrangement is the same after a restart.
 `lib/DataBrowserLive/README.md` lists the commands and the keys of the client.
 
 A window can also show a *terminal*, a shell of the user that starts in the folder of the
@@ -722,8 +726,9 @@ macOS and Linux: "Open view" (Alt+O) lists it as `main REPL`. The terminal and t
 same text and the same line while you type, in either of them. The REPL has the size of the one that
 you use, and goes on when you close the window.
 
-The whole example runs with:
+The script `examples/transistors/transistors.jl` of the repository opens a tree, two plots and a
+table of metadata on measured data:
 
 ```bash
-julia --project=examples --threads=auto examples/live.jl
+julia --project=examples --threads=auto examples/transistors/transistors.jl
 ```

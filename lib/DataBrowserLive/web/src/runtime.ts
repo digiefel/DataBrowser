@@ -100,7 +100,7 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
   /** For each subitem of an item, its id, and for each dimension of the data, the positions that it holds, as sorted ranges. */
   | { kind: 'subitems'; subitems: { id: string; indices: Span[][] }[] }
   | { kind: 'representation'; mime: string; bytes: Uint8Array }
-  /** A view as `databrowser.toml` keeps it, which the request `view.add` takes back. */
+  /** A view as saved in `databrowser.toml`, which the request `view.add` takes back. */
   | { kind: 'view'; view: Record<string, unknown> }
 )
 

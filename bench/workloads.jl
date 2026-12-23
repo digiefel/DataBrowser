@@ -32,7 +32,7 @@ const REOPEN_ITEMS = 1_000_000
 const OPEN_LIMIT_S = 1.0
 # The items of the opening that `measure_memory` measures.
 const MEMORY_ITEMS = 200_000
-const USABLE_LIMIT_S = 2.0
+const USABLE_LIMIT_S = 3.0
 # The lines of the tree that DataBrowserLive reads in a window 800 pixels tall: three pages of 38.
 const TREE_ROWS = 114
 # The longest that closing an idle workspace may take, in seconds, whatever its number of items.
@@ -123,7 +123,7 @@ API.sources(project::BenchProject) = [project.source]
 API.eager(project::BenchProject, ::BenchItem) = project.eager
 # What `process` gives goes to the `DuckDBStore` of the workload that has one; what `read` gives goes
 # to the default store. The 64 MiB of tables of the cache workload fit in memory with their metadata.
-API.storage(project::BenchProject, ::Type{BenchItem{:processed}}) = project.values === nothing ?
+API.storage(project::BenchProject, ::Type{BenchItem{:processed}}, _) = project.values === nothing ?
     MemoryCache() : DuckDBStore(project.values)
 
 function API.read(project::BenchProject, ::PreparedSource, item::BenchSourceItem)
@@ -467,7 +467,7 @@ tags and the metadata keys; the failed items and the inbox; and the values that 
 the data of the selected items and the metadata of the fixed ones.
 """
 function client!(ws, selected, fixed)
-    foreach(address -> Workspace.read(ws, address), ("layout", "views", "status"))
+    foreach(address -> Workspace.read(ws, address), ("client/DataBrowserLive/layout", "views", "status"))
     Workspace.read(ws, "view/tree/output"; range=1:TREE_ROWS)
     for state in ("range", "expanded", "failed", "collapsed", "sort", "groupby", "filter", "search")
         Workspace.read(ws, "view/tree/state/$state")

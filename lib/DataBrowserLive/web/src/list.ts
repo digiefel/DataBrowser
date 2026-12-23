@@ -72,6 +72,7 @@ export function scrolledList(options: ListOptions): List {
   let started = false // whether the scroll position kept in the state is known
   let drawing = false
   let again = false
+  let choosing: Promise<void> = Promise.resolve() // the last selection by a click or a key
 
   const draw = async () => {
     again = true
@@ -110,11 +111,17 @@ export function scrolledList(options: ListOptions): List {
     // The cursor moves at once, so that the next key starts from it.
     cursor = line
     if (how !== 'range') anchor = line
-    const found = await options.ids([Math.min(from, line), Math.max(from, line) + 1])
-    // Keep the line of the cursor on screen, below the header.
-    top = Math.max(Math.min(top, line * height), (line + 1 + header) * height - scroller.clientHeight)
-    if (how !== 'toggle') return choose(found)
-    choose(selected.includes(found[0]) ? selected.filter(id => id !== found[0]) : [...selected, found[0]])
+    const asked = options.ids([Math.min(from, line), Math.max(from, line) + 1])
+    // The host can answer a later read first, so each selection waits for the one before it: the
+    // last click or key gives the last selection.
+    choosing = Promise.allSettled([asked, choosing]).then(async () => {
+      const found = await asked
+      // Keep the line of the cursor on screen, below the header.
+      top = Math.max(Math.min(top, line * height), (line + 1 + header) * height - scroller.clientHeight)
+      if (how !== 'toggle') return choose(found)
+      choose(selected.includes(found[0]) ? selected.filter(id => id !== found[0]) : [...selected, found[0]])
+    })
+    return choosing
   }
 
   // A scroll reads more lines only when the lines shown no longer cover the screen and a screen around it.

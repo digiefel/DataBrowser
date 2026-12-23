@@ -67,6 +67,8 @@ rule justifies a sentence that sounds unnatural.
      a field, use the default."
    - "The files opened by the user are locked." → "When the user opens a file, the server locks
      it."
+   - "the file keeps the draft" → "the draft stays in the file", or "the editor saves the draft in
+     the file"
 4. **Let each word mean one thing at first reading.** Use one term for each thing, the same one the
    code uses. Beyond that, three things make a word ambiguous: a noun used as a verb, above all
    when the text also uses it as a thing; a short word before the context makes it clear; and a
@@ -86,6 +88,20 @@ rule justifies a sentence that sounds unnatural.
      mark a term in italics where you define it."
    - "Drafts are saved every minute. Attachments have a size limit." → "Drafts are saved every
      minute. There is also a size limit for attachments."
+6. **Explain the general case first, and call an example an example.** In code, call each thing by
+   its kind, so that the line makes sense to someone who sees nothing else. If the context doesn't
+   show where the thing comes from, write the code that gets it, with a placeholder in angle brackets
+   that says what to fill in. A specific name is fine once the same example has created it, as in
+   `tree = visualize!(workspace, TreeView(); id="tree")` followed by `select!(tree, …)`.
+   - `select!(orbit, …)`, `select!(value, …)` → `select!(view, …)`
+   - the same line, when nothing before it shows where `view` comes from →
+     `select!(views(workspace)["<view id>"], …)`
+   - `data(workspace["stars/Star 04.csv"])` → `data(item)`, or `data(workspace["<item id>"])`
+   - `save("one-orbit.svg", …)` → `save("<file name>.svg", …)`
+   - `"view/data1/input/items/map 3/data"` → `"view/<view id>/input/items/<item id>/data"`
+   - `terminal/x`, `view/<id>`, `view/{view}` → `terminal/<terminal id>`, `view/<view id>`
+   - "`output` ignores the zoom of plots" → "`output` leaves out the settings that only the client
+     applies, for example the zoom of a plot"
 
 ## Diagrams
 
@@ -156,9 +172,10 @@ clone has `git config core.hooksPath .githooks`. Run it yourself before you try 
 the Rust code of WgpuMakie or to DataBrowserLive, or if the clone lacks that setting. Otherwise
 DataBrowser loads the older build without a warning.
 
-**Change WgpuMakie and Grafico in `lib`, in the same branch as DataBrowser.** Don't open
-pull requests in their own repositories.
-[docs/development.md](docs/development.md) explains the setup.
+**Open a pull request for WgpuMakie or Grafico only in its own repository.** Edit the package in `lib`
+to try the change, and don't open a second pull request with it in DataBrowser. After the merge,
+a workflow opens the pull request that brings the change into `lib`. [docs/development.md](docs/development.md) has the
+commands.
 
 ## Architecture
 Project scripts describe how to read source items, such as files, into items, how to process them,

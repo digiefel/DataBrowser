@@ -1,7 +1,0 @@
-# What the workspace writes when the example runs.
-*
-!.gitignore
-!notes.jl
-!views.jl
-!mods/
-!mods/*
