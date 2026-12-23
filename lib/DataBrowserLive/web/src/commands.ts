@@ -190,31 +190,58 @@ const choices = () =>
 commands.set('palette.open', { title: 'Commands', run: () => pick('Command', choices(), run) })
 commands.set('keys.change', { title: 'Change keys', run: () => pick('Command whose keys to change', choices(), change) })
 
+// The keys pressed together, such as `Ctrl+K`, each drawn as a key of the keyboard.
+function caps(key: string): HTMLElement {
+  const group = document.createElement('span')
+  group.append(...key.split('+').map(text => Object.assign(document.createElement('kbd'), { textContent: text })))
+  return group
+}
+
 // Ask for the keys of the command `name`, and save them in the workspace in place of the keys that
 // it had. Without any key pressed, the command loses its keys.
 function change(name: string) {
   const before = document.activeElement as HTMLElement | null
   // The picker takes the keyboard while it is on screen, so this panel is one too.
   const panel = document.createElement('db-picker')
-  panel.innerHTML = '<div class="keys" tabindex="-1"><p></p><kbd></kbd><p></p></div>'
+  panel.innerHTML = `<div class="keys" tabindex="-1">
+    <header></header>
+    <div class="pressed"></div>
+    <ul></ul>
+    <footer>
+      <button><kbd>Enter</kbd> <span></span></button>
+      <button><kbd>Backspace</kbd> Clear</button>
+      <button><kbd>Esc</kbd> Cancel</button>
+    </footer>
+  </div>`
   const box = panel.firstElementChild as HTMLElement
-  const [title, shown, detail] = [...box.children] as HTMLElement[]
+  const [header, shown, conflicts, footer] = [...box.children] as HTMLElement[]
+  const [enter, backspace, escape] = [...footer.children] as HTMLElement[]
   const titleOf = (name: string) => choices().find(choice => choice.value === name)?.label ?? name
-  title.textContent = `Press the keys for “${titleOf(name)}”`
+  header.textContent = titleOf(name)
   let pressed: string[] = []
   const draw = () => {
     const key = pressed.join(' ')
-    shown.textContent = key || 'no key'
+    shown.replaceChildren(...(key ? pressed.map(caps) : ['Press the new keys']))
     // What the new key stops: the same key, a key that starts this chord, or the chords that this key starts.
     const stopped = [...keys].filter(([other, command]) => key && command !== name && (other === key || other.startsWith(`${key} `) || key.startsWith(`${other} `)))
-    detail.textContent = [
-      ...stopped.map(([other, command]) => `${other} will no longer run “${titleOf(command)}”.`),
-      'Enter saves, Backspace clears, Escape cancels.',
-    ].join(' ')
+    conflicts.replaceChildren(...stopped.map(([other, command]) => {
+      const item = document.createElement('li')
+      item.append('Replaces ', ...other.split(' ').map(caps), ` ${titleOf(command)}`)
+      return item
+    }))
+    enter.lastElementChild!.textContent = key ? 'Save' : 'Remove keys'
   }
   const close = () => {
     panel.remove()
     before?.focus()
+  }
+  const clear = () => {
+    pressed = []
+    draw()
+  }
+  const accept = () => {
+    close()
+    save(changed(name, pressed.join(' '))).then(refused => refused && tell(refused, true))
   }
   box.onkeydown = event => {
     event.preventDefault()
@@ -222,14 +249,16 @@ function change(name: string) {
     if (modifier(event)) return
     const key = keyName(event)
     if (key === 'Escape') return close()
-    if (key === 'Backspace') pressed = []
-    else if (key !== 'Enter') pressed.push(key)
-    else {
-      close()
-      return void save(changed(name, pressed.join(' '))).then(refused => refused && tell(refused, true))
-    }
+    if (key === 'Backspace') return clear()
+    if (key === 'Enter') return accept()
+    pressed.push(key)
     draw()
   }
+  // A click on a button leaves the keyboard with the panel.
+  footer.onmousedown = event => event.preventDefault()
+  enter.onclick = accept
+  backspace.onclick = clear
+  escape.onclick = close
   panel.onclick = event => event.target === panel && close()
   document.body.append(panel)
   draw()

@@ -202,9 +202,10 @@ view shows the error, and the button still changes the choice.
 ### Choose the keys
 
 Run "Change keys" from the command palette, pick a command, press the keys that should run it, and
-press Enter. These keys then take the place of the ones that the command had. If you press several
-keys one after the other, they become a *chord*, a sequence of keys that runs one command, such as
-Ctrl+K and then G. If you press Enter without any other key, the command has no key any more.
+press Enter. The new keys take the place of the ones that the command had, and the panel lists the
+other commands that lose their keys. If you press several keys one after the other, they become a
+*chord*, a sequence of keys that runs one command, such as Ctrl+K and then G. If you press Enter
+without any other key, the command has no key any more.
 
 The workspace saves your keys in `databrowser.toml`, with the other settings of DataBrowserLive in
 this project. The file holds only what differs from the table above. For example, for a project
