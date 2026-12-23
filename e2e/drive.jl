@@ -26,7 +26,7 @@ request(outer, "terminal/outer", "terminal.start", Dict("command"=>first(julia.e
 @test shows(outer, "outer", "julia>"; timeout=60)
 type(outer, "outer", "include($(repr(joinpath(@__DIR__, "host.jl"))));\r")
 for _ in 1:900; ((isfile(file) && filesize(file) > 20) || occursin("ERROR", screen(outer, "outer"))) && break; sleep(0.1); end
-isfile(file) || (println(screen(outer, "outer")); exit(1))
+isfile(file) || (sleep(5); println(screen(outer, "outer")); exit(1))
 sleep(0.5); inner = Page(read(file, String))
 @test request(inner, "terminal/", "terminal.list", Dict()) !== nothing
 MAIN = "main"
