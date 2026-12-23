@@ -393,6 +393,7 @@ For the view `metadata` of the example:
 | `views` | one row for each view | `visualize!` adds or replaces a view, `unvisualize!` removes one, or a view gets a new label |
 | `view/metadata` | the view as saved in `databrowser.toml` | `visualize!` adds it, or one of its values is written |
 | `viewtypes` | one row for each view type that a client can add | a method is defined, such as by a package that loads |
+| `commands` | one row for each command of the project | a method is defined, such as after an edit of the project |
 | `client/<client name>/<setting>` | a setting of a client | the client or a script writes it |
 | `config` | the settings of the project | a client or a script changes one |
 | `view/metadata/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
@@ -476,6 +477,7 @@ What `read` returns depends on the address:
 | a view, such as `view/metadata` | `:view` | `view`, the view as saved in `databrowser.toml`: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value written to each output and state under `"output"` and `"state"` |
 | `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address, `follows`, from the name of each input that follows a value to the id of the selection or item, or to the address of any other value, and `selects`, from the name of each output that holds a selection to its `"id"` and to `"of"`, what it holds, `"items"` or `"parts"` |
 | `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.MakieView"`, and `kind` |
+| `commands` | `:table` | `table`, with one row for each command of the project, and the columns `name` and `title` |
 | `client/<client name>/<setting>` | `:text` | `text`, the setting as JSON text; `missing` before the first write |
 | `config` | `:text` | `text`, the settings of the project as JSON text |
 | `grouptypes` | `:table` | `table`, with one row for each kind of the groups of the workspace, sorted by label, and the columns `kind`, the name that the state `groupby` of a tree takes, `label`, the name that the browser shows, and `groupby`, whether the project groups by it |

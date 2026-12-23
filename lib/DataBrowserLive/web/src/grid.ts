@@ -82,8 +82,10 @@ function grid(
     }
   }
   // A vertical scroll reads more rows only when the rows drawn no longer cover the screen and a screen around it.
-  body.onscroll = () => (body.scrollLeft !== left || around(body, body.scrollTop, ROW_HEIGHT, drawn, total) !== drawn) && draw()
-  new ResizeObserver(draw).observe(body)
+  // The view may show the item no longer: the next list of its items then removes the table.
+  const drawAgain = () => void draw().catch(() => {})
+  body.onscroll = () => (body.scrollLeft !== left || around(body, body.scrollTop, ROW_HEIGHT, drawn, total) !== drawn) && drawAgain()
+  new ResizeObserver(drawAgain).observe(body)
   return draw
 }
 

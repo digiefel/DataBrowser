@@ -44,8 +44,9 @@ end
 
 """
 A project made of registrations: the `read` and `process` methods of its type run the callbacks
-given to `register_item!` and `register_collection!`, and `plots` holds the plots of
-`register_plot!`, which DataBrowserPlots shows once it is loaded.
+given to `register_item!` and `register_collection!`, `plots` holds the plots of
+`register_plot!`, which DataBrowserPlots shows once it is loaded, and `commands` holds the commands
+of `register_command!`.
 
 `recipes` keeps the order of registration, in which `read` asks the `detect` callbacks: the first
 that accepts a source item wins.
@@ -65,6 +66,7 @@ mutable struct Project{Name} <: AbstractProject
     recipes::Vector{ItemRecipe}
     collections::Vector{CollectionRecipe}
     plots::Vector{PlotRecipe}
+    commands::Vector{Command}
     config::ProjectConfig
 end
 
@@ -73,5 +75,6 @@ end
 DataBrowserAPI.storage(project::Project, ::Type{<:Union{RegisteredDataItem{<:Any,<:Processed},NamedCollection{<:Any,<:Processed}}}, folder) =
     DuckDBStore(joinpath(folder, "$(project.name).values.duckdb"))
 DataBrowserAPI.config(project::Project) = project.config
+DataBrowserAPI.commands(project::Project)::Vector{Command} = copy(project.commands)
 # A tree groups the items by their collections.
 DataBrowserAPI.groupby(::Project, ::Type{<:NamedCollection}) = true

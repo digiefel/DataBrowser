@@ -20,7 +20,7 @@ import './terminal'
 import { at, connect, route, whole, type Runtime } from './runtime'
 import { renderers, type View } from './renderer'
 import { loadMods, RENDERER_CHANGED } from './mods'
-import { commands, keyOf, run } from './commands'
+import { commands, followProject, keyOf, notice, run } from './commands'
 import { pick } from './picker'
 import { toggleStatus } from './status'
 import { ancestors, insert, isSplit, leaves, neighbor, place, remove, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
@@ -140,13 +140,20 @@ class DBWindow extends HTMLElement {
       body.textContent = view?.kind ?? ''
       return
     }
-    // The renderer's subscriptions end when the window closes.
+    // The renderer's subscriptions end when the window closes. A renderer that waited for the host can
+    // still subscribe and read after that: the subscription does nothing, and the read gets no answer,
+    // since the view may be gone.
+    let drawn = true
+    this.stops.push(() => (drawn = false))
     const subscribe: Runtime['subscribe'] = (address, f, window) => {
+      if (!drawn) return () => {}
       const stop = rt.subscribe(address, f, window)
       this.stops.push(stop)
       return stop
     }
-    const done = draw(body, { subscribe, read: rt.read, write: rt.write, request: rt.request }, view)
+    const read: Runtime['read'] = (address, part, window) =>
+      new Promise((resolve, reject) => rt.read(address, part, window).then(reply => drawn && resolve(reply), error => drawn && reject(error)))
+    const done = draw(body, { subscribe, read, write: rt.write, request: rt.request }, view)
     if (typeof done === 'function') this.stops.push(done as () => void)
   }
 
@@ -221,12 +228,18 @@ class DBTiling extends HTMLElement {
     this.preview.hidden = true
     this.blank.className = 'blank'
     this.blank.dataset.command = 'window.open-view'
-    this.blank.append('Open view', Object.assign(document.createElement('kbd'), { textContent: keyOf('window.open-view') ?? '' }))
+    this.blank.append('Open view', document.createElement('kbd'))
     this.screen.append(this.preview, this.blank)
     // The status bar shows a failure even when the views can't be read, as after a failed opening.
-    this.status.append(this.work)
+    this.status.append(this.work, notice)
     this.append(this.screen, this.status)
     new ResizeObserver(() => this.render()).observe(this.screen)
+
+    // A command of the project runs on the view of the focused window. The buttons show the keys.
+    followProject(rt, () => {
+      const view = this.layout && leaves(this.layout).find(leaf => leaf.id === this.focused)?.view
+      return view && !terminal(view) ? view : undefined
+    }, () => this.render())
 
     // Follow the views of the workspace.
     rt.subscribe('views', () => this.list())
@@ -753,7 +766,8 @@ class DBTiling extends HTMLElement {
     const [had, has] = [views(before), views(after)]
     // The windows of a view show it once the list of views has it.
     const back = [...has].filter(id => !had.has(id) && !this.views.has(id) && this.removed.has(id))
-    for (const id of back) await rt.request('views', 'view.add', { view: this.removed.get(id), id }).then(() => this.removed.delete(id), error => console.error(error))
+    // With `replace`, the host takes a view whose selection other views still use.
+    for (const id of back) await rt.request('views', 'view.add', { view: this.removed.get(id), id, replace: true }).then(() => this.removed.delete(id), error => console.error(error))
     if (back.length) await this.list()
 
     const running = new Set(this.layout ? leaves(this.layout).map(leaf => leaf.view).filter(terminal) : [])
@@ -942,7 +956,8 @@ class DBTiling extends HTMLElement {
       button.title = [commands.get(name)?.title, keyOf(name)].filter(Boolean).join(' · ')
     }
     this.status.lastElementChild!.append(Object.assign(document.createElement('kbd'), { textContent: keyOf('palette.open') ?? '' }))
-    this.status.prepend(this.work)
+    this.status.prepend(this.work, notice)
+    this.blank.lastElementChild!.textContent = keyOf('window.open-view') ?? ''
 
     // The focused window holds the keyboard focus, unless the picker has it.
     const window = this.windows.get(this.focused)

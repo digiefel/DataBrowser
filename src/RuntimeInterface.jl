@@ -26,8 +26,8 @@
 # the bytes of the part. The answers that wait take turns, one part each, so that a small answer
 # does not wait for the end of a large one.
 #
-# The host does the messages of a client one after another, except the reads: each read runs beside
-# the messages after it, as it can wait seconds for a computation. So a read sees every write sent
+# The host does the messages of a client one after another, except the reads and the commands of the
+# project: each runs beside the messages after it, as it can take seconds. So a read sees every write sent
 # before it, a click gets its answer while the read of a table still waits, and two reads can
 # get their answers in either order.
 #
@@ -40,7 +40,8 @@
 # DEPRECATED: plot views are the only views with a protocol of their own; they will get an output
 # as every other view has, and the field `window` then goes away. The request `view.add` at `views` adds a view of a
 # type that `viewtypes` lists, or a view as saved in `databrowser.toml`, and `view.remove` at
-# `view/<id>` removes the view `id`.
+# `view/<id>` removes the view `id`. The request `command.run` at `commands` runs a command of the
+# project.
 #
 # An *address* names a value of the workspace, such as `views`, `view/metadata1/output` or
 # `item/a.csv`, and continues into the value, as a path continues into a folder:
@@ -370,6 +371,12 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
                 end)
                 continue
             end
+            if op == "request" && address == "commands"
+                ## A command is code of the project and can compute for long, so it runs on another
+                ## thread than the answers.
+                errormonitor(Threads.@spawn answered(() -> (; result=request(target, address, message["name"], message["arguments"])), id))
+                continue
+            end
             ## The other messages run one after another, so that a read sees the writes sent before it.
             answered(id) do
                 if op == "subscribe"
@@ -409,6 +416,8 @@ end
 # `viewtype.describe` at `viewtypes` adds the view type that a client describes, as `describe_view!`
 # adds it, with `type`, its name, `kind`, which is the name when not given, and `state`, the starting
 # value of each state by its name.
+# `command.run` at `commands` runs the command `name` of the project on the view with the id `view`, or
+# on no view. It gives nothing back, since a command can return any Julia value.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
     if name == "view.add" && address == "views" && haskey(arguments, "view")
         ## The type may come from a script that ran after this task started.
@@ -424,6 +433,16 @@ function request(workspace, address::AbstractString, name::AbstractString, argum
         describe_view!(workspace, arguments["type"], Symbol(get(arguments, "kind", arguments["type"])),
                        Pair{Symbol,Any}[Symbol(name) => states[name] for name in sort!(collect(keys(states)))])
         return (; type=arguments["type"])
+    elseif name == "command.run" && address == "commands"
+        view = get(arguments, "view", nothing)
+        try
+            run_command(workspace, arguments["name"]; view=view === nothing ? nothing : views(workspace)[view])
+        catch error
+            ## The client shows the message alone, and the REPL the stack trace too.
+            @error "The command '$(arguments["name"])' failed" exception = (error, catch_backtrace())
+            rethrow()
+        end
+        return nothing
     elseif name == "view.remove" && startswith(address, "view/") && count('/', address) == 1
         return unvisualize!(workspace, chopprefix(address, "view/"))
     end

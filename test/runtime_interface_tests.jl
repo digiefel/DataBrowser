@@ -77,3 +77,47 @@ end
         close_workspace!(workspace)
     end
 end
+
+@testitem "a command of the project runs while the client gets other answers" begin
+    using DataBrowser, DataBrowserCore, DataBrowserAPI
+    import HTTP, MsgPack
+
+    struct CommandedProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.sources(::CommandedProject) = DataBrowserAPI.AbstractDataSource[]
+    DataBrowserAPI.config(::CommandedProject) = DataBrowserAPI.ProjectConfig(save=false)
+    const FINISH = Base.Event()
+    const RAN_ON = Channel{Any}(Inf)
+    DataBrowserAPI.commands(::CommandedProject) = [
+        Command("wait"; run=(workspace, view) -> (wait(FINISH); put!(RAN_ON, view === nothing ? nothing : DataBrowserAPI.id(view)))),
+        Command("fail"; run=(workspace, view) -> error("no signal")),
+    ]
+
+    workspace = open_workspace(CommandedProject())
+    visualize!(workspace, TreeView(); id="tree")
+    server = DataBrowser.serve(workspace)
+    ## If the command holds back the read, it ends after this time and its answer comes first.
+    release = Timer(_ -> notify(FINISH), 30)
+    try
+        HTTP.WebSockets.open(DataBrowser.address(server)) do socket
+            send(message) = HTTP.WebSockets.send(socket, MsgPack.pack(message))
+            next() = (part = HTTP.WebSockets.receive(socket); (Int(only(reinterpret(UInt32, part[1:4]))), MsgPack.unpack(part[6:end])))
+            run(id, arguments) = send(Dict("op" => "request", "id" => id, "address" => "commands", "name" => "command.run", "arguments" => arguments))
+            run(1, Dict("name" => "wait", "view" => "tree"))
+            send(Dict("op" => "read", "id" => 2, "address" => "views"))
+            @test first(next()) == 2
+            notify(FINISH)
+            id, reply = next()
+            @test id == 1 && !haskey(reply, "op")
+            @test take!(RAN_ON) == "tree"
+            ## A command that fails answers with its error.
+            run(3, Dict("name" => "fail"))
+            id, reply = next()
+            @test id == 3 && reply["op"] == "error"
+        end
+    finally
+        close(release)
+        notify(FINISH)
+        close(server)
+        close_workspace!(workspace)
+    end
+end

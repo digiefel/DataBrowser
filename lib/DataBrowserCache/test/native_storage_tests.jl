@@ -519,3 +519,30 @@ end
         close(database)
     end
 end
+
+@testitem "the tables of the items take changes while a read makes temporary tables" begin
+    using DataBrowserCache: ItemDatabase, ItemRow, ValueEdit, checkpoint!, edit!, query, read_tables
+    table = ItemDatabase(nothing, "project")
+    reading = Threads.Atomic{Bool}(true)
+    ## The statements of a read of a tree. While they run, DuckDB refuses about half of the checkpoints.
+    reads = Threads.@spawn while reading[]
+        read_tables(table) do run, stage
+            stage("placed", (; id=["a", "b"]))
+            run("CREATE OR REPLACE TEMP TABLE found AS SELECT * FROM tags JOIN placed USING (id)")
+            run("INSERT INTO found SELECT * FROM tags")
+            run("SELECT count(*) FROM items")
+        end
+    end
+    try
+        for n in 1:150
+            edit!(table, Dict("a" => Set(["tag $n"])))
+            edit!(table, ValueEdit[], ItemRow[], String[]; generation=n)
+            checkpoint!(table)
+        end
+        @test query(table, "SELECT tag FROM tags").tag == ["tag 150"]
+    finally
+        reading[] = false
+        wait(reads)
+        close(table)
+    end
+end
