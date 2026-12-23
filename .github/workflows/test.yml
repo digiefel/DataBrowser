@@ -1,7 +1,7 @@
 # Run the tests of the Julia viewer on macOS. On Linux and Windows, build the Rust viewer library and run all Julia
 # tests with the GPU drivers that the runners have: Mesa's lavapipe on Linux, which draws with the CPU through
-# Vulkan, and WARP on Windows, which draws with the CPU through DirectX 12. The web viewer's test needs its own
-# build and Chrome, so it runs on a developer's computer only.
+# Vulkan, and WARP on Windows, which draws with the CPU through DirectX 12. The test of the Rust web viewer needs
+# its own build and Chrome, so it runs on a developer's computer only.
 name: test
 
 on:
@@ -9,10 +9,35 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A push to a branch stops the older run for it. Each commit of `main` is tested to the end.
+concurrency:
+  group: test-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
+  # The Julia viewer in a web page: compile its core to WebAssembly, and draw figures with it in Chromium. The processor
+  # draws, both in the browser and for the pictures that the page has to match.
+  page:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: "1.13"
+      - uses: julia-actions/cache@v2
+      - run: julia --project=gen/core -e 'using Pkg; Pkg.instantiate()'
+      - run: julia --project=gen/core gen/core/build.jl web
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
+      - run: julia --project=. test/web/pictures.jl /tmp/pictures
+      - run: npm install --no-save playwright && npx playwright install --with-deps chromium
+      - run: node test/web/check.mjs /tmp/pictures
+
   # The Julia viewer, without the Rust code. The other job runs these tests on Linux and Windows.
   desktop:
     runs-on: macos-latest
+    # A shader that hangs the graphics card would otherwise hold one of the few macOS machines for six hours.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2
@@ -20,12 +45,18 @@ jobs:
           version: "1.13"
       - uses: julia-actions/cache@v2
       - run: julia --project=. -e 'using Pkg; Pkg.test(test_args = ["desktop"])'
+      # The viewer as a library for programs without Julia.
+      - run: julia --project=gen/core -e 'using Pkg; Pkg.instantiate()'
+      - run: julia --project=gen/core gen/core/build.jl library library
+      - run: julia --project=. test/library.jl library
 
   test:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-22.04, windows-latest]
+        # The graphics driver of Ubuntu 22.04 (Mesa 23.2) gives a shader for computations the wrong depths of a picture. The viewer then
+        # draws large plots whole, and the tests of the hidden pieces fail.
+        runner: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -51,3 +82,7 @@ jobs:
           run=""
           if [ "$RUNNER_OS" = Linux ]; then run="xvfb-run -a"; fi
           $run julia --project=. -e 'using Pkg; Pkg.test(test_args = ["native"])'
+      # The viewer as a library for programs without Julia.
+      - run: julia --project=gen/core -e 'using Pkg; Pkg.instantiate()'
+      - run: julia --project=gen/core gen/core/build.jl library library
+      - run: julia --project=. test/library.jl library
