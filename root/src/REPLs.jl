@@ -28,8 +28,8 @@
 # A program that an input runs, such as `vim` in the shell mode, gets the terminal of its REPL, and the
 # relay leaves the keys to it until it ends.
 #
-# TODO: what a C library prints itself, without `stdout` of Julia, goes to the terminal where Julia
-# started, since the process has one standard output.
+# TODO: what a C library prints itself, without `stdout` of Julia, goes to the REPL of the terminal where
+# Julia started, since the process has one standard output.
 # TODO: `exit()` ends the process that serves the workspace.
 # TODO: Ctrl+C stops an evaluation only while it waits, such as in `sleep`, and not a loop that computes.
 # TODO: a program that an input leaves running, as with `run(command; wait=false)`, gets no keys.
@@ -53,7 +53,8 @@ the pipe `keys` and prints into `text`. `size` holds the rows and columns of the
 whether the relay sends each key as it comes, as the prompt needs, or whole lines. `process` is the
 number of the relay's process and `path` that of its terminal on macOS and Linux, which are known once
 `connected` is notified. The relay answers `granted` when a program can have the terminal, `programs`
-holds the programs that have it, and `interrupt` is what Ctrl+C calls while Julia evaluates.
+holds the programs that have it, and `interrupt` is what Ctrl+C calls while Julia evaluates. For the
+REPL of the terminal where Julia started, `output` is a pipe with what C libraries print.
 """
 mutable struct Relay
     const id::String
@@ -73,15 +74,16 @@ mutable struct Relay
     raw::Bool
     process::Int
     path::String
+    output::Union{Nothing,Base.OS_HANDLE}
 end
 function Relay(id::String, size::Tuple{Int,Int})
     keys = Base.link_pipe!(Pipe(); reader_supports_async=true, writer_supports_async=true)
     return Relay(id, new_token(), keys, Base.BufferStream(), ReentrantLock(), Base.Event(), Base.Event(true), Base.Event(),
-        Base.Process[], nothing, nothing, () -> nothing, nothing, size, false, 0, "")
+        Base.Process[], nothing, nothing, () -> nothing, nothing, size, false, 0, "", nothing)
 end
 
 # Send the relay a message: the letter `kind`, then `bytes`. The messages arrive in the order in which they are
-# sent, after what the frontend printed before, so a program starts below the text that Julia printed. Ctrl+C
+# sent, after what the frontend and C libraries printed before, so a program starts below the text that Julia printed. Ctrl+C
 # waits until the message is whole.
 function tell(relay::Relay, kind::Char, bytes::AbstractVector{UInt8}=UInt8[])
     Base.disable_sigint() do
@@ -102,8 +104,12 @@ function send_message(relay::Relay, kind::Char, bytes::AbstractVector{UInt8})
     return
 end
 
-# Send the relay what the frontend printed. The caller holds the lock of `relay`.
+# Send the relay what C libraries and the frontend printed. The caller holds the lock of `relay`.
 function send_text(relay::Relay)
+    if relay.output !== nothing
+        printed = take_printed(relay.output)
+        isempty(printed) || send_message(relay, 'o', printed)
+    end
     bytesavailable(relay.text) == 0 && return
     text = readavailable(relay.text)
     ## The frontend starts each prompt with the escape sequence that turns bracketed paste on. The frontend
