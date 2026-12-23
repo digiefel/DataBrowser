@@ -47,6 +47,8 @@ mutable struct JuliaScreen <: Makie.MakieScreen
     ticked::UInt64
     # Whether the figure got a new picture since its last tick, which the next tick tells.
     is_new::Bool
+    # The time of the last change of the figure and of the last input.
+    changed::Float64
     open::Bool
     closed::Base.Event
     # Whether the screen takes the window of the figure displayed before it, as `display(fig)` does.
@@ -67,8 +69,13 @@ end
 
 function make_screen(::Val{:julia}, scene, config; shares_window)
     updated = Observable(nothing)
-    return JuliaScreen(config, scene, nothing, Description(), nothing, nothing, nothing, nothing, 0.0, time_ns(), time_ns(), false, true, Base.Event(), shares_window, updated, window_services(updated), nothing, nothing, IdDict{Makie.Axis3, NTuple{2, Float64}}(), Makie.Keyboard.Button[])
+    screen = JuliaScreen(config, scene, nothing, Description(), nothing, nothing, nothing, nothing, 0.0, time_ns(), time_ns(), false, 0.0, true, Base.Event(), shares_window, updated, window_services(updated), nothing, nothing, IdDict{Makie.Axis3, NTuple{2, Float64}}(), Makie.Keyboard.Button[])
+    screen.description = new_description(screen)
+    return screen
 end
+new_description(screen::JuliaScreen) = Description(; tell = () -> end_rest!(screen))
+# A page looks at its figure again and again.
+end_rest!(screen::JuliaScreen) = screen.window isa Desktop.Window ? Desktop.end_rest!(screen.window) : nothing
 
 Base.show(io::IO, screen::JuliaScreen) = print(io, "WgpuMakie.JuliaScreen(", isopen(screen) ? "open" : "closed", ")")
 Base.isopen(screen::JuliaScreen) = screen.open
@@ -156,7 +163,7 @@ end
 # Start with an empty figure in the library, for the window or for a picture.
 function start_drawing!(screen::JuliaScreen, target = something(screen.window, screen.picture))
     forget!(screen.description)
-    screen.description = Description()
+    screen.description = new_description(screen)
     old, screen.drawing = screen.drawing, new_drawing(target)
     isnothing(screen.window) || Desktop.show!(screen.window, screen.drawing)
     isnothing(old) || close(old)
@@ -190,9 +197,9 @@ function open_window!(screen::JuliaScreen)
 end
 
 # Makie calls these when it changes the figure. `describe!` finds the change, and the window shows it with its next picture.
-Base.insert!(::JuliaScreen, ::Scene, @nospecialize(plot::AbstractPlot)) = nothing
-Base.delete!(::JuliaScreen, ::Scene, @nospecialize(plot::AbstractPlot)) = nothing
-Base.delete!(::JuliaScreen, ::Scene) = nothing
+Base.insert!(screen::JuliaScreen, ::Scene, @nospecialize(plot::AbstractPlot)) = mark!(screen.description)
+Base.delete!(screen::JuliaScreen, ::Scene, @nospecialize(plot::AbstractPlot)) = mark!(screen.description)
+Base.delete!(screen::JuliaScreen, ::Scene) = mark!(screen.description)
 
 # Makie resized the figure, so the window gets the same size.
 function Base.resize!(screen::JuliaScreen, width::Integer, height::Integer)
@@ -267,6 +274,10 @@ function show_changes!(screen::JuliaScreen)
         take_events!(screen)
         state = screen.is_new ? Makie.RegularRenderTick : Makie.SkippedRenderTick
         screen.is_new = false
+        ## The time of a rest is no step of an animation.
+        is_rested = screen.window isa Desktop.Window && screen.window.rested
+        is_rested && (screen.ticked = time_ns() - round(UInt64, 1.0e9 / screen.window.clock.rate))
+        is_rested && (screen.window.rested = false)
         screen.ticked = Makie.next_tick!(Makie.events(screen.scene).tick, state, screen.opened, screen.ticked)
     catch error
         @error "A listener of the figure's events failed" exception = (error, catch_backtrace())
@@ -291,13 +302,24 @@ function show_changes!(screen::JuliaScreen)
     end
     isnothing(screen.rate) || (screen.rate.is_next[] = true)
     try
-        tell_library!(screen)
+        (@atomic screen.description.changed) && tell_library!(screen)
     catch error
         @error "Failed to describe the figure" exception = (error, catch_backtrace())
         try_later!(screen)
     end
+    screen.window isa Desktop.Window && may_rest(screen) && start_rest!(screen)
     return
 end
+# A window rests a second after the last input and change. It goes on while something needs each refresh of the screen: an animation that
+# listens to the ticks, a key that turns a 3D scene, and a figure that could not be drawn.
+function may_rest(screen)
+    is_busy = time() - screen.changed < 1 || time() < screen.next_try
+    return !is_busy && !needs_ticks(Makie.events(screen.scene))
+end
+# Another thread can change the figure before the window rests.
+start_rest!(screen) = (@atomic screen.window.rests = true; (@atomic screen.description.changed) && Desktop.end_rest!(screen.window))
+# Makie's 3D camera listens to the ticks too, but moves only while the user holds a key.
+needs_ticks(events) = any(((_, listener),) -> !(listener isa Makie.CameraLift) || !isempty(events.keyboardstate), events.tick.listeners)
 # Start again after a failure. Until then the window keeps its picture.
 function try_later!(screen)
     start_drawing!(screen)
@@ -326,6 +348,7 @@ function tell_library!(screen::JuliaScreen)
         batch = screen.description.batch
         describe!(screen.description, screen.scene; over = over(screen))
         isempty(batch) && return
+        screen.changed = time()
         Desktop.tell!(screen.drawing, batch.bytes, screen.description.new_arrays; last = batch.used)
         empty!(screen.description.new_arrays)
         screen.is_new = true
@@ -343,6 +366,7 @@ end
 
 function take_events!(screen::JuliaScreen)
     for event in Desktop.events!(screen.window)
+        screen.changed = time()
         if isnothing(screen.tools) && screen.config.toolbar && event isa Desktop.Moved
             screen.tools = Tools(screen)
         end
