@@ -59,7 +59,7 @@ function share_repl!(app::DesktopApp)::Union{SharedTerminal,Nothing}
     relay = Relay("main", displaysize(t.out_stream))
     try
         start_relay!(app, relay, "terminal.attach", Dict{String,Any}("terminal" => path, "pid" => getpid());
-            DATABROWSER_REPL_PROCESS=string(getpid()))
+            DATABROWSER_REPL_PROCESS=string(getpid()), DATABROWSER_PROGRAM=Base.escape_microsoft_c_args(desktop_command().exec...))
     catch error
         Base.start_reading(t.in_stream)
         @warn "The REPL is not shared with the windows" exception = error

@@ -1020,8 +1020,8 @@ detach_from_parent() = (@static Sys.iswindows() ? nothing : ccall(:setsid, Cint,
 
 Do the work of a relay if `args` ask for it, and say whether they did. `--repl` joins the terminal of
 this process to the REPL at the address that the variable `DATABROWSER_REPL` holds. The variable
-`DATABROWSER_REPL_PROCESS` holds the number of the Julia process if Ctrl+C interrupts all of it. The
-address is a secret, which other users of the computer could read in an argument. `--interrupt`, with
+`DATABROWSER_REPL_PROCESS` holds the number of the Julia process if Ctrl+C interrupts all of it, and
+`DATABROWSER_PROGRAM` then the command of this program, which Windows needs for that. The address is a secret, which other users of the computer could read in an argument. `--interrupt`, with
 the number of a process, sends Ctrl+C to the console of that process, on Windows.
 """
 function relay_main(args::Vector{String})::Bool

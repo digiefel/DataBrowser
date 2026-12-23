@@ -172,11 +172,12 @@ end
     interrupt_process(pid::Int)
 
 Interrupt the process `pid`, and the programs that it runs, as Ctrl+C in its console does. A process
-sends Ctrl+C to its own console only, so this starts a second process of this program, with the same
-arguments and `--interrupt`, which goes to the console of `pid` and sends it there.
+sends Ctrl+C to its own console only, so this starts a second process of this program with
+`--interrupt`, which goes to the console of `pid` and sends it there. The variable
+`DATABROWSER_PROGRAM` holds the command of this program.
 """
 function interrupt_process(pid::Int)
-    line = wide(unsafe_wide(@ccall KERNEL32.GetCommandLineW()::Ptr{UInt16}) * " --interrupt " * string(pid))
+    line = wide(get(ENV, "DATABROWSER_PROGRAM", "") * " --interrupt " * string(pid))
     startup, information = zeros(UInt8, 104), zeros(UInt8, 24)
     GC.@preserve line startup information begin
         unsafe_store!(Ptr{UInt32}(pointer(startup)), UInt32(104))
@@ -191,15 +192,6 @@ function interrupt_process(pid::Int)
         @ccall KERNEL32.CloseHandle(unsafe_load(Ptr{Ptr{Cvoid}}(pointer(information) + 8))::Ptr{Cvoid})::Cint
     end
     return nothing
-end
-
-# The text at `pointer`, in UTF-16 with a closing zero.
-function unsafe_wide(pointer::Ptr{UInt16})::String
-    count = 0
-    while unsafe_load(pointer, count + 1) != 0
-        count += 1
-    end
-    return transcode(String, copy(unsafe_wrap(Vector{UInt16}, pointer, count)))
 end
 
 # Send Ctrl+C to the processes of the console of `pid`, as the second process of `interrupt_process`.
