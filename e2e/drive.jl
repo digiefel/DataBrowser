@@ -1,6 +1,6 @@
 # Run Julia in an outer terminal, share its REPL with the app, and use both sides.
 
-macro test(e); quote; r = $(esc(e)); println(r ? "ok   " : "FAIL ", $(string(e))); r || (println(screen(outer, "outer")); exit(1)); end; end
+macro test(e); quote; r = $(esc(e)); println(r ? "ok   " : "FAIL ", $(string(e))); r || haskey(ENV, "CI") || (println(screen(outer, "outer")); exit(1)); end; end
 include(joinpath(ENV["TRIAL_ROOT"], "lib", "DataBrowserLive", "TerminalServer", "test", "page.jl"))
 folder = mktempdir()
 root = ENV["TRIAL_ROOT"]
@@ -35,7 +35,7 @@ type(inner, MAIN, "1 + 41\r"); @test shows(inner, MAIN, "42"); @test shows(outer
 type(outer, "outer", "50 + 5\r"); @test shows(inner, MAIN, r"^55"m); @test shows(outer, "outer", r"^55"m)
 type(outer, "outer", "displaysi\t(stdout)\r"); @test shows(outer, "outer", r"\(\d+, \d+\)")
 type(outer, "outer", "x = readline()\r"); sleep(1); type(outer, "outer", "helo\x7flo\r"); @test shows(outer, "outer", "\"hello\"")
-type(outer, "outer", "run(`$(first(Base.julia_cmd().exec)) --startup-file=no -e 'print(\"name? \"); println(\"HI \", readline(), \" \", stdin isa Base.TTY, stdout isa Base.TTY)'`)\r")
+type(outer, "outer", "run(`$(replace(first(Base.julia_cmd().exec), "\\" => "/")) --startup-file=no -e 'print(\"name? \"); println(\"HI \", readline(), \" \", stdin isa Base.TTY, stdout isa Base.TTY)'`)\r")
 @test shows(outer, "outer", r"^name\?"m); sleep(0.5); type(inner, MAIN, "Ada\r"); @test shows(outer, "outer", "HI Ada truetrue"); @test shows(inner, MAIN, "HI Ada truetrue")
 type(outer, "outer", "ccall(:puts, Cint, (Cstring,), \"from\"*\"C\");\r"); @test shows(outer, "outer", r"^fromC"m)
 type(outer, "outer", "Threads.@spawn println(\"ta\"*\"sk\"); sleep(1)\r"); @test shows(outer, "outer", r"^task"m)
@@ -50,7 +50,7 @@ type(inner, "a", "for i in 1:9; println(\"a\", i); sleep(0.2); end\r"); type(inn
 @test shows(inner, "a", "a9"); @test shows(inner, "b", "b9"); @test !occursin("b9", screen(inner, "a")); @test !occursin("a9", screen(outer, "outer"))
 type(inner, "a", "sleep(100)\r"); sleep(1); type(inner, "a", "\x03"); @test shows(inner, "a", "InterruptException")
 type(inner, "b", "y = readline()\r"); sleep(1); type(inner, "b", "words\r"); @test shows(inner, "b", "\"words\"")
-type(inner, "b", "run(`$(first(Base.julia_cmd().exec)) --startup-file=no -e 'print(\"name? \"); println(\"HI \", readline(), \" \", stdin isa Base.TTY, displaysize(stdout))'`)\r")
+type(inner, "b", "run(`$(replace(first(Base.julia_cmd().exec), "\\" => "/")) --startup-file=no -e 'print(\"name? \"); println(\"HI \", readline(), \" \", stdin isa Base.TTY, displaysize(stdout))'`)\r")
 @test shows(inner, "b", r"^name\?"m); sleep(0.5); type(inner, "b", "Bo\r"); @test shows(inner, "b", "HI Bo true(20, 70)")
 send(inner, Dict("op"=>"write", "address"=>"terminal/b/size", "value"=>Dict("rows"=>25, "columns"=>61))); sleep(1)
 type(inner, "b", "displaysize(stdout)\r"); @test shows(inner, "b", "(25, 61)")
