@@ -350,6 +350,8 @@ end
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.MetadataTable(); id="table")
+        # The catalog of the project still has the selection of the test above.
+        W.write!(workspace, "view/table/selection", String[])
         W.visualize!(workspace, SlowCount(); id="slow")
         reads = [Threads.@spawn read(workspace, "view/slow/output") for _ in 1:4]
         sleep(0.1)
