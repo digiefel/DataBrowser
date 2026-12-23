@@ -753,7 +753,8 @@ class DBTiling extends HTMLElement {
     const [had, has] = [views(before), views(after)]
     // The windows of a view show it once the list of views has it.
     const back = [...has].filter(id => !had.has(id) && !this.views.has(id) && this.removed.has(id))
-    for (const id of back) await rt.request('views', 'view.add', { view: this.removed.get(id), id }).then(() => this.removed.delete(id), error => console.error(error))
+    // With `replace`, the host takes a view whose selection other views still use.
+    for (const id of back) await rt.request('views', 'view.add', { view: this.removed.get(id), id, replace: true }).then(() => this.removed.delete(id), error => console.error(error))
     if (back.length) await this.list()
 
     const running = new Set(this.layout ? leaves(this.layout).map(leaf => leaf.view).filter(terminal) : [])
