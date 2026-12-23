@@ -83,6 +83,9 @@ remade(n) = (Threads.atomic_add!(REMADE, 1); sleep(0.2); fill(n, 10))
 # A workspace keeps its catalog and its settings in the folder of the active environment. A test
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
+# The projects of these tests save only in a folder that a test made for them.
+DataBrowserAPI.config(::Union{CacheProject, ChangingProject, LongProject}) =
+    ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 
 export CHANGING_GOES_ON, ChangingProject, ENVIRONMENT, ITEM_CHANGED, CACHE_READS, CACHE_SOURCE_ITEMS, CacheProject, LONG_DONE, LONG_MOST, LONG_RUNNING, LongProject, REMADE, W, eager, running_at_least, id, items, remade
 
@@ -91,7 +94,7 @@ end
 @testitem "the cache keeps data only while something takes it" setup=[CacheTests] begin
     @testset "the cache keeps data only while something takes it (eager=$eager)" for eager in (true, false)
         CACHE_READS[] = 0
-        workspace = W.open_workspace(CacheProject(eager); cache=false)
+        workspace = W.open_workspace(CacheProject(eager))
         cached(x) = cache_info(workspace, computation(workspace, x)).cached
         try
             W.wait_workspace_idle!(workspace)
@@ -130,7 +133,7 @@ end
 
 @testitem "a process that changes its item in place changes nothing that others read" setup=[CacheTests] begin
     using DataBrowserCore: computation, evaluate, inputs
-    workspace = W.open_workspace(ChangingProject(); cache=false)
+    workspace = W.open_workspace(ChangingProject())
     try
         # The `process` of "a 1" has changed its item and goes on running.
         wait(ITEM_CHANGED)
@@ -198,7 +201,7 @@ end
 end
 
 @testitem "a script does not wait for background calls" setup=[CacheTests] begin
-    workspace = W.open_workspace(LongProject(); cache=false)
+    workspace = W.open_workspace(LongProject())
     try
         background = count(worker -> worker.lowest < W.INTERACTIVE, workspace.workers)
         # The long calls fill every background worker.
@@ -215,7 +218,7 @@ end
 end
 
 @testitem "several scripts that need the same dropped data have it made again once" setup=[CacheTests] begin
-    workspace = W.open_workspace(CacheProject(false); cache=false)
+    workspace = W.open_workspace(CacheProject(false))
     try
         result = Computation(remade, 1)
         evaluate(workspace, result)

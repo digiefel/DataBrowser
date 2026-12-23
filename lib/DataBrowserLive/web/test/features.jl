@@ -13,7 +13,7 @@ using DataFrames: DataFrame
 using Makie
 
 folder = only(ARGS)
-# The project keeps its views in `databrowser.toml`, in the folder of the active Julia environment.
+# The project saves its views and its values in the folder of the active Julia environment.
 Base.set_active_project(joinpath(folder, "Project.toml"))
 
 files = mkpath(joinpath(folder, "files"))
@@ -35,7 +35,6 @@ value(name) =
     name == "page" ? Page() : UInt8[0x00:0x1f;]
 
 project = define_project("Features"; sources=[files])
-project.values = joinpath(folder, "values.duckdb")
 register_item!(project, :run;
     detect=file -> endswith(file.filename, ".run"),
     read=function (file)
@@ -57,7 +56,7 @@ register_plot!(project, :run; label="Signal",
         foreach(d -> lines!(axis, d.time, d.signal), data)
     end)
 
-workspace = open_workspace(project; cache=false)
+workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
 tag!(workspace, Tag("check"; color="#d62728"))
 tag!(workspace, "files/north/run 2.run", "check")

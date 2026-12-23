@@ -31,7 +31,7 @@ function Base.show(io::IO, ::MIME"text/plain", project::Project)
 end
 
 """
-    define_project(name; sources, description="") -> project
+    define_project(name; sources, description="", config=ProjectConfig()) -> project
 
 Create the project `name`, which reads its source items from `sources`. Each of them is the path of
 a folder, or any other source, such as a [`DirectorySource`](@ref DataBrowserSources.DirectorySource)
@@ -52,12 +52,17 @@ The values of the project are kept there in the file `<name>.values.duckdb`, so 
 when the workspace opens again. An item that `read` gives is not kept, unless the `process` or `analyze` of an `eager`
 registration takes it: a view that needs it reads its source item again.
 
+With `config=ProjectConfig(save=false)`, the project saves nothing: each opening starts from the views
+and the tags in the folder, and the changes last until the workspace closes. [`ProjectConfig`](@ref)
+lists the other settings.
+
 Each registration defines methods of `read`, `process` and `label` for the type of the project,
 which holds the name of the project. So projects with the same name share these methods. Also, a
 function that registers and then calls these methods itself needs `@invokelatest`, as for any
 method defined while the function runs.
 """
-function define_project(name::AbstractString; sources::AbstractVector, description::AbstractString="")::Project
+function define_project(name::AbstractString; sources::AbstractVector, description::AbstractString="",
+        config::ProjectConfig=ProjectConfig())::Project
     (isempty(name) || occursin(r"[/\\\0]", name)) &&
         throw(ArgumentError("The name of a project is part of the name of its file of values, so it cannot be $(repr(name))"))
     folder = dirname(Base.active_project())
@@ -70,7 +75,7 @@ function define_project(name::AbstractString; sources::AbstractVector, descripti
         CollectionRecipe[],
         PlotRecipe[],
         Command[],
-        joinpath(folder, "$name.values.duckdb"),
+        config,
     )
 end
 

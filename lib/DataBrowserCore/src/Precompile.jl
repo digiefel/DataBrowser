@@ -38,7 +38,7 @@ struct PrecompileProject <: AbstractProject
 end
 DataBrowserAPI.sources(::PrecompileProject) = [PrecompileSource()]
 DataBrowserAPI.eager(::PrecompileProject, ::PrecompileItem) = true
-DataBrowserAPI.storage(project::PrecompileProject, ::Type{<:PrecompileItem}) =
+DataBrowserAPI.storage(project::PrecompileProject, ::Type{<:PrecompileItem}, _) =
     project.file === nothing ? MemoryCache() : DuckDBStore(project.file)
 # The metadata of an item has a value of each type that measurement files give in their headers,
 # so that the reads of these columns from `catalog.duckdb` and from a `DuckDBStore` compile here.

@@ -17,8 +17,6 @@ folder = only(ARGS)
 Base.set_active_project(joinpath(folder, "Project.toml"))
 
 project = define_project("Live"; sources=[joinpath(@__DIR__, "..", "..", "..", "..", "test", "fixtures", "TASE")])
-# The results of this project go to a temporary folder, away from the Julia environment.
-project.values = joinpath(mktempdir(), "values.duckdb")
 register_item!(project, :iv;
     detect=file -> endswith(file.filename, ".csv"),
     read=file -> DataFrame(CSV.File(file.filepath)),
@@ -34,7 +32,7 @@ register_plot!(project, :iv; label="I–V",
         end
     end)
 
-workspace = open_workspace(project; cache=false)
+workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
 files = sort(filter(x -> endswith(x, ".csv"), items(workspace)))
 # The tree shows every item under its groups, and the table and the plot show the items selected

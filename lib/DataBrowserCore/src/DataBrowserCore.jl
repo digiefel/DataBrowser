@@ -7,6 +7,7 @@ module DataBrowserCore
 
 using DataBrowserAPI
 using DataBrowserAPI: @timed_dbg
+using DataBrowserAPI: ProjectConfig
 import DataBrowserAPI: Command, commands, Computation, computation, inputs, evaluate, last_execution
 
 include("Computation.jl")
@@ -21,7 +22,6 @@ using .Workspace:
     query,
     select!,
     selection,
-    ProjectConfig,
     TablePart,
     Tag,
     tags,

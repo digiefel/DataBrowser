@@ -15,7 +15,7 @@ copy of it, so the value never changes once written.
 Each workspace has one for the values without a store, and deletes each value once nothing has to
 take it any more. A project whose `storage` method gives a `MemoryCache()` for a type keeps the
 values of that type until the workspace closes. To keep them across sessions, define
-`DataBrowserAPI.storage(project, ::Type{MyItem}) = DuckDBStore(path)`.
+`DataBrowserAPI.storage(project, ::Type{MyItem}, folder) = DuckDBStore(joinpath(folder, "items.duckdb"))`.
 """
 struct MemoryCache <: DataBrowserAPI.AbstractStore
     values::KeyedValues{Tuple{Type,UInt64},CachedValue}

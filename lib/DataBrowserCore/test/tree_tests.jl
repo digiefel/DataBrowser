@@ -78,13 +78,16 @@ API.groupby(::InboxProject, ::Type{API.SourceGroup}) = true
 # A workspace keeps its catalog and its settings in the folder of the active environment. A test
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
+# The projects of these tests save only in a folder that a test made for them.
+API.config(::Union{TreeProject, InboxProject}) =
+    API.ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 
 export ENVIRONMENT, API, InboxProject, LiveTreeSource, TreeFile, TreeProject, TreeSource, W, placed
 
 end
 
 @testitem "tree view: lines, counts and selection" setup=[TreeTests] begin
-    workspace = W.open_workspace(TreeProject(TreeSource()); cache=false)
+    workspace = W.open_workspace(TreeProject(TreeSource()))
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         tree = W.visualize!(workspace, W.TreeView(; selection=API.Selection(["a"])); id="tree")
@@ -131,12 +134,11 @@ end
         @test W.members(W.selection(tree)) == ["c"]
     finally
         W.close_workspace!(workspace)
-        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
     end
 end
 
 @testitem "the state groupby chooses the groups that the tree shows" setup=[TreeTests] begin
-    workspace = W.open_workspace(TreeProject(TreeSource()); cache=false)
+    workspace = W.open_workspace(TreeProject(TreeSource()))
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.TreeView(; expanded=["samples", "run"]); id="tree")
@@ -155,12 +157,11 @@ end
         @test lines().id == ["c", "run", "a", "b", "samples"]
     finally
         W.close_workspace!(workspace)
-        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
     end
 end
 
 @testitem "the state search finds words in the label and the kind of each item" setup=[TreeTests] begin
-    workspace = W.open_workspace(TreeProject(TreeSource()); cache=false)
+    workspace = W.open_workspace(TreeProject(TreeSource()))
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.TreeView(; groupby=Dict("Run" => false, "SourceGroup" => false)); id="tree")
@@ -179,12 +180,11 @@ end
         @test lines() == ["a", "b", "c", "samples"]
     finally
         W.close_workspace!(workspace)
-        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
     end
 end
 
 @testitem "a filter that is not true hides the items that meet it" setup=[TreeTests] begin
-    workspace = W.open_workspace(TreeProject(TreeSource()); cache=false)
+    workspace = W.open_workspace(TreeProject(TreeSource()))
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.TreeView(; groupby=Dict("Run" => false, "SourceGroup" => false)); id="tree")
@@ -223,7 +223,7 @@ end
 
 @testitem "the tree stays as it is when the source has reported every source item, and takes later ones alike" setup=[TreeTests] begin
     source = LiveTreeSource(Channel{API.SourceChanges}(Inf))
-    workspace = W.open_workspace(TreeProject(source); cache=false)
+    workspace = W.open_workspace(TreeProject(source))
     try
         # Without a sort, the members show in the order in which they came to the workspace.
         W.visualize!(workspace, W.TreeView(; sort=""); id="tree")
@@ -254,13 +254,12 @@ end
     finally
         close(source.batches)
         W.close_workspace!(workspace)
-        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
     end
 end
 
 @testitem "the inbox, the failed reads and the place of an item" setup=[TreeTests] begin
     project = InboxProject(Base.Event())
-    workspace = W.open_workspace(project; cache=false)
+    workspace = W.open_workspace(project)
     try
         W.visualize!(workspace, W.TreeView(; expanded=["samples"]); id="tree")
         tree() = API.output(W.views(workspace)["tree"]).items
@@ -296,6 +295,5 @@ end
         @test tree().id == before.id
     finally
         W.close_workspace!(workspace)
-        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
     end
 end

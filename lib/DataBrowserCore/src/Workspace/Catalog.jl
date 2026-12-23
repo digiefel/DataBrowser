@@ -1282,11 +1282,10 @@ end
 
 const QUERY_FILENAME = "catalog.duckdb"
 
-# The tables of the items for queries, in `catalog.duckdb`, or in memory without a catalog or when
+# The tables of the items for queries, in `catalog.duckdb`, or in memory when
 # another process holds the file, under the schema `project <name>`. The generations of this session start at `base`.
-function item_table(folder::AbstractString, project::AbstractProject, catalog_file::Union{Nothing,CatalogFile}, base::Int)::ItemDatabase
+function item_table(folder::AbstractString, project::AbstractProject, catalog_file::CatalogFile, base::Int)::ItemDatabase
     schema = "project $(project_name(project))"
-    catalog_file === nothing && return ItemDatabase(nothing, schema)
     stamp = transaction(txn -> LMDB.get(txn, catalog_file.info, "tables", UInt64, UInt64(0)), catalog_file.env; flags=LMDB.MDB_RDONLY)
     try
         table = ItemDatabase(joinpath(folder, QUERY_FILENAME), schema, stamp, base)

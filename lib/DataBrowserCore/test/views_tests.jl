@@ -95,7 +95,7 @@ export ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, JSON, Lots, NotesProje
 end
 
 @testitem "views: subscribe, read and write" setup=[ViewTests] begin
-    workspace = W.open_workspace(WafersProject(); cache=false)
+    workspace = W.open_workspace(WafersProject())
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         tree = W.visualize!(workspace, W.TreeView(); id="tree")
@@ -199,7 +199,7 @@ end
 end
 
 @testitem "views: the files of the project" setup=[ViewTests] begin
-    workspace = W.open_workspace(WafersProject(); cache=false)
+    workspace = W.open_workspace(WafersProject())
     try
         # A file that does not exist reads as an empty text, and a write makes it, with its folder.
         @test read(workspace, "file/plots/a.jl").text == ""
@@ -290,7 +290,7 @@ end
 end
 
 @testitem "views: a chain of views, each with its own code" setup=[ViewTests] begin
-    workspace = W.open_workspace(WafersProject(); cache=false)
+    workspace = W.open_workspace(WafersProject())
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.MetadataTable(); id="table")
@@ -346,10 +346,12 @@ end
 end
 
 @testitem "views: a view that leaves during reads of its output" setup=[ViewTests] begin
-    workspace = W.open_workspace(WafersProject(); cache=false)
+    workspace = W.open_workspace(WafersProject())
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, W.MetadataTable(); id="table")
+        # The catalog of the project still has the selection of the test above.
+        W.write!(workspace, "view/table/selection", String[])
         W.visualize!(workspace, SlowCount(); id="slow")
         reads = [Threads.@spawn read(workspace, "view/slow/output") for _ in 1:4]
         sleep(0.1)
@@ -366,7 +368,7 @@ end
 end
 
 @testitem "views: the work by type, and the errors" setup=[ViewTests] begin
-    workspace = W.open_workspace(FlakyProject(); cache=false)
+    workspace = W.open_workspace(FlakyProject())
     try
         W.wait_workspace_idle!(workspace; timeout=20)
         # One row for each type that a computation takes: the source, its files and their items.
@@ -387,7 +389,7 @@ end
 end
 
 @testitem "views: a workspace that opens again has its views and their values" setup=[ViewTests] begin
-    workspace = W.open_workspace(WafersProject(); cache=false)
+    workspace = W.open_workspace(WafersProject())
     try
         W.visualize!(workspace, W.MetadataTable(; items="item/w2"); id="table", replace=true)
         W.write!(workspace, "view/table/selection", ["w1"])
@@ -406,7 +408,7 @@ end
     finally
         W.close_workspace!(workspace)
     end
-    workspace = W.open_workspace(WafersProject(); cache=false)
+    workspace = W.open_workspace(WafersProject())
     try
         views = read(workspace, "views").table
         @test views.id == ["table", "lots"]
@@ -430,7 +432,7 @@ end
 
 @testitem "views: a view type that a client describes" setup=[ViewTests] begin
     folder = mktempdir()
-    workspace = W.open_workspace(NotesProject(folder); cache=false)
+    workspace = W.open_workspace(NotesProject(folder))
     try
         # A client describes the type, the list of view types shows it, and a view of it keeps its
         # states as a view of a Julia type does.
@@ -454,7 +456,7 @@ end
         W.close_workspace!(workspace)
     end
     # The view stays in the file, and comes back with its values once the type is described again.
-    workspace = W.open_workspace(NotesProject(folder); cache=false)
+    workspace = W.open_workspace(NotesProject(folder))
     try
         @test isempty(read(workspace, "views").table.id)
         W.describe_view!(workspace, "Typst", :Typst, [:file => "", :zoom => 2.0, :page => 1])

@@ -63,12 +63,14 @@ function DataBrowserAPI.process(::ValuesProject, sample::Holder)
     return sample.name == "cube" ? Doubled(sample.name) : sample
 end
 
+DataBrowserAPI.config(::ValuesProject) = DataBrowserAPI.ProjectConfig(save=false)
+
 export DataBrowserAPI, NAMES, VALUES, ValuesProject, W, value
 
 end
 
 @testitem "values: the data of an item, and a SmartView that shows it" setup=[ValueTests] begin
-    workspace = W.open_workspace(ValuesProject(); cache=false)
+    workspace = W.open_workspace(ValuesProject())
     try
         W.wait_workspace_idle!(workspace; timeout=60)
         # A read never waits: it tells that the data is on its way, and the subscriber reads again.
@@ -147,6 +149,5 @@ end
         @test !isready(kinds)
     finally
         W.close_workspace!(workspace)
-        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
     end
 end
