@@ -218,3 +218,27 @@ end
     ## Workspaces of the tests above can leave too.
     @test length(DataBrowserPlots.PLOT_FILES) <= kept
 end
+
+@testitem "a zoom counts from the moment the plot appears" setup=[PlotEditorTests] begin
+    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir(), false))
+    windows = DataBrowserPlots.plot_windows(workspace)
+    window = DataBrowserPlots.client_window(windows, "w")
+    zoomed = Ref(false)
+    ## The client scrolls over the plot as soon as it has the first messages of the figure.
+    function scroll_at_once(_)
+        reply = read(window, OUTPUT)
+        (zoomed[] || reply.total == 0) && return
+        zoomed[] = true
+        editor_messages(windows)
+        viewer_input(windows, Dict("op" => "pointer_event", "kind" => "scroll", "x" => 200.0, "y" => 150.0, "scroll" => [0.0, 1.0]))
+    end
+    try
+        plot = @plot mapping([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) begin visual(Lines) end
+        visualize!(workspace, GraficoView(; plot); id="plot")
+        DataBrowserCore.subscribe(scroll_at_once, window, OUTPUT; width=400, height=300)
+        @test timedwait(() -> !isempty(DataBrowserCore.Workspace.current_view(workspace, "plot").limits), 60) === :ok
+    finally
+        close(windows)
+        close_workspace!(workspace)
+    end
+end

@@ -627,6 +627,8 @@ function watch_code(workspace::Workspace)::Task
                     if world != Base.get_world_counter()
                         world = Base.get_world_counter()
                         @lock CODE_CHANGED notify(CODE_CHANGED)
+                        ## The view types and the commands of the project can be others now.
+                        notify(workspace.views.event)
                     end
                 end
             catch error

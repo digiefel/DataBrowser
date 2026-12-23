@@ -89,7 +89,9 @@ function split_filter(run, filter::AbstractString)::FilterParts
         ## DuckDB has no TRY around a subquery.
         return occursin("\"class\":\"SUBQUERY\"", text) ? found : "TRY$found"
     end
-    istrue(x) = x["class"] == "CONSTANT" && x["value"]["value"] === true
+    ## DuckDB 2 writes a constant of the condition as its text, and DuckDB 1.5 as its value.
+    istrue(x) = x["class"] == "CONSTANT" &&
+        (haskey(x, "literal") ? x["literal"]["kind"] == "BOOLEAN" && x["literal"]["text"] == "true" : x["value"]["value"] === true)
     hides(part) = part["type"] == "OPERATOR_NOT" || part["type"] == "COMPARE_DISTINCT_FROM" && istrue(part["right"])
     alone = all(==("tags"), (lowercase(m[1]) for m in eachmatch(r"\"table_name\":\"([^\"]+)\"", text)))
     return FilterParts(filter, sql(parts), sql(Base.filter(hides, parts)), !all(hides, parts), alone)

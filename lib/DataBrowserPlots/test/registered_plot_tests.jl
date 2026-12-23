@@ -133,3 +133,25 @@ end
     DataBrowserRecipes.register_plot!(project, :cv; label="C–V", setup=(data, metadata) -> Figure(), draw)
     @test only(DataBrowserPlots.item_plots(project, DataBrowserRecipes.RegisteredDataItem{:cv,DataBrowserRecipes.Read,Any})).draw === draw
 end
+
+@testitem "an open workspace looks for a plot registered with functions that exist already" setup=[RegisteredPlotTests] begin
+    import DataBrowserAPI, DataBrowserRecipes
+    using DataBrowserCore.Workspace: CODE_CHANGED
+    project = DataBrowserRecipes.define_project("plots registered late"; sources=String[], config=DataBrowserAPI.ProjectConfig(save=false))
+    setup, draw = (data, metadata) -> Figure(), (data, metadata, figure) -> nothing
+    workspace = open_workspace(project)
+    try
+        ## The plot windows wait for `CODE_CHANGED`. The first plots can still pass because of the
+        ## methods defined before them.
+        told = map(("First", "Second", "Third", "Fourth")) do label
+            sleep(1)
+            waiting = Threads.@spawn @lock CODE_CHANGED wait(CODE_CHANGED)
+            sleep(0.1)
+            DataBrowserRecipes.register_plot!(project, :iv; label, setup, draw)
+            timedwait(() -> istaskdone(waiting), 10) === :ok
+        end
+        @test all(told)
+    finally
+        close_workspace!(workspace)
+    end
+end

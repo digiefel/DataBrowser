@@ -1431,6 +1431,7 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
             working = @lock items.lock (items.written = max(version.generation, shared.generation); notify(items.published); items.working)
             ## Once the work ends, the rows leave the log of DuckDB for the file, so that the next
             ## opening does not read the log again, whichever way this session ends.
+            ## TODO: a read of a tree at the same moment leaves them there until the next write.
             working || (checkpoint!(table); wake_bookkeeper!(workspace))
         end
     catch error

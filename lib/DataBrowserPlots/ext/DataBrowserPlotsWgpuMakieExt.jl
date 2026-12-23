@@ -75,6 +75,8 @@ mutable struct PlotWindow
     const wake::Base.Event
     @atomic closed::Bool
     screen::Union{Nothing,WgpuMakie.Screen}
+    # The input for the current figure that came before `screen` was set; see `accept_input!`.
+    const early_input::Vector{Vector{UInt8}}
     subscriptions::Vector{Any}
 
     # The fields below belong to the task of the window, and to `own!`, which holds `owning`.
@@ -97,7 +99,7 @@ mutable struct PlotWindow
 end
 function PlotWindow(id::String, view::String, size::Tuple{Int,Int}, tell)
     loading = (; state="loading", message="", failed=Tuple{String,String}[], failures=0)
-    return PlotWindow(id, view, rand(UInt32), size, Vector{UInt8}[], 0, 0, loading, 0, tell, Base.Event(true), false, nothing, [],
+    return PlotWindow(id, view, rand(UInt32), size, Vector{UInt8}[], 0, 0, loading, 0, tell, Base.Event(true), false, nothing, [], [],
         nothing, ReentrantLock(), nothing, false, nothing, size, "", nothing)
 end
 total(window::PlotWindow) = window.dropped + length(window.messages)
@@ -194,15 +196,33 @@ function DataBrowserCore.write!(target::ClientWindow, address::AbstractString, v
         confirm!(windows, window)
     end
     if current && haskey(value, "input")
-        ## A message of a viewer whose figure was closed has nothing to change.
-        screen = window.screen
-        screen === nothing || WgpuMakie.receive!(screen, Vector{UInt8}(value["input"]))
+        input = Vector{UInt8}(value["input"])
+        ## The client shows a figure from its first messages, while the task of the window still
+        ## prepares its axes and its editor, so the input waits for `accept_input!`. A client that has
+        ## confirmed no message of the figure still shows the one before it, which is closed.
+        screen = @lock windows.lock begin
+            window.screen === nothing && window.dropped > window.start && push!(window.early_input, input)
+            window.screen
+        end
+        screen === nothing || WgpuMakie.receive!(screen, input)
     end
     if haskey(value, "width")
         @lock windows.lock window.size = size_of(value["width"], value["height"])
         notify(window.wake)
     end
     return nothing
+end
+
+# Give the window its `screen`, whose figure is ready for the input of the client, after the input
+# that came while the window prepared the figure, such as a zoom of a plot that had just appeared.
+function accept_input!(windows::PlotWindows, window::PlotWindow, screen::WgpuMakie.Screen)
+    while true
+        input = @lock windows.lock begin
+            isempty(window.early_input) && (window.screen = screen; return)
+            popfirst!(window.early_input)
+        end
+        WgpuMakie.receive!(screen, input)
+    end
 end
 
 # Tell the figure of `window` how many of its messages the client has confirmed.
@@ -245,6 +265,8 @@ function open!(windows::PlotWindows, id::String, view::String, size::Tuple{Int,I
                 ## The latest world, so that the plot can be a function defined after the window opened.
                 Base.invokelatest(draw!, windows, window)
             catch error
+                ## The view can go away together with its window while the window draws it.
+                (@atomic window.closed) && break
                 @error "Failed to draw the plot window '$id'" exception = (error, catch_backtrace())
                 window.read_at = nothing
                 clear!(windows, window)
@@ -286,6 +308,7 @@ function clear!(windows::PlotWindows, window::PlotWindow)
         screen, window.screen = window.screen, nothing
         window.start = window.dropped = total(window)
         empty!(window.messages)
+        empty!(window.early_input)
         screen
     end
     screen === nothing || close(screen)
@@ -349,6 +372,7 @@ function draw!(windows::PlotWindows, window::PlotWindow)
         viewed = current_view(workspace, view)
         @lock WgpuMakie.FIGURE_LOCK DataBrowserAPI.output(workspace, viewed)
     catch error
+        (@atomic window.closed) && return
         @error "Failed to draw the view '$view' in the plot window '$id'" exception = (error, catch_backtrace())
         window.read_at = at
         clear!(windows, window)
@@ -365,7 +389,7 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     screen = display!(windows, window, found.figure)
     restore_limits!(workspace, window, found.figure)
     attach_editor!(workspace, window, screen, found)
-    @lock windows.lock window.screen = screen
+    accept_input!(windows, window, screen)
     ## The client can have confirmed messages before the window had its screen.
     confirm!(windows, window)
     status!(windows, window, "drawn"; found.failed)

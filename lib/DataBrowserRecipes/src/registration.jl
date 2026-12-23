@@ -74,6 +74,7 @@ function define_project(name::AbstractString; sources::AbstractVector, descripti
         ItemRecipe[],
         CollectionRecipe[],
         PlotRecipe[],
+        Command[],
         config,
     )
 end
@@ -227,6 +228,47 @@ function register_plot!(project::Project, kind::Symbol; label::AbstractString, s
     recipe = PlotRecipe(kind, String(label), setup, draw)
     index = findfirst(r -> r.kind === kind && r.label == recipe.label, project.plots)
     index === nothing ? push!(project.plots, recipe) : (project.plots[index] = recipe)
+    announce(project, caller()...)
+    return project
+end
+
+"""
+    register_command!(project, name; title=name, run) -> project
+
+Add a command, an action that the user starts from the command palette of DataBrowserLive or with a
+key. The palette shows it as `title`, and `run(workspace, view)` does the work. `view` is the view in the
+focused window, or `nothing` when that window shows a terminal or a REPL.
+
+This example tags the items that are selected in the view:
+
+```julia
+using DataBrowser
+using DataBrowser: Tag, tag!, members, selection
+
+function tag_good(workspace, view)
+    tag!(workspace, Tag("good"))
+    tag!(workspace, members(selection(view)), "good")
+end
+register_command!(project, "tag-good"; title="Tag as good", run=tag_good)
+```
+
+To run the command with a key, choose the key with the command "Change keys" of the palette, or
+write it in `databrowser.toml`:
+
+```toml
+[traces.clients.DataBrowserLive.keys]
+"Alt+G" = "tag-good"
+```
+
+In Julia, `run_command(workspace, "tag-good"; view)` runs the command, and `commands(workspace)`
+lists the commands of the project. Registering the same `name` again replaces the command, also
+while the workspace is open.
+"""
+function register_command!(project::Project, name::AbstractString; title::AbstractString=name, run)::Project
+    command = Command(name; title, run)
+    index = findfirst(c -> c.name == command.name, project.commands)
+    index === nothing ? push!(project.commands, command) : (project.commands[index] = command)
+    announce(project, caller()...)
     return project
 end
 
