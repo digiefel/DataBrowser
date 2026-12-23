@@ -5,7 +5,7 @@
 // row from the last one clicked; the Up and Down keys move the selection.
 
 import { DataType, type Field } from 'apache-arrow'
-import { commands, keyOf, keys } from './commands'
+import { commands, keyOf } from './commands'
 import { pick } from './picker'
 import { howOf, scrolledList } from './list'
 import { renderer } from './renderer'
@@ -21,7 +21,6 @@ commands.set('metadata.columns', {
   title: 'Show or hide columns',
   run: () => pickers.get(document.querySelector('db-window.focused .table') as Element)?.(),
 })
-keys.set('Alt+C', 'metadata.columns')
 
 export default renderer('metadata', (el, rt, view) => {
   // The header stays on top; the spacer has the height of the whole table, and holds only the visible rows.

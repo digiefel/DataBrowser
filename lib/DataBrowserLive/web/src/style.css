@@ -284,6 +284,21 @@ footer .work.failed {
   color: light-dark(#d1343f, #f0616d);
 }
 
+/* What the keys do: the start of a chord, the command that runs, or why one failed. */
+footer .notice {
+  flex: 1;
+  align-self: center;
+  margin: 0 12px;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+footer .notice.failed {
+  color: light-dark(#d1343f, #f0616d);
+}
+
 footer .work progress {
   width: 80px;
   height: 6px;
@@ -346,6 +361,28 @@ db-picker li:hover {
 
 db-picker li.current {
   background: var(--selected);
+}
+
+/* The panel that asks for the keys of a command. */
+db-picker .keys {
+  padding: 16px;
+  outline: none;
+  text-align: center;
+}
+
+db-picker .keys p {
+  margin: 0;
+}
+
+db-picker .keys kbd {
+  display: block;
+  margin: 12px 0;
+  color: var(--text);
+  font-size: 18px;
+}
+
+db-picker .keys p:last-child {
+  color: var(--dim);
 }
 
 db-picker .detail {

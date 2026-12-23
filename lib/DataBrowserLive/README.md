@@ -22,7 +22,7 @@ its own. The design is in
 | --- | --- |
 | `web/src/main.ts` | The shell: the tiling layout, windows, and the commands that change them |
 | `web/src/layout.ts` | The layout as a value: a tree of splits |
-| `web/src/commands.ts` | Commands, key bindings and the command palette |
+| `web/src/commands.ts` | Commands, the keys that run them, and the command palette |
 | `web/src/picker.ts` | The picker: a list that filters as the user types |
 | `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
 | `web/src/renderer.ts` | The renderers of this client, one for each kind of view |
@@ -98,7 +98,10 @@ layouts: `second` is to the right of `first`, or below it, and `ratio` is the sh
 
 A *command* is a named function. Keys, the command palette and the buttons of the shell all run
 commands by name. The command palette lists every command with its key, filters the list as you
-type, and runs the chosen command with Enter. Alt is the Option key on a Mac, and Cmd the Command key.
+type, and runs the chosen command with Enter. A project can add commands of its own, and you can
+change every key: see [Choose the keys](#choose-the-keys) and
+[Add a command](#add-a-command). The table gives the default keys. Alt is the Option key on a Mac,
+and Cmd the Command key.
 
 | Key | Command | What it does |
 | --- | --- | --- |
@@ -118,6 +121,8 @@ type, and runs the chosen command with Enter. Alt is the Option key on a Mac, an
 | `Alt+T` | `terminal.new` | Open a new terminal in a window below the focused one |
 | `Alt+R` | `repl.new` | Open a new REPL of the workspace in a window below the focused one |
 | `Alt+C` | `metadata.columns` | Pick a column of the metadata table in the focused window, to hide it or show it again |
+
+| | `keys.change` | Choose the keys of a command |
 
 The arrow keys work in place of `H`, `J`, `K` and `L`.
 
@@ -194,8 +199,68 @@ opens the list of the data views that can show the value. The choice then applie
 that type in the view, and "Automatic" takes it back. If a value cannot show in the chosen way, the
 view shows the error, and the button still changes the choice.
 
-The key bindings are the table `keys` in `src/commands.ts`, from a key to the name of a command,
-and the commands are the table `commands`.
+### Choose the keys
+
+Run "Change keys" from the command palette, pick a command, press the keys that should run it, and
+press Enter. These keys then take the place of the ones that the command had. If you press several
+keys one after the other, they become a *chord*, a sequence of keys that runs one command, such as
+Ctrl+K and then G. If you press Enter without any other key, the command has no key any more.
+
+The workspace saves your keys in `databrowser.toml`, with the other settings of DataBrowserLive in
+this project. The file holds only what differs from the table above. For example, for a project
+named `wafers`:
+
+```toml
+[wafers.clients.DataBrowserLive.keys]
+"Alt+G" = "tag-good"           # Alt+G runs the command "tag-good" of the project
+"Ctrl+K Z" = "window.zoom"     # Ctrl+K, then Z, zooms the window
+"Alt+Z" = ""                   # Alt+Z runs nothing
+```
+
+You can also edit the file while the project is closed. While it is open, a script changes the keys,
+and the windows follow at once. The dictionary replaces the whole table of the file:
+
+```julia
+using DataBrowser: write!
+write!(workspace, "client/DataBrowserLive/keys", Dict("Alt+G" => "tag-good", "Alt+Z" => ""))
+```
+
+A key is written as its modifiers, `Ctrl`, `Alt`, `Cmd` and `Shift`, and then its place on a US
+keyboard, such as `G`, `5`, `F2`, `Left`, `Space` or `/`. `Mod` stands for Cmd on a Mac and for Ctrl
+on Linux and Windows, so one file works on all of them.
+
+While a chord waits for its next key, the status bar shows the keys pressed so far, and Escape or a
+click ends the chord. A key that starts a chord only starts it: with `Alt+Z R` in the table, Alt+Z
+alone runs nothing.
+
+A terminal takes every key without Alt or Cmd, and a text field every key without Alt. So a key that
+should also work there needs Alt.
+
+### Add a command
+
+A command of the project is a Julia function that gets the workspace and the view in the focused
+window. When that window shows a terminal or a REPL, the view is `nothing`. This command tags the
+items that are selected in the view:
+
+```julia
+using DataBrowser
+using DataBrowser: Tag, tag!, members, selection
+
+function tag_good(workspace, view)
+    tag!(workspace, Tag("good"))
+    tag!(workspace, members(selection(view)), "good")
+end
+register_command!(project, "tag-good"; title="Tag as good", run=tag_good)
+```
+
+The command palette then lists "Tag as good", and a key can run it by its name, `tag-good`. A project
+made with types gives its commands with a method of `DataBrowserAPI.commands`. If you edit the
+function while the project is open, the next press of the key runs the new code.
+
+The function runs in the Julia process of the workspace, and DataBrowserLive stays usable
+meanwhile. The status bar shows the title until the function returns, or the error if it fails; the
+Julia REPL also shows the stack trace. From Julia, `commands(workspace)` lists the commands of the
+project, and `run_command(workspace, "tag-good"; view)` runs one.
 
 ## Run
 
@@ -240,9 +305,9 @@ of Julia. When the desktop app has no display, as on a server, it opens no windo
 terminals alone.
 
 A window that shows a terminal starts from a snapshot of the screen and the scrollback, up to 16
-MiB, which the desktop app keeps, then reads the bytes that the process prints. In a terminal, the keys of the
-table above run their commands, and every other key goes to the process. So does Ctrl with a key
-and without Alt, as Ctrl+C and Ctrl+Z, also on Linux and Windows, where Ctrl+Z undoes elsewhere.
+MiB, which the desktop app keeps, then reads the bytes that the process prints. In a terminal, a key
+with Alt or Cmd runs its command, and every other key goes to the process. For example, Ctrl+Z goes
+to the process, also on Linux and Windows, where it is the key for undo in the other windows.
 
 `terminal.new` opens a new terminal, which runs the shell of the user in the folder of the
 workspace. Closing the last window of a terminal stops it, and a shell that exits, as after Ctrl+D,

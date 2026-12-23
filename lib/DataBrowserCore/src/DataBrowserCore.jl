@@ -7,7 +7,7 @@ module DataBrowserCore
 
 using DataBrowserAPI
 using DataBrowserAPI: @timed_dbg
-import DataBrowserAPI: Computation, computation, inputs, evaluate, last_execution
+import DataBrowserAPI: Command, commands, Computation, computation, inputs, evaluate, last_execution
 
 include("Computation.jl")
 include("CodeRevisions.jl")
@@ -42,12 +42,15 @@ using .Workspace:
     unvisualize!,
     ClientView,
     describe_view!,
+    run_command,
     subscribe,
     request,
     write!,
     item_address
 
-export Computation,
+export Command,
+    commands,
+    Computation,
     ComputationExecution,
     last_execution,
     cache_info,
@@ -82,6 +85,7 @@ export Computation,
     unvisualize!,
     ClientView,
     describe_view!,
+    run_command,
     subscribe,
     write!,
     item_address
