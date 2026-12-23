@@ -12,9 +12,9 @@ user!(screen, events...) = foreach(event -> Desktop.note!(screen.window, event),
 # The place of a point of the data in the figure, from the lower left corner.
 place(ax, x, y) = Makie.shift_project(ax.scene, Point2d(x, y))
 function hover!(screen, ax, x, y)
-    scale = Desktop.scale(screen.window)
+    scale = screen.window.scale
     at = place(ax, x, y) .* scale
-    user!(screen, Desktop.Moved(at[1], screen.window.surface.height - at[2]))
+    user!(screen, Desktop.Moved(at[1], screen.window.height - at[2]))
 end
 is_red(color) = Makie.red(color) > 0.9 && Makie.green(color) < 0.1 && Makie.blue(color) < 0.1
 
@@ -32,6 +32,17 @@ is_red(color) = Makie.red(color) > 0.9 && Makie.green(color) < 0.1 && Makie.blue
         x, y = place(ax, 1, 1)
         @test is_red(seen[200 - round(Int, 2y), round(Int, 2x)])
         @test !is_red(seen[200 - round(Int, 2y), round(Int, 2(x + 20))])
+        ## `scatter` gives the figure together with its axis and its plot.
+        save(file, scatter([1], [1]; figure = (; size = (200, 100))); px_per_unit = 2)
+        @test size(Makie.FileIO.load(file)) == (200, 400)
+    end
+
+    @testset "A picture shows an open menu" begin
+        fig = Figure(size = (200, 200))
+        menu = Menu(fig[1, 1]; options = ["one", "two", "three"])
+        closed = Makie.colorbuffer(fig; px_per_unit = 1)
+        menu.is_open = true
+        @test Makie.colorbuffer(fig; px_per_unit = 1) != closed
     end
 
     @testset "A picture shows all changes after an attribute had a wrong value" begin
@@ -92,7 +103,7 @@ is_red(color) = Makie.red(color) > 0.9 && Makie.green(color) < 0.1 && Makie.blue
         plot = scatter!(ax, 1:3, y; markersize = 20)
         screen = display(fig)
         @test screen isa JuliaScreen && isopen(screen)
-        @test eventually(() -> screen.drawn)
+        @test eventually(() -> screen.window.is_drawn)
         @test events(fig).window_open[]
         @test Makie.getscreen(fig.scene) === screen
 
@@ -101,6 +112,32 @@ is_red(color) = Makie.red(color) > 0.9 && Makie.green(color) < 0.1 && Makie.blue
             hover!(screen, ax, 2, 2)
             user!(screen, Desktop.Scrolled(0, 1, :wheel))
             @test eventually(() -> all(widths(ax.finallimits[]) .< before))
+            ## A picture of the window shows what the user zoomed to.
+            zoomed = ax.finallimits[]
+            Makie.colorbuffer(screen)
+            @test ax.finallimits[] == zoomed
+        end
+
+        @testset "two fingers on a touchpad zoom too, and tell how they move" begin
+            before, fingers = widths(ax.finallimits[]), []
+            watch = on(_ -> push!(fingers, screen.services.fingers()), events(fig).scroll; priority = 100)
+            user!(screen, Desktop.Scrolled(0, 20, :started), Desktop.Scrolled(0, 20, :ended))
+            @test eventually(() -> length(fingers) == 2 && all(widths(ax.finallimits[]) .< before))
+            @test fingers == [(; phase, points = 20.0) for phase in (:started, :ended)]
+            off(watch)
+        end
+
+        @testset "a window shows several changes at once" begin
+            shown = Ref(0)
+            watch = on(_ -> shown[] += 1, screen.services.updated)
+            screen.services.update_once() do
+                for size in (25, 30, 20)
+                    plot.markersize = size
+                    sleep(0.05)
+                end
+            end
+            @test eventually(() -> shown[] == 1)
+            off(watch)
         end
 
         @testset "buttons, keys and text reach Makie" begin
@@ -114,23 +151,23 @@ is_red(color) = Makie.red(color) > 0.9 && Makie.green(color) < 0.1 && Makie.blue
         end
 
         @testset "the figure takes the size of the window, and the window that of the figure" begin
-            Desktop.on_viewer_thread(() -> Desktop.GLFW.SetWindowSize(screen.window.handle, 500, 400))
+            resize!(screen.window, 500, 400)
             @test eventually(() -> size(fig.scene) == size(screen) != (300, 200))
             resize!(fig, 320, 240)
-            scale = Desktop.scale(screen.window)
-            @test eventually(() -> (screen.window.surface.width, screen.window.surface.height) == round.(Int, (320, 240) .* scale))
+            scale = screen.window.scale
+            @test eventually(() -> size(screen.window) == round.(Int, (320, 240) .* scale))
         end
 
-        if Desktop.HAS_THREAD
+        if Desktop.WINDOWS_HAVE_THREAD
             @testset "the window draws at a new size while Julia computes" begin
-                shown() = (screen.window.surface.width, screen.window.surface.height)
+                shown() = size(Desktop.look_up!(screen.window))
                 before = shown()
                 ## A computation that lets no task run. It ends when the window has drawn, or after 20 s.
-                compute() = (start = time(); while !(shown() != before && screen.drawn) && time() - start < 20 end)
-                Desktop.start!(Desktop.Job(() -> Desktop.GLFW.SetWindowSize(screen.window.handle, 360, 280), nothing, false, Base.Event()))
+                compute() = (start = time(); while !(shown() != before && screen.window.is_drawn) && time() - start < 20 end)
+                resize!(screen.window, 360, 280)
                 compute()
-                @test shown() != before && screen.drawn
-                @test eventually(() -> size(fig.scene) == round.(Int, shown() ./ Desktop.scale(screen.window)))
+                @test shown() != before && screen.window.is_drawn
+                @test eventually(() -> size(fig.scene) == round.(Int, shown() ./ screen.window.scale))
             end
         end
 
@@ -144,23 +181,20 @@ is_red(color) = Makie.red(color) > 0.9 && Makie.green(color) < 0.1 && Makie.blue
         end
 
         ## Wayland doesn't let a program place its windows.
-        if !(Sys.islinux() && Desktop.on_viewer_thread(Desktop.GLFW.GetPlatform) == Desktop.GLFW.PLATFORM_WAYLAND)
+        if !(Sys.islinux() && Desktop.on_wayland())
             @testset "the window draws nothing while another one covers it" begin
-                move!(window, x, y) = Desktop.on_viewer_thread() do
-                    ccall(Desktop.GLFW.address(:glfwSetWindowPos), Cvoid, (Desktop.GLFW.Window, Cint, Cint), window.handle, x, y)
-                end
                 ## Whether the viewer has not looked at a change of the plot yet.
                 waits() = screen.description.plots[objectid(plot)].changed
-                move!(screen.window, 100, 100)
-                cover = Desktop.on_viewer_thread(() -> Desktop.Window(Desktop.device(), "WgpuMakie test", 700, 600))
+                Desktop.place!(screen.window, 100, 100)
+                cover = Desktop.Window("WgpuMakie test", 700, 600)
                 ## The corners of a window are round on macOS, so the cover has to reach past those of the window below.
-                move!(cover, 60, 60)
+                Desktop.place!(cover, 60, 60)
                 @test eventually(() -> !screen.window.seen)
                 sleep(0.2)
                 plot.color = :blue
                 sleep(0.5)
                 @test waits()
-                Desktop.on_viewer_thread(() -> close(cover))
+                close(cover)
                 @test eventually(() -> screen.window.seen && !waits())
             end
         end
@@ -172,12 +206,47 @@ is_red(color) = Makie.red(color) > 0.9 && Makie.green(color) < 0.1 && Makie.blue
             @test !events(fig).window_open[]
             own = display(WgpuMakie.Screen(), fig)
             @test isopen(next) && own.window !== window
-            Desktop.on_viewer_thread(() -> Desktop.closes(own.window.handle))
+            Desktop.ask_to_close(own.window)
             wait(own)
             @test !isopen(own) && isopen(next)
             close(next)
             @test eventually(() -> isempty(WgpuMakie.JULIA_SCREENS))
         end
+    end
+
+    @testset "A page gets the figure and its changes, one after the other" begin
+        fig = Figure(size = (300, 200))
+        color = Observable(:red)
+        scatter!(Axis(fig[1, 1]), 1:3; color)
+        messages = Vector{UInt8}[]
+        screen = WgpuMakie.display_in_client(bytes -> push!(messages, bytes), fig; size = (300, 200))
+        @test length(messages) == 1
+        ## The page has 2 pixels for each point.
+        WgpuMakie.receive!(screen, reinterpret(UInt8, [0.0, 0, 2, 0, 1, 0, 800, 600]))
+        color[] = :blue
+        sleep(0.2)
+        @test length(messages) == 1 && size(fig.scene) == (300, 200)
+        WgpuMakie.confirm!(screen, 1)
+        @test eventually(() -> length(messages) == 2 && size(fig.scene) == (400, 300))
+        @test size(Makie.colorbuffer(screen)) == (600, 800) && length(messages) == 2
+        close(screen)
+        @test eventually(() -> isempty(WgpuMakie.JULIA_SCREENS))
+    end
+
+    @testset "A page whose connection fails closes, and the others go on" begin
+        color = Observable(:red)
+        connected = Ref(true)
+        messages = Vector{UInt8}[]
+        lost, other = map((_ -> connected[] || error("The connection is gone"), bytes -> push!(messages, bytes))) do send
+            WgpuMakie.display_in_client(send, scatter(1:3; color).figure; size = (300, 200), viewer = :julia)
+        end
+        connected[] = false
+        color[] = :blue
+        WgpuMakie.confirm!(lost, 1)
+        @test eventually(() -> !isopen(lost))
+        WgpuMakie.confirm!(other, 1)
+        @test eventually(() -> length(messages) == 2) && isopen(other)
+        close(other)
     end
 
     @testset "A figure without a change needs no bytes, and a changed plot only its own" begin
