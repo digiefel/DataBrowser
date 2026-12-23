@@ -72,8 +72,10 @@ errors go to the standard error of Julia. It closes its windows and ends when th
 which also happens when Julia ends.
 """
 function start_desktop_app()::DesktopApp
-    ## The folder keeps the output of terminals that name no folder of their own.
-    command = addenv(`$(desktop_command()) --folder $(mktempdir())`, "JULIA_DEPOT_PATH" => desktop_depot())
+    ## The folder keeps the output of terminals that name no folder of their own, such as the REPLs.
+    ## The desktop app still writes there as it ends, after Julia, so Julia leaves the folder to the
+    ## system, which deletes old temporary files.
+    command = addenv(`$(desktop_command()) --folder $(mktempdir(; cleanup=false))`, "JULIA_DEPOT_PATH" => desktop_depot())
     process = open(pipeline(command; stderr=stderr))
     address = readline(process)
     startswith(address, "ws://") || error("DataBrowserLive did not start")
@@ -163,11 +165,12 @@ function desktop_app()::DesktopApp
 end
 
 # Count one browser less in `app`. After the last one, close the connection, so that the desktop app
-# ends with the processes of its terminals.
+# ends with the processes of its terminals, unless it shows the REPL of this Julia process: it then
+# ends with Julia.
 function release(app::DesktopApp)
     @lock DESKTOP_APP_LOCK begin
         app.browsers -= 1
-        if app.browsers == 0
+        if app.browsers == 0 && !(SHARED[] !== nothing && SHARED[].app === app)
             close(app.socket)
             DESKTOP_APP[] === app && (DESKTOP_APP[] = nothing)
         end
@@ -249,9 +252,15 @@ id `metadata`, a `MakieView` with the id `plot` and a `SmartView` with the id `d
 the table show every item and select together, and the two others show the selected items. `open_browser` then calls
 [`serve`](@ref), which the web client connects to.
 
+A call from the REPL also shows that REPL in the windows, where the command "Open view" lists it as
+`main REPL`. The terminal and the windows show the same text and the same line while you type, in
+either of them, and the REPL has the size of the one that you use. It stays when no window shows it,
+and the desktop app then runs without windows until Julia ends.
+
 `close` on the returned `Browser` closes the window and ends the server. Closing the window
 ends the server too, and the end of the Julia process closes the window. After the last window of
-this Julia process closes, the desktop app ends, and the processes of its terminals with it. The
+this Julia process closes, the desktop app ends, and the processes of its terminals with it, unless
+it shows the REPL. The
 output of each terminal stays in a folder of the first Julia depot, `databrowser/terminals`, and the
 views stay in the workspace, so the next `open_browser` shows them as they were.
 
@@ -268,6 +277,7 @@ function open_browser(workspace)::Browser
     end
     server = serve(workspace)
     app = desktop_app()
+    share_repl!(app)
     window = try
         ## Terminals start in the folder of the workspace.
         folder = realpath(workspace.folder)

@@ -1,13 +1,13 @@
 # Test DataBrowserLive and its parts on macOS, Linux and Windows. First NativeWebViews: open a window
 # with the system's web view, and compile the program with `juliac --trim=safe`, which fails if any
 # function call is dynamic. Then compile the program DataBrowserLive, which holds the windows and the
-# terminals, the same way, and start it without a display. Last, test how messages travel
-# (RuntimeTransport) and the terminals alone, run by Julia and compiled.
+# terminals, the same way, start it without a display, and test the REPLs of DataBrowser with it. Last,
+# test how messages travel (RuntimeTransport) and the terminals alone, run by Julia and compiled.
 name: DataBrowserLive
 
 on:
   push:
-    paths: ["lib/DataBrowserLive/**", "lib/RuntimeTransport/**", ".github/workflows/databrowserlive.yml"]
+    paths: ["lib/DataBrowserLive/**", "lib/RuntimeTransport/**", "src/REPLs.jl", "src/SharedREPL.jl", "src/Browser.jl", "test/repls/**", ".github/workflows/databrowserlive.yml"]
   workflow_dispatch:
 
 jobs:
@@ -82,6 +82,15 @@ jobs:
           address=$(bundle/bin/databrowser-live --folder terminals --idle-seconds 5 | head -n 1)
           echo "$address"
           case "$address" in ws://*) ;; *) exit 1 ;; esac
+      - name: Test the REPLs with the compiled program
+        env:
+          JULIA_PKG_PRECOMPILE_AUTO: "0"
+        run: |
+          julia --startup-file=no --project=lib/DataBrowserLive/TerminalServer -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+          julia --startup-file=no --project=test/repls -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+          bundle="$PWD/bundle"
+          if [ "$RUNNER_OS" = Windows ]; then bundle="$(cygpath -w "$bundle")"; fi
+          LIVE_BUNDLE="$bundle" julia --startup-file=no --project=test/repls test/repls/runtests.jl
 
   terminals:
     strategy:

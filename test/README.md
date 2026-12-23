@@ -105,6 +105,11 @@ Chromium and use it with the mouse and the keyboard. GitHub's machines have no G
 the plots on the processor. Drawing speed, and faults of a real GPU or of WebKit, the browser engine
 of the window on macOS and Linux, need a check on a computer.
 
+The workflow `.github/workflows/databrowserlive.yml` runs on macOS, Linux and Windows after a change
+to DataBrowserLive or to the code of the REPLs. Its test of the REPLs, `test/repls/runtests.jl`, starts
+Julia in a terminal, shares that REPL with the desktop app, and types into both. The top of the file
+says how to run it on your computer.
+
 ## Measurements
 
 The engine benchmark runs in a Julia process of its own, which starts the processes that it

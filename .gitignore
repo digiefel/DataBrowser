@@ -4,6 +4,7 @@ Manifest.toml
 *.log
 
 test/*
+!test/repls/
 !test/fixtures/
 !test/README.md
 !test/runtests.jl

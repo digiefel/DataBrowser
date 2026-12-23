@@ -78,6 +78,8 @@ end
 # A copy, which each workspace changes without changing the config that the project gave.
 Base.copy(config::ProjectConfig)::ProjectConfig = ProjectConfig(; (name => getproperty(config, name) for name in propertynames(config))...)
 
+Base.Docs.getdoc(::ProjectConfig) = Base.Docs.doc(ProjectConfig)
+
 # The settings by their names, as `databrowser.toml` and the clients take them.
 settings(config::ProjectConfig) = Dict{String,Any}(String(name) => getproperty(config, name) for name in propertynames(config))
 

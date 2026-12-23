@@ -713,8 +713,17 @@ A window can also show a *REPL* of the workspace: the Julia REPL, running in the
 that holds the workspace. It runs code in `Main`, where the script that opened the workspace
 defined `workspace` and its other names, and it has the help, package and shell modes of the Julia
 REPL. The command `repl.new` (Alt+R) opens one in a new window, and closing its last window stops
-it. What the code prints shows in the REPL, and Ctrl+C stops code that waits, such as `sleep`. The
-REPL ends with the Julia process, and `exit()` ends that process.
+it. The REPL shows what its code prints, also from the tasks and the programs that the code starts,
+and Ctrl+C stops the code when it waits, as in `sleep` or `readline`, or when it prints. The
+REPL evaluates on a thread of its own, beside the other REPLs, where Julia can't stop code that does
+neither: a long computation, or a loop that reads files, runs to its end. A program of its shell mode,
+such as `vim`, gets the keys of the window. The REPL ends with the Julia process, and `exit()` ends that process. The
+next `open_browser` shows its old screen, with a new REPL below it, as for a shell.
+
+When you call `open_browser` from a Julia REPL in a terminal, a window can show that same REPL:
+"Open view" (Alt+O) lists it as `main REPL`. The terminal and the window show the
+same text and the same line while you type, in either of them. The REPL has the size of the one that
+you use, and goes on when you close the window.
 
 The script `examples/transistors/transistors.jl` of the repository opens a tree, two plots and a
 table of metadata on measured data:
