@@ -167,12 +167,11 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
   let expanded = -1
   const length = () => matches?.length ?? total
   const drawErrors = async () => {
-    const [from, to] = around(list, list.scrollTop, LINE_HEIGHT, undefined, length())
-    const end = Math.min(to, length())
+    const [from, to] = around(list, list.scrollTop, LINE_HEIGHT)
     let rows: Failure[]
-    if (matches) rows = matches.slice(from, end)
+    if (matches) rows = matches.slice(from, to)
     else {
-      const reply = await rt.read('errors', { range: [from, end], columns: ['id', 'call', 'summary'] }).catch(() => null)
+      const reply = await rt.read('errors', { range: [from, to], columns: ['id', 'call', 'summary'] }).catch(() => null)
       if (reply?.kind !== 'table') return
       total = reply.total
       rows = reply.table.toArray().map((row, i) => ({ index: from + i, id: String(row.id), call: String(row.call), summary: String(row.summary) }))

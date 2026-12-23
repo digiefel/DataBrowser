@@ -24,6 +24,7 @@ include("computation_contract.jl")
 include("storage_contract.jl")
 include("pipeline_contract.jl")
 include("view_contract.jl")
+include("command_contract.jl")
 include("timing_debug.jl")
 include("errors.jl")
 
@@ -87,6 +88,8 @@ export AbstractProject,
     AbstractDataView,
     ViewInput,
     ViewOutput,
-    SelectionOutput
+    SelectionOutput,
+    Command,
+    commands
 
 end

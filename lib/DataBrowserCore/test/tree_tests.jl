@@ -183,6 +183,24 @@ end
     end
 end
 
+@testitem "a filter that is not true hides the items that meet it" setup=[TreeTests] begin
+    workspace = W.open_workspace(TreeProject(TreeSource()))
+    try
+        W.wait_workspace_idle!(workspace; timeout=20)
+        W.visualize!(workspace, W.TreeView(; groupby=Dict("Run" => false, "SourceGroup" => false)); id="tree")
+        # A client writes `IS NOT TRUE`, so that an item without a value for the condition stays. For the others
+        # it means the same as `NOT`.
+        W.write!(workspace, "view/tree/state/filter", "NOT contains(label, 'run')")
+        kept = placed(workspace).items.id
+        @test issubset(["a", "b", "c"], kept) && "run" ∉ kept
+        W.write!(workspace, "view/tree/state/filter", "(contains(label, 'run')) IS NOT TRUE")
+        @test placed(workspace).items.id == kept
+    finally
+        W.close_workspace!(workspace)
+        rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
+    end
+end
+
 @testitem "the tree shows the same items after a reopen" setup=[TreeTests] begin
     mktempdir() do depot
         Base.set_active_project(joinpath(depot, "Project.toml"))

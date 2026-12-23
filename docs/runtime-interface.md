@@ -245,6 +245,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | --- | --- | --- |
 | `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address; `follows`, the same from the name of each input that follows a value to the id of the selection or item that it follows, or to the address of another value, such as the output of a view; and `selects`, the same from the name of each output that holds a selection to an object with its `id` and with `of`, what it holds: `items`, or `parts` of their data |
 | `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.MakieView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
+| `commands` | `table` | one row for each command of the project, with the columns `name` and `title`; it gets a new revision when a method is defined in the host |
 | `client/<client name>/<setting>` | `text` | a setting of a client, as JSON text; a scalar null before the first write |
 | `config` | `text` | the settings of the project as JSON text, such as `{"save":true,"cache_memory_limit":"1 GB"}`; a `write` takes the settings to change |
 | `status` | `text` | how far the workspace has got, as the JSON text of an object: `level`, `label` and `detail` of `workspace_status`: when `level` is `error`, `label` says what failed, such as `Source Error`, and `detail` why; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
@@ -420,6 +421,20 @@ and closes when that connection closes.
 | --- | --- | --- |
 | `window.open` | `window/` | opens a window on the page of the folder `folder`, or of the address `url`, with the title `title`, and runs the JavaScript `script` in the page before the page's own scripts; the result is the number of the window |
 | `window.close` | `window/` | closes the window numbered `window` |
+
+### Running a command of the project
+
+A command is a function of the project with a name, which `commands` lists. The request
+`command.run` at `commands` runs the command `name` on the view with the id `view`, or on no view
+when `view` is left out. The answer comes when the function returns, and holds no result. If the
+function fails, the answer is an error with its message. The host answers the other messages of the
+client meanwhile.
+
+```text
+    {"op":"request","id":6,"address":"commands",
+     "name":"command.run","arguments":{"name":"tag-good","view":"tree"}}  ─▶
+                                                      ◀─ 6: {"result":null}
+```
 
 ### Adding and removing views
 

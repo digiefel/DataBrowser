@@ -242,6 +242,7 @@
 
 .tree-empty {
   padding: 8px;
+  white-space: pre-wrap;
   color: var(--dim);
 }
 

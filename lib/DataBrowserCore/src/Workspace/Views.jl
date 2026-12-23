@@ -728,8 +728,7 @@ followed_base(workspace::Workspace, base::AbstractString) =
 The revision of the value at `address`: a number that increases each time the value changes.
 
 - `views` counts the views added and removed, and the labels written.
-- `viewtypes` counts the methods defined in the Julia process, at the next change of the
-  workspace.
+- `viewtypes` and `commands` count the methods defined in the Julia process.
 - `config`, a setting of a client, an output, a state or a label counts its writes. An output that holds a selection
   counts the changes of the selection, whichever view or script makes them.
 - `status`, `types`, `errors`, `inbox`, `failed` and `grouptypes` count the changes
@@ -972,6 +971,8 @@ function raise_revisions!(views::Views, workspace::Workspace, inputs, moved::Set
     end
     ## A view type that a package or a script defines is a new method of `kind`.
     views.revisions["viewtypes"] = Int(Base.get_world_counter()) + views.descriptions
+    ## A command that a project adds or edits comes with a new method too.
+    views.revisions["commands"] = Int(Base.get_world_counter())
     for (address, input, _) in inputs.declared
         input in moved && raise!(views, address)
     end
@@ -1417,6 +1418,10 @@ to the workspace, with one row for each: `type`, its name with the modules that 
 constructor makes with no arguments, sorted by kind. A read goes through the names of every loaded
 module, and the address gets a new revision when a method is defined.
 
+**The commands.** The table at `commands` has one row for each command of the project, with the
+columns `name` and `title`. [`run_command`](@ref) runs one of them. The address gets a new revision when
+a method is defined.
+
 `read` takes the time of the part that it returns, whatever the number of items and the size of
 the value, with these exceptions:
 
@@ -1462,7 +1467,7 @@ followed(_) = nothing
 # The addresses of the workspace that hold one value each, which a method of `read_address` reads:
 # `read_address(workspace, Val(:status); columns, asked...)` gives the reply to a read of
 # `status`, without `revision` and `working`.
-const FIXED_ADDRESSES = ("views", "viewtypes", "config", "status", "types", "errors", "timeline", "inbox", "failed",
+const FIXED_ADDRESSES = ("views", "viewtypes", "commands", "config", "status", "types", "errors", "timeline", "inbox", "failed",
     "tags", "grouptypes", "metadata")
 
 function read_address(workspace::Workspace, ::Val{:views}; range=nothing, columns=nothing, _...)
@@ -1835,6 +1840,9 @@ function compute_output(workspace::Workspace, x::AbstractString, given::NamedTup
     catalog, value = workspace.catalog, Computation(view_output, OutputOf(x, view))
     while true
         c = onbookkeeper(workspace) do
+            ## The view can leave the workspace during the read. `keep_output!` forgets the outputs of such a
+            ## view, so two reads of it would forget each other's computation and ask again without end.
+            @lock views.lock haskey(views.views, x) || error("The workspace has no view '$x'")
             c = intern_evaluated!(workspace, value)
             keep_output!(workspace, String(x), c)
             ## An output computed before follows the latest revision of its address: when that

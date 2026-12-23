@@ -362,13 +362,22 @@ function read_tables(f, table::ItemDatabase)
 end
 
 """
-    checkpoint!(table::ItemDatabase)
+    checkpoint!(table::ItemDatabase) -> Bool
 
 Move what the last commits of `table` wrote from the write-ahead log of DuckDB into the file, so
 that the next opening does not read the log again. It takes the time of the rows written since
-the last checkpoint.
+the last checkpoint. DuckDB can refuse while a query reads the tables, as [`read_tables`](@ref) does: the
+result is then `false`, and the rows stay in the log until a later checkpoint or until the file closes.
 """
-checkpoint!(table::ItemDatabase)::Nothing = _run(table.writer, "CHECKPOINT")
+function checkpoint!(table::ItemDatabase)::Bool
+    try
+        _run(table.writer, "CHECKPOINT")
+    catch error
+        occursin("other write transactions active", sprint(showerror, error)) || rethrow()
+        return false
+    end
+    return true
+end
 
 """
     close(table::ItemDatabase)

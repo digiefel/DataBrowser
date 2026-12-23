@@ -18,7 +18,9 @@ display('TextView', {
       const more = async () => {
         if (reading || end >= probe.total || body.scrollTop + 2 * body.clientHeight < body.scrollHeight) return
         reading = true
-        const reply = await read({ range: [end, end + TEXT] })
+        // The view may show the item no longer: the next list of its items then removes the text.
+        const reply = await read({ range: [end, end + TEXT] }).catch(() => undefined)
+        if (!reply) return
         if (reply.kind === 'text') {
           text.append(reply.text)
           end = reply.range[1] > end ? reply.range[1] : probe.total

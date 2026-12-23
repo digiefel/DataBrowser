@@ -345,6 +345,26 @@ end
     end
 end
 
+@testitem "views: a view that leaves during reads of its output" setup=[ViewTests] begin
+    workspace = W.open_workspace(WafersProject())
+    try
+        W.wait_workspace_idle!(workspace; timeout=20)
+        W.visualize!(workspace, W.MetadataTable(); id="table")
+        W.visualize!(workspace, SlowCount(); id="slow")
+        reads = [Threads.@spawn read(workspace, "view/slow/output") for _ in 1:4]
+        sleep(0.1)
+        W.unvisualize!(workspace, "slow")
+        # Each read ends, with the output or an error, and the workspace goes on with other work.
+        @test timedwait(() -> all(istaskdone, reads), 20) === :ok
+        W.wait_workspace_idle!(workspace; timeout=20)
+        W.visualize!(workspace, SlowCount(); id="slow")
+        @test read(workspace, "view/slow/output").output == (; count=[0])
+    finally
+        W.close_workspace!(workspace)
+        rm(joinpath(FOLDER, "databrowser.toml"))
+    end
+end
+
 @testitem "views: the work by type, and the errors" setup=[ViewTests] begin
     workspace = W.open_workspace(FlakyProject())
     try
