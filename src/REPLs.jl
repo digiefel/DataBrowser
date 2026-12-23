@@ -14,8 +14,9 @@
 #
 # The host answers two requests at `repl/<id>`: `repl.start` starts the REPL, and `repl.stop` stops it
 # at its next prompt. Each REPL evaluates on a thread of its own, so the REPLs run side by side. Julia
-# can stop code on another thread only while it waits: at Ctrl+C the evaluation stops at its next wait,
-# such as `sleep`, reading a file or printing, and a computation that never waits runs to its end.
+# can stop code on another thread only while it waits, as in `sleep` or `readline`. Printing stops the code
+# too, since the stream of the REPL throws the interrupt itself. So at Ctrl+C the evaluation stops at its
+# next wait or print, and code that does neither, such as a long computation, runs to its end.
 #
 # The value of an input shows in the REPL that ran it, and so does what the input prints or gives to
 # `display`, also from the tasks and the processes that it starts:
@@ -31,7 +32,9 @@
 # TODO: what a C library prints itself, without `stdout` of Julia, goes to the REPL of the terminal where
 # Julia started, since the process has one standard output.
 # TODO: `exit()` ends the process that serves the workspace.
-# TODO: Ctrl+C stops an evaluation only while it waits, such as in `sleep`, and not a loop that computes.
+# TODO: Ctrl+C stops an evaluation only when it waits or prints, and not a loop that computes, reads files or
+# calls `yield`.
+# TODO: Ctrl+C does not stop a command of the package mode, which Julia runs in the frontend.
 # TODO: a program that an input leaves running, as with `run(command; wait=false)`, gets no keys.
 
 import HTTP
@@ -53,7 +56,8 @@ the pipe `keys` and prints into `text`. `size` holds the rows and columns of the
 whether the relay sends each key as it comes, as the prompt needs, or whole lines. `process` is the
 number of the relay's process and `path` that of its terminal on macOS and Linux, which are known once
 `connected` is notified. The relay answers `granted` when a program can have the terminal, `programs`
-holds the programs that have it, and `interrupt` is what Ctrl+C calls while Julia evaluates. For the
+holds the programs that have it, and `interrupt` stops the evaluation after Ctrl+C.
+`interrupting` is true while a Ctrl+C waits to do so. For the
 REPL of the terminal where Julia started, `output` is a pipe with what C libraries print.
 """
 mutable struct Relay
@@ -69,6 +73,7 @@ mutable struct Relay
     repl::Union{Nothing,REPL.LineEditREPL}
     evaluating::Union{Nothing,Task}
     interrupt::Any
+    const interrupting::Threads.Atomic{Bool}
     socket::Union{Nothing,HTTP.WebSockets.WebSocket}
     size::Tuple{Int,Int}
     raw::Bool
@@ -79,7 +84,7 @@ end
 function Relay(id::String, size::Tuple{Int,Int})
     keys = Base.link_pipe!(Pipe(); reader_supports_async=true, writer_supports_async=true)
     return Relay(id, new_token(), keys, Base.BufferStream(), ReentrantLock(), Base.Event(), Base.Event(true), Base.Event(),
-        Base.Process[], nothing, nothing, () -> nothing, nothing, size, false, 0, "", nothing)
+        Base.Process[], nothing, nothing, () -> nothing, Threads.Atomic{Bool}(false), nothing, size, false, 0, "", nothing)
 end
 
 # Send the relay a message: the letter `kind`, then `bytes`. The messages arrive in the order in which
@@ -127,7 +132,7 @@ end
 # answers while the other threads compute, and one on another thread, so that the text shows
 # while the REPL of the terminal computes on the interactive thread.
 send_text_as_it_comes(relay::Relay) = foreach((:interactive, :default)) do pool
-    errormonitor(Threads.@spawn pool while !eof(relay.text)
+    errormonitor(Threads.@spawn pool while !pass_interrupts(() -> eof(relay.text), relay)
         tell(relay)
     end)
 end
@@ -162,9 +167,10 @@ struct RelayStream <: IO
 end
 function Base.unsafe_write(stream::RelayStream, bytes::Ptr{UInt8}, count::UInt)
     count == 0 || tell(stream.relay, 'o', unsafe_wrap(Vector{UInt8}, bytes, count))
+    stop_if_interrupted(stream.relay)
     return Int(count)
 end
-Base.write(stream::RelayStream, byte::UInt8) = (tell(stream.relay, 'o', [byte]); 1)
+Base.write(stream::RelayStream, byte::UInt8) = (tell(stream.relay, 'o', [byte]); stop_if_interrupted(stream.relay); 1)
 Base.isopen(stream::RelayStream) = stream.relay.socket !== nothing
 Base.iswritable(stream::RelayStream) = isopen(stream)
 Base.isreadable(stream::RelayStream) = isreadable(stream.relay.keys.out)
@@ -183,6 +189,27 @@ Base.get(::RelayStream, key::Symbol, default) = key === :color ? true : default
 Base.haskey(::RelayStream, key::Symbol) = key === :color
 Base.getindex(::RelayStream, key::Symbol) = key === :color ? true : throw(KeyError(key))
 Base.in(pair::Pair, ::RelayStream) = pair == (:color => true)
+
+# Stop the evaluation of the REPL of `relay` when a Ctrl+C waits to do so and the current task evaluates.
+# A loop that prints seldom waits otherwise.
+function stop_if_interrupted(relay::Relay)
+    relay.evaluating === current_task() && Threads.atomic_xchg!(relay.interrupting, false) && throw(InterruptException())
+    return
+end
+
+# Call `f`, which waits, and wait again after each Ctrl+C. When the user presses Ctrl+C in the REPL of the
+# terminal where Julia started, Julia throws an `InterruptException` into the task that waited last on its first
+# thread. That can be a task that serves the REPL, which then stops the evaluation in its place.
+function pass_interrupts(f, relay::Relay)
+    while true
+        try
+            return f()
+        catch error
+            error isa InterruptException || rethrow()
+            relay.interrupt()
+        end
+    end
+end
 
 # The WebSocket where the relays of this process connect, and those that the host waits for or has, by
 # the token of their address.
@@ -209,7 +236,8 @@ function join_relay(socket)
     relay = @lock RELAYS_LOCK get(RELAYS, chopprefix(something(socket.handshake_request).target, "/"), nothing)
     relay === nothing && return nothing
     try
-        for message in socket
+        while true
+            message = pass_interrupts(() -> HTTP.WebSockets.receive(socket), relay)
             isempty(message) && continue
             kind, bytes = Char(message[1]), message[2:end]
             if kind == 'k'
@@ -263,7 +291,8 @@ end
 function follow_size!(app, relay::Relay)
     subscription, sizes = start(app, Dict{String,Any}("op" => "subscribe", "address" => "terminal/$(relay.id)/size"))
     errormonitor(Threads.@spawn try
-        for _ in sizes
+        while true
+            pass_interrupts(() -> take!(sizes), relay)
             fields = ask(app, Dict{String,Any}("op" => "read", "address" => "terminal/$(relay.id)/size"))
             haskey(fields, "fields") || continue
             size = Tuple(Int(field["value"]) for field in fields["fields"])
@@ -471,11 +500,13 @@ end
 struct REPLsDisplay <: AbstractDisplay end
 function Base.display(d::REPLsDisplay, x)
     EVALUATING[] === nothing && throw(MethodError(display, (d, x)))
-    return display(REPL.REPLDisplay(EVALUATING[].repl), x)
+    display(REPL.REPLDisplay(EVALUATING[].repl), x)
+    return stop_if_interrupted(EVALUATING[])
 end
 function Base.display(d::REPLsDisplay, mime::MIME"text/plain", x)
     EVALUATING[] === nothing && throw(MethodError(display, (d, mime, x)))
-    return display(REPL.REPLDisplay(EVALUATING[].repl), mime, x)
+    display(REPL.REPLDisplay(EVALUATING[].repl), mime, x)
+    return stop_if_interrupted(EVALUATING[])
 end
 
 # What a REPL of the host shows the value of an input with: Julia's list of displays. A REPL without
@@ -484,14 +515,12 @@ struct ListedDisplays <: AbstractDisplay end
 Base.display(::ListedDisplays, x) = display(x)
 
 # One REPL of the host: the frontend, which reads the keys and draws the prompt, the backend, which
-# evaluates, and the relay. `ended` is notified once the REPL and its relay ended, and
-# `interrupting` holds while a Ctrl+C waits to stop the evaluation.
+# evaluates, and the relay. `ended` is notified once the REPL and its relay ended.
 struct HostREPL
     frontend::REPL.LineEditREPL
     backend::REPL.REPLBackend
     relay::Relay
     ended::Base.Event
-    interrupting::Threads.Atomic{Bool}
 end
 
 # The REPLs of one server, by their id, and the folder where the desktop app saves their screens.
@@ -525,26 +554,25 @@ function request(repls::REPLs, address::AbstractString, name::AbstractString, ar
     return nothing
 end
 
-# Stop the evaluation of `repl`, and the programs that it runs, after Ctrl+C. Julia can throw into a
+# Stop the evaluation of `backend`, the backend of the REPL of `relay`, after Ctrl+C. Julia can throw into a
 # task of another thread only while the task waits: a task that runs would be scheduled twice, and
-# Julia would hang. So the interrupt waits for the evaluation to wait.
+# Julia would hang. So the interrupt waits until the evaluation waits, or prints and stops itself.
 # FIXME: if the task wakes between the check and `schedule`, the queue of its wait changes under the lock
 # of the code that wakes it.
-function interrupt!(repl::HostREPL)
-    interrupt_programs(repl.relay)
-    (repl.backend.in_eval && !Threads.atomic_xchg!(repl.interrupting, true)) || return
-    errormonitor(@async try
-        while repl.backend.in_eval
-            task = repl.backend.backend_task
+function interrupt!(relay::Relay, backend::REPL.REPLBackend)
+    interrupting = relay.interrupting
+    (backend.in_eval && !Threads.atomic_xchg!(interrupting, true)) || return
+    errormonitor(@async begin
+        while backend.in_eval && interrupting[]
+            task = backend.backend_task
             ## An interrupt while the task sends a message would leave half of it.
-            if task.queue isa Base.IntrusiveLinkedList{Task} && repl.relay.lock.locked_by !== task
-                schedule(task, InterruptException(); error=true)
-                break
+            if task.queue isa Base.IntrusiveLinkedList{Task} && relay.lock.locked_by !== task
+                Threads.atomic_xchg!(interrupting, false) && schedule(task, InterruptException(); error=true)
+                return
             end
             sleep(0.05)
         end
-    finally
-        repl.interrupting[] = false
+        backend.in_eval || (interrupting[] = false)
     end)
     return
 end
@@ -561,8 +589,8 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
     REPLsDisplay() in Base.Multimedia.displays || pushdisplay(REPLsDisplay())
     route_streams!()
     backend = REPL.REPLBackend()
-    repl = HostREPL(frontend, backend, relay, Base.Event(), Threads.Atomic{Bool}(false))
-    relay.interrupt = () -> interrupt!(repl)
+    repl = HostREPL(frontend, backend, relay, Base.Event())
+    relay.interrupt = () -> (interrupt_programs(relay); interrupt!(relay, backend))
     @lock REPLS_LOCK repls.repls[id] = repl
 
     ## The backend evaluates on a thread of its own, so that the interactive thread keeps answering
@@ -581,12 +609,15 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
             show_value == -1 && break
             Logging.with_logger(logger) do
                 if show_value == 2
-                    ## A function that the REPL runs on the backend, as the package mode does.
-                    try
-                        put!(backend.response_channel, Pair{Any,Bool}(asked(), false))
+                    ## A function that the frontend asks for, such as the one that shows a value.
+                    backend.in_eval = true
+                    answer = try
+                        Pair{Any,Bool}(asked(), false)
                     catch
-                        put!(backend.response_channel, Pair{Any,Bool}(current_exceptions(), true))
+                        Pair{Any,Bool}(current_exceptions(), true)
                     end
+                    backend.in_eval = false
+                    put!(backend.response_channel, answer)
                 else
                     REPL.eval_user_input(asked, backend, Main)
                 end

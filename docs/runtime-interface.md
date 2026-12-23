@@ -496,8 +496,8 @@ the workspace. After Ctrl+D, the status of the terminal is `exited`. The request
 | `repl.start` | `repl/x` | starts the REPL `x`, with the size `rows` and `columns`; a REPL that runs stays as it is |
 | `repl.stop` | `repl/x` | stops the REPL at its next prompt, and stops its terminal |
 
-The key Ctrl+C stops the evaluation that runs at its next wait, such as `sleep` or `println`. The REPL of the terminal where Julia
-started is the terminal `terminal/main` of [Terminals](#Terminals).
+The key Ctrl+C stops the evaluation when it next waits, as in `sleep`, or prints. The REPL of the
+terminal where Julia started is the terminal `terminal/main` of [Terminals](#Terminals).
 
 ### Plot windows
 

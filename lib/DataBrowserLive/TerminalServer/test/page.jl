@@ -42,7 +42,7 @@ function output_text(page, id, number)
         answer = ask(page, number, Dict("op" => "read", "address" => "terminal/$id/output", "part" => Dict("range" => [position, position + 1000000])))
         append!(bytes, answer["bytes"])
         position = answer["range"][2]
-        answer["resized"] || return String(bytes)
+        position >= answer["total"] && return String(bytes)
     end
 end
 

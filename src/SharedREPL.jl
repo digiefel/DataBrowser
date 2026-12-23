@@ -67,6 +67,7 @@ function share_repl!(app::DesktopApp)::Union{SharedTerminal,Nothing}
     end
     shared = SHARED[] = SharedTerminal(repl, (t.in_stream, t.out_stream, t.err_stream), relay, app, false)
     relay.evaluating = Base.active_repl_backend.backend_task
+    relay.interrupt = () -> interrupt!(relay, Base.active_repl_backend)
     use_relay!(repl, relay)
     print_through!(relay)
     isempty(early) || write(relay.keys.in, early)

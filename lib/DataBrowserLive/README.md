@@ -106,7 +106,7 @@ and Cmd the Command key.
 | Key | Command | What it does |
 | --- | --- | --- |
 | `Alt+P` | `palette.open` | Open the command palette |
-| `Alt+O` | `window.open-view` | Pick what the focused window shows in place of its view: under "Running", a terminal or REPL that runs; under "New", a new terminal or REPL, or a kind, such as `plot`, for a new view of that kind, for each kind that a view type of the host declares and that this client has a renderer for. A kind with several view types is one line with ›: Enter on it lists its view types, with the kind in the text field, and Backspace goes back. Typed text lists them too, after their kind The old view goes, as with `window.close` |
+| `Alt+O` | `window.open-view` | Pick what the focused window shows in place of its view: under "Running", a terminal or REPL that runs; under "New", a new terminal or REPL, or a kind, such as `plot`, for a new view of that kind, for each kind that a view type of the host declares and that this client has a renderer for. A kind with several view types is one line with ›: Enter on it lists its view types, with the kind in the text field, and Backspace goes back. Typed text lists them too, after their kind. The old view goes, as with `window.close` |
 | `Alt+V` | `window.split-right` | Split the focused window; the new window is on the right, with a copy of the view, or a new terminal or REPL |
 | `Alt+S` | `window.split-down` | Split the focused window; the new window is below |
 | | `window.mirror` | Show the view of the focused window in a second window, on the right |
@@ -330,9 +330,9 @@ take keys. Ctrl+D in a window of the main REPL closes that window, and the REPL 
 terminal.
 
 Ctrl+C stops what the REPL runs. The main REPL stops any code, as Julia does in a terminal. Each
-further REPL evaluates on a thread of its own, so the REPLs run side by side, and Julia can stop code
-on such a thread only while it waits: a further REPL stops at the next `sleep`, read of a file or
-`println`, and a computation that never waits runs to its end.
+further REPL evaluates on a thread of its own, so the REPLs run side by side. Code there stops when it
+waits, as in `sleep` or `readline`, or when it prints. Code that does neither runs to its end, such as a
+long computation or a loop that reads files, and so does a command of the package mode.
 
 ## Test
 

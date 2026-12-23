@@ -116,9 +116,24 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
                 ## Ctrl+C stops code that waits, and the REPL goes on.
                 enter(page, id, "sleep(1000)")
                 sleep(1)
+                ## The line typed meanwhile runs after it.
+                enter(page, id, "\"typed \" * \"ahead\"")
+                sleep(1)
                 type(page, id, "\x03")
-                @test shows(page, id, "InterruptException")
+                @test shows(page, id, "InterruptException") && shows(page, id, "\"typed ahead\"")
                 @test clear(page, id)
+                ## Ctrl+C also stops a loop that prints or displays all the time.
+                for print in ("println(\"x\")", "display(1)")
+                    enter(page, id, "while true; $print; end")
+                    sleep(1)
+                    type(page, id, "\x03")
+                    @test shows(page, id, "InterruptException")
+                    enter(page, id, "\"stopped\" * \"!\"")
+                    @test shows(page, id, "stopped!")
+                    ## The control sequences clear the screen, then the lines above it.
+                    enter(page, id, "print(\"\\e[H\\e[2J\\e[3J\")")
+                    @test clear(page, id)
+                end
                 enter(page, id, "Threads.@spawn println(\"from a \" * \"task\"); sleep(1)")
                 @test shows(page, id, "from a task")
             end
