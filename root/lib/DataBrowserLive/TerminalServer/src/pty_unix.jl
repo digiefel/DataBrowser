@@ -73,7 +73,11 @@ function spawn(command::String, args::Vector{String}, folder::String, env::Dict{
             check(ccall(:ptsname_r, Cint, (Cint, Ptr{UInt8}, Csize_t), master, name, length(name)), "ptsname_r")
             path = unsafe_string(pointer(name))
         end
-        resize(master, rows, columns)
+        ## On macOS a PTY takes a size only while its process side is open.
+        side = check(ccall(:open, Cint, (Cstring, Cint), path, O_RDWR | O_NOCTTY), "open " * path)
+        resized = resize(master, rows, columns)
+        ccall(:close, Cint, (Cint,), side)
+        check(resized, "ioctl")
 
         ## Room for the opaque structures of `posix_spawn`, which take 336 bytes on Linux and the
         ## size of a pointer on macOS, and for a set of signals.
