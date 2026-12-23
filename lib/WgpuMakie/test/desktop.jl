@@ -10,6 +10,13 @@ println(DEVICE)
 shader(name) = read(joinpath(@__DIR__, "desktop", name * ".wgsl"), String)
 bytes(values...) = collect(reinterpret(UInt8, Float32[number for value in values for number in value]))
 
+# An array for `Desktop.run!` whose bytes Julia keeps in one place. Those of a plain vector count as computed.
+struct InPlace
+    bytes::Vector{UInt8}
+end
+Desktop.count_bytes(array::InPlace) = length(array.bytes)
+Desktop.memory(array::InPlace) = pointer(array.bytes)
+
 # The values that all pieces of a plot share, as `Uniforms` in the shaders has them, for a plot in the units of a picture
 # of 200 x 100 points with 2 pixels each. `cap` is the shape of the ends of a line, and `segments` tells whether a line is
 # made of separate segments.
@@ -32,7 +39,7 @@ function draw_all!(list, width = 400, height = 200)
         ViewerCore.pipeline!(list, id, shader(name), reads(length(arrays)); targets, topology, samples = 4)
         buffers = map((shared, arrays...)) do values
             ViewerCore.buffer!(list, next[] += 1, length(values), values === shared ? uniform : storage)
-            ViewerCore.write!(list, next[], 0, values)
+            ViewerCore.write!(list, next[], 0, reinterpret(Float32, values))
             next[]
         end
         ViewerCore.group!(list, id, id, buffers...)
@@ -85,10 +92,10 @@ const CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGra
     @testset "A computation fills a buffer that a shader draws from" begin
         picture = Desktop.Picture(DEVICE, 16, 16)
         host = Desktop.Host(DEVICE, picture)
-        host.arrays[7] = bytes(-1, -1, 1, -1, -1, 1, 1, 1)
+        arrays = Dict(0x00000007 => bytes(-1, -1, 1, -1, -1, 1, 1, 1))
         list = ViewerCore.Commands()
         ViewerCore.buffer!(list, 1, 32, ViewerCore.STORAGE)
-        ViewerCore.fill!(list, 1, 0, 7, 0, 32)
+        ViewerCore.fill!(list, 1, 7, 32)
         ViewerCore.buffer!(list, 2, 32, ViewerCore.STORAGE)
         ViewerCore.compute_pipeline!(list, 1, """
             @group(0) @binding(0) var<storage, read> given: array<vec2f>;
@@ -107,11 +114,46 @@ const CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGra
         ViewerCore.render!(list, ViewerCore.Attachment(ViewerCore.SCREEN; clear = (1.0f0, 1.0f0, 1.0f0, 1.0f0)))
         ViewerCore.draw!(list, 2, 2, 4)
         ViewerCore.finish!(list)
-        Desktop.run!(host, list)
+        Desktop.run!(host, list, arrays)
         colors = Desktop.pixels(picture)
         @test all(==((0x00, 0x00, 0xff, 0xff)), colors[1:8, :])
         @test all(==((0xff, 0xff, 0xff, 0xff)), colors[9:16, :])
         close(host)
+    end
+
+    @testset "An array reaches its buffer whole" begin
+        ## Each pixel shows the four bytes of one number. The array is longer than the pieces that wgpu gets at a time.
+        width, height = 700, 501
+        host = Desktop.Host(DEVICE, Desktop.Picture(DEVICE, width, height))
+        count = 4 * width * height - 3
+        list = ViewerCore.Commands()
+        ViewerCore.buffer!(list, 1, count, ViewerCore.STORAGE)
+        ViewerCore.pipeline!(list, 1, """
+            @group(0) @binding(0) var<storage, read> numbers: array<u32>;
+            @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(vec2u(i & 1, i >> 1)) * 2 - 1, 0, 1); }
+            @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f { return unpack4x8unorm(numbers[u32(at.y) * $(width) + u32(at.x)]); }
+            """, (ViewerCore.Binding(ViewerCore.READS_BUFFER, ViewerCore.FRAGMENT),); targets = (ViewerCore.Target(ViewerCore.SCREEN_FORMAT, ViewerCore.REPLACE),))
+        ViewerCore.group!(list, 1, 1, 1)
+        Desktop.run!(host, list)
+        list = ViewerCore.Commands()
+        ViewerCore.fill!(list, 1, 3, count)
+        ViewerCore.render!(list, ViewerCore.Attachment(ViewerCore.SCREEN; clear = (1.0f0, 1.0f0, 1.0f0, 1.0f0)))
+        ViewerCore.draw!(list, 1, 1, 4)
+        ViewerCore.finish!(list)
+        for kind in (identity, InPlace)
+            values = rand(UInt8, count)
+            Desktop.run!(host, list, Dict(0x00000003 => kind(values)))
+            @test reinterpret(UInt8, vec(Desktop.pixels(host.screen)))[1:count] == values
+        end
+        @test_throws ErrorException Desktop.run!(host, list, Dict(0x00000003 => zeros(UInt8, 4)))
+        close(host)
+    end
+
+    @testset "A window takes its first format of 8 bits that converts no colors" begin
+        plain(formats...) = (list = collect(formats); GC.@preserve list Desktop.plain_format(pointer(list), length(list)))
+        wide, converted = Desktop.C.WGPUTextureFormat_RGBA16Float, Desktop.C.WGPUTextureFormat_BGRA8UnormSrgb
+        @test plain(converted, Desktop.BGRA, Desktop.RGBA, wide) == Desktop.BGRA
+        @test plain(converted, wide) == Desktop.C.WGPUTextureFormat_Undefined
     end
 
     @testset "A fault in a shader is an error, and the host goes on" begin
@@ -144,28 +186,54 @@ const CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGra
         end
     end
 
+    if Sys.islinux()
+        @testset "A touchpad on X11 scrolls by fractions of a step, and an emulated wheel doesn't add to it" begin
+            touchpad, mouse = Cint(6), Cint(7)
+            axes = [Desktop.ScrollAxis(2, false, 120), Desktop.ScrollAxis(3, true, 120)]
+            scrolls = Desktop.X11Scrolls(C_NULL, 0, Dict(touchpad => axes, mouse => Desktop.ScrollAxis[]))
+            mask, values = UInt8[0b1101], [5.0, 30.0, -60.0]
+            event(kind, device, button = 0, flags = 0) = Desktop.XRawEvent(0, 0, 0, C_NULL, 0, kind, 0, device, 0, button, flags, 1, pointer(mask), pointer(values), C_NULL)
+            GC.@preserve mask values begin
+                @test Desktop.steps(scrolls, event(Desktop.RAW_MOTION, touchpad)) == (-0.25, 0.5)
+                @test Desktop.steps(scrolls, event(Desktop.RAW_MOTION, mouse)) == (0, 0)
+                @test Desktop.steps(scrolls, event(Desktop.RAW_BUTTON, touchpad, 4, Desktop.EMULATED)) == (0, 0)
+                @test Desktop.steps(scrolls, event(Desktop.RAW_BUTTON, mouse, 5)) == (0, -1)
+                @test Desktop.steps(scrolls, event(Desktop.RAW_BUTTON, mouse, 1)) == (0, 0)
+            end
+        end
+    end
+
     @testset "A window follows its size" begin
-        window = Desktop.Window(DEVICE, "WgpuMakie test", 200, 100)
+        on_thread(f) = Desktop.on_viewer_thread(f)
+        window = on_thread(() -> Desktop.Window(DEVICE, "WgpuMakie test", 200, 100))
+        size() = (window.surface.width, window.surface.height)
         host = Desktop.Host(DEVICE, window.surface)
-        list = draw_all!(ViewerCore.Commands(), window.surface.width, window.surface.height)
-        Desktop.run!(host, list)
-        Desktop.GLFW.SetWindowSize(window.handle, 300, 150)
-        resized = false
-        for _ in 1:100
-            resized |= any(event -> event isa Desktop.Resized, Desktop.events!(window))
-            ## The size of the last frame must be that of the window, or wgpu reports a fault.
-            size = Desktop.GLFW.GetFramebufferSize(window.handle)
+        list = draw_all!(ViewerCore.Commands(), size()...)
+        ## wgpu reports a fault if the size of the last frame is not that of the window.
+        drawn = NTuple{2, Int}[]
+        function draw()
+            push!(drawn, size())
+            Desktop.is_ready!(window.surface) || return
+            Desktop.run!(host, list)
             empty!(list)
             ViewerCore.render!(list, ViewerCore.Attachment(ViewerCore.SCREEN; clear = (1.0f0, 0.0f0, 0.0f0, 1.0f0)))
             ViewerCore.finish!(list)
-            Desktop.run!(host, list)
-            resized && (window.surface.width, window.surface.height) == (size.width, size.height) && break
-            sleep(0.02)
+            return
         end
-        @test resized
+        on_thread(draw)
+        before = size()
+        on_thread(() -> window.resized = draw)
+        on_thread(() -> Desktop.GLFW.SetWindowSize(window.handle, 300, 150))
+        ## macOS and Windows give the new size at once, and a frame for it has to follow before they show it.
+        Sys.islinux() || @test size() != before && last(drawn) == size()
+        @test timedwait(20; pollint = 0.02) do
+            Desktop.HAS_THREAD || Desktop.take_input!()
+            return size() != before && !isempty(drawn) && last(drawn) == size()
+        end === :ok
+        @test any(event -> event isa Desktop.Resized, Desktop.events!(window))
         @test isopen(window)
         close(host)
-        close(window)
+        on_thread(() -> close(window))
         @test !isopen(window)
     end
 end
