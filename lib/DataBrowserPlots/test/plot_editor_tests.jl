@@ -233,7 +233,11 @@ end
 
 @testitem "a closed workspace takes the plots of its files with it" setup=[PlotEditorTests] begin
     kept = length(DataBrowserPlots.PLOT_FILES)
-    @test plot_of_closed_workspace(mktempdir()) isa Grafico.Graphic
+    @test all(_ -> plot_of_closed_workspace(mktempdir()) isa Grafico.Graphic, 1:10)
+    ## The timers of a closed workspace end within a second. An idle thread also keeps its last task, and with
+    ## it the workspace of that task, until it runs another one.
+    sleep(2)
+    foreach(wait, [Threads.@spawn(sum(rand(10^6))) for _ in 1:200])
     GC.gc(true)
     ## Workspaces of the tests above can leave too.
     @test length(DataBrowserPlots.PLOT_FILES) <= kept
