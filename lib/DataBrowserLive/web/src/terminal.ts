@@ -19,7 +19,6 @@
 // the new bytes as they arrive, and older bytes when the user scrolls back to the first line that
 // the emulator holds.
 // TODO: select text with the mouse and copy it; send the mouse to a process that asks for it.
-// TODO: text typed through an input method, such as an accent typed with two keys.
 // TODO: with several windows on one terminal, the size is the one of the window written last.
 // TODO: in a REPL, the emulator answers the questions of the process, such as the place of the
 // cursor, only in the window with the keyboard focus.
@@ -66,6 +65,55 @@ export default renderer('terminal', async (el, rt, view) => {
   el.classList.add('terminal')
   el.append(canvas, input, status, again)
   const context = canvas.getContext('2d', { alpha: false })!
+  // The state of the process, `''` until it is known, and the emulator, which exists once the window has
+  // read the first output.
+  let state = ''
+  let emulator: Emulator
+  // What the user typed before the process ran and the emulator had the first output: each function
+  // gives the bytes of one key, or a text.
+  const early: (() => string)[] = []
+  const type = (text: () => string) => {
+    if (state === 'exited' || state === 'ended') return
+    early.push(text)
+    typeEarly()
+  }
+  const typeEarly = () => {
+    // A shell that the user starts later does not get what was typed for the one that ended.
+    if (state === 'exited' || state === 'ended') early.length = 0
+    if (state === 'running' && emulator) for (const text of early.splice(0)) send(text())
+  }
+  input.addEventListener('keydown', event => {
+    if ((event.altKey && bound(event)) || event.metaKey) return
+    // A key that starts or continues a letter of several keys, such as ´ before e, or a word of an
+    // input method, gives its text to the field. Safari marks the last one only by its code, 229.
+    if (event.isComposing || event.key === 'Dead' || event.keyCode === 229) return
+    event.preventDefault()
+    type(() => emulator.key(event))
+  })
+  // The text that reaches the field without a key of its own: a letter of several keys, a word of an input
+  // method, an emoji or dictated text.
+  const typed = () => {
+    const text = input.value
+    input.value = ''
+    type(() => text)
+  }
+  input.addEventListener('input', event => (event as InputEvent).isComposing || typed())
+  input.addEventListener('compositionend', typed)
+  input.addEventListener('paste', event => {
+    event.preventDefault()
+    const text = event.clipboardData?.getData('text') ?? ''
+    type(() => emulator.paste(text))
+  })
+  // The window has the keyboard focus, and passes it to the terminal.
+  const parent = el.parentElement
+  const focus = () => (el.isConnected ? input.focus({ preventScroll: true }) : parent?.removeEventListener('focus', focus))
+  parent?.addEventListener('focus', focus)
+  el.addEventListener('pointerdown', event => {
+    event.preventDefault()
+    focus()
+  })
+  if (document.activeElement === parent) focus()
+
   await load()
   if (!el.isConnected) return
 
@@ -90,7 +138,6 @@ export default renderer('terminal', async (el, rt, view) => {
   // The emulator holds the output from the position `first` to the position `position`, where
   // a position is the number of bytes printed before a byte. `kept` is the first position
   // that the server still keeps. `live` is false while the emulator reads output again.
-  let emulator: Emulator
   let first = 0
   let position = -1
   let kept = 0
@@ -98,7 +145,6 @@ export default renderer('terminal', async (el, rt, view) => {
   // The title that the program set last.
   let title = ''
   let size = fit()
-  let state = ''
   // Start the emulator again to read the output from the position `from`: empty, or with the
   // screen of `snapshot`, which ends at `from`.
   let snapshotted = false
@@ -111,6 +157,7 @@ export default renderer('terminal', async (el, rt, view) => {
     snapshotted = !!snapshot
     live = false
     all = true
+    typeEarly()
   }
   // Start from the snapshot of the screen, which a REPL does not have. The result says whether it did.
   const fromScreen = async () => {
@@ -272,6 +319,7 @@ export default renderer('terminal', async (el, rt, view) => {
     // A terminal that starts has a size, and tells no subscriber of it.
     if (state === 'running') await sized()
     if (state === 'running') resize()
+    typeEarly()
     draw()
   })
 
@@ -291,24 +339,6 @@ export default renderer('terminal', async (el, rt, view) => {
     rt.write(`${address}/input`, text)
     draw()
   }
-  input.addEventListener('keydown', event => {
-    if ((event.altKey && bound(event)) || event.metaKey) return
-    event.preventDefault()
-    // The emulator exists once the window has read the first output.
-    if (state === 'running' && emulator) send(emulator.key(event))
-  })
-  input.addEventListener('paste', event => {
-    event.preventDefault()
-    if (state === 'running') send(emulator.paste(event.clipboardData?.getData('text') ?? ''))
-  })
-  // The window has the keyboard focus, and passes it to the terminal.
-  const parent = el.parentElement
-  const focus = () => (el.isConnected ? input.focus({ preventScroll: true }) : parent?.removeEventListener('focus', focus))
-  parent?.addEventListener('focus', focus)
-  el.addEventListener('pointerdown', event => {
-    event.preventDefault()
-    focus()
-  })
   input.addEventListener('focus', () => {
     resize()
     all = true
@@ -317,7 +347,6 @@ export default renderer('terminal', async (el, rt, view) => {
     all = true
     draw()
   })
-  if (document.activeElement === parent) focus()
 
   // The wheel scrolls through the lines that the emulator holds. At the first of them, older output is read.
   let turned = 0

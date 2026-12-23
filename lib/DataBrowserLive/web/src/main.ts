@@ -140,13 +140,20 @@ class DBWindow extends HTMLElement {
       body.textContent = view?.kind ?? ''
       return
     }
-    // The renderer's subscriptions end when the window closes.
+    // The renderer's subscriptions end when the window closes. A renderer that waited for the host can
+    // still subscribe and read after that: the subscription does nothing, and the read gets no answer,
+    // since the view may be gone.
+    let drawn = true
+    this.stops.push(() => (drawn = false))
     const subscribe: Runtime['subscribe'] = (address, f, window) => {
+      if (!drawn) return () => {}
       const stop = rt.subscribe(address, f, window)
       this.stops.push(stop)
       return stop
     }
-    const done = draw(body, { subscribe, read: rt.read, write: rt.write, request: rt.request }, view)
+    const read: Runtime['read'] = (address, part, window) =>
+      new Promise((resolve, reject) => rt.read(address, part, window).then(reply => drawn && resolve(reply), error => drawn && reject(error)))
+    const done = draw(body, { subscribe, read, write: rt.write, request: rt.request }, view)
     if (typeof done === 'function') this.stops.push(done as () => void)
   }
 

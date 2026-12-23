@@ -265,6 +265,8 @@ function open!(windows::PlotWindows, id::String, view::String, size::Tuple{Int,I
                 ## The latest world, so that the plot can be a function defined after the window opened.
                 Base.invokelatest(draw!, windows, window)
             catch error
+                ## The view can go away together with its window while the window draws it.
+                (@atomic window.closed) && break
                 @error "Failed to draw the plot window '$id'" exception = (error, catch_backtrace())
                 window.read_at = nothing
                 clear!(windows, window)
@@ -370,6 +372,7 @@ function draw!(windows::PlotWindows, window::PlotWindow)
         viewed = current_view(workspace, view)
         @lock WgpuMakie.FIGURE_LOCK DataBrowserAPI.output(workspace, viewed)
     catch error
+        (@atomic window.closed) && return
         @error "Failed to draw the view '$view' in the plot window '$id'" exception = (error, catch_backtrace())
         window.read_at = at
         clear!(windows, window)
