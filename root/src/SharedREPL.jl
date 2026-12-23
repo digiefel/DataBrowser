@@ -75,11 +75,11 @@ function share_repl!(app::DesktopApp)::Union{SharedTerminal,Nothing}
     return shared
 end
 
-# The body of the thread that sends what C libraries print.
+# The body of the thread that sends what C libraries print. It goes on after the relay ended, since Windows closes a
+# pipe only once it is empty.
 function follow_printed(::Ptr{Cvoid})::Cvoid
     relay = shared_relay()
-    while relay.socket !== nothing
-        wait_printed(relay.output) || break
+    while wait_printed(relay.output)
         tell(relay)
     end
     return
@@ -183,6 +183,7 @@ function unshare_repl!()
     open(io -> println(io, "exit 1"), get(ENV, "TRIAL_LOG", "/dev/null"), "a")
     Libc.flush_cstdio()
     redirect_stdio(; stdin=shared.streams[1], stdout=shared.streams[2], stderr=shared.streams[3])
+    close(PRINTED[])
     open(io -> println(io, "exit 2"), get(ENV, "TRIAL_LOG", "/dev/null"), "a")
     tell(shared.relay, 'x')
     open(io -> println(io, "exit 3"), get(ENV, "TRIAL_LOG", "/dev/null"), "a")
