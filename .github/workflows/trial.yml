@@ -1,18 +1,34 @@
-name: Trial of Windows consoles
+name: Trial of the REPLs
 on: push
 jobs:
   trial:
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-latest, windows-2022]
+        runner: [windows-latest, windows-2022, macos-latest]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 15
+    defaults: {run: {shell: bash}}
+    env:
+      JULIA_CPU_TARGET: generic
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with: {version: "1.13"}
-      - if: runner.os == 'Windows'
-        run: julia --startup-file=no -t4 driver.jl hop.jl
-      - if: runner.os != 'Windows'
-        run: python3 driver_unix.py
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/registries
+            ~/.julia/compiled
+          key: ${{ runner.os }}-${{ hashFiles('root/**/Project.toml') }}
+      - run: |
+          export TRIAL_ROOT=$(julia -e 'print(abspath("root"))')
+          mkdir -p env; julia --startup-file=no --project=env e2e/setup.jl
+          julia --startup-file=no --project=root/lib/DataBrowserLive/TerminalServer -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+      - timeout-minutes: 5
+        run: |
+          export TRIAL_ROOT=$(julia -e 'print(abspath("root"))')
+          echo "==== LOG"
+          julia --startup-file=no --project=env e2e/drive.jl
