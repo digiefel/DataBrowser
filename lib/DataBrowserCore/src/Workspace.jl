@@ -33,6 +33,7 @@ using DataBrowserAPI: ComputationExecution
 import DataBrowserAPI: last_execution, cache_info
 using DataBrowserAPI: AbstractStore
 import DataBrowserAPI: computation, inputs, evaluate
+using DataBrowserAPI: Command, commands
 import DataBrowserAPI
 import DataBrowserAPI:
     AbstractDataSource,
@@ -978,5 +979,6 @@ include("Workspace/Files.jl")
 include("Workspace/Lists.jl")
 include("Workspace/Orders.jl")
 include("Workspace/Tree.jl")
+include("Workspace/Commands.jl")
 
 end

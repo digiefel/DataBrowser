@@ -31,7 +31,7 @@ Two packages are built on these surfaces and add functions of their own:
 
 `using DataBrowser` loads every package of this page, and exports the names that a project script
 of DataBrowserRecipes calls: `define_project`, `register_item!`, `register_collection!`,
-`register_csv!`, `open_workspace`, `close_workspace!`, `open_browser`, `register_plot!` and `data`.
+`register_csv!`, `open_workspace`, `close_workspace!`, `open_browser`, `register_plot!`, `register_command!` and `data`.
 For the other names, load their package by name, as in
 `using DataBrowser, DataBrowserCore`, or write the name with its package, as in
 `DataBrowserCore.select!`. Grafico also exports a function `data`, which starts a plot declaration:
@@ -230,6 +230,16 @@ DataBrowserCore.PageView
 DataBrowserCore.StructureView
 ```
 
+### Commands
+
+A command is an action of the project that a user starts from a client, or a script by its name.
+
+```@docs
+DataBrowserAPI.Command
+DataBrowserAPI.commands
+DataBrowserCore.run_command
+```
+
 ### The desktop application
 
 `open_browser` shows a workspace in DataBrowserLive. A workspace with no views gets a tree, a
@@ -261,6 +271,7 @@ DataBrowserRecipes.register_item!
 DataBrowserRecipes.register_collection!
 DataBrowserRecipes.register_csv!
 DataBrowserRecipes.register_plot!
+DataBrowserRecipes.register_command!
 ```
 
 ### Plots

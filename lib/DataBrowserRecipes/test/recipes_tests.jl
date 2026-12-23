@@ -270,3 +270,18 @@ end
         end
     end
 end
+
+@testitem "a registered command runs on a view, and registering its name again replaces it" setup=[RecipeTests] begin
+    using DataBrowserCore: commands, run_command
+    project = define_project("commands"; sources=[])
+    register_command!(project, "greet"; title="Greet", run=(workspace, view) -> "hello")
+    workspace = open_workspace(project; cache=false)
+    try
+        @test run_command(workspace, "greet") == "hello"
+        register_command!(project, "greet"; title="Greet the view", run=(workspace, view) -> "hello $(id(view))")
+        @test only(commands(workspace)).title == "Greet the view"
+        @test run_command(workspace, "greet"; view=visualize!(workspace, TreeView(); id="tree")) == "hello tree"
+    finally
+        close_workspace!(workspace)
+    end
+end

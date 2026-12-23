@@ -20,7 +20,7 @@ import './terminal'
 import { at, connect, route, whole, type Runtime } from './runtime'
 import { renderers, type View } from './renderer'
 import { loadMods, RENDERER_CHANGED } from './mods'
-import { commands, keyOf, run } from './commands'
+import { commands, followProject, keyOf, notice, run } from './commands'
 import { pick } from './picker'
 import { toggleStatus } from './status'
 import { ancestors, insert, isSplit, leaves, neighbor, place, remove, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
@@ -221,12 +221,18 @@ class DBTiling extends HTMLElement {
     this.preview.hidden = true
     this.blank.className = 'blank'
     this.blank.dataset.command = 'window.open-view'
-    this.blank.append('Open view', Object.assign(document.createElement('kbd'), { textContent: keyOf('window.open-view') ?? '' }))
+    this.blank.append('Open view', document.createElement('kbd'))
     this.screen.append(this.preview, this.blank)
     // The status bar shows a failure even when the views can't be read, as after a failed opening.
-    this.status.append(this.work)
+    this.status.append(this.work, notice)
     this.append(this.screen, this.status)
     new ResizeObserver(() => this.render()).observe(this.screen)
+
+    // A command of the project runs on the view of the focused window. The buttons show the keys.
+    followProject(rt, () => {
+      const view = this.layout && leaves(this.layout).find(leaf => leaf.id === this.focused)?.view
+      return view && !terminal(view) ? view : undefined
+    }, () => this.render())
 
     // Follow the views of the workspace.
     rt.subscribe('views', () => this.list())
@@ -943,7 +949,8 @@ class DBTiling extends HTMLElement {
       button.title = [commands.get(name)?.title, keyOf(name)].filter(Boolean).join(' · ')
     }
     this.status.lastElementChild!.append(Object.assign(document.createElement('kbd'), { textContent: keyOf('palette.open') ?? '' }))
-    this.status.prepend(this.work)
+    this.status.prepend(this.work, notice)
+    this.blank.lastElementChild!.textContent = keyOf('window.open-view') ?? ''
 
     // The focused window holds the keyboard focus, unless the picker has it.
     const window = this.windows.get(this.focused)

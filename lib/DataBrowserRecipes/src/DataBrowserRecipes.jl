@@ -53,6 +53,7 @@ include("premade.jl")
 
 export define_project,
     register_collection!,
+    register_command!,
     register_csv!,
     register_item!,
     register_plot!
