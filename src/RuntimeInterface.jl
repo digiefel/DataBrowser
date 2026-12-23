@@ -337,7 +337,9 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
     ## Send what `work()` gives, or its error, as the answer to the message `id`.
     function answered(work, id)
         try
-            found = work()
+            ## The latest world, so that a message reaches the view types and methods defined after the client
+            ## connected, such as those of a package that the user loads while a window is open.
+            found = Base.invokelatest(work)
             found === nothing || send(id, found)
         catch error
             send(id, (; op="error", message=sprint(showerror, error)))
@@ -422,13 +424,11 @@ end
 # on no view. It gives nothing back, since a command can return any Julia value.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
     if name == "view.add" && address == "views" && haskey(arguments, "view")
-        ## The type may come from a script that ran after this task started.
-        return (; id=Base.invokelatest(() -> DataBrowserAPI.id(visualize!(workspace, arguments["view"]; id=arguments["id"], replace=get(arguments, "replace", false)))))
+        return (; id=DataBrowserAPI.id(visualize!(workspace, arguments["view"]; id=arguments["id"], replace=get(arguments, "replace", false))))
     elseif name == "view.add" && address == "views"
         type = arguments["type"]
         type in read(workspace, "viewtypes").table.type || error("The workspace has no view type '$type' to add")
-        ## The type may come from a script that ran after this task started.
-        view = Base.invokelatest(() -> DataBrowserCore.Workspace.linked(workspace, DataBrowserCore.Workspace.default_view(workspace, type), get(arguments, "selection", nothing)))
+        view = DataBrowserCore.Workspace.linked(workspace, DataBrowserCore.Workspace.default_view(workspace, type), get(arguments, "selection", nothing))
         return (; id=DataBrowserAPI.id(visualize!(workspace, view; id=arguments["id"], replace=get(arguments, "replace", false))))
     elseif name == "viewtype.describe" && address == "viewtypes"
         states = get(arguments, "state", Dict{String,Any}())

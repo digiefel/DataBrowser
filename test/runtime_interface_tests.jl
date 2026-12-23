@@ -121,3 +121,37 @@ end
         close_workspace!(workspace)
     end
 end
+
+@testitem "a connected client shows a view type that the user loads later" begin
+    using DataBrowser, DataBrowserCore, DataBrowserAPI
+    import HTTP, MsgPack
+
+    struct NoItems <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.sources(::NoItems) = DataBrowserAPI.AbstractDataSource[]
+    DataBrowserAPI.config(::NoItems) = DataBrowserAPI.ProjectConfig(save=false)
+
+    folder = mktempdir()
+    write(joinpath(folder, "later.jl"), """
+        struct Later <: DataBrowserAPI.AbstractView
+            count::Int
+        end
+        Later() = Later(1)
+        DataBrowserAPI.kind(::Type{Later}) = :later
+        DataBrowserAPI.output(workspace, view::Later) = (; twice=2view.count)
+        """)
+    workspace = open_workspace(NoItems())
+    server = DataBrowser.serve(workspace)
+    try
+        HTTP.WebSockets.open(DataBrowser.address(server)) do socket
+            ask(message) = (HTTP.WebSockets.send(socket, MsgPack.pack(message)); MsgPack.unpack(HTTP.WebSockets.receive(socket)[6:end]))
+            ask(Dict("op" => "read", "id" => 1, "address" => "viewtypes"))
+            ## The client is connected when the user runs the script.
+            include(joinpath(folder, "later.jl"))
+            @eval visualize!($workspace, Later(); id="later")
+            @test ask(Dict("op" => "read", "id" => 2, "address" => "view/later/output", "part" => Dict("count" => 4)))["output"]["twice"] == 8
+        end
+    finally
+        close(server)
+        close_workspace!(workspace)
+    end
+end
