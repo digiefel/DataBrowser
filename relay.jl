@@ -23,6 +23,11 @@ end
     if t == 'r'; read_on[] = true; Base.start_reading(stdin); end
     t == 'q' && exit()
 end
+# On Windows, a handler of our own for Ctrl+C, which runs on a thread of Windows
+const pressed = Threads.Atomic{Int}(0)
+on_ctrl(kind::UInt32)::Cint = kind == 0 ? (Threads.atomic_add!(pressed, 1); Cint(1)) : Cint(0)
+Sys.iswindows() && @ccall "kernel32".SetConsoleCtrlHandler(@cfunction(on_ctrl, Cint, (UInt32,))::Ptr{Cvoid}, 1::Cint)::Cint
+@async while true; sleep(0.02); Threads.atomic_xchg!(pressed, 0) > 0 && frame('c'); end
 Base.start_reading(stdin)
 while true
     try

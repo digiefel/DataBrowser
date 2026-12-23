@@ -2,7 +2,7 @@
 # have only a process that sleeps, by whose pid the host attaches.
 include("pty_windows.jl")
 const julia = joinpath(Sys.BINDIR, "julia.exe")
-const log = abspath("host.log"); write(log, "")
+const log = abspath("host.log"); write(log, ""); ENV["TRIAL_LOG"] = log
 say(x) = (println(x); flush(stdout))
 function console(name, args, program=julia)
     p = spawn(program, [program == julia ? ["--startup-file=no"] : String[]; args], pwd(), Dict("TRIAL_LOG" => log), 30, 100)

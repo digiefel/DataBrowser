@@ -1,4 +1,4 @@
-relays Tuple{SubString{String}, Int64, SubString{String}, Tuple{Int64, Int64}}[("B", 1892, "/dev/pts/1", (30, 100)), ("C", 1894, "/dev/pts/2", (30, 100))]
+relays Tuple{SubString{String}, Int64, SubString{String}, Tuple{Int64, Int64}}[("B", 2013, "/dev/pts/1", (30, 100)), ("C", 2015, "/dev/pts/2", (30, 100))]
 KEYS B 1+1\r
 KEYS C 2+3\r
 KEYS B displaysi\t(stdout)\r
@@ -19,4 +19,6 @@ KEYS B sleep(60)\r
 KEYS B \x03
 interrupt from B
 KEYS B \"after interrupt\"\r
-DO loop
+DO loop 1997
+main thread loop stopped by InterruptException
+HOST DONE

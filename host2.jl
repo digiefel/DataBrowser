@@ -81,7 +81,9 @@ Threads.@spawn :interactive begin
     note("SIZE B 40 90"); sleep(1.5); note("B size in Julia ", R["B"].size)
     step("B", "sleep(60)\r", 1); step("B", "\x03", 1.5); step("B", "\"after interrupt\"\r", 1.5)
     println(usual, "A still works")
-    ccall(:puts, Cint, (Cstring,), "A from C"); Libc.flush_cstdio()
+    c1 = ccall(:puts, Cint, (Cstring,), "A from C"); c2 = ccall(:fflush, Cint, (Ptr{Cvoid},), C_NULL)
+    note("C printing: ", (c1, c2, Libc.errno()))
+    Sys.iswindows() && note("standard handle: ", put(@ccall(K.GetStdHandle((-11 % UInt32)::UInt32)::Ptr{Cvoid}), "A from the standard handle\r\n"))
     note("DO loop ", getpid())
  catch e
     note("ERROR ", sprint(showerror, e, catch_backtrace()))
