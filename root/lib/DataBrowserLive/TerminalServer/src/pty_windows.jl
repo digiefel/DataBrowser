@@ -324,6 +324,20 @@ end
 # The outer terminal that the reading thread reads. A process has one console, so there is one at most.
 const OUTER = Ref{Union{Attached,Nothing}}(nothing)
 
+# The body of the reading thread of the outer terminal.
+function read_outer(::Ptr{Cvoid})::UInt32
+    attached = OUTER[]
+    attached === nothing && return UInt32(0)
+    bytes = Vector{UInt8}(undef, 4096)
+    while !attached.detached
+        count = wait_for_keys!(attached.console, bytes, true)
+        count == CLOSED && break
+        count > 0 && put!(attached.keys, bytes[1:count])
+    end
+    put!(attached.keys, UInt8[])
+    return UInt32(0)
+end
+
 """
     attach(path::String, pid::Integer) -> Attached
 
@@ -338,20 +352,6 @@ function attach(::String, pid::Integer)::Attached
     OUTER[] = attached
     start_thread(@cfunction(read_outer, UInt32, (Ptr{Cvoid},)), UInt(0))
     return attached
-end
-
-# The body of the reading thread of the outer terminal.
-function read_outer(::Ptr{Cvoid})::UInt32
-    attached = OUTER[]
-    attached === nothing && return UInt32(0)
-    bytes = Vector{UInt8}(undef, 4096)
-    while !attached.detached
-        count = wait_for_keys!(attached.console, bytes, true)
-        count == CLOSED && break
-        count > 0 && put!(attached.keys, bytes[1:count])
-    end
-    put!(attached.keys, UInt8[])
-    return UInt32(0)
 end
 
 # The rows and columns of the window of the outer terminal.
