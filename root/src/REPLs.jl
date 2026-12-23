@@ -395,6 +395,10 @@ end
         @lock CONSOLE_LOCK begin
             had = @ccall("kernel32".GetConsoleCP()::UInt32) != 0
             handles = Ptr{Cvoid}[]
+            ## Windows closes the standard streams of a process that leaves its console, so Julia hides them.
+            standard = [@ccall("kernel32".GetStdHandle((-9 - k)::Int32)::Ptr{Cvoid}) for k in 1:3]
+            set_standard(k, handle) = @ccall "kernel32".SetStdHandle((-9 - k)::Int32, handle::Ptr{Cvoid})::Cint
+            foreach(k -> set_standard(k, C_NULL), 1:3)
             try
                 move(relay.process) || error("the terminal of the REPL ended")
                 append!(handles, (open_file("CONIN\$"), open_file("CONOUT\$")))
@@ -404,6 +408,7 @@ end
                 ## The desktop app is in the console where Julia started, so that console still exists.
                 app = DESKTOP_APP[]
                 had && app !== nothing ? move(getpid(app.process)) : @ccall "kernel32".FreeConsole()::Cint
+                foreach(set_standard, 1:3, standard)
             end
         end
     end

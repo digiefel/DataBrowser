@@ -180,14 +180,18 @@ function unshare_repl!()
     shared = SHARED[]
     (shared === nothing || shared.ended) && return
     shared.ended = true
+    open(io -> println(io, "exit 1"), get(ENV, "TRIAL_LOG", "/dev/null"), "a")
     Libc.flush_cstdio()
     redirect_stdio(; stdin=shared.streams[1], stdout=shared.streams[2], stderr=shared.streams[3])
+    open(io -> println(io, "exit 2"), get(ENV, "TRIAL_LOG", "/dev/null"), "a")
     tell(shared.relay, 'x')
+    open(io -> println(io, "exit 3"), get(ENV, "TRIAL_LOG", "/dev/null"), "a")
     try
         request(shared.app, "terminal/main", "terminal.detach", Dict{String,Any}())
     catch
         ## The desktop app ended, and gave the terminal back then.
     end
+    open(io -> println(io, "exit 4"), get(ENV, "TRIAL_LOG", "/dev/null"), "a")
     shared.repl.t.in_stream, shared.repl.t.out_stream, shared.repl.t.err_stream = shared.streams
     return
 end
