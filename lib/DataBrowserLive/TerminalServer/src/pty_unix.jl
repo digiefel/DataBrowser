@@ -73,7 +73,9 @@ function spawn(command::String, args::Vector{String}, folder::String, env::Dict{
             check(ccall(:ptsname_r, Cint, (Cint, Ptr{UInt8}, Csize_t), master, name, length(name)), "ptsname_r")
             path = unsafe_string(pointer(name))
         end
-        resize(master, rows, columns)
+        ## On macOS a PTY has a size only while its process side is open, so the server keeps that side
+        ## open until the process has it.
+        side = check(ccall(:open, Cint, (Cstring, Cint), path, O_RDWR | O_NOCTTY), "open " * path)
 
         ## Room for the opaque structures of `posix_spawn`, which take 336 bytes on Linux and the
         ## size of a pointer on macOS, and for a set of signals.
@@ -81,6 +83,8 @@ function spawn(command::String, args::Vector{String}, folder::String, env::Dict{
         check_spawn(ccall(:posix_spawn_file_actions_init, Cint, (Ptr{UInt8},), actions), "posix_spawn_file_actions_init")
         check_spawn(ccall(:posix_spawnattr_init, Cint, (Ptr{UInt8},), attributes), "posix_spawnattr_init")
         try
+            check(ccall(:fcntl, Cint, (Cint, Cint, Cint...), side, 2, 1), "fcntl")  # F_SETFD, FD_CLOEXEC
+            check(resize(master, rows, columns), "ioctl")
             ## In a new session, the first terminal that the process opens becomes its terminal.
             check_spawn(ccall(:posix_spawn_file_actions_addopen, Cint, (Ptr{UInt8}, Cint, Cstring, Cint, Cushort), actions, 0, path, O_RDWR, 0), "posix_spawn_file_actions_addopen")
             check_spawn(ccall(:posix_spawn_file_actions_adddup2, Cint, (Ptr{UInt8}, Cint, Cint), actions, 0, 1), "posix_spawn_file_actions_adddup2")
@@ -95,6 +99,13 @@ function spawn(command::String, args::Vector{String}, folder::String, env::Dict{
 
             variables = merge(Dict{String,String}(ENV), Dict("TERM" => "xterm-256color"), env)
             environment = [key * "=" * value for (key, value) in variables]
+            ## On macOS a terminal that `posix_spawn` opens does not become the one of the session, and
+            ## the process would get no signal for Ctrl+C or a new size. So a shell opens the terminal
+            ## again, which makes it the one of the session, and then becomes the command.
+            @static if Sys.isapple()
+                args = [["-c", "exec \"\$@\" <>\"\$0\" >&0 2>&0", path, command]; args]
+                command = "/bin/sh"
+            end
             arguments = [command; args]
             argv = Ptr{UInt8}[pointer.(arguments); C_NULL]
             envp = Ptr{UInt8}[pointer.(environment); C_NULL]
@@ -107,6 +118,7 @@ function spawn(command::String, args::Vector{String}, folder::String, env::Dict{
             Reseau.IOPoll.register!(fd)
             return PTYProcess(master, pid[], fd)
         finally
+            ccall(:close, Cint, (Cint,), side)
             ccall(:posix_spawn_file_actions_destroy, Cint, (Ptr{UInt8},), actions)
             ccall(:posix_spawnattr_destroy, Cint, (Ptr{UInt8},), attributes)
         end
@@ -196,3 +208,99 @@ function current_folder(process::PTYProcess)::String
         end
     end
 end
+
+# The *outer terminal*: the terminal emulator of the user, such as Ghostty, where a program such as Julia
+# started. The program stops using it, and the server shows there what a terminal of its own shows,
+# whose process is the relay of the REPL (`relay.jl`):
+#
+#     outer terminal ──keys──▶ ┌────────┐            ┌─────┐
+#     each page      ──keys──▶ │ server │ ── master ═│ PTY │═ relay ◀──▶ Julia
+#     outer terminal ◀──text── │        │            └─────┘
+#     each page      ◀──text── └────────┘
+#
+# The text of a terminal is laid out for one width, so the PTY has one size: the one of the side
+# that a person uses. The outer terminal takes it back when it gets the keyboard focus, or with its
+# first key where it does not report its focus.
+
+const TCSANOW = Cint(0)
+const TIOCGWINSZ = Sys.isapple() ? Culong(0x40087468) : Culong(0x5413)
+const SIGINT = Cint(2)
+# The settings of a terminal device, `struct termios`, in more bytes than any system uses.
+const TERMIOS_SIZE = 256
+# What ends the modes that the text of the terminal set in the outer terminal.
+const LAST_TEXT = IGNORE_FOCUS
+
+"""
+    Attached
+
+The outer terminal. `terminal` is the server's end of it, `outer` the same end as Reseau's poller
+waits on it, and `settings` its settings before the server made it raw. `in_use` says whether a person
+uses the outer terminal, and `written` the position of the output that the outer terminal has. After
+`detached`, the outer terminal gets nothing more.
+"""
+mutable struct Attached
+    const terminal::Cint
+    const outer::Reseau.IOPoll.FD
+    const settings::Vector{UInt8}
+    in_use::Bool
+    written::Int
+    detached::Bool
+end
+
+"""
+    attach(path::String, pid::Integer) -> Attached
+
+Take the outer terminal of the program `pid`, at the path `path`, such as `/dev/ttys003`. The terminal
+becomes raw: the relay does what the terminal did, such as show the keys.
+"""
+function attach(path::String, ::Integer)::Attached
+    fd = check(ccall(:open, Cint, (Cstring, Cint), path, O_RDWR | O_NOCTTY), "open " * path)
+    check(ccall(:fcntl, Cint, (Cint, Cint, Cint...), fd, 2, 1), "fcntl")  # F_SETFD, FD_CLOEXEC
+    settings = zeros(UInt8, TERMIOS_SIZE)
+    check(ccall(:tcgetattr, Cint, (Cint, Ptr{UInt8}), fd, settings), "tcgetattr")
+    raw = copy(settings)
+    ccall(:cfmakeraw, Cvoid, (Ptr{UInt8},), raw)
+    ccall(:tcsetattr, Cint, (Cint, Cint, Ptr{UInt8}), fd, TCSANOW, raw)
+    outer = Reseau.IOPoll.FD(Reseau.SocketOps.SocketFD(fd))
+    Reseau.IOPoll.register!(outer)
+    return Attached(fd, outer, settings, true, 0, false)
+end
+
+# The rows and columns of the outer terminal.
+function terminal_size(attached::Attached)::Tuple{Int,Int}
+    size = Ref(WindowSize(0, 0, 0, 0))
+    ccall(:ioctl, Cint, (Cint, Culong, Ref{WindowSize}...), attached.terminal, TIOCGWINSZ, size)
+    return Int(size[].rows), Int(size[].columns)
+end
+
+# Write `bytes` to the outer terminal.
+write_outer(attached::Attached, bytes::Vector{UInt8}) = (Reseau.IOPoll.write!(attached.outer, bytes); nothing)
+
+"""
+    read_keys!(attached::Attached, bytes::Vector{UInt8}) -> Int
+
+Wait for keys of the outer terminal, copy them into `bytes` and return their count; 0 once the
+outer terminal closed or was detached.
+"""
+function read_keys!(attached::Attached, bytes::Vector{UInt8})::Int
+    try
+        return Reseau.IOPoll.read!(attached.outer, bytes)
+    catch
+        return 0
+    end
+end
+
+# Give the outer terminal back its settings. Closing it also ends the wait for its keys.
+function close_outer(attached::Attached)
+    ccall(:tcsetattr, Cint, (Cint, Cint, Ptr{UInt8}), attached.terminal, TCSANOW, attached.settings)
+    close(attached.outer)
+    return nothing
+end
+
+"""
+    ignore_interrupts()
+
+Ignore the signal `SIGINT`, which reaches this program when Ctrl+C interrupts the program whose
+group it shares, such as the Julia process that started DataBrowserLive. Julia then ignores it too.
+"""
+ignore_interrupts() = (ccall(:signal, Ptr{Cvoid}, (Cint, Ptr{Cvoid}), SIGINT, Ptr{Cvoid}(1)); nothing)

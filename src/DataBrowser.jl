@@ -11,6 +11,10 @@ DataBrowser and all its parts, for a project described with the functions of Dat
 - `items` and `query`, which find the ids of the items of a workspace: `items(workspace)` gives
   every id, and `query(workspace, sql)` runs SQL on the tables of the items, such as
   `"SELECT id FROM items WHERE temperature > 300"`;
+- the other functions of a [`Workspace`](@ref DataBrowserCore.Workspace.Workspace) of
+  DataBrowserCore: `workspace_status` and `wait_workspace_idle!` for its background work, `views`,
+  `visualize!`, `unvisualize!` and `selection` for its views, with the types of the views, such as
+  `TreeView`, and `tags`, `tag!` and `untag!` for the tags of items;
 - `data` of DataBrowserAPI, the data of an item, as in `data(workspace["data/a.csv"])`.
 
 Grafico also exports a function `data`, which starts a plot declaration. A script that loads
@@ -24,9 +28,10 @@ Grafico.data(rows) * mapping(:V)           # a plot declaration
 ```
 
 The other packages export the rest of the API: the types and methods of a project
-(DataBrowserAPI), the selection and the views of a workspace (DataBrowserCore), and the plot
-declarations of Grafico. Load them by name when you need them, as in
-`using DataBrowser, DataBrowserCore`.
+(DataBrowserAPI), computations and the values of views (DataBrowserCore), and the plot declarations
+of Grafico. Load them by name when you need them, as in `using DataBrowser, DataBrowserCore`.
+`DataBrowserCore.select!`, which changes the selection of a view, is one of them, because DataFrames
+exports a function with the same name.
 
 `using DataBrowser` also loads WgpuMakie, which draws the plot windows of the clients, and
 WgpuMakie becomes the active Makie backend. To display figures of your own with another backend,
@@ -51,6 +56,7 @@ import WgpuMakie
 include("REPLs.jl")
 include("RuntimeInterface.jl")
 include("Browser.jl")
+include("SharedREPL.jl")
 include("Precompile.jl")
 
 # The precompile workload serves a workspace, which sets the flag in the saved image.
@@ -62,6 +68,12 @@ export define_project, ProjectConfig, register_item!, register_collection!, regi
 export open_workspace, close_workspace!, open_browser
 # Reading the workspace: `workspace[ids]` gives the items
 export items, query
+# The type of a workspace, its background work, its views and its tags
+const Workspace = DataBrowserCore.Workspace.Workspace
+export Workspace, workspace_status, wait_workspace_idle!
+export views, visualize!, unvisualize!, selection
+export TreeView, MetadataTable, SmartView, TableView, ImageView, TextView, PageView, StructureView, CodeView, MakieView
+export Tag, tags, tag!, untag!
 # The data of items
 using DataBrowserAPI: data
 export data

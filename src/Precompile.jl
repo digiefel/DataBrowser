@@ -40,6 +40,9 @@ function _precompile_browser(workspace, ids)::Nothing
         visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
     end
     precompile(open_browser, (typeof(workspace),))
+    ## The first REPL in a window, and its relay.
+    precompile(start!, (REPLs, String, Int, Int))
+    precompile(join_relay, (HTTP.WebSockets.WebSocket,))
     first_ids = first(ids, 2)
     messages = Dict{String,Any}[
         (Dict("op" => "subscribe", "address" => address) for address in

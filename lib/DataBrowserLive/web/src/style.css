@@ -325,12 +325,29 @@ db-picker > div {
   overflow: hidden;
 }
 
-db-picker input {
-  box-sizing: border-box;
-  width: 100%;
+/* The text field, after the label whose choices the list shows. */
+db-picker label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   padding: 10px 12px;
-  border: 0;
   border-bottom: 1px solid var(--line);
+}
+
+db-picker .crumb {
+  color: var(--dim);
+  font: 13px system-ui, sans-serif;
+}
+
+db-picker .crumb:empty {
+  display: none;
+}
+
+db-picker input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
   outline: none;
   background: none;
   color: var(--text);
@@ -354,8 +371,29 @@ db-picker li {
   border-radius: 4px;
 }
 
-db-picker li.current,
-db-picker li:hover {
+/* The name of a group of choices, such as "Running", above them. */
+db-picker li.group {
+  margin-top: 6px;
+  padding-top: 2px;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 22px;
+}
+
+db-picker li.group:first-child {
+  margin-top: 0;
+}
+
+db-picker li.group ~ li.group {
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+
+db-picker li:not(.group).current,
+db-picker li:not(.group):hover {
   background: var(--hover);
 }
 
@@ -441,9 +479,14 @@ db-picker .keys footer button:hover {
 }
 
 db-picker .detail {
-  flex: 1;
+  margin-left: auto;
   color: var(--dim);
   font: 11px var(--mono);
+}
+
+/* A choice of a shared label, after the label. */
+db-picker .step {
+  color: var(--dim);
 }
 
 db-picker b {

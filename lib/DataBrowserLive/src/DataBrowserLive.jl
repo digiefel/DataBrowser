@@ -163,11 +163,15 @@ function argument(args::Vector{String}, name::String)::String
 end
 
 function (@main)(args::Vector{String})::Cint
+    ## A terminal of the desktop app runs this program too, as the relay of a REPL.
+    TerminalServer.relay_main(args) && return 0
     given = argument(args, "--folder")
     if isempty(given)
         print_line(2, USAGE)
         return 2
     end
+    ## Ctrl+C in the terminal of the Julia process that started the desktop app reaches it too.
+    TerminalServer.ignore_interrupts()
     idle = something(tryparse(Float64, argument(args, "--idle-seconds")), 60.0)
     mkpath(given)
     folder = realpath(given)
@@ -177,5 +181,9 @@ function (@main)(args::Vector{String})::Cint
     opened || serve(folder, idle, false)
     return 0
 end
+
+# Compile the program while the package precompiles, so that the desktop app, and the relay of each REPL,
+# start in about a second also where Julia runs them from the source.
+precompile(main, (Vector{String},))
 
 end

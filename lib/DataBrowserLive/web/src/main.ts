@@ -421,8 +421,9 @@ class DBTiling extends HTMLElement {
       })
     }
 
-    // Choose what the focused window shows: a new view of a kind, a running terminal or REPL, or a
-    // new one. Each kind is listed by its name alone; a running terminal or REPL by its own label.
+    // Choose what the focused window shows: under "Running", a terminal or REPL that runs; under
+    // "New", a new terminal, REPL or view. Each kind is listed by its name alone; a running terminal
+    // or REPL by its own label.
     // A new view can be of each kind that a view type of the host declares and that a renderer of this client draws.
     commands.set('window.open-view', {
       title: 'Open view',
@@ -431,6 +432,7 @@ class DBTiling extends HTMLElement {
         // This client chooses the id of the new view. Two view types of one kind are told apart by the name of the type.
         const drawn = types.filter(({ kind }) => renderers.has(kind))
         const kinds = drawn.map(({ type, kind }) => ({
+          group: 'New',
           label: kind,
           detail: drawn.filter(other => other.kind === kind).length > 1 ? type : '',
           value: async () => {
@@ -442,15 +444,20 @@ class DBTiling extends HTMLElement {
         // A terminal or a REPL runs while a window shows it.
         const shown = this.layout ? leaves(this.layout) : []
         const running = [...new Set(shown.map(leaf => leaf.view).filter(terminal))].map(view => ({
+          group: 'Running',
           label: this.label(shown.find(leaf => leaf.view === view)!),
-          detail: view.startsWith('repl/') ? 'REPL' : 'terminal',
+          detail: view.startsWith('repl/') || view === 'terminal/main' ? 'REPL' : 'terminal',
           value: () => view,
         }))
+        // The REPL of the terminal where Julia started runs also when no window shows it.
+        const main = 'terminal/main'
+        const shared = !shown.some(leaf => leaf.view === main) && (await rt.read(`${main}/status`).then(reply => whole(reply).state === 'running', () => false))
         const choices = [
-          ...kinds,
           ...running,
-          { label: 'terminal', detail: '', value: () => `terminal/${fresh()}` },
-          { label: 'REPL', detail: '', value: () => `repl/${fresh()}` },
+          ...(shared ? [{ group: 'Running', label: 'main REPL', detail: 'REPL', value: () => main }] : []),
+          { group: 'New', label: 'terminal', detail: '', value: () => `terminal/${fresh()}` },
+          { group: 'New', label: 'REPL', detail: '', value: () => `repl/${fresh()}` },
+          ...kinds,
         ]
         pick('View', choices, show)
       },
@@ -840,10 +847,14 @@ class DBTiling extends HTMLElement {
   }
 
   // The label of what the window `leaf` shows. A terminal or a REPL without one shows the title
-  // that its program sets, as shells do, or else what it is.
+  // that its program sets, as shells do, or else what it is: the REPLs of the layout are numbered in
+  // the order of their first window.
   label(leaf: Leaf): string {
     if (!terminal(leaf.view)) return this.labels.get(leaf.view) ?? leaf.view
-    return leaf.label || this.windows.get(leaf.id)?.programTitle || (leaf.view.startsWith('repl/') ? 'julia' : 'terminal')
+    const repls = [...new Set((this.layout ? leaves(this.layout) : []).map(other => other.view).filter(view => view.startsWith('repl/')))]
+    const number = repls.indexOf(leaf.view) + 1
+    return leaf.label || this.windows.get(leaf.id)?.programTitle ||
+      (leaf.view === 'terminal/main' ? 'main REPL' : leaf.view.startsWith('repl/') ? `REPL ${number || ''}`.trim() : 'terminal')
   }
 
   // Read the views of the workspace, and show them.

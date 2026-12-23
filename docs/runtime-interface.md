@@ -376,7 +376,10 @@ Every byte of an output has a *position*, the number of bytes printed before it,
 only increase. A read of an output names the positions to read in `range`, and one reply holds at
 most 4 MiB. In the reply, `range` holds the positions of the bytes that it carries, `total` is
 the position after the last byte printed, and `start` is the first position that the server
-still keeps: beyond the limit of the terminal, the server drops the oldest bytes. A client
+still keeps: beyond the limit of the terminal, the server drops the oldest bytes. A program lays its
+text out for the size of the terminal, so the reply also gives `rows` and `columns`, the size when the
+process printed these bytes, and ends where the size changes, with `resized` true. A client gives its emulator that size
+before it adds the bytes. A change of size gives the output a new revision, with the same number. A client
 therefore follows a terminal by reading, at each new revision, the bytes from the last position
 that it read.
 
@@ -400,6 +403,8 @@ The requests of the terminal server:
 | `terminal.start` | `terminal/x` | starts the process of the terminal `x`, from the arguments `command`, `args`, `folder`, `env`, `rows`, `columns`, `limit` and `outputs`, the folder of its output files; a terminal that runs stays as it is |
 | `terminal.open` | `terminal/x` | as `terminal.start`, except for a terminal with a snapshot from an earlier session: its screen comes back, in the state `ended`, without a process |
 | `terminal.stop` | `terminal/x` | stops the process, and deletes the output and the snapshot |
+| `terminal.attach` | `terminal/x` | as `terminal.start`, and also shows the terminal in the terminal emulator where the program `pid` runs, at the path `terminal`, such as `/dev/ttys003`, or without a path on Windows |
+| `terminal.detach` | `terminal/x` | gives the terminal emulator back to the program `pid` of `terminal.attach`, once it shows everything that the process of the terminal printed, and ends that process |
 | `terminal.list` | `terminal/` | gives the terminals that it holds |
 | `server.stop` | `terminal/` | saves the snapshots, stops every process and ends |
 
@@ -409,6 +414,14 @@ terminal is `absent` until a client sends `terminal.open` for it. Its old screen
 without a process, as a shell cannot outlive the app that ran it; the next `terminal.start` starts a
 new process in the saved folder, which prints below the old screen.
 The docstring of the package `TerminalServer` describes the server and its files.
+
+The Julia host uses `terminal.attach` for `terminal/main`, the REPL of the terminal where Julia
+started, once `open_browser` runs in such a REPL. That terminal and the windows
+show the same text and both take keys. The size of the terminal is the one of the side that a person
+uses: a client writes `terminal/main/size` only while its window has the keyboard focus, and the
+terminal where Julia started takes the size back when it gets the focus. That terminal also answers
+the questions of the process, such as the place of the cursor. `terminal.start` and `terminal.stop`
+leave such a terminal as it is: it ends with Julia.
 
 ### Windows
 
@@ -472,18 +485,19 @@ that it removed by adding the result of `view.remove` under the old id:
 
 ### REPLs
 
-The Julia host owns the addresses that start with `repl/`. A *REPL* with the id `x` is a Julia
-REPL that runs in the process of the workspace, and it has the four addresses of a terminal, with
-the same values: `repl/x/output`, `repl/x/input`, `repl/x/size` and `repl/x/status`. A client
-therefore shows a REPL as it shows a terminal. The requests for a REPL:
+A *REPL* with the id `x` is a Julia REPL that runs in the process of the workspace, on the terminal
+`terminal/x` of the desktop app, which a client shows as any other terminal. The host makes that
+terminal with `terminal.start` when it starts the REPL. The process in the terminal is a *relay*, a
+small process that passes the keys to the REPL and prints its text. The REPLs end with the process of
+the workspace. After Ctrl+D, the status of the terminal is `exited`. The requests for a REPL go to the host:
 
 | `name` | `address` | What the host does |
 | --- | --- | --- |
 | `repl.start` | `repl/x` | starts the REPL `x`, with the size `rows` and `columns`; a REPL that runs stays as it is |
-| `repl.stop` | `repl/x` | stops the REPL, and deletes the output |
+| `repl.stop` | `repl/x` | stops the REPL at its next prompt, and stops its terminal |
 
-The host keeps the output in memory, up to 64 MiB, and the REPLs end with the process. After Ctrl+D,
-the status of a REPL is `exited`, and `repl.start` starts it again, printing after its old output.
+The key Ctrl+C stops the evaluation when it next waits, as in `sleep`, or prints. The REPL of the
+terminal where Julia started is the terminal `terminal/main` of [Terminals](#Terminals).
 
 ### Plot windows
 

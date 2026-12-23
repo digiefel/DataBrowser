@@ -53,6 +53,11 @@ A request names its terminal by the address `terminal/<id>`, where the id is any
 and deletes its output and snapshot, `terminal.list`
 at `terminal/` lists the terminals, and `server.stop` at `terminal/` ends the server.
 
+The process of a terminal can also be the relay of a REPL that runs in the Julia host, as `relay.jl`
+describes. `terminal.attach` starts such a terminal for the REPL of the terminal emulator where Julia
+started: the server passes the keys and the text between that emulator and the terminal, as
+`pty_unix.jl` describes, so both show the REPL. `terminal.detach` gives the emulator back to Julia.
+
 A program that also opens windows, such as DataBrowserLive, runs the server inside itself with
 [`start_server`](@ref) and answers the requests at the address `window/` with its own methods of
 [`window_request`](@ref).
@@ -93,13 +98,17 @@ function run_task(body::F)::Task where {F}
     return task
 end
 
+include("relay.jl")
+
 """
     Terminal
 
 The settings and the state of one terminal. `starts` counts the processes that it started,
 `exit` says how the last one ended, or is `nothing` while it runs or before the first start, and
-`resizes` counts the changes of size. `input` holds the bytes that wait for the process to read
+`resizes` counts the changes of size. `sizes` holds the position of the output at which each size
+starts, with its rows and columns, from the oldest that the kept output needs. `input` holds the bytes that wait for the process to read
 them. `current` is the folder that the process was last seen in, or "" before the server knows it.
+`attached` is the outer terminal that shows the terminal too, after `terminal.attach`, or `nothing`.
 
 `emulator` reads all the output, as the page does, and so always holds the screen and the
 scrollback of the terminal. The server saves it as a snapshot, and `saved` is the position of the
@@ -116,6 +125,7 @@ mutable struct Terminal
     starts::Int
     exit::Union{Exit,Nothing}
     resizes::Int
+    const sizes::Vector{Tuple{Int,Int,Int}}
     const output::Output
     process::Union{TerminalProcess,Nothing}
     # TODO: the queue has no limit, so it grows while a process reads nothing.
@@ -123,6 +133,7 @@ mutable struct Terminal
     current::String
     emulator::LibGhostty.Terminal
     saved::Int
+    attached::Union{Attached,Nothing}
 end
 
 """The bytes of scrollback that the emulator of a terminal keeps, as the page's emulator does."""
@@ -345,8 +356,11 @@ describe(terminal::Terminal) = map_value(
 
 Start a process for `terminal` on a new PTY, and save its output as it arrives.
 """
-function launch(server::Server, terminal::Terminal)
-    process = spawn(terminal.command, terminal.args, terminal.folder, terminal.env, terminal.rows, terminal.columns)
+launch(server::Server, terminal::Terminal) =
+    run!(server, terminal, spawn(terminal.command, terminal.args, terminal.folder, terminal.env, terminal.rows, terminal.columns))
+
+# Run `process` as the process of `terminal`: pass it the input, and keep its output.
+function run!(server::Server, terminal::Terminal, process::TerminalProcess)
     input = Channel{Vector{UInt8}}(Inf)
     terminal.process, terminal.input = process, input
     terminal.starts += 1
@@ -398,8 +412,14 @@ function save_output(server::Server, terminal::Terminal, process::TerminalProces
             end
             LibGhostty.responses!(terminal.emulator)
         end
-        ## The emulator answers the questions of the program, such as the place of the cursor.
-        isempty(answer) || !isopen(input) || put!(input, answer)
+        ## The emulator answers the questions of the program, such as the place of the cursor. An
+        ## outer terminal answers them itself.
+        attached = terminal.attached
+        if attached !== nothing
+            forward(attached, view(bytes, 1:count))
+            @lock server.lock attached.written += count
+        end
+        isempty(answer) || !isopen(input) || attached !== nothing || put!(input, answer)
         notify(server, "terminal/" * terminal.id * "/output")
     end
     exit = exited(process)
@@ -418,6 +438,8 @@ function save_output(server::Server, terminal::Terminal, process::TerminalProces
         (terminal.starts == starts && !server.stopping) || return nothing
         terminal.exit, terminal.process = exit, nothing
         close(input)
+        attached = terminal.attached
+        attached === nothing || detach(attached)
         save_snapshot(terminal)
     end
     notify(server, "terminal/" * terminal.id * "/status")
@@ -479,8 +501,8 @@ function hold(server::Server, id::String, arguments::Value)::Tuple{Terminal,Bool
         ## The page reads the screen from the snapshot, so the old output is of no use.
         clear!(output)
     end
-    terminal = Terminal(id, command, args, folder, env, rows, columns, 0, nothing, 0,
-                        output, nothing, Channel{Vector{UInt8}}(0), current, emulator, restored ? 0 : -1)
+    terminal = Terminal(id, command, args, folder, env, rows, columns, 0, nothing, 0, [(0, rows, columns)],
+                        output, nothing, Channel{Vector{UInt8}}(0), current, emulator, restored ? 0 : -1, nothing)
     server.terminals[id] = terminal
     return terminal, restored
 end
@@ -498,14 +520,13 @@ earlier session stays without a process, in the state `ended`, until `terminal.s
 function start(server::Server, id::String, arguments::Value; restore::Bool=false)::Value
     @lock server.lock begin
         known = haskey(server.terminals, id)
+        ## The REPL that an outer terminal shows starts with `terminal.attach` alone.
+        known && server.terminals[id].attached !== nothing && return describe(server.terminals[id])
         terminal, restored = hold(server, id, arguments)
         ## A terminal that the server held before without ever starting it has a restored screen.
         restored |= known && terminal.starts == 0
         if terminal.process === nothing && !(restore && restored)
-            ## A process that starts on a restored screen prints below it, after the old screen's
-            ## program, such as vim, has left the alternate screen and reset the modes and colors.
-            restored && terminal.starts == 0 &&
-                show_output(terminal, codeunits("\e[?1047l\e[!p\e[0m\r\n"))
+            restored && terminal.starts == 0 && show_output(terminal, codeunits(BELOW_OLD_SCREEN))
             try
                 launch(server, terminal)
             catch
@@ -519,6 +540,10 @@ function start(server::Server, id::String, arguments::Value; restore::Bool=false
     end
 end
 
+# What a process that starts on a restored screen prints below it: the old screen's program, such as
+# vim, leaves the alternate screen and resets the modes and colors, then a new line starts.
+const BELOW_OLD_SCREEN = "\e[?1047l\e[!p\e[0m\r\n"
+
 """
     remove(server::Server, id::String)
 
@@ -528,8 +553,11 @@ Stop the process of the terminal `id`, forget the terminal and delete its output
 # terminal, so closing a window before its terminal starts again leaves the output on disk for ever.
 function remove(server::Server, id::String)
     @lock server.lock begin
-        terminal = pop!(server.terminals, id, nothing)
+        terminal = get(server.terminals, id, nothing)
         terminal === nothing && error("no such terminal")
+        terminal.attached === nothing || terminal.process === nothing ||
+            error("the terminal of the main REPL ends with Julia")
+        delete!(server.terminals, id)
         process = terminal.process
         process === nothing || hang_up(process)
         remove!(terminal.output)
@@ -551,9 +579,14 @@ function read_value(server::Server, address::String, part::Value)::Value
             output = terminal.output
             range = field(part, "range").items
             from = clamp(isempty(range) ? 0 : integer(range[1], 0), output.start, output.stop)
-            bytes = read(output, from, length(range) < 2 ? typemax(Int) : integer(range[2], typemax(Int)))
+            ## One answer holds bytes of one size, so that a page changes its size where the terminal did.
+            at = something(findlast(size -> size[1] <= from, terminal.sizes), 1)
+            _, rows, columns = terminal.sizes[at]
+            to = at < length(terminal.sizes) ? terminal.sizes[at+1][1] : typemax(Int)
+            ## More follows when the answer ends where the size changes, even at the end of the output.
+            bytes = read(output, from, min(to, length(range) < 2 ? typemax(Int) : integer(range[2], typemax(Int))))
             return map_value("kind" => Value("bytes"), "revision" => Value(output.stop), "range" => Value(Value[Value(from), Value(from + length(bytes))]),
-                             "total" => Value(output.stop), "start" => Value(output.start), "bytes" => Value(bytes))
+                             "total" => Value(output.stop), "start" => Value(output.start), "rows" => Value(rows), "columns" => Value(columns), "resized" => Value(from + length(bytes) == to), "bytes" => Value(bytes))
         elseif terminal !== nothing && name == "screen"
             ## The snapshot and the position of the output where it ends belong together.
             return map_value("kind" => Value("snapshot"), "revision" => Value(terminal.output.stop),
@@ -567,24 +600,137 @@ function read_value(server::Server, address::String, part::Value)::Value
     end
 end
 
+# Note that the output of `terminal` has its new size from here on. The server holds its lock.
+function sized!(terminal::Terminal)
+    sizes, output = terminal.sizes, terminal.output
+    last(sizes)[1] == output.stop && pop!(sizes)
+    push!(sizes, (output.stop, terminal.rows, terminal.columns))
+    ## The sizes of output that was dropped go, except the one of the first byte kept.
+    while length(sizes) > 1 && sizes[2][1] <= output.start
+        popfirst!(sizes)
+    end
+    return nothing
+end
+
+# Give the process of `terminal` the keys `bytes`.
+function type!(terminal::Terminal, bytes::Vector{UInt8})
+    input = terminal.input
+    isopen(input) || error("the process has exited")
+    isempty(bytes) || put!(input, bytes)
+    return nothing
+end
+
+# Give `terminal` the size `rows` by `columns`.
+function resize(server::Server, terminal::Terminal, rows::Int, columns::Int)
+    @lock server.lock begin
+        (rows, columns) == (terminal.rows, terminal.columns) && return nothing
+        terminal.rows, terminal.columns = rows, columns
+        terminal.resizes += 1
+        sized!(terminal)
+        LibGhostty.resize(terminal.emulator, terminal.columns, terminal.rows)
+        process = terminal.process
+        process === nothing || resize(process, terminal.rows, terminal.columns)
+    end
+    notify(server, "terminal/" * terminal.id * "/size")
+    notify(server, "terminal/" * terminal.id * "/output")
+    return nothing
+end
+
+"""
+    attach(server::Server, id::String, arguments::Value) -> Value
+
+Answer `terminal.attach`: start the terminal `id` with the settings of `terminal.start`, and show it
+also in the outer terminal of the program `pid`, at the path `terminal`, or in its console on Windows.
+The terminal takes the size of the outer terminal. A terminal saved in an earlier session gets its old
+screen back, and the process prints below it.
+"""
+function attach(server::Server, id::String, arguments::Value)::Value
+    return @lock server.lock begin
+        old = get(server.terminals, id, nothing)
+        (old === nothing || old.process === nothing) || error("the terminal " * id * " runs")
+        terminal, restored = hold(server, id, arguments)
+        attached = attach(setting(arguments, "terminal", ""), setting(arguments, "pid", 0))
+        try
+            restored && terminal.starts == 0 && show_output(terminal, codeunits(BELOW_OLD_SCREEN))
+            resize(server, terminal, terminal_size(attached)...)
+            forward(attached, codeunits(REPORT_FOCUS))
+            terminal.attached = attached
+            launch(server, terminal)
+        catch
+            detach(attached)
+            terminal.attached = nothing
+            rethrow()
+        end
+        run_task(@noinline () -> pass_keys(server, terminal, attached))
+        run_task(@noinline () -> follow_size(server, terminal, attached))
+        describe(terminal)
+    end
+end
+
+# Give the process of `terminal` the keys of its outer terminal, until it is detached. The outer
+# terminal takes the size when it gets the keyboard focus or a key, and keeps it after it loses the
+# focus, until a page takes it.
+function pass_keys(server::Server, terminal::Terminal, attached::Attached)
+    bytes = Vector{UInt8}(undef, 64 << 10)
+    while true
+        count = read_keys!(attached, bytes)
+        count == 0 && return nothing
+        keys = String(bytes[1:count])
+        attached.in_use = !endswith(keys, UNFOCUSED)
+        attached.in_use && resize(server, terminal, terminal_size(attached)...)
+        keys = replace(keys, FOCUSED => "", UNFOCUSED => "")
+        isempty(keys) && continue
+        try
+            type!(terminal, Vector{UInt8}(codeunits(keys)))
+        catch
+            return nothing
+        end
+    end
+end
+
+# Give `terminal` the size of its outer terminal when a person changes it while using it.
+function follow_size(server::Server, terminal::Terminal, attached::Attached)
+    while !attached.detached
+        Reseau.IOPoll.sleep(0.2)
+        attached.in_use && !attached.detached && resize(server, terminal, terminal_size(attached)...)
+    end
+    return nothing
+end
+
+"""
+    detach(server::Server, id::String)
+
+Answer `terminal.detach`: give the outer terminal of the terminal `id` back to its program. This
+happens once the process of the terminal, which the program ended before, has printed everything.
+"""
+function detach(server::Server, id::String)
+    terminal = @lock server.lock get(server.terminals, id, nothing)
+    attached = terminal === nothing ? nothing : terminal.attached
+    (terminal === nothing || attached === nothing) && error("no outer terminal shows the terminal " * id)
+    for _ in 1:200
+        attached.detached && break
+        Reseau.IOPoll.sleep(0.01)
+    end
+    @lock server.lock begin
+        detach(attached)
+        process = terminal.process
+        process === nothing || hang_up(process)
+    end
+    return nothing
+end
+
 # Write `value` to `address`: bytes to an input, or a size.
 function write_value(server::Server, address::String, value::Value)
     id, name = split_address(address)
     terminal = @lock server.lock get(server.terminals, id, nothing)
     terminal === nothing && error(address * " has no terminal")
     if name == "input"
-        input = terminal.input
-        isopen(input) || error("the process has exited")
-        put!(input, copy(value.bytes))
+        type!(terminal, copy(value.bytes))
     elseif name == "size"
-        @lock server.lock begin
-            terminal.rows, terminal.columns = integer(field(value, "rows"), terminal.rows), integer(field(value, "columns"), terminal.columns)
-            terminal.resizes += 1
-            LibGhostty.resize(terminal.emulator, terminal.columns, terminal.rows)
-            process = terminal.process
-            process === nothing || resize(process, terminal.rows, terminal.columns)
-        end
-        notify(server, "terminal/" * terminal.id * "/size")
+        ## A page takes the size from the outer terminal.
+        attached = terminal.attached
+        attached === nothing || (attached.in_use = false)
+        resize(server, terminal, integer(field(value, "rows"), terminal.rows), integer(field(value, "columns"), terminal.columns))
     else
         error(address * " cannot be written")
     end
@@ -606,6 +752,13 @@ function request(server::Server, connection::Connection, address::String, name::
         ## The snapshots of a server that stops stay for the next session.
         server.stopping && error("the server stops")
         remove(server, id)
+        return Value()
+    elseif name == "terminal.attach"
+        named || error("the address names no terminal")
+        return attach(server, id, arguments)
+    elseif name == "terminal.detach"
+        named || error("the address names no terminal")
+        detach(server, id)
         return Value()
     elseif name == "terminal.list"
         return @lock server.lock Value(Value[describe(terminal) for terminal in values(server.terminals)])
@@ -801,6 +954,9 @@ function stop_server(server::Server)
     update_folders(server)
     @lock server.lock for terminal in values(server.terminals)
         process = terminal.process
+        attached = terminal.attached
+        ## The program of an outer terminal goes on there.
+        attached === nothing || detach(attached)
         process === nothing || hang_up(process)
     end
     rm(address_file(server.folder); force=true)
@@ -859,6 +1015,26 @@ Leave the session of the process that started this one, so that this process out
 """
 detach_from_parent() = (@static Sys.iswindows() ? nothing : ccall(:setsid, Cint, ()); nothing)
 
+"""
+    relay_main(args::Vector{String}) -> Bool
+
+Do the work of a relay if `args` ask for it, and say whether they did. `--repl` joins the terminal of
+this process to the REPL at the address that the variable `DATABROWSER_REPL` holds. The variable
+`DATABROWSER_REPL_PROCESS` holds the number of the Julia process if Ctrl+C interrupts all of it, and
+`DATABROWSER_PROGRAM` then the command of this program, which Windows needs for that. The address is a secret, which other users of the computer could read in an argument. `--interrupt`, with
+the number of a process, sends Ctrl+C to the console of that process, on Windows.
+"""
+function relay_main(args::Vector{String})::Bool
+    interrupted = tryparse(Int, argument(args, "--interrupt"))
+    if interrupted !== nothing
+        interrupt_console(interrupted)
+        return true
+    end
+    "--repl" in args || return false
+    run_relay(get(ENV, "DATABROWSER_REPL", ""), something(tryparse(Int, get(ENV, "DATABROWSER_REPL_PROCESS", "")), 0))
+    return true
+end
+
 const USAGE = "usage: julia -m TerminalServer --folder FOLDER [--idle-seconds NUMBER]"
 
 # The value that follows `name` in `args`, or "".
@@ -870,11 +1046,13 @@ function argument(args::Vector{String}, name::String)::String
 end
 
 function (@main)(args::Vector{String})::Cint
+    relay_main(args) && return 0
     folder = argument(args, "--folder")
     if isempty(folder)
         println(Core.stderr, USAGE)
         return 2
     end
+    ignore_interrupts()
     idle = something(tryparse(Float64, argument(args, "--idle-seconds")), 60.0)
     mkpath(folder)
     folder = realpath(folder)
@@ -889,5 +1067,9 @@ function (@main)(args::Vector{String})::Cint
     wait_until_idle(server, idle)
     return 0
 end
+
+# Compile the program while the package precompiles, so that the desktop app, and the relay of each REPL,
+# start in about a second also where Julia runs them from the source.
+precompile(main, (Vector{String},))
 
 end

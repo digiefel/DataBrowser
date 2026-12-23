@@ -31,9 +31,9 @@
 # before it, a click gets its answer while the read of a table still waits, and two reads can
 # get their answers in either order.
 #
-# The addresses that start with `repl/` name the REPLs of the host, which `REPLs.jl` describes, and
-# the requests `repl.start` and `repl.stop` start and stop them. Every other address names a value of
-# the workspace. A message with a field `window`, the id of a window of the client, goes to that
+# The requests `repl.start` and `repl.stop` at `repl/<id>` start a REPL of the host and stop it, as
+# `REPLs.jl` describes. Every other address names a value
+# of the workspace. A message with a field `window`, the id of a window of the client, goes to that
 # window: the host keeps a figure for each window that shows a `MakieView` or a `GraficoView`, as
 # `client_window` of DataBrowserPlots describes. Its subscription to `view/<id>/output`, whose
 # `part` holds the size of the window, opens the window, and the end of the subscription closes it.
@@ -247,6 +247,8 @@ is the random text that `serve` made. A client must connect to the whole address
 address(server::RuntimeServer)::String =
     "ws://" * HTTP.WebSockets.server_addr(server.websocket) * "/" * server.token
 
+Base.show(io::IO, server::RuntimeServer) = print(io, "RuntimeServer(", repr(address(server)), ")")
+
 # The servers that are open. When Julia ends, `close_all` closes them.
 const OPEN_SERVERS = Set{RuntimeServer}()
 const OPEN_LOCK = ReentrantLock()
@@ -290,7 +292,7 @@ figure of its own. `close` on the returned server also closes these windows.
 """
 function serve(workspace; port::Integer=0)::RuntimeServer
     windows = DataBrowserPlots.plot_windows(workspace)
-    repls = REPLs()
+    repls = REPLs(terminal_outputs(workspace))
     token = new_token()
     check(request, origin) = allowed(request.target, something(origin, ""), token)
     websocket = HTTP.WebSockets.listen!("127.0.0.1", port; check_origin=check) do socket

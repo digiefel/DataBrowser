@@ -1,8 +1,6 @@
 using Test
 using TerminalServer
 using TerminalServer: Output, BLOCK, remove!
-import HTTP, MsgPack
-using LibGhostty: restore, text
 
 @testset "output on disk" begin
     mktempdir() do folder
@@ -27,37 +25,7 @@ using LibGhostty: restore, text
     end
 end
 
-# A page of the test: it numbers its messages and collects the answers by number.
-struct Page
-    socket::HTTP.WebSockets.WebSocket
-    answers::Channel{Tuple{UInt32,Any}}
-end
-function Page(address::String)
-    socket = HTTP.WebSockets.open(address)
-    answers = Channel{Tuple{UInt32,Any}}(Inf)
-    errormonitor(@async try
-        parts = Dict{UInt32,Vector{UInt8}}()
-        for part in socket
-            id = ltoh(reinterpret(UInt32, part[1:4])[1])
-            append!(get!(Vector{UInt8}, parts, id), view(part, 6:length(part)))
-            part[5] == 1 && put!(answers, (id, MsgPack.unpack(pop!(parts, id))))
-        end
-    catch
-    end)
-    return Page(socket, answers)
-end
-send(page::Page, message) = HTTP.WebSockets.send(page.socket, MsgPack.pack(message))
-# The next answer for `id`, dropping answers for other numbers.
-function next(page::Page, id; timeout=10)
-    stop = time() + timeout
-    while time() < stop
-        isready(page.answers) || (sleep(0.01); continue)
-        (number, answer) = take!(page.answers)
-        number == id && return answer
-    end
-    error("no answer for $id")
-end
-ask(page::Page, id, message) = (send(page, merge(message, Dict("id" => id))); next(page, id))
+include("page.jl")
 
 # What the test types into a shell, and what the shell then prints. Windows runs cmd.exe on a pseudo
 # console; macOS and Linux run sh on a PTY.
@@ -119,7 +87,7 @@ shows_size(text) = Sys.iswindows() ? occursin(Regex("Lines:" * GAP * "33"), text
         send(page, Dict("op" => "write", "address" => "terminal/b/input", "value" => SIZE))
         found = false
         for _ in 1:200
-            found = shows_size(String(ask(page, 7, Dict("op" => "read", "address" => "terminal/b/output", "part" => Dict("range" => [0, 100000])))["bytes"]))
+            found = shows_size(output_text(page, "b", 7))
             found && break
             sleep(0.05)
         end
@@ -137,12 +105,6 @@ shows_size(text) = Sys.iswindows() ? occursin(Regex("Lines:" * GAP * "33"), text
         @test !isfile(joinpath(folder, "server.address"))
     end
 end
-
-# The text of the output of terminal `id` so far.
-output_text(page, id, number) = String(ask(page, number, Dict("op" => "read", "address" => "terminal/$id/output", "part" => Dict("range" => [0, 1000000])))["bytes"])
-
-# The text of the screen of terminal `id`, from the snapshot that the server sends.
-screen_text(page, id, number) = text(restore(ask(page, number, Dict("op" => "read", "address" => "terminal/$id/screen"))["bytes"]))
 
 @testset "a terminal starts again in its last folder" begin
     mktempdir() do folder
