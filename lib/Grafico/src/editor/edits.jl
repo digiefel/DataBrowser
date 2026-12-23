@@ -341,11 +341,19 @@ function _edited_graphic(editor::FigureEditor, plot, kind::String, cmd::Dict{Str
     elseif kind == "set_mark"
         return Grafico.set_line(plot, Int(cmd["id"]), value("code"))
     elseif kind == "move_mark"
-        coord(v) = v === nothing ? nothing : Float64(v)
         relative = get(cmd, "relative", nothing)
         unit = relative === nothing ? nothing : relative ? :relative : :data
         id = Int(cmd["id"])
-        moved = Grafico.move_mark(plot.lines[id].layers.layer, Symbol(cmd["handle"]), coord(cmd["x"]), coord(cmd["y"]); unit)
+        mark = plot.lines[id].layers.layer
+        handle = only(h for h in Grafico.mark_handles(mark) if string(h.name) == cmd["handle"])
+        axis = find_axis(editor, _primary_axis_id(editor.figure))
+        x, y = map((:x, :y), (1, 2)) do name, dim
+            value, old = cmd[string(name)], handle[name]
+            value === nothing && return nothing
+            is_part = relative === nothing ? old !== nothing && old[2] === :relative : relative
+            return is_part ? round(Float64(value); digits = 4) : round_to_pixel(axis, dim, value)
+        end
+        moved = Grafico.move_mark(mark, handle.name, x, y; unit)
         return Grafico.set_line(plot, id, moved)
     elseif kind == "add_inset"
         settings = (; bbox = floats(cmd["bbox"]), xlimits = floats(get(cmd, "xlimits", nothing)), ylimits = floats(get(cmd, "ylimits", nothing)))

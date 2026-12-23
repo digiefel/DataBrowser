@@ -190,6 +190,25 @@ end
     @test isempty(shown_state(fig)["marks"])
 end
 
+@testset "A shape moves to its place on an axis with large numbers, and its code has few digits elsewhere" begin
+    for (offset, scale, value, expected) in ((0, identity, 2.123456789, 2.123), (1.0e7, identity, 1.0e7 + 2.123456789, 1.0e7 + 2.123), (0, log10, 2.123456789, 2.123))
+        of_plot = Figure(@plot data((; x = offset .+ (1:5), y = 1:5)) * mapping(:x, :y) begin
+            visual(Lines)
+            Axes(x = (; scale))
+        end)
+        plain = Figure()
+        lines!(Axis(plain[1, 1]; xscale = scale), offset .+ (1:5), 1:5)
+        for (fig, code) in (of_plot => "T($(offset + 1), 2) * visual(RectMark; w = 1, h = 1)", plain => "text!(ax, $(offset + 1), 2; text = \"a\")")
+            Makie.update_state_before_display!(fig)
+            run_edit(fig, "add_mark"; code, axis_id = id(only(axes_of(fig))))
+            run_edit(fig, "move_mark"; id = only(shown_state(fig)["marks"])["id"], handle = "place", x = value, y = nothing)
+            mark = only(shown_state(fig)["marks"])
+            @test only(mark["handles"])["x"][1] ≈ expected atol = 0.002 rtol = 0
+            @test occursin(offset == 0 ? r"2\.12\d{0,3}[,)]" : r"1\.00000021\d{0,3}e7|10000002\.1\d{0,3}", mark["code"])
+        end
+    end
+end
+
 @testset "The user selects a point and a rectangle" begin
     fig = Figure(@plot data((; x = 1:3, y = 1:3)) * mapping(:x, :y) begin
         visual(Lines)

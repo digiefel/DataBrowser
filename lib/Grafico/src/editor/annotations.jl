@@ -40,6 +40,17 @@ function _annotation_handles(code::Expr)
     return length(_numbers(code)) == count ? handles : []
 end
 
+# The place `value` on the axis along `dim`, 1 for x and 2 for y, with as many digits as a tenth of a pixel needs. On an axis from
+# 10,000,000 to 10,000,005 these are more digits than on one from 0 to 5.
+function round_to_pixel(axis, dim, value)
+    scale = (axis.xscale, axis.yscale)[dim][]
+    limits, pixels = axis.finallimits[], widths(Makie.viewport(axis.scene)[])[dim]
+    low, high = scale(minimum(limits)[dim]), scale(maximum(limits)[dim])
+    next = Makie.inverse_transform(scale)(scale(value) + (high - low) / max(pixels, 1))
+    step = abs(next - value)
+    return isfinite(step) && step > 0 ? round(Float64(value); digits = 1 + ceil(Int, -log10(step))) : Float64(value)
+end
+
 # Draw a line in its axis. The axis keeps its limits, which a new plot otherwise resets.
 function _draw_annotation(axis, code)
     example = "An annotation is a line that draws one plot, such as `text!(ax, 1, 2; text = \"Note\")`."
@@ -92,10 +103,10 @@ function _edit_annotations!(editor, kind::String, cmd)
         code = copy(annotation.code)
         numbers = _numbers(code)
         _, x, y = only(filter(h -> h[1] == cmd["handle"], _annotation_handles(code)))
-        for (place, value) in ((x, cmd["x"]), (y, cmd["y"]))
+        for (dim, place, value) in ((1, x, cmd["x"]), (2, y, cmd["y"]))
             (isnothing(place) || isnothing(value)) && continue
             call, i = numbers[place]
-            call.args[i] = round(Float64(value); sigdigits = 6)
+            call.args[i] = round_to_pixel(annotation.axis, dim, value)
         end
         _redraw_annotation!(annotation, code)
     elseif kind == "set_layer_visible"
