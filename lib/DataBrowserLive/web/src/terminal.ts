@@ -78,6 +78,8 @@ export default renderer('terminal', async (el, rt, view) => {
     typeEarly()
   }
   const typeEarly = () => {
+    // A shell that the user starts later does not get what was typed for the one that ended.
+    if (state === 'exited' || state === 'ended') early.length = 0
     if (state === 'running' && emulator) for (const text of early.splice(0)) send(text())
   }
   input.addEventListener('keydown', event => {
