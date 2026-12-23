@@ -57,6 +57,8 @@ struct Window <: Record
     resizes::Bool
     # The request to Wayland to tell when the next frame is due, or null: see `wayland.jl`.
     next_frame::Ptr{Cvoid}
+    # How many pictures it has shown.
+    pictures::Int
 end
 
 function note!(window::At{Window}, event::Event)
@@ -116,7 +118,7 @@ function open_window!(app::At{App}, width::Int, height::Int, title::Address, vis
     address(window) == 0 && fault()
     store!(address(window.region), Region())
     hovered = (@glfw app.glfw.glfwGetWindowAttrib(handle::Handle, HOVERED::Cint)::Cint) == Cint(1)
-    store!(address(window), Window(app, handle, screen, At{Figure}(0), Region(), Items{Event}(window.region), window_scale(app, handle), true, false, false, hovered, false, false, C_NULL))
+    store!(address(window), Window(app, handle, screen, At{Figure}(0), Region(), Items{Event}(window.region), window_scale(app, handle), true, false, false, hovered, false, false, C_NULL, 0))
     lock!(app.frames)
     push!(app.windows, address(window))
     unlock!(app.frames)
@@ -216,14 +218,22 @@ end
 
 # ## Drawing in a window
 
+"The time in seconds since the start of GLFW. Any thread can ask."
+now(app::At{App}) = @glfw app.glfw.glfwGetTime()::Cdouble
+
 "Whether the window doesn't show its figure as the core knows it."
 function needs_frame(window::At{Window})
     figure, screen = window.figure, window.screen
     address(figure) == 0 && return false
     (figure.failed || (figure.drawn && !window.uncovered)) && return false
+    ## Wayland tells when the next picture of a transition is due.
+    window.next_frame != C_NULL && plays(window) && return false
     ## A window that the user put aside has no size.
     return min(screen.width, screen.height) > 0
 end
+
+# Whether a transition plays in the window.
+plays(window::At{Window}) = address(window.figure) != 0 && !window.figure.failed && is_playing(window.figure.core)
 
 "Draw the figure of a window if it changed. Returns false if the window has to try again, because it gives no texture to draw on now."
 function draw_window!(window::At{Window})
@@ -234,9 +244,13 @@ function draw_window!(window::At{Window})
     ## The program has told nothing about the figure so far.
     if !isempty(figure.core.states)
         expect_frame!(window)
-        run!(figure, screen, ViewerCore.draw!(figure.core, screen.width, screen.height, Float32(window.scale)).items)
-        figure.drawn, window.uncovered = true, false
-        figure.failed && tell_program(window.app)
+        played = is_playing(figure.core)
+        run!(figure, screen, draw_now!(figure.core, now(window.app), screen.width, screen.height, Float32(window.scale)).items)
+        ## While a transition plays, the next picture is another one.
+        figure.drawn, window.uncovered = !is_playing(figure.core), false
+        window.pictures += 1
+        ## The program may wait until the window shows the figure.
+        (figure.failed || played && figure.drawn) && tell_program(window.app)
     end
     unlock_for!(figure)
     return true
@@ -365,28 +379,83 @@ viewer_on_wheel(handle::Handle, x::Cdouble, y::Cdouble) = the_app().reads_scroll
 note!(handle::Handle, event::Event) = (window = window_of(handle); exists(window) && note!(window, event); nothing)
 
 # On macOS, the program follows the refreshes of the screen with this function, a callback of Core Video, because only the program's main thread
-# gets the user's input, and only when it asks. While a window rests, the program needs to ask only if macOS has counted new input. macOS counts
-# the input for all programs, so typing elsewhere wakes this one too, which then finds nothing.
+# gets the user's input, and only when it asks. While a window rests, the program needs to ask only if macOS has counted new input that can be
+# for the window. macOS counts the input for all programs together:
+#
+#     new input is counted ──▶ the window has the keyboard ────────────────────────────────┐
+#                          ──▶ the pointer is over the window, or was at the last input ───┼──▶ wake the program
+#                          ──▶ Shift, Cmd or another such key, as Cmd+Tab ends with one ───┘
+#                          ──▶ anything else is for another program
 struct InputWatch <: Record
-    # `send(signal)` wakes the program, and `count(0, all)` is `CGEventSourceCounterForEventType` of macOS.
+    # `send(signal)` wakes the program.
     send::Ptr{Cvoid}
     signal::Ptr{Cvoid}
+    # Functions of macOS: `CGEventSourceCounterForEventType`, `CGEventCreate`, `CGEventGetLocation` and `CFRelease`.
     count::Ptr{Cvoid}
+    event::Ptr{Cvoid}
+    pointer::Ptr{Cvoid}
+    release::Ptr{Cvoid}
     # The refreshes in a second, and 1 if the window rests. The program writes these.
     rate::UInt32
     rests::UInt32
-    # What macOS had counted at the last refresh, and the refreshes since the program was last woken and since the last input.
+    # Where the window is on the screen, in points, and 1 if it has the keyboard. `viewer_place_of` writes these.
+    left::Float64
+    top::Float64
+    right::Float64
+    bottom::Float64
+    is_focused::UInt32
+    # 1 if the pointer was over the window at the last input.
+    is_over::UInt32
+    # What macOS had counted at the last refresh, and the refreshes since the program was last woken and since the last input for the window.
     counted::UInt32
+    counted_modifiers::UInt32
     looks::UInt32
     quiet::UInt32
 end
+struct ScreenPoint
+    x::Float64
+    y::Float64
+end
 # For how many refreshes after an input the program asks, because macOS can count an input before the program can have it.
 const ASKS_AFTER_INPUT = UInt32(4)
-function viewer_on_refresh(link::Ptr{Cvoid}, now::Ptr{Cvoid}, shown::Ptr{Cvoid}, flags::UInt64, answer::Ptr{UInt64}, place::Address)
-    watch, session, every_kind = At{InputWatch}(place), Int32(0), typemax(UInt32)
-    counted = ccall(there(watch.count), UInt32, (Int32, UInt32), session, every_kind)
-    watch.quiet = counted == watch.counted ? watch.quiet + UInt32(1) : UInt32(0)
+# macOS lets the user resize a window from a few points outside of it.
+const EDGE = 8.0
+const EVERY_KIND, MODIFIER_KEYS = typemax(UInt32), UInt32(12)
+"Write where the window is, for `viewer_on_refresh`. Another thread reads it meanwhile: at worst, one input wakes the program too often or a second late."
+function viewer_place_of(address::Address, place::Address)
+    watch, window = At{InputWatch}(place), At{Window}(address)
+    app, handle = window.app, window.handle
+    corner = two((x, y) -> (@glfw app.glfw.glfwGetWindowPos(handle::Handle, x::Ptr{Cint}, y::Ptr{Cint})::Cvoid), app.own, Cint)
+    size, title = window_size(app, handle), title_height(app, handle)
+    watch.left, watch.top = Float64(corner[1]) - EDGE, Float64(corner[2]) - title - EDGE
+    watch.right, watch.bottom = Float64(corner[1]) + Float64(size[1]) + EDGE, Float64(corner[2]) + Float64(size[2]) + EDGE
+    watch.is_focused = ((@glfw app.glfw.glfwGetWindowAttrib(handle::Handle, HAS_KEYBOARD::Cint)::Cint) == Cint(1)) % UInt32
+    return nothing
+end
+# Only macOS uses the place of the pointer here, and it counts from the top left corner of the main screen, as GLFW does.
+function is_over_window(watch::At{InputWatch})
+    event = ccall(there(watch.event), Address, (Ptr{Cvoid},), C_NULL)
+    ## Without an event, macOS doesn't tell where the pointer is.
+    event == 0 && return true
+    at = ccall(there(watch.pointer), ScreenPoint, (Address,), event)
+    ccall(there(watch.release), Cvoid, (Address,), event)
+    return watch.left <= at.x && at.x <= watch.right && watch.top <= at.y && at.y <= watch.bottom
+end
+function is_for_window!(watch::At{InputWatch})
+    session = Int32(0)
+    counted = ccall(there(watch.count), UInt32, (Int32, UInt32), session, EVERY_KIND)
+    counted == watch.counted && return false
     watch.counted = counted
+    modifiers = ccall(there(watch.count), UInt32, (Int32, UInt32), session, MODIFIER_KEYS)
+    has_modifier, was_over = modifiers != watch.counted_modifiers, watch.is_over != 0
+    watch.counted_modifiers = modifiers
+    is_over = is_over_window(watch)
+    watch.is_over = is_over % UInt32
+    return watch.is_focused != 0 || is_over || was_over || has_modifier
+end
+function viewer_on_refresh(link::Ptr{Cvoid}, now::Ptr{Cvoid}, shown::Ptr{Cvoid}, flags::UInt64, answer::Ptr{UInt64}, place::Address)
+    watch = At{InputWatch}(place)
+    watch.quiet = is_for_window!(watch) ? UInt32(0) : watch.quiet + UInt32(1)
     watch.looks += UInt32(1)
     ## Once a second in any case, for what isn't input, such as a new size that another program gives the window.
     asks = watch.rests == 0 || watch.quiet < ASKS_AFTER_INPUT || watch.looks >= watch.rate
