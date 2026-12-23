@@ -18,8 +18,7 @@ part of a client that draws one kind of view.
                                     databrowser.toml
 ```
 
-The examples of this page continue the script `examples/live.jl` of the repository, which opens a
-workspace on a folder of CSV files:
+The examples of this page use a workspace on `measurements`, a folder of CSV files:
 
 ```julia
 using DataBrowser                       # the project, the workspace and the browser
@@ -28,7 +27,7 @@ using DataBrowserPlots: MakieView, GraficoView
 using CSV
 using DataFrames: DataFrame
 
-project = define_project("Live"; sources=["test/fixtures/TASE"], config=ProjectConfig(save=false))
+project = define_project("Measurements"; sources=["measurements"])
 register_item!(project, :iv;
     detect=file -> endswith(file.filename, ".csv"),
     read=file -> DataFrame(CSV.File(file.filepath)),
@@ -334,12 +333,12 @@ columns:
 
 ```julia
 table = visualize!(workspace, TableView(); items="view/tree/selection", id="table")
-select!(table, [view(workspace["TASE/a.csv"], 3:5, :)])
+select!(table, [view(workspace["measurements/a.csv"], 3:5, :)])
 ```
 
 ```text
-    "view/table/selection"               Selection   members: ["view/table/selection/TASE/a.csv"]
-    "view/table/selection/TASE/a.csv"    SubItem     data: view(data(workspace["TASE/a.csv"]), 3:5, :)
+    "view/table/selection"               Selection   members: ["view/table/selection/measurements/a.csv"]
+    "view/table/selection/measurements/a.csv"    SubItem     data: view(data(workspace["measurements/a.csv"]), 3:5, :)
 ```
 
 A view that takes `selection(table)` shows the subitems. A `TableView` shows their data, which is the
@@ -361,8 +360,8 @@ item, is a change of the item, so the address `item/{item}` gets a new revision 
 reads again:
 
 ```julia
-read(workspace, "item/TASE%2Fa.csv/subitems").subitems
-# [(id = "view/table/selection/TASE/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
+read(workspace, "item/measurements%2Fa.csv/subitems").subitems
+# [(id = "view/table/selection/measurements/a.csv", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
 ```
 
 A client writes what a person selects to the output of the view. A tree or a metadata table writes the
@@ -371,8 +370,8 @@ of the data. An index is a list of positions, `":"` for all of them, or a value 
 type under `type`, such as `Dict("type" => "Grafico.Within", "x" => "V", "from" => 0.2, "to" => 0.5)`:
 
 ```julia
-write!(workspace, "view/tree/selection", ["TASE/a.csv", "TASE/b.csv"])
-write!(workspace, "view/table/selection", Dict("TASE/a.csv" => [[3, 4, 5], ":"]))
+write!(workspace, "view/tree/selection", ["measurements/a.csv", "measurements/b.csv"])
+write!(workspace, "view/table/selection", Dict("measurements/a.csv" => [[3, 4, 5], ":"]))
 ```
 
 A read of the output gives the selection in the same form, whether a client or a script made it.
@@ -717,8 +716,9 @@ REPL. The command `repl.new` (Alt+R) opens one in a new window, and closing its 
 it. What the code prints shows in the REPL, and Ctrl+C stops code that waits, such as `sleep`. The
 REPL ends with the Julia process, and `exit()` ends that process.
 
-The whole example runs with:
+The script `examples/transistors/transistors.jl` of the repository opens a tree, two plots and a
+table of metadata on measured data:
 
 ```bash
-julia --project=examples --threads=auto examples/live.jl
+julia --project=examples --threads=auto examples/transistors/transistors.jl
 ```

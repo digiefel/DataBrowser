@@ -13,7 +13,7 @@ From then on, git runs `scripts/build.sh` after each checkout, commit, pull and 
 worktrees. The script installs the packages and builds what changed, so the checkout is ready to run:
 
 ```bash
-julia --project=examples --threads=auto examples/live.jl
+julia --project=examples --threads=auto examples/transistors/transistors.jl
 ```
 
 ## What is in the repository
