@@ -17,6 +17,8 @@
 #                                                         ignores, and the packages that it lists
 #     lib/WgpuMakie/crates                           native viewer, in crates/target/release
 #     lib/WgpuMakie/crates and web                   web viewer, in lib/WgpuMakie/web/module
+#     lib/WgpuMakie/gen/core, src/viewer             native viewer written in Julia, in
+#     and src/host                                        lib/WgpuMakie/native
 #     lib/DataBrowserLive, without web                    desktop app, in lib/DataBrowserLive/build
 #     lib/DataBrowserLive/web, and the web viewer         its page, in lib/DataBrowserLive/build/page
 #
@@ -62,6 +64,11 @@ wgpu=lib/WgpuMakie live=lib/DataBrowserLive
 build $wgpu/crates/target/release/$library \
     "cargo build --release --manifest-path $wgpu/crates/Cargo.toml -p wgpu-makie-library" $wgpu/crates
 build $wgpu/web/module "sh $wgpu/web/build.sh" $wgpu/crates $wgpu/web
+# The viewer written in Julia, for `WgpuMakie.activate!(viewer = :julia)`.
+[ "$(uname)" = Darwin ] && library=wgpu_makie_desktop.dylib || library=wgpu_makie_desktop.so
+build $wgpu/native/$library "julia --startup-file=no --project=$wgpu/gen/core -e '$install' &&
+    julia --startup-file=no --project=$wgpu/gen/core $wgpu/gen/core/build.jl library" \
+    $wgpu/gen/core $wgpu/src/viewer $wgpu/src/host
 # The new app replaces the old one only when it is complete, and keeps its page.
 # macOS keeps the GPU programs that WebKit compiles, which takes seconds, in a folder named after the
 # identifier in the signature of the app. The same identifier for each build keeps them.

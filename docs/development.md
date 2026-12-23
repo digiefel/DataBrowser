@@ -61,11 +61,15 @@ pkg> resolve
 
 ## Change the code
 
-Revise loads changes of Julia code into a running session. Three parts are written in other languages or
+Revise loads changes of Julia code into a running session. Four parts are written in other languages or
 compiled ahead of time, so `scripts/build.sh` builds them:
 
 ```text
  you change                           the script builds           to see the change
+┌──────────────────────────────┐     ┌──────────────────┐     ┌────────────────────────────┐
+│ src/viewer, src/host and     │────▶│ native viewer    │────▶│ restart Julia              │
+│ gen/core of lib/WgpuMakie    │     │ written in Julia │     │                            │
+└──────────────────────────────┘     └──────────────────┘     └────────────────────────────┘
 ┌──────────────────────────────┐     ┌──────────────────┐     ┌────────────────────────────┐
 │ lib/WgpuMakie/crates         │──┬─▶│ native viewer    │────▶│ restart Julia              │
 │                              │  │  └──────────────────┘     └────────────────────────────┘
@@ -94,7 +98,7 @@ The builds need these tools:
 | Rust, from [rustup.rs](https://rustup.rs) | the native viewer |
 | `rustup target add wasm32-unknown-unknown`, and `cargo install wasm-bindgen-cli --version <the version of wasm-bindgen in lib/WgpuMakie/crates/Cargo.lock>` | the web viewer |
 | Node.js with npm | the page |
-| Julia 1.13 | the desktop app |
+| Julia 1.13 | the desktop app, and the native viewer written in Julia |
 
 If a build fails, the script says so. Julia then loads the last build of that part in this checkout, or
 the released one if there is none, and either can be older than the code next to it.

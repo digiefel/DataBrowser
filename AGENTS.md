@@ -169,7 +169,7 @@ sh scripts/build.sh
 
 **Uncommitted edits need a build.** Git runs `scripts/build.sh` after each checkout and commit, if the
 clone has `git config core.hooksPath .githooks`. Run it yourself before you try uncommitted changes to
-the Rust code of WgpuMakie or to DataBrowserLive, or if the clone lacks that setting. Otherwise
+the Rust code or the Julia viewer of WgpuMakie, or to DataBrowserLive, or if the clone lacks that setting. Otherwise
 DataBrowser loads the older build without a warning.
 
 **Open a pull request for WgpuMakie or Grafico only in its own repository.** Edit the package in `lib`
