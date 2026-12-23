@@ -1,0 +1,22 @@
+relays Tuple{SubString{String}, Int64, SubString{String}, Tuple{Int64, Int64}}[("B", 1892, "/dev/pts/1", (30, 100)), ("C", 1894, "/dev/pts/2", (30, 100))]
+KEYS B 1+1\r
+KEYS C 2+3\r
+KEYS B displaysi\t(stdout)\r
+KEYS B x = readline()\r
+KEYS B typed text\r
+KEYS B reverse(x)\r
+KEYS B child()\r
+KEYS C 6*7\r
+KEYS B bob\r
+child exit 0
+KEYS B \"after child\"\r
+KEYS B menu()\r
+KEYS B \e[B
+KEYS B \r
+SIZE B 40 90
+B size in Julia (40, 90)
+KEYS B sleep(60)\r
+KEYS B \x03
+interrupt from B
+KEYS B \"after interrupt\"\r
+DO loop

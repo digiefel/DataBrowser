@@ -5,11 +5,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-latest, windows-2022]
+        runner: [windows-latest, windows-2022, macos-latest]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with: {version: "1.13"}
-      - run: julia --startup-file=no -t4 driver.jl handles.jl
+      - if: runner.os == 'Windows'
+        run: julia --startup-file=no -t4 driver.jl host2.jl
+      - if: runner.os != 'Windows'
+        run: python3 driver_unix.py
