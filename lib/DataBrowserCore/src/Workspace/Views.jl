@@ -1835,6 +1835,9 @@ function compute_output(workspace::Workspace, x::AbstractString, given::NamedTup
     catalog, value = workspace.catalog, Computation(view_output, OutputOf(x, view))
     while true
         c = onbookkeeper(workspace) do
+            ## The view can leave the workspace during the read. `keep_output!` forgets the outputs of such a
+            ## view, so two reads of it would forget each other's computation and ask again without end.
+            @lock views.lock haskey(views.views, x) || error("The workspace has no view '$x'")
             c = intern_evaluated!(workspace, value)
             keep_output!(workspace, String(x), c)
             ## An output computed before follows the latest revision of its address: when that
