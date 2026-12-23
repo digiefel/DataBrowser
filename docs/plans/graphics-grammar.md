@@ -228,14 +228,14 @@ spec = @plot data(df) * mapping(:time, :signal) begin
     mapping(:time, :signal, :angle) * visual((x, y, θ) -> T(x, y) * R(θ) * Segment((0, 0), (14px, 0)))
 end
 
-figure(spec + T(0.6, 0.55) * U(0.35) * zoomed)                    # over the whole figure
+Figure(spec + T(0.6, 0.55) * U(0.35) * zoomed)                    # over the whole figure
 ```
 
 | Where the code writes the mark | What its numbers are | Drawn |
 |---|---|---|
 | a line of `@plot` | values on the axes, `rel` or `px` | once |
 | `mapping(…) * visual(f)` | values on the axes, `rel` or `px` | once for each row |
-| `figure(plot + mark)` | 0 to 1 of the figure | once |
+| `Figure(plot + mark)` | 0 to 1 of the figure | once |
 
 `scalebar` stands for a mark built from shapes, such as
 `Segment((0, 0), (1, 0)) + T(0.5, 0) * T(0, 4px) * TextMark("1 s")`.

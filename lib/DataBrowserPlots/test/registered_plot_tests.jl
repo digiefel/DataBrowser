@@ -52,7 +52,7 @@ DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestOther}) =
 DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestThird}) =
     [ItemPlot("Both", shared_setup, shared_draw), ItemPlot("Traces", shared_setup, (data, metadata, figure) -> 1)]
 
-export @plot, Axis, DataBrowserCore, Figure, FixedItems, Grafico, Graphic, Lines, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, figure, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
+export @plot, Axis, DataBrowserCore, Figure, FixedItems, Grafico, Graphic, Lines, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
 
 end
 

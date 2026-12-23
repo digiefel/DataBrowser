@@ -125,8 +125,8 @@ no tree, but in the list at the address `inbox`; one whose read failed shows in 
 and in the tree when its state `failed` is `"show"` or `"only"`. Two view types show a Makie figure of their items:
 
 ```text
-MakieView    items ──▶ a plot that the project gives ─────────────────▶ Makie figure
-GraficoView  items ──▶ a plot made by @plot ──▶ Grafico.figure ──▶ Makie figure
+MakieView    items ──▶ a plot that the project gives ──▶ Figure ──▶ Makie figure
+GraficoView  items ──▶ a plot made by @plot ───────────▶ Figure ──▶ Makie figure
 ```
 
 A `MakieView` shows a plot that the project gives for the type of the items, and a `GraficoView`

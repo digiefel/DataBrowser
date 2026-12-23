@@ -112,7 +112,7 @@ end
     plot = @plot data(rows) * mapping(:gap, :R) begin
         apply([:gap, :R] => contacts) * visual(Lines)
     end
-    curve = only(p for p in axis(figure(plot)).scene.plots if p isa Lines)[1][]
+    curve = only(p for p in axis(Figure(plot)).scene.plots if p isa Lines)[1][]
     @test first(curve) ≈ Point2f(5, 1100)
 end
 

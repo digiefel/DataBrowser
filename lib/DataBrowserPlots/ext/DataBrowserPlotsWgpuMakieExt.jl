@@ -36,7 +36,7 @@ using DataBrowserCore: subscribe, views, write!
 using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserCore.Workspace: CODE_CHANGED, current_view, items, label, revision, shows!
 using DataBrowserPlots: ItemPlot, MakieView, GraficoView, faithful_code, fitting, item_error, unused_plot_file
-using DataBrowserPlots.Grafico: graphic
+using DataBrowserPlots.Grafico: Graphic, editor, graphic
 using WgpuMakie: Makie
 
 # The place of `axis` in the grid of its figure, the key of the state `limits` of a view:
@@ -403,10 +403,11 @@ function resize_figure!(window::PlotWindow)
 end
 
 # Show `figure` in the window: WgpuMakie gives the messages that draw it, which the window keeps for
-# the client.
+# the client. The figure of an `ItemPlot` gets a plot editor here; that of a plot made by `@plot` has one already.
 function display!(windows::PlotWindows, window::PlotWindow, figure)::WgpuMakie.Screen
     start = window.start
     window.shown = window.size
+    @lock WgpuMakie.FIGURE_LOCK editor(figure)
     return WgpuMakie.display_in_client(figure; size=window.shown) do bytes
         ## A figure that was replaced sends nothing more.
         added = @lock windows.lock window.start == start && !(@atomic window.closed) && (push!(window.messages, bytes); true)
@@ -446,8 +447,8 @@ end
 
 # An edit in the plot editor draws a new plot in the figure, and the view keeps its code in the file
 # of its state `file`, so that a new figure, such as for other items, draws it too. A view without a
-# file, such as one that a script gave a plot, gets a new file at its first edit. Only the figure of
-# a plot made by `@plot` has an editor.
+# file, such as one that a script gave a plot, gets a new file at its first edit. The edits of
+# an `ItemPlot` last as long as its figure.
 function attach_editor!(workspace, window::PlotWindow, screen::WgpuMakie.Screen, found)
     view = window.view
     source = graphic(found.figure)
@@ -460,6 +461,8 @@ function attach_editor!(workspace, window::PlotWindow, screen::WgpuMakie.Screen,
     source === nothing && return
     files = found.files
     Makie.on(source) do plot
+        ## Between two steps of the editor's timeline, the figure can show a plot that is no `Graphic`.
+        plot isa Graphic || return
         code = faithful_code(plot)
         if code === nothing
             ## A file would give another plot to a second window or after a reopen, so the

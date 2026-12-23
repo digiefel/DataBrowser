@@ -19,13 +19,13 @@ end
     plot = @plot data(paired) * mapping(:V, :I; color=binned(:Chip), linestyle=binned(:Site)) begin
         visual(Lines)
     end
-    @test sections(figure(plot)) == [("Chip, Site", ["72b, L", "719a, R"])]
+    @test sections(Figure(plot)) == [("Chip, Site", ["72b, L", "719a, R"])]
 
     crossed = lines([("72b", "L", 1.0), ("72b", "R", 1.5), ("719a", "L", 2.0), ("719a", "R", 3.0)])
     plot = @plot data(crossed) * mapping(:V, :I; color=binned(:Chip), linestyle=binned(:Site)) begin
         visual(Lines)
     end
-    @test sections(figure(plot)) == [("Chip", ["72b", "719a"]), ("Site", ["L", "R"])]
+    @test sections(Figure(plot)) == [("Chip", ["72b", "719a"]), ("Site", ["L", "R"])]
 end
 
 @testitem "Theme(Legend = (; merge = ...)) puts roles in one section, with one entry per drawn combination" setup=[LegendTests] begin
@@ -34,19 +34,19 @@ end
         visual(Lines)
         Theme(Legend = (; merge = true))
     end
-    @test sections(figure(plot)) == [("Chip, Site", ["72b, L", "72b, R", "719a, L", "719a, R"])]
+    @test sections(Figure(plot)) == [("Chip, Site", ["72b, L", "72b, R", "719a, L", "719a, R"])]
     plot = @plot data(crossed) * mapping(:V, :I; color=binned(:Chip), linestyle=binned(:Site)) begin
         visual(Lines)
         Theme(Legend = (; merge = (:color, :linestyle), position = :bottom))
         Scales(color = (; labels = "$(:Chip) at $(:Site)"))
     end
-    @test sections(figure(plot))[1][2][1] == "72b at L"
+    @test sections(Figure(plot))[1][2][1] == "72b at L"
     paired = lines([("72b", "L", 1.0), ("719a", "R", 3.0)])
     plot = @plot data(paired) * mapping(:V, :I; color=binned(:Chip), linestyle=binned(:Site)) begin
         visual(Lines)
         Theme(Legend = (; merge = false))
     end
-    @test sections(figure(plot)) == [("Chip", ["72b", "719a"]), ("Site", ["L", "R"])]
+    @test sections(Figure(plot)) == [("Chip", ["72b", "719a"]), ("Site", ["L", "R"])]
 end
 
 @testitem "roles that each piece cannot show share entries: markers of Scatter, line styles of Lines" setup=[LegendTests] begin
@@ -56,7 +56,7 @@ end
         visual(Lines)
         Theme(Legend = (; merge = (:marker, :linestyle)))
     end
-    @test sections(figure(plot)) == [("Sign", ["V < 0", "V > 0"])]
+    @test sections(Figure(plot)) == [("Sign", ["V < 0", "V > 0"])]
 end
 
 @testitem "a legend text reads a value that no role maps, when the entry determines it" setup=[LegendTests] begin
@@ -66,10 +66,10 @@ end
         Scales(color = (; labels = "$(:Chip) on $(:Wafer)"))
         Theme(Legend = (; position = :bottom))
     end
-    @test sections(figure(plot)) == [("Chip", ["72b on W1", "719a on W2"])]
+    @test sections(Figure(plot)) == [("Chip", ["72b on W1", "719a on W2"])]
 
     # Both chips are on one wafer, so the wafer's entry has two chips.
-    @test_throws ErrorException figure(@plot data([(r..., Wafer="W1") for r in rows]) * mapping(:V, :I; linestyle=binned(:Wafer)) begin
+    @test_throws ErrorException Figure(@plot data([(r..., Wafer="W1") for r in rows]) * mapping(:V, :I; linestyle=binned(:Wafer)) begin
         visual(Lines)
         Scales(linestyle = (; labels = "$(:Chip)"))
     end)
