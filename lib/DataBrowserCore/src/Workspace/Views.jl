@@ -2579,15 +2579,17 @@ function named(name::AbstractString)
     return foldl(getglobal, path[2:end]; init=loaded[findfirst(m -> nameof(m) == path[1], loaded)])
 end
 
-# The value that `stored` wrote as `kept`: `StructUtils.make` builds each table that has a `type`
-# from its fields, which are rebuilt first.
+# The value that `stored` wrote as `kept`: `StructUtils.make` builds each table that has the name of a Julia type under
+# `type` from its fields, which are rebuilt first. `qualified` writes such a name with its module, so a `type` without a
+# dot is a field of a dictionary, such as the one of a shape `{"type": "circle", "radius": 2}`.
+# TODO: a dictionary whose own field `type` holds a text with a dot is taken for a table of a Julia type.
 function rebuilt(kept)
     kept isa AbstractVector && return map(rebuilt, kept)
     kept isa AbstractDict || return kept
+    name = get(kept, "type", nothing)
+    name isa AbstractString && '.' in name || return Dict{String,Any}(key => rebuilt(field) for (key, field) in kept)
     fields = Dict{String,Any}(key => rebuilt(field) for (key, field) in kept if key != "type")
-    haskey(kept, "type") || return fields
-    T = named(kept["type"])
-    return StructUtils.make(T, fields, ViewStyle())
+    return StructUtils.make(named(name), fields, ViewStyle())
 end
 
 # The view that `entry` keeps, in the form that `stored(views, x)` gives, with the value of each of
@@ -2612,6 +2614,8 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
         try
             F <: SelectionOutput && return F(saved["id"], String[], saved["start"])
             value = rebuilt(saved)
+            ## `Vector{Any}` does not hold the type `Vector{Mark}` that a list of `Mark` has.
+            F <: Vector && value isa Vector && all(x -> x isa eltype(F), value) && return convert(F, value)
             return value isa F ? value : StructUtils.make(F, saved, ViewStyle())
         catch error
             @warn "The setting '$name' of $whose takes its default: it cannot be read" exception = error
