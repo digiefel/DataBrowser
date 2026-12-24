@@ -79,14 +79,14 @@ function answer_agent(workspace, repls::REPLs, token::String, request)::Tuple{In
     method, place = request.method, parts[2:end]
 
     if isempty(place)
-        method == "GET" && return 200, guide(workspace, repls)
+        method == "GET" && return 200, guide(workspace)
         return 404, "To run code, send it to a REPL: \$DATABROWSER_URL/repl/agent"
     elseif place[1] == "repl" && length(place) == 2
         id = String(place[2])
-        method == "GET" && return window_text(repls, id, something(tryparse(Int, get(options, "lines", "")), 60))
+        method == "GET" && return window_text(id, something(tryparse(Int, get(options, "lines", "")), 60))
         return run_code(repls, id, String(copy(request.body)), seconds)
     elseif place[1] == "repl" && length(place) == 3 && place[3] in ("wait", "stop")
-        repl = @lock REPLS_LOCK get(repls.repls, String(place[2]), nothing)
+        repl = @lock REPLS_LOCK get(HOST_REPLS, String(place[2]), nothing)
         evaluation = repl === nothing ? nothing : repl.evaluation[]
         evaluation === nothing && return 404, "No code of an agent ran in the REPL $(place[2])."
         place[3] == "stop" && !evaluation.ended && repl.relay.interrupt()
@@ -96,10 +96,10 @@ function answer_agent(workspace, repls::REPLs, token::String, request)::Tuple{In
 end
 
 # The guide, with what is true at this moment: the variable of the workspace, and the REPLs that run.
-function guide(workspace, repls::REPLs)::String
+function guide(workspace)::String
     variables = [name for name in names(Main; all=true, imported=true) if isdefined(Main, name) && getglobal(Main, name) === workspace && name !== :ans]
     open = isempty(variables) ? "No variable of `Main` holds the open workspace." : "The variable `$(first(variables))` holds the open workspace."
-    running = @lock REPLS_LOCK [(id, repl.busy[]) for (id, repl) in repls.repls]
+    running = @lock REPLS_LOCK [(id, occupied(repl)) for (id, repl) in HOST_REPLS]
     lines = ["- `$id`: " * (busy ? "runs code" : "waits for code") for (id, busy) in sort!(running)]
     shared_relay() === nothing || pushfirst!(lines, "- `main`: the REPL of the user, which you can read but not use")
     isempty(lines) && push!(lines, "None yet: `agent` starts when you first send it code.")
@@ -115,33 +115,52 @@ once `ended` is true, and `started` is the time when it was sent.
 mutable struct Evaluation
     const code::String
     const started::Float64
-    const printed::IOBuffer
+    const printed::Printed
     result::String
     @atomic ended::Bool
 end
-Evaluation(code::String) = Evaluation(code, time(), IOBuffer(), "", false)
+Evaluation(code::String) = Evaluation(code, time(), Printed(), "", false)
 
-const STARTING = ReentrantLock()
+# Whether `repl` evaluates, or has code of an agent that did not end.
+occupied(repl::HostREPL) = repl.busy[] || (repl.evaluation[] !== nothing && !@atomic(repl.evaluation[].ended))
 
 # Run `code` in the REPL `id`, which starts if it does not run, and give the answer within `seconds`.
 function run_code(repls::REPLs, id::String, code::String, seconds)::Tuple{Int,String}
     isempty(strip(code)) && return 400, "The request holds no code. Send it as the body: --data-binary @- <<'END'"
     id == "main" && return 400, "The REPL `main` belongs to the user. Use the REPL `agent`: it has the same variables."
-    repl = @lock STARTING begin
-        haskey(repls.repls, id) || start!(repls, id, 40, 120)
-        @lock REPLS_LOCK repls.repls[id]
-    end
     evaluation = Evaluation(String(rstrip(code)))
+    repl = running!(repls, id, 40, 120)
     @lock REPLS_LOCK begin
-        if repl.busy[]
+        ending(repl) && return 409, "Not run: the REPL `$id` was closing. Send the code again."
+        if occupied(repl)
             return 409, "Not run: the REPL `$id` still runs other code. " * choices(id) *
                         " Or send the code to another REPL, such as \$DATABROWSER_URL/repl/$(id)2, which has the same variables."
         end
-        repl.busy[] = true
         repl.evaluation[] = evaluation
     end
-    put!(repl.backend.repl_channel, (evaluation, 0))
+    run_at_prompt(repl, evaluation)
     return 200, answer(evaluation, id, seconds)
+end
+
+# Give `evaluation` to the task that evaluates the inputs of `repl`, once the REPL shows its prompt. Right after
+# the REPL started, or after an input of the user, the prompt takes a moment.
+function run_at_prompt(repl::HostREPL, evaluation::Evaluation)
+    errormonitor(Threads.@spawn begin
+        while !(@atomic(evaluation.ended) || shows_prompt(repl.frontend, repl.relay))
+            sleep(0.01)
+        end
+        @atomic(evaluation.ended) || put!(repl.backend.repl_channel, (evaluation, 0))
+    end)
+    return
+end
+
+# End code that its REPL can't run any more.
+cancel(::Nothing) = nothing
+function cancel(evaluation::Evaluation)
+    @atomic(evaluation.ended) && return
+    evaluation.result = "Not run: the REPL closed. Send the code again to start a new one."
+    @atomic evaluation.ended = true
+    return
 end
 
 choices(id) = "Wait for its result: curl -s \"\$DATABROWSER_URL/repl/$id/wait\". Stop it: curl -s -X POST \"\$DATABROWSER_URL/repl/$id/stop\"."
@@ -150,10 +169,10 @@ choices(id) = "Wait for its result: curl -s \"\$DATABROWSER_URL/repl/$id/wait\".
 function answer(evaluation::Evaluation, id::String, seconds)::String
     timedwait(() -> @atomic(evaluation.ended), seconds; pollint=0.01)
     ended = @atomic evaluation.ended
-    text = plain(String(copy(evaluation.printed.data[1:evaluation.printed.size])))
-    ended || return clip(text) * "\n[Still running after $(round(Int, time() - evaluation.started)) s. $(choices(id))]"
+    text = plain(String(evaluation.printed))
+    ended || return clip(text, evaluation.printed.dropped) * "\n[Still running after $(round(Int, time() - evaluation.started)) s. $(choices(id))]"
     isempty(text) || endswith(text, '\n') || (text *= "\n")
-    return clip(text * evaluation.result)
+    return clip(text * evaluation.result, evaluation.printed.dropped)
 end
 
 # `text` without colors, and with only the last state of a line that was printed over itself, such as a progress bar.
@@ -162,18 +181,21 @@ function plain(text::String)::String
     return replace(text, r"[^\n]*\r(?=[^\n])" => "")
 end
 
-function clip(text::String)::String
+# `text`, without its middle where it is too long. `dropped` bytes were left out of it before.
+function clip(text::String, dropped::Int)::String
     length(text) <= ANSWER_LENGTH && return text
     half = ANSWER_LENGTH ÷ 2
-    return string(first(text, half), "\n[… $(length(text) - 2half) characters left out. Print less, or save the value in a variable and look at parts of it.]\n", last(text, half))
+    return string(first(text, half), "\n[… $(length(text) - 2half + dropped) characters left out. Print less, or save the value in a variable and look at parts of it.]\n", last(text, half))
 end
 
 # Evaluate `evaluation` as an input of `repl`, in the task that evaluates its inputs. The window shows the
-# code and its result above the prompt, which keeps the line that the user is typing.
+# code and its result above the prompt, which keeps the line that the user is typing. While the code runs, the frontend
+# gets no keys and draws nothing, and Ctrl+C stops the code, as with an input of the user.
 function evaluate!(repl::HostREPL, evaluation::Evaluation)
     relay, code = repl.relay, evaluation.code
     window = RelayStream(relay)
-    erase_prompt(repl.frontend, relay)
+    ## The user may have entered an input since `run_at_prompt` saw the prompt, and the next prompt is not there yet.
+    erase_prompt(repl.frontend, relay) || return run_at_prompt(repl, evaluation)
     printstyled(window, "julia> "; color=:green, bold=true)
     println(window, replace(code, "\n" => "\n       "))
     relay.printed = evaluation.printed
@@ -192,12 +214,12 @@ function evaluate!(repl::HostREPL, evaluation::Evaluation)
     relay.printed = nothing
     ## Where the code left a line open, the result starts on the next one.
     printed = evaluation.printed
-    printed.size == 0 || printed.data[printed.size] == UInt8('\n') || println(window)
+    isempty(printed) || ends_line(printed) || println(window)
     try
         evaluation.result = if failed
             show_failure(window, value)
         elseif value === nothing
-            printed.size == 0 ? "nothing" : ""
+            isempty(printed) ? "nothing" : ""
         elseif REPL.ends_with_semicolon(code)
             ""
         else
@@ -235,26 +257,43 @@ function show_failure(window::IO, value)::String
     return sprint(show_error; context=:displaysize => (40, 120))
 end
 
-# The line editor of `repl` at its prompt, or `nothing` while it waits for an evaluation.
-function prompt_of(repl::REPL.LineEditREPL, relay::Relay)
+# Whether the window shows the prompt of `repl`. The frontend counts the rows that its prompt takes, and sets them to 0
+# when an input is entered.
+function shows_prompt(repl::REPL.LineEditREPL, relay::Relay)::Bool
     state = repl.mistate
-    (state === nothing || !relay.raw) && return nothing
+    (state === nothing || !relay.raw) && return false
     mode = REPL.LineEdit.state(state)
-    return mode isa Union{REPL.LineEdit.PromptState,REPL.LineEdit.PrefixSearchState} ? mode : nothing
+    return mode isa Union{REPL.LineEdit.PromptState,REPL.LineEdit.PrefixSearchState} && mode.ias.num_rows > 0
 end
-function erase_prompt(repl::REPL.LineEditREPL, relay::Relay)
-    mode = prompt_of(repl, relay)
-    mode === nothing || @lock repl.mistate.line_modify_lock REPL.LineEdit.clear_input_area(REPL.LineEdit.terminal(mode), mode)
-    return
+
+# Take the prompt off the window and keep the keys from the frontend, until `draw_prompt`. Give `false` if there is no
+# prompt.
+function erase_prompt(repl::REPL.LineEditREPL, relay::Relay)::Bool
+    repl.mistate === nothing && return false
+    return @lock repl.mistate.line_modify_lock begin
+        shows_prompt(repl, relay) || return false
+        mode = REPL.LineEdit.state(repl.mistate)
+        REPL.LineEdit.clear_input_area(REPL.LineEdit.terminal(mode), mode)
+        @lock relay.lock relay.typed = UInt8[]
+        set_raw!(relay, false)
+        true
+    end
 end
 function draw_prompt(repl::REPL.LineEditREPL, relay::Relay)
-    prompt_of(repl, relay) === nothing || @lock repl.mistate.line_modify_lock REPL.LineEdit.refresh_line(repl.mistate)
+    @lock repl.mistate.line_modify_lock begin
+        set_raw!(relay, true)
+        REPL.LineEdit.refresh_line(repl.mistate)
+    end
+    @lock relay.lock begin
+        typed, relay.typed = relay.typed, nothing
+        isopen(relay.keys.in) && write(relay.keys.in, typed)
+    end
     return
 end
 
 # The status and the last `lines` lines that the window of the REPL `id` shows.
-function window_text(repls::REPLs, id::String, lines::Int)::Tuple{Int,String}
-    running = @lock REPLS_LOCK sort!(collect(keys(repls.repls)))
+function window_text(id::String, lines::Int)::Tuple{Int,String}
+    running = @lock REPLS_LOCK sort!(collect(keys(HOST_REPLS)))
     shared_relay() === nothing || pushfirst!(running, "main")
     id in running || return 404, "No REPL `$id` runs. " * (isempty(running) ? "None runs yet." : "These run: " * join(running, ", ") * ".")
     text = ask(DESKTOP_APP[], Dict{String,Any}("op" => "read", "address" => "terminal/$id/text"))["text"]

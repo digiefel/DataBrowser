@@ -10,7 +10,7 @@
 #
 #     claude -p --model haiku --allowedTools Bash Read Edit Write
 #
-# `--agent "sh bench/agents/reference.sh"` runs the known solutions in place of an agent, in a minute and for free, which checks
+# `--agent "sh $PWD/bench/agents/reference.sh"` runs the known solutions in place of an agent, in a minute and for free, which checks
 # the tasks themselves.
 #
 # Each agent starts without knowledge of the others. A run of all tasks takes a few minutes, and the agent decides
