@@ -185,3 +185,25 @@ end
         end
     end
 end
+
+@testitem "a workspace writes `databrowser.toml` once it can write again" setup=[SavingTests] begin
+    mktempdir() do folder
+        project = SavingProject(folder, true)
+        in_workspace(project) do workspace
+            # The workspace writes a file of this name first, so a folder there makes each write fail.
+            blocked = mkdir(joinpath(folder, "databrowser.toml.tmp"))
+            visualize!(workspace, TreeView(; sort="label DESC"); id="tree")
+            while !(@lock workspace.views.lock workspace.views.failed)
+                sleep(0.01)
+            end
+            rm(blocked)
+            # The workspace writes the file again by itself, before it closes.
+            while !isfile(joinpath(folder, "databrowser.toml"))
+                sleep(0.01)
+            end
+        end
+        in_workspace(project) do workspace
+            @test read(workspace, "view/tree/state/sort").text == "label DESC"
+        end
+    end
+end

@@ -449,6 +449,8 @@ mutable struct Views
     const shown::Dict{String,Set{IdKey}}
     const lost::Vector{Pair{String,Any}}
     unsaved::Bool
+    ## Under `lock`: whether the last write of `databrowser.toml` failed, as when the disk is full.
+    failed::Bool
     ## The errors that a read of `errors` last listed, with their computations in the order of the
     ## list; see `read`.
     failures::Pair{Any,Vector{ComputationKey}}

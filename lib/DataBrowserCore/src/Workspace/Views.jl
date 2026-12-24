@@ -2510,8 +2510,9 @@ stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 #
 # A workspace reads the file when it opens. `visualize!` and `write!` only mark the views as
 # changed, and the task `save!` writes the file afterwards, so a value that changes 60 times a
-# second, such as a scroll position, costs one write of the file each second. A workspace also
-# writes the file when it closes.
+# second, such as a scroll position, costs one write of the file each second. When a write fails, as
+# when the disk is full, the workspace tries again each second. A workspace also writes the file when
+# it closes.
 #
 # TODO: a value comes back from the file as TOML gives it: a state as the type of its field, and an
 # output as lists, tables, strings and numbers. Give each output a type.
@@ -2669,7 +2670,7 @@ end
 # it. A client describes the types of its mods after it connects, and their views open then.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
+        Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
         Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
@@ -2754,15 +2755,31 @@ function save(views::Views, workspace::Workspace)::Nothing
         table
     end
     path = joinpath(workspace.folder, SETTINGS_FILENAME)
-    @lock SETTINGS_LOCK try
+    failure = @lock SETTINGS_LOCK try
         projects = isfile(path) ? TOML.parsefile(path) : Dict{String,Any}()
         projects[project_name(workspace.project)] = table
         ## The text goes to a second file first, so that a write that stops halfway leaves the
         ## earlier file whole.
         open(io -> TOML.print(io, projects; sorted=true), path * ".tmp", "w")
         mv(path * ".tmp", path; force=true)
+        nothing
     catch error
-        @error "The views could not be written to $path" exception = (error, catch_backtrace())
+        (error, catch_backtrace())
+    end
+    failed = @lock views.lock begin
+        failed = views.failed
+        views.failed = failure !== nothing
+        views.failed && (views.unsaved = true)
+        failed
+    end
+    if failure === nothing
+        failed && @info "The views are written to $path again"
+    elseif @atomic views.closed
+        @error "The last changes of the views and settings could not be written to $path, and the next session does not have them" exception = failure
+    else
+        ## The log gets one error, however many times the write fails again.
+        failed || @error "The views and settings could not be written to $path: the workspace tries again" exception = failure
+        notify(views.changed)
     end
     return nothing
 end
@@ -2772,8 +2789,8 @@ end
 
 Internal. The task that writes the views of `workspace` to `databrowser.toml`, until the workspace
 stops. The workspace starts this task when it opens. The task sleeps until `views.changed` wakes
-it, waits one second for the changes that follow, and writes the file once for all of them. A
-workspace that stops writes the file itself.
+it, waits one second for the changes that follow, and writes the file once for all of them. When the
+write fails, `save` wakes the task again. A workspace that stops writes the file itself.
 """
 function save!(views::Views, workspace::Workspace)::Nothing
     while true
