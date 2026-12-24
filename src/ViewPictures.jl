@@ -1,5 +1,5 @@
 # Pictures of the views, so that an agent sees what it made (`AgentInterface.jl`). The host draws no view itself: the
-# clients do. So it asks every client that is connected, and takes the first picture:
+# clients do. So it asks every client that is connected, and takes the first picture that one gives:
 #
 #     host ── the address `pictures` has a row more ──▶ each client that subscribed to it
 #     host ◀── the request `picture.give`, with the picture and the errors of the renderer ── each client
@@ -52,12 +52,13 @@ function request(pictures::Pictures, address::AbstractString, name::AbstractStri
 end
 
 """
-    picture(pictures::Pictures, view; seconds=10) -> Union{Nothing,Dict{String,Any}}
+    picture(pictures::Pictures, view; seconds=15) -> Union{Nothing,Missing,Dict{String,Any}}
 
-What the first client that shows the view with the id `view` gives: `bytes`, a PNG file, or else `problem`, which says why
-there is no picture, and `errors`, the errors of the renderers. `nothing` if no client shows the view.
+The first picture that a client gives of the view with the id `view`: `bytes`, a PNG file, and `errors`, the errors of
+the renderers. If every client that shows the view answers without a picture, the result holds their `errors`, and
+`problem` says why. The result is `nothing` if no client shows the view, and `missing` if one did not answer in time.
 """
-function picture(pictures::Pictures, view::AbstractString; seconds=10)::Union{Nothing,Dict{String,Any}}
+function picture(pictures::Pictures, view::AbstractString; seconds=15)::Union{Nothing,Missing,Dict{String,Any}}
     answers = Channel{Dict{String,Any}}(Inf)
     number, clients = @lock pictures.lock begin
         pictures.revision += 1
@@ -66,17 +67,24 @@ function picture(pictures::Pictures, view::AbstractString; seconds=10)::Union{No
     end
     foreach(client -> client.f(number), clients)
     timer = Timer(_ -> close(answers), seconds)
+    without = Dict{String,Any}[]
+    late = false
     try
         for _ in clients
             found = take!(answers)
-            found["shown"] === true && return found
+            found["shown"] === true || continue
+            get(found, "bytes", nothing) === nothing || return found
+            push!(without, found)
         end
     catch error
         ## A client that left, or that is too slow, gives no answer.
         error isa InvalidStateException || rethrow()
+        late = true
     finally
         close(timer)
         @lock pictures.lock delete!(pictures.asked, number)
     end
-    return nothing
+    isempty(without) && return late ? missing : nothing
+    return Dict{String,Any}("problem" => join(unique(found["problem"] for found in without), "; "),
+                            "errors" => unique(reduce(vcat, [found["errors"] for found in without])))
 end

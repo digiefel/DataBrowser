@@ -306,6 +306,7 @@ function view_picture(workspace, pictures::Pictures, folder::String, id::String)
     id in known || return 404, "No view `$id`. " * (isempty(known) ? "The workspace has none." : "The views: " * join(known, ", ") * ".")
     found = picture(pictures, id)
     found === nothing && return 404, "No window shows the view `$id`. Ask the user to open it."
+    found === missing && return 504, "The window did not answer in time. Ask again."
     errors = found["errors"]
     said = isempty(errors) ? "The window reports no errors." : "The window reports errors:\n\n" * join(errors, "\n\n")
     bytes = get(found, "bytes", nothing)

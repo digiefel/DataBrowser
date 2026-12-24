@@ -20,6 +20,17 @@ declare global {
 /** The element in which this page draws a view, and a promise that resolves once the view has nothing left to read. */
 export type Shown = { body: HTMLElement; settled: () => Promise<void> }
 
+// Whether something lies over `body`, such as a menu or the command palette: at one of 25 points spread over `body`, the
+// page shows an element from elsewhere. The borders that the mouse grabs between the windows are not visible.
+function covered(body: HTMLElement): boolean {
+  const { x, y, width, height } = body.getBoundingClientRect()
+  const at = [0.02, 0.25, 0.5, 0.75, 0.98]
+  return at.some(across => at.some(down => {
+    const top = document.elementFromPoint(x + across * width, y + down * height)
+    return !!top && !body.contains(top) && !top.closest('.border')
+  }))
+}
+
 /** Answer each picture that the host asks for. `find` gives where the page shows the view with an id, if it does. */
 export function givePictures(rt: Runtime, find: (view: string) => Shown | undefined) {
   const answered = new Set<number>()
@@ -35,6 +46,7 @@ export function givePictures(rt: Runtime, find: (view: string) => Shown | undefi
     let problem = ''
     if (!window.nativeWebViews) problem = 'the view is in a browser, and only the window of the desktop app gives pictures'
     else if (!width || !height) problem = 'the view is hidden in the window'
+    else if (covered(shown.body)) problem = 'something lies over the view, such as an open menu or the command palette, so try again once the user closed it'
     else
       try {
         bytes = await rt.request('window/', 'window.picture', { window: window.nativeWebViews.window, x, y, width, height })

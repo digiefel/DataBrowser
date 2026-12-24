@@ -512,7 +512,8 @@ terminal where Julia started is the terminal `terminal/main` of [Terminals](#Ter
 
 Only a client knows how a view looks. So the host asks the clients when an agent wants to see a view: `pictures` gets
 a new revision, and a read of it lists the pictures that the host waits for. Each client that subscribed to `pictures`
-answers each of them once, and the host takes the first answer of a client that shows the view.
+answers each of them once, and the host takes the first picture. If no client that shows the view can give one, the
+host takes their problems and errors.
 
 | `name` | `address` | What the host does |
 | --- | --- | --- |
