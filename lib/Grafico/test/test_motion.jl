@@ -16,7 +16,7 @@
     @test Grafico.duration(planned) == Grafico.duration(motion) == 6.5
     for (time, expected) in ((4.3, 1.0), (0.3, 3.2), (5.75, -2.0),
                              (2.2, 10.0), (6.5, 7.0), (-3, 2.0), (50, 7.0))
-        @test Grafico.seek!(planned, time) === planned
+        Grafico.seek!(planned, time)
         @test value[] ≈ expected
         @test planned.time[] == clamp(time, 0, 6.5)
     end
@@ -72,7 +72,9 @@ end
     @test Grafico.duration(sequence()) == 0
     @test Grafico.duration(together()) == 0
     @test Grafico.duration(stagger()) == 0
-    @test Grafico.seek!(Grafico.plan(hold(2)), 0.7).time[] == 0.7
+    held = Grafico.plan(hold(2))
+    Grafico.seek!(held, 0.7)
+    @test held.time[] == 0.7
 
     @test_throws ArgumentError hold(-1)
     @test_throws ArgumentError to(x => 1; duration = Inf)
@@ -195,4 +197,126 @@ end
     @test line[1][] == Point2d[(0, 3), (1, 4), (2, 5)]
     Grafico.seek!(lengths, 0)
     @test line[1][] == Point2d[(0, 1), (1, 2)]
+end
+
+# A figure as if a window showed it. `refresh` stands for a refresh of the screen.
+function figure_in_window(plot)
+    fig = Figure(plot)
+    events(fig).window_open[] = true
+    return fig, () -> notify(events(fig).tick)
+end
+waits_for(condition) = timedwait(condition, 20; pollint = 0.005) === :ok
+# What `display` prints.
+function printed(value)
+    io = IOBuffer()
+    pushdisplay(TextDisplay(io))
+    try
+        display(value)
+    finally
+        popdisplay()
+    end
+    return String(take!(io))
+end
+
+@testset "To display a timeline plays it from its present time to its end" begin
+    value = Observable(0.0)
+    timeline = Grafico.plan(sequence(to(value => 1.0; duration = 0.6, ease = identity), to(value => 3.0; duration = 0.4, ease = identity)))
+    ## Without a window, it is printed.
+    @test startswith(printed(timeline), "Timeline(2 changes")
+    @test timeline.time[] == 0 && value[] == 0
+
+    fig, refresh = figure_in_window(data((x = 1:3, y = 1:3)) * mapping(:x, :y) * visual(Lines))
+    seen = Tuple{Float64, Float64}[]
+    on(time -> push!(seen, (time, value[])), timeline.time)
+    @test printed(timeline) == ""
+    ## The first steps can compile.
+    @test waits_for(() -> timeline.time[] > 0)
+    before = length(seen)
+    foreach(_ -> (refresh(); sleep(0.01)), 1:10)
+    @test length(seen) >= before + 8
+    ## A window that nobody sees tells of no refresh. The timeline goes on all the same.
+    @test waits_for(() -> timeline.time[] == 1)
+    @test value[] == 3 && issorted(seen)
+    @test all(((time, value),) -> value ≈ (time < 0.6 ? time / 0.6 : 1 + 5(time - 0.6)), seen)
+    ## At its end, nothing is left to play.
+    @test startswith(printed(timeline), "Timeline(2 changes") && timeline.time[] == 1
+
+    ## `seek!` stops it, and to display it goes on from there.
+    longer = Grafico.plan(to(value => 0.0; duration = 60, ease = identity))
+    display(longer)
+    @test occursin("playing", string(longer))
+    @test waits_for(() -> longer.time[] > 0)
+    Grafico.seek!(longer, 30)
+    refresh()
+    sleep(0.1)
+    @test longer.time[] == 30 && !occursin("playing", string(longer))
+    display(longer)
+    @test waits_for(() -> longer.time[] > 30)
+    @test longer.time[] < 50
+    Grafico.seek!(longer, 60)
+    events(fig).window_open[] = false
+end
+
+# Julia needs 1.5 seconds to compile this.
+@generated slow_to_compile(::Val{N}) where N = (Libc.systemsleep(1.5); N)
+
+@testset "A timeline stands still while Julia compiles what it shows" begin
+    fig, _ = figure_in_window(data((x = 1:3, y = 1:3)) * mapping(:x, :y) * visual(Lines))
+    value = Observable(0.0)
+    timeline = Grafico.plan(to(value => 1.0; duration = 1))
+    on(value) do value
+        value > 0 && Base.invokelatest(slow_to_compile, Val(1))
+    end
+    seen = Float64[]
+    on(time -> push!(seen, time), timeline.time)
+    display(timeline)
+    @test waits_for(() -> timeline.time[] == 1)
+    @test count(0.1 .< seen .< 0.9) > 5
+    events(fig).window_open[] = false
+end
+
+@testset "A viewer plays the change of a whole plot, and Julia all else" begin
+    line(y) = data((x = 1:3, y = y)) * mapping(:x, :y) * visual(Lines)
+    fig, _ = figure_in_window(line([1, 2, 3]))
+    markersize = Observable(1.0)
+    timeline = Grafico.plan(sequence(to(markersize => 5.0; duration = 0.2), to(fig => line([3, 2, 1]); duration = 0.4, ease = u -> u^2)))
+    played, finished = Any[], Ref(0)
+    shown() = only(plots_of(fig, Lines))[1][]
+    before = Grafico.VIEWER[]
+    Grafico.VIEWER[] = (change!, plot, seconds, ease) -> begin
+        @test Grafico.shows_plot(fig, plot)
+        push!(played, (; seconds, shares = ease.((0, 1)), times = Float64[]))
+        change!()
+        times = last(played).times
+        on(time -> push!(times, time), timeline.time)
+        change! -> (finished[] += 1; change!())
+    end
+    try
+        display(timeline)
+        @test waits_for(() -> timeline.time[] == timeline.stop)
+        change = only(played)
+        @test markersize[] == 5
+        @test 0.2 < change.seconds <= 0.4 && all(change.shares .≈ (0, 1))
+        @test length(change.times) > 2 && issorted(change.times)
+        @test shown() == Point2d[(1, 3), (2, 2), (3, 1)]
+        @test finished[] == 0
+
+        ## If the user stops it, the viewer gets the figure of that time.
+        slower = Grafico.plan(to(fig => line([1, 2, 3]); duration = 60, ease = identity))
+        display(slower)
+        @test waits_for(() -> length(played) == 2 && slower.time[] > 0)
+        @test shown() == Point2d[(1, 1), (2, 2), (3, 3)]
+        Grafico.seek!(slower, 30)
+        @test finished[] == 1 && fig isa Figure
+        @test Grafico._figure_compilation(fig).declaration[] isa Grafico._MorphedPlot
+        ## From between two plots, Julia plays it.
+        display(slower)
+        @test waits_for(() -> slower.time[] > 30)
+        @test length(played) == 2
+        Grafico.seek!(slower, 60)
+        @test finished[] == 1
+    finally
+        Grafico.VIEWER[] = before
+        events(fig).window_open[] = false
+    end
 end

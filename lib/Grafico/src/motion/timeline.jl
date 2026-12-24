@@ -21,8 +21,9 @@ The values of Observables over time: for each Observable its first value, and ea
 start, its end and the value after it. An animation is a `Timeline`, which [`Grafico.plan`](@ref)
 makes from a motion, and so are the edits of a figure, which [`Grafico.timeline`](@ref) returns.
 
-`Grafico.seek!(timeline, seconds)` gives each Observable its value at that time, and the Observable
-`timeline.time` holds the time. `push!(timeline, motion)` adds a motion at the end.
+`Grafico.seek!(timeline, seconds)` gives each Observable its value at that time, and
+[`display(timeline)`](@ref Base.display(::Timeline)) does so as time passes. The Observable `timeline.time` holds the time.
+`push!(timeline, motion)` adds a motion at the end.
 [`Grafico.previous_step`](@ref) and [`Grafico.next_step`](@ref) give the times of the changes.
 """
 mutable struct Timeline
@@ -30,7 +31,10 @@ mutable struct Timeline
     start::Float64
     stop::Float64
     const time::Makie.Observable{Float64}
+    # What `display` keeps while the timeline plays, or `nothing`.
+    playing::Any
 end
+Timeline(channels, start, stop, time) = Timeline(channels, start, stop, time, nothing)
 Timeline() = Timeline(_MotionChannel[], 0.0, 0.0, Makie.Observable(0.0))
 
 duration(timeline::Timeline) = timeline.stop - timeline.start
@@ -38,7 +42,7 @@ duration(timeline::Timeline) = timeline.stop - timeline.start
 function Base.show(io::IO, timeline::Timeline)
     changes = sum(channel -> count(s -> s.stop > s.start, channel.segments), timeline.channels; init = 0)
     print(io, "Timeline(", changes, changes == 1 ? " change" : " changes", " from ", timeline.start, " to ",
-          timeline.stop, " s, now at ", timeline.time[], " s)")
+          timeline.stop, " s, now at ", timeline.time[], timeline.playing === nothing ? " s)" : " s, playing)")
 end
 
 function _motion_flatten!(out, motion::_ToMotion, start, scale, path)
@@ -243,23 +247,31 @@ Observables. Finite times are clamped to the timeline's interval. All channel va
 are computed before publication, so evaluation does not read an earlier frame.
 The sampled values and the timeline's `time` are installed before notifications,
 so a listener sees a consistent set of source values. Notifications are then
-delivered in channel order, followed by the clock. Returns the timeline.
+delivered in channel order, followed by the clock. A timeline that plays stops.
 """
 function seek!(timeline::Timeline, seconds::Real)
     isfinite(seconds) || throw(ArgumentError("Time must be finite."))
+    stop_playing!(timeline)
     time = clamp(Float64(seconds), timeline.start, timeline.stop)
-    values = [_motion_value(channel, time) for channel in timeline.channels]
+    publish!(timeline, time, time)
+    return
+end
+
+# Give the Observables their values at a time, or leave them if it is `nothing`, and let `timeline.time` be `now`.
+function publish!(timeline, time, now)
+    channels = time === nothing ? _MotionChannel[] : timeline.channels
+    values = [_motion_value(channel, time) for channel in channels]
     changed = Makie.Observable[]
-    for (channel, value) in zip(timeline.channels, values)
+    for (channel, value) in zip(channels, values)
         observable = channel.observable
         isequal(observable[], value) && continue
         Makie.Observables.setexcludinghandlers!(observable, value)
         push!(changed, observable)
     end
-    if !isequal(timeline.time[], time)
-        Makie.Observables.setexcludinghandlers!(timeline.time, time)
+    if !isequal(timeline.time[], now)
+        Makie.Observables.setexcludinghandlers!(timeline.time, now)
         push!(changed, timeline.time)
     end
     Base.ScopedValues.@with PLAYED => timeline foreach(notify, changed)
-    timeline
+    return
 end

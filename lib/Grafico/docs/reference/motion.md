@@ -2,7 +2,7 @@
 
 Motion specifications target ordinary Makie `Observable`s, whole figures returned by
 `Figure(plot)`, or plot-valued `Observable` children in a composition. Compile a motion once with
-[`Grafico.plan`](@ref) and scrub directly to any timestamp with [`Grafico.seek!`](@ref).
+[`Grafico.plan`](@ref), play it in the open window with [`display`](@ref Base.display(::Timeline)), and scrub directly to any timestamp with [`Grafico.seek!`](@ref).
 
 ## Clip & Composition Primitives
 
@@ -23,6 +23,7 @@ retime
 Grafico.plan
 Timeline
 Base.push!(::Timeline, ::Motion)
+Base.display(::Timeline)
 Grafico.seek!
 Grafico.duration
 Grafico.previous_step

@@ -191,7 +191,9 @@ end
 is_moving(core::At{Core}, between::At{Between}, n::Int) = has_array(between.figure.plots[n], KINDS[between.figure.plots[n].kind].roles.presence)
 
 has_ticks(plot::At{Plot}) = !isempty(plot.ticks.values)
-have_one_axis(a::At{Ticks}, b::At{Ticks}) = a.scale == b.scale && a.vertical == b.vertical
+# Ticks can't move with an axis that turns around: halfway, all of its values would be at one place.
+have_one_axis(a::At{Ticks}, b::At{Ticks}) = a.scale == b.scale && a.vertical == b.vertical && is_rising(a) == is_rising(b)
+is_rising(ticks::At{Ticks}) = (ticks.limits[2] > ticks.limits[1]) == (ticks.place[2] > ticks.place[1])
 
 function can_mix(core::At{Core}, a::At{Figure}, p::At{Plot}, b::At{Figure}, q::At{Plot})
     p.kind == q.kind && p.letters == q.letters && has_ticks(p) == has_ticks(q) == false || return false
@@ -372,7 +374,7 @@ function mix_array!(core::At{Core}, between::At{Between}, one::At{ArrayPart}, ot
     size = length(one) > length(other) ? one.size : other.size
     source = Source(other.source.element, max(one.source.width, other.source.width, plot == 0 ? 0 : 3))
     array = new_array!(core, between, source, size, other.dims)
-    features = source.element == BYTES ? COLORS : plot == 0 ? 0x00000000 : POINTS
+    features = source.element == BYTES ? COLORS : plot == 0 ? Features(0) : POINTS
     mix = Mix(new_id!(core), new_id!(core), mix_pipeline!(core, features), (length(one), length(other), length(array)),
         (one.source.width, other.source.width, source.width), plot)
     push!(between.mixes, mix)
@@ -383,7 +385,7 @@ function mix_array!(core::At{Core}, between::At{Between}, one::At{ArrayPart}, ot
     return share!(between.figure, array)
 end
 
-function mix_pipeline!(core::At{Core}, features::UInt32)
+function mix_pipeline!(core::At{Core}, features::Features)
     key = mixed(typemax(UInt64), UInt64(features))
     known = find(core.pipelines, key)
     known == 0 || return known % UInt32
@@ -469,6 +471,7 @@ function mix_plots!(core::At{Core}, between::At{Between}, moment::Float32)
             else
                 plot.values[presence] = share * own.values[presence]
             end
+            turns_around(core, between, plot) && has_one_place(k == 0 ? a : b, own) && stay_in_picture!(plot, own, kind, k == 0 ? a : b)
             continue
         end
         one, other = a.plots[i], b.plots[k]
@@ -489,6 +492,25 @@ function mix_plots!(core::At{Core}, between::At{Between}, moment::Float32)
     end
     foreach(ticks -> move_ticks!(core, between, ticks, moment), between.ticks)
     between.figure.sorted = false
+    return nothing
+end
+
+# Whether an axis between the two figures turns around, as from longitudes that grow to the left to values that grow to the right. Then the
+# camera between them shows the axis from its other side, and halfway all of it at one place.
+function turns_around(core::At{Core}, between::At{Between}, plot::At{Plot})
+    i, k = between.scenes[plot.scene]
+    (i == 0 || k == 0) && return false
+    one = camera(state_of(core, between.first).scenes[i], 0)
+    other = camera(state_of(core, between.second).scenes[k], 0)
+    return one[1] * other[1] < 0 || one[6] * other[6] < 0
+end
+# Keep `plot`, which only one figure has, where it is in the picture of that figure.
+function stay_in_picture!(plot::At{Plot}, own::At{Plot}, kind::At{<:Kind}, figure::At{Figure})
+    m, first = plot_to_picture(figure.scenes[own.scene], own), 4 * place(kind, kind.roles.model)
+    for n in 1:16
+        plot.values[first + n] = Float32(m[n])
+    end
+    plot.values[4 * place(kind, kind.roles.space) + 1] = 3
     return nothing
 end
 
