@@ -8,6 +8,7 @@ const LIBGIO = "libgio-2.0.so.0"
 const LIBWEBKIT = "libwebkit2gtk-4.1.so.0"
 const LIBJSC = "libjavascriptcoregtk-4.1.so.0"
 const LIBSOUP = "libsoup-3.0.so.0"
+const LIBCAIRO = "libcairo.so.2"
 
 """A GTK or GLib object: a pointer."""
 const GObject = Ptr{Cvoid}
@@ -123,7 +124,7 @@ function open_native_window(window::Int, options::Options)
     data = Ptr{Cvoid}(UInt(window))
     manager = ccall((:webkit_user_content_manager_new, LIBWEBKIT), GObject, ())
     # Frames 1 is the top frame only; time 0 is the start of the document.
-    source = page_script(options, WEBKIT_POST)
+    source = page_script(window, options, WEBKIT_POST)
     script = ccall((:webkit_user_script_new, LIBWEBKIT), GObject, (Cstring, Cint, Cint, Ptr{Cvoid}, Ptr{Cvoid}),
                    source, 1, 0, C_NULL, C_NULL)
     ccall((:webkit_user_content_manager_add_script, LIBWEBKIT), Cvoid, (GObject, GObject), manager, script)
@@ -161,6 +162,47 @@ Close the window numbered `window`, if it is open.
 function close_native_window(window::Int)
     native = get(WINDOWS, window, nothing)
     native === nothing || ccall((:gtk_widget_destroy, LIBGTK), Cvoid, (GObject,), native.window)
+    return nothing
+end
+
+# The part of the page that each picture shows, by the number of the picture. Only the main thread uses it.
+const AREAS = Dict{Int,Area}()
+
+# Cairo gives the PNG file in pieces; `data` points to the vector that takes them. 0 says that it went well.
+function write_png(data::Ptr{Cvoid}, piece::Ptr{UInt8}, count::Cuint)::Cint
+    bytes = unsafe_pointer_to_objref(data)::Vector{UInt8}
+    append!(bytes, unsafe_wrap(Vector{UInt8}, piece, Int(count)))
+    return 0
+end
+
+function took_snapshot(webview::GObject, result::GObject, data::Ptr{Cvoid})::Cvoid
+    picture = Int(UInt(data))
+    area = pop!(AREAS, picture)
+    surface = ccall((:webkit_web_view_get_snapshot_finish, LIBWEBKIT), Ptr{Cvoid}, (GObject, GObject, Ptr{Cvoid}), webview, result, C_NULL)
+    bytes = UInt8[]
+    if surface != C_NULL
+        part = ccall((:cairo_surface_create_for_rectangle, LIBCAIRO), Ptr{Cvoid}, (Ptr{Cvoid}, Cdouble, Cdouble, Cdouble, Cdouble),
+                     surface, area.x, area.y, area.width, area.height)
+        GC.@preserve bytes ccall((:cairo_surface_write_to_png_stream, LIBCAIRO), Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+                                 part, @cfunction(write_png, Cint, (Ptr{Cvoid}, Ptr{UInt8}, Cuint)), pointer_from_objref(bytes))
+        ccall((:cairo_surface_destroy, LIBCAIRO), Cvoid, (Ptr{Cvoid},), part)
+        ccall((:cairo_surface_destroy, LIBCAIRO), Cvoid, (Ptr{Cvoid},), surface)
+    end
+    picture_taken(picture, bytes)
+    return nothing
+end
+
+"""
+    take_native_picture(window::Int, picture::Int, area::Area)
+
+Ask WebKit for a picture of the page in the window numbered `window`, which `took_snapshot` receives.
+"""
+function take_native_picture(window::Int, picture::Int, area::Area)
+    AREAS[picture] = area
+    # Region 0 is the visible part of the page, and 0 are no options.
+    ccall((:webkit_web_view_get_snapshot, LIBWEBKIT), Cvoid, (GObject, Cint, Cint, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
+          WINDOWS[window].webview, 0, 0, C_NULL,
+          @cfunction(took_snapshot, Cvoid, (GObject, GObject, Ptr{Cvoid})), Ptr{Cvoid}(UInt(picture)))
     return nothing
 end
 

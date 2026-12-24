@@ -86,14 +86,15 @@ const MESSAGE_HANDLER_NAME = "nativeWebViews"
 const WEBKIT_POST = "window.webkit.messageHandlers." * MESSAGE_HANDLER_NAME * ".postMessage(text)"
 
 """
-    page_script(options::Options, post::String) -> String
+    page_script(window::Int, options::Options, post::String) -> String
 
 The script that runs in the page before the page's own scripts: it defines
 `window.nativeWebViews.postMessage(text)`, which sends `text` to the program with the web view's
-own function `post`, and then runs the script of `options`.
+own function `post`, and `window.nativeWebViews.window`, the number of the window, and then runs the
+script of `options`.
 """
-page_script(options::Options, post::String) =
-    "window.nativeWebViews = { postMessage: (text) => " * post * " };\n" * options.script
+page_script(window::Int, options::Options, post::String) =
+    "window.nativeWebViews = { postMessage: (text) => " * post * ", window: " * string(window) * " };\n" * options.script
 
 """
     Event
@@ -114,13 +115,28 @@ the program take them out.
 """
 const EVENTS = Channel{Event}(Inf)
 
-# A request of a task to the main thread: open the window `window` with `options`, close it, or
-# end the event loop.
+"""
+    Area(x, y, width, height)
+
+A part of a page, in pixels of the page, from its top left corner.
+"""
+struct Area
+    x::Float64
+    y::Float64
+    width::Float64
+    height::Float64
+end
+
+# A request of a task to the main thread: open the window `window` with `options`, close it, take the
+# picture numbered `picture` of the part `area` of its page, or end the event loop.
 struct Command
     kind::Symbol
     window::Int
     options::Options
+    picture::Int
+    area::Area
 end
+Command(kind::Symbol, window::Int, options::Options) = Command(kind, window, options, 0, Area(0, 0, 0, 0))
 
 # The requests that wait for the main thread. The callbacks of the event loop run Julia code on the
 # main thread inside the system's own functions, where a task must never wait; a spin lock never
@@ -148,6 +164,53 @@ Close the window numbered `window`, as the user does with its close button. Its 
 follows.
 """
 close_window(window::Int) = post(Command(:close, window, Options()))
+
+"""
+    Picture
+
+A picture that [`take_picture`](@ref) asked for. `fetch(picture)` waits for it, and gives a PNG file as bytes, or no
+bytes when the system gave none, as for a window that closed. `cancel(picture)` ends the wait.
+"""
+struct Picture
+    number::Int
+    bytes::Channel{Vector{UInt8}}
+end
+Base.fetch(picture::Picture)::Vector{UInt8} = fetch(picture.bytes)
+cancel(picture::Picture) = picture_taken(picture.number, UInt8[])
+
+# The pictures that the system has not given yet, by number, which the lock of `COMMANDS` guards.
+const PICTURES = Dict{Int,Picture}()
+const LAST_PICTURE = Threads.Atomic{Int}(0)
+
+"""
+    take_picture(window::Int, area::Area) -> Picture
+
+Ask the system for a picture of the part `area` of the page in the window numbered `window`, as the user sees it.
+Any thread may call it.
+"""
+function take_picture(window::Int, area::Area)::Picture
+    picture = Picture(Threads.atomic_add!(LAST_PICTURE, 1) + 1, Channel{Vector{UInt8}}(1))
+    lock(COMMANDS_LOCK)
+    try
+        PICTURES[picture.number] = picture
+    finally
+        unlock(COMMANDS_LOCK)
+    end
+    post(Command(:picture, window, Options(), picture.number, area))
+    return picture
+end
+
+# The picture `number` is `bytes`. Only the first call for a number counts.
+function picture_taken(number::Int, bytes::Vector{UInt8})
+    lock(COMMANDS_LOCK)
+    picture = try
+        pop!(PICTURES, number, nothing)
+    finally
+        unlock(COMMANDS_LOCK)
+    end
+    picture === nothing || put!(picture.bytes, bytes)
+    return nothing
+end
 
 """
     quit()
@@ -180,6 +243,9 @@ function run_commands()
             open_native_window(command.window, command.options)
         elseif command.kind === :close
             close_native_window(command.window)
+        elseif command.kind === :picture
+            haskey(WINDOWS, command.window) ? take_native_picture(command.window, command.picture, command.area) :
+                picture_taken(command.picture, UInt8[])
         elseif command.kind === :quit
             quit_application()
         end

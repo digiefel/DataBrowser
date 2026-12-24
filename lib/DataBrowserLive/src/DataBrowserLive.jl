@@ -29,7 +29,9 @@ the token is a random text without which the desktop app refuses a connection. T
 connects to it and sends the request `window.open` at the address `window/`, with the
 fields of [`NativeWebViews.Options`](@ref): `folder` or `url`, `script` and `title`, and `mods`, the
 folder of the project's mods, which the window serves at `/mods/`. The answer is
-the number of the window. `window.close` with the field `window` closes it. A read of `window/`
+the number of the window, which its page also has as `window.nativeWebViews.window`. `window.picture` with the
+fields `window`, `x`, `y`, `width` and `height` gives a picture of that part of the page, in pixels of the page, as the bytes of
+a PNG file. `window.close` with the field `window` closes it. A read of `window/`
 gives the numbers of the windows that are open, and its revision goes up each time a window opens
 or closes, so the Julia process learns when the user closes its window.
 
@@ -42,7 +44,7 @@ serves the terminals and refuses `window.open`, so the web client in a browser c
 module DataBrowserLive
 
 import NativeWebViews, TerminalServer
-using NativeWebViews: Options, EVENTS, open_window, close_window, run_windows, run_task, print_line
+using NativeWebViews: Options, EVENTS, open_window, close_window, Area, take_picture, cancel, run_windows, run_task, print_line
 using TerminalServer: Value, Connection, map_value, field, text, integer, start_server, stop_server
 
 """
@@ -80,6 +82,14 @@ function TerminalServer.window_request(windows::Windows, connection::Connection,
     elseif name == "window.close"
         close_window(integer(field(arguments, "window"), 0))
         return Value()
+    elseif name == "window.picture"
+        side(name) = Float64(integer(field(arguments, name), 0))
+        picture = take_picture(integer(field(arguments, "window"), 0), Area(side("x"), side("y"), side("width"), side("height")))
+        ## The page that asks waits, with its terminals, so a system that never answers must not hold it for long.
+        run_task(@noinline () -> (TerminalServer.Reseau.IOPoll.sleep(5.0); cancel(picture)))
+        bytes = fetch(picture)
+        isempty(bytes) && error("the system gave no picture of the window")
+        return Value(bytes)
     end
     error("unknown request " * name)
 end

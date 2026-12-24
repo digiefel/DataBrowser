@@ -215,7 +215,7 @@ function open_native_window(window::Int, options::Options)
     message_handler = new_object(MESSAGE_HANDLER_CLASS[])
     controller = @msg id configuration "userContentController"
     # Injection time 0 is the start of the document, before the page's own scripts.
-    source = page_script(options, WEBKIT_POST)
+    source = page_script(window, options, WEBKIT_POST)
     script = @msg id (@msg id objc_class("WKUserScript") "alloc") "initWithSource:injectionTime:forMainFrameOnly:" nsstring(source)::id 0::Int true::Bool
     @msg Cvoid controller "addUserScript:" script::id
     @msg Cvoid controller "addScriptMessageHandler:name:" message_handler::id nsstring(MESSAGE_HANDLER_NAME)::id
@@ -259,6 +259,50 @@ function close_native_window(window::Int)
     native = get(WINDOWS, window, nothing)
     native === nothing || @msg Cvoid native.window "close"
     return nothing
+end
+
+# The block of each picture that WebKit has not given yet, by the number of the picture. Only the main thread uses it.
+const SNAPSHOTS = Dict{Int,Base.RefValue{Block}}()
+
+function took_snapshot(called::Ptr{Block}, image::id, error::id)::Cvoid
+    for (picture, kept) in SNAPSHOTS
+        Base.unsafe_convert(Ptr{Block}, kept) == called || continue
+        delete!(SNAPSHOTS, picture)
+        picture_taken(picture, png(image))
+        break
+    end
+    return nothing
+end
+
+"""
+    take_native_picture(window::Int, picture::Int, area::Area)
+
+Ask WebKit for a picture of the part `area` of the page in the window numbered `window`, which `took_snapshot` receives.
+"""
+function take_native_picture(window::Int, picture::Int, area::Area)
+    webview = @msg id WINDOWS[window].window "contentView"
+    configuration = new_object(objc_class("WKSnapshotConfiguration"))
+    @msg Cvoid configuration "setRect:" CGRect(area.x, area.y, area.width, area.height)::CGRect
+    SNAPSHOTS[picture] = block(@cfunction(took_snapshot, Cvoid, (Ptr{Block}, id, id)))
+    @msg Cvoid webview "takeSnapshotWithConfiguration:completionHandler:" configuration::id Base.unsafe_convert(Ptr{Block}, SNAPSHOTS[picture])::Ptr{Block}
+    @msg Cvoid configuration "release"
+    return nothing
+end
+
+"""
+    png(image::id) -> Vector{UInt8}
+
+An `NSImage` as a PNG file, or no bytes for `nil`.
+"""
+function png(image::id)::Vector{UInt8}
+    image == nil && return UInt8[]
+    bitmap = @msg id objc_class("NSBitmapImageRep") "imageRepWithData:" (@msg id image "TIFFRepresentation")::id
+    # File type 4 is PNG.
+    data = @msg id bitmap "representationUsingType:properties:" UInt(4)::UInt (@msg id objc_class("NSDictionary") "dictionary")::id
+    data == nil && return UInt8[]
+    bytes = Vector{UInt8}(undef, @msg UInt data "length")
+    GC.@preserve bytes @msg Cvoid data "getBytes:length:" pointer(bytes)::Ptr{UInt8} UInt(length(bytes))::UInt
+    return bytes
 end
 
 """
