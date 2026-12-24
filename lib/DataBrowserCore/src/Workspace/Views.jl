@@ -1965,7 +1965,7 @@ type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? Strin
 #
 # The bookkeeper assigns these items, and a read of the output makes the written form from them
 # (see `output`). `catalog.lmdb` keeps them, as it keeps every item that a script assigns. When
-# the workspace fails to write that file, it saves the written form in `databrowser.toml` instead, and
+# the workspace has no such file, it saves the written form in `databrowser.toml` instead, and
 # makes the items from it when it opens (see `restore_outputs!`).
 
 # The selection of each output of `view`, which has the id `x`: the name of the output, the id of
