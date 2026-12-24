@@ -66,6 +66,12 @@ end
 DataBrowserAPI.kind(::Type{SlowCount}) = :count
 DataBrowserAPI.output(workspace::W.Workspace, view::SlowCount) = (sleep(0.3); (; count=[length(W.items(workspace, view.picked))]))
 
+# A view that keeps shapes, each a dictionary.
+Base.@kwdef struct Drawing <: AbstractView
+    shapes::Vector{Dict{String,Any}} = Dict{String,Any}[]
+end
+DataBrowserAPI.kind(::Type{Drawing}) = :drawing
+
 # A project whose `process` fails on `w2`, and runs without being asked.
 struct FlakyProject <: AbstractProject end
 DataBrowserAPI.project_name(::FlakyProject) = "flaky"
@@ -90,7 +96,7 @@ DataBrowserAPI.sources(::NotesProject) = AbstractDataSource[]
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, JSON, Lots, NotesProject, READ_WORKSPACE, ReadingView, SlowCount, W, WafersProject, id
+export Drawing, ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, JSON, Lots, NotesProject, READ_WORKSPACE, ReadingView, SlowCount, W, WafersProject, id
 
 end
 
@@ -465,5 +471,22 @@ end
     finally
         W.close_workspace!(workspace)
         Base.set_active_project(ENVIRONMENT)
+    end
+end
+
+@testitem "views: a dictionary with a field `type` comes back after reopening" setup=[ViewTests] begin
+    project = NotesProject(mktempdir())
+    shapes = [Dict{String,Any}("type" => "circle", "radius" => 2.5), Dict{String,Any}("type" => "square", "radius" => 4.0)]
+    workspace = W.open_workspace(project)
+    W.visualize!(workspace, Drawing(); id="drawing")
+    W.write!(workspace, "view/drawing/state/shapes", shapes)
+    W.close_workspace!(workspace)
+
+    workspace = W.open_workspace(project)
+    try
+        table = read(workspace, "view/drawing/state/shapes").table
+        @test table.type == ["circle", "square"] && table.radius == [2.5, 4.0]
+    finally
+        W.close_workspace!(workspace)
     end
 end

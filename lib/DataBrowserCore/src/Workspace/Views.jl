@@ -2579,15 +2579,15 @@ function named(name::AbstractString)
     return foldl(getglobal, path[2:end]; init=loaded[findfirst(m -> nameof(m) == path[1], loaded)])
 end
 
-# The value that `stored` wrote as `kept`: `StructUtils.make` builds each table that has a `type`
-# from its fields, which are rebuilt first.
+# The value that `stored` wrote as `kept`: `StructUtils.make` builds each table whose `type` is the name of a Julia
+# type from its fields, which are rebuilt first. Any other `type` is a field of the table, such as the one of a shape
+# `{"type": "circle", "radius": 2}` that a view keeps in a dictionary.
 function rebuilt(kept)
     kept isa AbstractVector && return map(rebuilt, kept)
     kept isa AbstractDict || return kept
-    fields = Dict{String,Any}(key => rebuilt(field) for (key, field) in kept if key != "type")
-    haskey(kept, "type") || return fields
-    T = named(kept["type"])
-    return StructUtils.make(T, fields, ViewStyle())
+    T = haskey(kept, "type") ? try named(kept["type"]) catch; nothing end : nothing
+    fields = Dict{String,Any}(key => rebuilt(field) for (key, field) in kept if !(T isa Type && key == "type"))
+    return T isa Type ? StructUtils.make(T, fields, ViewStyle()) : fields
 end
 
 # The view that `entry` keeps, in the form that `stored(views, x)` gives, with the value of each of
