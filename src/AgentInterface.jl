@@ -274,19 +274,22 @@ function erase_prompt(repl::REPL.LineEditREPL, relay::Relay)::Bool
         shows_prompt(repl, relay) || return false
         mode = REPL.LineEdit.state(repl.mistate)
         REPL.LineEdit.clear_input_area(REPL.LineEdit.terminal(mode), mode)
-        @lock relay.lock relay.typed = UInt8[]
+        ## The keys that the frontend has not read yet wait too.
+        waiting = relay.keys.out
+        @lock relay.lock relay.typed = bytesavailable(waiting) > 0 ? readavailable(waiting) : UInt8[]
         set_raw!(relay, false)
         true
     end
 end
 function draw_prompt(repl::REPL.LineEditREPL, relay::Relay)
-    @lock repl.mistate.line_modify_lock begin
-        set_raw!(relay, true)
-        REPL.LineEdit.refresh_line(repl.mistate)
-    end
+    ## The frontend may hold its lock while it waits for a key that `erase_prompt` took back, so the keys go first.
     @lock relay.lock begin
         typed, relay.typed = relay.typed, nothing
         isopen(relay.keys.in) && write(relay.keys.in, typed)
+    end
+    @lock repl.mistate.line_modify_lock begin
+        set_raw!(relay, true)
+        REPL.LineEdit.refresh_line(repl.mistate)
     end
     return
 end

@@ -181,6 +181,11 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
             @test shows(app, "agent", "julia> later")
             @test all(k -> occursin(Regex("^(later)?step $k\$", "m"), screen(app, "agent")), 1:4)
             type(app, "agent", "\x03")
+            ## The same holds for the keys that came just before the code, which a new REPL is slow to draw.
+            @test strip(String(ask_agent("POST", "/repl/typing", "1").body)) == "1"
+            type(app, "typing", "sum(x) + ha")
+            @test String(ask_agent("POST", "/repl/typing", "for k in 1:4; println(\"step \", k); sleep(0.2); end").body) == "step 1\nstep 2\nstep 3\nstep 4\n"
+            @test shows(app, "typing", r"^step 1\nstep 2\nstep 3\nstep 4\n\njulia> sum\(x\) \+ ha"m)
             ## Ctrl+C in the window stops the code.
             waiting = @async run_code("sleep(1000)")
             @test shows(app, "agent", "julia> sleep(1000)")
