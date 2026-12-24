@@ -61,6 +61,15 @@ function terminal_page(folder, outputs)
     return folder
 end
 
+# Wait until the terminal `id` started.
+function started(host, id)
+    for number in 700:1000
+        ask(host, number, Dict("op" => "read", "address" => "terminal/$id/status"))["fields"][1]["value"] == "absent" || return true
+        sleep(0.1)
+    end
+    return false
+end
+
 # Wait until the desktop app lists no window.
 function no_windows(host, first)
     for id in first:first+300
@@ -84,13 +93,7 @@ end
         window = request(host, 1, "window/", "window.open", Dict("folder" => page, "script" => script, "title" => "Test"))["result"]
         @test window == 1
         @test ask(host, 6, Dict("op" => "read", "address" => "window/"))["values"] == [1]
-        listed = []
-        for _ in 1:300
-            listed = request(host, 2, "terminal/", "terminal.list")["result"]
-            isempty(listed) || break
-            sleep(0.1)
-        end
-        @test [terminal["id"] for terminal in listed] == ["fromthepage"]
+        @test started(host, "fromthepage")
         ## The terminal keeps its output in the folder that the page named.
         @test isdir(joinpath(outputs, "fromthepage.output"))
         @test request(host, 3, "window/", "window.open", Dict())["op"] == "error"

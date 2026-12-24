@@ -405,7 +405,6 @@ The requests of the terminal server:
 | `terminal.stop` | `terminal/x` | stops the process, and deletes the output and the snapshot |
 | `terminal.attach` | `terminal/x` | as `terminal.start`, and also shows the terminal in the terminal emulator where the program `pid` runs, at the path `terminal`, such as `/dev/ttys003`, or without a path on Windows |
 | `terminal.detach` | `terminal/x` | gives the terminal emulator back to the program `pid` of `terminal.attach`, once it shows everything that the process of the terminal printed, and ends that process |
-| `terminal.list` | `terminal/` | gives the terminals that it holds |
 | `server.stop` | `terminal/` | saves the snapshots, stops every process and ends |
 
 The server saves the snapshot of each terminal to a file a few seconds after it prints, and when the

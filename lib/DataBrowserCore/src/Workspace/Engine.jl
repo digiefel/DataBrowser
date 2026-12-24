@@ -367,13 +367,13 @@ end
     steal!(workspace, worker) -> Job
 
 Take a job that waits in the queue of another worker, the one that waited longest, or `NO_JOB`. When it
-finds one, it wakes another worker that sleeps, which looks for the next. The first worker of two or
-more, which runs only what a person asks for, steals nothing; and a worker whose queue of jobs given
+finds one, it wakes another worker that sleeps, which looks for the next. The first worker,
+which runs only what a person asks for, steals nothing; and a worker whose queue of jobs given
 back is half full steals nothing either, until the bookkeeper empties it.
 """
 function steal!(workspace::Workspace, worker::Worker)::Job
     workers = workspace.workers
-    worker.lowest == INTERACTIVE && length(workers) > 1 && return NO_JOB
+    worker.lowest == INTERACTIVE && return NO_JOB
     done = worker.done
     (@atomic :monotonic done.head.value) - (@atomic :acquire done.tail.value) > (done.mask + 1) ÷ 2 && return NO_JOB
     job = NO_JOB
@@ -399,7 +399,7 @@ end
 # Wake one worker that sleeps and may steal.
 function wake_thief!(workspace::Workspace)::Nothing
     for worker in workspace.workers
-        worker.lowest == INTERACTIVE && length(workspace.workers) > 1 && continue
+        worker.lowest == INTERACTIVE && continue
         (@atomic :monotonic worker.sleeping) || continue
         wake!(worker)
         return nothing
