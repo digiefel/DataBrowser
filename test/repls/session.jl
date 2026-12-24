@@ -25,8 +25,12 @@ const REPLS = DataBrowser.REPLs(mktempdir(; cleanup=false))
 # The address where an agent runs code in these REPLs, for a workspace that no test needs.
 const AGENTS = DataBrowser.serve_agents((; folder=pwd()), REPLS)
 
+# The same for a second workspace that is open in this process.
+const OTHER_REPLS = DataBrowser.REPLs(mktempdir(; cleanup=false))
+const OTHER_AGENTS = DataBrowser.serve_agents((; folder=pwd()), OTHER_REPLS)
+
 # Print as a C library does.
 puts(text) = ccall(:puts, Cint, (Cstring,), text)
 
-write(ENV["ADDRESS_FILE"] * ".new", APP.address * "\n" * DataBrowser.address(AGENTS))
+write(ENV["ADDRESS_FILE"] * ".new", join([APP.address, DataBrowser.address(AGENTS), DataBrowser.address(OTHER_AGENTS)], "\n"))
 mv(ENV["ADDRESS_FILE"] * ".new", ENV["ADDRESS_FILE"])
