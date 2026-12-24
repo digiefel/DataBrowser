@@ -274,7 +274,8 @@ function erase_prompt(repl::REPL.LineEditREPL, relay::Relay)::Bool
         shows_prompt(repl, relay) || return false
         mode = REPL.LineEdit.state(repl.mistate)
         REPL.LineEdit.clear_input_area(REPL.LineEdit.terminal(mode), mode)
-        ## The keys that the frontend has not read yet wait too.
+        ## The keys that the frontend has not read yet wait too. It reads them under the lock held here, so
+        ## `readavailable` never waits.
         waiting = relay.keys.out
         @lock relay.lock relay.typed = bytesavailable(waiting) > 0 ? readavailable(waiting) : UInt8[]
         set_raw!(relay, false)

@@ -169,9 +169,12 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
             for k in 1:4
                 @test strip(String(ask_agent("POST", "/repl/new$k", "10 + $k").body)) == "$(10 + k)"
             end
-            type(app, "new1", "\x04")
-            @test soon(() -> strip(String(ask_agent("POST", "/repl/new1", "20 + 1").body)) == "21")
-            @test shows(app, "new1", r"^21"m)
+            for k in 1:8
+                type(app, "new1", "\x04")
+                k == 1 || sleep(0.01k)
+                @test soon(() -> strip(String(ask_agent("POST", "/repl/new1", "20 + $k").body)) == "$(20 + k)")
+                @test shows(app, "new1", Regex("^$(20 + k)", "m"))
+            end
             ## While code runs, the window shows what it prints as it comes. Keys and new sizes wait until it ends.
             steps = @async run_code("for k in 1:4; println(\"step \", k); sleep(0.5); end")
             @test shows(app, "agent", r"^step 1$"m)

@@ -324,9 +324,16 @@ function start_relay!(app, relay::Relay, name::String, arguments::Dict{String,An
     program = desktop_command()
     environment = Dict{String,String}("DATABROWSER_REPL" => relay_address(relay))
     foreach(((key, value),) -> environment[String(key)] = value, variables)
+    arguments = merge(Dict{String,Any}("command" => program.exec[1], "args" => [program.exec[2:end]; "--repl"], "env" => environment,
+        "limit" => REPL_LIMIT), arguments)
     try
-        request(app, "terminal/$(relay.id)", name, merge(Dict{String,Any}("command" => program.exec[1], "args" => [program.exec[2:end]; "--repl"],
-            "env" => environment, "limit" => REPL_LIMIT), arguments))
+        ## The process of the REPL that had this terminal before ends a moment after its connection. Until then the
+        ## desktop app leaves the terminal as it is, and gives the settings of that process instead of these.
+        stop = time() + 10
+        while request(app, "terminal/$(relay.id)", name, arguments)["env"]["DATABROWSER_REPL"] != environment["DATABROWSER_REPL"]
+            time() < stop || error("a program of the last REPL `$(relay.id)` still uses its terminal")
+            sleep(0.02)
+        end
         timer = Timer(_ -> notify(relay.connected), 60)
         wait(relay.connected)
         close(timer)
