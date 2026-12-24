@@ -1,6 +1,7 @@
 @testsetup module SavingTests
 
 using Test, DataBrowserAPI, DataBrowserCore
+using DataFrames: DataFrame, nrow
 using DataBrowserCache: DuckDBStore
 import DataBrowserCore.Workspace as W
 
@@ -12,7 +13,7 @@ end
 struct SavingSource <: AbstractDataSource end
 struct SavingFile <: AbstractDataSourceItem end
 struct SavingItem <: AbstractDataItem
-    data::@NamedTuple{x::Vector{Int}}
+    data::DataFrame
 end
 DataBrowserAPI.sources(::SavingProject) = [SavingSource()]
 DataBrowserAPI.project_folder(project::SavingProject) = project.folder
@@ -26,12 +27,12 @@ DataBrowserAPI.label(::SavingFile) = "a.csv"
 DataBrowserAPI.fingerprint(::SavingFile) = 1
 DataBrowserAPI.id(::SavingItem) = "a"
 DataBrowserAPI.data(item::SavingItem) = item.data
-DataBrowserAPI.reconstruct(::Type{SavingItem}, ::AbstractString, data, ::Dict) = SavingItem((; x=collect(data.x)))
+DataBrowserAPI.reconstruct(::Type{SavingItem}, ::AbstractString, data, ::Dict) = SavingItem(DataFrame(x=collect(data.x)))
 
 const READS = Threads.Atomic{Int}(0)
 function DataBrowserAPI.read(::SavingProject, ::SavingSource, ::SavingFile)
     Threads.atomic_add!(READS, 1)
-    return SavingItem((; x=[1, 2]))
+    return SavingItem(DataFrame(x=[1, 2]))
 end
 DataBrowserAPI.storage(::SavingProject, ::Type{SavingItem}, folder) = DuckDBStore(joinpath(folder, "values.duckdb"))
 
@@ -52,7 +53,21 @@ selected(workspace) = members(selection(views(workspace)["tree"]))
 # The files in `folder` with their text.
 contents(folder) = Dict(file => read(joinpath(folder, file), String) for file in readdir(folder))
 
-export READS, SavingProject, W, contents, data, in_workspace, members, selected
+# Let `catalog.lmdb` grow to `size` bytes. At 1 byte, LMDB keeps the present size of the file, so a
+# large write fails, as on a full disk.
+limit_catalog!(workspace, size) = @lock W.WRITE_LOCK workspace.catalog_file.env[:MapSize] = size
+
+# Assign to the item `id` the first row of the item `a`, 200,000 times: a selection of 1.6 MB in the catalog.
+select_rows!(workspace, id) = workspace[id] = view(workspace["a"], fill(1, 200_000), :)
+
+# Wait until the last write of the catalog failed, or until one succeeded again.
+function wait_failed(workspace, failed::Bool)
+    while (@atomic workspace.catalog_file.failed) != failed
+        sleep(0.01)
+    end
+end
+
+export READS, SavingProject, W, contents, data, in_workspace, limit_catalog!, members, nrow, select_rows!, selected, wait_failed
 
 end
 
@@ -128,6 +143,45 @@ end
                 @test !workspace.config.save
                 @test workspace["a"].data.x == [1, 2]
             end
+        end
+    end
+end
+
+@testitem "a workspace saves what it could not write once it can write again" setup=[SavingTests] begin
+    mktempdir() do folder
+        project = SavingProject(folder, true)
+        in_workspace(project) do workspace
+            limit_catalog!(workspace, 1)
+            select_rows!(workspace, "first")
+            wait_failed(workspace, true)
+            select_rows!(workspace, "second")
+            limit_catalog!(workspace, 1 << 40)
+            wait_failed(workspace, false)
+            select_rows!(workspace, "third")
+        end
+        READS[] = 0
+        in_workspace(project) do workspace
+            for id in ("first", "second", "third")
+                @test nrow(workspace[id].data) == 200_000
+            end
+            @test READS[] == 0
+        end
+    end
+end
+
+@testitem "a workspace that cannot write its catalog closes, and opens again with what it saved" setup=[SavingTests] begin
+    mktempdir() do folder
+        project = SavingProject(folder, true)
+        in_workspace(_ -> nothing, project)
+        in_workspace(project) do workspace
+            limit_catalog!(workspace, 1)
+            select_rows!(workspace, "first")
+            wait_failed(workspace, true)
+        end
+        READS[] = 0
+        in_workspace(project) do workspace
+            @test workspace["a"].data.x == [1, 2]
+            @test READS[] == 0
         end
     end
 end

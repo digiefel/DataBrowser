@@ -19,7 +19,8 @@
 # changes to the next batch. So a session that ends in any way, even when Julia is killed, loses
 # only the results of its last fraction of a second, and they run again. A result that the catalog
 # saved before it reached its store is computed again when something needs it, as a result that its
-# store lost.
+# store lost. When a write fails, as when the disk is full, the workspace keeps the batch in memory
+# and writes it again every `WRITE_INTERVAL` seconds, and later changes wait for the next batch.
 #
 # An entry holds numbers, text and types, which the file names by a number of its own (see
 # `type_number!`). The labels and the metadata of the values are in `catalog.duckdb` alone (see
@@ -849,14 +850,14 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
 end
 
 # Give back the memory of the lists of changes that are empty, and of the chunks of the batch of the
-# catalog past its first `LARGE_BATCH_BYTES`, unless the writer writes it. The bookkeeper calls this before it
+# catalog past its first `LARGE_BATCH_BYTES`, unless the batch still has to be written. The bookkeeper calls this before it
 # sleeps: while work runs, the next batch is likely as large, and keeping the memory avoids growing
 # it again; after the first opening of many items, the batches are usually small.
 function release_memory!(workspace::Workspace)::Nothing
     ## A list that is already small stays as it is.
     foreach(changes -> isempty(changes) && sizehint!(changes isa Changes ? changes.keys : changes, 0), workspace.catalog.written)
     catalog_file = workspace.catalog_file
-    (catalog_file === nothing || (@atomic catalog_file.writing)) && return nothing
+    (catalog_file === nothing || (@atomic catalog_file.writing) || (@atomic catalog_file.failed)) && return nothing
     batch = catalog_file.batch
     if chunk_end(batch.bytes, length(batch.bytes.chunks)) > LARGE_BATCH_BYTES
         release!(batch.bytes, LARGE_BATCH_BYTES)
@@ -873,27 +874,29 @@ const LARGE_BATCH_BYTES = 16 * 2^20
 
 Hand the entries that the bookkeeper wrote since the last batch to a new writer task, unless one
 runs, or work remains and the last batch is less than `WRITE_INTERVAL` seconds old: then a later
-pass hands them, with those that came meanwhile. A failure to write leaves
-`catalog.lmdb` as its last batch left it, with an error in the log, and the workspace goes on without
-saving.
+pass hands them, with those that came meanwhile. A failure to write leaves `catalog.lmdb` as its last
+batch left it, with an error in the log. The writer then gets the same batch again after
+`WRITE_INTERVAL` seconds, until a write succeeds.
 """
 function save_changes!(workspace::Workspace)::Nothing
     catalog_file = workspace.catalog_file
     ## While work remains, a batch at most every `WRITE_INTERVAL` seconds: each commit waits for the
     ## disk, about 10 to 30 ms on macOS, and holds a thread that a worker could use meanwhile.
     working = workspace.running + length(workspace.catalog.queue) > 0
-    (catalog_file === nothing || (@atomic catalog_file.writing) || working && time() - catalog_file.taken_at < WRITE_INTERVAL) && return nothing
+    (catalog_file === nothing || (@atomic catalog_file.writing)) && return nothing
+    failed = @atomic catalog_file.failed
+    (working || failed) && time() - catalog_file.taken_at < WRITE_INTERVAL && return nothing
     ## While work runs, each batch of new items changes most blocks of the orders.
     orders = (@atomic catalog_file.orders_changed) && (!working || time() - catalog_file.orders_saved_at > ORDERS_INTERVAL)
     ## Once the work ends, a last batch notes that `catalog.duckdb` shows every change.
     shown = !working && (@atomic catalog_file.generation) < @atomic workspace.items.saved
-    (orders || shown || has_changes(workspace.catalog)) || return nothing
+    (failed || orders || shown || has_changes(workspace.catalog)) || return nothing
     catalog_file.taken_at = time()
     ## TODO(catalog): a metadata value that the catalog cannot save stops the saving of the whole
     ## workspace; the catalog could leave out that value and describe it again at the next opening.
     started = time_ns()
     batch = try
-        take_batch!(workspace, catalog_file)
+        failed ? catalog_file.batch : take_batch!(workspace, catalog_file)
     catch error
         @error "The catalog of the workspace stops saving: the next session reads what it saved before" exception=(error, catch_backtrace())
         workspace.catalog_file = nothing
@@ -904,10 +907,15 @@ function save_changes!(workspace::Workspace)::Nothing
     Threads.@spawn try
         write_batch!(catalog_file, batch)
         orders && (catalog_file.orders_saved_at = time(); save_orders!(workspace, catalog_file))
+        failed && @info "The catalog of the workspace is saved again"
+        @atomic catalog_file.failed = false
+    catch error
+        ## The log gets one error, however many times the write fails again.
+        failed || @error "The catalog of the workspace could not be saved: the workspace keeps the changes and tries again" exception=(error, catch_backtrace())
+        @atomic catalog_file.failed = true
+    finally
         @atomic catalog_file.writing = false
         wake_bookkeeper!(workspace)
-    catch error
-        @error "The catalog of the workspace could not be saved: the next session reads what it saved before" exception=(error, catch_backtrace())
     end
     return nothing
 end
@@ -921,10 +929,12 @@ function close_catalog!(workspace::Workspace)::Nothing
         sleep(0.001)
     end
     try
+        ## `take_batch!` reuses the memory of the batch that a failed write left.
+        (@atomic catalog_file.failed) && write_batch!(catalog_file, catalog_file.batch)
         write_batch!(catalog_file, take_batch!(workspace, catalog_file))
         @lock WRITE_LOCK transaction(txn -> LMDB.put!(txn, catalog_file.info, "closed", Ref(0x01)), catalog_file.env)
     catch error
-        @error "The catalog of the workspace could not be saved: the next session reads what it saved before" exception=(error, catch_backtrace())
+        @error "The last changes of the catalog could not be saved: the next session computes the results again, and does not have the last selections" exception=(error, catch_backtrace())
     end
     ## A window that still reads the items after the file closes finds the defaults in the pages
     ## that no task read.
@@ -1010,7 +1020,7 @@ function open_catalog_file(path::AbstractString, project::AbstractProject; rebui
         each_entry((n, io) -> push!(logged, UInt32(n) => read(io, Int)), txn, last(dbs))
         dbs, closed, LMDB.get(txn, info, "generation", Int, -1), logged
     end
-    return CatalogFile(env, dbs..., closed, IdDict{Type,UInt32}(), Column{Type,UInt32}(Any), Batch(), false, 0.0, false, 0.0,
+    return CatalogFile(env, dbs..., closed, IdDict{Type,UInt32}(), Column{Type,UInt32}(Any), Batch(), false, false, 0.0, false, 0.0,
         generation, generation, Set{IdKey}(), logged, maximum(first, logged; init=UInt32(0)))
 end
 

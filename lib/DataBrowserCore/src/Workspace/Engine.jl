@@ -631,8 +631,11 @@ function bookkeep!(workspace::Workspace)::Nothing
             Threads.atomic_fence()
             if all(worker -> isempty(worker.done), workspace.workers) && isempty(workspace.inbox) && !(@atomic workspace.stopping)
                 release_memory!(workspace)
-                ## Items that changed are published after `PUBLISH_INTERVAL`.
-                delay = !isempty(workspace.changed) ? PUBLISH_INTERVAL : 0.0
+                ## Items that changed are published after `PUBLISH_INTERVAL`, and a failed write of
+                ## the catalog is tried again after `WRITE_INTERVAL`.
+                file = workspace.catalog_file
+                delay = !isempty(workspace.changed) ? PUBLISH_INTERVAL :
+                    file !== nothing && (@atomic file.failed) ? WRITE_INTERVAL : 0.0
                 timer = delay > 0 ? Timer(_ -> notify(workspace.wake), delay) : nothing
                 wait(workspace.wake)
                 timer === nothing || close(timer)
