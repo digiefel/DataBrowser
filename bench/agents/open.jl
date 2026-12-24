@@ -2,9 +2,13 @@
 #
 #     julia -i --project=bench/agents --threads=auto bench/agents/open.jl bench/agents/gallery/<attempt>
 #
-# It opens a copy of the project in a temporary folder, so the gallery stays as it is.
+# It opens a copy of the project in a temporary folder, so the gallery stays as it is. The tools need the desktop app and
+# the page of this checkout, since the released app can't show them. A tool that draws with WgpuMakie needs macOS or Windows:
+# the web view of Linux has no WebGPU.
 using DataBrowser
 import Revise
+ispath(joinpath(pkgdir(DataBrowser), "lib", "DataBrowserLive", "build", "page", "index.html")) ||
+    error("This checkout has no build of DataBrowserLive. Make it with `sh scripts/build.sh`, then start again.")
 let folder = joinpath(mktempdir(), "project")
     cp(joinpath(only(ARGS), "project"), folder)
     pushfirst!(LOAD_PATH, @__DIR__)
