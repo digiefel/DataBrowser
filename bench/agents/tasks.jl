@@ -74,5 +74,5 @@ const TASKS = [
         (host, answer) -> soon(() -> all(["s04", "s07"]) do sample
             result = try data(host.workspace["samples/$sample.csv"]) catch; nothing end
             result isa DataFrame && hasproperty(result, :T) && isapprox(minimum(result.T), 5; atol=0.2)
-        end) && host.raw == raw(host.folder)),
+        end) && raw_files == raw(host.folder)),
 ]

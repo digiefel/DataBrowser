@@ -10,7 +10,7 @@
 #
 #     claude -p --model haiku --allowedTools Bash Read Edit Write
 #
-# `--agent "sh bench/agents/reference.sh"` runs the known solutions in place of an agent, in a minute and for free, which checks
+# `--agent "sh $PWD/bench/agents/reference.sh"` runs the known solutions in place of an agent, in a minute and for free, which checks
 # the tasks themselves.
 #
 # Each agent starts without knowledge of the others. A run of all tasks takes a few minutes, and the agent decides
@@ -22,34 +22,12 @@
 # `requests` counts what the agent asked of DataBrowser, `refused` those that it had to change, and `errors` the
 # code that failed. The requests themselves, with their answers, go to `bench/agents/results/<task>.md`: read them to see what
 # misled the agent.
-using DataBrowser, DataFrames, Statistics, Logging
-using DataBrowser: DataBrowserCore
-import HTTP, Revise
+using DataFrames, Statistics
+include("host.jl")
 include("tasks.jl")
 
-const LIVE = joinpath(pkgdir(DataBrowser), "lib", "DataBrowserLive")
-if !ispath(joinpath(LIVE, "build", "bin"))
-    DataBrowser.desktop_command() = `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$LIVE -m DataBrowserLive`
-    DataBrowser.desktop_depot() = join(DEPOT_PATH, Sys.iswindows() ? ';' : ':')
-end
-
-struct Host
-    folder::String
-    workspace::Any
-    server::Any
-    raw::Dict{String,String}
-end
-address(host::Host) = DataBrowser.address(host.server.agents)
+# The text of each file with raw data, which no task may change.
 raw(folder) = Dict(file => read(joinpath(folder, "samples", file), String) for file in readdir(joinpath(folder, "samples")))
-ask(host::Host, path; code) = String(HTTP.post("$(address(host))/$path"; body=code, status_exception=false).body)
-function soon(done; timeout=20)
-    stop = time() + timeout
-    while time() < stop
-        done() && return true
-        sleep(0.1)
-    end
-    return false
-end
 
 # Write the project into a new folder, with the file of each sample.
 function write_project(skill::Bool)::String
@@ -67,32 +45,9 @@ function write_project(skill::Bool)::String
             end
         end
     end
-    skill && cp(joinpath(pkgdir(DataBrowser), "skills", "databrowser"), mkpath(joinpath(folder, ".claude", "skills")) * "/databrowser")
+    skill && add_skill(folder)
     return folder
 end
-
-function start_host(skill::Bool)::Host
-    folder = write_project(skill)
-    ## The workspace keeps its files in the folder of the active environment. The packages still come from this one.
-    pushfirst!(LOAD_PATH, @__DIR__)
-    Base.set_active_project(joinpath(folder, "Project.toml"))
-    cd(folder)
-    Revise.includet(Main, joinpath(folder, "project.jl"))
-    workspace = Core.eval(Main, :(workspace = open_workspace(project)))
-    DataBrowser.desktop_app()
-    server = Base.invokelatest(DataBrowser.serve, workspace)
-    return Host(folder, workspace, server, raw(folder))
-end
-
-# A logger that keeps the requests of the agent, which DataBrowser logs.
-struct Requests <: AbstractLogger
-    kept::Vector{Any}
-end
-Logging.min_enabled_level(::Requests) = Logging.Debug
-Logging.shouldlog(::Requests, level, mod, group, id) = mod === DataBrowser || level >= Logging.Warn
-Logging.catch_exceptions(::Requests) = true
-Logging.handle_message(requests::Requests, level, message, mod, group, id, file, line; fields...) =
-    message == "An agent asked" ? push!(requests.kept, (; fields...)) : level >= Logging.Warn && println(stderr, message)
 
 function run_task(host::Host, task::AgentTask, requests::Requests, command::Cmd, results::String)
     Base.invokelatest(task.prepare, host)
@@ -109,11 +64,11 @@ function run_task(host::Host, task::AgentTask, requests::Requests, command::Cmd,
     end
     open(joinpath(mkpath(results), task.name * ".md"), "w") do io
         println(io, "# ", task.name, done ? "" : " (not done)", "\n\nTask: ", task.prompt, "\n\nTrap: ", task.trap)
-        foreach(r -> println(io, "\n## ", r.method, " ", r.target, "\n\n```julia\n", r.code, "\n```\n\n", r.status, "\n\n```text\n", rstrip(r.text), "\n```"), asked)
+        write_requests(io, asked)
         println(io, "\n## Last message\n\n", answer)
     end
     return (; task=task.name, done=done ? "yes" : "no", requests=length(asked), refused=count(r -> r.status >= 400, asked),
-        errors=count(r -> startswith(r.text, "ERROR") || occursin("\nERROR", r.text), asked), seconds)
+        errors=errors(asked), seconds)
 end
 
 function main(arguments)
@@ -127,7 +82,8 @@ function main(arguments)
     named = filter(argument -> !startswith(argument, "--"), arguments)
     requests = Requests([])
     global_logger(requests)
-    host = start_host(!("--without-skill" in arguments))
+    host = start_host(write_project(!("--without-skill" in arguments)))
+    global raw_files = raw(host.folder)
     rows = [run_task(host, task, requests, command, results) for task in TASKS if isempty(named) || task.name in named]
     show(stdout, DataFrame(rows); eltypes=false, summary=false, show_row_number=false)
     println()

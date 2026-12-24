@@ -1,0 +1,151 @@
+# One attempt of an agent at a story, in a Julia process of its own. `stories.jl` starts it:
+#
+#     julia --project=bench/agents --threads=2,1 bench/agents/attempt.jl <story> <folder for the report> <agent> [<follow-up>]
+#
+# `<agent>` is the command that gets the first message of the user, and `<follow-up>` the one that gets each later message.
+#
+#     messages of the user ──▶ agent ──▶ project in a new folder, open in this process
+#                                                    │
+#     "write handover.jl" ───▶ agent ──▶ how to set and read the tool that it made
+#                                                    │
+#                              checks ◀──────────────┴──────────── page in a browser without a window
+#
+# The report is `report.json` with the results, `transcript.md` with what the agent sent, `project` with its code, and
+# `view.png` with the picture of the view.
+include("host.jl")
+include("story.jl")
+import JSON
+
+# A tool that an agent made, as the checks use it: the functions of `handover.jl` by their names, such as
+# `tool.potential(…)`, and the page that shows its view in the window `tool.window`.
+struct Tool
+    host::Host
+    page::Base.Process
+    window::String
+end
+Base.getproperty(tool::Tool, name::Symbol) =
+    name in fieldnames(Tool) ? getfield(tool, name) :
+    name === :workspace ? getfield(tool, :host).workspace :
+    (values...) -> Base.invokelatest(Base.invokelatest(getglobal, Main, name), values...)
+
+# Send a command to `page.mjs`, and give its answer.
+function ask_page(page, command)
+    println(page, command)
+    answer = JSON.parse(readline(page))
+    answer isa AbstractDict && haskey(answer, "error") && error("the page: ", answer["error"])
+    return answer
+end
+
+# Show the view `id` alone in a window, and open the page.
+function open_page(host::Host, id)
+    write!(host.workspace, "client/DataBrowserLive/layout", (; id="w-$id", view=id))
+    return Tool(host, open(`node $(joinpath(@__DIR__, "page.mjs")) $(DataBrowser.address(host.server)) $(joinpath(host.folder, "mods"))`, "r+"), "w-$id")
+end
+
+# Close the workspace, open the project again in a new Julia process, and give whether `condition` is true there.
+function reopened(tool::Tool, condition)::Bool
+    close(tool.host.server)
+    close_workspace!(tool.host.workspace)
+    code = """
+        pushfirst!(LOAD_PATH, $(repr(@__DIR__)))
+        Base.set_active_project(joinpath(pwd(), "Project.toml"))
+        include(joinpath(pwd(), "project.jl"))
+        workspace = open_workspace(project)
+        include(joinpath(pwd(), "handover.jl"))
+        found = $condition
+        DataBrowser.close_workspace!(workspace)
+        exit(found ? 0 : 1)
+        """
+    return success(pipeline(Cmd(`$(Base.julia_cmd()) --project=$(@__DIR__) --startup-file=no -e $code`; dir=tool.host.folder); stderr))
+end
+
+# Send one message to the agent. Claude Code answers with JSON, which also says what the message cost.
+function send(host::Host, command::Cmd, message)
+    text = read(pipeline(ignorestatus(setenv(addenv(command, "DATABROWSER_URL" => address(host)); dir=host.folder)); stdin=IOBuffer(message), stderr), String)
+    answer = try JSON.parse(text) catch; nothing end
+    answer isa AbstractDict && haskey(answer, "result") || return (; text, dollars=nothing, tokens=nothing)
+    usage = get(answer, "usage", Dict())
+    tokens = sum(name -> something(get(usage, name, 0), 0), ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"])
+    return (; text=string(answer["result"]), dollars=get(answer, "total_cost_usd", nothing), tokens)
+end
+
+handover_message(story) = """
+Good. Last, write a file `handover.jl` in the folder of the project, so that I can use the view from Julia. It starts with \
+`const view_id = "<id of the view>"`, and defines these functions, which use the view as it is and compute nothing on their own:
+
+$(story.handover)
+
+Load it, and try each function."""
+
+function run_checks(tool::Tool, story)
+    return map(story.checks) do (name, check)
+        reason = ""
+        passed = try
+            Base.invokelatest(check, tool) === true
+        catch error
+            reason = first(sprint(showerror, error), 500)
+            false
+        end
+        (; name, passed, reason)
+    end
+end
+
+function main(name, results, agent, followup=agent)
+    story = read_story(name)
+    folder = mktempdir()
+    foreach(file -> cp(joinpath(story.folder, "project", file), joinpath(folder, file)), readdir(joinpath(story.folder, "project")))
+    write(joinpath(folder, "Project.toml"), "")
+    add_skill(folder)
+    requests = Requests([])
+    global_logger(requests)
+    host = start_host(folder)
+
+    started = time()
+    seconds() = round(Int, time() - started)
+    first_view = Ref{Union{Nothing,Int}}(nothing)
+    working = Ref(true)
+    watching = Threads.@spawn while working[] && first_view[] === nothing
+        isempty(views(host.workspace)) || (first_view[] = seconds())
+        sleep(0.5)
+    end
+    answers = [send(host, Cmd(Base.shell_split(k == 1 ? agent : followup)), message) for (k, message) in enumerate(story.messages)]
+    done = seconds()
+    push!(answers, send(host, Cmd(Base.shell_split(followup)), handover_message(story)))
+    working[] = false
+    wait(watching)
+
+    checks = try
+        Base.include(Main, joinpath(folder, "handover.jl"))
+        tool = open_page(host, Base.invokelatest(getglobal, Main, :view_id))
+        picture = joinpath(results, "view.png")
+        try
+            ask_page(tool.page, "box $(tool.window)")
+            sleep(3)
+            ask_page(tool.page, "picture $picture")
+        catch error
+            println(stderr, "No picture of the view: ", sprint(showerror, error))
+        end
+        found = run_checks(tool, story)
+        close(tool.page)
+        found
+    catch error
+        reason = first(sprint(showerror, error), 500)
+        [(; name, passed=false, reason) for (name, _) in story.checks]
+    end
+
+    total(values) = all(isnothing, values) ? nothing : sum(something.(values, 0))
+    report = (; story=name, solved=all(check -> check.passed, checks), checks, first_view=first_view[], done,
+        dollars=total([answer.dollars for answer in answers]), tokens=total([answer.tokens for answer in answers]),
+        requests=length(requests.kept), errors=errors(requests.kept))
+    write(joinpath(results, "report.json"), JSON.json(report, 2))
+    open(joinpath(results, "transcript.md"), "w") do io
+        for (message, answer) in zip([story.messages; handover_message(story)], answers)
+            println(io, "# The user\n\n", message, "\n\n# The agent\n\n", answer.text, "\n")
+        end
+        println(io, "# What the agent sent to DataBrowser")
+        write_requests(io, requests.kept)
+    end
+    cp(folder, joinpath(results, "project"); force=true)
+    exit()
+end
+main(ARGS...)
