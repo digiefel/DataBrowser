@@ -1332,7 +1332,8 @@ end
 # Write to the tables of the items of `workspace` the labels and the metadata that the bookkeeper
 # handed (see `hand_rows!`), the rows of the items `unwritten`, as `version` gives them, with their
 # groups and inputs when they are among `linked`, and delete those of the ids `removed`, to which it
-# adds the items that have no computation any more.
+# adds the items that have no computation any more. When the write fails, the labels and the metadata
+# wait for the next one.
 function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdKey}, linked::Set{IdKey}, removed::Vector{String}=String[])::Nothing
     catalog, columns, items = version.catalog, version.columns, workspace.items
     ## The rows that wait move to `writing`, where readers find them until the commit.
@@ -1340,34 +1341,43 @@ function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdK
         items.writing, items.rows, items.row_bytes = items.rows, items.writing, 0
         items.writing
     end
-    rows = sizehint!(ItemRow[], length(unwritten))
-    ## Printing a type takes microseconds, so each type is printed once.
-    type_names, state_names = IdDict{Type,String}(), Dict(state => lowercase(string(state)) for state in instances(State))
-    for n in unwritten
-        x, c = columns.id[n], columns.version[n]
-        c == NO_COMPUTATION && (push!(removed, x); continue)
-        state = catalog.state[c]
-        error = state == ERRORED ? last(get(version.errors, c, "" => "")) : missing
-        ## The groups of the item and the items whose versions the computation read, only when they
-        ## changed. Another task changes the edges meanwhile, and a change of the edges of `c` marks
-        ## the item as linked again, which writes these rows again.
-        groups, kinds = placement(workspace, catalog, n; listed=n in linked)
-        inputs = n in linked ? unique!(String[columns.id[catalog.target[catalog.edge_input[e]]] for e in input_edges(catalog, c)
-            if catalog.target[catalog.edge_input[e]] != n]) : nothing
-        T = columns.type[n]
-        kind = T <: AbstractDataItem ? String(DataBrowserAPI.kind(T)) : missing
-        push!(rows, ItemRow((x, Int(columns.value[n].index), get!(() -> string(T), type_names, T),
-            state_names[state], error, shelf_name(catalog, n), Int(n.index), kind, T <: AbstractGroup, kind !== missing && groups_by(workspace, T),
-            groups, kinds, inputs)))
+    try
+        rows = sizehint!(ItemRow[], length(unwritten))
+        ## Printing a type takes microseconds, so each type is printed once.
+        type_names, state_names = IdDict{Type,String}(), Dict(state => lowercase(string(state)) for state in instances(State))
+        for n in unwritten
+            x, c = columns.id[n], columns.version[n]
+            c == NO_COMPUTATION && (push!(removed, x); continue)
+            state = catalog.state[c]
+            error = state == ERRORED ? last(get(version.errors, c, "" => "")) : missing
+            ## The groups of the item and the items whose versions the computation read, only when they
+            ## changed. Another task changes the edges meanwhile, and a change of the edges of `c` marks
+            ## the item as linked again, which writes these rows again.
+            groups, kinds = placement(workspace, catalog, n; listed=n in linked)
+            inputs = n in linked ? unique!(String[columns.id[catalog.target[catalog.edge_input[e]]] for e in input_edges(catalog, c)
+                if catalog.target[catalog.edge_input[e]] != n]) : nothing
+            T = columns.type[n]
+            kind = T <: AbstractDataItem ? String(DataBrowserAPI.kind(T)) : missing
+            push!(rows, ItemRow((x, Int(columns.value[n].index), get!(() -> string(T), type_names, T),
+                state_names[state], error, shelf_name(catalog, n), Int(n.index), kind, T <: AbstractGroup, kind !== missing && groups_by(workspace, T),
+                groups, kinds, inputs)))
+        end
+        latest = ValueEdit[(Int(x.index), Int(v.index), row) for (x, (v, row)) in values]
+        table = fetch(items.table)
+        if !isempty(rows) || !isempty(removed) || !isempty(latest)
+            catalog_file, generation = workspace.catalog_file, items.base + version.generation
+            edit!(table, latest, rows, removed; generation, kept=catalog_file === nothing ? typemax(Int) : @atomic catalog_file.generation)
+            @atomic items.saved = generation
+        end
+    catch
+        @lock items.lock for (x, entry) in values
+            ## An item may have a newer value by now, whose row waits already.
+            haskey(items.rows, x) || (items.rows[x] = entry; items.row_bytes += row_bytes(entry))
+        end
+        rethrow()
+    finally
+        @lock items.lock empty!(items.writing)
     end
-    latest = ValueEdit[(Int(x.index), Int(v.index), row) for (x, (v, row)) in values]
-    table = fetch(items.table)
-    if !isempty(rows) || !isempty(removed) || !isempty(latest)
-        catalog_file, generation = workspace.catalog_file, items.base + version.generation
-        edit!(table, latest, rows, removed; generation, kept=catalog_file === nothing ? typemax(Int) : @atomic catalog_file.generation)
-        @atomic items.saved = generation
-    end
-    @lock items.lock empty!(items.writing)
     return nothing
 end
 
@@ -1405,9 +1415,10 @@ const ORDERS_INTERVAL = 10.0
 # The task that writes to the tables of `items` the items that each publish changed, and the tags
 # each time they change, until `items` closes; the workspace writes the last changes after its
 # bookkeeper stops (see `stop!`). A query that waits, and the end of the work, end the wait between
-# two writes.
+# two writes. When a write fails, as when the disk is full, the task tries again after
+# `WRITE_INTERVAL` seconds, until a write succeeds; meanwhile, queries read what it wrote before.
 function write_items!(items::Items, workspace::Workspace)::Nothing
-    tags, unwritten, linked, wrote = nothing, Set{IdKey}(), Set{IdKey}(), time()
+    tags, wrote, failed = nothing, time(), false
     ## The sets of changed items that the writer takes, and empty ones that take their place, so that
     ## no set grows again from empty at each write.
     spare_unwritten, spare_linked = Set{IdKey}(), Set{IdKey}()
@@ -1423,7 +1434,7 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
         while true
             ## The version, its changed items and the tags, together.
             version, unwritten, linked, shared = @lock items.lock begin
-                while !items.closed && (isempty(items.unwritten) && isempty(items.rows) &&
+                while !items.closed && (failed ? time() - wrote < WRITE_INTERVAL : isempty(items.unwritten) && isempty(items.rows) &&
                         (@atomic workspace.shared).tags === tags && items.written >= shown(items, workspace) ||
                         items.working && items.queries == 0 && items.row_bytes < (@atomic items.row_byte_limit) &&
                         time() - wrote < WRITE_INTERVAL)
@@ -1434,20 +1445,35 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
                     (found = items.linked; items.linked = spare_linked; found), (@atomic workspace.shared)
             end
             wrote = time()
-            write_items!(workspace, version, unwritten, linked, unknown)
+            try
+                write_items!(workspace, version, unwritten, linked, copy(unknown))
+                empty!(unwritten)
+                empty!(linked)
+                empty!(unknown)
+                shared.tags === tags || edit!(table, shared.tags.assignments)
+                tags = shared.tags
+                working = @lock items.lock (items.written = max(version.generation, shared.generation); notify(items.published); items.working)
+                ## Once the work ends, the rows leave the log of DuckDB for the file, so that the next
+                ## opening does not read the log again, whichever way this session ends.
+                ## TODO: a read of a tree at the same moment leaves them there until the next write.
+                working || (checkpoint!(table); wake_bookkeeper!(workspace))
+                failed && @info "The workspace writes $QUERY_FILENAME again"
+                failed = false
+            catch error
+                ## The log gets one error, however many times the write fails again.
+                failed || @error "The workspace could not write $QUERY_FILENAME: it tries again, and meanwhile queries read what it wrote before" exception=(error, catch_backtrace())
+                failed = true
+                ## Queries do not wait for a write that may fail for long.
+                @lock items.lock (union!(items.unwritten, unwritten); union!(items.linked, linked); items.written = typemax(Int); notify(items.published))
+                wake_bookkeeper!(workspace)
+                Timer(_ -> @lock(items.lock, notify(items.published)), WRITE_INTERVAL)
+            end
             spare_unwritten, spare_linked = empty!(unwritten), empty!(linked)
-            empty!(unknown)
-            shared.tags === tags || edit!(table, (tags = shared.tags).assignments)
-            working = @lock items.lock (items.written = max(version.generation, shared.generation); notify(items.published); items.working)
-            ## Once the work ends, the rows leave the log of DuckDB for the file, so that the next
-            ## opening does not read the log again, whichever way this session ends.
-            ## TODO: a read of a tree at the same moment leaves them there until the next write.
-            working || (checkpoint!(table); wake_bookkeeper!(workspace))
         end
     catch error
         @error "The workspace stops writing $QUERY_FILENAME: queries read what it wrote before" exception=(error, catch_backtrace())
-        ## Queries no longer wait, and the write that closing makes tries these items again.
-        @lock items.lock (union!(items.unwritten, unwritten); union!(items.linked, linked); items.written = typemax(Int); notify(items.published))
+        ## Queries no longer wait.
+        @lock items.lock (items.written = typemax(Int); notify(items.published))
         @atomic items.checked = true
         wake_bookkeeper!(workspace)
     end

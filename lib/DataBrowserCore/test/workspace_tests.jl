@@ -331,6 +331,14 @@ DataBrowserAPI.read(::NamedStreamProject, ::NamedStream, s::NamedStreamItem) = E
 DataBrowserAPI.process(::NamedStreamProject, i::EngineItem{:read}) = EngineItem{:processed}(replace(i.key, "read" => "processed"), (x=i.data.x .* 2,), Dict())
 DataBrowserAPI.eager(::NamedStreamProject, ::EngineItem) = true
 
+# A project whose items, one for each source item of the stream, have the name of their source item
+# as metadata. Its values stay in memory, so a later session can't describe them again.
+struct DescribedStreamProject <: AbstractProject end
+DataBrowserAPI.project_name(::DescribedStreamProject) = "described stream"
+DataBrowserAPI.sources(::DescribedStreamProject) = [NamedStream()]
+DataBrowserAPI.storage(::DescribedStreamProject, ::Type{<:EngineItem}, _) = MemoryCache()
+DataBrowserAPI.read(::DescribedStreamProject, ::NamedStream, s::NamedStreamItem) = EngineItem(s.name, (x=[1],), Dict(:name => s.name))
+
 # Two sources that the test makes report source items, each with its function in `PAIR_REPORT`.
 # `watched_pair` waits until both started watching.
 struct PairSource <: AbstractDataSource
@@ -415,7 +423,7 @@ DataBrowserAPI.config(::Union{
     ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 DataBrowserAPI.config(project::EngineProject) = ProjectConfig(save=project.save && Base.active_project() != ENVIRONMENT)
 
-export ENVIRONMENT, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LongCallsProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, ObservedProject, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, W, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled, check_code, session, FixedSource, watched_pair, watched_stream
+export ENVIRONMENT, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LongCallsProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, DescribedStreamProject, ObservedProject, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, W, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled, check_code, session, FixedSource, watched_pair, watched_stream
 
 end
 
@@ -1286,6 +1294,50 @@ end
             @test session(a) == (["A", "a/read"], ["A"])
             @test session(a, b) == both
             @test session(b) == (["B", "b/read"], ["B"])
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
+@testitem "a workspace writes the metadata that it could not write once it can write again" setup=[WorkspaceTests] begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            report(items...) = STREAM_REPORT[](DataBrowserAPI.SourceChanges(NamedStreamItem[items...]))
+            failing(ws) = @lock ws.items.lock ws.items.written == typemax(Int)
+            STREAM_REPORT[] = nothing
+            ws = W.open_workspace(DescribedStreamProject())
+            try
+                watched_stream()
+                settled(ws)
+                # Without one of its tables, each write of `catalog.duckdb` fails.
+                W.query(ws, "ALTER TABLE recent RENAME TO hidden")
+                report(NamedStreamItem("a"))
+                while !failing(ws)
+                    sleep(0.01)
+                end
+                # A later write fails with the metadata of "a", in case the first came before its read.
+                settled(ws)
+                sleep(2W.WRITE_INTERVAL)
+                W.query(ws, "ALTER TABLE hidden RENAME TO recent")
+                report(NamedStreamItem("b"))
+                while failing(ws)
+                    sleep(0.01)
+                end
+                @test sort(found(ws, "name IN ('a', 'b')")) == ["a", "b"]
+            finally
+                W.close_workspace!(ws)
+            end
+            # The stream does not report the source items again.
+            STREAM_REPORT[] = nothing
+            ws = W.open_workspace(DescribedStreamProject())
+            try
+                settled(ws)
+                @test [W.metadata(ws, x)[:name] for x in ("a", "b")] == ["a", "b"]
+            finally
+                W.close_workspace!(ws)
+            end
         finally
             Base.set_active_project(ENVIRONMENT)
         end
