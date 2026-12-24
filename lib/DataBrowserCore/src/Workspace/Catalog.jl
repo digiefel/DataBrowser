@@ -1179,8 +1179,8 @@ function restore_selections!(workspace::Workspace)::Nothing
     return nothing
 end
 
-# The id keys of the sources that `catalog_file` saved last: the sources of the last session, once
-# it removed the items of each source that left (see `finish_opening!`).
+# The id keys of the sources that `catalog_file` saved last: the sources of the last session, and
+# each source that left whose items that session did not finish removing (see `finish_opening!`).
 function saved_sources(catalog_file::CatalogFile)::Vector{Int32}
     saved = @lock WRITE_LOCK transaction(catalog_file.env) do txn
         LMDB.get(txn, catalog_file.info, "sources", Vector{UInt8}, nothing)
