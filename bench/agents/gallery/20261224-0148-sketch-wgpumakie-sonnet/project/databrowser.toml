@@ -1,0 +1,24 @@
+[Empty]
+order = ["sketch"]
+
+    [Empty.clients.DataBrowserLive.keys]
+    "Ctrl+Shift+Z" = ""
+    "Ctrl+Z" = ""
+
+    [Empty.clients.DataBrowserLive.layout]
+    id = "w-sketch"
+    view = "sketch"
+
+    [Empty.views.sketch]
+    label = "Sketch"
+
+        [Empty.views.sketch.state]
+        plots = ["Sketch"]
+
+        [Empty.views.sketch.view]
+        plot = "Sketch"
+        type = "DataBrowserPlots.MakieView"
+
+            [Empty.views.sketch.view.items]
+            ids = ["sketches/drawing.sketch"]
+            type = "DataBrowserAPI.FixedItems"

@@ -10,6 +10,9 @@
 #                                                    │
 #                              checks ◀──────────────┴──────────── page in a browser without a window
 #
+# With `-` as the agent, no agent runs: the checks use the project that an earlier attempt left in the folder for the
+# report. That tells whether a changed check, or a change of DataBrowser, gives the same tool another result.
+#
 # The report is `report.json` with the results, `transcript.md` with what the agent sent, `project` with its code, and
 # `view.png` with the picture of the view.
 include("host.jl")
@@ -21,6 +24,7 @@ import JSON
 struct Tool
     host::Host
     page::Base.Process
+    view::String
     window::String
 end
 Base.getproperty(tool::Tool, name::Symbol) =
@@ -39,7 +43,7 @@ end
 # Show the view `id` alone in a window, and open the page.
 function open_page(host::Host, id)
     write!(host.workspace, "client/DataBrowserLive/layout", (; id="w-$id", view=id))
-    return Tool(host, open(`node $(joinpath(@__DIR__, "page.mjs")) $(DataBrowser.address(host.server)) $(joinpath(host.folder, "mods"))`, "r+"), "w-$id")
+    return Tool(host, open(`node $(joinpath(@__DIR__, "page.mjs")) $(DataBrowser.address(host.server)) $(joinpath(host.folder, "mods"))`, "r+"), id, "w-$id")
 end
 
 # Close the workspace, open the project again in a new Julia process, and give whether `condition` is true there.
@@ -51,7 +55,7 @@ function reopened(tool::Tool, condition)::Bool
         Base.set_active_project(joinpath(pwd(), "Project.toml"))
         include(joinpath(pwd(), "project.jl"))
         workspace = open_workspace(project)
-        include(joinpath(pwd(), "handover.jl"))
+        isfile("handover.jl") && include(joinpath(pwd(), "handover.jl"))
         found = $condition
         DataBrowser.close_workspace!(workspace)
         exit(found ? 0 : 1)
@@ -90,16 +94,10 @@ function run_checks(tool::Tool, story)
     end
 end
 
-function main(name, results, agent, followup=agent)
-    story = read_story(name)
-    folder = mktempdir()
-    foreach(file -> cp(joinpath(story.folder, "project", file), joinpath(folder, file)), readdir(joinpath(story.folder, "project")))
-    write(joinpath(folder, "Project.toml"), "")
-    add_skill(folder)
-    requests = Requests([])
-    global_logger(requests)
-    host = start_host(folder)
+total(values) = all(isnothing, values) ? nothing : sum(something.(values, 0))
 
+# Let the agent make the tool, and give what it took.
+function make_tool(host::Host, story, requests::Requests, results, agent, followup)
     started = time()
     seconds() = round(Int, time() - started)
     first_view = Ref{Union{Nothing,Int}}(nothing)
@@ -110,13 +108,46 @@ function main(name, results, agent, followup=agent)
     end
     answers = [send(host, Cmd(Base.shell_split(k == 1 ? agent : followup)), message) for (k, message) in enumerate(story.messages)]
     done = seconds()
-    push!(answers, send(host, Cmd(Base.shell_split(followup)), handover_message(story)))
+    isempty(story.handover) || push!(answers, send(host, Cmd(Base.shell_split(followup)), handover_message(story)))
     working[] = false
     wait(watching)
 
+    open(joinpath(results, "transcript.md"), "w") do io
+        for (message, answer) in zip([story.messages; handover_message(story)], answers)
+            println(io, "# The user\n\n", message, "\n\n# The agent\n\n", answer.text, "\n")
+        end
+        println(io, "# What the agent sent to DataBrowser")
+        write_requests(io, requests.kept)
+    end
+    cp(host.folder, joinpath(results, "project"); force=true)
+    return Dict{String,Any}("first_view" => first_view[], "done" => done, "dollars" => total([answer.dollars for answer in answers]),
+        "tokens" => total([answer.tokens for answer in answers]), "requests" => length(requests.kept), "errors" => errors(requests.kept))
+end
+
+function main(name, results, agent, followup=agent)
+    story = read_story(name)
+    again = agent == "-"
+    folder = joinpath(mktempdir(), "project")
+    cp(again ? joinpath(results, "project") : joinpath(@__DIR__, "projects", story.project), folder)
+    if !again
+        write(joinpath(folder, "Project.toml"), "")
+        add_skill(folder)
+    end
+    requests = Requests([])
+    global_logger(requests)
+    host = start_host(folder)
+    report = again ? JSON.parsefile(joinpath(results, "report.json"); dicttype=Dict{String,Any}) : make_tool(host, story, requests, results, agent, followup)
+
     checks = try
-        Base.include(Main, joinpath(folder, "handover.jl"))
-        tool = open_page(host, Base.invokelatest(getglobal, Main, :view_id))
+        ## Without `handover.jl`, the tool is the view that the agent added last.
+        id = if isempty(story.handover)
+            isempty(views(host.workspace)) && error("the agent added no view")
+            String(last(collect(keys(views(host.workspace)))))
+        else
+            Base.include(Main, joinpath(folder, "handover.jl"))
+            Base.invokelatest(getglobal, Main, :view_id)
+        end
+        tool = open_page(host, id)
         picture = joinpath(results, "view.png")
         try
             ask_page(tool.page, "box $(tool.window)")
@@ -133,19 +164,8 @@ function main(name, results, agent, followup=agent)
         [(; name, passed=false, reason) for (name, _) in story.checks]
     end
 
-    total(values) = all(isnothing, values) ? nothing : sum(something.(values, 0))
-    report = (; story=name, solved=all(check -> check.passed, checks), checks, first_view=first_view[], done,
-        dollars=total([answer.dollars for answer in answers]), tokens=total([answer.tokens for answer in answers]),
-        requests=length(requests.kept), errors=errors(requests.kept))
+    merge!(report, Dict("story" => name, "solved" => all(check -> check.passed, checks), "checks" => checks))
     write(joinpath(results, "report.json"), JSON.json(report, 2))
-    open(joinpath(results, "transcript.md"), "w") do io
-        for (message, answer) in zip([story.messages; handover_message(story)], answers)
-            println(io, "# The user\n\n", message, "\n\n# The agent\n\n", answer.text, "\n")
-        end
-        println(io, "# What the agent sent to DataBrowser")
-        write_requests(io, requests.kept)
-    end
-    cp(folder, joinpath(results, "project"); force=true)
     exit()
 end
 main(ARGS...)

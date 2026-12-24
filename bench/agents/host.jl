@@ -54,9 +54,10 @@ Logging.handle_message(requests::Requests, level, message, mod, group, id, file,
 # How many of the requests `asked` gave an error.
 errors(asked) = count(r -> startswith(r.text, "ERROR") || occursin("\nERROR", r.text), asked)
 
-# The requests `asked` and their answers, as Markdown.
+# The requests `asked` and their answers, as Markdown, without the secret in the address of the host.
 function write_requests(io, asked)
+    hidden(text) = replace(text, r"127\.0\.0\.1:\d+/[0-9a-f]{32}" => "127.0.0.1:<port>/<token>")
     for r in asked
-        println(io, "\n## ", r.method, " ", r.target, "\n\n```julia\n", r.code, "\n```\n\n", r.status, "\n\n```text\n", rstrip(r.text), "\n```")
+        println(io, "\n## ", r.method, " ", r.target, "\n\n```julia\n", hidden(r.code), "\n```\n\n", r.status, "\n\n```text\n", hidden(rstrip(r.text)), "\n```")
     end
 end

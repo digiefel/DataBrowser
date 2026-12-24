@@ -7,6 +7,9 @@
 #     julia --project=bench/agents bench/agents/stories.jl [--attempts 4] [--model sonnet] [--dollars 5] [--results <folder>] [<story>...]
 #     julia --project=bench/agents bench/agents/stories.jl test [<story>...]
 #     julia --project=bench/agents bench/agents/stories.jl report <folder>...
+#     julia --project=bench/agents bench/agents/stories.jl check <folder>...
+#     julia --project=bench/agents bench/agents/stories.jl keep <folder>...
+#     julia --project=bench/agents bench/agents/stories.jl gallery <page>.html
 #
 # The first form lets Claude Code try each story. Each attempt gets a new folder, a new Julia process and an agent that
 # knows nothing of the others, and `--dollars` limits what one message may cost. For another agent, give `--agent "<command>"`,
@@ -20,22 +23,30 @@
 #     story    solved   checks passed   first view   done     cost
 #     device   1 of 4   71 %            95 s         410 s    $0.84
 #
+# `check` runs the checks again on the tools that earlier attempts made, without an agent, after a check or DataBrowser changed.
+#
+# `keep` copies attempts into the folder `gallery`, which git keeps, and `gallery` writes a page with the pictures of all
+# tools in it. `open.jl` opens one of them in DataBrowser, to try it.
+#
 # An attempt solves the story when every check passes. The times and the cost are medians. The table lists the checks that
 # failed, and how often. The folder of an attempt holds its transcript, the code and a picture of the view: read them before
-# you trust a number, since a failed check can be a fault of the check.
+# you trust a number, since a failed check can be a fault of the check. The checks of `sketch` and `sketch-wgpumakie` find
+# only a broken tool: a person judges these tools.
 #
 # An agent does the same story differently each time, so a few attempts show only large changes. With 32 attempts for each of
 # two versions, a rise from 60 % to 90 % solved shows; one from 60 % to 70 % does not.
 include("story.jl")
-import JSON
+include("gallery.jl")
 using Dates, Printf, Statistics
 
 const STORIES = readdir(joinpath(@__DIR__, "stories"))
 
 # Run one attempt in a Julia process of its own, and give its report.
 function attempt(story, results, agent, followup)
-    rm(results; force=true, recursive=true)
-    mkpath(results)
+    if agent != "-"
+        rm(results; force=true, recursive=true)
+        mkpath(results)
+    end
     log = joinpath(results, "log.txt")
     run(pipeline(ignorestatus(`$(Base.julia_cmd()) --project=$(@__DIR__) --threads=2,1 --startup-file=no $(joinpath(@__DIR__, "attempt.jl")) $story $results $agent $followup`); stdout=log, stderr=log))
     path = joinpath(results, "report.json")
@@ -67,12 +78,13 @@ function test(story::Story)::Bool
 end
 
 # The reports in `folders`, and in the folders in them.
-read_reports(folders) = [JSON.parsefile(joinpath(root, "report.json")) for folder in folders for (root, _, files) in walkdir(folder) if "report.json" in files]
+attempts_in(folders) = [root for folder in folders for (root, _, files) in walkdir(abspath(folder)) if "report.json" in files]
+read_reports(folders) = [JSON.parsefile(joinpath(root, "report.json")) for root in attempts_in(folders)]
 
 function print_report(reports)
     middle(name, write) = values -> (known = filter(!isnothing, [value[name] for value in values]); isempty(known) ? "-" : write(median(known)))
     seconds(value) = "$(round(Int, value)) s"
-    columns = ["story" => 12, "solved" => 10, "checks passed" => 15, "first view" => 12, "done" => 9, "cost" => 9]
+    columns = ["story" => 20, "solved" => 10, "checks passed" => 15, "first view" => 12, "done" => 9, "cost" => 9]
     println(join(rpad(name, width) for (name, width) in columns))
     for story in unique(report["story"] for report in reports)
         own = filter(report -> report["story"] == story, reports)
@@ -91,6 +103,15 @@ function main(arguments)
     if !isempty(arguments) && arguments[1] == "report"
         return print_report(read_reports(arguments[2:end]))
     end
+    if !isempty(arguments) && arguments[1] == "check"
+        return print_report([attempt(JSON.parsefile(joinpath(root, "report.json"))["story"], root, "-", "-") for root in attempts_in(arguments[2:end])])
+    end
+    if !isempty(arguments) && arguments[1] == "keep"
+        return foreach(println ∘ keep, attempts_in(arguments[2:end]))
+    end
+    if !isempty(arguments) && arguments[1] == "gallery"
+        return println(write_gallery(abspath(arguments[2])))
+    end
     testing = !isempty(arguments) && arguments[1] == "test"
     testing && popfirst!(arguments)
     model, dollars = option!("--model", "sonnet"), option!("--dollars", "5")
@@ -100,14 +121,16 @@ function main(arguments)
     attempts = parse(Int, option!("--attempts", "1"))
     results = abspath(option!("--results", joinpath(@__DIR__, "results", Dates.format(now(), "yyyy-mm-dd-HHMMSS"))))
     stories = isempty(arguments) ? STORIES : arguments
-    testing && exit(all([test(read_story(story)) for story in stories]) ? 0 : 1)
+    testing && exit(all([test(story) for story in read_story.(stories) if isdir(joinpath(story.folder, "solution"))]) ? 0 : 1)
 
     commit = readchomp(Cmd(`git describe --always --dirty`; dir=@__DIR__))
-    mkpath(results)
-    write(joinpath(results, "about.txt"), "DataBrowser $commit\nagent: $agent\n$(now())\n")
     for story in stories, k in 1:attempts
         println("$story, attempt $k of $attempts")
-        attempt(story, joinpath(results, "$story-$k"), agent, followup)
+        folder = joinpath(results, "$story-$k")
+        report = attempt(story, folder, agent, followup)
+        ## What the attempt depends on, so that only attempts under the same conditions are compared.
+        merge!(report, Dict("date" => string(now()), "commit" => commit, "model" => agent == claude ? model : "other", "agent" => agent))
+        write(joinpath(folder, "report.json"), JSON.json(report, 2))
     end
     println("\nDataBrowser $commit, in $results\n")
     print_report(read_reports([results]))

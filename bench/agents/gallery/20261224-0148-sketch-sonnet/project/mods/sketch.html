@@ -1,0 +1,713 @@
+<!doctype html>
+<!-- The page of `SketchView` (sketch.jl). It edits the states `document` and `parameters`, and draws
+     the geometry that Julia computes from them, the output of the view. -->
+<meta name="databrowser-view" content="SketchView" />
+<style>
+  :root { --bg:#fbfbfa; --fg:#1d1d1f; --mut:#8a8a90; --card:#fff; --line:#e3e3e6; --acc:#2f6fed; --bad:#d33 }
+  body { margin:0; height:100vh; overflow:hidden; font:13px system-ui,sans-serif; color:var(--fg); background:var(--bg); user-select:none }
+  canvas { position:fixed; inset:0; touch-action:none }
+  .card { position:fixed; background:var(--card); border:1px solid var(--line); border-radius:10px; box-shadow:0 2px 10px #0001; padding:4px; z-index:2 }
+  .card:empty, [hidden] { display:none !important }
+  button, input, select { font:inherit; color:inherit }
+  button { border:0; background:none; border-radius:7px; padding:5px 9px; cursor:pointer }
+  button:hover { background:#f0f0f3 } button.on { background:var(--acc); color:#fff }
+  input, select { border:1px solid var(--line); border-radius:5px; padding:2px 5px; background:#fff; min-width:0 }
+  input.bad { border-color:var(--bad); color:var(--bad) }
+  #tools { bottom:12px; left:50%; transform:translateX(-50%); display:flex; gap:2px; white-space:nowrap }
+  #tools sub { color:var(--mut); margin-left:3px } #tools .on sub { color:#cde }
+  #side { top:10px; left:10px; max-width:270px; max-height:70vh; overflow:auto }
+  #inspect { top:120px; right:10px; width:200px; padding:8px; max-height:65vh; overflow:auto }
+  .row { display:flex; gap:5px; align-items:center; margin:3px 0 } .row label { width:44px; color:var(--mut) }
+  .row input, .row select { flex:1; width:40px } .val { color:var(--mut); font-size:11px }
+  #context { display:flex; white-space:nowrap }
+  #gizmo { position:fixed; top:8px; right:8px; z-index:2; cursor:pointer }
+  #hint { position:fixed; bottom:58px; left:0; right:0; text-align:center; color:var(--mut); pointer-events:none }
+  #textedit { position:fixed; z-index:3; font-size:15px; border-color:var(--acc) }
+</style>
+<canvas id="c"></canvas>
+<div class="card" id="tools"></div>
+<div class="card" id="side"></div>
+<canvas id="gizmo" width="100" height="100" style="position:fixed;inset:8px 8px auto auto"></canvas>
+<div class="card" id="inspect" hidden></div>
+<div class="card" id="context" hidden></div>
+<div id="hint"></div>
+<input id="textedit" hidden />
+<script>
+const { view, read, write, subscribe } = databrowser
+const $ = id => document.getElementById(id)
+const canvas = $('c'), g = canvas.getContext('2d')
+
+// The document and parameters that the page edits, and the scene that Julia made from them.
+let doc = { unit: 'mm', shapes: [] }, params = {}, scene = { shapes: [], values: {}, errors: {} }
+let loaded = false, sent = [], sel = new Set(), tool = 'v', drag = null, poly = null, clipboard = [], undo = [], redo = [], showParams = false
+const cam = { a: 0, t: 0, s: 4, target: [0, 0, 0] }
+let plane = 'xy', depthAt = 0, mouse = [0, 0]
+
+// ── Data ──
+const byId = id => doc.shapes.find(s => s.id === id)
+const drawn = id => scene.shapes.find(s => s.id === id)
+const picked = () => doc.shapes.filter(s => sel.has(s.id))
+function newId(prefix, list = doc.shapes) { let i = 1; while (list.some(s => s.id === prefix + i)) i++; return prefix + i }
+function send() {
+  const text = JSON.stringify(doc)
+  sent.push(text); if (sent.length > 30) sent.shift()
+  write(view.state.document, text)
+}
+const snapshot = () => JSON.stringify({ doc, params })
+function remember(before = snapshot()) { undo.push(before); if (undo.length > 200) undo.shift(); redo = [] }
+function change(f) { remember(); f(); send(); refresh() }
+function restore(from, to) {
+  if (!from.length) return
+  to.push(snapshot()); ({ doc, params } = JSON.parse(from.pop()))
+  send(); write(view.state.parameters, params); sel = new Set([...sel].filter(byId)); refresh()
+}
+let reading = 0
+subscribe(`view/${view.id}/output`, async () => {
+  const n = ++reading
+  const reply = await read(`view/${view.id}/output`)
+  if (n !== reading || !reply.output?.json) return
+  const text = reply.output.document
+  const i = sent.lastIndexOf(text)
+  if (i >= 0 && i < sent.length - 1) return   // an older echo of this page's own writes
+  if (i < 0) doc = JSON.parse(text)
+  const first = !loaded
+  sent = [text]; loaded = true
+  scene = JSON.parse(reply.output.json); params = scene.parameters
+  if (drag?.kind === 'wait') drag = null
+  if (first) { showParams = Object.keys(params).length > 0; fit() }
+  refresh()
+})
+
+// ── Camera ──
+const R = Math.PI / 180
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
+const add = (a, b, k = 1) => [a[0]+k*b[0], a[1]+k*b[1], a[2]+k*b[2]]
+function basis() {
+  const ca = Math.cos(cam.a*R), sa = Math.sin(cam.a*R), ct = Math.cos(cam.t*R), st = Math.sin(cam.t*R)
+  return { r: [ca, sa, 0], u: [-sa*ct, ca*ct, st], n: [st*sa, -st*ca, ct] }
+}
+function project(p) {
+  const b = basis(), q = add(p, cam.target, -1)
+  return [innerWidth/2 + dot(q, b.r)*cam.s, innerHeight/2 - dot(q, b.u)*cam.s, dot(q, b.n)]
+}
+const world = (pl, u, v, n) => pl === 'xy' ? [u, v, n] : pl === 'xz' ? [u, n, v] : [n, u, v]
+const local = (pl, p) => pl === 'xy' ? [p[0], p[1], p[2]] : pl === 'xz' ? [p[0], p[2], p[1]] : [p[1], p[2], p[0]]
+const normal = pl => world(pl, 0, 0, 1)
+// The (u, v) under the screen point m on the plane pl at the offset at.
+function onPlane(m, pl = plane, at = depthAt) {
+  const b = basis()
+  const o = add(add(cam.target, b.r, (m[0]-innerWidth/2)/cam.s), b.u, (innerHeight/2-m[1])/cam.s)
+  const nn = dot(normal(pl), b.n)
+  const p = add(o, b.n, Math.abs(nn) < 1e-3 ? 0 : (at - dot(normal(pl), o)) / nn)
+  return local(pl, p).slice(0, 2)
+}
+const step = () => { const raw = 8 / cam.s, p = 10 ** Math.floor(Math.log10(raw)); return [1, 2, 5, 10].map(k => k*p).find(k => k >= raw) }
+const round = v => +v.toFixed(4)
+const snap = v => round(Math.round(v / step()) * step())
+function look(axis) {
+  Object.assign(cam, { x: { a: 90, t: 90 }, y: { a: 0, t: 90 }, z: { a: 0, t: 0 }, '3d': { a: 30, t: 58 } }[axis])
+  if (axis !== '3d') {
+    plane = { x: 'yz', y: 'xz', z: 'xy' }[axis]
+    const s = picked().find(s => s.plane === plane)
+    depthAt = s ? drawn(s.id)?.props.at ?? 0 : 0
+  }
+  refresh()
+}
+// Show the whole drawing when the page opens, in 3D if it has blocks.
+function fit() {
+  if (doc.shapes.some(s => s.op)) Object.assign(cam, { a: 30, t: 62 })
+  const points = scene.shapes.flatMap(s => [...s.faces, ...s.lines].flat().concat(s.anchor ? [s.anchor] : []))
+  if (!points.length) return
+  const b = basis(), span = axis => { const v = points.map(p => dot(p, axis)); return [Math.min(...v), Math.max(...v)] }
+  const [r, u, n] = [b.r, b.u, b.n].map(span), mid = v => (v[0] + v[1]) / 2
+  cam.target = add(add(add([0, 0, 0], b.r, mid(r)), b.u, mid(u)), b.n, mid(n))
+  cam.s = Math.min(12, (innerWidth - 320) / (r[1] - r[0] || 1), (innerHeight - 180) / (u[1] - u[0] || 1))
+  cam.s = Math.max(cam.s, .5)
+}
+// Never draw on a plane that the camera sees edge-on.
+function facingPlane() {
+  const n = basis().n
+  if (Math.abs(dot(normal(plane), n)) < 0.15) {
+    plane = ['xy', 'xz', 'yz'].sort((a, b) => Math.abs(dot(normal(b), n)) - Math.abs(dot(normal(a), n)))[0]
+    depthAt = 0
+  }
+}
+
+// ── Drawing ──
+function path(points) { points.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])) }
+function arrowHead(a, b) {
+  const t = Math.atan2(b[1]-a[1], b[0]-a[0])
+  g.beginPath()
+  for (const d of [2.6, -2.6]) { g.moveTo(b[0], b[1]); g.lineTo(b[0]+11*Math.cos(t+d), b[1]+11*Math.sin(t+d)) }
+  g.stroke()
+}
+// The triangles of a flat polygon, which may be concave, as triples of its points (ear clipping).
+function triangles(f) {
+  const n = [0, 0, 0]
+  f.forEach((p, i) => { const q = f[(i+1) % f.length]; for (let k = 0; k < 3; k++) n[k] += (p[(k+1)%3]-q[(k+1)%3]) * (p[(k+2)%3]+q[(k+2)%3]) })
+  const drop = n.map(Math.abs).indexOf(Math.max(...n.map(Math.abs))), sign = Math.sign(n[drop]) || 1
+  const P = f.map(p => [p[(drop+1)%3], p[(drop+2)%3]])
+  const cross = (a, b, c) => sign * ((b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0]))
+  const left = f.map((_, i) => i), out = []
+  while (left.length > 3) {
+    const i = left.findIndex((b, k) => {
+      const a = left.at(k-1), c = left[(k+1) % left.length]
+      return cross(P[a], P[b], P[c]) > 0 && !left.some(j => j !== a && j !== b && j !== c &&
+        cross(P[a], P[b], P[j]) >= 0 && cross(P[b], P[c], P[j]) >= 0 && cross(P[c], P[a], P[j]) >= 0)
+    })
+    const k = Math.max(i, 0)
+    out.push([left.at(k-1), left[k], left[(k+1) % left.length]]); left.splice(k, 1)
+  }
+  if (left.length === 3) out.push(left)
+  return out
+}
+const glCanvas = document.createElement('canvas'), gl = glCanvas.getContext('webgl')
+let program
+function setup() {
+  program = gl.createProgram()
+  for (const [type, source] of [[gl.VERTEX_SHADER, 'attribute vec3 p; attribute vec3 c; varying vec3 v; void main() { v = c; gl_Position = vec4(p, 1.0); }'],
+                                [gl.FRAGMENT_SHADER, 'precision mediump float; varying vec3 v; void main() { gl_FragColor = vec4(v, 1.0); }']]) {
+    const shader = gl.createShader(type); gl.shaderSource(shader, source); gl.compileShader(shader); gl.attachShader(program, shader)
+  }
+  gl.linkProgram(program); gl.useProgram(program)
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+  for (const [name, at] of [['p', 0], ['c', 12]]) { const a = gl.getAttribLocation(program, name); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 3, gl.FLOAT, false, 24, at) }
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1)
+}
+// Draw the faces of the blocks and their edges into `glCanvas`.
+function drawBlocks(faces) {
+  if (!program) setup()
+  glCanvas.width = canvas.width; glCanvas.height = canvas.height
+  gl.viewport(0, 0, glCanvas.width, glCanvas.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+  const range = 1 + 2 * Math.max(1, ...faces.flatMap(f => f.p.map(q => Math.abs(q[2]))))
+  const fill = [], edges = []
+  const put = (list, q, color) => list.push(q[0]/innerWidth*2 - 1, 1 - q[1]/innerHeight*2, -q[2]/range, ...color)
+  for (const f of faces) {
+    const k = light(f.f), color = [.50 + .38*k, .58 + .34*k, .72 + .25*k], chosen = sel.has(f.s.id)
+    for (const t of triangles(f.f)) t.forEach(i => put(fill, f.p[i], color))
+    // Rounded shapes have many small faces: their sides stay smooth, without edges.
+    if (f.s.faces.length <= 12 || chosen) f.p.forEach((q, i) => { const c = chosen ? [.18, .44, .93] : [.33, .35, .42]; put(edges, f.p.at(i-1), c); put(edges, q, c) })
+  }
+  for (const [mode, list] of [[gl.TRIANGLES, fill], [gl.LINES, edges]]) {
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(list), gl.STREAM_DRAW); gl.drawArrays(mode, 0, list.length / 6)
+  }
+}
+// The offset on screen of a shape that is being dragged, until Julia has moved it.
+function moved(id) {
+  const s = drag?.offset && drag.ids.has(id) && byId(id)
+  if (!s || s.locked || s.type === 'dim') return [0, 0, 0]
+  return world(s.plane, ...local(s.plane, drag.offset).map((v, i) => typeof (drag.was[id][i] ?? 0) === 'number' ? v : 0))
+}
+const screen = (p, id) => project(add(p, moved(id)))
+function draw() {
+  const dpr = devicePixelRatio, W = innerWidth, H = innerHeight
+  if (canvas.width !== W*dpr || canvas.height !== H*dpr) { canvas.width = W*dpr; canvas.height = H*dpr; canvas.style.width = W+'px'; canvas.style.height = H+'px' }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H)
+  drawGrid()
+  const faces = [], over = []
+  for (const s of scene.shapes) {
+    if (!byId(s.id)) continue
+    const solid = !!byId(s.id).op
+    for (const f of s.faces) { const p = f.map(q => screen(q, s.id)); faces.push({ s, solid, p, f, d: p.reduce((a, q) => a+q[2], 0)/p.length }) }
+    over.push(s)
+  }
+  const solids = faces.filter(f => f.solid)
+  if (!gl) solids.sort((a, b) => a.d - b.d)   // without WebGL, paint the far faces first
+  for (const f of gl ? faces.filter(f => !f.solid) : [...faces.filter(f => !f.solid), ...solids]) {
+    g.beginPath(); path(f.p); g.closePath()
+    g.fillStyle = f.solid ? '#cdd8ee' : '#2f6fed0d'; g.fill()
+    if (f.solid) { g.strokeStyle = sel.has(f.s.id) ? '#2f6fed' : '#55586088'; g.lineWidth = 1; g.stroke() }
+  }
+  if (gl && solids.length) { drawBlocks(solids); g.drawImage(glCanvas, 0, 0, innerWidth, innerHeight) }
+  for (const s of over) {
+    const chosen = sel.has(s.id), type = s.type
+    g.strokeStyle = g.fillStyle = chosen ? '#2f6fed' : scene.errors[s.id] ? '#d33' : type === 'dim' ? '#8a8a90' : '#1d1d1f'
+    g.lineWidth = chosen ? 2.5 : type === 'dim' ? 1 : 1.8
+    g.setLineDash(type === 'dim' ? [4, 3] : [])
+    for (const line of s.lines) {
+      const p = line.map(q => screen(q, s.id))
+      g.beginPath(); path(p); g.stroke()
+      if (type === 'arrow' || type === 'dim') arrowHead(p.at(-2), p.at(-1))
+      if (type === 'dim') arrowHead(p[1], p[0])
+    }
+    g.setLineDash([])
+    if (s.anchor) {
+      const [x, y] = screen(s.anchor, s.id)
+      g.font = '15px system-ui'
+      if (type === 'dim') { const w = g.measureText(s.text).width; g.save(); g.fillStyle = '#fbfbfa'; g.fillRect(x-w/2-3, y-10, w+6, 19); g.restore(); g.fillText(s.text, x-w/2, y+5) }
+      else g.fillText(s.text, x, y)
+    }
+  }
+  drawHandles(); drawPreview(); drawGizmo(); placeContext()
+}
+// How much light a face gets, from 0 to 1, from a lamp that moves with the camera.
+function light(f) {
+  const u = add(f[1], f[0], -1), v = add(f[2], f[0], -1)
+  const n = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]]
+  const b = basis(), lamp = add(add(b.n, b.u, .5), b.r, -.3)
+  return Math.abs(dot(n, lamp)) / (Math.hypot(...n) * Math.hypot(...lamp) || 1)
+}
+function drawGrid() {
+  const k = step() * 5, c = local(plane, cam.target).map(v => Math.round(v/k)*k), half = Math.ceil(Math.hypot(innerWidth, innerHeight)/2/cam.s/k)*k
+  g.lineWidth = 1
+  for (let i = -half; i <= half; i += k) for (const [a, b] of [[[c[0]+i, c[1]-half], [c[0]+i, c[1]+half]], [[c[0]-half, c[1]+i], [c[0]+half, c[1]+i]]]) {
+    const zero = a[0] === b[0] ? Math.abs(a[0]) < 1e-9 : Math.abs(a[1]) < 1e-9
+    g.strokeStyle = zero ? '#c4c6cc' : '#ececef'
+    g.beginPath(); path([a, b].map(q => project(world(plane, q[0], q[1], depthAt)))); g.stroke()
+  }
+}
+const numeric = (s, ...keys) => keys.every(k => typeof (s[k] ?? 0) === 'number')
+function handles() {
+  if (tool !== 'v' || sel.size !== 1) return []
+  const s = picked()[0], d = s && drawn(s.id)
+  if (!d || s.locked) return []
+  const { x, y, at, w, h } = d.props, list = []
+  const put = (u, v, more) => list.push({ s, p: project(world(s.plane, u, v, at)), ...more })
+  if ((s.type === 'rect' || s.type === 'ellipse') && numeric(s, 'x', 'y', 'w', 'h'))
+    for (const [i, j] of [[0,0],[1,0],[1,1],[0,1]]) put(x+i*w, y+j*h, { fixed: [x+(1-i)*w, y+(1-j)*h] })
+  if ((s.type === 'line' || s.type === 'arrow') && numeric(s, 'x', 'y'))
+    [[0,0], ...s.pts].forEach((q, i) => { if (typeof q[0] === 'number' && typeof q[1] === 'number') put(x+q[0], y+q[1], { point: i }) })
+  return list
+}
+function drawHandles() {
+  g.fillStyle = '#fff'; g.strokeStyle = '#2f6fed'; g.lineWidth = 1.5
+  if (!drag) for (const h of handles()) { g.beginPath(); g.rect(h.p[0]-4, h.p[1]-4, 8, 8); g.fill(); g.stroke() }
+}
+function drawPreview() {
+  g.strokeStyle = '#2f6fed'; g.lineWidth = 1.5
+  if (drag?.kind === 'box') { g.fillStyle = '#2f6fed11'; const [a, b] = [drag.from, mouse]; g.fillRect(a[0], a[1], b[0]-a[0], b[1]-a[1]); g.strokeRect(a[0], a[1], b[0]-a[0], b[1]-a[1]) }
+  const s = drag?.shape ?? poly
+  if (!s) return
+  const P = (u, v) => project(world(s.plane, u, v, s.at))
+  let pts = []
+  if (s.type === 'rect') pts = [[0,0],[s.w,0],[s.w,s.h],[0,s.h],[0,0]]
+  else if (s.type === 'ellipse') for (let i = 0; i <= 64; i++) pts.push([s.w/2*(1+Math.cos(i*Math.PI/32)), s.h/2*(1+Math.sin(i*Math.PI/32))])
+  else pts = [[0,0], ...s.pts]
+  if (poly === s) { const c = onPlane(mouse, s.plane, s.at).map(snap); pts.push([c[0]-s.x, c[1]-s.y]) }
+  g.beginPath(); path(pts.map(q => P(s.x+q[0], s.y+q[1]))); g.stroke()
+  g.fillStyle = '#2f6fed'
+  const label = s.type === 'rect' || s.type === 'ellipse' ? `${round(Math.abs(s.w))} × ${round(Math.abs(s.h))}` : `${round(Math.hypot(...(s.pts.at(-1) ?? [0,0])))}`
+  g.fillText(`${label} ${doc.unit}`, mouse[0]+14, mouse[1]+22)
+}
+const gz = $('gizmo').getContext('2d')
+function gizmoAxes() {
+  const b = basis()
+  return [['x', [1,0,0], '#d9434e'], ['y', [0,1,0], '#3a9a4a'], ['z', [0,0,1], '#2f6fed']]
+    .map(([name, v, color]) => ({ name, color, x: 50+34*dot(v, b.r), y: 50-34*dot(v, b.u), d: dot(v, b.n) })).sort((a, b) => a.d - b.d)
+}
+function drawGizmo() {
+  gz.clearRect(0, 0, 100, 100); gz.font = 'bold 11px system-ui'; gz.textAlign = 'center'
+  for (const a of gizmoAxes()) {
+    gz.strokeStyle = gz.fillStyle = a.color; gz.lineWidth = 2
+    gz.beginPath(); gz.moveTo(50, 50); gz.lineTo(a.x, a.y); gz.stroke()
+    gz.beginPath(); gz.arc(a.x, a.y, 8, 0, 7); gz.fill()
+    gz.fillStyle = '#fff'; gz.fillText(a.name, a.x, a.y+4)
+  }
+  gz.fillStyle = '#8a8a90'; gz.fillText('3D', 90, 96)
+}
+
+// ── Panels ──
+const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children.filter(c => c != null)); return e }
+const button = (label, onclick, title = '', on = false) => el('button', { textContent: label, onclick: () => { onclick(); document.activeElement.blur() }, title, className: on ? 'on' : '' })
+function toolbar() {
+  $('tools').replaceChildren(...[['v','Select'],['r','Rectangle'],['o','Ellipse'],['l','Line'],['a','Arrow'],['t','Text']].map(([k, name]) => {
+    const b = button(name, () => setTool(k), '', tool === k); b.append(el('sub', { textContent: k.toUpperCase() })); return b }))
+}
+function setTool(k) { finishPoly(); tool = k; if (k !== 'v') sel.clear(); refresh() }
+function typed(text) { const t = text.trim(); return t !== '' && !isNaN(+t) ? +t : t }
+function field(label, value, commit, computed, error) {
+  const input = el('input', { value: value ?? '', className: error ? 'bad' : '', title: error ?? '' })
+  input.onchange = () => commit(typed(input.value))
+  return el('div', { className: 'row' }, el('label', { textContent: label }), input,
+    typeof value === 'string' && computed != null ? el('span', { className: 'val', textContent: '= ' + round(computed) }) : null)
+}
+function side() {
+  const groups = [...new Set(doc.shapes.map(s => s.group).filter(Boolean))]
+  const out = [button('ƒx Parameters', () => { showParams = !showParams; refresh() }, '', showParams)]
+  if (showParams) {
+    const setParams = () => { write(view.state.parameters, params); refresh() }
+    for (const name of Object.keys(params).sort()) {
+      const row = field(name, params[name], v => { remember(); params[name] = String(v); setParams() }, null, scene.errors[name])
+      row.append(el('span', { className: 'val', textContent: '= ' + round(scene.values[name] ?? NaN) }), button('×', () => { remember(); delete params[name]; setParams() }))
+      out.push(row)
+    }
+    const name = el('input', { placeholder: 'name', size: 6 }), value = el('input', { placeholder: 'formula', size: 10 })
+    value.onchange = name.onchange = () => {
+      if (!/^[A-Za-z_]\w*$/.test(name.value) || !value.value) return
+      remember(); params[name.value] = value.value; setParams()
+    }
+    const unit = el('select', {}, ...['mm','cm','m','in','ft'].map(u => el('option', { textContent: u, selected: u === doc.unit })))
+    unit.onchange = () => change(() => doc.unit = unit.value)
+    out.push(el('div', { className: 'row' }, name, value), el('div', { className: 'row' }, el('label', { textContent: 'unit' }), unit),
+      el('div', { className: 'row' }, button('Export OBJ', () => exportFile('obj')), button('SVG', () => exportFile('svg')), button('JSON', () => exportFile('json'))))
+  }
+  for (const name of groups) out.push(el('div', {}, button('▣ ' + name, () => { sel = new Set(doc.shapes.filter(s => s.group === name).map(s => s.id)); tool = 'v'; refresh() },
+    '', picked().length > 0 && picked().every(s => s.group === name))))
+  $('side').replaceChildren(...out)
+}
+function inspect() {
+  const box = $('inspect'), s = sel.size === 1 ? picked()[0] : null
+  box.hidden = !s
+  if (!s) return box.replaceChildren()
+  const d = drawn(s.id) ?? { props: {} }, err = key => scene.errors[`${s.id}.${key}`]
+  const set = key => v => change(() => s[key] = v)
+  const row = (label, key, fallback = 0) => field(label, s[key] ?? fallback, set(key), d.props[key] ?? scene.values[`${s.id}.${key}`], err(key))
+  const out = [el('div', {}, el('b', { textContent: s.id }), el('span', { className: 'val', textContent: `  ${s.type}${s.type === 'dim' ? '' : ' on ' + s.plane}` }))]
+  if (s.type === 'dim') {
+    out.push(el('div', { className: 'val', textContent: `${s.from} → ${s.to}` }),
+      field('value', round(d.props.value ?? 0), v => drive(s, v)))
+  } else {
+    out.push(row('x', 'x'), row('y', 'y'), row({ xy: 'z', xz: 'y', yz: 'x' }[s.plane], 'at'))
+    if (s.type === 'rect' || s.type === 'ellipse') out.push(row('w', 'w'), row('h', 'h'))
+    if (s.pts && s.pts.length === 1) [['dx', 0], ['dy', 1]].forEach(([label, i]) =>
+      out.push(field(label, s.pts[0][i], v => change(() => s.pts[0][i] = v), d.props[label])))
+    if (s.type === 'text') out.push(field('text', s.text, v => change(() => s.text = String(v))))
+    if (s.op === 'extrude') out.push(el('b', { textContent: 'Extrude' }), row('depth', 'depth'), row('lean u', 'du'), row('lean v', 'dv'))
+    if (s.op === 'revolve') {
+      const lines = doc.shapes.filter(l => l.pts && l.id !== s.id)
+      const select = el('select', {}, ...[['v', 'vertical'], ['u', 'horizontal'], ...lines.map(l => [l.id, 'line ' + l.id])]
+        .map(([value, label]) => el('option', { value, textContent: label, selected: value === (s.axis ?? 'v') })))
+      select.onchange = () => change(() => s.axis = select.value)
+      out.push(el('b', { textContent: 'Revolve' }), el('div', { className: 'row' }, el('label', { textContent: 'axis' }), select))
+      if (['u', 'v'].includes(s.axis ?? 'v')) out.push(row('at', 'pivot'))
+      out.push(row('angle', 'angle', 360))
+    }
+    if (s.op) out.push(button('Flatten', () => change(() => delete s.op)))
+  }
+  const derived = ['length', 'area', 'volume'].filter(k => d.props[k]).map(k => `${k} ${round(d.props[k])}`)
+  if (derived.length) out.push(el('div', { className: 'val', textContent: derived.join(' · ') }))
+  if (scene.errors[s.id]) out.push(el('div', { textContent: scene.errors[s.id], style: 'color:var(--bad)' }))
+  box.replaceChildren(...out)
+}
+function context() {
+  const list = picked(), out = []
+  const flat = list.filter(s => !s.op && (s.type === 'rect' || s.type === 'ellipse' || s.pts))
+  const lines = list.filter(s => s.type === 'line' && s.pts.length === 1 && !s.closed)
+  const profiles = list.filter(s => s.type === 'rect' || s.type === 'ellipse' || (s.pts && s.type !== 'arrow' && !lines.includes(s)))
+  if (flat.some(s => s.type !== 'arrow')) out.push(button('Extrude', startExtrude, 'E'))
+  if (lines.length === 1 && profiles.length) out.push(button(`Revolve around ${lines[0].id}`, () => revolve(profiles, lines[0].id)))
+  else if (flat.some(s => s.type !== 'arrow')) out.push(button('Revolve', () => revolve(flat, 'v')))
+  if (list.length === 2 && !list.some(s => s.type === 'dim')) out.push(button('Distance', () => change(() => {
+    const id = newId('d'); doc.shapes.push({ id, type: 'dim', plane: list[0].plane, from: list[0].id, to: list[1].id }); sel = new Set([id]) })))
+  if (list.length === 1 && list[0].type === 'dim') out.push(button('Lock distance', () => drive(list[0], round(drawn(list[0].id).props.value))))
+  if (list.length > 1) out.push(list.every(s => s.group && s.group === list[0].group)
+    ? button('Ungroup', () => change(() => list.forEach(s => delete s.group)), 'Ctrl+Shift+G') : button('Group', group, 'Ctrl+G'))
+  if (list.length && !(list.length === 1 && list[0].type === 'dim'))
+    out.push(button(list.every(s => s.locked) ? '🔒 Unlock' : 'Lock', () => { const on = !list.every(s => s.locked); change(() => list.forEach(s => s.locked = on)) }))
+  $('context').replaceChildren(...out)
+  $('context').hidden = !out.length
+}
+function placeContext() {
+  const box = $('context')
+  if (box.hidden) return
+  const pts = picked().flatMap(s => { const d = drawn(s.id); return d ? [...d.faces, ...d.lines].flat().concat(d.anchor ? [d.anchor] : []).map(p => screen(p, s.id)) : [] })
+  if (!pts.length) return
+  const x = (Math.min(...pts.map(p => p[0])) + Math.max(...pts.map(p => p[0]))) / 2, y = Math.min(...pts.map(p => p[1]))
+  box.style.left = Math.max(4, Math.min(innerWidth - box.offsetWidth - 4, x - box.offsetWidth/2)) + 'px'
+  box.style.top = Math.max(4, y - box.offsetHeight - 14) + 'px'
+}
+function refresh() {
+  toolbar()
+  if (!(document.activeElement?.tagName === 'INPUT' && $('side').contains(document.activeElement))) side()
+  if (!(document.activeElement?.tagName === 'INPUT' && $('inspect').contains(document.activeElement))) inspect()
+  context()
+  $('hint').textContent = drag?.kind === 'extrude' ? 'Move to set the depth, click to finish, Esc to cancel'
+    : poly ? 'Click to add points, click the first point to close, Enter to finish'
+    : !doc.shapes.length ? 'R, O, L, A, T to draw · X, Y, Z to change the view · right-drag to turn · scroll to pan, Ctrl+scroll to zoom' : ''
+  draw()
+}
+
+// ── Actions ──
+// Make the distance of the dimension d follow `value`: move its second shape along the current direction.
+function drive(d, value) {
+  const a = byId(d.from), b = byId(d.to), [p, q] = drawn(d.id).lines[0]
+  if (a.plane !== b.plane) return alert_('Only shapes on the same plane can be locked at a distance')
+  const u = local(a.plane, q).map((v, i) => v - local(a.plane, p)[i]), len = Math.hypot(u[0], u[1])
+  if (!len) return alert_('The shapes need to be apart in their plane')
+  change(() => {
+    const along = k => round(u[k] / len)
+    b.x = `${a.id}.cx + (${value})*${along(0)} - ${b.id}.ox`
+    b.y = `${a.id}.cy + (${value})*${along(1)} - ${b.id}.oy`
+  })
+}
+function alert_(text) { $('hint').textContent = text }
+function group() { let i = 1; while (doc.shapes.some(s => s.group === 'group ' + i)) i++; change(() => picked().forEach(s => s.group = 'group ' + i)) }
+function revolve(list, axis) {
+  change(() => list.forEach(s => Object.assign(s, { op: 'revolve', axis, angle: 360, pivot: round(drawn(s.id).props.x) })))
+  if (!cam.t) look('3d')
+}
+function startExtrude() {
+  const list = picked().filter(s => s.type === 'rect' || s.type === 'ellipse' || (s.pts && s.type !== 'arrow'))
+  if (!list.length) return
+  const before = snapshot()
+  if (list.every(s => Math.abs(dot(normal(s.plane), basis().n)) > 0.9)) look('3d')
+  const depth = snap(step() * 5)
+  list.forEach(s => Object.assign(s, { op: 'extrude', depth: s.op === 'extrude' ? s.depth : depth }))
+  drag = { kind: 'extrude', list, before, from: mouse.slice(), start: list.map(s => typeof s.depth === 'number' ? s.depth : null) }
+  send(); refresh()
+}
+// Numbers in place of the formulas that name a shape that is about to go.
+function detach(gone) {
+  const refers = v => typeof v === 'string' && gone.some(id => new RegExp(`\\b${id}\\b`).test(v))
+  for (const s of doc.shapes) {
+    for (const [key, v] of Object.entries(s)) if (!['id', 'type', 'from', 'to', 'axis', 'text', 'group'].includes(key) && refers(v)) s[key] = round(scene.values[`${s.id}.${key}`] ?? 0)
+    s.pts?.forEach((p, i) => p.forEach((v, j) => { if (refers(v)) p[j] = 0 }))
+    if (gone.includes(s.axis)) { delete s.op; delete s.axis }
+  }
+}
+function remove() {
+  const gone = [...sel]
+  if (!gone.length) return
+  change(() => {
+    doc.shapes = doc.shapes.filter(s => !sel.has(s.id) && !(s.type === 'dim' && (sel.has(s.from) || sel.has(s.to))))
+    detach(gone); sel.clear()
+  })
+}
+const copy = () => { if (sel.size) clipboard = structuredClone(picked()).map(s => ({ ...s, _now: drawn(s.id)?.props })) }
+// Paste with new ids. Formulas between the pasted shapes follow the new ids.
+function paste() {
+  if (!clipboard.length) return
+  change(() => {
+    const names = {}, all = [...doc.shapes]
+    for (const s of clipboard) { names[s.id] = newId(s.id.replace(/\d+$/, ''), all); all.push({ id: names[s.id] }) }
+    const rename = v => typeof v === 'string' ? v.replace(/\b[a-z]\d+\b/g, m => names[m] ?? m) : v
+    const offset = step() * 2
+    for (const original of clipboard) {
+      const { _now, ...s } = structuredClone(original)
+      for (const key of Object.keys(s)) if (key !== 'text' && key !== 'group') s[key] = rename(s[key])
+      s.pts = s.pts?.map(p => p.map(rename))
+      if (s.pts === undefined) delete s.pts
+      if (typeof (s.x ?? 0) === 'number' && s.type !== 'dim') s.x = round((s.x ?? 0) + offset)
+      if (typeof (s.y ?? 0) === 'number' && s.type !== 'dim') s.y = round((s.y ?? 0) - offset)
+      doc.shapes.push(s)
+    }
+    clipboard = clipboard.map(s => ({ ...s, x: typeof s.x === 'number' ? s.x + offset : s.x, y: typeof s.y === 'number' ? s.y - offset : s.y }))
+    sel = new Set(Object.values(names))
+  })
+}
+function exportFile(kind) {
+  let text = ''
+  if (kind === 'json') text = JSON.stringify(scene, null, 2)
+  else if (kind === 'obj') {
+    let n = 0
+    for (const s of scene.shapes) {
+      text += `o ${s.id}\n`
+      for (const [tag, list] of [['f', s.faces], ['l', s.lines]]) for (const pts of list) {
+        text += pts.map(p => `v ${p.join(' ')}\n`).join('') + `${tag} ${pts.map(() => ++n).join(' ')}\n`
+      }
+    }
+  } else {   // what the camera sees now
+    const paths = scene.shapes.flatMap(s => [...s.faces, ...s.lines].map(p => p.map(project)))
+    text = `<svg xmlns="http://www.w3.org/2000/svg" width="${innerWidth}" height="${innerHeight}">\n` +
+      paths.map(p => `<polyline fill="none" stroke="black" points="${p.map(q => q[0].toFixed(1)+','+q[1].toFixed(1)).join(' ')}"/>`).join('\n') +
+      scene.shapes.filter(s => s.anchor).map(s => { const [x, y] = project(s.anchor); return `<text x="${x}" y="${y}">${s.text.replace(/&/g,'&amp;').replace(/</g,'&lt;')}</text>` }).join('') + '</svg>'
+  }
+  write(`file/exports/sketch.${kind}`, text)
+  alert_(`Saved exports/sketch.${kind} in the project folder`)
+}
+
+// ── Pointer ──
+function inside(m, p) {
+  let hit = false
+  for (let i = 0, j = p.length-1; i < p.length; j = i++)
+    if ((p[i][1] > m[1]) !== (p[j][1] > m[1]) && m[0] < (p[j][0]-p[i][0]) * (m[1]-p[i][1]) / (p[j][1]-p[i][1]) + p[i][0]) hit = !hit
+  return hit
+}
+function near(m, a, b) {
+  const dx = b[0]-a[0], dy = b[1]-a[1], t = Math.max(0, Math.min(1, ((m[0]-a[0])*dx + (m[1]-a[1])*dy) / (dx*dx+dy*dy || 1)))
+  return Math.hypot(m[0]-a[0]-t*dx, m[1]-a[1]-t*dy) < 7
+}
+// The shape under the screen point m: a line or a text first, else the face nearest to the camera.
+function hit(m) {
+  let best = null
+  for (const s of [...scene.shapes].reverse()) {
+    if (!byId(s.id)) continue
+    for (const line of s.lines) { const p = line.map(project); if (p.some((q, i) => i && near(m, p[i-1], q))) return { s } }
+    if (s.anchor) { const [x, y] = project(s.anchor); g.font = '15px system-ui'; const w = g.measureText(s.text).width, x0 = s.type === 'dim' ? x-w/2 : x; if (m[0] > x0-4 && m[0] < x0+w+4 && Math.abs(m[1]-y+4) < 12) return { s } }
+    for (const f of s.faces) {
+      const p = f.map(project)
+      for (const t of triangles(f)) {
+        const [a, b, c] = t.map(i => p[i]), area = (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0])
+        if (Math.abs(area) < 1e-6) continue
+        const v = ((m[0]-a[0])*(c[1]-a[1]) - (m[1]-a[1])*(c[0]-a[0])) / area, w = ((b[0]-a[0])*(m[1]-a[1]) - (b[1]-a[1])*(m[0]-a[0])) / area
+        const d = a[2] + v*(b[2]-a[2]) + w*(c[2]-a[2])
+        if (v >= 0 && w >= 0 && v + w <= 1 && (!best || d > best.d)) best = { s, d, face: f }
+      }
+    }
+  }
+  return best
+}
+const mates = s => s.group ? doc.shapes.filter(t => t.group === s.group).map(t => t.id) : [s.id]
+
+canvas.onpointerdown = e => {
+  if (!loaded) return   // an edit before the document arrives would replace it
+  canvas.setPointerCapture(e.pointerId)
+  document.activeElement.blur(); window.focus()
+  const m = mouse = [e.clientX, e.clientY]
+  if (drag?.kind === 'extrude') { remember(drag.before); drag = null; return refresh() }
+  if (e.button === 2 || e.altKey) return drag = { kind: 'orbit', last: m }
+  if (e.button === 1 || space) return drag = { kind: 'pan', last: m }
+  facingPlane()
+  if (tool === 'v') {
+    const h = handles().find(h => Math.hypot(h.p[0]-m[0], h.p[1]-m[1]) < 8)
+    if (h) return drag = { kind: 'handle', h, before: snapshot() }
+    const found = hit(m)
+    if (!found) { if (!e.shiftKey) sel.clear(); drag = { kind: 'box', from: m, keep: new Set(sel) }; return refresh() }
+    const ids = e.ctrlKey || e.metaKey ? [found.s.id] : mates(byId(found.s.id))
+    if (e.shiftKey) ids.forEach(id => sel.has(found.s.id) ? sel.delete(id) : sel.add(id))
+    else if (!sel.has(found.s.id)) sel = new Set(ids)
+    drag = { kind: 'move', from: m, ids: new Set(sel), offset: [0, 0, 0], before: snapshot(),
+      was: Object.fromEntries(picked().map(s => [s.id, [s.x, s.y, s.at]])) }
+    return refresh()
+  }
+  // Drawing on the top of a block that faces the camera puts the new shape on it.
+  let at = depthAt
+  const found = hit(m), f = found?.face, under = found && byId(found.s.id)
+  if (!poly && f && under.op === 'extrude') {
+    const n = f.map(p => local(plane, p)[2])
+    if (Math.max(...n) - Math.min(...n) < 1e-6) at = round(n[0])
+  }
+  const [x, y] = onPlane(m, plane, poly?.at ?? at).map(snap)
+  if (tool === 't') return editText(m, '', text => change(() => { const id = newId('t'); doc.shapes.push({ id, type: 'text', plane, at, x, y, text }); sel = new Set([id]); tool = 'v' })), e.preventDefault()
+  if (poly) {
+    const first = project(world(poly.plane, poly.x, poly.y, poly.at))
+    if (poly.pts.length > 1 && Math.hypot(first[0]-m[0], first[1]-m[1]) < 9) { poly.closed = true; return finishPoly() }
+    const p = [round(x-poly.x), round(y-poly.y)], last = poly.pts.at(-1) ?? [0, 0]
+    if (p[0] === last[0] && p[1] === last[1]) return finishPoly()
+    poly.pts.push(p); return draw()
+  }
+  const type = { r: 'rect', o: 'ellipse', l: 'line', a: 'arrow' }[tool]
+  drag = { kind: 'create', from: m, start: [x, y], shape: { type, plane, at, x, y, ...(type === 'rect' || type === 'ellipse' ? { w: 0, h: 0 } : { pts: [[0, 0]] }) } }
+}
+canvas.onpointermove = e => {
+  const m = mouse = [e.clientX, e.clientY]
+  if (!drag) return poly && draw()
+  if (drag.kind === 'orbit') { cam.a -= (m[0]-drag.last[0]) * .5; cam.t = Math.max(0, Math.min(180, cam.t - (m[1]-drag.last[1]) * .5)); drag.last = m }
+  else if (drag.kind === 'pan') { const b = basis(); cam.target = add(add(cam.target, b.r, -(m[0]-drag.last[0])/cam.s), b.u, (m[1]-drag.last[1])/cam.s); drag.last = m }
+  else if (drag.kind === 'box') {
+    const [a, b] = [drag.from, m], inBox = p => p[0] >= Math.min(a[0],b[0]) && p[0] <= Math.max(a[0],b[0]) && p[1] >= Math.min(a[1],b[1]) && p[1] <= Math.max(a[1],b[1])
+    sel = new Set(drag.keep)
+    for (const s of scene.shapes) { const pts = [...s.faces, ...s.lines].flat().concat(s.anchor ? [s.anchor] : []); if (byId(s.id) && pts.length && pts.every(p => inBox(project(p)))) mates(byId(s.id)).forEach(id => sel.add(id)) }
+    context()
+  } else if (drag.kind === 'move') {
+    if (Math.hypot(m[0]-drag.from[0], m[1]-drag.from[1]) < 3 && !drag.moved) return
+    drag.moved = true
+    const p = onPlane(drag.from), q = onPlane(m)
+    drag.du = snap(q[0]-p[0]); drag.dv = snap(q[1]-p[1]); drag.offset = world(plane, drag.du, drag.dv, 0)
+  } else if (drag.kind === 'create') {
+    const s = drag.shape, c = onPlane(m, s.plane, s.at).map(snap)
+    let w = round(c[0]-drag.start[0]), h = round(c[1]-drag.start[1])
+    if (s.pts) {
+      if (e.shiftKey) { const t = Math.round(Math.atan2(h, w) / (Math.PI/4)) * Math.PI/4, l = Math.hypot(w, h); w = round(l*Math.cos(t)); h = round(l*Math.sin(t)) }
+      s.pts = [[w, h]]
+    } else {
+      if (e.shiftKey) { const k = Math.max(Math.abs(w), Math.abs(h)); w = k*(Math.sign(w)||1); h = k*(Math.sign(h)||1) }
+      Object.assign(s, { x: round(Math.min(drag.start[0], drag.start[0]+w)), y: round(Math.min(drag.start[1], drag.start[1]+h)), w: Math.abs(w), h: Math.abs(h) })
+    }
+  } else if (drag.kind === 'handle') {
+    const { h } = drag, s = byId(h.s.id), at = drawn(s.id).props.at, c = onPlane(m, s.plane, at).map(snap)
+    if (h.fixed) Object.assign(s, { x: Math.min(c[0], h.fixed[0]), y: Math.min(c[1], h.fixed[1]), w: round(Math.abs(c[0]-h.fixed[0])), h: round(Math.abs(c[1]-h.fixed[1])) })
+    else {
+      const { x, y } = drawn(s.id).props
+      if (h.point === 0) {
+        const du = c[0]-x, dv = c[1]-y
+        s.x = c[0]; s.y = c[1]; s.pts = s.pts.map(p => [typeof p[0] === 'number' ? round(p[0]-du) : p[0], typeof p[1] === 'number' ? round(p[1]-dv) : p[1]])
+      } else s.pts[h.point-1] = [round(c[0]-x), round(c[1]-y)]
+    }
+    send()
+  } else if (drag.kind === 'extrude') {
+    const n = normal(drag.list[0].plane), a = project([0,0,0]), b = project(n), sx = b[0]-a[0], sy = b[1]-a[1]
+    const depth = snap(((m[0]-drag.from[0])*sx + (m[1]-drag.from[1])*sy) / (sx*sx+sy*sy || 1))
+    drag.list.forEach((s, i) => { if (drag.start[i] !== null) s.depth = round(drag.start[i] + depth) })
+    send()
+  }
+  draw()
+}
+canvas.onpointerup = e => {
+  if (!drag || drag.kind === 'extrude' || drag.kind === 'wait') return
+  const d = drag
+  if (d.kind === 'create') {
+    const s = d.shape, tiny = Math.hypot(e.clientX-d.from[0], e.clientY-d.from[1]) < 4
+    drag = null
+    if (tiny && s.type === 'line') { poly = { ...s, pts: [] }; return refresh() }
+    if (tiny && !s.pts) Object.assign(s, { w: snap(80/cam.s), h: snap(80/cam.s) })
+    else if (tiny || (s.w === 0 || s.h === 0)) return refresh()
+    finish(s)
+  } else if (d.kind === 'move' && d.moved) {
+    remember(d.before)
+    for (const s of doc.shapes.filter(s => d.ids.has(s.id) && !s.locked && s.type !== 'dim')) {
+      const step3 = local(s.plane, d.offset)
+      ;['x', 'y', 'at'].forEach((key, i) => { if (step3[i] && typeof (s[key] ?? 0) === 'number') s[key] = round((s[key] ?? 0) + step3[i]) })
+    }
+    d.kind = 'wait'
+    if (JSON.stringify(doc) === sent.at(-1)) drag = null
+    else send()
+    refresh()
+  } else {
+    if (d.kind === 'handle') remember(d.before)
+    drag = null; refresh()
+  }
+}
+function finish(s) {
+  change(() => { s.id = newId(s.type[0] === 'e' ? 'o' : s.type[0]); doc.shapes.push(s); sel = new Set([s.id]); tool = 'v' })
+}
+function finishPoly() {
+  const s = poly; poly = null
+  if (s && s.pts.length) finish(s); else if (s) refresh()
+}
+canvas.ondblclick = e => {
+  if (poly) return finishPoly()
+  const found = hit([e.clientX, e.clientY]), s = found && byId(found.s.id)
+  if (s?.type === 'text') editText([e.clientX, e.clientY], s.text, text => change(() => s.text = text))
+}
+function editText(m, value, commit) {
+  const input = $('textedit')
+  Object.assign(input, { hidden: false, value, placeholder: 'Text, {formula}' })
+  Object.assign(input.style, { left: m[0]+'px', top: m[1]-12+'px' })
+  const done = keep => { if (input.hidden) return; input.hidden = true; if (keep && input.value) commit(input.value) }
+  input.onblur = () => done(true)
+  input.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false) }
+  setTimeout(() => input.focus())
+}
+canvas.oncontextmenu = e => e.preventDefault()
+canvas.onwheel = e => {
+  e.preventDefault()
+  const b = basis()
+  if (e.ctrlKey || e.metaKey) {
+    const before = [e.clientX - innerWidth/2, innerHeight/2 - e.clientY]
+    const k = Math.exp(-e.deltaY * .004), s = Math.max(.01, Math.min(2000, cam.s * k))
+    cam.target = add(add(cam.target, b.r, before[0]*(1/cam.s - 1/s)), b.u, before[1]*(1/cam.s - 1/s)); cam.s = s
+  } else cam.target = add(add(cam.target, b.r, e.deltaX/cam.s), b.u, -e.deltaY/cam.s)
+  draw()
+}
+$('gizmo').onpointerdown = e => {
+  const r = e.target.getBoundingClientRect(), x = e.clientX-r.left, y = e.clientY-r.top
+  const a = gizmoAxes().reverse().find(a => Math.hypot(a.x-x, a.y-y) < 11)
+  look(a ? a.name : '3d')
+}
+
+let space = false
+onkeyup = e => { if (e.key === ' ') space = false }
+onkeydown = e => {
+  if (['INPUT', 'SELECT'].includes(e.target.tagName)) return
+  const k = e.key.toLowerCase()
+  if (k === ' ') { space = true; return e.preventDefault() }
+  if (e.ctrlKey || e.metaKey) {
+    const action = { c: copy, x: () => { copy(); remove() }, v: paste, z: () => e.shiftKey ? restore(redo, undo) : restore(undo, redo), y: () => restore(redo, undo),
+      g: () => e.shiftKey ? change(() => picked().forEach(s => delete s.group)) : sel.size > 1 && group(), a: () => { sel = new Set(doc.shapes.map(s => s.id)); refresh() } }[k]
+    if (action) { e.preventDefault(); action() }
+    return
+  }
+  if (['x', 'y', 'z'].includes(k)) look(k)
+  else if (['v', 'r', 'o', 'l', 'a', 't'].includes(k)) setTool(k)
+  else if (k === 'e') startExtrude()
+  else if (k === 'delete' || k === 'backspace') remove()
+  else if (k === 'enter') { if (drag?.kind === 'extrude') { remember(drag.before); drag = null; refresh() } else finishPoly() }
+  else if (k === 'escape') {
+    if (drag?.kind === 'extrude') { ({ doc } = JSON.parse(drag.before)); send() } else if (!poly) sel.clear()
+    drag = poly = null; tool = 'v'; refresh()
+  }
+}
+onresize = draw
+refresh()
+</script>

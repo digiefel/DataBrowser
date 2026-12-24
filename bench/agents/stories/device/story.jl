@@ -4,24 +4,24 @@
 # The checks draw two parallel plates in place of the device. Between wide plates the potential is known exactly: it
 # rises evenly from one plate to the other, and with two insulators between them it bends where they meet.
 #
-#          ┌────────────────────────┐ y = 190
+#          ┌────────────────────────┐ y = 210
 #          │ upper plate, 1.1 V     │
-#          └────────────────────────┘ y = 170
+#          └────────────────────────┘ y = 190
 #           upper insulator, ε = 11.7
 #           ─────────────────────────  y = 150
 #           lower insulator, ε = 3.9
-#          ┌────────────────────────┐ y = 130
+#          ┌────────────────────────┐ y = 110
 #          │ lower plate, -0.3 V    │
-#          └────────────────────────┘ y = 110
+#          └────────────────────────┘ y = 90
 #          x = 50                  350
 
 metal(y, voltage) = (; x=50, y, width=300, height=20, voltage, permittivity=nothing)
-insulator(y, permittivity) = (; x=50, y, width=300, height=20, voltage=nothing, permittivity)
+insulator(y, permittivity) = (; x=50, y, width=300, height=40, voltage=nothing, permittivity)
 
-# Whether the potential is `wanted` at the height `y` between the plates, to 5 % of the voltage of 1.4 V between them.
-near(value, wanted) = value isa Real && abs(value - wanted) < 0.07
+# Whether the potential is `wanted`, to 7 % of the 1.4 V between the plates: a view with a pixel every 3 nm passes.
+near(value, wanted) = value isa Real && abs(value - wanted) < 0.1
 potential_is(tool, wanted) = soon(() -> all(near(tool.potential(tool.workspace, 200, y), V) for (y, V) in wanted))
-plates(; low=-0.3, high=1.1) = [metal(110, low), metal(170, high)]
+plates(; low=-0.3, high=1.1) = [metal(90, low), metal(190, high)]
 
 # The place of the point (x, y) of the drawing on the page, in pixels.
 function on_page(tool, x, y)
@@ -30,13 +30,13 @@ function on_page(tool, x, y)
     return box["x"] + left, box["y"] + top
 end
 
-# Hold the upper plate at its middle and move it up by 30 nm, call `held` before letting go, and return its result.
+# Hold the upper plate at its middle and move it up by 40 nm, call `held` before letting go, and return its result.
 function drag_upper_plate(held, tool)
     tool.set_shapes!(tool.workspace, plates())
     soon(() -> near(tool.potential(tool.workspace, 200, 150), 0.4)) || error("the plates have the wrong potential before the drag")
     sleep(1)    # the page draws the new shapes
-    ask_page(tool.page, "down $(join(on_page(tool, 200, 180), ' '))")
-    foreach(y -> ask_page(tool.page, "move $(join(on_page(tool, 200, y), ' '))"), 183:3:210)
+    ask_page(tool.page, "down $(join(on_page(tool, 200, 200), ' '))")
+    foreach(y -> ask_page(tool.page, "move $(join(on_page(tool, 200, y), ' '))"), 204:4:240)
     result = held()
     ask_page(tool.page, "up")
     return result
@@ -45,6 +45,8 @@ upper_plate(tool) = argmax(s -> something(s.voltage, -Inf), tool.shapes(tool.wor
 
 Story(
     name="device",
+    title="Draw a device and see its field",
+    project="empty",
     messages=[
         """
         I want to draw the cross-section of a device in DataBrowser and see the electric potential in it, in the same view. The \
@@ -68,26 +70,20 @@ Story(
         where your view shows that point, as (pixels from its left edge, pixels from its top edge), if the area of the view \
     is `width` by `height` pixels.""",
     checks=[
-        "the page shows the view without an error" => function (tool)
-            ask_page(tool.page, "box $(tool.window)")
-            sleep(3)
-            found = ask_page(tool.page, "errors")
-            isempty(found) || error(join(found, "\n"))
-            return true
-        end,
+        "the page shows the view without an error" => shows_without_error,
         "the potential between two plates is right" => function (tool)
             tool.set_shapes!(tool.workspace, plates())
-            return potential_is(tool, [140 => 0.05, 150 => 0.4, 160 => 0.75])
+            return potential_is(tool, [130 => 0.05, 150 => 0.4, 170 => 0.75])
         end,
         "the permittivity counts" => function (tool)
-            tool.set_shapes!(tool.workspace, [plates(); insulator(130, 3.9); insulator(150, 11.7)])
-            return potential_is(tool, [140 => 0.225, 150 => 0.75, 160 => 0.925])
+            tool.set_shapes!(tool.workspace, [plates(); insulator(110, 3.9); insulator(150, 11.7)])
+            return potential_is(tool, [130 => 0.225, 150 => 0.75, 170 => 0.925])
         end,
         "the view shows a change of the potential" => function (tool)
             ## Only the voltages change, so the colors have to. A number written on a plate changes far fewer pixels.
             for (low, high) in [(0.0, 1.0), (1.0, 0.0)]
                 tool.set_shapes!(tool.workspace, plates(; low, high))
-                potential_is(tool, [140 => 0.75low + 0.25high]) || return false
+                potential_is(tool, [130 => 0.75low + 0.25high]) || return false
                 sleep(3)
                 low == 0 && ask_page(tool.page, "changed $(tool.window)")
             end
@@ -95,14 +91,14 @@ Story(
         end,
         "the mouse moves a shape" => function (tool)
             drag_upper_plate(() -> nothing, tool)
-            return soon(() -> abs(upper_plate(tool).y - 200) < 6 && abs(upper_plate(tool).x - 50) < 6)
+            return soon(() -> abs(upper_plate(tool).y - 230) < 6 && abs(upper_plate(tool).x - 50) < 6)
         end,
         "the potential follows during a drag" =>
-            tool -> drag_upper_plate(() -> potential_is(tool, [150 => 0.1]), tool),
+            tool -> drag_upper_plate(() -> potential_is(tool, [150 => 0.167]), tool),
         "the drawing is still there after reopening" => function (tool)
             tool.set_shapes!(tool.workspace, plates(; low=0.2, high=0.9))
             sleep(2)
-            return reopened(tool, "sort([s.voltage for s in shapes(workspace)]) ≈ [0.2, 0.9] && abs(potential(workspace, 200, 150) - 0.55) < 0.07")
+            return reopened(tool, "sort(Float64[something(s.voltage, NaN) for s in shapes(workspace)]) ≈ [0.2, 0.9] && abs(potential(workspace, 200, 150) - 0.55) < 0.1")
         end,
     ],
     ## Each solution that is wrong in one place, and the checks that have to fail for it.
