@@ -1448,6 +1448,9 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
         else
             catalog.lost[c] = done.lost
             settle!(workspace, c, false)
+            ## Its values may still wait to be described again, so the next pass that decides it has
+            ## to compare its revisions (see `reuse_if_unchanged!`).
+            catalog.changed[c] = true
         end
         return nothing
     end
@@ -1489,10 +1492,14 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
             any(opened -> opened.source === reported.source && opened.gives_again, workspace.sources)
         forget!(workspace, reported.type, reported.at)
     end
+    change = failed(done) || !(job.kind == DESCRIBE || done.same)
     if again
+        ## The next run may find that nothing changed since this job, so the readers learn now that
+        ## the result changed. They still wait for that run.
+        change && foreach(e -> mark_stale!(workspace, catalog.edge_reader[e]), collect(reader_edges(catalog, c)))
         run_again!(workspace, c)
     else
-        settle!(workspace, c, failed(done) || !(job.kind == DESCRIBE || done.same))
+        settle!(workspace, c, change)
     end
     ## The worker keeps no value of its last job.
     empty!(outs)
