@@ -22,7 +22,7 @@ The examples of this page use a workspace on `measurements`, a folder of CSV fil
 
 ```julia
 using DataBrowser                       # the project, the workspace and the browser
-using DataBrowserAPI, DataBrowserCore   # the view types, and the functions that read and write views
+using DataBrowser.DataBrowserAPI, DataBrowser.DataBrowserCore   # the view types, and the functions that read and write views
 using DataBrowserPlots: MakieView, GraficoView
 using CSV
 using DataFrames: DataFrame

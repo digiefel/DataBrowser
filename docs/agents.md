@@ -56,3 +56,73 @@ The code of the project is in files of its folder, and what should stay belongs 
 when Julia ends. After you save a changed function in a file, DataBrowser loads it and computes again what the change affects.
 A new call such as `register_plot!(project, …)` does not run by itself: write it into the file, and also send it to the
 REPL. Then check the result, for example with `data(workspace["<item id>"])`.
+
+## Make a view
+
+If the user wants a tool, such as something to draw in or to move with the mouse, make a new type of view. It has two parts. In Julia, a struct
+holds its *states*, the values that the user changes and the workspace saves, and `output` computes from them. In
+JavaScript, a *mod* draws the result in the window, in a file of the folder `mods` of the project. When the mod writes a state, `output` runs again:
+
+```text
+┌──────────────────────┐   state    ┌──────────────────────┐
+│ mods/wave.js         │───────────▶│ wave.jl              │
+│ draws in the window  │◀───────────│ computes in Julia    │
+└──────────────────────┘   output   └──────────────────────┘
+```
+
+This view shows a sine wave, and a slider changes its frequency. Its Julia part, `wave.jl`:
+
+```julia
+using DataBrowser: DataBrowserAPI
+
+Base.@kwdef struct WaveView <: DataBrowserAPI.AbstractView
+    frequency::Float64 = 2.0                       # a state, with its starting value
+end
+DataBrowserAPI.kind(::Type{WaveView}) = :wave      # a name of its own for each type
+DataBrowserAPI.output(workspace, view::WaveView) = (; heights=[sin(view.frequency * x) for x in range(0, 2π, 200)])
+```
+
+Its mod, `mods/wave.js`:
+
+```js
+export default {
+  view: 'WaveView',
+  render(el, rt, view) {
+    el.innerHTML = '<input type="range" min="1" max="10" step="0.1"><br><canvas width="400" height="200"></canvas>'
+    const [slider, canvas] = [el.querySelector('input'), el.querySelector('canvas')]
+    slider.oninput = () => rt.write(view.state.frequency, Number(slider.value))
+    rt.subscribe(view.state.frequency, async () => (slider.value = (await rt.read(view.state.frequency)).value))
+    rt.subscribe(view.output, async () => {
+      const { values } = await rt.read(view.output + '/heights')     // one field of the output
+      const pen = canvas.getContext('2d')
+      pen.clearRect(0, 0, 400, 200)
+      pen.beginPath()
+      values.forEach((height, k) => pen.lineTo(2 * k, 100 - 90 * height))
+      pen.stroke()
+    })
+  },
+}
+```
+
+Include `wave.jl` in the file of the project, before `open_workspace`, so that the saved view comes back. Then load it now,
+and add the view:
+
+```julia
+include("wave.jl")
+visualize!(workspace, WaveView(); id="<view id>")
+```
+
+The window of the view opens at once, and draws again each time you save the mod. `read` and `write!` do in Julia what
+the mod does, so you can check the computation without the window:
+
+```julia
+using DataBrowser: write!
+write!(workspace, "view/<view id>/state/frequency", 3.0)
+read(workspace, "view/<view id>/output/heights").values
+```
+
+You can't see the window, and an error in a mod appears only in the console of the window. So check the mod with care, say
+what you could not check, and ask the user what the window shows.
+
+More is in the folder that `pkgdir(DataBrowser)` gives: `docs/views.md` describes inputs, such as the items selected in a tree, and
+"Mods" in `lib/DataBrowserLive/README.md` describes mods that are a whole web page.
