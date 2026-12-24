@@ -73,11 +73,3 @@ DataBrowserAPI.groupby(::MyProject, ::Type{<:Sample}) = true
 ```
 """
 groupby(::AbstractProject, ::Type)::Bool = false
-
-# TODO: no package reads `PROJECTS` or `DEFAULT_PROJECT`. Use them for the choice of a project in
-# the browser, or delete them.
-"""
-The projects that the browser can offer when the caller gives none, and the project it offers first.
-"""
-const PROJECTS = AbstractProject[]
-const DEFAULT_PROJECT = Ref{Union{AbstractProject,Nothing}}(nothing)

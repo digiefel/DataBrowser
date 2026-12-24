@@ -261,12 +261,6 @@
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
 }
 
-.tree-menu-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
 .tree-menu-word {
   min-width: 32px;
   color: var(--dim);
