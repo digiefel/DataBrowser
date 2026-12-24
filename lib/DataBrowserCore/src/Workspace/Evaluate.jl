@@ -829,6 +829,8 @@ function confirm_code!(workspace::Workspace)::Nothing
             stable_hash(describe_code!(workspace, key[2]).revision.hash) != revision && push!(described, key)
             continue
         end
+        ## The items of a source that the project no longer has leave, whatever their code is.
+        first(key) == READ && !any(opened -> opened.idkey.index == key[3], workspace.sources) && continue
         c = coded_computations(c -> key in code_lists(catalog, c; values=false), catalog_file, key; first=true)
         isempty(c) || stable_hash(code!(workspace, only(c)).revision.hash) == revision || push!(changed, key)
     end

@@ -353,6 +353,35 @@ function DataBrowserAPI.watch_source(s::PairSource, on_change; cancel_token)
 end
 DataBrowserAPI.read(::PairProject, s::PairSource, x::NamedStreamItem) = EngineItem("$(x.name)/read", (source=s.name,), Dict())
 
+# A project whose sources a test chooses at each opening, each with the names of its source items, as
+# when the user edits the folders in `sources` between two sessions.
+struct FixedSource <: AbstractDataSource
+    name::String
+    items::Vector{String}
+end
+struct ChosenSourcesProject <: AbstractProject
+    sources::Vector{FixedSource}
+end
+DataBrowserAPI.id(s::FixedSource) = s.name
+DataBrowserAPI.label(s::FixedSource) = s.name
+DataBrowserAPI.watch_source(s::FixedSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges(NamedStreamItem.(s.items); complete=true))
+Base.read(::FixedSource, ids::Vector{String}) = NamedStreamItem.(ids)
+DataBrowserAPI.sources(p::ChosenSourcesProject) = p.sources
+DataBrowserAPI.read(::ChosenSourcesProject, s::FixedSource, x::NamedStreamItem) = EngineItem("$(x.name)/read", (source=s.name,), Dict())
+# The ids of the items of the sources `sources`, and the source that each item with data was read
+# from, in one session.
+function session(sources...)
+    ws = W.open_workspace(ChosenSourcesProject(collect(sources)))
+    try
+        settled(ws)
+        ids = sort(W.items(ws))
+        read_items = filter(endswith("/read"), ids)
+        return ids, [data(x).source for x in W.materialize_items(ws, read_items)]
+    finally
+        W.close_workspace!(ws)
+    end
+end
+
 struct ManyProject <: AbstractProject end
 DataBrowserAPI.project_name(::ManyProject) = "many"
 DataBrowserAPI.sources(::ManyProject) = [EngineSource("engine", 1, false)]
@@ -386,7 +415,7 @@ DataBrowserAPI.config(::Union{
     ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 DataBrowserAPI.config(project::EngineProject) = ProjectConfig(save=project.save && Base.active_project() != ENVIRONMENT)
 
-export ENVIRONMENT, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LongCallsProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, ObservedProject, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, W, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled, check_code, watched_pair, watched_stream
+export ENVIRONMENT, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LongCallsProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, ObservedProject, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, W, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled, check_code, session, FixedSource, watched_pair, watched_stream
 
 end
 
@@ -1230,5 +1259,35 @@ end
         @test spent / (elapsed * min(workers, length(calls))) > 0.8
     finally
         W.close_workspace!(ws)
+    end
+end
+
+@testitem "a source replaced while the workspace was closed leaves with its items" setup=[WorkspaceTests] begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            @test session(FixedSource("A", ["a", "shared"])) == (["A", "a/read", "shared/read"], ["A", "A"])
+            # Both sources have an item "shared": the new source reads its own.
+            @test session(FixedSource("B", ["b", "shared"])) == (["B", "b/read", "shared/read"], ["B", "B"])
+            @test session(FixedSource("B", ["b", "shared"])) == (["B", "b/read", "shared/read"], ["B", "B"])
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
+@testitem "a source removed while the workspace was closed leaves with its items, and can come back" setup=[WorkspaceTests] begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            a, b = FixedSource("A", ["a"]), FixedSource("B", ["b"])
+            both = (["A", "B", "a/read", "b/read"], ["A", "B"])
+            @test session(a, b) == both
+            @test session(a) == (["A", "a/read"], ["A"])
+            @test session(a, b) == both
+            @test session(b) == (["B", "b/read"], ["B"])
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
     end
 end
