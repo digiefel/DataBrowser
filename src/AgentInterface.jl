@@ -18,6 +18,7 @@
 # | `GET /repl/<REPL id>` | the last lines that the window of the REPL shows |
 # | `GET /repl/<REPL id>/wait` | the answer of the code that still runs |
 # | `POST /repl/<REPL id>/stop` | stops that code, as Ctrl+C does, and gives its answer |
+# | `GET /view/<view id>` | the path of a new picture of the view, as the window shows it, and the errors of its renderer |
 #
 # Any code can run here, so the server refuses a request without the token, and one with the header `Origin`,
 # which a browser adds when a web page sends code to an address of another site.
@@ -52,12 +53,14 @@ end
 address(server::AgentServer)::String = "http://127.0.0.1:$(HTTP.port(server.http))/$(server.token)"
 Base.close(server::AgentServer) = HTTP.forceclose(server.http)
 
-function serve_agents(workspace, repls::REPLs)::AgentServer
+function serve_agents(workspace, repls::REPLs, pictures::Pictures=Pictures())::AgentServer
     token = new_token()
+    ## Julia deletes the folder when it ends.
+    folder = mktempdir()
     http = HTTP.serve!("127.0.0.1", 0) do request
         ## The latest world, so that a value shows with the methods defined since the server started.
         status, text = try
-            Base.invokelatest(answer_agent, workspace, repls, token, request)
+            Base.invokelatest(answer_agent, workspace, repls, pictures, folder, token, request)
         catch error
             500, "The request failed: " * sprint(showerror, error)
         end
@@ -68,7 +71,7 @@ function serve_agents(workspace, repls::REPLs)::AgentServer
 end
 
 # The status and the text of the answer to `request`.
-function answer_agent(workspace, repls::REPLs, token::String, request)::Tuple{Int,String}
+function answer_agent(workspace, repls::REPLs, pictures::Pictures, folder::String, token::String, request)::Tuple{Int,String}
     path, query = (split(request.target, '?'; limit=2)..., "")
     parts = split(path, '/'; keepempty=false)
     origin = HTTP.header(request, "Origin", "")
@@ -91,6 +94,8 @@ function answer_agent(workspace, repls::REPLs, token::String, request)::Tuple{In
         evaluation === nothing && return 404, "No code of an agent ran in the REPL $(place[2])."
         place[3] == "stop" && !evaluation.ended && repl.relay.interrupt()
         return 200, answer(evaluation, String(place[2]), place[3] == "stop" ? 5 : seconds)
+    elseif place[1] == "view" && length(place) == 2 && method == "GET"
+        return view_picture(workspace, pictures, folder, HTTP.unescapeuri(String(place[2])))
     end
     return 404, "Nothing is at /$(join(place, '/')). Read the guide: curl -s \"\$DATABROWSER_URL\""
 end
@@ -274,7 +279,8 @@ function erase_prompt(repl::REPL.LineEditREPL, relay::Relay)::Bool
         shows_prompt(repl, relay) || return false
         mode = REPL.LineEdit.state(repl.mistate)
         REPL.LineEdit.clear_input_area(REPL.LineEdit.terminal(mode), mode)
-        ## The keys that the frontend has not read yet wait too.
+        ## The keys that the frontend has not read yet wait too. It reads them under the lock held here, so
+        ## `readavailable` never waits.
         waiting = relay.keys.out
         @lock relay.lock relay.typed = bytesavailable(waiting) > 0 ? readavailable(waiting) : UInt8[]
         set_raw!(relay, false)
@@ -292,6 +298,21 @@ function draw_prompt(repl::REPL.LineEditREPL, relay::Relay)
         REPL.LineEdit.refresh_line(repl.mistate)
     end
     return
+end
+
+# Save a picture of the view `id` in `folder`, and give its path with the errors of the renderer.
+function view_picture(workspace, pictures::Pictures, folder::String, id::String)::Tuple{Int,String}
+    known = collect(String, keys(views(workspace)))
+    id in known || return 404, "No view `$id`. " * (isempty(known) ? "The workspace has none." : "The views: " * join(known, ", ") * ".")
+    found = picture(pictures, id)
+    found === nothing && return 404, "No window shows the view `$id`. Ask the user to open it."
+    errors = found["errors"]
+    said = isempty(errors) ? "The window reports no errors." : "The window reports errors:\n\n" * join(errors, "\n\n")
+    bytes = get(found, "bytes", nothing)
+    bytes === nothing && return 200, "No picture: $(found["problem"]).\n" * said
+    path = joinpath(folder, replace(id, r"[^\w-]" => "_") * ".png")
+    write(path, bytes)
+    return 200, "Picture: $path\n" * said
 end
 
 # The status and the last `lines` lines that the window of the REPL `id` shows.

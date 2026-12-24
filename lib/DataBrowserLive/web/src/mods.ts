@@ -23,6 +23,7 @@
 // `read`, `write`, `subscribe` and `request` as `rt` has them, over messages between the frame and
 // DataBrowserLive.
 
+import { forgetErrors, importedFrom, keepError } from './errors'
 import { renderers, type Renderer, type View } from './renderer'
 import type { Reply, Runtime } from './runtime'
 
@@ -46,9 +47,10 @@ function use(kind: string, draw: Renderer | undefined) {
 // type itself, the starting value of each state of its views, by name.
 type Loaded = { type: string; draw: Renderer; state?: Record<string, unknown> }
 
-// The renderer that a JavaScript mod gives, and the name of its view type.
-async function moduleMod(source: string): Promise<Loaded> {
+// The renderer that the JavaScript mod at `path` gives, and the name of its view type.
+async function moduleMod(source: string, path: string): Promise<Loaded> {
   const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
+  importedFrom(url, path)
   try {
     const { default: mod } = await import(/* @vite-ignore */ url)
     if (typeof mod?.view !== 'string' || typeof mod?.render !== 'function') throw new Error('a mod exports { view, render }')
@@ -121,6 +123,7 @@ function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
       else if (op === 'request') answer(id, { result: plain(await rt.request(address, data.name, data.args)) })
       else if (op === 'subscribe') stops.set(id, rt.subscribe(address, revision => answer(id, { revision })))
       else if (op === 'unsubscribe') stops.get(id)?.(), stops.delete(id)
+      else if (op === 'error') keepError(`view/${view.id}`, data.message)
     } catch (error) {
       answer(id, { error: String((error as Error).message ?? error) })
     }
@@ -155,6 +158,12 @@ window.databrowser = (() => {
     waiting.get(data.id)(data)
   })
   const send = message => parent.postMessage(message, '*')
+  // The errors of the page. A script or an image that fails to load has no message.
+  addEventListener('error', event => {
+    const failed = event.target?.src ?? event.target?.href
+    send({ op: 'error', message: failed ? 'Failed to load ' + failed : String(event.error?.stack ?? event.message) })
+  }, true)
+  addEventListener('unhandledrejection', ({ reason }) => send({ op: 'error', message: String(reason?.stack ?? reason) }))
   const ask = message => new Promise((resolve, reject) => {
     const id = ++count
     waiting.set(id, answer => {
@@ -195,6 +204,12 @@ export function loadMods(rt: Runtime) {
   // The kinds that a mod draws now.
   let applied = new Set<string>()
 
+  // The mod `name` failed to load. The windows keep its last version that loaded.
+  const failed = (name: string, error: unknown) => {
+    console.error(`The mod mods/${name} failed to load:`, error)
+    keepError(`mods/${name}`, error)
+  }
+
   // Give each kind the renderer of its mod, and each kind that lost its mod its own renderer again.
   // A mod loaded again is a new renderer, so its windows draw again.
   const apply = () => {
@@ -224,7 +239,7 @@ export function loadMods(rt: Runtime) {
   rt.subscribe('file/mods/', async () => {
     const names = ((await rt.read('file/mods/').catch(() => undefined)) as (Reply & { kind: 'array' }) | undefined)?.values ?? []
     const present = new Set(Array.from(names, String).filter(name => /\.js$|\.html$|\/$/.test(name)))
-    for (const [name, mod] of mods) if (!present.has(name)) mod.stop(), mods.delete(name)
+    for (const [name, mod] of mods) if (!present.has(name)) mod.stop(), mods.delete(name), forgetErrors(`mods/${name}`)
     for (const name of present) {
       if (mods.has(name)) continue
       const mod: { stop: () => void; type?: string; draw?: Renderer } = { stop: () => {} }
@@ -234,11 +249,12 @@ export function loadMods(rt: Runtime) {
       if (name.endsWith('/')) {
         const load = async () => {
           const reply = await rt.read(`file/mods/${name}index.html`).catch(() => undefined)
-          if (reply?.kind !== 'text' || !reply.text) return console.error(`The mod mods/${name} has no index.html`)
+          forgetErrors(`mods/${name}`)
+          if (reply?.kind !== 'text' || !reply.text) return failed(name, new Error('the folder has no index.html'))
           try {
             Object.assign(mod, await described(rt, pageMod(reply.text, new URL(`mods/${name}`, document.baseURI).href)))
           } catch (error) {
-            return console.error(`The mod mods/${name} failed to load:`, error)
+            return failed(name, error)
           }
           apply()
         }
@@ -248,11 +264,11 @@ export function loadMods(rt: Runtime) {
       mod.stop = rt.subscribe(`file/mods/${name}`, async () => {
         const reply = await rt.read(`file/mods/${name}`)
         if (reply.kind !== 'text' || !reply.text) return
+        forgetErrors(`mods/${name}`)
         try {
-          Object.assign(mod, await described(rt, name.endsWith('.js') ? await moduleMod(reply.text) : pageMod(reply.text)))
+          Object.assign(mod, await described(rt, name.endsWith('.js') ? await moduleMod(reply.text, `mods/${name}`) : pageMod(reply.text)))
         } catch (error) {
-          console.error(`The mod mods/${name} failed to load:`, error)
-          return
+          return failed(name, error)
         }
         apply()
       })

@@ -20,6 +20,8 @@ import './terminal'
 import { at, connect, route, whole, type Runtime } from './runtime'
 import { renderers, type View } from './renderer'
 import { loadMods, RENDERER_CHANGED } from './mods'
+import { forgetErrors, keepError } from './errors'
+import { givePictures } from './pictures'
 import { commands, followProject, keyOf, notice, run } from './commands'
 import { pick } from './picker'
 import { toggleStatus } from './status'
@@ -62,6 +64,13 @@ window.addEventListener(RENDERER_CHANGED, event => {
   for (const window of document.querySelectorAll<DBWindow>('db-window')) if (window.view?.kind === kind) window.redraw()
 })
 
+// An agent asks for a picture of a view through the host. A hidden window counts only when no other one shows the view.
+givePictures(rt, view => {
+  const showing = [...document.querySelectorAll<DBWindow>('db-window')].filter(window => window.id === view)
+  const window = showing.find(window => window.clientWidth > 0) ?? showing[0]
+  return window && { body: window.children[1] as HTMLElement, settled: () => window.settled() }
+})
+
 // The drawing of each button: 12 by 12, in the color of the text.
 const icon = (path: string) => `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor">${path}</svg>`
 // The button of a window whose view takes items: drag it to another window to follow that window's selection.
@@ -78,6 +87,8 @@ class DBWindow extends HTMLElement {
   stops: (() => void)[] = []
   declared = ''
   id = ''
+  // The reads of the renderer that have no answer yet, and the calls of its subscriptions that run.
+  working = 0
   view: View | undefined
   // The title that the program of a terminal sets.
   programTitle = ''
@@ -124,6 +135,7 @@ class DBWindow extends HTMLElement {
     this.id = id
     this.view = view
     for (const stop of this.stops.splice(0)) stop()
+    forgetErrors(`view/${id}`)
 
     const title = document.createElement('header')
     const body = document.createElement('div')
@@ -149,14 +161,45 @@ class DBWindow extends HTMLElement {
     this.stops.push(() => (drawn = false))
     const subscribe: Runtime['subscribe'] = (address, f, window) => {
       if (!drawn) return () => {}
-      const stop = rt.subscribe(address, f, window)
+      const stop = rt.subscribe(address, revision => watched(async () => f(revision)), window)
       this.stops.push(stop)
       return stop
     }
-    const read: Runtime['read'] = (address, part, window) =>
-      new Promise((resolve, reject) => rt.read(address, part, window).then(reply => drawn && resolve(reply), error => drawn && reject(error)))
-    const done = draw(body, { subscribe, read, write: rt.write, request: rt.request }, view)
-    if (typeof done === 'function') this.stops.push(done as () => void)
+    const read: Runtime['read'] = (address, part, window) => {
+      this.working++
+      return new Promise((resolve, reject) =>
+        rt.read(address, part, window).finally(() => this.working--).then(reply => drawn && resolve(reply), error => drawn && reject(error)))
+    }
+    // A renderer that fails leaves the other windows alone, and its errors belong to its view.
+    const failed = (error: unknown) => {
+      if (drawn) keepError(`view/${id}`, error)
+      console.error(error)
+    }
+    const watched = async (f: () => unknown) => {
+      this.working++
+      try {
+        return await f()
+      } catch (error) {
+        failed(error)
+      } finally {
+        this.working--
+      }
+    }
+    try {
+      const done = draw(body, { subscribe, read, write: rt.write, request: rt.request }, view)
+      if (typeof done === 'function') this.stops.push(done as () => void)
+      else if (done instanceof Promise) done.catch(failed)
+    } catch (error) {
+      failed(error)
+    }
+  }
+
+  // Wait until the renderer has read what it needs and drawn it, or 3 seconds.
+  async settled() {
+    for (let quiet = 0, k = 0; quiet < 4 && k < 60; k++) {
+      await new Promise(resolve => setTimeout(resolve, 50))
+      quiet = this.working ? 0 : quiet + 1
+    }
   }
 
   // Show where the view takes its items from: `source`, such as the label of the view whose selection it follows.

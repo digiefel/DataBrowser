@@ -44,6 +44,7 @@ visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
 server = serve(workspace)
 # The checks read the address of the runtime interface from this line.
 println("Runtime interface at ", DataBrowser.address(server))
+println("Agents at ", DataBrowser.address(server.agents))
 while !isinteractive()
     sleep(1)
 end

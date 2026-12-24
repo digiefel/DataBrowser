@@ -235,6 +235,7 @@ struct RuntimeServer
     websocket::HTTP.WebSockets.Server
     token::String
     repls::REPLs
+    pictures::Pictures
     windows::Any
     agents::AgentServer
 end
@@ -295,6 +296,7 @@ figure of its own. `close` on the returned server also closes these windows.
 function serve(workspace; port::Integer=0)::RuntimeServer
     windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs(terminal_outputs(workspace))
+    pictures = Pictures()
     token = new_token()
     check(request, origin) = allowed(request.target, something(origin, ""), token)
     websocket = HTTP.WebSockets.listen!("127.0.0.1", port; check_origin=check) do socket
@@ -303,16 +305,16 @@ function serve(workspace; port::Integer=0)::RuntimeServer
         ## small message.
         ## TODO: a read that takes long, such as a sorted table of a million rows, holds the
         ## interactive thread; give such a read to another thread.
-        wait(errormonitor(Threads.@spawn :interactive answer(workspace, repls, windows, socket)))
+        wait(errormonitor(Threads.@spawn :interactive answer(workspace, repls, pictures, windows, socket)))
     end
-    server = RuntimeServer(websocket, token, repls, windows, serve_agents(workspace, repls))
+    server = RuntimeServer(websocket, token, repls, pictures, windows, serve_agents(workspace, repls, pictures))
     @lock OPEN_LOCK push!(OPEN_SERVERS, server)
     Threads.atomic_xchg!(CLOSE_AT_EXIT, true) || atexit(close_all)
     return server
 end
 
 # Answer the messages of one client until it disconnects.
-function answer(workspace, repls::REPLs, windows, socket)::Nothing
+function answer(workspace, repls::REPLs, pictures::Pictures, windows, socket)::Nothing
     ## The subscriptions of the client, by its number.
     subscriptions = Dict{UInt32,Any}()
     answers = Channel{Pair{UInt32,Vector{UInt8}}}(Inf)
@@ -352,9 +354,9 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
         for bytes in socket
             message = MsgPack.unpack(bytes)
             op, id, address = get(message, "op", nothing), get(message, "id", 0), get(message, "address", "")
-            ## The REPLs of the host, a plot window of the client, or the workspace.
+            ## The REPLs of the host, the pictures that it asks for, a plot window of the client, or the workspace.
             window = get(message, "window", nothing)
-            target = window !== nothing ? DataBrowserPlots.client_window(windows, window) : startswith(address, "repl/") ? repls : workspace
+            target = window !== nothing ? DataBrowserPlots.client_window(windows, window) : startswith(address, "repl/") ? repls : address == "pictures" ? pictures : workspace
             if op == "read"
                 ## A read can wait, for the opening of the workspace, for the writer of `catalog.duckdb` or
                 ## for a computation, so it runs in a task of its own: the messages after it, such as a

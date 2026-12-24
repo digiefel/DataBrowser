@@ -31,6 +31,7 @@ that you assign replaces the one of the user with that name: choose new names.
 | `curl -s "$DATABROWSER_URL/repl/agent/wait"` | the result of code that still ran |
 | `curl -s -X POST "$DATABROWSER_URL/repl/agent/stop"` | stops the code once it next waits or prints; a pure computation runs to its end |
 | `curl -s "$DATABROWSER_URL/repl/<REPL id>?lines=100"` | the last lines that the window of a REPL shows, also of one where the user works |
+| `curl -s "$DATABROWSER_URL/view/<view id>"` | the path of a picture of the view, as the user sees it now, and the errors of its renderer |
 | `curl -s "$DATABROWSER_URL"` | this guide, with the REPLs that run now |
 
 ## Look things up
@@ -112,8 +113,15 @@ include("wave.jl")
 visualize!(workspace, WaveView(); id="<view id>")
 ```
 
-The window of the view opens at once, and draws again each time you save the mod. `read` and `write!` do in Julia what
-the mod does, so you can check the computation without the window:
+The window of the view opens at once, and draws again each time you save the mod. Look at it after each change: this
+gives the path of a PNG file, which you open, and the errors of the mod.
+
+```sh
+curl -s "$DATABROWSER_URL/view/<view id>"
+```
+
+`read` and `write!` do in Julia what the mod does, so you can also check the computation, and see how the window shows
+another state:
 
 ```julia
 using DataBrowser: write!
@@ -121,8 +129,7 @@ write!(workspace, "view/<view id>/state/frequency", 3.0)
 read(workspace, "view/<view id>/output/heights").values
 ```
 
-You can't see the window, and an error in a mod appears only in the console of the window. So check the mod with care, say
-what you could not check, and ask the user what the window shows.
+You can't use the mouse in the window, so ask the user to try what needs it, and say what you could not check.
 
 More is in the folder that `pkgdir(DataBrowser)` gives: `docs/views.md` describes inputs, such as the items selected in a tree, and
 "Mods" in `lib/DataBrowserLive/README.md` describes mods that are a whole web page.

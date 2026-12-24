@@ -3,7 +3,7 @@
 // the terminals. `route` sends each address to the one that owns it:
 //
 //     renderers ── rt.subscribe, rt.read, ──▶ route ──┬──▶ WebSocket ──▶ Julia host
-//                  rt.write, rt.request               └──▶ WebSocket ──▶ desktop app (terminal/…)
+//                  rt.write, rt.request               └──▶ WebSocket ──▶ desktop app (terminal/…, window/)
 //
 // `docs/runtime-interface.md` describes the messages. A reply is the MessagePack map that the
 // host or the desktop app sent.
@@ -292,12 +292,12 @@ export function connect(url: string): Runtime {
 }
 
 /**
- * One runtime interface over two: `terminals` takes the addresses that start with `terminal/`, and
- * `host` every other address. The desktop app DataBrowserLive holds the terminals, so they keep working
- * while the Julia host is busy, and the host holds the workspace.
+ * One runtime interface over two: `terminals` takes the addresses that start with `terminal/` and the
+ * address `window/`, and `host` every other address. The desktop app DataBrowserLive holds the windows and the terminals,
+ * so the terminals keep working while the Julia host is busy, and the host holds the workspace.
  */
 export function route(host: Runtime, terminals: Runtime): Runtime {
-  const of = (address: string) => (address.startsWith('terminal/') ? terminals : host)
+  const of = (address: string) => (/^(terminal|window)\//.test(address) ? terminals : host)
   return {
     subscribe: (address, f, window) => of(address).subscribe(address, f, window),
     read: (address, part, window) => of(address).read(address, part, window),
