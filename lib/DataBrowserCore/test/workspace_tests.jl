@@ -410,14 +410,15 @@ DataBrowserAPI.project_name(::ManyProject) = "many"
 DataBrowserAPI.sources(::ManyProject) = [EngineSource("engine", 1, false)]
 DataBrowserAPI.read(::ManyProject, ::EngineSource, ::EngineSourceItem) = [EngineItem("item-$n", (x=[n],), Dict()) for n in 1:5000]
 
-# A project whose `process` calls each work for 100 ms, and keep when each call ran.
+# A project whose `process` calls each work for 100 ms, and keep when each call ran. Each thread has ten
+# calls, so that a thread that the opening still uses for a moment changes the total little.
 struct LongCallsProject <: AbstractProject
     calls::Base.Lockable{Vector{Tuple{UInt64,UInt64}},ReentrantLock}
 end
 LongCallsProject() = LongCallsProject(Base.Lockable(Tuple{UInt64,UInt64}[]))
 DataBrowserAPI.project_name(::LongCallsProject) = "long calls"
 DataBrowserAPI.sources(::LongCallsProject) = [EngineSource("engine", 1, false)]
-DataBrowserAPI.read(::LongCallsProject, ::EngineSource, ::EngineSourceItem) = [EngineItem("long-$n", (x=[n],), Dict()) for n in 1:12]
+DataBrowserAPI.read(::LongCallsProject, ::EngineSource, ::EngineSourceItem) = [EngineItem("long-$n", (x=[n],), Dict()) for n in 1:10Threads.nthreads(:default)]
 DataBrowserAPI.eager(::LongCallsProject, ::EngineItem) = true
 function DataBrowserAPI.process(project::LongCallsProject, item::EngineItem{:read})
     started = time_ns()
