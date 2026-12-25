@@ -1,10 +1,15 @@
 // Does macOS draw in a web view that nobody sees, opened by a page in its own process? No window appears, and no Dock
-// icon. Run: swift hidden-window-macos.swift <folder for the pictures>
+// icon. One run tries one case: hidden-window-macos <folder for the pictures> <place> <graphics>
+//   place     never: the window is never placed on the screen; outside: it is placed outside every screen;
+//             always: as never, and WebKit is told to draw also where nobody can see it
+//   graphics  canvas: a curve on a 2D canvas; webgpu: also a triangle drawn with WebGPU into the hidden window;
+//             copy: the triangle is drawn on a canvas of the first page, then copied into the hidden window
 import AppKit
 import WebKit
 import Darwin
 
 let folder = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : NSTemporaryDirectory()
+let place = CommandLine.arguments[2], graphics = CommandLine.arguments[3]
 func say(_ text: String) { print(text); fflush(stdout) }
 
 // Memory of a process, in MB, as Activity Monitor counts it.
@@ -19,7 +24,7 @@ func process(_ view: WKWebView) -> pid_t { (view.value(forKey: "_webProcessIdent
 
 let page = """
 <body>page of the user<script>
-let w, c, gpu = 'not tried', frames = 0, device, context, pipeline
+let w, c, gpu = 'not tried', frames = 0, device, context, pipeline, source, target
 function open_() {
   frames = 0
   w = window.open('about:blank', '_blank')
@@ -31,11 +36,14 @@ function open_() {
   loop()
   return 'opened'
 }
-async function startGPU() {
+async function startGPU(copy) {
   try {
     if (!navigator.gpu) return gpu = 'no WebGPU'
     device = await (await navigator.gpu.requestAdapter()).requestDevice()
-    context = w.document.querySelector('#b').getContext('webgpu')
+    const b = w.document.querySelector('#b')
+    source = copy ? Object.assign(document.createElement('canvas'), { width: 640, height: 200 }) : b
+    target = copy ? b.getContext('2d') : undefined
+    context = source.getContext('webgpu')
     const format = navigator.gpu.getPreferredCanvasFormat()
     context.configure({ device, format })
     const module = device.createShaderModule({ code: `
@@ -54,6 +62,7 @@ function draw(k) {
     const e = device.createCommandEncoder()
     const p = e.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 1] }] })
     p.setPipeline(pipeline); p.draw(3); p.end(); device.queue.submit([e.finish()])
+    if (target) target.drawImage(source, 0, 0)
   }
 }
 const frame = () => Promise.race([new Promise(r => w.requestAnimationFrame(() => r('frame'))), new Promise(r => setTimeout(() => r('no frame in 1 s'), 1000))])
@@ -81,6 +90,8 @@ const frame = () => Promise.race([new Promise(r => w.requestAnimationFrame(() =>
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded?.resume(); loaded = nil }
 
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { say("THE WEB PROCESS ENDED"); exit(2) }
+
     func js(_ view: WKWebView, _ code: String) async -> String {
         do { return "\(try await view.callAsyncJavaScript(code, arguments: [:], in: nil, contentWorld: .page) ?? "nothing")" } catch { return "error: \(error)" }
     }
@@ -95,38 +106,43 @@ const frame = () => Promise.race([new Promise(r => w.requestAnimationFrame(() =>
         let mainWindow = window(main, 1200, 700, ordered: false)
         await withCheckedContinuation { loaded = $0; main.loadHTMLString(page, baseURL: URL(string: "http://localhost/")) }
         await pause(1)
-        say("macOS \(ProcessInfo.processInfo.operatingSystemVersionString); page alone: \(memory(process(main))) MB")
-        for ordered in [false, true] {
-            shown = ordered
-            say("== the hidden window is " + (ordered ? "placed outside every screen" : "never placed on the screen"))
-            var start = Date()
-            say("open: " + (await js(main, "return open_()")) + String(format: " in %.0f ms", -start.timeIntervalSinceNow * 1000))
-            guard let view = other else { say("no web view"); continue }
-            say("same process: \(process(view) == process(main))")
-            _ = await js(main, "frames = 0")
-            await pause(2)
-            say("frames in 2 s: " + (await js(main, "return frames")))
-            say("WebGPU: " + (await js(main, "return await Promise.race([startGPU(), new Promise(r => setTimeout(() => r('no answer in 5 s'), 5000))])")))
+        say("== \(place), \(graphics); macOS \(ProcessInfo.processInfo.operatingSystemVersionString); page alone: \(memory(process(main))) MB")
+        shown = place == "outside"
+        var start = Date()
+        say("open: " + (await js(main, "return open_()")) + String(format: " in %.0f ms", -start.timeIntervalSinceNow * 1000))
+        guard let view = other else { say("no web view"); exit(1) }
+        if place == "always" {
+            let occlusion = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+            if view.responds(to: occlusion) { view.perform(occlusion, with: nil) } else { say("WebKit has no such setting") }
+        }
+        say("same process: \(process(view) == process(main))")
+        _ = await js(main, "frames = 0; return 0")
+        await pause(1)
+        say("frames in 1 s: " + (await js(main, "return frames")))
+        if graphics != "canvas" {
+            say("WebGPU: " + (await js(main, "return await Promise.race([startGPU(\(graphics == "copy")), new Promise(r => setTimeout(() => r('no answer in 3 s'), 3000))])")))
+        }
+        for waits in [false, true] {
             var times: [Double] = [], drawn = "", last: NSImage?
-            for k in 1...20 {
+            for k in 1...(waits ? 5 : 20) {
                 start = Date()
-                drawn = await js(main, "draw(\(k)); return await frame()")
-                last = try? await view.takeSnapshot(configuration: nil)
+                drawn = await js(main, "draw(\(k)); return " + (waits ? "await frame()" : "'drawn'"))
+                do { last = try await view.takeSnapshot(configuration: nil) } catch { last = nil; drawn += ", picture failed: \(error.localizedDescription)" }
                 times.append(-start.timeIntervalSinceNow * 1000)
                 await pause(0.05)
             }
             times.sort()
-            say(String(format: "change, frame and picture: median %.1f ms, longest %.1f ms; last: ", times[10], times[19]) + drawn)
+            say((waits ? "change, one frame, picture" : "change, picture") + String(format: ": median %.1f ms, longest %.1f ms; last: ", times[times.count / 2], times.last!) + drawn)
             if let tiff = last?.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                let file = folder + "/hidden-\(ordered ? "outside" : "never").png"
+                let file = folder + "/\(place)-\(graphics)-\(waits ? "frame" : "direct").png"
                 try? png.write(to: URL(fileURLWithPath: file)); say("picture: \(file)")
             } else { say("no picture") }
-            say("web process with the hidden window: \(memory(process(main))) MB")
-            _ = await js(main, "w.close()")
-            otherWindow?.close(); otherWindow = nil; other = nil
-            await pause(1)
-            say("after closing it: \(memory(process(main))) MB")
         }
+        say("web process with the hidden window: \(memory(process(main))) MB")
+        _ = await js(main, "w.close(); return 0")
+        otherWindow?.close(); otherWindow = nil; other = nil
+        await pause(1)
+        say("after closing it: \(memory(process(main))) MB")
         _ = mainWindow
         exit(0)
     }
@@ -134,7 +150,7 @@ const frame = () => Promise.race([new Promise(r => w.requestAnimationFrame(() =>
 
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
-DispatchQueue.global().asyncAfter(deadline: .now() + 60) { say("stopped after 60 s"); exit(1) }
+DispatchQueue.global().asyncAfter(deadline: .now() + 20) { say("stopped after 20 s"); exit(1) }
 let trial = MainActor.assumeIsolated { Trial() }
 Task { @MainActor in await trial.run() }
 app.run()
