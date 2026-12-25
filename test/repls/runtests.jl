@@ -1,8 +1,8 @@
-# Test the REPLs as a user meets them, on macOS, Linux and Windows. A terminal server stands for the
-# terminal emulator of the user: Julia starts in it, and shares its REPL with the desktop app. The test then
+# Test the REPLs as a user meets them, on macOS, Linux and Windows. A second desktop app stands
+# for the terminal emulator of the user: Julia starts in it, and shares its REPL with the first one. The test then
 # types into both and reads both screens.
 #
-#     terminal server ══ terminal "outer" ══ Julia ── desktop app ══ terminal "main": the same REPL
+#     second app      ══ terminal "outer" ══ Julia ── desktop app ══ terminal "main": the same REPL
 #            ▲                                             │     ╘══ terminals "a" and "b": further REPLs
 #            └──────────────── the test ───────────────────┘
 #
@@ -10,7 +10,6 @@
 # variable LIVE_BUNDLE names, which holds the compiled app:
 #
 #     julia --project=lib/DataBrowserLive -e 'using Pkg; Pkg.instantiate()'
-#     julia --project=lib/DataBrowserLive/TerminalServer -e 'using Pkg; Pkg.instantiate()'
 #     julia --project=test/repls -e 'using Pkg; Pkg.instantiate()'
 #     julia --project=test/repls test/repls/runtests.jl
 using Test
@@ -59,7 +58,7 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
 @testset "REPLs" begin
     folder = mktempdir()
     julia = first(Base.julia_cmd().exec)
-    server = open(`$julia --startup-file=no --project=$(joinpath(LIVE, "TerminalServer")) -m TerminalServer --folder $folder --idle-seconds 60`)
+    server = open(desktop_app(folder))
     user = Page(readline(server))
     file = joinpath(folder, "address")
     try
@@ -70,6 +69,7 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
         soon(() -> isfile(file) || occursin("ERROR", screen(user, "outer")); timeout=120)
         isfile(file) || error("Julia did not share its REPL:\n" * screen(user, "outer"))
         address, agents, other_agents = readlines(file)
+        agents, other_agents = replace.((agents, other_agents), "ws:" => "http:")
         app = Page(address)
 
         @testset "the REPL where Julia started" begin
@@ -169,9 +169,12 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
             for k in 1:4
                 @test strip(String(ask_agent("POST", "/repl/new$k", "10 + $k").body)) == "$(10 + k)"
             end
-            type(app, "new1", "\x04")
-            @test soon(() -> strip(String(ask_agent("POST", "/repl/new1", "20 + 1").body)) == "21")
-            @test shows(app, "new1", r"^21"m)
+            for k in 1:8
+                type(app, "new1", "\x04")
+                k == 1 || sleep(0.01k)
+                @test soon(() -> strip(String(ask_agent("POST", "/repl/new1", "20 + $k").body)) == "$(20 + k)")
+                @test shows(app, "new1", Regex("^$(20 + k)", "m"))
+            end
             ## While code runs, the window shows what it prints as it comes. Keys and new sizes wait until it ends.
             steps = @async run_code("for k in 1:4; println(\"step \", k); sleep(0.5); end")
             @test shows(app, "agent", r"^step 1$"m)
@@ -181,6 +184,11 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
             @test shows(app, "agent", "julia> later")
             @test all(k -> occursin(Regex("^(later)?step $k\$", "m"), screen(app, "agent")), 1:4)
             type(app, "agent", "\x03")
+            ## The same holds for the keys that came just before the code, which a new REPL is slow to draw.
+            @test strip(String(ask_agent("POST", "/repl/typing", "1").body)) == "1"
+            type(app, "typing", "sum(x) + ha")
+            @test String(ask_agent("POST", "/repl/typing", "for k in 1:4; println(\"step \", k); sleep(0.2); end").body) == "step 1\nstep 2\nstep 3\nstep 4\n"
+            @test shows(app, "typing", r"^step 1\nstep 2\nstep 3\nstep 4\n\njulia> sum\(x\) \+ ha"m)
             ## Ctrl+C in the window stops the code.
             waiting = @async run_code("sleep(1000)")
             @test shows(app, "agent", "julia> sleep(1000)")
@@ -193,7 +201,7 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
             ## Every workspace that is open in this process has the same REPLs, and they stay when one closes.
             other(code) = String(HTTP.post("$other_agents/repl/agent"; body=code).body)
             @test other("shared + 1") == "43\n"
-            enter(user, "outer", "close(OTHER_REPLS)")
+            enter(user, "outer", "close(OTHER_SERVER)")
             sleep(1)
             @test run_code("shared + 2") == "44\n"
             ## No web page and no program without the token can run code.

@@ -449,6 +449,8 @@ mutable struct Views
     const shown::Dict{String,Set{IdKey}}
     const lost::Vector{Pair{String,Any}}
     unsaved::Bool
+    ## Under `lock`: whether the last write of `databrowser.toml` failed, as when the disk is full.
+    failed::Bool
     ## The errors that a read of `errors` last listed, with their computations in the order of the
     ## list; see `read`.
     failures::Pair{Any,Vector{ComputationKey}}
@@ -623,6 +625,20 @@ end
 OpenSource(source::AbstractDataSource, idkey::IdKey) =
     OpenSource(source, project_call(id, source), project_call(label, source), idkey, BitSet(), BitSet(), BitSet(), false, false, "",
         Base.invokelatest(which, read, Tuple{typeof(source),Vector{String}}) !== which(read, Tuple{AbstractDataSource,Vector{String}}))
+
+"""
+    RemovedSource(id)
+
+Internal. Stands for the source with the id `id` that the project had at its last opening and no
+longer has. The workspace removes the items of such a source in slices after it opens (see
+[`finish_opening!`](@ref)), and a function that needs the source of one of these items meanwhile
+gets a `RemovedSource`. It cannot give a source item again.
+"""
+struct RemovedSource <: AbstractDataSource
+    id::String
+end
+DataBrowserAPI.id(source::RemovedSource) = source.id
+DataBrowserAPI.label(source::RemovedSource) = source.id
 
 """
     project_call(f, x, args...; settings...)
@@ -906,17 +922,19 @@ function finish_opening!(workspace::Workspace)::Nothing
     ## The source items of the sources that the project no longer has leave. Finding them reads
     ## the owner of every item, so it happens only when a source that the catalog saved at the last
     ## opening left, in batches between the other work of the bookkeeper.
-    left = setdiff(saved_sources(catalog_file), (opened.idkey.index for opened in workspace.sources))
-    ## The catalog saves the new list of sources in the same batch as the last removal of an item of
-    ## a source that left, so that a session that ends before removes the rest at the next opening.
-    save_sources!() = push!(empty!(catalog.written.sources), join((opened.idkey.index for opened in workspace.sources), ','))
+    current = Int32[opened.idkey.index for opened in workspace.sources]
+    left = setdiff(saved_sources(catalog_file), current)
+    ## Until the last item of a source that left is removed, the catalog saves the sources that left
+    ## with the current ones, so that if Julia is killed before, the next opening removes the rest.
+    save_sources!(sources=current) = push!(empty!(catalog.written.sources), join(sources, ','))
+    save_sources!([left; current])
     function leave(n::Int)
         x = IdKey(n)
         isnone(catalog.owner[x]) || any(opened -> opened.idkey == catalog.owner[x], workspace.sources) ||
             remove_source_item!(workspace, catalog.ids[x])
         return nothing
     end
-    isempty(left) ? save_sources!() : post!(() -> in_slices!(leave, workspace, 1, () -> length(catalog.ids), save_sources!), workspace)
+    isempty(left) || post!(() -> in_slices!(leave, workspace, 1, () -> length(catalog.ids), save_sources!), workspace)
     ## Each view saved in `databrowser.toml` follows its states.
     foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
     restore_selections!(workspace)
@@ -973,10 +991,11 @@ sources_listed(workspace::Workspace)::Bool = all(opened -> opened.listed, worksp
 function source_of(workspace::Workspace, x::IdKey)::AbstractDataSource
     return opened_source(workspace, x).source
 end
-# The open source that holds the item `x`.
+# The open source that holds the item `x`, or a `RemovedSource` when the project no longer has it.
 function opened_source(workspace::Workspace, x::IdKey)::OpenSource
     owner = workspace.catalog.owner[x]
-    return workspace.sources[findfirst(opened -> opened.idkey == owner, workspace.sources)]
+    n = findfirst(opened -> opened.idkey == owner, workspace.sources)
+    return n === nothing ? OpenSource(RemovedSource(workspace.catalog.ids[owner]), owner) : workspace.sources[n]
 end
 
 # ---------------------------------------------------------------------------

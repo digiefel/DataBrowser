@@ -850,7 +850,8 @@ million items should open in under a second, and a source item that did not chan
 
 The workspace saves the catalog while it runs. A writer task commits what the bookkeeper changed, so
 a session that ends in any way, even when Julia is killed, loses only its last few results, and they
-run again. Closing lets the running jobs finish, writes the last changes and closes the files, so it
+run again. When a write fails, as when the disk is full, the workspace keeps the changes and writes them
+later. Closing lets the running jobs finish, writes the last changes and closes the files, so it
 takes the same time whatever the number of items. The exception is the first close after a killed
 Julia: the stores then go over every value to delete the old versions that the killed session left.
 

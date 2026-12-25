@@ -67,6 +67,16 @@ window_of(screen::WgpuMakie.JuliaScreen) = screen.window
     # The sizes below are in pixels, so one pixel for each unit of the figure.
     WgpuMakie.activate!(; viewer = VIEWER, visible = false, px_per_unit = 1)
 
+    @testset "A figure can be shown in each format that it offers" begin
+        fig = scatter(1:3)
+        offered = filter(format -> showable(format, fig), ["image/png", "image/jpeg", "image/svg+xml", "application/pdf", "text/html"])
+        @test "image/png" in offered
+        for format in offered
+            @test !isempty(sprint(show, MIME(format), fig))
+        end
+        @test_throws "saves figures as PNG" save(tempname() * ".svg", fig)
+    end
+
     @testset "2D Axis + Lines + LineSegments + Scatter + Text + PNG save" begin
         fig = Figure(size = (400, 300))
         ax = Axis(fig[1, 1]; title = "2D Test", xlabel = "X", ylabel = "Y")
@@ -492,6 +502,20 @@ window_of(screen::WgpuMakie.JuliaScreen) = screen.window
         img_end = Makie.colorbuffer(fig_s; update = true)
         @test size(img_end) == (200, 320)
         @test img_start != img_end
+    end
+
+    ## The Rust viewer needs 160 MB in one buffer for this, and Mesa, which draws without a graphics card, allows 128 MB.
+    VIEWER === :rust && !Sys.isapple() || @testset "A picture shows the last one of 10 million markers" begin
+        ## Only the last marker is within the limits of the axis.
+        points = fill(Point2f(-1, -1), 10_000_000)
+        points[end] = Point2f(0.5, 0.5)
+        fig = Figure(size = (200, 200))
+        ax = Axis(fig[1, 1]; limits = (0, 1, 0, 1))
+        hidedecorations!(ax)
+        scatter!(ax, points; color = :red, markersize = 20)
+        picture = Makie.colorbuffer(fig; update = true)
+        @test 100 < count(c -> c.r > 0.8 && c.g < 0.2, picture) < 200
+        close(Makie.getscreen(fig.scene))
     end
 
     @testset "Edits of the marks, the layout and the legend of a figure" begin
@@ -1018,5 +1042,5 @@ window_of(screen::WgpuMakie.JuliaScreen) = screen.window
         end
     end
 
-    WgpuMakie.activate!(; viewer = :rust)
+    WgpuMakie.activate!(; viewer = :julia)
 end

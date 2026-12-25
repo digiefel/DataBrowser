@@ -169,9 +169,9 @@ function _add_value_columns!(table::ItemDatabase, values, generation::Int)::Colu
     _transaction(connection) do
         _add_columns!(connection, "item_values", known)
         any(name -> haskey(found.columns, name), known.pending) && _run(connection, "UPDATE written SET since = $generation")
+        foreach(sql -> _run(connection, sql), _items_view_sql(known))
     end
     known = Columns(known.columns, known.typed, known.order, Symbol[])
-    foreach(sql -> _run(connection, sql), _items_view_sql(known))
     @atomic table.columns = known
     return known
 end

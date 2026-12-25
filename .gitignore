@@ -14,4 +14,3 @@ docs/build/
 docs/generated/
 bench/status.txt
 bench/timeline.toml
-bench/agents/results/

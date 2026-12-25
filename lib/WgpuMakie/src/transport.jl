@@ -27,6 +27,7 @@ const VIEWER_LIBRARY_LOCK = ReentrantLock()
 function viewer_library()
     @lock VIEWER_LIBRARY_LOCK begin
         isnothing(VIEWER_LIBRARY[]) || return VIEWER_LIBRARY[]
+        Desktop.take_windows!(:rust)
         handle = Libdl.dlopen(viewer_library_path())
         f(name) = Libdl.dlsym(handle, name)
         lib = ViewerLibrary(f(:wm_start), f(:wm_pump), f(:wm_open), f(:wm_send), f(:wm_next_length), f(:wm_take), f(:wm_close), f(:wm_take_released), nothing, nothing)
@@ -369,11 +370,10 @@ end
 
 close_viewer!(viewer::ClientViewer) = (viewer.open[] = false; nothing)
 
-# TODO: ask the client for an image or an SVG of the figure, and for the plots at a point.
+# TODO: ask the client for an image of the figure, and for the plots at a point.
 request_colorbuffer(::ClientViewer, width::Integer, height::Integer, px_per_unit::Real) =
     error("A figure shown in a client gives no image yet")
 request_pick(::ClientViewer, x::Integer, y::Integer, range::Integer, sorted::Bool) = Tuple{UInt64, UInt32}[]
-request_svg(::ClientViewer, duration::Real, interpolate::Bool) = error("A figure shown in a client gives no SVG yet")
 
 """
     request(vp::NativeViewer, msg; timeout = 30.0)
@@ -415,8 +415,6 @@ request_colorbuffer(vp::NativeViewer, width::Integer, height::Integer, px_per_un
         "px_per_unit" => Float32(px_per_unit),
     ))
 
-request_svg(vp::NativeViewer, duration::Real, interpolate::Bool) = request(vp, Dict{String, Any}(
-    "op" => "request_svg", "duration" => Float64(duration), "interpolate" => interpolate))["svg"]
 
 function request_pick(vp::NativeViewer, x::Integer, y::Integer, range::Integer, sorted::Bool)
     vp.open[] || return Tuple{UInt64, UInt32}[]

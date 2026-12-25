@@ -48,46 +48,8 @@ import DataBrowserCore: request
 # The output that the desktop app keeps for a REPL; beyond it, the oldest half goes.
 const REPL_LIMIT = 64 << 20
 
-# How many bytes a `Printed` keeps of the beginning, and at least of the end.
+# How many bytes of what the code of an agent prints stay, at the beginning and at the end.
 const PRINTED_KEPT = 1 << 20
-
-"""
-    Printed()
-
-A stream that keeps the beginning and the end of what is printed into it, and counts the bytes in the middle that
-it drops, so that code which prints without end does not fill the memory. `String(printed)` gives the text.
-"""
-mutable struct Printed <: IO
-    const beginning::Vector{UInt8}
-    const ending::Vector{UInt8}
-    dropped::Int
-    const lock::ReentrantLock
-end
-Printed() = Printed(UInt8[], UInt8[], 0, ReentrantLock())
-Base.unsafe_write(printed::Printed, bytes::Ptr{UInt8}, count::UInt) = write(printed, unsafe_wrap(Vector{UInt8}, bytes, count))
-Base.write(printed::Printed, byte::UInt8) = write(printed, [byte])
-function Base.write(printed::Printed, bytes::Vector{UInt8})
-    @lock printed.lock begin
-        fits = min(length(bytes), PRINTED_KEPT - length(printed.beginning))
-        append!(printed.beginning, @view bytes[1:fits])
-        append!(printed.ending, @view bytes[fits+1:end])
-        ## The end grows to twice what it has to keep, so that few writes move it.
-        extra = length(printed.ending) - PRINTED_KEPT
-        if extra > PRINTED_KEPT
-            deleteat!(printed.ending, 1:extra)
-            printed.dropped += extra
-        end
-    end
-    return length(bytes)
-end
-Base.isempty(printed::Printed) = isempty(printed.beginning)
-ends_line(printed::Printed) = @lock printed.lock last(isempty(printed.ending) ? printed.beginning : printed.ending) == UInt8('\n')
-function Base.String(printed::Printed)::String
-    @lock printed.lock begin
-        middle = printed.dropped == 0 ? "" : "\n[… $(printed.dropped) bytes left out …]\n"
-        return string(String(copy(printed.beginning)), middle, String(copy(printed.ending)))
-    end
-end
 
 """
     Relay
@@ -124,7 +86,7 @@ mutable struct Relay
     process::Int
     path::String
     output::Union{Nothing,Base.OS_HANDLE}
-    printed::Union{Nothing,Printed}
+    printed::Union{Nothing,Vector{UInt8}}
     typed::Union{Nothing,Vector{UInt8}}
 end
 function Relay(id::String, size::Tuple{Int,Int})
@@ -218,9 +180,18 @@ function Base.unsafe_write(stream::RelayStream, bytes::Ptr{UInt8}, count::UInt)
 end
 Base.write(stream::RelayStream, byte::UInt8) = (show_printed(stream.relay, [byte]); stop_if_interrupted(stream.relay); 1)
 function show_printed(relay::Relay, bytes::Vector{UInt8})
-    printed = relay.printed
-    printed === nothing || write(printed, bytes)
+    keep_printed(relay, bytes)
     return tell(relay, 'o', bytes)
+end
+# Add `bytes` to what the code of an agent printed, if such code runs. The middle of a long text goes, so that code
+# which prints without end does not fill the memory.
+function keep_printed(relay::Relay, bytes)
+    @lock relay.lock begin
+        printed = @something relay.printed return
+        append!(printed, bytes)
+        length(printed) > 4PRINTED_KEPT && deleteat!(printed, PRINTED_KEPT+1:length(printed)-PRINTED_KEPT)
+    end
+    return
 end
 Base.isopen(stream::RelayStream) = stream.relay.socket !== nothing
 Base.iswritable(stream::RelayStream) = isopen(stream)
@@ -324,9 +295,16 @@ function start_relay!(app, relay::Relay, name::String, arguments::Dict{String,An
     program = desktop_command()
     environment = Dict{String,String}("DATABROWSER_REPL" => relay_address(relay))
     foreach(((key, value),) -> environment[String(key)] = value, variables)
+    arguments = merge(Dict{String,Any}("command" => program.exec[1], "args" => [program.exec[2:end]; "--repl"], "env" => environment,
+        "limit" => REPL_LIMIT), arguments)
     try
-        request(app, "terminal/$(relay.id)", name, merge(Dict{String,Any}("command" => program.exec[1], "args" => [program.exec[2:end]; "--repl"],
-            "env" => environment, "limit" => REPL_LIMIT), arguments))
+        ## The process of the REPL that had this terminal before ends a moment after its connection. Until then the
+        ## desktop app leaves the terminal as it is, and gives the settings of that process instead of these.
+        stop = time() + 10
+        while request(app, "terminal/$(relay.id)", name, arguments)["env"]["DATABROWSER_REPL"] != environment["DATABROWSER_REPL"]
+            time() < stop || error("a program of the last REPL `$(relay.id)` still uses its terminal")
+            sleep(0.02)
+        end
         timer = Timer(_ -> notify(relay.connected), 60)
         wait(relay.connected)
         close(timer)
@@ -552,17 +530,13 @@ end
 # value in the REPL that runs the input. For other code it throws a `MethodError`, after which Julia
 # tries the next display of its list, such as the terminal where Julia started.
 struct REPLsDisplay <: AbstractDisplay end
-function Base.display(d::REPLsDisplay, x)
-    EVALUATING[] === nothing && throw(MethodError(display, (d, x)))
-    display(REPL.REPLDisplay(EVALUATING[].repl), x)
-    EVALUATING[].printed === nothing || println(EVALUATING[].printed, shown(x))
-    return stop_if_interrupted(EVALUATING[])
-end
+Base.display(d::REPLsDisplay, x) = display(d, MIME("text/plain"), x)
 function Base.display(d::REPLsDisplay, mime::MIME"text/plain", x)
-    EVALUATING[] === nothing && throw(MethodError(display, (d, mime, x)))
-    display(REPL.REPLDisplay(EVALUATING[].repl), mime, x)
-    EVALUATING[].printed === nothing || println(EVALUATING[].printed, shown(x))
-    return stop_if_interrupted(EVALUATING[])
+    relay = EVALUATING[]
+    relay === nothing && throw(MethodError(display, (d, mime, x)))
+    display(REPL.REPLDisplay(relay.repl), mime, x)
+    relay.printed === nothing || keep_printed(relay, codeunits(shown(x) * "\n"))
+    return stop_if_interrupted(relay)
 end
 
 # What a REPL of the host shows the value of an input with: Julia's list of displays. A REPL without
@@ -571,17 +545,14 @@ struct ListedDisplays <: AbstractDisplay end
 Base.display(::ListedDisplays, x) = display(x)
 
 # One REPL of the host: the frontend, which reads the keys and draws the prompt, the backend, which
-# evaluates, and the relay. `ended` is notified once the REPL and its relay ended. `busy` is true while it
-# evaluates, and `evaluation` is the last code that an agent ran in it (`AgentInterface.jl`). `users` holds the
-# `REPLs` of each server that uses it.
+# evaluates, and the relay. `ended` is notified once the REPL and its relay ended, and
+# `evaluation` is the last code that an agent ran in it (`AgentInterface.jl`).
 struct HostREPL
     frontend::REPL.LineEditREPL
     backend::REPL.REPLBackend
     relay::Relay
     ended::Base.Event
-    busy::Threads.Atomic{Bool}
     evaluation::Ref{Any}
-    users::Set{Any}
 end
 
 # The REPLs that run, by their id. All servers of this process share them, as they share the desktop app with its
@@ -595,10 +566,10 @@ const STARTING = ReentrantLock()
     REPLs(outputs)
 
 What a server offers at `repl/<REPL id>`: the REPLs of the host. `outputs` is the folder where the desktop app saves
-the screens of those that this server starts. `close` stops the REPLs that no other server uses.
+the screens of those that this server starts.
 """
-mutable struct REPLs
-    const outputs::String
+struct REPLs
+    outputs::String
 end
 
 # The REPL `id`, started with `rows` and `columns` if it does not run.
@@ -609,9 +580,7 @@ function running!(repls::REPLs, id::String, rows::Int, columns::Int)::HostREPL
             wait(repl.ended)
             repl = nothing
         end
-        repl === nothing && (repl = start!(repls, id, rows, columns))
-        @lock REPLS_LOCK push!(repl.users, repls)
-        repl
+        repl === nothing ? start!(repls, id, rows, columns) : repl
     end
 end
 # Whether `repl` stopped evaluating, as after Ctrl+D. Its terminal ends a little later.
@@ -677,7 +646,7 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)::HostREPL
     REPLsDisplay() in Base.Multimedia.displays || pushdisplay(REPLsDisplay())
     route_streams!()
     backend = REPL.REPLBackend()
-    repl = HostREPL(frontend, backend, relay, Base.Event(), Threads.Atomic{Bool}(false), Ref{Any}(nothing), Set{Any}())
+    repl = HostREPL(frontend, backend, relay, Base.Event(), Ref{Any}(nothing))
     relay.interrupt = () -> (interrupt_programs(relay); interrupt!(relay, backend))
     @lock REPLS_LOCK HOST_REPLS[id] = repl
 
@@ -695,7 +664,6 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)::HostREPL
                 error isa InterruptException ? continue : rethrow()
             end
             show_value == -1 && break
-            repl.busy[] = true
             Logging.with_logger(logger) do
                 if asked isa Evaluation
                     evaluate!(repl, asked)
@@ -713,7 +681,6 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)::HostREPL
                     REPL.eval_user_input(asked, backend, Main)
                 end
             end
-            repl.busy[] = false
         end
     end
     errormonitor(evaluating)
@@ -755,12 +722,5 @@ function end_relay(relay::Relay)
     return nothing
 end
 
-# Stop the REPLs that no other server uses, as the server of `repls` closes.
-function Base.close(repls::REPLs)
-    unused = @lock REPLS_LOCK begin
-        used = filter(((id, repl),) -> repls in repl.users, HOST_REPLS)
-        foreach(repl -> delete!(repl.users, repls), values(used))
-        [id for (id, repl) in used if isempty(repl.users)]
-    end
-    foreach(id -> request(repls, "repl/$id", "repl.stop", Dict()), unused)
-end
+# Stop every REPL, as the last server closes.
+stop_repls() = foreach(id -> request(REPLs(""), "repl/$id", "repl.stop", Dict()), @lock REPLS_LOCK collect(keys(HOST_REPLS)))
