@@ -301,9 +301,11 @@ the queue is full: when the store saves more slowly than the workspace computes,
 computes more slowly too, and the values that wait take bounded memory. A task of the store takes
 the values from the queue: it splits each item into its metadata and its data, and adds them to the
 queues of the file. Until then, `read` gives a copy of the value from the queue. Another task, the
-writer of the file, writes the queues to the file in batches of limited size. When a write fails, as when DuckDB
-runs out of memory, the store logs the error once and writes nothing more to the file until the
-workspace opens again: the values it lacks are then computed again.
+writer of the file, writes the queues to the file in batches of limited size. When a write fails, as
+when the disk is full, the store logs the error once, keeps the batch in memory, and writes it again
+each second until a write succeeds. Meanwhile, `read` gives the values that wait. Once they reach the
+limits of the queues, the store takes no new value: such a value counts as missing, and is computed
+again when something needs it.
 
 When `StructUtils` cannot save data so that `StructUtils.make` builds it again, as an array of
 three dimensions, the store saves it with Julia's `Serialization`. It then warns once for each item
@@ -531,6 +533,13 @@ end
 function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
     waiting(store.queue, key, value) || return nothing
     stored = stored_key(typeof(value), key)
+    if !_has_room(store.writer)
+        ## Writes fail, as on a full disk, and the values that wait fill the memory they may take: this
+        ## one counts as missing, so the workspace computes it again when it needs it.
+        delete!(store, stored)
+        done!(store.queue, key, value)
+        return nothing
+    end
     try
         layout = _save!(store, stored, value)
         done!(store.queue, key, value)
@@ -867,7 +876,7 @@ function Base.close(store::DuckDBStore)
     close!(store.writer)
     live = @atomic store.live
     istaskfailed(store.writer.task) || live === nothing || _prune!(store, live)
-    ## After a failed write, DuckDB may refuse every statement.
+    ## When the last write failed, the file stays as it is.
     ## TODO(perf): checkpoint while the workspace runs. This one moves everything written since
     ## the opening into the file, so closing after a scan grows with its items (0.5 s at 40,000).
     istaskfailed(store.writer.task) || _run(store.serialized, "CHECKPOINT")

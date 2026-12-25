@@ -1362,6 +1362,45 @@ end
     end
 end
 
+@testitem "background work waits while the metadata that cannot be written fills its memory" setup=[WorkspaceTests] begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            report(items) = STREAM_REPORT[](DataBrowserAPI.SourceChanges(NamedStreamItem[items...]))
+            STREAM_REPORT[] = nothing
+            ws = W.open_workspace(DescribedStreamProject(false))
+            try
+                watched_stream()
+                settled(ws)
+                ws.config.store_write_memory_limit = "10 KB"
+                # Without one of its tables, each write of `catalog.duckdb` fails.
+                W.query(ws, "ALTER TABLE recent RENAME TO hidden")
+                report([NamedStreamItem("first")])
+                while !(@lock ws.items.lock ws.items.failed)
+                    sleep(0.01)
+                end
+                report(NamedStreamItem("item $n") for n in 1:20_000)
+                while !(@atomic ws.items.held)
+                    sleep(0.01)
+                end
+                sleep(1)
+                @test !isempty(ws.catalog.queue)
+                # A script still gets what it asks for.
+                @test ws["item 1"].data.x == [1]
+                @test ws["item 20000"].data.x == [1]
+                W.query(ws, "ALTER TABLE hidden RENAME TO recent")
+                settled(ws)
+                @test isempty(ws.catalog.queue)
+                @test length(found(ws, "name LIKE 'item %'")) == 20_000
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
 @testitem "an item whose metadata no file has is read again when its source reports it" setup=[WorkspaceTests] begin
     for watches in (true, false)
         mktempdir() do depot

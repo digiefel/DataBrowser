@@ -68,10 +68,15 @@ function publish!(workspace::Workspace)::Nothing
     empty!(catalog.linked)
     ## While the rows that wait for the writer of `catalog.duckdb` hold as much memory as the stores
     ## let the values that wait for their files hold, the writer writes at once, and the bookkeeper
-    ## waits for it.
-    @lock items.lock while items.row_bytes >= (@atomic items.row_byte_limit) && !items.closed && items.written != typemax(Int)
-        notify(items.published)
-        wait(items.published)
+    ## waits for it. While its writes fail, as on a full disk, the bookkeeper gives the workers only
+    ## what windows and scripts ask for, so that the rows stop growing and the windows still answer.
+    @lock items.lock while items.row_bytes >= (@atomic items.row_byte_limit) && !items.closed && (items.failed ? !(@atomic items.held) : items.written != typemax(Int))
+        if items.failed
+            @atomic items.held = true
+        else
+            notify(items.published)
+            wait(items.published)
+        end
     end
     ## `tell!` gives a new revision to each input of a view that holds one of these items.
     notify(workspace.views.event)

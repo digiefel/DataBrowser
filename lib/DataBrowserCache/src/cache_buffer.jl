@@ -249,6 +249,10 @@ function _weight end
 # goes through `queued`, then `writing`, in the order the tasks add them, and the writer writes one
 # batch after the other: a delete and a later append of one key reach the file in that order.
 #
+# When a write fails, as when the disk is full, the changes stay in `writing`, where reads find them,
+# and the writer writes them again every `RETRY_INTERVAL` seconds, until a write succeeds or the file
+# closes. Later changes wait in `queued`.
+#
 # No lock guards the queues. A queue keeps its changes in a hash table that tasks change in place
 # without waiting (see `KeyedValues`). The store names its queues in one `Buffers` value, in an atomic field
 # that only the writer swaps: it puts a new empty queue in place of the one it takes, then waits
@@ -387,11 +391,13 @@ mutable struct Writer
     @atomic limits::WriteLimits
     ## Changed only by the task of the writer.
     last_flush::Float64
+    ## Whether the last write failed, as when the disk is full.
+    @atomic failed::Bool
     @atomic closing::Bool
     task::Task
     function Writer(database::DuckDB.DB)
         writer = new(database, DBInterface.connect(database), ConnectionPool(database), Wakeup(),
-            AbstractDatabaseStore[], WriteLimits(), time(), false)
+            AbstractDatabaseStore[], WriteLimits(), time(), false, false)
         writer.task = Base.Threads.@spawn _write_loop!(writer)
         return writer
     end
@@ -895,7 +901,7 @@ column, at once, in memory. The keys in `fresh`, which the table does not have, 
 deleting them from the table first.
 """
 function edit!(store::WideRowStore{K}, given::AbstractVector{<:Pair{K}}; fresh=())::Nothing where {K}
-    _wait_for_room(store) || return nothing
+    _wait_for_room(store)
     rows = Pair{K,SavedMetadata}[key => SavedMetadata(metadata) for (key, metadata) in given]
     ## Every value is checked before anything changes, so that an error changes nothing. The new
     ## columns come before the rows that need them, so the writer finds them when it takes the rows.
@@ -1432,10 +1438,6 @@ end
 _require_open(store::AbstractDatabaseStore)::Nothing =
     (@atomic store.writer.closing) ? error("cache store is closed") : nothing
 
-# After a write to the file failed, which the writer logged, the store drops each change: the
-# file keeps what it had, the next session computes the rest again, and the queue does not grow.
-_writable(store::AbstractDatabaseStore)::Bool = (_require_open(store); !istaskfailed(store.writer.task))
-
 function _mutation_weight(
     store::AbstractDatabaseStore{K,R},
     mutation::Union{Nothing,BufferMutation{R}},
@@ -1494,15 +1496,24 @@ function _full(store::AbstractDatabaseStore)::Bool
     return (@atomic queue.count) >= limits.items || (@atomic queue.weight) >= limits.bytes
 end
 
-# Wait while the queue of `store` is full; whether the store still takes changes. A task waits only
-# while the queue is full, which is also when a write is due: otherwise the task and the writer
-# would wait for each other.
-function _wait_for_room(store::AbstractDatabaseStore)::Bool
-    _writable(store) || return false
+# Wait while the queue of `store` is full. A task waits only while the queue is full, which is also
+# when a write is due: otherwise the task and the writer would wait for each other. While writes fail,
+# a task adds its change without waiting, as the disk may stay full for long: `prepare!` of a
+# `DuckDBStore` then takes no new value while a queue is full (see `_has_room`).
+function _wait_for_room(store::AbstractDatabaseStore)::Nothing
+    _require_open(store)
     _full(store) && wait_until(store.writer.wakeup) do
-        (@atomic store.writer.closing) || istaskfailed(store.writer.task) || !_full(store)
+        (@atomic store.writer.closing) || (@atomic store.writer.failed) || !_full(store)
     end
-    return _writable(store)
+    return _require_open(store)
+end
+
+# Wait while the queue of a store of `writer` is full, unless writes fail, and return whether every
+# queue has room.
+function _has_room(writer::Writer)::Bool
+    full() = any(_full, @atomic writer.stores)
+    full() && wait_until(() -> (@atomic writer.closing) || (@atomic writer.failed) || !full(), writer.wakeup)
+    return !full()
 end
 
 # The kind of a change that gives a key a new row, where `previous` is the change queued for the key
@@ -1518,26 +1529,26 @@ function Base.append!(
     store::AbstractDatabaseStore{K,R},
     key::K,
     row::R,
-)::Bool where {K,R}
-    _wait_for_room(store) || return false
+)::Nothing where {K,R}
+    _wait_for_room(store)
     _change!(store) do queue, buffers
         writing = get(buffers.writing, key, nothing)
         _queued!(previous -> BufferMutation{R}(_replacing(previous, writing, true), row), store, queue, key)
     end
-    return true
+    return nothing
 end
 
 function edit!(
     store::AbstractDatabaseStore{K,R},
     key::K,
     row::R,
-)::Bool where {K,R}
-    _wait_for_room(store) || return false
+)::Nothing where {K,R}
+    _wait_for_room(store)
     _change!(store) do queue, buffers
         writing = get(buffers.writing, key, nothing)
         _queued!(previous -> BufferMutation{R}(_replacing(previous, writing, false), row), store, queue, key)
     end
-    return true
+    return nothing
 end
 
 # Queue the deletion of `key` in `queue`: an append that waits is dropped instead.
@@ -1547,7 +1558,7 @@ _deleted!(store::AbstractDatabaseStore{K,R}, queue::Queue{K,R}, key::K) where {K
     end
 
 function Base.delete!(store::AbstractDatabaseStore{K,R}, key::K)::Nothing where {K,R}
-    _writable(store) || return nothing
+    _require_open(store)
     _change!((queue, _) -> _deleted!(store, queue, key), store)
     return nothing
 end
@@ -1570,7 +1581,7 @@ function Base.append!(
     store::TabularFamilyStore,
     payload_key::StoredKey,
     body,
-)::Bool
+)::Nothing
     ## The caller stores only a `body` that `can_store_payload` accepts.
     container = get(store.container_names, typeof(body), nothing)
     if container === nothing
@@ -1579,7 +1590,7 @@ function Base.append!(
     end
     batch = TabularBodyBatch(payload_key, body, container)
     shape = _payload_shape(body)
-    _wait_for_room(store) || return false
+    _wait_for_room(store)
     storage_id = _storage_id!(store, shape)
     _change!(store) do queue, _
         seq = (@atomic store.next_seq += UInt32(1)) - UInt32(1)
@@ -1589,11 +1600,11 @@ function Base.append!(
         old_place, _ = update!(_ -> PayloadPlace(location, batch.container, _payload_rows(batch.body)), store.places, payload_key)
         old_place === nothing || _deleted!(store, queue, old_place.location)
     end
-    return true
+    return nothing
 end
 
 function Base.delete!(store::TabularFamilyStore, payload_key::StoredKey)::Nothing
-    _writable(store) || return nothing
+    _require_open(store)
     _change!(store) do queue, _
         place, _ = update!(Returns(nothing), store.places, payload_key)
         place === nothing || _deleted!(store, queue, place.location)
@@ -1687,7 +1698,12 @@ function _write_loop!(writer::Writer)::Nothing
     end
 end
 
-# Write the changes queued in each store of `writer` as one batch. A function of its own, so that
+# How many seconds after a failed write the writer writes again.
+const RETRY_INTERVAL = 1.0
+
+# Write the changes queued in each store of `writer` as one batch, again and again until each store
+# is written. When the file closes, the write that fails is the last one: it throws, which ends the
+# writer, and the values that the file lacks are computed again in the next session. A function of its own, so that
 # nothing keeps the batch once it is written: while the writer waits for the next changes, the
 # variables of its loop would keep the last batch and every value in it.
 function write_batch!(writer::Writer)::Nothing
@@ -1713,16 +1729,30 @@ function write_batch!(writer::Writer)::Nothing
     writer.last_flush = time()
     ## The tasks that wait for room find it.
     wake!(writer.wakeup)
-    try
-        for (store, taken) in batches
-            @timed_dbg _flush!(store, taken)
+    for (store, taken) in batches
+        ## TODO: a batch that DuckDB can never write, as one with a value larger than its memory limit,
+        ## holds up the later ones until the file closes. The store could give up such a value.
+        while true
+            closing = @atomic writer.closing
+            try
+                @timed_dbg _flush!(store, taken)
+                break
+            catch error
+                closing && (@error "The last values could not be saved: the next session computes them again" exception=error; rethrow())
+                ## The log gets one error, however many times the write fails again.
+                (@atomic writer.failed) || @error "Values could not be saved: the store keeps in memory what its write limits allow, and tries again" exception=error
+            end
+            @atomic writer.failed = true
+            ## The tasks that wait for room go on.
+            wake!(writer.wakeup)
+            stop = time() + RETRY_INTERVAL
+            timer = Timer(_ -> wake!(writer.wakeup), RETRY_INTERVAL)
+            wait_until(() -> (@atomic writer.closing) || time() >= stop, writer.wakeup)
+            close(timer)
         end
-    catch error
-        @error "A write to the cache file failed: the file takes no more writes in this session" exception=error
-        ## The tasks that wait for room in the queue find the store failed, and return.
-        wake!(writer.wakeup)
-        rethrow()
     end
+    (@atomic writer.failed) && @info "Values are saved again"
+    @atomic writer.failed = false
     for (store, _) in batches
         buffers = @atomic store.buffers
         @atomic store.buffers = typeof(buffers)(buffers.queued, nothing, buffers.flushes + 1)
@@ -2135,8 +2165,9 @@ function _flush_to_db!(
     end
     ## The flush has three transactions, so that several tasks can append the payload rows. A
     ## reader finds a payload through `item_data`, which is written last.
+    ## A write that failed may have left the rows of some payloads: they go before they are written again.
+    (@atomic store.writer.failed) && foreach(appends -> append!(deleted, first.(appends)), values(groups))
     _transaction(store.writer.connection) do
-        _delete_payloads!(store.writer.connection, deleted)
         for (storage_id, storage_appends) in groups
             columns, types = _payload_shape(first(storage_appends).second.body)
             definitions = join(
@@ -2147,6 +2178,7 @@ function _flush_to_db!(
             _run(store.writer.connection, "INSERT INTO payload_schemas VALUES ($storage_id, " *
                 "[$(join(sql_text.(columns), ", "))], [$(join(sql_text.(types), ", "))]) ON CONFLICT (storage_id) DO NOTHING")
         end
+        _delete_payloads!(store.writer.connection, deleted)
     end
     isempty(groups) && return nothing
 
@@ -2207,7 +2239,7 @@ function close!(writer::Writer)::Nothing
     try
         wait(writer.task)
     catch error
-        ## The writer logged the error of the write that failed.
+        ## The writer logged the error of its last write.
         error isa TaskFailedException || rethrow()
     end
     try

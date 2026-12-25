@@ -672,7 +672,7 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
   (`catalog.revision[c] = 0`) so the next session runs it again. By contrast,
   `DuckDBStore`'s `write` only enqueues onto its internal `WriteQueue`; if `prepare!` later fails
   to encode an item (for example, metadata that `StructUtils` cannot round-trip into a DuckDB
-  column) or the database `Writer` fails on disk, `DuckDBStore` logs `@error` and drops that entry
+  column), or the values that wait for a full disk fill the memory they may take, `DuckDBStore` drops that entry
   from the store while the computation remains `COMPUTED` in the catalog, recomputing via
   `recompute_unstored!` only if a reader later requests the value.
 
@@ -822,8 +822,8 @@ chain of computations whose functions change what they take and what they return
   bytes waiting in one queue, three settings of the project config. Each queue is checked on
   its own, since every worker writes the counters of the queues at once. While a queue is at a limit, a task that adds a change to it waits for the write. It executes queries and commits on
   DuckDB's own threads (`gc_safe=true`) so Julia threads stay free. Each read takes a connection of its own from a pool
-  of the file, which it gives back after, so reads on several threads run at once. If a disk flush throws, the
-  file stops accepting writes for the rest of the session. Opening the file reads none of its
+  of the file, which it gives back after, so reads on several threads run at once. If a disk flush throws, as
+  when the disk is full, the `Writer` keeps its batch and writes it again until that succeeds. Opening the file reads none of its
   values: `learn!` looks up which tables hold a key, and the place of its data, the first time that
   `read` or `haskey` needs it, and the store keeps them, with those of each key that it writes or
   deletes in the session, in a map without locks (`keys`). Each store of a table keeps its changes in

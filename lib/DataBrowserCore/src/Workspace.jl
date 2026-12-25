@@ -372,6 +372,10 @@ mutable struct Items
     ## waits for it.
     row_bytes::Int
     @atomic row_byte_limit::Int
+    ## Under `lock`: whether the last write of `catalog.duckdb` failed, as when the disk is full. When
+    ## `rows` reaches its limit then, `publish!` sets `held`: background work waits until a write succeeds.
+    failed::Bool
+    @atomic held::Bool
     ## What a generation of this session adds to in `catalog.duckdb`, so that it is higher than those
     ## of earlier sessions; and the generation there of the last transaction (see `item_table`).
     const base::Int
@@ -383,7 +387,7 @@ end
 Items(catalog::Catalog, table::Task, base::Int, saved::Int, row_byte_limit::Int) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
     Set{IdKey}(), 0, 0, false, 0.0, false,
     table, Set{IdKey}(), Set{IdKey}(), -1, 0, Dict{IdKey,Pair{ItemKey,SavedRow}}(), Dict{IdKey,Pair{ItemKey,SavedRow}}(),
-    0, row_byte_limit, base, saved, false))
+    0, row_byte_limit, false, false, base, saved, false))
 
 """
     Wake()
