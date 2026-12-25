@@ -31,10 +31,6 @@ let scratch = 0
 let slot = 0
 // The values of the enum GhosttyKey by name, such as `ARROW_UP`.
 let keyCodes: Record<string, number> = {}
-// The function of each terminal that sends its answers to the process, and the place in the
-// table of functions of the library of the function that calls them.
-const answers = new Map<number, (text: string) => void>()
-let answer = 0
 let loading: Promise<void> | undefined
 
 /** Load the library. An `Emulator` can be made after the promise resolves. */
@@ -47,14 +43,6 @@ export function load(): Promise<void> {
     slot = lib.ghostty_wasm_alloc_opaque()
     const json = lib.ghostty_type_json()
     keyCodes = JSON.parse(new TextDecoder().decode(bytes(json, new Uint8Array(lib.memory.buffer).indexOf(0, json) - json))).types.GhosttyKey.values
-
-    // The library calls back through its table of functions, which takes only functions of
-    // WebAssembly. These bytes are a module that exports the function it imports, with the
-    // signature of GhosttyTerminalWritePtyFn: (terminal, userdata, bytes, length).
-    const module = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 8, 1, 96, 4, 127, 127, 127, 127, 0, 2, 7, 1, 1, 101, 1, 102, 0, 0, 7, 5, 1, 1, 102, 0, 0])
-    const f = (terminal: number, _: number, at: number, length: number) => answers.get(terminal)?.(new TextDecoder().decode(bytes(at, length)))
-    answer = lib.__indirect_function_table.grow(1)
-    lib.__indirect_function_table.set(answer, new WebAssembly.Instance(new WebAssembly.Module(module), { e: { f } }).exports.f)
   })())
 }
 
@@ -84,7 +72,7 @@ function restore(snapshot: Uint8Array): number {
 // The character that each key gives on a US keyboard without Shift, for the keys that are no letter or digit.
 const punctuation: Record<string, string> = { Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', Space: ' ' }
 
-/** One terminal emulator, `columns` wide and `rows` high. `answer` sends to the process what the emulator answers to a question of the process, such as the place of the cursor. */
+/** One terminal emulator, `columns` wide and `rows` high. The desktop app answers the questions of the process, such as the place of the cursor, so this emulator gives no answers. */
 export class Emulator {
   terminal: number
   state = make('ghostty_render_state_new')
@@ -109,7 +97,7 @@ export class Emulator {
    * one that the desktop app keeps: the emulator starts with its screen, scrollback and size, and
    * `columns` and `rows` are ignored.
    */
-  constructor(public columns: number, public rows: number, answer_: (text: string) => void, snapshot?: Uint8Array) {
+  constructor(public columns: number, public rows: number, snapshot?: Uint8Array) {
     this.terminal = snapshot ? restore(snapshot) : make('ghostty_terminal_new', columns, rows)
     if (snapshot) {
       lib.ghostty_terminal_get(this.terminal, 1 /* DATA_COLS */, scratch)
@@ -117,8 +105,6 @@ export class Emulator {
       this.columns = view().getUint16(scratch, true)
       this.rows = view().getUint16(scratch + 2, true)
     }
-    answers.set(this.terminal, answer_)
-    lib.ghostty_terminal_set(this.terminal, 2 /* OPT_WRITE_PTY */, answer)
     // The lines that left the screen take at most 32 MiB.
     view().setUint32(scratch, 32 << 20, true)
     lib.ghostty_terminal_set(this.terminal, 28 /* OPT_SCROLLBACK_MAX_BYTES */, scratch)
@@ -126,7 +112,6 @@ export class Emulator {
 
   /** Release the memory of the emulator. */
   free() {
-    answers.delete(this.terminal)
     for (const event of Object.values(this.gestures)) lib.ghostty_selection_gesture_event_free(event)
     lib.ghostty_selection_gesture_free(this.gesture, this.terminal)
     lib.ghostty_key_event_free(this.event)
@@ -176,12 +161,12 @@ export class Emulator {
     lib.ghostty_terminal_scroll_viewport(this.terminal, scratch)
   }
 
-  /** How far the screen is scrolled back: the number of lines below the screen, and whether the screen shows the oldest line that the emulator keeps. */
-  scrolled(): { back: number; top: boolean } {
+  /** How far the screen is scrolled back: the number of lines below the screen. */
+  scrolled(): number {
     // A GhosttyTerminalScrollbar: the number of lines, the first line on screen, and the number of lines on screen.
     lib.ghostty_terminal_get(this.terminal, 9 /* DATA_SCROLLBAR */, scratch)
     const [total, offset, length] = [0, 8, 16].map(at => Number(view().getBigUint64(scratch + at, true)))
-    return { back: total - offset - length, top: offset === 0 }
+    return total - offset - length
   }
 
   /** The title that the program set, as shells and editors do with an escape sequence; empty before it sets one. */

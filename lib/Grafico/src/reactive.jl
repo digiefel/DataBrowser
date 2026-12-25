@@ -588,6 +588,7 @@ function _reactive_figure(plot, args, figure_settings, plot_settings)
     ## The input of `Figure(plot, input)`, such as the items of a workspace, for `graphic_input`.
     isempty(args) || (fig.attributes[:_grafico_input] = first(args))
     _set_figure!(compiled, fig)
+    FIGURES[fig.scene] = WeakRef(compiled)
     _connect_native_layout!(fig, compiled.specification)
     _render_compilation!(compiled)
     # Keep the compilation with its output; input observers hold only WeakRefs.

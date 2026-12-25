@@ -394,13 +394,21 @@ function in_slices(f, watch::SourceWatch, last)::Nothing
 end
 
 # Once the comparing ends, the missing and stale reads of the unchanged source items run too:
-# opening left them without a want (see `finish_opening!`). The bookkeeper takes the computations
-# of one page at a time.
+# opening left them without a want (see `finish_opening!`). Their stores have these source items by
+# now, so a computation that lost one before runs again, and so does one whose job runs, which may
+# have looked for its source item too early. The bookkeeper takes the computations of one page at a
+# time.
 function want_kept!(watch::SourceWatch)::Nothing
     catalog = watch.workspace.catalog
     for page in report(() -> findall(>(0), catalog.unfinished), watch, Int[])
         report(watch) do
             for k in unfinished_keys(catalog, page)
+                if haskey(catalog.lost, k) && catalog.ids[catalog.lost[k]].index in watch.kept
+                    delete!(catalog.lost, k)
+                    run_again!(watch.workspace, k)
+                elseif catalog.running[k]
+                    mark_stale!(watch.workspace, k)
+                end
                 catalog.kind[k] == READ && catalog.state[k] in (MISSING, STALE) && catalog.target[k].index in watch.kept && want!(catalog, k, 0x02)
             end
         end

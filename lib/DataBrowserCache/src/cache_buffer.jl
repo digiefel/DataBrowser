@@ -1497,7 +1497,7 @@ end
 # Wait while the queue of `store` is full; whether the store still takes changes. A task waits only
 # while the queue is full, which is also when a write is due: otherwise the task and the writer
 # would wait for each other.
-function _wait_for_room(store::AbstractDatabaseStore, _=nothing)::Bool
+function _wait_for_room(store::AbstractDatabaseStore)::Bool
     _writable(store) || return false
     _full(store) && wait_until(store.writer.wakeup) do
         (@atomic store.writer.closing) || istaskfailed(store.writer.task) || !_full(store)
@@ -1519,7 +1519,7 @@ function Base.append!(
     key::K,
     row::R,
 )::Bool where {K,R}
-    _wait_for_room(store, key) || return false
+    _wait_for_room(store) || return false
     _change!(store) do queue, buffers
         writing = get(buffers.writing, key, nothing)
         _queued!(previous -> BufferMutation{R}(_replacing(previous, writing, true), row), store, queue, key)
@@ -1532,7 +1532,7 @@ function edit!(
     key::K,
     row::R,
 )::Bool where {K,R}
-    _wait_for_room(store, key) || return false
+    _wait_for_room(store) || return false
     _change!(store) do queue, buffers
         writing = get(buffers.writing, key, nothing)
         _queued!(previous -> BufferMutation{R}(_replacing(previous, writing, false), row), store, queue, key)

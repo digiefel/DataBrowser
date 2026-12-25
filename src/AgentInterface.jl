@@ -3,11 +3,11 @@
 # text, and what a REPL would show comes back as text.
 #
 #     agent ── curl: the code ──▶ ┌───────────────┐ ── the code and its result ──▶ the window of the REPL `agent`
-#     agent ◀── the result ────── │ `AgentServer` │
+#     agent ◀── the result ────── │     host      │
 #                                 └───────────────┘ ◀── evaluated in `Main`, as every REPL
 #
-# The address is `http://127.0.0.1:<port>/<token>`. The page of a window passes it to each shell that it opens, in the
-# variable `DATABROWSER_URL`. A read of the address itself gives the guide, `docs/agents.md`, with the REPLs
+# The address is the one of the WebSocket of `serve`, with `http` in place of `ws`: `http://127.0.0.1:<port>/<token>`. The
+# page of a window passes it to each shell that it opens, in the variable `DATABROWSER_URL`. A read of the address itself gives the guide, `docs/agents.md`, with the REPLs
 # that run now, so the instructions always belong to the version that runs, and a skill has to say
 # only when to read them.
 #
@@ -26,8 +26,6 @@
 # TODO: code runs only in the further REPLs, not in `main`, whose inputs Julia's own loop evaluates.
 # TODO: what a C library prints is missing in the answer, as in the window.
 
-using RuntimeTransport: allowed
-
 const GUIDE_FILE = joinpath(@__DIR__, "..", "docs", "agents.md")
 include_dependency(GUIDE_FILE)
 const GUIDE = read(GUIDE_FILE, String)
@@ -40,46 +38,28 @@ const ANSWER_WAIT = 60
 # comes last.
 const ANSWER_LENGTH = 12_000
 
-"""
-    AgentServer
-
-The HTTP server where agents run code in the REPLs `repls` of a [`RuntimeServer`](@ref).
-`address(server)` gives its address, with its token.
-"""
-struct AgentServer
-    http::Any
-    token::String
-end
-address(server::AgentServer)::String = "http://127.0.0.1:$(HTTP.port(server.http))/$(server.token)"
-Base.close(server::AgentServer) = HTTP.forceclose(server.http)
-
-function serve_agents(workspace, repls::REPLs, pictures::Pictures=Pictures())::AgentServer
-    token = new_token()
-    ## Julia deletes the folder when it ends.
-    folder = mktempdir()
-    http = HTTP.serve!("127.0.0.1", 0) do request
-        ## The latest world, so that a value shows with the methods defined since the server started.
-        status, text = try
-            Base.invokelatest(answer_agent, workspace, repls, pictures, folder, token, request)
-        catch error
-            500, "The request failed: " * sprint(showerror, error)
-        end
-        @debug "An agent asked" method=request.method target=chopprefix(request.target, "/" * token) code=String(copy(request.body)) status text
-        return HTTP.Response(status, ["Content-Type" => "text/plain; charset=utf-8"], endswith(text, '\n') ? text : text * "\n")
+# Answer the HTTP request of an agent, for the server whose token is `token`.
+function serve_agent(workspace, repls::REPLs, pictures::Pictures, token::String, request)
+    ## The latest world, so that a value shows with the methods defined since the server started.
+    status, text = try
+        Base.invokelatest(answer_agent, workspace, repls, pictures, token, request)
+    catch error
+        500, "The request failed: " * sprint(showerror, error)
     end
-    return AgentServer(http, token)
+    @debug "An agent asked" method=request.method target=chopprefix(request.target, "/" * token) code=String(copy(request.body)) status text
+    return HTTP.Response(status, ["Content-Type" => "text/plain; charset=utf-8"], endswith(text, '\n') ? text : text * "\n")
 end
 
 # The status and the text of the answer to `request`.
-function answer_agent(workspace, repls::REPLs, pictures::Pictures, folder::String, token::String, request)::Tuple{Int,String}
+function answer_agent(workspace, repls::REPLs, pictures::Pictures, token::String, request)::Tuple{Int,String}
     path, query = (split(request.target, '?'; limit=2)..., "")
-    parts = split(path, '/'; keepempty=false)
-    origin = HTTP.header(request, "Origin", "")
-    (!isempty(parts) && isempty(origin) && allowed("/" * parts[1], "", token)) ||
+    place = split(path, '/'; keepempty=false)
+    given = isempty(place) ? "" : popfirst!(place)
+    (HTTP.hasheader(request, "Origin") || !allowed("/" * given, "", token)) &&
         return 403, "Refused: use the whole address in \$DATABROWSER_URL, from a program that is no web page."
     options = HTTP.queryparams(String(query))
     seconds = something(tryparse(Float64, get(options, "wait", "")), ANSWER_WAIT)
-    method, place = request.method, parts[2:end]
+    method = request.method
 
     if isempty(place)
         method == "GET" && return 200, guide(workspace)
@@ -90,12 +70,11 @@ function answer_agent(workspace, repls::REPLs, pictures::Pictures, folder::Strin
         return run_code(repls, id, String(copy(request.body)), seconds)
     elseif place[1] == "repl" && length(place) == 3 && place[3] in ("wait", "stop")
         repl = @lock REPLS_LOCK get(HOST_REPLS, String(place[2]), nothing)
-        evaluation = repl === nothing ? nothing : repl.evaluation[]
-        evaluation === nothing && return 404, "No code of an agent ran in the REPL $(place[2])."
-        place[3] == "stop" && !evaluation.ended && repl.relay.interrupt()
-        return 200, answer(evaluation, String(place[2]), place[3] == "stop" ? 5 : seconds)
+        (repl === nothing || repl.evaluation[] === nothing) && return 404, "No code of an agent ran in the REPL $(place[2])."
+        place[3] == "stop" && !repl.evaluation[].ended && repl.relay.interrupt()
+        return 200, answer(repl, repl.evaluation[], place[3] == "stop" ? 5 : seconds)
     elseif place[1] == "view" && length(place) == 2 && method == "GET"
-        return view_picture(workspace, pictures, folder, HTTP.unescapeuri(String(place[2])))
+        return view_picture(workspace, pictures, HTTP.unescapeuri(String(place[2])))
     end
     return 404, "Nothing is at /$(join(place, '/')). Read the guide: curl -s \"\$DATABROWSER_URL\""
 end
@@ -114,20 +93,19 @@ end
 """
     Evaluation(code)
 
-Code that an agent runs in a REPL. `printed` holds what it prints, `result` shows its value or its error
-once `ended` is true, and `started` is the time when it was sent.
+Code that an agent runs in a REPL. `text` takes what it prints, and then its value or its error. `ended` is true once
+all of that is there, and `started` is the time when the code was sent.
 """
 mutable struct Evaluation
     const code::String
     const started::Float64
-    const printed::Printed
-    result::String
+    const text::Vector{UInt8}
     @atomic ended::Bool
 end
-Evaluation(code::String) = Evaluation(code, time(), Printed(), "", false)
+Evaluation(code::String) = Evaluation(code, time(), UInt8[], false)
 
 # Whether `repl` evaluates, or has code of an agent that did not end.
-occupied(repl::HostREPL) = repl.busy[] || (repl.evaluation[] !== nothing && !@atomic(repl.evaluation[].ended))
+occupied(repl::HostREPL) = repl.backend.in_eval || (repl.evaluation[] !== nothing && !@atomic(repl.evaluation[].ended))
 
 # Run `code` in the REPL `id`, which starts if it does not run, and give the answer within `seconds`.
 function run_code(repls::REPLs, id::String, code::String, seconds)::Tuple{Int,String}
@@ -144,7 +122,7 @@ function run_code(repls::REPLs, id::String, code::String, seconds)::Tuple{Int,St
         repl.evaluation[] = evaluation
     end
     run_at_prompt(repl, evaluation)
-    return 200, answer(evaluation, id, seconds)
+    return 200, answer(repl, evaluation, seconds)
 end
 
 # Give `evaluation` to the task that evaluates the inputs of `repl`, once the REPL shows its prompt. Right after
@@ -163,21 +141,21 @@ end
 cancel(::Nothing) = nothing
 function cancel(evaluation::Evaluation)
     @atomic(evaluation.ended) && return
-    evaluation.result = "Not run: the REPL closed. Send the code again to start a new one."
+    append!(evaluation.text, codeunits("Not run: the REPL closed. Send the code again to start a new one."))
     @atomic evaluation.ended = true
     return
 end
 
 choices(id) = "Wait for its result: curl -s \"\$DATABROWSER_URL/repl/$id/wait\". Stop it: curl -s -X POST \"\$DATABROWSER_URL/repl/$id/stop\"."
 
-# What `evaluation` printed and gave, once it ends or after `seconds`.
-function answer(evaluation::Evaluation, id::String, seconds)::String
+# The text of `evaluation`, once it ends or after `seconds`.
+function answer(repl::HostREPL, evaluation::Evaluation, seconds)::String
     timedwait(() -> @atomic(evaluation.ended), seconds; pollint=0.01)
     ended = @atomic evaluation.ended
-    text = plain(String(evaluation.printed))
-    ended || return clip(text, evaluation.printed.dropped) * "\n[Still running after $(round(Int, time() - evaluation.started)) s. $(choices(id))]"
+    text = clip(plain(@lock repl.relay.lock String(copy(evaluation.text))))
+    ended && return text
     isempty(text) || endswith(text, '\n') || (text *= "\n")
-    return clip(text * evaluation.result, evaluation.printed.dropped)
+    return text * "[Still running after $(round(Int, time() - evaluation.started)) s. $(choices(repl.relay.id))]"
 end
 
 # `text` without colors, and with only the last state of a line that was printed over itself, such as a progress bar.
@@ -186,11 +164,11 @@ function plain(text::String)::String
     return replace(text, r"[^\n]*\r(?=[^\n])" => "")
 end
 
-# `text`, without its middle where it is too long. `dropped` bytes were left out of it before.
-function clip(text::String, dropped::Int)::String
+# `text`, without its middle where it is too long.
+function clip(text::String)::String
     length(text) <= ANSWER_LENGTH && return text
     half = ANSWER_LENGTH ÷ 2
-    return string(first(text, half), "\n[… $(length(text) - 2half + dropped) characters left out. Print less, or save the value in a variable and look at parts of it.]\n", last(text, half))
+    return first(text, half) * "\n[… The middle is left out. Print less, or save the value in a variable and look at parts of it.]\n" * last(text, half)
 end
 
 # Evaluate `evaluation` as an input of `repl`, in the task that evaluates its inputs. The window shows the
@@ -203,38 +181,27 @@ function evaluate!(repl::HostREPL, evaluation::Evaluation)
     erase_prompt(repl.frontend, relay) || return run_at_prompt(repl, evaluation)
     printstyled(window, "julia> "; color=:green, bold=true)
     println(window, replace(code, "\n" => "\n       "))
-    relay.printed = evaluation.printed
+    relay.printed = evaluation.text
     ## Julia evaluates with a backend, which takes the result here instead of the frontend.
     asked = REPL.REPLBackend(Channel{Any}(1), Channel{Any}(1), false, repl.backend.ast_transforms)
     repl.backend.in_eval = true
-    value, failed = nothing, false
     try
-        parsed = is_help(code) ? Base.invokelatest(REPL.helpmode, window, String(strip(chopprefix(code, "?"))), Main) :
-            Base.parse_input_line(with_help(code); filename=relay.id)
-        REPL.eval_user_input(parsed, asked, Main)
+        REPL.eval_user_input(Base.parse_input_line(with_help(code); filename=relay.id), asked, Main)
         value, failed = take!(asked.response_channel)
-    catch
-        value, failed = current_exceptions(), true
-    end
-    relay.printed = nothing
-    ## Where the code left a line open, the result starts on the next one.
-    printed = evaluation.printed
-    isempty(printed) || ends_line(printed) || println(window)
-    try
-        evaluation.result = if failed
+        quiet = isempty(evaluation.text)
+        ## Where the code left a line open, the result starts on the next one.
+        quiet || last(evaluation.text) == UInt8('\n') || println(window)
+        if failed
             show_failure(window, value)
         elseif value === nothing
-            isempty(printed) ? "nothing" : ""
-        elseif REPL.ends_with_semicolon(code)
-            ""
-        else
-            text = Base.invokelatest(shown, value)
+            quiet && keep_printed(relay, codeunits("nothing"))
+        elseif !REPL.ends_with_semicolon(code)
             Base.invokelatest(display, value)
-            text
         end
     catch
-        evaluation.result = show_failure(window, current_exceptions())
+        show_failure(window, current_exceptions())
     end
+    relay.printed = nothing
     repl.backend.in_eval = false
     println(window)
     draw_prompt(repl.frontend, relay)
@@ -242,24 +209,21 @@ function evaluate!(repl::HostREPL, evaluation::Evaluation)
     return
 end
 
-# `?name` alone asks for the documentation, as in a REPL. Agents also write it as a line among others.
-is_help(code) = startswith(code, '?') && !occursin('\n', strip(code))
-with_help(code) = replace(code, r"^\?\s*(\S+)\s*$"m => s"display(@doc(\1))")
+# `code` with each line `?name` replaced by code that shows the documentation of the name. A REPL takes such a line only
+# alone, and agents also write it among others.
+with_help(code) = replace(code, r"^\?\s*\S+\s*$"m => line ->
+    "display(Main.eval(Base.REPL_MODULE_REF[].helpmode(stdout, $(repr(strip(chopprefix(line, "?")))), Main)))")
 
 shown(value)::String = sprint(io -> show(io, MIME("text/plain"), value); context=(:limit => true, :displaysize => (40, 120), :module => Main))
 
-# Show the exceptions `value` in the window, and give their text.
-function show_failure(window::IO, value)::String
+# Show the exceptions `value` in the window.
+function show_failure(window::IO, value)
     ## The place where an agent stopped its code says nothing about the code.
-    if first(value).exception isa InterruptException
-        println(window, "Stopped.")
-        return "Stopped."
-    end
+    first(value).exception isa InterruptException && return println(window, "Stopped.")
     value = Base.scrub_repl_backtrace(value)
     setglobal!(Base.MainInclude, :err, value)
-    show_error(io) = Base.invokelatest(Base.display_error, IOContext(io, :stacktrace_types_limited => Ref(false)), value)
-    show_error(window)
-    return sprint(show_error; context=:displaysize => (40, 120))
+    Base.invokelatest(Base.display_error, IOContext(window, :stacktrace_types_limited => Ref(false)), value)
+    return
 end
 
 # Whether the window shows the prompt of `repl`. The frontend counts the rows that its prompt takes, and sets them to 0
@@ -300,8 +264,8 @@ function draw_prompt(repl::REPL.LineEditREPL, relay::Relay)
     return
 end
 
-# Save a picture of the view `id` in `folder`, and give its path with the errors of the renderer.
-function view_picture(workspace, pictures::Pictures, folder::String, id::String)::Tuple{Int,String}
+# Save a picture of the view `id`, and give its path with the errors of the renderer.
+function view_picture(workspace, pictures::Pictures, id::String)::Tuple{Int,String}
     known = collect(String, keys(views(workspace)))
     id in known || return 404, "No view `$id`. " * (isempty(known) ? "The workspace has none." : "The views: " * join(known, ", ") * ".")
     found = picture(pictures, id)
@@ -311,7 +275,7 @@ function view_picture(workspace, pictures::Pictures, folder::String, id::String)
     said = isempty(errors) ? "The window reports no errors." : "The window reports errors:\n\n" * join(errors, "\n\n")
     bytes = get(found, "bytes", nothing)
     bytes === nothing && return 200, "No picture: $(found["problem"]).\n" * said
-    path = joinpath(folder, replace(id, r"[^\w-]" => "_") * ".png")
+    path = joinpath(pictures.folder, replace(id, r"[^\w-]" => "_") * ".png")
     write(path, bytes)
     return 200, "Picture: $path\n" * said
 end

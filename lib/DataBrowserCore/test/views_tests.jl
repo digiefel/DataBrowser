@@ -66,6 +66,16 @@ end
 DataBrowserAPI.kind(::Type{SlowCount}) = :count
 DataBrowserAPI.output(workspace::W.Workspace, view::SlowCount) = (sleep(0.3); (; count=[length(W.items(workspace, view.picked))]))
 
+# A view that keeps shapes, each a dictionary, and marks of a type of its own.
+struct Mark
+    x::Float64
+end
+Base.@kwdef struct Drawing <: AbstractView
+    shapes::Vector{Dict{String,Any}} = Dict{String,Any}[]
+    marks::Vector{Any} = []
+end
+DataBrowserAPI.kind(::Type{Drawing}) = :drawing
+
 # A project whose `process` fails on `w2`, and runs without being asked.
 struct FlakyProject <: AbstractProject end
 DataBrowserAPI.project_name(::FlakyProject) = "flaky"
@@ -90,7 +100,7 @@ DataBrowserAPI.sources(::NotesProject) = AbstractDataSource[]
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, JSON, Lots, NotesProject, READ_WORKSPACE, ReadingView, SlowCount, W, WafersProject, id
+export Drawing, Mark, ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, JSON, Lots, NotesProject, READ_WORKSPACE, ReadingView, SlowCount, W, WafersProject, id
 
 end
 
@@ -465,5 +475,34 @@ end
     finally
         W.close_workspace!(workspace)
         Base.set_active_project(ENVIRONMENT)
+    end
+end
+
+@testitem "views: a dictionary with a field `type` comes back after reopening" setup=[ViewTests] begin
+    project = NotesProject(mktempdir())
+    shapes = [Dict{String,Any}("type" => "circle", "radius" => 2.5), Dict{String,Any}("type" => "square", "radius" => 4.0)]
+    workspace = W.open_workspace(project)
+    W.visualize!(workspace, Drawing(; marks=[Mark(2.0)]); id="drawing")
+    W.write!(workspace, "view/drawing/state/shapes", shapes)
+    W.close_workspace!(workspace)
+
+    workspace = W.open_workspace(project)
+    try
+        table = read(workspace, "view/drawing/state/shapes").table
+        @test table.type == ["circle", "square"] && table.radius == [2.5, 4.0]
+        @test W.address_value(workspace, "view/drawing/state/marks") == [Mark(2.0)]
+    finally
+        W.close_workspace!(workspace)
+    end
+
+    # A state with a type that was renamed takes its default, with a warning that names the type.
+    file = joinpath(workspace.folder, "databrowser.toml")
+    write(file, replace(read(file, String), "Mark\"" => "OldMark\""))
+    logs, workspace = Test.collect_test_logs(() -> W.open_workspace(project))
+    try
+        @test any(log -> occursin("OldMark", string(log.kwargs)), logs)
+        @test isempty(W.address_value(workspace, "view/drawing/state/marks"))
+    finally
+        W.close_workspace!(workspace)
     end
 end

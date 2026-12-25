@@ -205,6 +205,10 @@ function remove_source_item!(workspace::Workspace, read_id::AbstractString)::Not
     catalog.read[x] = NO_COMPUTATION
     catalog.source_item_type[x] = Nothing
     isempty(catalog.source_ids[x]) || (catalog.source_ids[x] = NO_IDS)
+    ## A source loses its list of source items before the source items leave, in slices. If Julia is
+    ## killed between two slices and the project has the source again, no fingerprint tells `watch!`
+    ## to complete the list.
+    is_source(catalog, x) && (catalog.fingerprint[x] = 0)
     catalog.owner[x] = NO_ID
     filed!(workspace, x)
     ## The group processes that take it no longer take its read.
@@ -238,11 +242,13 @@ function upsert_batch!(workspace::Workspace, opened::OpenSource, upserts::Abstra
         push!(opened.reported, x.index)
         return false
     end
+    ## A source item that moved is read again from this source. The list of the source that had it
+    ## changes, unless the project no longer has that source.
+    owners = IdKey[catalog.owner[x] for x in moved]
+    foreach(x -> remove_source_item!(workspace, catalog.ids[x]), moved)
     for other in workspace.sources
-        ids = String[catalog.ids[x] for x in moved if catalog.owner[x] == other.idkey]
-        isempty(ids) && continue
-        foreach(x -> remove_source_item!(workspace, x), ids)
-        read_source!(workspace, other, setdiff(catalog.source_ids[other.idkey], ids))
+        ids = String[catalog.ids[x] for (x, owner) in zip(moved, owners) if owner == other.idkey]
+        isempty(ids) || read_source!(workspace, other, setdiff(catalog.source_ids[other.idkey], ids))
     end
     foreach(source_item -> upsert_source_item!(workspace, opened, source_item), taken)
     ## The list of the source misses its new source items until `apply!` ends the batch, and

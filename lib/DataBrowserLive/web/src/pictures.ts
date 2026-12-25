@@ -33,13 +33,12 @@ function covered(body: HTMLElement): boolean {
 
 /** Answer each picture that the host asks for. `find` gives where the page shows the view with an id, if it does. */
 export function givePictures(rt: Runtime, find: (view: string) => Shown | undefined) {
-  const answered = new Set<number>()
-  const give = async (number: number, view: string) => {
+  const give = async (revision: number, view: string) => {
     // A view that was added a moment ago has no window yet, or one without a size.
     const visible = () => !!find(view)?.body.clientWidth
     for (let tries = 0; tries < 40 && !visible(); tries++) await new Promise(resolve => setTimeout(resolve, 50))
     const shown = find(view)
-    if (!shown) return rt.request('pictures', 'picture.give', { number, shown: false })
+    if (!shown) return rt.request('pictures', 'picture.give', { revision, shown: false })
     await shown.settled()
     const { x, y, width, height } = shown.body.getBoundingClientRect()
     let bytes: Uint8Array | undefined
@@ -53,15 +52,10 @@ export function givePictures(rt: Runtime, find: (view: string) => Shown | undefi
       } catch (error) {
         problem = (error as Error).message
       }
-    await rt.request('pictures', 'picture.give', { number, shown: true, bytes, problem, errors: errorsFor(view) })
+    await rt.request('pictures', 'picture.give', { revision, shown: true, bytes, problem, errors: errorsFor(view) })
   }
   rt.subscribe('pictures', async () => {
     const reply = await rt.read('pictures')
-    if (reply.kind !== 'table') return
-    for (const { number, view } of reply.table.toArray()) {
-      if (answered.has(Number(number))) continue
-      answered.add(Number(number))
-      give(Number(number), String(view)).catch(error => console.error(error))
-    }
+    if (reply.kind === 'text' && reply.text) await give(reply.revision, reply.text)
   })
 }

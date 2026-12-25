@@ -1,8 +1,8 @@
-# Test the REPLs as a user meets them, on macOS, Linux and Windows. A terminal server stands for the
-# terminal emulator of the user: Julia starts in it, and shares its REPL with the desktop app. The test then
+# Test the REPLs as a user meets them, on macOS, Linux and Windows. A second desktop app stands
+# for the terminal emulator of the user: Julia starts in it, and shares its REPL with the first one. The test then
 # types into both and reads both screens.
 #
-#     terminal server ══ terminal "outer" ══ Julia ── desktop app ══ terminal "main": the same REPL
+#     second app      ══ terminal "outer" ══ Julia ── desktop app ══ terminal "main": the same REPL
 #            ▲                                             │     ╘══ terminals "a" and "b": further REPLs
 #            └──────────────── the test ───────────────────┘
 #
@@ -10,7 +10,6 @@
 # variable LIVE_BUNDLE names, which holds the compiled app:
 #
 #     julia --project=lib/DataBrowserLive -e 'using Pkg; Pkg.instantiate()'
-#     julia --project=lib/DataBrowserLive/TerminalServer -e 'using Pkg; Pkg.instantiate()'
 #     julia --project=test/repls -e 'using Pkg; Pkg.instantiate()'
 #     julia --project=test/repls test/repls/runtests.jl
 using Test
@@ -59,7 +58,7 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
 @testset "REPLs" begin
     folder = mktempdir()
     julia = first(Base.julia_cmd().exec)
-    server = open(`$julia --startup-file=no --project=$(joinpath(LIVE, "TerminalServer")) -m TerminalServer --folder $folder --idle-seconds 60`)
+    server = open(desktop_app(folder))
     user = Page(readline(server))
     file = joinpath(folder, "address")
     try
@@ -70,6 +69,7 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
         soon(() -> isfile(file) || occursin("ERROR", screen(user, "outer")); timeout=120)
         isfile(file) || error("Julia did not share its REPL:\n" * screen(user, "outer"))
         address, agents, other_agents = readlines(file)
+        agents, other_agents = replace.((agents, other_agents), "ws:" => "http:")
         app = Page(address)
 
         @testset "the REPL where Julia started" begin
@@ -201,7 +201,7 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
             ## Every workspace that is open in this process has the same REPLs, and they stay when one closes.
             other(code) = String(HTTP.post("$other_agents/repl/agent"; body=code).body)
             @test other("shared + 1") == "43\n"
-            enter(user, "outer", "close(OTHER_REPLS)")
+            enter(user, "outer", "close(OTHER_SERVER)")
             sleep(1)
             @test run_code("shared + 2") == "44\n"
             ## No web page and no program without the token can run code.

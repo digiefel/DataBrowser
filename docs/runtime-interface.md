@@ -250,7 +250,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `config` | `text` | the settings of the project as JSON text, such as `{"save":true,"cache_memory_limit":"1 GB"}`; a `write` takes the settings to change |
 | `status` | `text` | how far the workspace has got, as the JSON text of an object: `level`, `label` and `detail` of `workspace_status`: when `level` is `error`, `label` says what failed, such as `Source Error`, and `detail` why; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
-| `pictures` | `table` | one row for each picture of a view that the host waits for, with the columns `number` and `view`, the id of the view. See [Pictures of the views](#Pictures-of-the-views) |
+| `pictures` | `text` | the id of the view of which the host wants a picture now, or an empty text. See [Pictures of the views](#Pictures-of-the-views) |
 | `errors` | `table` | one row for each computation that failed, ordered by `id`, the item that it gives or the source item that it reads; the other columns are `call`, `read`, `process` or `evaluate`; `summary`, the error: the second line of the message, after the line that names the call, as in `Failed to read a.csv from DirectorySource("data")`; and `message`, with the stack trace |
 | `timeline` | `table` | one row for each second of the last 10 minutes, oldest first: what the engine did in it. `time` is the end of the second, counted from the opening of the workspace; `reads` and `processes` count the reads and the calls of `process` that ended; `workers` is the number of workers that ran a job, on average; `bookkeeper` the seconds of work of the bookkeeper, and `pass` its longest pass; `gc` the seconds of the garbage collector; `queued`, `given` and `unwritten` the longest queues: computations ready to run, jobs at the workers, and results that wait for their stores; `gap` the longest time in which work remained and the items were not published. The other columns are described in `Timeline.jl` |
 | `inbox` | `items` | one entry for each source item whose read has given no result yet, in the order of the source, with the columns of the items of a tree view; the read takes `range` and `columns` |
@@ -407,7 +407,6 @@ The requests of the terminal server:
 | `terminal.stop` | `terminal/x` | stops the process, and deletes the output and the snapshot |
 | `terminal.attach` | `terminal/x` | as `terminal.start`, and also shows the terminal in the terminal emulator where the program `pid` runs, at the path `terminal`, such as `/dev/ttys003`, or without a path on Windows |
 | `terminal.detach` | `terminal/x` | gives the terminal emulator back to the program `pid` of `terminal.attach`, once it shows everything that the process of the terminal printed, and ends that process |
-| `terminal.list` | `terminal/` | gives the terminals that it holds |
 | `server.stop` | `terminal/` | saves the snapshots, stops every process and ends |
 
 The server saves the snapshot of each terminal to a file a few seconds after it prints, and when the
@@ -501,9 +500,9 @@ the workspace. After Ctrl+D, the status of the terminal is `exited`. The request
 | `repl.start` | `repl/x` | starts the REPL `x`, with the size `rows` and `columns`; a REPL that runs stays as it is |
 | `repl.stop` | `repl/x` | stops the REPL at its next prompt, and stops its terminal |
 
-An agent runs code in the REPLs over plain HTTP, at an address of its own that the shells of DataBrowserLive hold in the
-variable `DATABROWSER_URL`. A read of that address gives its guide. There it also gets a picture of a view, from the
-client that shows it.
+An agent runs code in the REPLs over plain HTTP, at the address of the WebSocket with `http` in place of `ws`. The shells of
+DataBrowserLive hold it in the variable `DATABROWSER_URL`. A read of that address gives the guide for agents. There it also
+gets a picture of a view, from the client that shows it.
 
 The key Ctrl+C stops the evaluation when it next waits, as in `sleep`, or prints. The REPL of the
 terminal where Julia started is the terminal `terminal/main` of [Terminals](#Terminals).
@@ -511,13 +510,13 @@ terminal where Julia started is the terminal `terminal/main` of [Terminals](#Ter
 ### Pictures of the views
 
 Only a client knows how a view looks. So the host asks the clients when an agent wants to see a view: `pictures` gets
-a new revision, and a read of it lists the pictures that the host waits for. Each client that subscribed to `pictures`
-answers each of them once, and the host takes the first picture. If no client that shows the view can give one, the
+a new revision, and a read of it gives the id of the view. Each client that subscribed to `pictures`
+answers once, and the host takes the first picture. If no client that shows the view can give one, the
 host takes their problems and errors.
 
 | `name` | `address` | What the host does |
 | --- | --- | --- |
-| `picture.give` | `pictures` | takes the answer to the picture `number`. `shown` says whether the client shows the view. If it does, `bytes` holds a PNG file with the view alone, or `problem` says why there is none, and `errors` lists the errors of the renderer, one text for each |
+| `picture.give` | `pictures` | takes the answer to the `revision` of `pictures`. `shown` says whether the client shows the view. If it does, `bytes` holds a PNG file with the view alone, or `problem` says why there is none, and `errors` lists the errors of the renderer, one text for each |
 
 ### Plot windows
 

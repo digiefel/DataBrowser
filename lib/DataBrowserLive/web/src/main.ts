@@ -49,8 +49,6 @@ declare global {
     databrowser?: string
     databrowserTerminals?: string
     databrowserFolder?: string
-    /** The address where an agent in a terminal runs Julia code. */
-    databrowserURL?: string
     databrowserTerminalOutputs?: string
   }
 }

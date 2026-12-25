@@ -19,7 +19,8 @@
 # changes to the next batch. So a session that ends in any way, even when Julia is killed, loses
 # only the results of its last fraction of a second, and they run again. A result that the catalog
 # saved before it reached its store is computed again when something needs it, as a result that its
-# store lost.
+# store lost. When a write fails, as when the disk is full, the workspace keeps the batch in memory
+# and writes it again every `WRITE_INTERVAL` seconds, and later changes wait for the next batch.
 #
 # An entry holds numbers, text and types, which the file names by a number of its own (see
 # `type_number!`). The labels and the metadata of the values are in `catalog.duckdb` alone (see
@@ -849,14 +850,14 @@ function write_batch!(catalog_file::CatalogFile, batch::Batch)::Nothing
 end
 
 # Give back the memory of the lists of changes that are empty, and of the chunks of the batch of the
-# catalog past its first `LARGE_BATCH_BYTES`, unless the writer writes it. The bookkeeper calls this before it
+# catalog past its first `LARGE_BATCH_BYTES`, unless the batch still has to be written. The bookkeeper calls this before it
 # sleeps: while work runs, the next batch is likely as large, and keeping the memory avoids growing
 # it again; after the first opening of many items, the batches are usually small.
 function release_memory!(workspace::Workspace)::Nothing
     ## A list that is already small stays as it is.
     foreach(changes -> isempty(changes) && sizehint!(changes isa Changes ? changes.keys : changes, 0), workspace.catalog.written)
     catalog_file = workspace.catalog_file
-    (catalog_file === nothing || (@atomic catalog_file.writing)) && return nothing
+    (catalog_file === nothing || (@atomic catalog_file.writing) || (@atomic catalog_file.failed)) && return nothing
     batch = catalog_file.batch
     if chunk_end(batch.bytes, length(batch.bytes.chunks)) > LARGE_BATCH_BYTES
         release!(batch.bytes, LARGE_BATCH_BYTES)
@@ -873,27 +874,29 @@ const LARGE_BATCH_BYTES = 16 * 2^20
 
 Hand the entries that the bookkeeper wrote since the last batch to a new writer task, unless one
 runs, or work remains and the last batch is less than `WRITE_INTERVAL` seconds old: then a later
-pass hands them, with those that came meanwhile. A failure to write leaves
-`catalog.lmdb` as its last batch left it, with an error in the log, and the workspace goes on without
-saving.
+pass hands them, with those that came meanwhile. A failure to write leaves `catalog.lmdb` as its last
+batch left it, with an error in the log. The writer then gets the same batch again after
+`WRITE_INTERVAL` seconds, until a write succeeds.
 """
 function save_changes!(workspace::Workspace)::Nothing
     catalog_file = workspace.catalog_file
     ## While work remains, a batch at most every `WRITE_INTERVAL` seconds: each commit waits for the
     ## disk, about 10 to 30 ms on macOS, and holds a thread that a worker could use meanwhile.
     working = workspace.running + length(workspace.catalog.queue) > 0
-    (catalog_file === nothing || (@atomic catalog_file.writing) || working && time() - catalog_file.taken_at < WRITE_INTERVAL) && return nothing
+    (catalog_file === nothing || (@atomic catalog_file.writing)) && return nothing
+    failed = @atomic catalog_file.failed
+    (working || failed) && time() - catalog_file.taken_at < WRITE_INTERVAL && return nothing
     ## While work runs, each batch of new items changes most blocks of the orders.
     orders = (@atomic catalog_file.orders_changed) && (!working || time() - catalog_file.orders_saved_at > ORDERS_INTERVAL)
     ## Once the work ends, a last batch notes that `catalog.duckdb` shows every change.
     shown = !working && (@atomic catalog_file.generation) < @atomic workspace.items.saved
-    (orders || shown || has_changes(workspace.catalog)) || return nothing
+    (failed || orders || shown || has_changes(workspace.catalog)) || return nothing
     catalog_file.taken_at = time()
     ## TODO(catalog): a metadata value that the catalog cannot save stops the saving of the whole
     ## workspace; the catalog could leave out that value and describe it again at the next opening.
     started = time_ns()
     batch = try
-        take_batch!(workspace, catalog_file)
+        failed ? catalog_file.batch : take_batch!(workspace, catalog_file)
     catch error
         @error "The catalog of the workspace stops saving: the next session reads what it saved before" exception=(error, catch_backtrace())
         workspace.catalog_file = nothing
@@ -904,10 +907,15 @@ function save_changes!(workspace::Workspace)::Nothing
     Threads.@spawn try
         write_batch!(catalog_file, batch)
         orders && (catalog_file.orders_saved_at = time(); save_orders!(workspace, catalog_file))
+        failed && @info "The catalog of the workspace is saved again"
+        @atomic catalog_file.failed = false
+    catch error
+        ## The log gets one error, however many times the write fails again.
+        failed || @error "The catalog of the workspace could not be saved: the workspace keeps the changes and tries again" exception=(error, catch_backtrace())
+        @atomic catalog_file.failed = true
+    finally
         @atomic catalog_file.writing = false
         wake_bookkeeper!(workspace)
-    catch error
-        @error "The catalog of the workspace could not be saved: the next session reads what it saved before" exception=(error, catch_backtrace())
     end
     return nothing
 end
@@ -921,10 +929,12 @@ function close_catalog!(workspace::Workspace)::Nothing
         sleep(0.001)
     end
     try
+        ## `take_batch!` reuses the memory of the batch that a failed write left.
+        (@atomic catalog_file.failed) && write_batch!(catalog_file, catalog_file.batch)
         write_batch!(catalog_file, take_batch!(workspace, catalog_file))
         @lock WRITE_LOCK transaction(txn -> LMDB.put!(txn, catalog_file.info, "closed", Ref(0x01)), catalog_file.env)
     catch error
-        @error "The catalog of the workspace could not be saved: the next session reads what it saved before" exception=(error, catch_backtrace())
+        @error "The last changes of the catalog could not be saved: the next session computes the results again, and does not have the last selections" exception=(error, catch_backtrace())
     end
     ## A window that still reads the items after the file closes finds the defaults in the pages
     ## that no task read.
@@ -1010,7 +1020,7 @@ function open_catalog_file(path::AbstractString, project::AbstractProject; rebui
         each_entry((n, io) -> push!(logged, UInt32(n) => read(io, Int)), txn, last(dbs))
         dbs, closed, LMDB.get(txn, info, "generation", Int, -1), logged
     end
-    return CatalogFile(env, dbs..., closed, IdDict{Type,UInt32}(), Column{Type,UInt32}(Any), Batch(), false, 0.0, false, 0.0,
+    return CatalogFile(env, dbs..., closed, IdDict{Type,UInt32}(), Column{Type,UInt32}(Any), Batch(), false, false, 0.0, false, 0.0,
         generation, generation, Set{IdKey}(), logged, maximum(first, logged; init=UInt32(0)))
 end
 
@@ -1179,8 +1189,8 @@ function restore_selections!(workspace::Workspace)::Nothing
     return nothing
 end
 
-# The id keys of the sources that `catalog_file` saved last: the sources of the last session, once
-# it removed the items of each source that left (see `finish_opening!`).
+# The id keys of the sources that `catalog_file` saved last: the sources of the last session, and
+# each source that left whose items that session did not finish removing (see `finish_opening!`).
 function saved_sources(catalog_file::CatalogFile)::Vector{Int32}
     saved = @lock WRITE_LOCK transaction(catalog_file.env) do txn
         LMDB.get(txn, catalog_file.info, "sources", Vector{UInt8}, nothing)
@@ -1322,7 +1332,8 @@ end
 # Write to the tables of the items of `workspace` the labels and the metadata that the bookkeeper
 # handed (see `hand_rows!`), the rows of the items `unwritten`, as `version` gives them, with their
 # groups and inputs when they are among `linked`, and delete those of the ids `removed`, to which it
-# adds the items that have no computation any more.
+# adds the items that have no computation any more. When the write fails, the labels and the metadata
+# wait for the next one.
 function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdKey}, linked::Set{IdKey}, removed::Vector{String}=String[])::Nothing
     catalog, columns, items = version.catalog, version.columns, workspace.items
     ## The rows that wait move to `writing`, where readers find them until the commit.
@@ -1330,34 +1341,43 @@ function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdK
         items.writing, items.rows, items.row_bytes = items.rows, items.writing, 0
         items.writing
     end
-    rows = sizehint!(ItemRow[], length(unwritten))
-    ## Printing a type takes microseconds, so each type is printed once.
-    type_names, state_names = IdDict{Type,String}(), Dict(state => lowercase(string(state)) for state in instances(State))
-    for n in unwritten
-        x, c = columns.id[n], columns.version[n]
-        c == NO_COMPUTATION && (push!(removed, x); continue)
-        state = catalog.state[c]
-        error = state == ERRORED ? last(get(version.errors, c, "" => "")) : missing
-        ## The groups of the item and the items whose versions the computation read, only when they
-        ## changed. Another task changes the edges meanwhile, and a change of the edges of `c` marks
-        ## the item as linked again, which writes these rows again.
-        groups, kinds = placement(workspace, catalog, n; listed=n in linked)
-        inputs = n in linked ? unique!(String[columns.id[catalog.target[catalog.edge_input[e]]] for e in input_edges(catalog, c)
-            if catalog.target[catalog.edge_input[e]] != n]) : nothing
-        T = columns.type[n]
-        kind = T <: AbstractDataItem ? String(DataBrowserAPI.kind(T)) : missing
-        push!(rows, ItemRow((x, Int(columns.value[n].index), get!(() -> string(T), type_names, T),
-            state_names[state], error, shelf_name(catalog, n), Int(n.index), kind, T <: AbstractGroup, kind !== missing && groups_by(workspace, T),
-            groups, kinds, inputs)))
+    try
+        rows = sizehint!(ItemRow[], length(unwritten))
+        ## Printing a type takes microseconds, so each type is printed once.
+        type_names, state_names = IdDict{Type,String}(), Dict(state => lowercase(string(state)) for state in instances(State))
+        for n in unwritten
+            x, c = columns.id[n], columns.version[n]
+            c == NO_COMPUTATION && (push!(removed, x); continue)
+            state = catalog.state[c]
+            error = state == ERRORED ? last(get(version.errors, c, "" => "")) : missing
+            ## The groups of the item and the items whose versions the computation read, only when they
+            ## changed. Another task changes the edges meanwhile, and a change of the edges of `c` marks
+            ## the item as linked again, which writes these rows again.
+            groups, kinds = placement(workspace, catalog, n; listed=n in linked)
+            inputs = n in linked ? unique!(String[columns.id[catalog.target[catalog.edge_input[e]]] for e in input_edges(catalog, c)
+                if catalog.target[catalog.edge_input[e]] != n]) : nothing
+            T = columns.type[n]
+            kind = T <: AbstractDataItem ? String(DataBrowserAPI.kind(T)) : missing
+            push!(rows, ItemRow((x, Int(columns.value[n].index), get!(() -> string(T), type_names, T),
+                state_names[state], error, shelf_name(catalog, n), Int(n.index), kind, T <: AbstractGroup, kind !== missing && groups_by(workspace, T),
+                groups, kinds, inputs)))
+        end
+        latest = ValueEdit[(Int(x.index), Int(v.index), row) for (x, (v, row)) in values]
+        table = fetch(items.table)
+        if !isempty(rows) || !isempty(removed) || !isempty(latest)
+            catalog_file, generation = workspace.catalog_file, items.base + version.generation
+            edit!(table, latest, rows, removed; generation, kept=catalog_file === nothing ? typemax(Int) : @atomic catalog_file.generation)
+            @atomic items.saved = generation
+        end
+    catch
+        @lock items.lock for (x, entry) in values
+            ## An item may have a newer value by now, whose row waits already.
+            haskey(items.rows, x) || (items.rows[x] = entry; items.row_bytes += row_bytes(entry))
+        end
+        rethrow()
+    finally
+        @lock items.lock empty!(items.writing)
     end
-    latest = ValueEdit[(Int(x.index), Int(v.index), row) for (x, (v, row)) in values]
-    table = fetch(items.table)
-    if !isempty(rows) || !isempty(removed) || !isempty(latest)
-        catalog_file, generation = workspace.catalog_file, items.base + version.generation
-        edit!(table, latest, rows, removed; generation, kept=catalog_file === nothing ? typemax(Int) : @atomic catalog_file.generation)
-        @atomic items.saved = generation
-    end
-    @lock items.lock empty!(items.writing)
     return nothing
 end
 
@@ -1395,9 +1415,10 @@ const ORDERS_INTERVAL = 10.0
 # The task that writes to the tables of `items` the items that each publish changed, and the tags
 # each time they change, until `items` closes; the workspace writes the last changes after its
 # bookkeeper stops (see `stop!`). A query that waits, and the end of the work, end the wait between
-# two writes.
+# two writes. When a write fails, as when the disk is full, the task tries again after
+# `WRITE_INTERVAL` seconds, until a write succeeds; meanwhile, queries read what it wrote before.
 function write_items!(items::Items, workspace::Workspace)::Nothing
-    tags, unwritten, linked, wrote = nothing, Set{IdKey}(), Set{IdKey}(), time()
+    tags, wrote, failed = nothing, time(), false
     ## The sets of changed items that the writer takes, and empty ones that take their place, so that
     ## no set grows again from empty at each write.
     spare_unwritten, spare_linked = Set{IdKey}(), Set{IdKey}()
@@ -1413,7 +1434,7 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
         while true
             ## The version, its changed items and the tags, together.
             version, unwritten, linked, shared = @lock items.lock begin
-                while !items.closed && (isempty(items.unwritten) && isempty(items.rows) &&
+                while !items.closed && (failed ? time() - wrote < WRITE_INTERVAL : isempty(items.unwritten) && isempty(items.rows) &&
                         (@atomic workspace.shared).tags === tags && items.written >= shown(items, workspace) ||
                         items.working && items.queries == 0 && items.row_bytes < (@atomic items.row_byte_limit) &&
                         time() - wrote < WRITE_INTERVAL)
@@ -1424,20 +1445,35 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
                     (found = items.linked; items.linked = spare_linked; found), (@atomic workspace.shared)
             end
             wrote = time()
-            write_items!(workspace, version, unwritten, linked, unknown)
+            try
+                write_items!(workspace, version, unwritten, linked, copy(unknown))
+                empty!(unwritten)
+                empty!(linked)
+                empty!(unknown)
+                shared.tags === tags || edit!(table, shared.tags.assignments)
+                tags = shared.tags
+                working = @lock items.lock (items.written = max(version.generation, shared.generation); notify(items.published); items.working)
+                ## Once the work ends, the rows leave the log of DuckDB for the file, so that the next
+                ## opening does not read the log again, whichever way this session ends.
+                ## TODO: a read of a tree at the same moment leaves them there until the next write.
+                working || (checkpoint!(table); wake_bookkeeper!(workspace))
+                failed && @info "The workspace writes $QUERY_FILENAME again"
+                failed = false
+            catch error
+                ## The log gets one error, however many times the write fails again.
+                failed || @error "The workspace could not write $QUERY_FILENAME: it tries again, and meanwhile queries read what it wrote before" exception=(error, catch_backtrace())
+                failed = true
+                ## Queries do not wait for a write that may fail for long.
+                @lock items.lock (union!(items.unwritten, unwritten); union!(items.linked, linked); items.written = typemax(Int); notify(items.published))
+                wake_bookkeeper!(workspace)
+                Timer(_ -> @lock(items.lock, notify(items.published)), WRITE_INTERVAL)
+            end
             spare_unwritten, spare_linked = empty!(unwritten), empty!(linked)
-            empty!(unknown)
-            shared.tags === tags || edit!(table, (tags = shared.tags).assignments)
-            working = @lock items.lock (items.written = max(version.generation, shared.generation); notify(items.published); items.working)
-            ## Once the work ends, the rows leave the log of DuckDB for the file, so that the next
-            ## opening does not read the log again, whichever way this session ends.
-            ## TODO: a read of a tree at the same moment leaves them there until the next write.
-            working || (checkpoint!(table); wake_bookkeeper!(workspace))
         end
     catch error
         @error "The workspace stops writing $QUERY_FILENAME: queries read what it wrote before" exception=(error, catch_backtrace())
-        ## Queries no longer wait, and the write that closing makes tries these items again.
-        @lock items.lock (union!(items.unwritten, unwritten); union!(items.linked, linked); items.written = typemax(Int); notify(items.published))
+        ## Queries no longer wait.
+        @lock items.lock (items.written = typemax(Int); notify(items.published))
         @atomic items.checked = true
         wake_bookkeeper!(workspace)
     end

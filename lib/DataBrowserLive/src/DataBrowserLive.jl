@@ -94,7 +94,8 @@ function TerminalServer.window_request(windows::Windows, connection::Connection,
     error("unknown request " * name)
 end
 
-TerminalServer.busy(windows::Windows) = @lock windows.lock !isempty(windows.open)
+# Whether a window is open.
+busy(windows::Windows) = @lock windows.lock !isempty(windows.open)
 
 # Close the windows that `connection` opened, such as those of a Julia process that ended.
 function TerminalServer.connection_closed(windows::Windows, connection::Connection)
@@ -142,10 +143,12 @@ function wait_until_closed(server::TerminalServer.Server{Windows}, idle::Float64
     while true
         ## Julia's own `sleep` waits on a timer of libuv, which only the main thread runs.
         TerminalServer.Reseau.IOPoll.sleep(0.2)
-        open = (@lock server.lock !isempty(server.connections)) || TerminalServer.busy(server.windows)
+        open = (@lock server.lock !isempty(server.connections)) || busy(server.windows)
         connected |= open
         (server.stopping || (connected && !open) || (!connected && time() - started >= idle)) && break
     end
+    ## The answer to `server.stop` leaves first.
+    server.stopping && TerminalServer.Reseau.IOPoll.sleep(0.2)
     stop_server(server)
     return nothing
 end

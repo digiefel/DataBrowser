@@ -163,8 +163,8 @@ end
     ## A client that gives `answer` for each picture after `delay` seconds.
     function client(delay; answer...)
         given = Dict{String,Any}(String(name) => value for (name, value) in pairs(answer))
-        return DataBrowserCore.subscribe(pictures, "pictures") do number
-            number == 0 || @async (sleep(delay); request(pictures, "pictures", "picture.give", merge(given, Dict("number" => number))))
+        return DataBrowserCore.subscribe(pictures, "pictures") do revision
+            revision == 0 || @async (sleep(delay); request(pictures, "pictures", "picture.give", merge(given, Dict("revision" => revision))))
         end
     end
     @test picture(pictures, "wave") === nothing
@@ -183,5 +183,5 @@ end
     ## A client that does not answer in time may show the view.
     client(5; shown=true)
     @test picture(pictures, "wave"; seconds=0.2) === missing
-    @test isempty(read(pictures, "pictures").table.number)
+    @test isempty(read(pictures, "pictures").text)
 end

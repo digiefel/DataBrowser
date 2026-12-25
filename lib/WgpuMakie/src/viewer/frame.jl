@@ -14,6 +14,8 @@ figure, and return them. `state` says which figure, if the core holds several. T
 """
 draw!(core::At{Core}, width::Int, height::Int, px::Float32, state::Int = 1) = draw_figure!(core, core.states[state], width, height, px)
 function draw_figure!(core::At{Core}, figure::At{Figure}, width::Int, height::Int, px::Float32)
+    open_list!(core)
+    start_animations!(core, figure)
     prepare!(core, figure, width, height, px)
     draw_groups!(core)
     finish!(core.commands)
@@ -52,9 +54,12 @@ function prepare!(core::At{Core}, figure::At{Figure}, width::Int, height::Int, p
     ## A scene outside of the picture keeps its changes until it comes into view, such as an item of a list that scrolls.
     for i in figure.order
         is_shown(core, figure.scenes[i]) || continue
+        has_moved = figure.scenes[i].changed
         figure.scenes[i].changed = false
         for k in figure.scenes[i].plots
-            figure.plots[k].changed = false
+            plot = figure.plots[k]
+            (has_moved || plot.changed) && core.nearest_of == plot.selection.bits && (core.nearest_of = NOTHING)
+            plot.changed = false
         end
     end
     return nothing
@@ -275,7 +280,7 @@ end
 function features_of(core::At{Core}, plot::At{Plot})
     kind = KINDS[plot.kind]
     roles = kind.roles
-    features = 0x00000000
+    features = Features(0)
     has_array(plot, roles.clip_planes) && (features |= CUT)
     is_picture = false
     if has_array(plot, roles.color)
@@ -297,6 +302,7 @@ function features_of(core::At{Core}, plot::At{Plot})
     end
     is_flat = kind.pieces in (EACH_POINT, EACH_SEGMENT)
     is_flat && plot.opaque && !plot.overdraw && !is_picture && !plot.see_through && (features |= HARD)
+    kind.pieces == EACH_POINT && features & (HARD | RIM | CURVES | CUT) == HARD && value_of(plot, kind, roles.shape) == 1 && (features |= SQUARE)
     plot.see_through && (features |= SEE_THROUGH)
     if value_of(plot, kind, roles.shading) > 0 && (kind.pieces == ONE_BOX || has_array(plot, roles.normal))
         features |= LIT
@@ -350,7 +356,7 @@ function update!(core::At{Core}, plot::At{Plot})
 end
 
 # The buffers of the plot in the order of the lines `@binding` in its shader. `which` is the list that says which pieces to draw.
-function resources!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, features::UInt32, which::Int = 1)
+function resources!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, features::Features, which::Int = 1)
     list = empty!(core.resources)
     push!(list, core.figure.scenes[plot.scene].uniform)
     push!(list, plot.uniform)
@@ -371,7 +377,7 @@ function buffer_of(core::At{Core}, plot::At{Plot}, name::BufferName, which::Int)
 end
 
 # The pipeline for a plot with these features and arrays. The first plot that needs it makes it.
-function pipeline_for!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, body::Constants{<:ShaderPart}, features::UInt32)
+function pipeline_for!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, body::Constants{<:ShaderPart}, features::Features)
     computes = features & COMPUTES != 0
     ## A graphics card draws every hidden layer of a plot whose colors join those behind them. If they replace those, it can skip them.
     covers = !computes && hides(core, plot)
@@ -384,7 +390,7 @@ function pipeline_for!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, body::C
         source = has_array(plot, i) ? array_of(core, plot, i).source : ONE_VALUE
         push!(sources, source)
         key = mixed(key, (source.width % UInt64) << 4 | UInt64(UInt8(source.element)))
-        is_many(source) && is_read(kind.attributes[i], features) && push!(bindings, Binding(READS_BUFFER, computes ? COMPUTING : kind.attributes[i].stages & (VERTEX | FRAGMENT)))
+        is_many(source) && is_read(kind.attributes[i], features) && push!(bindings, Binding(READS_BUFFER, stages_of(kind.attributes[i], features)))
     end
     for added in added_buffers(features)
         added.access == NO_ACCESS || push!(bindings, Binding(added.access, added.stages))
@@ -483,6 +489,7 @@ function draw_groups!(core::At{Core})
         see_through = has_plots(core, group, true)
         resolved = see_through ? NOTHING : shown_in
         if is_in_parts(core, group)
+            drop_covered!(core, group)
             render!(list, Attachment(PICTURE_COLORS, NOTHING, drawn == 1, clear); depth = PICTURE_DEPTHS, far = 1.0f0)
             draw!(core, group, HIDING_PASS)
             test_pieces!(core, group)
@@ -627,7 +634,7 @@ function together_pipeline!(core::At{Core})
     known == 0 || return known % UInt32
     id = new_id!(core)
     put!(core.pipelines, UInt64(SEE_THROUGH), Int(id))
-    text!(empty!(core.shader), TOGETHER, UInt32(0))
+    text!(empty!(core.shader), TOGETHER, Features(0))
     pipeline!(core.commands, id, core.shader, (Binding(READS_SAMPLES, FRAGMENT), Binding(READS_SAMPLES, FRAGMENT));
         targets = (Target(SCREEN_FORMAT, COVER),), topology = TRIANGLES, samples = 4)
     return id

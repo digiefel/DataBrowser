@@ -6,6 +6,7 @@ using WgpuMakie: Description, describe!, Desktop
 include("core.jl")
 
 @isdefined(DEVICE) || (const DEVICE = Desktop.device())
+include("open_viewer.jl")
 
 # A viewer that lives through the changes of a figure.
 struct TestViewer
@@ -57,6 +58,19 @@ end
         @test is_color(seen[50, 60], :cyan)
         @test all(is_color(seen[x, y], c) for (x, y, c) in ((5, 95, :red), (15, 95, :blue), (5, 85, :lime), (15, 85, :yellow)))
         @test all(is_color(seen[x, y], c) for (x, y, c) in ((45, 95, :red), (55, 95, :blue), (45, 85, :lime), (55, 85, :yellow)))
+    end
+
+    @testset "Markers that overlap show no background between them" begin
+        for heights in ((0, 1), (1, 0)), (marker, color) in ((:rect, [:red, :blue]), (:rect, [1, 2]), (:cross, [:red, :blue]))
+            fig, scene = pixels_scene()
+            places = [Point3f(50.3, 50.3, heights[1]), Point3f(50, 50, heights[2])]
+            scatter!(scene, places; color, colormap = [:red, :blue], markersize = [10, 40], marker)
+            seen = picture(fig)
+            ## Makie draws `:rect` with 0.63 of the size. The bars of the cross are a third as wide as it is.
+            inner = marker == :rect ? (39:62) : (47:54)
+            @test all(pixel -> pixel[2] <= 3, seen[inner, inner])
+            @test is_color(seen[35, 50], :white) && is_color(seen[66, 50], :white)
+        end
     end
 
     @testset "A dashed line has gaps, which move with the line" begin
@@ -296,6 +310,28 @@ end
     end
 end
 
+@testset "A zoom of a heatmap sends no cells" begin
+    count, few = 300, 60_000
+    ends = range(0, 1; length = count + 1)
+    for (cells, edges, numbers) in (("even", ends, 1), ("even, as a vector", collect(Float32, ends), 1), ("uneven", ends .^ 2, 5))
+        @testset "$cells" begin
+            fig = Figure(size = (400, 300))
+            ax = Axis(fig[1, 1])
+            plot = heatmap!(ax, edges, edges, rand(Float32, count, count))
+            viewer = TestViewer(fig)
+            ## Even cells are one rectangle, so only their values are sent.
+            sent = draw!(viewer, fig).bytes
+            @test numbers * 4 * count^2 < sent && (numbers > 1 || sent < 4 * count^2 + few)
+            limits!(ax, 0.2, 0.6, 0.1, 0.9)
+            zoomed = draw!(viewer, fig)
+            @test zoomed.bytes < few
+            @test zoomed.picture == picture(fig)
+            plot[3] = rand(Float32, count, count)
+            @test draw!(viewer, fig).bytes < 4 * count^2 + few
+        end
+    end
+end
+
 # The picture of a moment between two figures, for a function that gives it for each moment.
 function transition(first, second; px = 1)
     picture = Desktop.Picture(DEVICE, (px .* size(first.scene))...)
@@ -420,6 +456,24 @@ WgpuMakie.part_change(plot::Union{Lines, LineSegments, Scatter, Makie.Text}) = g
         start, half, stop = right_line.((0, 0.5, 1))
         @test start < stop - 100
         @test half ≈ (start + stop) / 2 atol = 2
+    end
+
+    @testset "What disappears from an axis that turns around stays where it was" begin
+        figures = map((true, false)) do is_first
+            fig = Figure(size = (300, 200), figure_padding = 30)
+            ax = Axis(fig[1, 1]; limits = is_first ? (-180, 180, 0, 1) : (0, 2, 0, 1), xreversed = is_first, xticks = is_first ? [90] : [1.5], xgridcolor = :red, xgridwidth = 5)
+            hideydecorations!(ax)
+            hidexdecorations!(ax; grid = false)
+            hidespines!(ax)
+            is_first && scatter!(ax, 90, 0.5; marker = :rect, markersize = 20, color = :blue)
+            fig
+        end
+        at = transition(figures...)
+        ## Halfway to white, both colors have most of their red or blue left.
+        is_like((red, _, blue), color) = color === :blue ? blue > 230 && red < 180 : red > 230 && blue < 180
+        center(moment, color) = (places = findall(pixel -> is_like(pixel, color), at(moment)); sum(i -> i[1], places) / length(places))
+        @test center(0.4, :blue) ≈ center(0, :blue) atol = 1
+        @test center(0.1, :red) ≈ center(0, :red) atol = 1
     end
 
     @testset "An entry of a legend stays the same entry when another one comes before it" begin
@@ -606,50 +660,6 @@ difference(a, b) = sum(maximum(abs.(Int.(x) .- Int.(y))) for (x, y) in zip(a, b)
     end
 end
 
-# A viewer whose core is in this Julia session, so that a test can look into it. The library only runs its commands.
-struct OpenViewer
-    description::Description
-    core::ViewerCore.Viewer
-    figure::Desktop.Figure
-    picture::Desktop.Picture
-end
-# `fewest` is the number of pieces from which on a plot is drawn in parts.
-function OpenViewer(fig, fewest)
-    picture = Desktop.Picture(DEVICE, size(fig.scene)...)
-    viewer = OpenViewer(Description(), ViewerCore.Viewer(), Desktop.Figure(DEVICE, picture), picture)
-    ViewerCore.set_fewest_pieces!(viewer.core, fewest)
-    return viewer
-end
-function draw!(viewer::OpenViewer, fig)
-    (; description, core, figure, picture) = viewer
-    Desktop.run!(figure, picture, ViewerCore.read!(core, copy(describe!(description, fig))).words, description.new_arrays)
-    Desktop.run!(figure, picture, ViewerCore.draw!(core, picture.width, picture.height, 1.0f0).words)
-    return Desktop.pixels(picture)
-end
-
-# How many pieces the graphics card drew of each plot that leaves out some: the visible ones, and those that were missing. The card has
-# these numbers in a buffer, so a shader shows each of the ten numbers as the color of a pixel.
-function count_drawn(viewer::OpenViewer)
-    id, shown = 0x00ffff00, Desktop.Picture(DEVICE, 10, 1)
-    list = ViewerCore.Commands()
-    ViewerCore.pipeline!(list, id, """
-        @group(0) @binding(0) var<storage, read> numbers: array<u32>;
-        @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(vec2u(i & 1, i >> 1)) * 2 - 1, 0, 1); }
-        @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f { return unpack4x8unorm(numbers[u32(at.x)]); }
-        """, (ViewerCore.Binding(ViewerCore.READS_BUFFER, ViewerCore.FRAGMENT),); targets = (ViewerCore.Target(ViewerCore.SCREEN_FORMAT, ViewerCore.REPLACE),))
-    Desktop.run!(viewer.figure, shown, list.words)
-    return map(filter(plot -> plot.exists && plot.selection.count > 0, collect(ViewerCore.core_of(viewer.core).states[1].plots))) do plot
-        list = ViewerCore.Commands()
-        ViewerCore.group!(list, id, id, plot.selection.draws)
-        ViewerCore.render!(list, ViewerCore.Attachment(ViewerCore.SCREEN; clear = (0.0f0, 0.0f0, 0.0f0, 0.0f0)))
-        ViewerCore.draw!(list, id, id, 4)
-        ViewerCore.finish!(list)
-        Desktop.run!(viewer.figure, shown, list.words)
-        numbers = reinterpret(UInt32, vec(Desktop.pixels(shown)))
-        return Int.((numbers[2], numbers[7]))
-    end
-end
-
 @testset "A large plot looks the same without the pieces that are hidden" begin
     count = 2000
     ## Always the same numbers, because two pieces with the same depth at one place may give a pixel another color.
@@ -695,11 +705,15 @@ end
     end
 
     ## The graphics card allows more on the desktop, so a plot with too many would fail only in a browser.
-    @testset "the test for hidden pieces reads no more than the 8 arrays that a browser allows" begin
-        own = sum(buffer -> buffer.access != ViewerCore.NO_ACCESS, ViewerCore.added_buffers(ViewerCore.TESTS))
-        for kind in ViewerCore.KINDS
+    @testset "the computations for large plots use no more than the 8 arrays that a browser allows" begin
+        for step in (ViewerCore.TESTS, ViewerCore.TESTS | ViewerCore.FINDS, ViewerCore.TESTS | ViewerCore.SORTS), kind in ViewerCore.KINDS
+            ## Only markers have the last two.
+            step == ViewerCore.TESTS || kind.pieces == ViewerCore.EACH_POINT || continue
+            own = sum(buffer -> buffer.access != ViewerCore.NO_ACCESS, ViewerCore.added_buffers(step))
             attributes = kind.attributes
-            @test own + sum(i -> ViewerCore.is_read(attributes[i], ViewerCore.TESTS), 1:length(attributes)) <= 8
+            ## `FINDS` runs only if all markers have the same size and rotation.
+            shared = step & ViewerCore.FINDS != 0 ? (kind.roles.size, kind.roles.rotation) : ()
+            @test own + sum(i -> !(i in shared) && ViewerCore.is_read(attributes[i], step), 1:length(attributes)) <= 8
         end
     end
 
@@ -716,6 +730,91 @@ end
         viewer = OpenViewer(fig, count)
         draw!(viewer, fig)
         @test isempty(count_drawn(viewer))
+    end
+end
+
+@testset "Many markers look the same with only the nearest one at each place" begin
+    count = 300_000
+    wave = [Point2f(x, sin(20x) + 0.2 * sinpi(2 * mod(i * 0.618034, 1))) for (i, x) in enumerate(range(0, 1; length = count))]
+    ball = [Point3f((sqrt(1 - z^2) .* sincos(2.399963 * i))..., z) for (i, z) in enumerate(range(-1, 1; length = count))]
+    shades = range(0, 1; length = count)
+    plane(options) = (fig = Figure(size = (300, 200)); ax = Axis(fig[1, 1]); scatter!(ax, wave; options...); (fig, k -> limits!(ax, 0.01k, 1 - 0.02k, -1.5, 1.5)))
+    space(options) = (fig = Figure(size = (300, 200)); ax = LScene(fig[1, 1]; show_axis = false); scatter!(ax, ball; options...); (fig, k -> Makie.rotate_cam!(ax.scene, 0.0, 0.1, 0.0)))
+    @testset "$name" for (name, (fig, move!)) in (
+            "sorted by x" => plane((; color = shades, markersize = 8)), "squares of one color" => plane((; marker = Rect, markersize = 12)),
+            "on a ball" => space((; markersize = 8)),
+        )
+        one, other = OpenViewer(fig, typemax(Int)), OpenViewer(fig, 0)
+        for k in 0:2
+            k > 0 && move!(k)
+            seen, expected = draw!(other, fig), draw!(one, fig)
+            ## A marker that is left out sticks out by at most half a pixel to each side.
+            differ = Base.count(((a, b),) -> maximum(abs.(Int.(a) .- Int.(b))) > 130, zip(seen, expected))
+            @test differ < 0.001 * length(seen)
+            visible, missing = first(count_drawn(other))
+            @test 0 < visible < 4 * length(seen) && visible < 0.7count && missing < 0.7count
+        end
+    end
+    ## Many tiny markers in one pixel cover more of it together than one of them does.
+    @testset "$name keep all that are visible" for (name, options) in (
+            "markers of several sizes" => (; markersize = 4 .+ 4 .* shades), "turned markers" => (; marker = Rect, rotation = collect(3 .* shades)),
+            "tiny markers" => (; markersize = 1), "tiny squares" => (; marker = Rect, markersize = 0.5),
+            "markers with a stroke" => (; strokewidth = 1, markersize = 12),
+        )
+        fig, _ = plane((; color = shades, options...))
+        @test draw!(OpenViewer(fig, 0), fig) == draw!(OpenViewer(fig, typemax(Int)), fig)
+    end
+    @testset "mixed colors stay so: $name" for (name, colors) in ("in turn" => repeat([:red, :blue], count ÷ 2), "a rare one" => [i % 50 == 0 ? :red : :gray for i in 1:count])
+        fig, _ = plane((; color = colors, markersize = 9))
+        @test draw!(OpenViewer(fig, 0), fig) == draw!(OpenViewer(fig, typemax(Int)), fig)
+    end
+    ## The viewer searches for the nearest markers again only if the plot or its camera changed.
+    @testset "a picture after each change is that of a new viewer" begin
+        fig = Figure(size = (300, 200))
+        ax = Axis(fig[1, 1])
+        plot = scatter!(ax, wave; markersize = 8, color = fill(0.0f0, count), colorrange = (0, count))
+        other = scatter!(ax, [Point2f(0.5, 0)]; markersize = 60, color = :red)
+        viewer = OpenViewer(fig, 0)
+        settled(viewer) = (draw!(viewer, fig); draw!(viewer, fig))
+        changes = [
+            "nothing" => () -> nothing, "another plot moves" => () -> (other[1] = [Point2f(0.2, 0.3)]), "a zoom" => () -> limits!(ax, 0.1, 0.9, -1, 1),
+            "new points" => () -> (plot[1] = reverse(wave) ./ 2), "tiny markers" => () -> (plot.markersize = 2), "large markers" => () -> (plot.markersize = 12),
+            "mixed colors" => () -> (plot.color = repeat(Float32[0, count], count ÷ 2)), "a second large plot" => () -> scatter!(ax, wave ./ 3; markersize = 9),
+            "another zoom" => () -> limits!(ax, 0.2, 0.8, -1, 1),
+        ]
+        @testset "$name" for (name, change!) in changes
+            change!()
+            first_picture = draw!(viewer, fig)
+            @test first_picture == draw!(viewer, fig) == settled(OpenViewer(fig, 0))
+        end
+        ## The size of a 5K screen needs more memory for the nearest markers than some graphics cards allow.
+        @testset "a figure of $width x $height" for (width, height) in ((400, 260), (300, 200), (5120, 2880), (320, 200))
+            resize!(fig, width, height)
+            viewer = OpenViewer(viewer.description, viewer.core, viewer.figure, Desktop.Picture(DEVICE, width, height))
+            first_picture, expected = draw!(viewer, fig), OpenViewer(fig, 0)
+            @test first_picture == draw!(viewer, fig) == settled(expected)
+            Desktop.close(expected.figure)
+        end
+    end
+    ## The nearest markers need more memory the larger the picture is, and some graphics cards allow only 128 MB in a buffer.
+    @testset "a picture for a 5K screen" begin
+        fig = Figure(size = (5120, 2880))
+        scatter!(Axis(fig[1, 1]), wave; markersize = 20)
+        viewer = OpenViewer(fig, 0)
+        draw!(viewer, fig)
+        picture = draw!(viewer, fig)
+        Desktop.close(viewer.figure)
+        @test sum(picture .!= picture[1:1]) > 100_000
+        core = ViewerCore.core_of(viewer.core)
+        @test only(plot for plot in core.states[1].plots if plot.exists && plot.selection.count > 0).keeps_nearest == (ViewerCore.farthest_bytes(core, true) <= 2^27)
+    end
+
+    @testset "a marker without a color leaves the one under it" begin
+        fig = Figure(size = (300, 200))
+        ax = Axis(fig[1, 1])
+        scatter!(ax, [wave; wave]; color = [shades; fill(NaN, count)], markersize = 8)
+        seen, expected = draw!(OpenViewer(fig, 0), fig), draw!(OpenViewer(fig, typemax(Int)), fig)
+        @test Base.count(((a, b),) -> maximum(abs.(Int.(a) .- Int.(b))) > 130, zip(seen, expected)) < 0.001 * length(seen)
     end
 end
 
