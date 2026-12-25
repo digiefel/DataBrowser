@@ -279,17 +279,19 @@ end
     end
 end
 
-@testitem "a value too large for a DuckDB store does not stop the later ones from being saved" setup=[StorageTests] begin
+@testitem "a DuckDB store saves and reads more data than fits in its memory" setup=[StorageTests] begin
     mktempdir() do dir
         path, limit = joinpath(dir, "values.duckdb"), DataBrowserCache.CACHE_MEMORY_LIMIT_MIB[]
         set_cache_memory_limit!(64)
         try
+            array(n) = TextItem("array", fill(n, 100, 100, 1000), Dict{Symbol,Any}())
+            series(n) = TextItem("series", (values=fill(n, 1_000_000), note="a"), Dict{Symbol,Any}())
+            items = [array(1.0); series.(2.0:9.0)]
             store = DuckDBStore(path)
-            write(store, 1, TextItem("large", zeros(100, 100, 1000), Dict{Symbol,Any}()))
-            write(store, 2, TextItem("small", zeros(2, 2, 2), Dict{Symbol,Any}()))
+            foreach(n -> write(store, n, items[n]), eachindex(items))
             close(store)
             store = DuckDBStore(path)
-            @test isnothing.(read(store, TextItem, [1, 2])) == [true, false]
+            @test [item.text for item in read(store, TextItem, eachindex(items))] == [item.text for item in items]
             close(store)
         finally
             set_cache_memory_limit!(limit)
@@ -325,7 +327,7 @@ end
         DuckDB = DataBrowserCache.DuckDB
         database = DuckDB.DB(path)
         count(table) = only(DuckDB.DBInterface.execute(database, "SELECT count(*) AS n FROM $table")).n
-        @test [count(table) for table in ("item_data", "stored_item_types", "stored_item_metadata", "stored_values")] == [2, 2, 2, 0]
+        @test [count(table) for table in ("item_data", "stored_item_types", "stored_item_metadata")] == [2, 2, 2]
         @test count("payload_0") == 2
         DuckDB.DBInterface.close!(database)
     end

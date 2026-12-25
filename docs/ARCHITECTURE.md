@@ -809,14 +809,8 @@ chain of computations whose functions change what they take and what they return
   that tasks fill and empty without locks, and a deletion travels as a `Deleted` value, so
   that one task applies writes and deletions in their order. Meanwhile `pending`, a map without
   locks, gives `read` the value or the deletion that waits. A `prepare!` task drains that
-  ring: for an `AbstractDataItem` that `reconstruct(T, id, data, metadata)` can rebuild, it puts
-  metadata into `WideRowStore` (`stored_item_metadata`, with one typed DuckDB column
-  `name::JuliaType` per metadata name and Julia type via `StructUtils.lower` / `make`), puts
-  `StoredShell` (`id` and serialized type) into `stored_item_types`, and puts `data(item)` either
-  into `TabularFamilyStore` (columnar `payload_<id>` tables for DuckDB-compatible Tables.jl tables)
-  or into `stored_values` as a `Serialization` blob alongside the item's `id`; non-reconstructible
-  items (such as `SourceGroup`, keeping their `id`) and non-item values (with `id` set to
-  `missing`) go whole into `stored_values`. One `Writer` task per DuckDB file flushes queued table
+  ring, and saves the metadata of each item and its data in the tables of the file, or the whole
+  value when it is not an item. Data larger than the memory of DuckDB is saved and read too. One `Writer` task per DuckDB file flushes queued table
   mutations when one of its `WriteLimits` is reached: `store_write_interval` since the last write,
   `store_write_item_limit` items waiting in one queue, or `store_write_memory_limit`
   bytes waiting in one queue, three settings of the project config. Each queue is checked on

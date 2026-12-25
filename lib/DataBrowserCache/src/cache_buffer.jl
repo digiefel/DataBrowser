@@ -919,7 +919,6 @@ function edit!(store::WideRowStore{K}, given::AbstractVector{<:Pair{K}}; fresh=(
         found, done = @atomicreplace store.columns found => new
         done && break
     end
-    foreach(((_, row),) -> _check_row_size(row.bytes), rows)
     for (_, row) in rows, ((name, T), saved) in zip(row.types, row.values)
         _fixed_shape(T) || column_sql(store, name, T) == _saved_sql(saved, T) || throw(ArgumentError(
             "the metadata :$name cannot be saved: a $T whose parts have other types than those of the first $T under that name"))
@@ -1503,15 +1502,6 @@ function _full(store::AbstractDatabaseStore)::Bool
     return (@atomic queue.count) >= limits.items || (@atomic queue.weight) >= limits.bytes
 end
 
-# Throw an error if DuckDB cannot write a row of this many bytes. It allocates the memory of one cell
-# at once, and rounds it up to a power of two, so half of its memory limit is the most that fits.
-# TODO: save larger data in several rows, as a table is.
-function _check_row_size(bytes::Int)::Nothing
-    limit = CACHE_MEMORY_LIMIT_MIB[] ÷ 2
-    bytes <= limit * 2^20 || error("it takes $(bytes ÷ 2^20) MiB, and a `DuckDBStore` saves at most $limit MiB in one row")
-    return nothing
-end
-
 # Wait while a queue of the stores of `writer` is full, and return whether each has room. A task waits
 # only while a queue is full, which is also when a write is due: otherwise the task and the writer
 # would wait for each other. While writes fail, a task does not wait, as the disk may stay full for long.
@@ -1728,8 +1718,8 @@ function write_batch!(writer::Writer)::Bool
     ## The tasks that wait for room find it.
     wake!(writer.wakeup)
     for (store, taken) in batches
-        ## TODO: a batch that DuckDB can never write holds up the later ones until the file closes.
-        ## `_check_row_size` refuses the values that are known to do so.
+        ## TODO: a batch that DuckDB can never write, as one with a metadata value of more than half its
+        ## memory limit, holds up the later ones until the file closes.
         while true
             closing = @atomic writer.closing
             try
