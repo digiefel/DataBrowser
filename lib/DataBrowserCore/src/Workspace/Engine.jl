@@ -718,7 +718,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     dispatch || foreach(remake -> notify(remake.turn), values(workspace.remaking))
     if dispatch
         busy |= revoke!(workspace)
-        held = @atomic workspace.items.held
+        waits = held(workspace.items)
         for worker in workspace.workers
             given = false
             ## A worker whose job waits for other results gets no other job.
@@ -727,7 +727,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
             ## while the ones before them do not, and the others steal the jobs that wait.
             drained = isempty(worker.jobs)
             while worker.out < DEPTH
-                job = next_job!(workspace, reports, held ? INTERACTIVE : worker.lowest)
+                job = next_job!(workspace, reports, waits ? INTERACTIVE : worker.lowest)
                 job === NO_JOB && break
                 ## The slot that the job takes waits before the worker can see the job.
                 ring = worker.jobs
@@ -815,7 +815,7 @@ function revoke!(workspace::Workspace)::Bool
 end
 
 # Take back the jobs that wait in the queue of `worker`: all of them, or those of a priority lower
-# than `INTERACTIVE`. Return whether it took any.
+# than `INTERACTIVE`. Return whether it took any: `sort_prepared!` then puts them in order.
 function take_back!(workspace::Workspace, worker::Worker; all::Bool=true)::Bool
     revoked = false
     filter!(worker.sent) do (position, job)
@@ -827,7 +827,6 @@ function take_back!(workspace::Workspace, worker::Worker; all::Bool=true)::Bool
         revoked = true
         return false
     end
-    revoked && sort_prepared!(workspace)
     return revoked
 end
 
@@ -891,7 +890,7 @@ to the others. The bookkeeper runs it.
 """
 function waiting!(workspace::Workspace, worker::Worker, change::Int)::Nothing
     @atomic worker.waiting += change
-    change > 0 && take_back!(workspace, worker)
+    change > 0 && take_back!(workspace, worker) && sort_prepared!(workspace)
     return nothing
 end
 

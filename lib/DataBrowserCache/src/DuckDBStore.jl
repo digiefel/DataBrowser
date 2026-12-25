@@ -533,7 +533,7 @@ end
 function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
     waiting(store.queue, key, value) || return nothing
     stored = stored_key(typeof(value), key)
-    if !_has_room(store.writer)
+    if !_wait_for_room(store.writer)
         ## Writes fail, as on a full disk, and the values that wait fill the memory they may take: this
         ## one counts as missing, so the workspace computes it again when it needs it.
         delete!(store, stored)
@@ -875,11 +875,12 @@ function Base.close(store::DuckDBStore)
     close(store.queue)
     close!(store.writer)
     live = @atomic store.live
-    istaskfailed(store.writer.task) || live === nothing || _prune!(store, live)
     ## When the last write failed, the file stays as it is.
+    failed = @atomic store.writer.failed
+    failed || live === nothing || _prune!(store, live)
     ## TODO(perf): checkpoint while the workspace runs. This one moves everything written since
     ## the opening into the file, so closing after a scan grows with its items (0.5 s at 40,000).
-    istaskfailed(store.writer.task) || _run(store.serialized, "CHECKPOINT")
+    failed || _run(store.serialized, "CHECKPOINT")
     DBInterface.close!(store.serialized)
     DBInterface.close!(store.database)
     return nothing
