@@ -69,6 +69,7 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
         soon(() -> isfile(file) || occursin("ERROR", screen(user, "outer")); timeout=120)
         isfile(file) || error("Julia did not share its REPL:\n" * screen(user, "outer"))
         address, agents, other_agents = readlines(file)
+        agents, other_agents = replace.((agents, other_agents), "ws:" => "http:")
         app = Page(address)
 
         @testset "the REPL where Julia started" begin
@@ -200,7 +201,7 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
             ## Every workspace that is open in this process has the same REPLs, and they stay when one closes.
             other(code) = String(HTTP.post("$other_agents/repl/agent"; body=code).body)
             @test other("shared + 1") == "43\n"
-            enter(user, "outer", "close(OTHER_REPLS)")
+            enter(user, "outer", "close(OTHER_SERVER)")
             sleep(1)
             @test run_code("shared + 2") == "44\n"
             ## No web page and no program without the token can run code.

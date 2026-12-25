@@ -496,8 +496,8 @@ the workspace. After Ctrl+D, the status of the terminal is `exited`. The request
 | `repl.start` | `repl/x` | starts the REPL `x`, with the size `rows` and `columns`; a REPL that runs stays as it is |
 | `repl.stop` | `repl/x` | stops the REPL at its next prompt, and stops its terminal |
 
-An agent runs code in the REPLs over plain HTTP, at an address of its own that the shells of DataBrowserLive hold in the
-variable `DATABROWSER_URL`. A read of that address gives its guide.
+An agent runs code in the REPLs over plain HTTP, at the address of the WebSocket with `http` in place of `ws`. The shells of
+DataBrowserLive hold it in the variable `DATABROWSER_URL`. A read of that address gives the guide for agents.
 
 The key Ctrl+C stops the evaluation when it next waits, as in `sleep`, or prints. The REPL of the
 terminal where Julia started is the terminal `terminal/main` of [Terminals](#Terminals).

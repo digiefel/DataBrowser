@@ -229,24 +229,23 @@ end
     RuntimeServer
 
 The server that `serve` returns. `address(server)` gives the address of its WebSocket, and `close`
-ends it, with its connections, its REPLs and its plot windows.
+ends it, with its connections and its plot windows. The last server that closes also stops the REPLs.
 """
 struct RuntimeServer
-    websocket::HTTP.WebSockets.Server
+    http::HTTP.Server
     token::String
-    repls::REPLs
     windows::Any
-    agents::AgentServer
 end
 
 """
     address(server::RuntimeServer) -> String
 
 The address of the WebSocket of `server`, such as `ws://127.0.0.1:40123/<token>`, where the token
-is the random text that `serve` made. A client must connect to the whole address.
+is the random text that `serve` made. A client must connect to the whole address. An agent uses the same address with `http`
+in place of `ws` (`AgentInterface.jl`).
 """
 address(server::RuntimeServer)::String =
-    "ws://" * HTTP.WebSockets.server_addr(server.websocket) * "/" * server.token
+    "ws://" * HTTP.server_addr(server.http) * "/" * server.token
 
 Base.show(io::IO, server::RuntimeServer) = print(io, "RuntimeServer(", repr(address(server)), ")")
 
@@ -259,10 +258,10 @@ const OPEN_LOCK = ReentrantLock()
 const CLOSE_AT_EXIT = Threads.Atomic{Bool}(false)
 
 function Base.close(server::RuntimeServer)
-    @lock OPEN_LOCK delete!(OPEN_SERVERS, server)
-    close(server.websocket)
-    close(server.agents)
-    close(server.repls)
+    none_open = @lock OPEN_LOCK (delete!(OPEN_SERVERS, server); isempty(OPEN_SERVERS))
+    HTTP.forceclose(server.http)
+    ## The workspaces of this process share its REPLs, as every REPL evaluates in the same `Main`.
+    none_open && stop_repls()
     close(server.windows)
     return nothing
 end
@@ -296,16 +295,21 @@ function serve(workspace; port::Integer=0)::RuntimeServer
     windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs(terminal_outputs(workspace))
     token = new_token()
-    check(request, origin) = allowed(request.target, something(origin, ""), token)
-    websocket = HTTP.WebSockets.listen!("127.0.0.1", port; check_origin=check) do socket
-        ## The interactive thread is the one that answers. A task of another thread wakes that
-        ## thread for each message, which takes 0.05 to 0.1 ms: ten times the round trip of a
-        ## small message.
-        ## TODO: a read that takes long, such as a sorted table of a million rows, holds the
-        ## interactive thread; give such a read to another thread.
-        wait(errormonitor(Threads.@spawn :interactive answer(workspace, repls, windows, socket)))
+    agent = HTTP.streamhandler(request -> serve_agent(workspace, repls, token, request))
+    http = HTTP.listen!("127.0.0.1", port) do stream
+        ## A client opens a WebSocket, and an agent sends plain HTTP. Any other request gets the refusal of the agents.
+        asked = stream.message
+        (HTTP.WebSockets.isupgrade(asked) && allowed(asked.target, HTTP.header(asked, "Origin", ""), token)) || return agent(stream)
+        HTTP.WebSockets.upgrade(stream; check_origin=Returns(true)) do socket
+            ## The interactive thread is the one that answers. A task of another thread wakes that
+            ## thread for each message, which takes 0.05 to 0.1 ms: ten times the round trip of a
+            ## small message.
+            ## TODO: a read that takes long, such as a sorted table of a million rows, holds the
+            ## interactive thread; give such a read to another thread.
+            wait(errormonitor(Threads.@spawn :interactive answer(workspace, repls, windows, socket)))
+        end
     end
-    server = RuntimeServer(websocket, token, repls, windows, serve_agents(workspace, repls))
+    server = RuntimeServer(http, token, windows)
     @lock OPEN_LOCK push!(OPEN_SERVERS, server)
     Threads.atomic_xchg!(CLOSE_AT_EXIT, true) || atexit(close_all)
     return server
