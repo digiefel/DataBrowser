@@ -618,8 +618,10 @@ function _save_data!(store::DuckDBStore, stored::StoredKey, ::PartsLayout, parts
     edit!(store.part_rows, [key => row for (key, row) in zip(part_keys, parts)]; fresh=Set(part_keys))
 end
 
-_save_data!(store::DuckDBStore, stored::StoredKey, ::SerializedLayout, bytes::Vector{UInt8}, id) =
+function _save_data!(store::DuckDBStore, stored::StoredKey, ::SerializedLayout, bytes::Vector{UInt8}, id)
+    _check_row_size(length(bytes))
     append!(store.serialized_rows, stored, SerializedRow((stored..., id, bytes)))
+end
 
 # Delete the rows that hold the value under `stored` in `layout`.
 _delete_data!(::DuckDBStore, ::StoredKey, ::Nothing) = nothing

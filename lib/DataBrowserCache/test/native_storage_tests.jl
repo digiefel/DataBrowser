@@ -279,6 +279,24 @@ end
     end
 end
 
+@testitem "a value too large for a DuckDB store does not stop the later ones from being saved" setup=[StorageTests] begin
+    mktempdir() do dir
+        path, limit = joinpath(dir, "values.duckdb"), DataBrowserCache.CACHE_MEMORY_LIMIT_MIB[]
+        set_cache_memory_limit!(64)
+        try
+            store = DuckDBStore(path)
+            write(store, 1, TextItem("large", zeros(100, 100, 1000), Dict{Symbol,Any}()))
+            write(store, 2, TextItem("small", zeros(2, 2, 2), Dict{Symbol,Any}()))
+            close(store)
+            store = DuckDBStore(path)
+            @test isnothing.(read(store, TextItem, [1, 2])) == [true, false]
+            close(store)
+        finally
+            set_cache_memory_limit!(limit)
+        end
+    end
+end
+
 @testitem "a reopened DuckDB store replaces, deletes and prunes values that it did not read" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
