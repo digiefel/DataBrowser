@@ -329,4 +329,9 @@ end
     @test area.scrolled == 0
 end
 
+@testset "The letters saved when Grafico was compiled are right" begin
+    drawn = EditorPanel.draw_letters((EditorPanel.TEXT_FONT, EditorPanel.CODE_FONT), [' ':'~'; '…'; '×'; 'ƒ'])
+    @test drawn == EditorPanel.DRAWN_LETTERS
+end
+
 end

@@ -367,13 +367,13 @@ end
     steal!(workspace, worker) -> Job
 
 Take a job that waits in the queue of another worker, the one that waited longest, or `NO_JOB`. When it
-finds one, it wakes another worker that sleeps, which looks for the next. The first worker of two or
-more, which runs only what a person asks for, steals nothing; and a worker whose queue of jobs given
+finds one, it wakes another worker that sleeps, which looks for the next. The first worker,
+which runs only what a person asks for, steals nothing; and a worker whose queue of jobs given
 back is half full steals nothing either, until the bookkeeper empties it.
 """
 function steal!(workspace::Workspace, worker::Worker)::Job
     workers = workspace.workers
-    worker.lowest == INTERACTIVE && length(workers) > 1 && return NO_JOB
+    worker.lowest == INTERACTIVE && return NO_JOB
     done = worker.done
     (@atomic :monotonic done.head.value) - (@atomic :acquire done.tail.value) > (done.mask + 1) ÷ 2 && return NO_JOB
     job = NO_JOB
@@ -399,7 +399,7 @@ end
 # Wake one worker that sleeps and may steal.
 function wake_thief!(workspace::Workspace)::Nothing
     for worker in workspace.workers
-        worker.lowest == INTERACTIVE && length(workspace.workers) > 1 && continue
+        worker.lowest == INTERACTIVE && continue
         (@atomic :monotonic worker.sleeping) || continue
         wake!(worker)
         return nothing
@@ -631,8 +631,11 @@ function bookkeep!(workspace::Workspace)::Nothing
             Threads.atomic_fence()
             if all(worker -> isempty(worker.done), workspace.workers) && isempty(workspace.inbox) && !(@atomic workspace.stopping)
                 release_memory!(workspace)
-                ## Items that changed are published after `PUBLISH_INTERVAL`.
-                delay = !isempty(workspace.changed) ? PUBLISH_INTERVAL : 0.0
+                ## Items that changed are published after `PUBLISH_INTERVAL`, and a failed write of
+                ## the catalog is tried again after `WRITE_INTERVAL`.
+                file = workspace.catalog_file
+                delay = !isempty(workspace.changed) ? PUBLISH_INTERVAL :
+                    file !== nothing && (@atomic file.failed) ? WRITE_INTERVAL : 0.0
                 timer = delay > 0 ? Timer(_ -> notify(workspace.wake), delay) : nothing
                 wait(workspace.wake)
                 timer === nothing || close(timer)
@@ -1445,6 +1448,9 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
         else
             catalog.lost[c] = done.lost
             settle!(workspace, c, false)
+            ## Its values may still wait to be described again, so the next pass that decides it has
+            ## to compare its revisions (see `reuse_if_unchanged!`).
+            catalog.changed[c] = true
         end
         return nothing
     end
@@ -1486,10 +1492,14 @@ function apply_done!(workspace::Workspace, worker::Worker, done::Done, reports::
             any(opened -> opened.source === reported.source && opened.gives_again, workspace.sources)
         forget!(workspace, reported.type, reported.at)
     end
+    change = failed(done) || !(job.kind == DESCRIBE || done.same)
     if again
+        ## The next run may find that nothing changed since this job, so the readers learn now that
+        ## the result changed. They still wait for that run.
+        change && foreach(e -> mark_stale!(workspace, catalog.edge_reader[e]), collect(reader_edges(catalog, c)))
         run_again!(workspace, c)
     else
-        settle!(workspace, c, failed(done) || !(job.kind == DESCRIBE || done.same))
+        settle!(workspace, c, change)
     end
     ## The worker keeps no value of its last job.
     empty!(outs)

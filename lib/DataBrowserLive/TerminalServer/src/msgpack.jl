@@ -29,7 +29,6 @@ Value(x::Vector{String}) = Value(Value[Value(item) for item in x])
 map_value(fields::Vector{Pair{String,Value}}) = Value(:map, 0, 0.0, UInt8[], Value[last(field) for field in fields], String[first(field) for field in fields])
 map_value(fields::Pair{String,Value}...) = map_value(Pair{String,Value}[fields...])
 
-isnil(value::Value) = value.kind === :nil
 text(value::Value)::String = value.kind === :text ? String(copy(value.bytes)) : ""
 integer(value::Value, default::Int)::Int = value.kind === :int ? Int(value.number) : value.kind === :float ? round(Int, value.float) : default
 

@@ -311,12 +311,19 @@ DataBrowserAPI.eager(::StreamProject, ::EngineItem) = true
 
 # A stream whose source items have ids of their own, and which reports them when the test calls
 # `STREAM_REPORT[]`, such as a new source item in place of a lost one. A test empties `STREAM_REPORT`
-# before it opens a workspace, and `watched_stream` waits until the stream started watching.
+# before it opens a workspace, and `watched_stream` waits until the stream started watching. The
+# stream watches until the workspace closes when `watches` is true, as a folder does, or stops
+# watching at once.
 struct NamedStreamItem <: AbstractDataSourceItem
     name::String
 end
-struct NamedStream <: AbstractDataSource end
-struct NamedStreamProject <: AbstractProject end
+struct NamedStream <: AbstractDataSource
+    watches::Bool
+end
+struct NamedStreamProject <: AbstractProject
+    watches::Bool
+end
+NamedStreamProject() = NamedStreamProject(false)
 const STREAM_REPORT = Ref{Any}(nothing)
 const STREAM_WATCHED = Threads.Condition()
 watched_stream() = @lock STREAM_WATCHED (while STREAM_REPORT[] === nothing; wait(STREAM_WATCHED); end)
@@ -325,11 +332,27 @@ DataBrowserAPI.label(::NamedStream) = "named stream"
 DataBrowserAPI.id(s::NamedStreamItem) = s.name
 DataBrowserAPI.label(s::NamedStreamItem) = s.name
 DataBrowserAPI.fingerprint(s::NamedStreamItem) = s.name
-DataBrowserAPI.sources(::NamedStreamProject) = [NamedStream()]
-DataBrowserAPI.watch_source(::NamedStream, on_change; cancel_token) = @lock STREAM_WATCHED (STREAM_REPORT[] = on_change; notify(STREAM_WATCHED); nothing)
+DataBrowserAPI.sources(p::NamedStreamProject) = [NamedStream(p.watches)]
+function DataBrowserAPI.watch_source(s::NamedStream, on_change; cancel_token)
+    @lock STREAM_WATCHED (STREAM_REPORT[] = on_change; notify(STREAM_WATCHED))
+    while s.watches && !W.is_cancellation_requested(cancel_token)
+        sleep(0.02)
+    end
+end
 DataBrowserAPI.read(::NamedStreamProject, ::NamedStream, s::NamedStreamItem) = EngineItem("$(s.name)/read", (x=[1],), Dict())
 DataBrowserAPI.process(::NamedStreamProject, i::EngineItem{:read}) = EngineItem{:processed}(replace(i.key, "read" => "processed"), (x=i.data.x .* 2,), Dict())
 DataBrowserAPI.eager(::NamedStreamProject, ::EngineItem) = true
+
+# A project whose items, one for each source item of the stream, have the name of their source item
+# as metadata. Its values stay in memory, so a later session can't describe them again without the
+# source item.
+struct DescribedStreamProject <: AbstractProject
+    watches::Bool
+end
+DataBrowserAPI.project_name(::DescribedStreamProject) = "described stream"
+DataBrowserAPI.sources(p::DescribedStreamProject) = [NamedStream(p.watches)]
+DataBrowserAPI.storage(::DescribedStreamProject, ::Type{<:EngineItem}, _) = MemoryCache()
+DataBrowserAPI.read(::DescribedStreamProject, ::NamedStream, s::NamedStreamItem) = EngineItem(s.name, (x=[1],), Dict(:name => s.name))
 
 # Two sources that the test makes report source items, each with its function in `PAIR_REPORT`.
 # `watched_pair` waits until both started watching.
@@ -352,6 +375,35 @@ function DataBrowserAPI.watch_source(s::PairSource, on_change; cancel_token)
     end
 end
 DataBrowserAPI.read(::PairProject, s::PairSource, x::NamedStreamItem) = EngineItem("$(x.name)/read", (source=s.name,), Dict())
+
+# A project whose sources a test chooses at each opening, each with the names of its source items, as
+# when the user edits the folders in `sources` between two sessions.
+struct FixedSource <: AbstractDataSource
+    name::String
+    items::Vector{String}
+end
+struct ChosenSourcesProject <: AbstractProject
+    sources::Vector{FixedSource}
+end
+DataBrowserAPI.id(s::FixedSource) = s.name
+DataBrowserAPI.label(s::FixedSource) = s.name
+DataBrowserAPI.watch_source(s::FixedSource, on_change; cancel_token) = on_change(DataBrowserAPI.SourceChanges(NamedStreamItem.(s.items); complete=true))
+Base.read(::FixedSource, ids::Vector{String}) = NamedStreamItem.(ids)
+DataBrowserAPI.sources(p::ChosenSourcesProject) = p.sources
+DataBrowserAPI.read(::ChosenSourcesProject, s::FixedSource, x::NamedStreamItem) = EngineItem("$(x.name)/read", (source=s.name,), Dict())
+# The ids of the items of the sources `sources`, and the source that each item with data was read
+# from, in one session.
+function session(sources...)
+    ws = W.open_workspace(ChosenSourcesProject(collect(sources)))
+    try
+        settled(ws)
+        ids = sort(W.items(ws))
+        read_items = filter(endswith("/read"), ids)
+        return ids, [data(x).source for x in W.materialize_items(ws, read_items)]
+    finally
+        W.close_workspace!(ws)
+    end
+end
 
 struct ManyProject <: AbstractProject end
 DataBrowserAPI.project_name(::ManyProject) = "many"
@@ -386,7 +438,7 @@ DataBrowserAPI.config(::Union{
     ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 DataBrowserAPI.config(project::EngineProject) = ProjectConfig(save=project.save && Base.active_project() != ENVIRONMENT)
 
-export ENVIRONMENT, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LongCallsProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, ObservedProject, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, W, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled, check_code, watched_pair, watched_stream
+export ENVIRONMENT, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LongCallsProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, DescribedStreamProject, ObservedProject, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, W, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled, check_code, session, FixedSource, watched_pair, watched_stream
 
 end
 
@@ -1067,40 +1119,43 @@ end
 end
 
 @testitem "a process whose input is lost runs again when the source reports the source item again" setup=[WorkspaceTests] begin
-    mktempdir() do depot
-        Base.set_active_project(joinpath(depot, "Project.toml"))
-        try
-            report(items...) = STREAM_REPORT[](DataBrowserAPI.SourceChanges(NamedStreamItem[items...]))
-            STREAM_REPORT[] = nothing
-            ws = W.open_workspace(NamedStreamProject())
+    for (watches, factor) in ((false, 3), (true, 4))
+        mktempdir() do depot
+            Base.set_active_project(joinpath(depot, "Project.toml"))
             try
-                watched_stream()
-                report(NamedStreamItem("a"))
-                settled(ws)
+                report() = STREAM_REPORT[](DataBrowserAPI.SourceChanges([NamedStreamItem("a")]; complete=true))
+                STREAM_REPORT[] = nothing
+                ws = W.open_workspace(NamedStreamProject(watches))
+                try
+                    watched_stream()
+                    report()
+                    settled(ws)
+                finally
+                    W.close_workspace!(ws)
+                end
+                # In a new session the values of "a" are gone with the memory. A change of `process`
+                # runs it again: it needs the value of the read, whose source item is lost too.
+                STREAM_REPORT[] = nothing
+                @eval DataBrowserAPI.process(::NamedStreamProject, i::EngineItem{:read}) =
+                    EngineItem{:processed}(replace(i.key, "read" => "processed"), (x=i.data.x .* $factor,), Dict())
+                ws = W.open_workspace(NamedStreamProject(watches))
+                try
+                    watched_stream()
+                    while isempty(ws.catalog.lost)
+                        sleep(0.01)
+                    end
+                    # The stream reports "a" again, as it was: the process runs again on its own.
+                    report()
+                    settled(ws)
+                    @test isempty(ws.catalog.lost)
+                    @test sum(ws.catalog.counts[:, Int(W.STALE) + 1]) == 0
+                    @test data(only(W.materialize_items(ws, ["a/processed"]))).x == [factor]
+                finally
+                    W.close_workspace!(ws)
+                end
             finally
-                W.close_workspace!(ws)
+                Base.set_active_project(ENVIRONMENT)
             end
-            # In a new session the values of "a" are gone with the memory. A change of `process`
-            # runs it again: it needs the value of the read, whose source item is lost too.
-            STREAM_REPORT[] = nothing
-            @eval DataBrowserAPI.process(::NamedStreamProject, i::EngineItem{:read}) =
-                EngineItem{:processed}(replace(i.key, "read" => "processed"), (x=i.data.x .* 3,), Dict())
-            ws = W.open_workspace(NamedStreamProject())
-            try
-                watched_stream()
-                settled(ws)
-                @test !isempty(ws.catalog.lost)
-                # The stream reports "a" again, as it was: the process runs again on its own.
-                report(NamedStreamItem("a"))
-                settled(ws)
-                @test isempty(ws.catalog.lost)
-                @test sum(ws.catalog.counts[:, Int(W.STALE) + 1]) == 0
-                @test data(only(W.materialize_items(ws, ["a/processed"]))).x == [3]
-            finally
-                W.close_workspace!(ws)
-            end
-        finally
-            Base.set_active_project(ENVIRONMENT)
         end
     end
 end
@@ -1230,5 +1285,126 @@ end
         @test spent / (elapsed * min(workers, length(calls))) > 0.8
     finally
         W.close_workspace!(ws)
+    end
+end
+
+@testitem "a source replaced while the workspace was closed leaves with its items" setup=[WorkspaceTests] begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            @test session(FixedSource("A", ["a", "shared"])) == (["A", "a/read", "shared/read"], ["A", "A"])
+            # Both sources have an item "shared": the new source reads its own.
+            @test session(FixedSource("B", ["b", "shared"])) == (["B", "b/read", "shared/read"], ["B", "B"])
+            @test session(FixedSource("B", ["b", "shared"])) == (["B", "b/read", "shared/read"], ["B", "B"])
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
+@testitem "a source removed while the workspace was closed leaves with its items, and can come back" setup=[WorkspaceTests] begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            a, b = FixedSource("A", ["a"]), FixedSource("B", ["b"])
+            both = (["A", "B", "a/read", "b/read"], ["A", "B"])
+            @test session(a, b) == both
+            @test session(a) == (["A", "a/read"], ["A"])
+            @test session(a, b) == both
+            @test session(b) == (["B", "b/read"], ["B"])
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
+@testitem "a workspace writes the metadata that it could not write once it can write again" setup=[WorkspaceTests] begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            report(items...) = STREAM_REPORT[](DataBrowserAPI.SourceChanges(NamedStreamItem[items...]))
+            failing(ws) = @lock ws.items.lock ws.items.written == typemax(Int)
+            STREAM_REPORT[] = nothing
+            ws = W.open_workspace(DescribedStreamProject(false))
+            try
+                watched_stream()
+                settled(ws)
+                # Without one of its tables, each write of `catalog.duckdb` fails.
+                W.query(ws, "ALTER TABLE recent RENAME TO hidden")
+                report(NamedStreamItem("a"))
+                while !failing(ws)
+                    sleep(0.01)
+                end
+                # A later write fails with the metadata of "a", in case the first came before its read.
+                settled(ws)
+                sleep(2W.WRITE_INTERVAL)
+                W.query(ws, "ALTER TABLE hidden RENAME TO recent")
+                report(NamedStreamItem("b"))
+                while failing(ws)
+                    sleep(0.01)
+                end
+                @test sort(found(ws, "name IN ('a', 'b')")) == ["a", "b"]
+            finally
+                W.close_workspace!(ws)
+            end
+            # The stream does not report the source items again.
+            STREAM_REPORT[] = nothing
+            ws = W.open_workspace(DescribedStreamProject(false))
+            try
+                settled(ws)
+                @test [W.metadata(ws, x)[:name] for x in ("a", "b")] == ["a", "b"]
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
+@testitem "an item whose metadata no file has is read again when its source reports it" setup=[WorkspaceTests] begin
+    for watches in (true, false)
+        mktempdir() do depot
+            Base.set_active_project(joinpath(depot, "Project.toml"))
+            try
+                # Open the project, run `f` once its stream started watching, and close it.
+                function opened(f)
+                    STREAM_REPORT[] = nothing
+                    ws = W.open_workspace(DescribedStreamProject(watches))
+                    try
+                        watched_stream()
+                        f(ws)
+                        return ws.folder
+                    finally
+                        W.close_workspace!(ws)
+                    end
+                end
+                report(items...) = STREAM_REPORT[](DataBrowserAPI.SourceChanges(NamedStreamItem[items...]; complete=true))
+                folder = opened() do ws
+                    report()
+                    settled(ws)
+                end
+                file = joinpath(folder, "catalog.duckdb")
+                cp(file, joinpath(depot, "before"))
+                # The catalog saves "a", and no write of `catalog.duckdb` succeeds, as on a full disk.
+                opened() do ws
+                    W.query(ws, "ALTER TABLE recent RENAME TO hidden")
+                    report(NamedStreamItem("a"))
+                    settled(ws)
+                end
+                cp(joinpath(depot, "before"), file; force=true)
+                opened() do ws
+                    # The workspace looks for the source item of "a" before the stream reports it.
+                    while isempty(ws.catalog.lost)
+                        sleep(0.01)
+                    end
+                    report(NamedStreamItem("a"))
+                    settled(ws)
+                    @test W.metadata(ws, "a")[:name] == "a"
+                end
+            finally
+                Base.set_active_project(ENVIRONMENT)
+            end
+        end
     end
 end

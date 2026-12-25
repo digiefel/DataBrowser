@@ -1,8 +1,8 @@
-# Test the REPLs as a user meets them, on macOS, Linux and Windows. A terminal server stands for the
-# terminal emulator of the user: Julia starts in it, and shares its REPL with the desktop app. The test then
+# Test the REPLs as a user meets them, on macOS, Linux and Windows. A second desktop app stands
+# for the terminal emulator of the user: Julia starts in it, and shares its REPL with the first one. The test then
 # types into both and reads both screens.
 #
-#     terminal server ══ terminal "outer" ══ Julia ── desktop app ══ terminal "main": the same REPL
+#     second app      ══ terminal "outer" ══ Julia ── desktop app ══ terminal "main": the same REPL
 #            ▲                                             │     ╘══ terminals "a" and "b": further REPLs
 #            └──────────────── the test ───────────────────┘
 #
@@ -10,7 +10,6 @@
 # variable LIVE_BUNDLE names, which holds the compiled app:
 #
 #     julia --project=lib/DataBrowserLive -e 'using Pkg; Pkg.instantiate()'
-#     julia --project=lib/DataBrowserLive/TerminalServer -e 'using Pkg; Pkg.instantiate()'
 #     julia --project=test/repls -e 'using Pkg; Pkg.instantiate()'
 #     julia --project=test/repls test/repls/runtests.jl
 using Test
@@ -59,7 +58,7 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
 @testset "REPLs" begin
     folder = mktempdir()
     julia = first(Base.julia_cmd().exec)
-    server = open(`$julia --startup-file=no --project=$(joinpath(LIVE, "TerminalServer")) -m TerminalServer --folder $folder --idle-seconds 60`)
+    server = open(desktop_app(folder))
     user = Page(readline(server))
     file = joinpath(folder, "address")
     try

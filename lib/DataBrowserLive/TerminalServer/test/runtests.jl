@@ -39,22 +39,13 @@ shows_size(text) = Sys.iswindows() ? occursin(Regex("Lines:" * GAP * "33"), text
 
 @testset "terminals over a WebSocket" begin
     mktempdir() do folder
-        ## A trimmed build of the program is tested when TERMINAL_SERVER_PROGRAM gives its path.
-        ## The idle time is longer than a start of Julia, so the server is still there for the second start.
-        command = haskey(ENV, "TERMINAL_SERVER_PROGRAM") ? `$(ENV["TERMINAL_SERVER_PROGRAM"])` :
-                  `$(Base.julia_cmd()) --startup-file=no --project=$(dirname(@__DIR__)) -m TerminalServer`
-        program = `$command --folder $folder --idle-seconds 30`
-        server = open(program)
+        server = open(desktop_app(folder))
         address = readline(server)
         @test occursin(r"^ws://127\.0\.0\.1:\d+/[0-9a-f]{32}$", address)
-        ## A second start finds the server that runs.
-        @test readchomp(program) == address
-        ## The server refuses an address without its token, or with another one, and only the user
-        ## reads the file that holds it.
+        ## The server refuses an address without its token, or with another one.
         port = split(address, '/')[3]
         @test_throws Exception HTTP.WebSockets.open(identity, "ws://" * port)
         @test_throws Exception HTTP.WebSockets.open(identity, "ws://" * port * "/" * "0"^32)
-        Sys.iswindows() || @test filemode(joinpath(folder, "server.address")) & 0o077 == 0
 
         page = Page(address)
         @test ask(page, 1, Dict("op" => "read", "address" => "terminal/a/status"))["fields"][1]["value"] == "absent"
@@ -92,7 +83,6 @@ shows_size(text) = Sys.iswindows() ? occursin(Regex("Lines:" * GAP * "33"), text
             sleep(0.05)
         end
         @test found
-        @test length(ask(page, 8, Dict("op" => "request", "address" => "terminal/", "name" => "terminal.list", "arguments" => Dict()))["result"]) == 2
         @test ask(page, 9, Dict("op" => "request", "address" => "terminal/b", "name" => "terminal.stop", "arguments" => Dict()))["result"] === nothing
         @test !isdir(joinpath(folder, "b.output"))
         @test ask(page, 10, Dict("op" => "read", "address" => "nowhere"))["op"] == "error"
@@ -102,7 +92,6 @@ shows_size(text) = Sys.iswindows() ? occursin(Regex("Lines:" * GAP * "33"), text
         wait(server)
         @test success(server)
         @test isdir(joinpath(folder, "a.output"))
-        @test !isfile(joinpath(folder, "server.address"))
     end
 end
 
@@ -110,9 +99,7 @@ end
     mktempdir() do folder
         outputs = joinpath(folder, "outputs")
         target = mkpath(joinpath(folder, "target"))
-        command = haskey(ENV, "TERMINAL_SERVER_PROGRAM") ? `$(ENV["TERMINAL_SERVER_PROGRAM"])` :
-                  `$(Base.julia_cmd()) --startup-file=no --project=$(dirname(@__DIR__)) -m TerminalServer`
-        program = `$command --folder $(joinpath(folder, "server")) --idle-seconds 30`
+        program = desktop_app(joinpath(folder, "server"))
         ## On Windows the default shell, PowerShell, reports its folder with OSC 7; on macOS and Linux
         ## the server asks the operating system.
         shell = Sys.iswindows() ? "" : "sh"
@@ -156,9 +143,7 @@ end
 if !Sys.iswindows()
     @testset "the server answers a program's question" begin
         mktempdir() do folder
-            command = haskey(ENV, "TERMINAL_SERVER_PROGRAM") ? `$(ENV["TERMINAL_SERVER_PROGRAM"])` :
-                      `$(Base.julia_cmd()) --startup-file=no --project=$(dirname(@__DIR__)) -m TerminalServer`
-            server = open(`$command --folder $folder --idle-seconds 30`)
+            server = open(desktop_app(folder))
             page = Page(readline(server))
             ## The program asks for the place of the cursor and prints the answer that it reads.
             script = raw"stty raw -echo; printf '\033[6n'; answer=$(dd bs=1 count=6 2>/dev/null); printf '[%s]' \"${answer#?}\"; sleep 1"

@@ -558,39 +558,51 @@ end
     save_orders!(workspace, file)
 
 Internal. Write to `catalog.lmdb` the blocks that changed in the order of each view, which then leave
-memory, and delete the orders of the views that the workspace no longer has.
+memory, and delete the orders of the views that the workspace no longer has. When the write fails, the
+next call writes the same changes.
 """
 function save_orders!(workspace::Workspace, file::CatalogFile)::Nothing
     @atomic file.orders_changed = false
     present = @lock workspace.views.lock Set(keys(workspace.views.views))
     views = @lock workspace.orders copy(filter!(found -> found.first in present, workspace.orders[].views))
     written, freed, entries = Tuple{ViewOrder,OrderBlock,Vector{Int32}}[], UInt64[], Pair{String,Vector{UInt8}}[]
-    for (id, order) in views
-        @lock order.lock begin
-            order.unsaved || continue
-            order.unsaved = false
-            ## The next read makes an order without a key again.
-            (order.key === nothing || order.request.given !== nothing) && (delete!(views, id); continue)
-            for blocks in values(order.lists), block in blocks
-                block.keys === nothing || (block.saved = true; push!(written, (order, block, block.keys)))
+    ## The orders to save, each with the blocks to delete, which the orders get back when the write fails.
+    taken = Pair{ViewOrder,Vector{Int32}}[]
+    try
+        for (id, order) in views
+            @lock order.lock begin
+                order.unsaved || continue
+                order.unsaved = false
+                push!(taken, order => copy(order.freed))
+                ## The next read makes an order without a key again.
+                (order.key === nothing || order.request.given !== nothing) && (delete!(views, id); continue)
+                for blocks in values(order.lists), block in blocks
+                    block.keys === nothing || (block.saved = true; push!(written, (order, block, block.keys)))
+                end
+                append!(freed, (block_key(order, n) for n in order.freed))
+                empty!(order.freed)
+                push!(entries, id => encode_order(file, order))
             end
-            append!(freed, (block_key(order, n) for n in order.freed))
-            empty!(order.freed)
-            push!(entries, id => encode_order(file, order))
         end
-    end
-    @lock WRITE_LOCK transaction(file.env) do txn
-        foreach(key -> LMDB.delete!(txn, file.order_blocks, Ref(key)), freed)
-        foreach(((order, block, keys),) -> LMDB.put!(txn, file.order_blocks, Ref(block_key(order, block.number)), keys), written)
-        foreach(((id, bytes),) -> LMDB.put!(txn, file.orders, id, bytes), entries)
-        gone = Pair{String,UInt64}[]
-        each_entry((id, io) -> haskey(views, id) || push!(gone, id => UInt64(read(io, Int32))), txn, file.orders, String)
-        for (id, number) in gone
-            LMDB.delete!(txn, file.orders, id)
-            keys = UInt64[]
-            each_entry((key, _) -> push!(keys, key), txn, file.order_blocks, UInt64; keys=number<<32:number<<32|0xffffffff)
-            foreach(key -> LMDB.delete!(txn, file.order_blocks, Ref(key)), keys)
+        @lock WRITE_LOCK transaction(file.env) do txn
+            foreach(key -> LMDB.delete!(txn, file.order_blocks, Ref(key)), freed)
+            foreach(((order, block, keys),) -> LMDB.put!(txn, file.order_blocks, Ref(block_key(order, block.number)), keys), written)
+            foreach(((id, bytes),) -> LMDB.put!(txn, file.orders, id, bytes), entries)
+            gone = Pair{String,UInt64}[]
+            each_entry((id, io) -> haskey(views, id) || push!(gone, id => UInt64(read(io, Int32))), txn, file.orders, String)
+            for (id, number) in gone
+                LMDB.delete!(txn, file.orders, id)
+                keys = UInt64[]
+                each_entry((key, _) -> push!(keys, key), txn, file.order_blocks, UInt64; keys=number<<32:number<<32|0xffffffff)
+                foreach(key -> LMDB.delete!(txn, file.order_blocks, Ref(key)), keys)
+            end
         end
+    catch
+        for (order, freed) in taken
+            @lock order.lock (order.unsaved = true; union!(order.freed, freed))
+        end
+        @atomic file.orders_changed = true
+        rethrow()
     end
     for (order, block, keys) in written
         @lock order.lock block.keys === keys && (block.keys = nothing)

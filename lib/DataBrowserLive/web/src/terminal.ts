@@ -166,8 +166,7 @@ export default renderer('terminal', async (el, rt, view) => {
   let snapshotted = false
   const restart = (from: number, snapshot?: Uint8Array) => {
     emulator?.free()
-    // The desktop app answers the questions of the process.
-    emulator = new Emulator(size.columns, size.rows, () => {}, snapshot)
+    emulator = new Emulator(size.columns, size.rows, snapshot)
     emulator.colors(foreground, background, dark ? undefined : LIGHT)
     if (snapshot) size = { columns: emulator.columns, rows: emulator.rows }
     first = position = from
@@ -332,7 +331,7 @@ export default renderer('terminal', async (el, rt, view) => {
   // to the process, as Ctrl+C and F1, also where it runs a command in the other windows.
   const send = (text: string) => {
     if (!text) return
-    if (emulator.scrolled().back) emulator.scroll('bottom')
+    if (emulator.scrolled()) emulator.scroll('bottom')
     if (input.value) (input.value = ''), emulator.deselect()
     resize()
     rt.write(`${address}/input`, text)

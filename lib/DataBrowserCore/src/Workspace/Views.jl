@@ -1966,7 +1966,7 @@ type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? Strin
 #
 # The bookkeeper assigns these items, and a read of the output makes the written form from them
 # (see `output`). `catalog.lmdb` keeps them, as it keeps every item that a script assigns. When
-# the workspace fails to write that file, it saves the written form in `databrowser.toml` instead, and
+# the workspace has no such file, it saves the written form in `databrowser.toml` instead, and
 # makes the items from it when it opens (see `restore_outputs!`).
 
 # The selection of each output of `view`, which has the id `x`: the name of the output, the id of
@@ -2511,8 +2511,9 @@ stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
 #
 # A workspace reads the file when it opens. `visualize!` and `write!` only mark the views as
 # changed, and the task `save!` writes the file afterwards, so a value that changes 60 times a
-# second, such as a scroll position, costs one write of the file each second. A workspace also
-# writes the file when it closes.
+# second, such as a scroll position, costs one write of the file each second. When a write fails, as
+# when the disk is full, the workspace tries again each second. A workspace also writes the file when
+# it closes.
 #
 # TODO: a value comes back from the file as TOML gives it: a state as the type of its field, and an
 # output as lists, tables, strings and numbers. Give each output a type.
@@ -2580,15 +2581,17 @@ function named(name::AbstractString)
     return foldl(getglobal, path[2:end]; init=loaded[findfirst(m -> nameof(m) == path[1], loaded)])
 end
 
-# The value that `stored` wrote as `kept`: `StructUtils.make` builds each table that has a `type`
-# from its fields, which are rebuilt first.
+# The value that `stored` wrote as `kept`: `StructUtils.make` builds each table that has the name of a Julia type under
+# `type` from its fields, which are rebuilt first. `qualified` writes such a name with its module, so a `type` without a
+# dot is a field of a dictionary, such as the one of a shape `{"type": "circle", "radius": 2}`.
+# TODO: a dictionary whose own field `type` holds a text with a dot is taken for a table of a Julia type.
 function rebuilt(kept)
     kept isa AbstractVector && return map(rebuilt, kept)
     kept isa AbstractDict || return kept
+    name = get(kept, "type", nothing)
+    name isa AbstractString && '.' in name || return Dict{String,Any}(key => rebuilt(field) for (key, field) in kept)
     fields = Dict{String,Any}(key => rebuilt(field) for (key, field) in kept if key != "type")
-    haskey(kept, "type") || return fields
-    T = named(kept["type"])
-    return StructUtils.make(T, fields, ViewStyle())
+    return StructUtils.make(named(name), fields, ViewStyle())
 end
 
 # The view that `entry` keeps, in the form that `stored(views, x)` gives, with the value of each of
@@ -2613,6 +2616,8 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
         try
             F <: SelectionOutput && return F(saved["id"], String[], saved["start"])
             value = rebuilt(saved)
+            ## `Vector{Any}` does not hold the type `Vector{Mark}` that a list of `Mark` has.
+            F <: Vector && value isa Vector && all(x -> x isa eltype(F), value) && return convert(F, value)
             return value isa F ? value : StructUtils.make(F, saved, ViewStyle())
         catch error
             @warn "The setting '$name' of $whose takes its default: it cannot be read" exception = error
@@ -2666,7 +2671,7 @@ end
 # it. A client describes the types of its mods after it connects, and their views open then.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
+        Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
         Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
@@ -2751,15 +2756,31 @@ function save(views::Views, workspace::Workspace)::Nothing
         table
     end
     path = joinpath(workspace.folder, SETTINGS_FILENAME)
-    @lock SETTINGS_LOCK try
+    failure = @lock SETTINGS_LOCK try
         projects = isfile(path) ? TOML.parsefile(path) : Dict{String,Any}()
         projects[project_name(workspace.project)] = table
         ## The text goes to a second file first, so that a write that stops halfway leaves the
         ## earlier file whole.
         open(io -> TOML.print(io, projects; sorted=true), path * ".tmp", "w")
         mv(path * ".tmp", path; force=true)
+        nothing
     catch error
-        @error "The views could not be written to $path" exception = (error, catch_backtrace())
+        (error, catch_backtrace())
+    end
+    failed = @lock views.lock begin
+        failed = views.failed
+        views.failed = failure !== nothing
+        views.failed && (views.unsaved = true)
+        failed
+    end
+    if failure === nothing
+        failed && @info "The views are written to $path again"
+    elseif @atomic views.closed
+        @error "The last changes of the views and settings could not be written to $path, and the next session does not have them" exception = failure
+    else
+        ## The log gets one error, however many times the write fails again.
+        failed || @error "The views and settings could not be written to $path: the workspace tries again" exception = failure
+        notify(views.changed)
     end
     return nothing
 end
@@ -2769,8 +2790,8 @@ end
 
 Internal. The task that writes the views of `workspace` to `databrowser.toml`, until the workspace
 stops. The workspace starts this task when it opens. The task sleeps until `views.changed` wakes
-it, waits one second for the changes that follow, and writes the file once for all of them. A
-workspace that stops writes the file itself.
+it, waits one second for the changes that follow, and writes the file once for all of them. When the
+write fails, `save` wakes the task again. A workspace that stops writes the file itself.
 """
 function save!(views::Views, workspace::Workspace)::Nothing
     while true
