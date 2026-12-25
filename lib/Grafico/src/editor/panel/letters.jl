@@ -6,8 +6,13 @@
 function draw_letters(fonts, letters)
     atlas = Makie.TextureAtlas()
     fields = Dict{UInt32, Matrix{Float16}}()
-    for font in fonts, letter in letters
-        hash, _ = Makie.get_marker_hash(atlas, letter, Makie.to_font(font))
+    for name in fonts, letter in letters
+        font = Makie.find_font_for_char(letter, Makie.to_font(name))
+        # Makie draws the letter with a copy of the font, and looks for that copy here first. If it made one for each letter,
+        # Julia's garbage collector could free the copy while Makie still reads the letter from it. The letter then comes out
+        # wrong, or Julia crashes.
+        get!(() -> Makie.copy_font(font), Makie.ATLAS_FONT_CACHE, font)
+        hash, _ = Makie.get_marker_hash(atlas, letter, font)
         fields[hash] = Makie.get_glyph_sdf(atlas, hash)
     end
     return fields

@@ -91,11 +91,14 @@ function hand_rows!(workspace::Workspace)::Nothing
     isempty(catalog.value_rows) && return nothing
     @lock items.lock for (x, entry) in catalog.value_rows
         items.rows[x] = entry
-        items.row_bytes += sizeof(entry) + ncodeunits(first(last(entry))) + last(last(entry)).bytes
+        items.row_bytes += row_bytes(entry)
     end
     empty!(catalog.value_rows)
     return nothing
 end
+
+# About the bytes of memory that the row `entry` of `items.rows` holds.
+row_bytes(entry::Pair{ItemKey,SavedRow})::Int = sizeof(entry) + ncodeunits(first(last(entry))) + last(last(entry)).bytes
 
 """
     item_rows(workspace, idkeys, keys) -> Vector{Union{Nothing,ValueRow}}

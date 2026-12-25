@@ -135,8 +135,8 @@ it to `~/.agents/skills`. These rules keep the texts short and correct. The last
 | Say what belongs to the user and what an agent must not touch. | Both work in the same place. | Herdr |
 | Try each change of a text on an agent, and read what it sent. | What misleads an agent is seldom what the writer expects. | Anthropic |
 
-`bench/agents/run.jl` does the last one: it gives an agent nine small tasks and checks the results. The top of the file
-says how to run it. If an agent fails or takes a detour, first ask whether the function, its docstring or its error can
+`bench/agents/stories.jl` does the last one: it asks an agent for a tool, and checks the result. The top of the file says
+how to run it. If an agent fails or takes a detour, first ask whether the function, its docstring or its error can
 change, and only then add a line to the guide.
 
 ## The repositories of WgpuMakie and Grafico

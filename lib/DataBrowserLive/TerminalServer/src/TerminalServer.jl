@@ -1,9 +1,9 @@
 """
     TerminalServer
 
-A small program that runs terminal processes, such as a shell, and keeps their screens. The page of
-DataBrowserLive and the Julia host can restart while the terminal processes keep running, because
-the terminal server is the process that holds them.
+Run terminal processes, such as a shell, and keep their screens. The desktop app DataBrowserLive runs
+this server inside itself, with [`start_server`](@ref). Its page and the Julia host can restart while
+the terminal processes keep running, because the desktop app holds them.
 
 ```text
  pages (several at once)              terminal server                    terminal processes
@@ -12,24 +12,16 @@ the terminal server is the process that holds them.
 | send input, resize     |           | an emulator for each, with |       +----------------+
 +------------------------+           | its snapshot saved to disk |
                                      +----------------------------+
-                                        folder given with --folder
+                                        in the folder of the server
 ```
 
 On Windows, a pseudo console of Windows (ConPTY) takes the place of each PTY, and a terminal runs
-PowerShell when its request names no command. Alone, the server runs as a program, with a folder for
-the output:
+PowerShell when its request names no command.
 
-```text
-julia -m TerminalServer --folder FOLDER [--idle-seconds 60]
-```
-
-The program prints the address of its WebSocket, such as `ws://127.0.0.1:40123/<token>`, on a
-line of standard output. The *token* is a random text that the server makes when it starts, and it
-refuses a client whose address lacks it: every program of the computer reaches the port, but only
-the programs that the address is given to can use the terminals. When a server of the same folder already runs, the program prints the address of
-that server and ends, so DataBrowser starts the program each time it needs the server. The server
-ends when it has had no running process and no page connected for `--idle-seconds`, 60 by default,
-or when a page sends the request `server.stop`.
+A client connects to the address of the server, such as `ws://127.0.0.1:40123/<token>`. The *token*
+is a random text that the server makes when it starts, and it refuses a client whose address lacks
+it: every program of the computer reaches the port, but only the programs that the address is given
+to can use the terminals.
 
 The server speaks the runtime interface of DataBrowser, as `docs/runtime-interface.md` describes
 it. A terminal with the id `x` has four addresses:
@@ -51,17 +43,16 @@ without a process.
 
 A request names its terminal by the address `terminal/<id>`, where the id is any text without a
 `/`: `terminal.start` starts it, `terminal.open` restores it or starts it, `terminal.stop` stops it
-and deletes its output and snapshot, `terminal.list`
-at `terminal/` lists the terminals, and `server.stop` at `terminal/` ends the server.
+and deletes its output and snapshot, and `server.stop` at `terminal/` ends the desktop app.
 
 The process of a terminal can also be the relay of a REPL that runs in the Julia host, as `relay.jl`
 describes. `terminal.attach` starts such a terminal for the REPL of the terminal emulator where Julia
 started: the server passes the keys and the text between that emulator and the terminal, as
 `pty_unix.jl` describes, so both show the REPL. `terminal.detach` gives the emulator back to Julia.
 
-A program that also opens windows, such as DataBrowserLive, runs the server inside itself with
-[`start_server`](@ref) and answers the requests at the address `window/` with its own methods of
-[`window_request`](@ref).
+The program that runs the server answers the requests at the address `window/` with its own methods
+of [`window_request`](@ref), [`connection_closed`](@ref), [`window_revision`](@ref) and
+[`read_windows`](@ref).
 """
 module TerminalServer
 
@@ -218,42 +209,26 @@ struct Connection
 end
 
 """
-    NoWindows
-
-The windows of a terminal server that has none. A program that opens windows, such as
-DataBrowserLive, gives the server its own type instead, with methods of [`window_request`](@ref)
-and [`busy`](@ref).
-"""
-struct NoWindows end
-
-"""
     window_request(windows, connection::Connection, name::String, arguments::Value) -> Value
 
 Answer the request `name` that `connection` sent at the address `window/`, such as `window.open`,
 and give its result.
 """
-window_request(::NoWindows, ::Connection, name::String, arguments::Value)::Value = error("unknown request " * name)
+function window_request end
 
 """
     connection_closed(windows, connection::Connection)
 
 Called when `connection` has closed, so that `windows` can close the windows that it opened.
 """
-connection_closed(::NoWindows, ::Connection) = nothing
-
-"""
-    busy(windows) -> Bool
-
-Whether `windows` keeps the server running: true while a window is open.
-"""
-busy(::NoWindows) = false
+function connection_closed end
 
 """
     window_revision(windows) -> Int
 
 The revision of the address `window/`, which goes up each time a window opens or closes.
 """
-window_revision(::NoWindows) = 0
+function window_revision end
 
 """
     read_windows(windows) -> Value
@@ -261,7 +236,7 @@ window_revision(::NoWindows) = 0
 The value of the address `window/`: the array of the numbers of the windows that are open, as a
 read answer of the kind `array` gives it.
 """
-read_windows(::NoWindows)::Value = error("window/ cannot be read")
+function read_windows end
 
 """
     Server{W}
@@ -344,7 +319,7 @@ function structure(fields::Vector{Pair{String,Value}}, revision::Int)::Value
     return map_value("kind" => Value("structure"), "fields" => Value(described), "total" => Value(length(fields)), "revision" => Value(revision))
 end
 
-# One terminal as `terminal.start` and `terminal.list` give it.
+# One terminal as `terminal.start` gives it.
 describe(terminal::Terminal) = map_value(
     "id" => Value(terminal.id), "command" => Value(terminal.command), "args" => Value(terminal.args),
     "folder" => Value(terminal.folder),
@@ -763,8 +738,6 @@ function request(server::Server, connection::Connection, address::String, name::
         named || error("the address names no terminal")
         detach(server, id)
         return Value()
-    elseif name == "terminal.list"
-        return @lock server.lock Value(Value[describe(terminal) for terminal in values(server.terminals)])
     elseif name == "server.stop"
         server.stopping = true
         return Value()
@@ -908,23 +881,6 @@ function accept_pages(server::Server, listener::TCP.Listener)
     end
 end
 
-# The file that holds the address of the server of a folder, with its token. Only the user who
-# started the server may read it.
-address_file(folder::String) = joinpath(folder, "server.address")
-
-# The address of the server of `folder` that runs, or "".
-function running(folder::String)::String
-    address = isfile(address_file(folder)) ? String(strip(read(address_file(folder), String))) : ""
-    found = match(r"^ws://127\.0\.0\.1:(\d+)/[0-9a-f]+$", address)
-    found === nothing && return ""
-    try
-        close(TCP.connect(TCP.loopback_addr(parse(Int, found.captures[1]))))
-        return address
-    catch
-        return ""
-    end
-end
-
 # Every 2 seconds, ask the operating system for the folder of the process of each running terminal,
 # so that a terminal starts in its last folder in a later session even when its shell sends no
 # OSC 7, and save the snapshots of the terminals.
@@ -962,7 +918,6 @@ function stop_server(server::Server)
         attached === nothing || detach(attached)
         process === nothing || hang_up(process)
     end
-    rm(address_file(server.folder); force=true)
     return nothing
 end
 
@@ -970,8 +925,7 @@ end
     start_server(folder::String, windows) -> (Server, String)
 
 Start the server of `folder` on a free port of this machine, with a new token, and accept pages in a
-task. Return the server and its address, such as `ws://127.0.0.1:40123/<token>`, which the server
-also writes into the file `server.address` of the folder, readable only by the user.
+task. Return the server and its address, such as `ws://127.0.0.1:40123/<token>`.
 """
 function start_server(folder::String, windows::W)::Tuple{Server{W},String} where {W}
     listener = TCP.listen(TCP.loopback_addr(0))
@@ -979,44 +933,11 @@ function start_server(folder::String, windows::W)::Tuple{Server{W},String} where
     bound isa TCP.SocketAddrV4 || error("the server listens on no address")
     token = new_token()
     address = "ws://127.0.0.1:" * string(Int(bound.port)) * "/" * token
-    ## The file is empty while its permissions change, so no other user reads the token.
-    touch(address_file(folder))
-    chmod(address_file(folder), 0o600)
-    write(address_file(folder), address)
     server = Server(folder, Dict{String,Terminal}(), Connection[], ReentrantLock(), windows, token, false)
     run_task(@noinline () -> accept_pages(server, listener))
     run_task(@noinline () -> follow_folders(server))
     return server, address
 end
-
-"""
-    wait_until_idle(server::Server, idle::Float64)
-
-Return once a page sent `server.stop`, or once no process has run, no page has been connected and no
-window has been open for `idle` seconds; then stop every process.
-"""
-function wait_until_idle(server::Server, idle::Float64)
-    busy_at = time()
-    while true
-        ## Julia's own `sleep` waits on a timer of libuv, which only the main thread runs.
-        Reseau.IOPoll.sleep(0.2)
-        working = @lock server.lock !isempty(server.connections) || any(terminal -> terminal.process !== nothing, values(server.terminals))
-        (working || busy(server.windows)) && (busy_at = time())
-        ## The server ends after the answer to `server.stop`, so that the page does not ask again.
-        if server.stopping || time() - busy_at >= idle
-            Reseau.IOPoll.sleep(0.2)
-            stop_server(server)
-            return nothing
-        end
-    end
-end
-
-"""
-    detach_from_parent()
-
-Leave the session of the process that started this one, so that this process outlives it.
-"""
-detach_from_parent() = (@static Sys.iswindows() ? nothing : ccall(:setsid, Cint, ()); nothing)
 
 """
     relay_main(args::Vector{String}) -> Bool
@@ -1038,8 +959,6 @@ function relay_main(args::Vector{String})::Bool
     return true
 end
 
-const USAGE = "usage: julia -m TerminalServer --folder FOLDER [--idle-seconds NUMBER]"
-
 # The value that follows `name` in `args`, or "".
 function argument(args::Vector{String}, name::String)::String
     for i in 1:length(args)-1
@@ -1048,31 +967,8 @@ function argument(args::Vector{String}, name::String)::String
     return ""
 end
 
-function (@main)(args::Vector{String})::Cint
-    relay_main(args) && return 0
-    folder = argument(args, "--folder")
-    if isempty(folder)
-        println(Core.stderr, USAGE)
-        return 2
-    end
-    ignore_interrupts()
-    idle = something(tryparse(Float64, argument(args, "--idle-seconds")), 60.0)
-    mkpath(folder)
-    folder = realpath(folder)
-    address = running(folder)
-    if !isempty(address)
-        println(Core.stdout, address)
-        return 0
-    end
-    detach_from_parent()
-    server, address = start_server(folder, NoWindows())
-    println(Core.stdout, address)
-    wait_until_idle(server, idle)
-    return 0
-end
-
-# Compile the program while the package precompiles, so that the desktop app, and the relay of each REPL,
-# start in about a second also where Julia runs them from the source.
-precompile(main, (Vector{String},))
+# Compile the relay while the package precompiles, so that the relay of each REPL starts in about a
+# second also where Julia runs it from the source.
+precompile(relay_main, (Vector{String},))
 
 end

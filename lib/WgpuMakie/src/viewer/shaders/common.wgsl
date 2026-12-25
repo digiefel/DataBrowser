@@ -62,7 +62,9 @@ fn piece_depth(piece: u32, z: f32, w: f32) -> f32 { return z; }
 fn depth_without_layers(z: f32) -> f32 { return z; }
 //#end
 
-// Which piece to draw. If a large plot leaves out some of its pieces, `list` has the others: their count, and then their numbers.
+// Which piece to draw. If a large plot leaves out some of its pieces, `list` has the others: their count, and then their numbers. `DROPPED`
+// stands for one that is not drawn after all.
+const DROPPED = 0xffffffffu;
 //#if LISTED
 fn listed(i: u32) -> u32 { return list[1 + i]; }
 //#else
@@ -172,7 +174,10 @@ struct Painted {
   @builtin(frag_depth) depth: f32,
   //#end
   //#if HARD
+  //#if SQUARE
+  //#else
   @builtin(sample_mask) samples: u32,
+  //#end
   //#end
 }
 

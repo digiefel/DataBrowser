@@ -1300,7 +1300,7 @@ Batch() = Batch(Bytes(), ntuple(_ -> Tuple{Int32,Int}[], 4), Tuple{Int32,Int}[],
 The open file `catalog.lmdb` of a workspace (see [`Catalog.jl`](Catalog.md)): its LMDB environment
 and the databases of its tables and of its selections, the number under which its entries name
 each type, the type of each number, its batch, and whether the writer writes the batch. Each batch takes the memory of
-the one before, which the writer has written, unless the bookkeeper gave back the memory of a large one (see `release_memory!`).
+the one before, once the writer has written it, unless the bookkeeper gave back the memory of a large one (see `release_memory!`).
 """
 mutable struct CatalogFile
     const env::LMDB.Environment
@@ -1336,7 +1336,9 @@ mutable struct CatalogFile
     numbered_types::Column{Type,UInt32}
     const batch::Batch
     @atomic writing::Bool
-    ## When the bookkeeper last took a batch (see `save_changes!`).
+    ## Whether the last write failed, as when the disk is full. `batch` then waits to be written again.
+    @atomic failed::Bool
+    ## When the bookkeeper last gave the writer a batch (see `save_changes!`).
     taken_at::Float64
     ## Whether the order of a view changed since the orders were saved, and when that was.
     @atomic orders_changed::Bool

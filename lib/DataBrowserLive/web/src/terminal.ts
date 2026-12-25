@@ -166,8 +166,7 @@ export default renderer('terminal', async (el, rt, view) => {
   let snapshotted = false
   const restart = (from: number, snapshot?: Uint8Array) => {
     emulator?.free()
-    // The desktop app answers the questions of the process.
-    emulator = new Emulator(size.columns, size.rows, () => {}, snapshot)
+    emulator = new Emulator(size.columns, size.rows, snapshot)
     emulator.colors(foreground, background, dark ? undefined : LIGHT)
     if (snapshot) size = { columns: emulator.columns, rows: emulator.rows }
     first = position = from
@@ -302,7 +301,7 @@ export default renderer('terminal', async (el, rt, view) => {
     if (address === 'terminal/main') return void (status.textContent = 'No main REPL')
     const started = repl
       ? rt.request(view.id, 'repl.start', fit())
-      : rt.request(address, name, { command: '', args: [], folder: window.databrowserFolder ?? '', outputs: window.databrowserTerminalOutputs ?? '', env: window.databrowserURL ? { DATABROWSER_URL: window.databrowserURL } : {}, limit: LIMIT, ...fit() })
+      : rt.request(address, name, { command: '', args: [], folder: window.databrowserFolder ?? '', outputs: window.databrowserTerminalOutputs ?? '', env: { DATABROWSER_URL: window.databrowser!.replace(/^ws/, 'http') }, limit: LIMIT, ...fit() })
     await started.catch(error => (status.textContent = error.message))
   }
   again.addEventListener('click', () => void start('terminal.start'))
@@ -332,7 +331,7 @@ export default renderer('terminal', async (el, rt, view) => {
   // to the process, as Ctrl+C and F1, also where it runs a command in the other windows.
   const send = (text: string) => {
     if (!text) return
-    if (emulator.scrolled().back) emulator.scroll('bottom')
+    if (emulator.scrolled()) emulator.scroll('bottom')
     if (input.value) (input.value = ''), emulator.deselect()
     resize()
     rt.write(`${address}/input`, text)

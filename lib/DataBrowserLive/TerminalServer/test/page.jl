@@ -2,6 +2,15 @@
 import HTTP, MsgPack
 using LibGhostty: restore, text
 
+# The command that starts the desktop app, which runs the terminal server, with its files in
+# `folder`. The app runs from its source, or DATABROWSER_LIVE_PROGRAM gives the path of the compiled
+# app. It prints its address, and ends when its last page leaves.
+function desktop_app(folder)
+    command = haskey(ENV, "DATABROWSER_LIVE_PROGRAM") ? `$(ENV["DATABROWSER_LIVE_PROGRAM"])` :
+        `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$(joinpath(@__DIR__, "..", "..")) -m DataBrowserLive`
+    return `$command --folder $folder`
+end
+
 # A page of the test: it numbers its messages and collects the answers by number.
 struct Page
     socket::HTTP.WebSockets.WebSocket

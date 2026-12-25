@@ -654,6 +654,9 @@ Grafico.seek!(playback, 2.13)
 # `Grafico.seek!(playback, seconds)` jumps directly to any timestamp (including backward seeks)
 # without accumulating state, installing all sampled values before firing notifications.
 #
+# To play a timeline in the open window of its figure, display it: `display(playback)`, or `playback` as
+# an input of the REPL. It plays from its present time to its end, and a `Grafico.seek!` stops it.
+#
 # ## Morphing Complete Charts
 #
 # A `Makie.Figure` created by `Figure(plot)` can itself be a motion target. `to(fig => next_plot)`

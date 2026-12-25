@@ -406,7 +406,6 @@ The requests of the terminal server:
 | `terminal.stop` | `terminal/x` | stops the process, and deletes the output and the snapshot |
 | `terminal.attach` | `terminal/x` | as `terminal.start`, and also shows the terminal in the terminal emulator where the program `pid` runs, at the path `terminal`, such as `/dev/ttys003`, or without a path on Windows |
 | `terminal.detach` | `terminal/x` | gives the terminal emulator back to the program `pid` of `terminal.attach`, once it shows everything that the process of the terminal printed, and ends that process |
-| `terminal.list` | `terminal/` | gives the terminals that it holds |
 | `server.stop` | `terminal/` | saves the snapshots, stops every process and ends |
 
 The server saves the snapshot of each terminal to a file a few seconds after it prints, and when the
@@ -497,8 +496,8 @@ the workspace. After Ctrl+D, the status of the terminal is `exited`. The request
 | `repl.start` | `repl/x` | starts the REPL `x`, with the size `rows` and `columns`; a REPL that runs stays as it is |
 | `repl.stop` | `repl/x` | stops the REPL at its next prompt, and stops its terminal |
 
-An agent runs code in the REPLs over plain HTTP, at an address of its own that the shells of DataBrowserLive hold in the
-variable `DATABROWSER_URL`. A read of that address gives its guide.
+An agent runs code in the REPLs over plain HTTP, at the address of the WebSocket with `http` in place of `ws`. The shells of
+DataBrowserLive hold it in the variable `DATABROWSER_URL`. A read of that address gives the guide for agents.
 
 The key Ctrl+C stops the evaluation when it next waits, as in `sleep`, or prints. The REPL of the
 terminal where Julia started is the terminal `terminal/main` of [Terminals](#Terminals).

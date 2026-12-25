@@ -68,6 +68,8 @@ mutable struct Description
     const names::Names
     const changes::Changes
     const ticks::Dict{UInt64, Makie.LineAxis}
+    # The number of each animation, and the versions of it and of its parameters, by the id of its plot.
+    const animations::Dict{UInt64, NTuple{3, UInt64}}
     transitions::Bool
     # The transition that the next messages start: see `play!`.
     play::Any
@@ -79,7 +81,7 @@ end
 
 Description(; transitions = false, tell = Returns(nothing)) = Description(Batch(), Dict{UInt64, UInt32}(), Dict{UInt64, KnownPlot}(), Dict{UInt32, Vector{UInt8}}(), Dict(OUTLINES => (UInt32(1), UInt64(0))),
     Dict{UInt32, Many}(),
-    Dict(kind => UInt32[] for kind in (:scene, :plot, :array)), Dict{Symbol, UInt32}(:scene => 0, :plot => 0, :array => 1), Outlines(Float32[], Dict{UInt32, Int}()), Names(), Changes(), Dict{UInt64, Makie.LineAxis}(), transitions, nothing, true, tell, Dict{UInt64, Vector{Any}}())
+    Dict(kind => UInt32[] for kind in (:scene, :plot, :array, :animation)), Dict{Symbol, UInt32}(:scene => 0, :plot => 0, :array => 1, :animation => 0), Outlines(Float32[], Dict{UInt32, Int}()), Names(), Changes(), Dict{UInt64, Makie.LineAxis}(), Dict{UInt64, NTuple{3, UInt64}}(), transitions, nothing, true, tell, Dict{UInt64, Vector{Any}}())
 
 # The place in `arrays` of the outlines, which all plots of the figure share. They are always there, as array 1.
 const OUTLINES = (UInt64(0), "outlines")
@@ -209,7 +211,11 @@ function remove_missing!(description::Description, scenes, plots)
         delete!(description.plots, id)
         known.shows && remove_part!(description, "remove_plot", :plot, known.number)
     end
-    ## A plot that has nothing to draw any more has no arrays either.
+    ## A plot that has nothing to draw any more has no animation and no arrays either. The animation goes first, because it uses the arrays.
+    for id in collect(keys(description.animations))
+        haskey(description.plots, id) && description.plots[id].shows && continue
+        remove_animation!(description, id)
+    end
     for ((id, name), (number, _)) in collect(description.arrays)
         (id, name) == OUTLINES && continue
         haskey(description.plots, id) && description.plots[id].shows && continue
@@ -376,6 +382,9 @@ function put_plot!(description::Description, scene::Scene, known::KnownPlot)
     end
     append!(attributes, every_plot(attr))
     batch, id = description.batch, UInt64(objectid(plot))
+    animation = animation_of(plot)
+    is_current(description, animation, id) || remove_animation!(description, id)
+    isnothing(animation) || (attributes = animated(animation, attributes))
     ## The outlines go last, when all plots have added theirs.
     foreach(((name, value),) -> name == "outlines" || put_array!(description, (id, name), value), attributes)
     message = open_message!(batch, "put_plot")
@@ -386,14 +395,15 @@ function put_plot!(description::Description, scene::Scene, known::KnownPlot)
     description.transitions && put_identity!(description, plot, id)
     field!(batch, "visible", Bool(attr[:visible][]))
     field!(batch, "overdraw", Bool(attr[:overdraw][]))
-    field!(batch, "opaque", hides_background(Dict(attributes)))
+    field!(batch, "opaque", hides_background(plot, Dict(attributes)))
     field!(batch, "see_through", Bool(attr[:transparency][]))
     plane = plane_of(kind, Dict(attributes))
-    isnothing(plane) || field!(batch, "plane", plane)
+    isnothing(plane) || !isnothing(animation) && leaves_plane(animation) || field!(batch, "plane", plane)
     list = open!(batch, "attributes")
     foreach(((name, value),) -> put_attribute!(description, id, name, value), attributes)
     close!(batch, list)
     close!(batch, message)
+    isnothing(animation) || put_animation!(description, animation, id)
     return
 end
 
@@ -444,8 +454,8 @@ function put_array!(description::Description, key, many::Many)
     isnothing(known) || known[2] != many.version || return
     number = isnothing(known) ? new_number!(description, :array) : known[1]
     description.arrays[key] = (number, many.version)
-    description.new_arrays[number] = many
-    message = open_message!(description.batch, "put_array")
+    has_values(many) && (description.new_arrays[number] = many)
+    message = open_message!(description.batch, has_values(many) ? "put_array" : "make_array")
     field!(description.batch, "number", number)
     field!(description.batch, "width", UInt32(many.width))
     name!(description.batch, "size")
@@ -455,6 +465,9 @@ function put_array!(description::Description, key, many::Many)
     close!(description.batch, message)
     return
 end
+
+# Whether the viewer gets the values of an array. The others are `NoValues`: see `animations.jl`.
+has_values(::Many) = true
 
 # How the host reads an array: see `Desktop.fill_buffer!`.
 number_type(::Many{T}) where {T} = T
@@ -543,9 +556,10 @@ end
 
 # Whether each piece of the plot hides what is behind it. A color that shows nothing, such as Makie's default for missing
 # values, leaves no trace, so it counts as well.
-function hides_background(attributes)
+function hides_background(plot, attributes)
     haskey(attributes, "color") || return false
-    haskey(attributes, "outline") && return false
+    ## Letters are small, so they keep soft edges.
+    plot isa Makie.Text && return false
     get(attributes, "glowwidth", 0) > 0 && return false
     get(attributes, "strokewidth", 0) == 0 || is_opaque(attributes["strokecolor"]) || return false
     color = attributes["color"]
@@ -650,6 +664,8 @@ function plot_attributes(description, scene, @nospecialize(plot::Scatter), attr)
     marker, shape = attr[marker_name(attr)][], Int(attr[:sdf_marker_shape][])
     if marker isa Makie.BezierPath && marker == CIRCLE
         push!(attributes, "shape" => 0, "filled" => share_of_quad(attr[:atlas][], marker))
+    elseif marker isa Makie.BezierPath && marker == SQUARE
+        push!(attributes, "shape" => 1, "filled" => share_of_quad(attr[:atlas][], marker))
     elseif shape == 3
         push!(attributes, "shape" => 3, "outline" => outlines!(description.outlines, attr, marker_name(attr), :font), "outlines" => all_outlines(description))
     else
@@ -657,7 +673,8 @@ function plot_attributes(description, scene, @nospecialize(plot::Scatter), attr)
     end
     return "shapes", attributes
 end
-const CIRCLE = Makie.to_spritemarker(:circle)
+# The formulas of these two take the graphics card far less time for each pixel than the curves of their outline.
+const CIRCLE, SQUARE = Makie.to_spritemarker(:circle), Makie.to_spritemarker(:rect)
 # Makie leaves room around the path of a marker in its rectangle.
 share_of_quad(atlas, path) = 1 / maximum(Makie.bezierpath_pad_scale_factor(atlas, path))
 
@@ -822,6 +839,7 @@ end
 
 function add_computations!(scene, @nospecialize(plot::Union{Heatmap, Image}), attr)
     haskey(attr, :model_f32c) || Makie.register_model_f32c!(attr)
+    plot isa Heatmap && add_cells!(attr)
     return _ensure_clip_planes!(attr)
 end
 function add_computations!(scene, @nospecialize(plot::Makie.Surface), attr)
@@ -853,8 +871,8 @@ end
 
 function plot_attributes(description, scene, @nospecialize(plot::Union{Heatmap, Image}), attr)
     positions, faces, uvs, uv_transform = picture_mesh(scene, plot, attr)
-    names = filter(name -> haskey(attr, name), [:positions_transformed_f32c, :data_limits, :x, :y, :transform_func, :image])
-    return triangles_between(attr, positions, faces, uvs, uv_transform, version(attr, names...), Bool(value_or(attr, :interpolate, false)))
+    changes = version(attr, plot isa Heatmap ? :cell_corners : :positions_transformed_f32c)
+    return triangles_between(attr, positions, faces, uvs, uv_transform, changes, Bool(value_or(attr, :interpolate, false)))
 end
 function plot_attributes(description, scene, @nospecialize(plot::Makie.Mesh), attr)
     uv_transform = haskey(attr, :pattern_uv_transform) ? _to_mat3(attr[:pattern_uv_transform][]) : Makie.Mat3f(Makie.I)

@@ -64,7 +64,7 @@ wgpu=lib/WgpuMakie live=lib/DataBrowserLive
 build $wgpu/crates/target/release/$library \
     "cargo build --release --manifest-path $wgpu/crates/Cargo.toml -p wgpu-makie-library" $wgpu/crates
 build $wgpu/web/module "sh $wgpu/web/build.sh" $wgpu/crates $wgpu/web
-# The viewer written in Julia, for `WgpuMakie.activate!(viewer = :julia)`.
+# The viewer written in Julia, with which WgpuMakie draws windows and image files unless a program asks for `viewer = :rust`.
 [ "$(uname)" = Darwin ] && library=wgpu_makie_desktop.dylib || library=wgpu_makie_desktop.so
 build $wgpu/native/$library "julia --startup-file=no --project=$wgpu/gen/core -e '$install' &&
     julia --startup-file=no --project=$wgpu/gen/core $wgpu/gen/core/build.jl library" \
