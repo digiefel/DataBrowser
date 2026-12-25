@@ -141,7 +141,8 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
         end
 
         @testset "code of an agent" begin
-            ask_agent(method, path, code=""; headers=[]) = HTTP.request(method, "$agents$path", headers, code; status_exception=false, retry=false)
+            ## Without a time limit, a REPL that hangs would stop the whole test, and nothing would say where.
+            ask_agent(method, path, code=""; headers=[]) = HTTP.request(method, "$agents$path", headers, code; status_exception=false, retry=false, request_timeout=45)
             run_code(code; wait=30) = String(ask_agent("POST", "/repl/agent?wait=$wait", code).body)
             @test occursin("/repl/agent", String(ask_agent("GET", "").body))
             ## The answer holds what the code prints and its value, or its error, and the window shows both.
@@ -199,14 +200,14 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
             long = run_code("print(\"first\"); for _ in 1:5000; print(\"x\" ^ 1000); end; print(\"last\")")
             @test startswith(long, "first") && endswith(long, "last\n") && length(long) < 13_000
             ## Every workspace that is open in this process has the same REPLs, and they stay when one closes.
-            other(code) = String(HTTP.post("$other_agents/repl/agent"; body=code).body)
+            other(code) = String(HTTP.post("$other_agents/repl/agent"; body=code, request_timeout=45).body)
             @test other("shared + 1") == "43\n"
             enter(user, "outer", "close(OTHER_SERVER)")
             sleep(1)
             @test run_code("shared + 2") == "44\n"
             ## No web page and no program without the token can run code.
             @test ask_agent("POST", "/repl/agent", "1"; headers=["Origin" => "https://example.org"]).status == 403
-            @test HTTP.post(replace(agents, r"/[0-9a-f]+$" => "/wrong/repl/agent"); body="1", status_exception=false).status == 403
+            @test HTTP.post(replace(agents, r"/[0-9a-f]+$" => "/wrong/repl/agent"); body="1", status_exception=false, request_timeout=45).status == 403
         end
 
         @testset "computations and C libraries" begin
