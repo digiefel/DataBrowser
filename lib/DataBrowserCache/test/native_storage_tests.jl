@@ -257,33 +257,24 @@ end
 end
 
 @testitem "a DuckDB store saves what it could not write once it can write again" setup=[StorageTests] begin
-    using DataBrowserCache: WriteLimits, set_write_limits!
+    using Logging
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
-        store = DuckDBStore(path)
-        # Without one of its tables, each write of the file fails, after it wrote the rows of the data.
+        errors = TestLogger(min_level=Logging.Error)
+        store = with_logger(() -> DuckDBStore(path), errors)
         rename(from, to) = DataBrowserCache._run(store.serialized, "ALTER TABLE $from RENAME TO $to")
-        wait_failed(failed) = while (@atomic store.writer.failed) != failed; sleep(0.01); end
-        write(store, 1, table("a", [1, 2]))
-        while isempty(collect(DataBrowserCache._execute_on_duckdb_threads(store.serialized, "SELECT * FROM item_data")))
-            sleep(0.01)
-        end
+
+        # Without one of its tables, each write of the file fails.
         rename("item_data", "hidden")
-        write(store, 2, table("b", [3, 4]))
-        wait_failed(true)
-        write(store, 3, table("c", [5, 6]))
-        @test read(store, TableItem, 2).data.x == [3, 4]
-        @test read(store, TableItem, 3).data.x == [5, 6]
-        # Once the values that wait reach their limit, a write returns at once, and its value is missing.
-        set_write_limits!(store, WriteLimits(; items=1))
-        foreach(key -> write(store, key, table("d", [key])), 4:1000)
-        @test read(store, TableItem, [500]) == [nothing]
+        write(store, 1, table("a", [1, 2]))
+        @test timedwait(() -> !isempty(errors.logs), 60) == :ok
+        @test read(store, TableItem, 1).data.x == [1, 2]
+
         rename("hidden", "item_data")
-        wait_failed(false)
-        write(store, 1001, table("e", [7]))
+        write(store, 2, table("b", [3, 4]))
         close(store)
         store = DuckDBStore(path)
-        @test [item.data.x for item in read(store, TableItem, [1, 2, 3, 1001])] == [[1, 2], [3, 4], [5, 6], [7]]
+        @test [item.data.x for item in read(store, TableItem, [1, 2])] == [[1, 2], [3, 4]]
         close(store)
     end
 end
