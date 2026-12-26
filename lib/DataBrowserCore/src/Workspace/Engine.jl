@@ -246,15 +246,17 @@ function start_workers!(workspace::Workspace)::Nothing
     interactive = Threads.nthreads(:interactive) > 0
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
     pool = interactive ? :interactive : :default
+    ## Ctrl+C stops the code of the user, and never these tasks (see `Interrupts.jl`).
+    DataBrowserCore.pass_interrupts()
     ## A worker that runs looks for jobs in the queues of the others, so the list is complete first.
     append!(workspace.workers, [new_worker(n == 0 ? INTERACTIVE : 0x01) for n in 0:WORKERS_PER_THREAD * Threads.nthreads(:default)])
     for (n, worker) in enumerate(workspace.workers)
-        worker.task = n == 1 ? Threads.@spawn(pool, work!(workspace, worker)) : Threads.@spawn(work!(workspace, worker))
+        worker.task = Threads.@spawn((n == 1 ? pool : :default), Base.disable_sigint(() -> work!(workspace, worker)))
     end
     @atomic workspace.stopping = false
     workspace.failure = nothing
     empty!(workspace.remaking)
-    workspace.bookkeeper = interactive ? (Threads.@spawn :interactive bookkeep!(workspace)) : (Threads.@spawn bookkeep!(workspace))
+    workspace.bookkeeper = Threads.@spawn(pool, Base.disable_sigint(() -> bookkeep!(workspace)))
     return nothing
 end
 
@@ -668,7 +670,7 @@ function bookkeep!(workspace::Workspace)::Nothing
         if failure isa CapturedException
             changed!(workspace)
             ## When the opening failed, `tell!` never started.
-            workspace.pending_sources === nothing || track_task!(workspace, Threads.@spawn :interactive tell_status!(workspace.views, workspace))
+            workspace.pending_sources === nothing || track_task!(workspace, Threads.@spawn :interactive Base.disable_sigint(() -> tell_status!(workspace.views, workspace)))
         end
         try
             pass!(workspace; dispatch=false)
@@ -718,6 +720,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     dispatch || foreach(remake -> notify(remake.turn), values(workspace.remaking))
     if dispatch
         busy |= revoke!(workspace)
+        waits = held(workspace.items)
         for worker in workspace.workers
             given = false
             ## A worker whose job waits for other results gets no other job.
@@ -726,7 +729,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
             ## while the ones before them do not, and the others steal the jobs that wait.
             drained = isempty(worker.jobs)
             while worker.out < DEPTH
-                job = next_job!(workspace, reports, worker.lowest)
+                job = next_job!(workspace, reports, waits ? INTERACTIVE : worker.lowest)
                 job === NO_JOB && break
                 ## The slot that the job takes waits before the worker can see the job.
                 ring = worker.jobs
@@ -808,11 +811,13 @@ function revoke!(workspace::Workspace)::Bool
     for worker in workspace.workers
         revoked |= take_back!(workspace, worker; all=false)
     end
+    ## Someone may ask now for a job taken back before: it runs before the others.
+    sort_prepared!(workspace)
     return revoked
 end
 
 # Take back the jobs that wait in the queue of `worker`: all of them, or those of a priority lower
-# than `INTERACTIVE`. Return whether it took any.
+# than `INTERACTIVE`. Return whether it took any: `sort_prepared!` then puts them in order.
 function take_back!(workspace::Workspace, worker::Worker; all::Bool=true)::Bool
     revoked = false
     filter!(worker.sent) do (position, job)
@@ -824,9 +829,14 @@ function take_back!(workspace::Workspace, worker::Worker; all::Bool=true)::Bool
         revoked = true
         return false
     end
-    ## The last job runs first: the one of highest priority, and the first taken back among equals.
-    revoked && sort!(workspace.prepared; by=job -> priority(workspace, job), alg=Base.Sort.DEFAULT_STABLE)
     return revoked
+end
+
+# Sort the jobs taken back. The last one runs first: the one of highest priority, and the first taken
+# back among equals.
+function sort_prepared!(workspace::Workspace)::Nothing
+    sort!(workspace.prepared; by=job -> priority(workspace, job), alg=Base.Sort.DEFAULT_STABLE)
+    return nothing
 end
 
 """
@@ -882,7 +892,7 @@ to the others. The bookkeeper runs it.
 """
 function waiting!(workspace::Workspace, worker::Worker, change::Int)::Nothing
     @atomic worker.waiting += change
-    change > 0 && take_back!(workspace, worker)
+    change > 0 && take_back!(workspace, worker) && sort_prepared!(workspace)
     return nothing
 end
 

@@ -274,12 +274,72 @@ function _delete_stored_keys!(connection::DuckDB.Connection, keys::String)::Noth
             _run(connection, "DELETE FROM $table WHERE $MB_SEQ_COLUMN IN " *
                 "(SELECT seq FROM forgotten_payloads WHERE storage_id = $(row.storage_id))")
         end
-        for table in ("item_data", "stored_item_types", "stored_item_metadata", "stored_values", "stored_value_parts")
+        for table in ("item_data", "stored_item_types", "stored_item_metadata", "stored_value_parts")
             _run(connection, "DELETE FROM $table WHERE $(matches(table))")
         end
     end
     return nothing
 end
+
+"""
+A value that DuckDB has no columns for, as an array of three dimensions: the bytes that Julia's
+`Serialization` writes, as a table with the column `words`, which holds 8 of them in each row. The
+store writes and reads it as any other table: a table is read in parts, while DuckDB needs the memory
+of a whole cell at once, up to twice its size.
+"""
+struct Serialized
+    words::Vector{UInt64}
+end
+
+function serialized(value)::Serialized
+    bytes = _serialize_bytes(value)
+    ## `deserialize` stops at the end of the value, before these zeros.
+    append!(bytes, zeros(UInt8, mod(-length(bytes), 8)))
+    return Serialized(collect(reinterpret(UInt64, bytes)))
+end
+
+Tables.istable(::Type{Serialized}) = true
+Tables.columnaccess(::Type{Serialized}) = true
+Tables.columns(table::Serialized) = (; table.words)
+materialized(::Type{Serialized}, columns) = Serialized(columns.words)
+
+# The value that `data`, read from the tables, stands for, or `Unreadable()` for one that another
+# version of Julia or of a package serialized.
+_deserialized(data) = data
+_deserialized(data::Serialized) = try deserialize(IOBuffer(collect(reinterpret(UInt8, data.words)))) catch; Unreadable() end
+
+"""
+How a `DuckDBStore` keeps a value, or the data of an item, in its file: a `TableLayout` or a
+`PartsLayout`. Each layout has its own methods to save, read and delete.
+"""
+abstract type Layout end
+
+"""A table, or a value as a [`Serialized`](@ref) table, kept in the tables of `TabularFamilyStore`."""
+struct TableLayout <: Layout end
+
+"""A value kept as rows of `stored_value_parts`, one for each of its `parts` (see `_parts!`)."""
+struct PartsLayout <: Layout
+    parts::Int
+end
+
+"""
+What a `DuckDBStore` knows about the value under one key: whether it is an item, whose id and type
+are in `stored_item_types` and whose metadata is in `stored_item_metadata`; the layout of the value,
+or of the data of the item, or `nothing` when the store holds nothing under the key; and which write
+of this session gave it, counted from 1, or 0 for a value that an earlier session wrote. Two writes
+of one key never give the same `Held`, so a deletion that expects one of them skips the other.
+"""
+struct Held
+    item::Bool
+    layout::Union{Nothing,Layout}
+    write::UInt64
+end
+
+const NOT_HELD = Held(false, nothing, 0)
+
+# The layout of a value that the file holds from an earlier session: `table` tells whether it is in the
+# tables, and `parts` is its number of rows in `stored_value_parts`.
+_found_layout(table::Bool, parts::Int)::Union{Nothing,Layout} = parts > 0 ? PartsLayout(parts) : table ? TableLayout() : nothing
 
 """
     DuckDBStore(path)
@@ -301,15 +361,17 @@ the queue is full: when the store saves more slowly than the workspace computes,
 computes more slowly too, and the values that wait take bounded memory. A task of the store takes
 the values from the queue: it splits each item into its metadata and its data, and adds them to the
 queues of the file. Until then, `read` gives a copy of the value from the queue. Another task, the
-writer of the file, writes the queues to the file in batches of limited size. When a write fails, as when DuckDB
-runs out of memory, the store logs the error once and writes nothing more to the file until the
-workspace opens again: the values it lacks are then computed again.
+writer of the file, writes the queues to the file in batches of limited size. When a write fails, as
+when the disk is full, the store logs the error once, keeps the batch in memory, and writes it again
+each second until a write succeeds. Meanwhile, `read` gives the values that wait. Once they reach the
+limits of the queues, the store takes no new value: such a value counts as missing, and is computed
+again when something needs it.
 
-When `StructUtils` cannot save data so that `StructUtils.make` builds it again, as an array of
-three dimensions, the store saves it with Julia's `Serialization`. It then warns once for each item
-type, which it names by its `label`: another Julia version may fail to read that data back, and
-DuckDB queries cannot read it. A value that the running Julia version cannot read back counts as
-missing, so Core computes it again.
+The store saves data with Julia's `Serialization` when it is not a table and takes more than 256 kB,
+or when `StructUtils.make` cannot build it again, as for an array of three dimensions. The store then
+warns once for each item type, which it names by its `label`: another Julia version may fail to read
+that data back, and DuckDB queries cannot read it. A value that the running Julia version cannot read
+back counts as missing, so Core computes it again.
 
 When a metadata value cannot be saved in a column, or has another type than the values written
 before under its name, the store logs the error and drops the item, which then counts as missing.
@@ -326,50 +388,6 @@ A file written by an older version of DataBrowser, whose tables have another lay
 with a `ProjectCacheSchemaError`. A workspace opened with `rebuild=true`
 deletes such a file and starts it over.
 """
-# A value serialized whole, or the data of an item: the id is `missing` for a value that is not an item.
-const SerializedRow = @NamedTuple{type::String, revision::UInt64, id::Union{Missing,String}, value::Vector{UInt8}}
-
-"""
-How a `DuckDBStore` keeps a value, or the data of an item, in its file: a `TableLayout`, a
-`PartsLayout` or a `SerializedLayout`. Each layout has its own methods to save, read and delete.
-"""
-abstract type Layout end
-
-"""The data of an item kept as a table of DuckDB columns, in the tables of `TabularFamilyStore`."""
-struct TableLayout <: Layout end
-
-"""A value kept as rows of `stored_value_parts`, one for each of its `parts` (see `_parts!`)."""
-struct PartsLayout <: Layout
-    parts::Int
-end
-
-"""A value kept as the bytes that Julia's `Serialization` writes, in `stored_values`."""
-struct SerializedLayout <: Layout end
-
-"""
-What a `DuckDBStore` knows about the value under one key: whether it is an item, whose id and type
-are in `stored_item_types` and whose metadata is in `stored_item_metadata`; the layout of the value,
-or of the data of the item, or `nothing` when the store holds nothing under the key; and which write
-of this session gave it, counted from 1, or 0 for a value that an earlier session wrote. Two writes
-of one key never give the same `Held`, so a deletion that expects one of them skips the other.
-"""
-struct Held
-    item::Bool
-    layout::Union{Nothing,Layout}
-    write::UInt64
-end
-
-const NOT_HELD = Held(false, nothing, 0)
-
-# The layout of a value that the file holds from an earlier session, from the tables that hold its
-# key: `stored_values`, `parts` rows of `stored_value_parts`, or only `stored_item_types`, for an
-# item whose data is a table.
-function _found_layout(item::Bool, serialized::Bool, parts::Int)::Union{Nothing,Layout}
-    serialized && return SerializedLayout()
-    parts > 0 && return PartsLayout(parts)
-    return item ? TableLayout() : nothing
-end
-
 mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     const path::String
     const database::DuckDB.DB
@@ -379,7 +397,6 @@ mutable struct DuckDBStore <: DataBrowserAPI.AbstractStore
     const queue::WriteQueue
     ## The task that writes the changes of the stores below to the file.
     const writer::Writer
-    const serialized_rows::RowStore{StoredKey,SerializedRow}
     const tables::TabularFamilyStore
     const shell_rows::RowStore{StoredKey,StoredShell}
     const part_rows::WideRowStore{PartKey}
@@ -409,7 +426,7 @@ const OPEN_STORES = (lock=ReentrantLock(), paths=Dict{String,DuckDBStore}())
 
 # The layout of the tables of a store file. Raise it with each change of the layout that the code of
 # the previous one cannot read: files written before are then refused.
-const DUCKDB_STORE_VERSION = 3
+const DUCKDB_STORE_VERSION = 4
 
 function DuckDBStore(path::AbstractString)
     path = abspath(path)
@@ -433,7 +450,7 @@ function open_duckdb_store(path::String)
     ## A file that holds values of another layout is refused before anything reads or writes it.
     tables = Set(String(row.table_name) for row in
         _execute_on_duckdb_threads(serialized, "SELECT table_name FROM information_schema.tables"))
-    if "stored_values" in tables
+    if "stored_item_types" in tables
         version = "store_version" in tables ?
             only([row.version for row in _execute_on_duckdb_threads(serialized, "SELECT version FROM store_version")]) : 0
         if !isequal(version, DUCKDB_STORE_VERSION)
@@ -444,8 +461,6 @@ function open_duckdb_store(path::String)
     else
         _run(serialized, "CREATE OR REPLACE TABLE store_version AS SELECT $DUCKDB_STORE_VERSION AS version")
     end
-    _run(serialized, "CREATE TABLE IF NOT EXISTS stored_values (type VARCHAR, revision UBIGINT, id VARCHAR, " *
-        "value BLOB NOT NULL, PRIMARY KEY (type, revision))")
     _run(serialized, "CREATE TABLE IF NOT EXISTS stored_value_parts (type VARCHAR, revision UBIGINT, part UINTEGER, " *
         "PRIMARY KEY (type, revision, part))")
     _run(serialized, create_table_sql(StoredShell, "stored_item_types", (:type, :revision)))
@@ -458,14 +473,11 @@ function open_duckdb_store(path::String)
     shell_rows = RowStore{StoredKey,StoredShell}(writer, "stored_item_types", ("type", "revision"))
     metadata_rows = WideRowStore{StoredKey}(writer, "stored_item_metadata", ("type", "revision"))
     part_rows = WideRowStore{PartKey}(writer, "stored_value_parts", ("type", "revision", "part"))
-    ## DuckDB holds the values of a write in memory until the write ends, within the bytes of the
-    ## write limits.
-    serialized_rows = RowStore{StoredKey,SerializedRow}(writer, "stored_values", ("type", "revision"))
     tables = TabularFamilyStore(writer)
     ## In a file without values, every key is new and needs no lookup.
     all_known = only(_execute_on_duckdb_threads(serialized, "SELECT " * join(("NOT EXISTS (SELECT 1 FROM $table)"
-        for table in ("stored_values", "stored_value_parts", "stored_item_types", "item_data")), " AND ") * " AS all_known")).all_known
-    store = DuckDBStore(path, database, serialized, WriteQueue(), writer, serialized_rows, tables, shell_rows,
+        for table in ("stored_value_parts", "stored_item_types", "item_data")), " AND ") * " AS all_known")).all_known
+    store = DuckDBStore(path, database, serialized, WriteQueue(), writer, tables, shell_rows,
         part_rows, metadata_rows, KeyedValues{StoredKey,Held}(), all_known, forgotten, nothing, 0)
     start!(store.queue, store)
     return store
@@ -495,16 +507,16 @@ Base.write(store::DuckDBStore, key::Integer, value) = put!(store.queue, UInt64(k
 function learn!(store::DuckDBStore, keys::AbstractVector{StoredKey})::Nothing
     unknown = unique!([key for key in keys if !known(store, key)])
     isempty(unknown) && return nothing
-    items, serialized, parts, locations = _at_once(
+    items, parts, locations = _at_once(
         () -> _rows_of_keys(store, "stored_item_types", unknown),
-        () -> _rows_of_keys(store, "stored_values", unknown),
         () -> _rows_of_keys(store, "stored_value_parts", unknown),
         () -> read_locations(store.tables, unknown))
     ## The places of the data go in first: once a key is learned, the task of the queue may delete
     ## it, and only a place that it finds lets it delete the data rows too.
     learn_locations!(store.tables, locations)
+    tables = Set{StoredKey}(first.(locations))
     learned = Set{StoredKey}(key for key in unknown
-        if insert_new!(store.keys, key, Held(haskey(items, key), _found_layout(haskey(items, key), haskey(serialized, key), get(parts, key, 0)), 0)))
+        if insert_new!(store.keys, key, Held(haskey(items, key), _found_layout(haskey(items, key) || key in tables, get(parts, key, 0)), 0)))
     ## A key that a write or a deletion made known meanwhile left the file by its key (see
     ## `ForgottenKeys`), data rows included: the place read from the file goes too, unless a write
     ## set a new one. Another read may have learned the key too, and then it keeps its place.
@@ -531,10 +543,19 @@ end
 function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
     waiting(store.queue, key, value) || return nothing
     stored = stored_key(typeof(value), key)
-    try
-        layout = _save!(store, stored, value)
+    if !_wait_for_room(store.writer)
+        ## Writes fail, as on a full disk, and the values that wait fill the memory they may take: this
+        ## one counts as missing, so the workspace computes it again when it needs it.
+        delete!(store, stored)
         done!(store.queue, key, value)
-        _warn(layout, typeof(value))
+        return nothing
+    end
+    try
+        content = _save!(store, stored, value)
+        done!(store.queue, key, value)
+        content isa Serialized && @warn("DuckDBStore keeps the data of the $(_described(typeof(value))) " *
+            "with Julia's Serialization: another Julia version may fail to read it back, and DuckDB queries " *
+            "cannot read it", maxlog=1, _id=(DuckDBStore, typeof(value)))
     catch error
         ## The value counts as missing, so the workspace computes it again when it needs it.
         delete!(store, stored)
@@ -546,16 +567,22 @@ function prepare!(store::DuckDBStore, key::UInt64, value)::Nothing
 end
 
 # Save `value` under `stored`, in place of what the file held under that key, also in an earlier
-# session, and give its layout. A value that is not an item is saved whole, in parts or serialized.
-_save!(store::DuckDBStore, stored::StoredKey, value)::Layout = _save_whole!(store, stored, value, missing)
+# session, and give what it saved. A value that is not an item is saved whole.
+function _save!(store::DuckDBStore, stored::StoredKey, value)
+    layout, content = _whole_layout(store, value)
+    delete!(store, stored)
+    _save_data!(store, stored, layout, content)
+    _held!(store, stored, false, layout)
+    return content
+end
 
 # An item is saved as its id and type, its metadata, and its data in its own layout.
-function _save!(store::DuckDBStore, stored::StoredKey, item::DataBrowserAPI.AbstractDataItem)::Layout
+function _save!(store::DuckDBStore, stored::StoredKey, item::DataBrowserAPI.AbstractDataItem)
     data, given = DataBrowserAPI.data(item), metadata_dict(metadata(item))
     ## An item that `reconstruct` cannot rebuild from its id, data and metadata, as a `SourceGroup`,
     ## is kept whole, as a value that is not an item: all of it is data, with no metadata.
     DataBrowserAPI.reconstruct(typeof(item), id(item), data, given) === nothing &&
-        return _save_whole!(store, stored, item, String(id(item)))
+        return invoke(_save!, Tuple{DuckDBStore,StoredKey,Any}, store, stored, item)
     ## The layout is chosen first: when it fails, the file stays as it was.
     layout, content = _data_layout(store, data)
     ## After this deletion, `append!` writes a new key to the file without first deleting it there.
@@ -566,18 +593,9 @@ function _save!(store::DuckDBStore, stored::StoredKey, item::DataBrowserAPI.Abst
     ## cache and the metadata of the workspace in memory keep the first type of a name too.
     edit!(store.metadata_rows, [stored => given]; fresh)
     append!(store.shell_rows, stored, StoredShell(stored..., String(id(item)), _serialize_type(typeof(item))))
-    _save_data!(store, stored, layout, content, String(id(item)))
+    _save_data!(store, stored, layout, content)
     _held!(store, stored, true, layout)
-    return layout
-end
-
-# Save `value` whole; `id` is its id when it is an item, else `missing`.
-function _save_whole!(store::DuckDBStore, stored::StoredKey, value, id::Union{Missing,String})::Layout
-    layout, content = _whole_layout(store, value)
-    delete!(store, stored)
-    _save_data!(store, stored, layout, content, id)
-    _held!(store, stored, false, layout)
-    return layout
+    return content
 end
 
 # Count a write of `stored`, and note what the store now holds under it.
@@ -587,47 +605,40 @@ function _held!(store::DuckDBStore, stored::StoredKey, item::Bool, layout::Layou
     return nothing
 end
 
-# The layout of `value` kept whole, with what it saves: its parts when `StructUtils` saves it so that
-# `StructUtils.make` builds it again, else its serialized bytes.
+# The most bytes that a value kept in parts takes. One query reads the parts of up to
+# `READ_BATCH_IDS` values, and all of them have to fit in the memory of DuckDB.
+const LARGEST_PARTS = 2^18
+
+# The layout of `value` kept whole, with what it saves: its parts when it is small and `StructUtils`
+# saves it so that `StructUtils.make` builds it again, else its serialized bytes.
 function _whole_layout(store::DuckDBStore, value)::Pair{<:Layout,<:Any}
     parts = _lowered(store.part_rows, value)
-    parts === nothing || return PartsLayout(length(parts)) => parts
-    return SerializedLayout() => _serialize_bytes(value)
+    parts !== nothing && sum(part -> 64 + _weight(get(part, :value, 0)), parts) <= LARGEST_PARTS &&
+        return PartsLayout(length(parts)) => parts
+    return TableLayout() => serialized(value)
 end
 
 # The layout of the data of an item: a table when DuckDB columns can hold it, else as a whole value.
 _data_layout(store::DuckDBStore, data)::Pair{<:Layout,<:Any} =
     can_store_payload(data) && _valid_text(data) ? TableLayout() => data : _whole_layout(store, data)
 
-# Queue the writes of `content`, saved in `layout` under `stored`; `id` is the id of the item, or
-# `missing` for a value that is not an item. The deletion of what the key held before is queued
-# already, so each key is new to the file.
-_save_data!(store::DuckDBStore, stored::StoredKey, ::TableLayout, table, id) = append!(store.tables, stored, table)
+# Queue the writes of `content`, saved in `layout` under `stored`. The deletion of what the key held
+# before is queued already, so each key is new to the file.
+_save_data!(store::DuckDBStore, stored::StoredKey, ::TableLayout, table) = append!(store.tables, stored, table)
 
-function _save_data!(store::DuckDBStore, stored::StoredKey, ::PartsLayout, parts::Vector{Dict{Symbol,Any}}, id)
+function _save_data!(store::DuckDBStore, stored::StoredKey, ::PartsLayout, parts::Vector{Dict{Symbol,Any}})
     part_keys = [(stored..., UInt32(part)) for part in eachindex(parts)]
     edit!(store.part_rows, [key => row for (key, row) in zip(part_keys, parts)]; fresh=Set(part_keys))
 end
 
-_save_data!(store::DuckDBStore, stored::StoredKey, ::SerializedLayout, bytes::Vector{UInt8}, id) =
-    append!(store.serialized_rows, stored, SerializedRow((stored..., id, bytes)))
-
 # Delete the rows that hold the value under `stored` in `layout`.
 _delete_data!(::DuckDBStore, ::StoredKey, ::Nothing) = nothing
 _delete_data!(store::DuckDBStore, stored::StoredKey, ::TableLayout) = delete!(store.tables, stored)
-_delete_data!(store::DuckDBStore, stored::StoredKey, ::SerializedLayout) = delete!(store.serialized_rows, stored)
 function _delete_data!(store::DuckDBStore, stored::StoredKey, layout::PartsLayout)
     for part in 1:layout.parts
         delete!(store.part_rows, (stored..., UInt32(part)))
     end
 end
-
-# Warn about a layout that keeps the values of type `T` in a way that another Julia version may fail
-# to read: `maxlog` limits the messages of each `_id`, so each type gives one warning.
-_warn(::Layout, ::Type)::Nothing = nothing
-_warn(::SerializedLayout, ::Type{T}) where {T} = @warn("DuckDBStore keeps the data of the $(_described(T)) " *
-    "with Julia's Serialization: another Julia version may fail to read it back, and DuckDB queries " *
-    "cannot read it", maxlog=1, _id=(DuckDBStore, T))
 
 # The values are read with one query for each layout, type and `READ_BATCH_IDS` keys, and tables
 # with one query for each column shape. `_read_values` does the work for every type `T` with the
@@ -697,14 +708,9 @@ _place!(::Vector{Any}, @nospecialize(T::Type), ::Int, store::DuckDBStore, key, f
 
 # The values, or the data of the items, that `store` keeps under `keys` in the layout `L`, by key.
 _read_data(store::DuckDBStore, ::Type{TableLayout}, keys::Vector{StoredKey}, ::Dict{StoredKey,Held})::Dict{StoredKey,Any} =
-    filter!(found -> found.second !== nothing, read(store.tables, keys))
-_read_data(store::DuckDBStore, ::Type{SerializedLayout}, keys::Vector{StoredKey}, known_keys::Dict{StoredKey,Held}) =
-    _read_serialized(store, keys, known_keys)
+    Dict{StoredKey,Any}(key => _deserialized(data) for (key, data) in read(store.tables, keys) if data !== nothing)
 _read_data(store::DuckDBStore, ::Type{PartsLayout}, keys::Vector{StoredKey}, known_keys::Dict{StoredKey,Held}) =
     _read_parts(store, keys, known_keys)
-
-# A serialized value weighs its bytes in the queue of `stored_values`.
-_weight(row::SerializedRow)::Int = length(row.value)
 
 # The item of `shell`, rebuilt from `data` and its metadata `given`, or `nothing` when it was
 # deleted meanwhile, and `given` is `nothing`.
@@ -718,34 +724,8 @@ function _rebuilt(shell::StoredShell, @nospecialize(data), given)
     end
 end
 
-# The values in `stored_values` under `keys`, by key: the data of items, and values serialized
-# whole, or `Unreadable()` for one written by another Julia or package version. A value that waits
-# to be written comes from the queue of `serialized_rows`.
-function _read_serialized(store::DuckDBStore, keys::Vector{StoredKey}, ::Dict{StoredKey,Held})::Dict{StoredKey,Any}
-    found = Dict{StoredKey,Any}()
-    buffers, bytes, written = (@atomic store.serialized_rows.buffers), Dict{StoredKey,Vector{UInt8}}(), StoredKey[]
-    for key in keys
-        waiting, row = _pending_row(buffers, key)
-        waiting ? (row === nothing || (bytes[key] = row.value)) : push!(written, key)
-    end
-    _with_reader(store.writer) do connection
-        ## The file may have closed since the read started.
-        _require_open(store.serialized_rows)
-        for batch in key_batches(written)
-            for row in _execute_on_duckdb_threads(connection,
-                    "SELECT revision, value FROM stored_values $(batch.condition)")
-                bytes[(batch.type, UInt64(row.revision))] = row.value
-            end
-        end
-    end
-    for (key, value) in bytes
-        found[key] = try deserialize(IOBuffer(value)) catch; Unreadable() end
-    end
-    return found
-end
-
-
-# The values kept in parts under `keys`, by key, as `_read_serialized` gives them.
+# The values kept in parts under `keys`, by key, or `Unreadable()` for one written by another
+# version of a package.
 function _read_parts(store::DuckDBStore, keys::Vector{StoredKey}, known_keys::Dict{StoredKey,Held})::Dict{StoredKey,Any}
     found = Dict{StoredKey,Any}()
     rows = Dict{PartKey,Dict{Symbol,Any}}()
@@ -866,11 +846,12 @@ function Base.close(store::DuckDBStore)
     close(store.queue)
     close!(store.writer)
     live = @atomic store.live
-    istaskfailed(store.writer.task) || live === nothing || _prune!(store, live)
-    ## After a failed write, DuckDB may refuse every statement.
+    ## When the last write failed, the file stays as it is.
+    failed = @atomic store.writer.failed
+    failed || live === nothing || _prune!(store, live)
     ## TODO(perf): checkpoint while the workspace runs. This one moves everything written since
     ## the opening into the file, so closing after a scan grows with its items (0.5 s at 40,000).
-    istaskfailed(store.writer.task) || _run(store.serialized, "CHECKPOINT")
+    failed || _run(store.serialized, "CHECKPOINT")
     DBInterface.close!(store.serialized)
     DBInterface.close!(store.database)
     return nothing
