@@ -415,8 +415,7 @@ as in `MetadataTable`, counts as no input. While items are being computed, Core 
 most every 0.05 seconds, as today. A slow view is computed less often, because the newest request
 waits for the output that is being computed.
 
-A subscription ignores writes to the state fields that it sets itself. For example, the coarse
-output in section 5 always covers the whole signal, so panning never reads it again.
+The coarse output in section 5 always covers the whole signal, so panning never reads it again.
 
 ### 3.7 What happens in each case
 
@@ -630,9 +629,8 @@ that can write it, such as CairoMakie for SVG.
   `MakieView` lists them.
 
 The figure waits for every item that did not fail, so that it does not fit and draw again after
-each one. Until then, the window keeps its last figure. The client zooms and pans a figure itself and then writes its limits. DBLive reads
-the figure with `limits: []` and applies the saved limits to it itself, so a zoom makes no new
-figure. A new figure keeps the same limits, also after reopening. If a script reads the figure, the
+each one. Until then, the window keeps its last figure. The client zooms and pans a figure itself and then writes its limits.
+A new figure keeps the same limits, also after reopening. If a script reads the figure, the
 saved limits are part of it.
 
 ### 6.2 Fits and other results

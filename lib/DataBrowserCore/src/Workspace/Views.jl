@@ -116,6 +116,7 @@ Base.@kwdef struct MetadataTable <: AbstractView
 end
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 DataBrowserAPI.label(::MetadataTable) = "Items"
+DataBrowserAPI.client_states(::MetadataTable) = (:widths, :order, :hidden)
 function DataBrowserAPI.output(workspace::Workspace, table::MetadataTable)
     (; range, filter, sort) = table
     version, given = published(workspace), table.items === nothing ? nothing : items(workspace, table.items)
@@ -347,6 +348,9 @@ function viewed(views::Views, address::AbstractString, part::Symbol)
     found = view_address(address)
     return found !== nothing && found.part === part && found.name === Symbol("") && haskey(views.views, found.view) ? found.view : nothing
 end
+
+# Whether only the clients of `view` use its state `name`. The method can be newer than the task that asks.
+is_client_state(view::AbstractView, name::Symbol)::Bool = name in Base.invokelatest(client_states, view)
 
 # Give `address` a new revision. The caller holds the lock of the views.
 raise!(views::Views, address::AbstractString)::Int = views.revisions[address] = get(views.revisions, address, 0) + 1
@@ -832,6 +836,14 @@ subscription = subscribe(workspace, "view/metadata1/output") do revision
     # draw output.cells
 end
 close(subscription)
+```
+
+A client that draws a view follows its output and its states, each at its own address. A zoom of a plot
+changes the state `limits` alone, because it is one of the [`client_states`](@ref DataBrowserAPI.client_states) of the view:
+
+```julia
+subscribe(draw_again, workspace, "view/<view id>/output")
+subscribe(set_limits, workspace, "view/<view id>/state/limits")
 ```
 
 An address that continues into a value, such as `view/data/output/a.csv`, has the revision of
@@ -1880,6 +1892,8 @@ function compute_output(workspace::Workspace, x::AbstractString, given::NamedTup
             name in states || throw(ArgumentError("The view '$x' has no state '$name': its states are $(join(states, ", "))"))
         end
         with_states(declared) do field
+            ## The output uses no client state, so every value of it shares one computation.
+            !haskey(given, field.name) && is_client_state(declared, field.name) && return copy_state(field.value)
             ## A copy, as a later write can change the same vector.
             haskey(given, field.name) || return copy_state(views.values[field_address(x, field)])
             try
@@ -2341,8 +2355,10 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             field, x = view_field(view, name), view_address(address).view
             before = label_from(views, x)
             views.values[address] = field.type === ViewOutput ? value : taken_state(field.type, value)
-            field.type === ViewOutput ||
-                (stated = view; relabeled = (x, before, label_from(views, x)); raise!(views, string(ViewAddress(x, :output))))
+            if field.type !== ViewOutput
+                stated, relabeled = view, (x, before, label_from(views, x))
+                is_client_state(view, name) || raise!(views, string(ViewAddress(x, :output)))
+            end
         end
         raise!(views, address)
         ## The view as a whole changes with each of its values.

@@ -203,6 +203,18 @@ end
         @test read(workspace, "view/table/state/widths/lot").value == 300
         sleep(0.5)
         @test !isready(pieces)
+        # A new width of a column calls the subscribers of the widths and leaves the output as it was,
+        # and a new sort calls those of the output.
+        outputs, widths = Channel{Int}(Inf), Channel{Int}(Inf)
+        W.subscribe(revision -> put!(outputs, revision), workspace, "view/table/output")
+        W.subscribe(revision -> put!(widths, revision), workspace, "view/table/state/widths")
+        take!(outputs), take!(widths)
+        W.write!(workspace, "view/table/state/widths", Dict("lot" => 100))
+        take!(widths)
+        sleep(0.5)
+        @test !isready(outputs)
+        W.write!(workspace, "view/table/state/sort", "label")
+        @test take!(outputs) == W.revision(workspace, "view/table/output")
         # Whoever adds a view gives its id. A taken id fails unless the view replaces the one
         # there, and the id of a removed view can be given again.
         @test id(W.visualize!(workspace, W.MetadataTable(); id="other")) == "other"
