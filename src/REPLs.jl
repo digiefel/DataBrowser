@@ -495,6 +495,11 @@ end
 before_repls(f, arguments...) = Base.invoke_in_world(WORLD_BEFORE[], f, arguments...)
 const WORLD_BEFORE = Ref{UInt}(0)
 
+# Write to `stream`, such as `Relay.text`, as `Base.unsafe_write` does. The write holds the lock of the stream, and
+# Ctrl+C in the middle of it would leave the stream locked: the prompt would wait for the lock forever.
+write_whole(stream::Base.BufferStream, bytes::Ptr{UInt8}, count::UInt)::Int =
+    Base.disable_sigint(() -> before_repls(unsafe_write, stream, bytes, count))
+
 # Let the standard streams and the programs of `run` belong to the REPL that runs the task.
 # TODO: Pkg shows no progress bar for a download from here on, as it draws one only on a `TTY`.
 function route_streams!()
@@ -509,6 +514,7 @@ function route_streams!()
     Core.eval(Base, :(spawn_opts_inherit() = $program_streams()))
     Core.eval(Base, :(_spawn_primitive(file, command::Cmd, streams::SpawnIOs) = $spawn(file, command, streams)))
     Core.eval(REPL.Terminals, :(raw!(t::TTYTerminal, raw::Bool) = $raw_keys!(t, raw)))
+    Core.eval(Base, :(unsafe_write(stream::BufferStream, bytes::Ptr{UInt8}, count::UInt) = $write_whole(stream, bytes, count)))
     return
 end
 
