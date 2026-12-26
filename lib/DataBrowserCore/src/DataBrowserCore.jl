@@ -12,6 +12,7 @@ import DataBrowserAPI: Command, commands, Computation, computation, inputs, eval
 
 include("Computation.jl")
 include("CodeRevisions.jl")
+include("Interrupts.jl")
 include("Workspace.jl")
 
 using .Workspace:

@@ -246,15 +246,17 @@ function start_workers!(workspace::Workspace)::Nothing
     interactive = Threads.nthreads(:interactive) > 0
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
     pool = interactive ? :interactive : :default
+    ## Ctrl+C stops the code of the user, and never these tasks (see `Interrupts.jl`).
+    DataBrowserCore.pass_interrupts()
     ## A worker that runs looks for jobs in the queues of the others, so the list is complete first.
     append!(workspace.workers, [new_worker(n == 0 ? INTERACTIVE : 0x01) for n in 0:WORKERS_PER_THREAD * Threads.nthreads(:default)])
     for (n, worker) in enumerate(workspace.workers)
-        worker.task = n == 1 ? Threads.@spawn(pool, work!(workspace, worker)) : Threads.@spawn(work!(workspace, worker))
+        worker.task = Threads.@spawn((n == 1 ? pool : :default), Base.disable_sigint(() -> work!(workspace, worker)))
     end
     @atomic workspace.stopping = false
     workspace.failure = nothing
     empty!(workspace.remaking)
-    workspace.bookkeeper = interactive ? (Threads.@spawn :interactive bookkeep!(workspace)) : (Threads.@spawn bookkeep!(workspace))
+    workspace.bookkeeper = Threads.@spawn(pool, Base.disable_sigint(() -> bookkeep!(workspace)))
     return nothing
 end
 
@@ -668,7 +670,7 @@ function bookkeep!(workspace::Workspace)::Nothing
         if failure isa CapturedException
             changed!(workspace)
             ## When the opening failed, `tell!` never started.
-            workspace.pending_sources === nothing || track_task!(workspace, Threads.@spawn :interactive tell_status!(workspace.views, workspace))
+            workspace.pending_sources === nothing || track_task!(workspace, Threads.@spawn :interactive Base.disable_sigint(() -> tell_status!(workspace.views, workspace)))
         end
         try
             pass!(workspace; dispatch=false)
