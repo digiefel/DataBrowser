@@ -51,11 +51,12 @@ function serve_file(workspace, file::String)
     ], read(file))
 end
 
-# The token of the servers whose port the user chose. It stays the same when Julia starts again, so that the web client
+# The token kept in the file `name`: `SERVER_TOKEN` for the servers whose port the user chose, and `PAIRING_TOKEN` for those
+# of paired devices. It stays the same when Julia starts again, so that the web client
 # can stay on the Home Screen of a phone. The file is in the first Julia depot, and only the user can read it. Without the file,
 # the next server makes another token, and every address given out before stops working.
-function kept_token()::String
-    file = joinpath(first(DEPOT_PATH), "databrowser", "token")
+function kept_token(name::String)::String
+    file = token_file(name)
     isfile(file) && return read(file, String)
     mkpath(dirname(file))
     token = new_token()
@@ -65,3 +66,7 @@ function kept_token()::String
     write(file, token)
     return token
 end
+const SERVER_TOKEN = "token"
+const PAIRING_TOKEN = "pairing-token"
+token_file(name::String) = joinpath(first(DEPOT_PATH), "databrowser", name)
+forget_token(name::String) = rm(token_file(name); force=true)

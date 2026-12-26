@@ -34,7 +34,7 @@ program that is no page.
 
 The host gives the web client of DataBrowserLive too, over HTTP at `http://127.0.0.1:40123/3f9c…/web/`, which
 `DataBrowser.web_address(server)` returns. The web client opened there takes the address of the WebSocket from its own
-address, and has no terminals, which need the desktop app. [Phones](#Phones) says how a phone opens it.
+address, and has no terminals, which need the desktop app. [Paired devices](#Paired-devices) says how a phone opens it.
 
 Every value has an *address*, a string such as `views` or `view/metadata/output`, and a
 *revision*, a number that increases each time the value changes;
@@ -514,21 +514,20 @@ gets a picture of a view.
 The key Ctrl+C stops the evaluation when it next waits, as in `sleep`, or prints. The REPL of the
 terminal where Julia started is the terminal `terminal/main` of [Terminals](#Terminals).
 
-### Phones
+### Paired devices
 
-With `DataBrowser.connect_phone(workspace)`, or the command "Connect a phone" of DataBrowserLive, the user lets a phone open the
-workspace through Tailscale, a private network between the devices of the user. A client shows this setup from the text at the
-address `phone`, a JSON object. Its field `step` says what comes next: `install`, `start` and `https` are for the user to
-do in Tailscale, `permission` waits for the user to allow the connection, and `connected` comes with the `address` that the
-phone opens. While an agent waits for the permission, `asked` is true.
+The button "Pair device" of DataBrowserLive, or `DataBrowser.pair_device(workspace)`, lets a phone open the
+workspace through Tailscale, a private network between the devices of the user. A client shows the pairing from the text at the
+address `pairing`, a JSON object. Its field `step` says what comes next: `install`, `start` and `https` are for the user to
+do in Tailscale, `ready` means that the pairing can start, and `paired` comes with the `address` that the
+phone opens and the number of `devices` that are connected.
 
 | `name` | `address` | What the host does |
 | --- | --- | --- |
-| `phone.check` | `phone` | looks at Tailscale again |
-| `phone.connect` | `phone` | connects phones. A client sends it only when the user clicks *Allow* |
-| `phone.refuse` | `phone` | tells the agent that asked that the user did not allow it |
-| `phone.disconnect` | `phone` | ends the connection |
-| `phone.open` | `phone` | opens the webpage where the user does the present step |
+| `pairing.start` | `pairing` | starts the pairing, or shows the step that is missing |
+| `pairing.stop` | `pairing` | stops the pairing, and every paired device loses the workspace |
+| `pairing.check` | `pairing` | looks at Tailscale again |
+| `pairing.open` | `pairing` | opens the webpage where the user does the present step |
 
 ### Pictures of the views
 

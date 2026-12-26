@@ -255,7 +255,7 @@ address(server::RuntimeServer)::String =
 
 The address where `server` gives the web client, such as `http://127.0.0.1:4300/<token>/web/`. A browser that opens it
 shows the workspace. On another device, such as a phone, the part `http://127.0.0.1:4300` becomes the address that a
-private network gives the server; [`connect_phone`](@ref) arranges this with Tailscale.
+private network gives the server; [`pair_device`](@ref) arranges this with Tailscale.
 """
 web_address(server::RuntimeServer)::String = replace(address(server), r"^ws" => "http") * "/web/"
 
@@ -305,8 +305,8 @@ DataBrowser.address(server)  # "ws://127.0.0.1:40123/3f9c…"
 close(server)
 ```
 
-The server answers only this computer. [`connect_phone`](@ref) starts another server, for the phone of the user, and Tailscale passes the
-connections of the phone on to it. That server gets the login of the user in Tailscale as `user`, and refuses each request that does not come
+The server answers only this computer. [`pair_device`](@ref) starts another server, for the other devices of the user, and Tailscale passes
+their connections on to it. That server gets the login of the user in Tailscale as `user`, and refuses each request that does not come
 from a device of this user.
 
 `serve` also calls `plot_windows` of DataBrowserPlots, which gives each plot window of a client a
@@ -316,7 +316,7 @@ function serve(workspace; port::Integer=0, user::Union{Nothing,String}=nothing):
     windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs(terminal_outputs(workspace))
     pictures = Pictures(workspace)
-    token = port == 0 ? new_token() : kept_token()
+    token = port == 0 ? new_token() : kept_token(user === nothing ? SERVER_TOKEN : PAIRING_TOKEN)
     clients = Threads.Atomic{Int}(0)
     ## A request that did not come through Tailscale has no login, and that of the user is never empty.
     from_user(request) = user === nothing || !isempty(user) && HTTP.header(request, "Tailscale-User-Login", "") == user
@@ -395,7 +395,7 @@ function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
             ## The REPLs of the host, the pictures that it asks for, a plot window of the client, the setup of phones, or the workspace.
             window = get(message, "window", nothing)
             target = window !== nothing ? DataBrowserPlots.client_window(windows, window) :
-                startswith(address, "repl/") ? repls : address == "pictures" ? pictures : address == "phone" ? phones(workspace) : workspace
+                startswith(address, "repl/") ? repls : address == "pictures" ? pictures : address == "pairing" ? pairing(workspace) : workspace
             if op == "read"
                 ## A read can wait, for the opening of the workspace, for the writer of `catalog.duckdb` or
                 ## for a computation, so it runs in a task of its own: the messages after it, such as a
@@ -418,7 +418,7 @@ function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
                 end))
                 continue
             end
-            if op == "request" && address in ("commands", "phone")
+            if op == "request" && address in ("commands", "pairing")
                 ## A command is code of the project and can compute for long, and Tailscale can take seconds, so
                 ## they run on another thread than the answers.
                 errormonitor(Threads.@spawn answered(() -> (; result=request(target, address, message["name"], message["arguments"])), id))

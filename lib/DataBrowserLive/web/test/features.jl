@@ -71,7 +71,10 @@ DataBrowser.desktop_command() = `$(Base.julia_cmd()) --startup-file=no --threads
 DataBrowser.desktop_depot() = join(DEPOT_PATH, Sys.iswindows() ? ';' : ':')
 println("Terminals at ", DataBrowser.desktop_app().address)
 
-# A Tailscale that is ready, so that the panel for phones works on a computer without one.
+# A Tailscale that is ready, so that "Pair device" works on a computer without one. The tokens of the user stay
+# as they are.
+const TOKENS = mktempdir()
+DataBrowser.token_file(name::String) = joinpath(TOKENS, name)
 DataBrowser.tailscale_program() = "tailscale"
 DataBrowser.tailscale(arguments::Vector{String}) = true, arguments != ["status", "--json"] ? "{}" : """{"BackendState": "Running",
     "CertDomains": ["desk.example.ts.net"], "Self": {"DNSName": "desk.example.ts.net.", "UserID": 1}, "User": {"1": {"LoginName": "ada@example.com"}}}"""

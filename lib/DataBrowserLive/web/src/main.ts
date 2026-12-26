@@ -27,7 +27,7 @@ import { commands, followProject, keyOf, notice, run } from './commands'
 import { several } from './list'
 import { pick, type Choice } from './picker'
 import { toggleStatus } from './status'
-import { followPhones } from './connect'
+import { followPairing } from './pair'
 import { ancestors, insert, isSplit, leaves, neighbor, place, remove, screens, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
 
 // Whether two JSON values are equal, whatever the order of their keys.
@@ -71,6 +71,8 @@ window.addEventListener(RENDERER_CHANGED, event => {
 const icon = (path: string) => `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor">${path}</svg>`
 // The button of a window whose view takes items: drag it to another window to follow that window's selection.
 const plug = icon('<circle cx="3" cy="6" r="1.5"/><path d="M4.5 6h3M7.5 3.5v5M7.5 4.5h3M7.5 7.5h3"/>')
+// The button that pairs a device: a phone.
+const DEVICE = icon('<rect x="3" y="1" width="6" height="10" rx="1.2"/><path d="M5.3 9.2h1.4"/>')
 const buttons = Object.entries<string>(phone ? {
   'select.several': icon('<circle cx="6" cy="6" r="4.5"/><path d="M4 6.2 5.4 7.6 8 4.6"/>'),
   'window.menu': icon('<path stroke-width="1.6" stroke-linecap="round" d="M2.5 6h0M6 6h0M9.5 6h0"/>'),
@@ -251,6 +253,8 @@ class DBTiling extends HTMLElement {
   preview = document.createElement('div')
   // How far the workspace has got: a word, counts and a bar while it works. A click opens the status window.
   work = document.createElement('button')
+  // Shows on the button "Pair device" whether the workspace is paired; see `pair.ts`.
+  showPairing = () => {}
   // What an empty screen shows: the button that opens a first window.
   blank = document.createElement('button')
 
@@ -315,8 +319,8 @@ class DBTiling extends HTMLElement {
     let errors = false
     this.work.onclick = () => toggleStatus(rt, selectItem, errors)
     commands.set('status.open', { title: 'Status', run: () => toggleStatus(rt, selectItem) })
-    // The phone itself connects no other phone.
-    if (!phone) followPhones(rt)
+    // A phone pairs no other device.
+    if (!phone) this.showPairing = followPairing(rt)
     rt.subscribe('status', async () => {
       const text = await rt.read('status').then(whole, () => null)
       if (typeof text !== 'string') return
@@ -1099,9 +1103,10 @@ class DBTiling extends HTMLElement {
     if (phone) this.renderPages(areas)
     // The status bar shows the work of the workspace and opens the command palette.
     else {
-      this.status.innerHTML = `<button data-command="palette.open">Commands</button>`
+      this.status.innerHTML = `<button data-command="device.pair">${DEVICE} Pair device</button><button data-command="palette.open">Commands</button>`
       this.status.lastElementChild!.append(Object.assign(document.createElement('kbd'), { textContent: keyOf('palette.open') ?? '' }))
       this.status.prepend(this.work, notice)
+      this.showPairing()
     }
     // Each button names its command and its key.
     for (const button of this.querySelectorAll<HTMLElement>('[data-command]')) {
