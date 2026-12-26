@@ -235,6 +235,8 @@ struct RuntimeServer
     http::HTTP.Server
     token::String
     windows::Any
+    # The number of clients that are connected now.
+    clients::Threads.Atomic{Int}
     pictures::Any
 end
 
@@ -248,7 +250,18 @@ in place of `ws` (`AgentInterface.jl`).
 address(server::RuntimeServer)::String =
     "ws://" * HTTP.server_addr(server.http) * "/" * server.token
 
+"""
+    web_address(server::RuntimeServer) -> String
+
+The address where `server` gives the web client, such as `http://127.0.0.1:4300/<token>/web/`. A browser that opens it
+shows the workspace. On another device, such as a phone, the part `http://127.0.0.1:4300` becomes the address that a
+private network gives the server; [`connect_phone`](@ref) arranges this with Tailscale.
+"""
+web_address(server::RuntimeServer)::String = replace(address(server), r"^ws" => "http") * "/web/"
+
 Base.show(io::IO, server::RuntimeServer) = print(io, "RuntimeServer(", repr(address(server)), ")")
+Base.show(io::IO, ::MIME"text/plain", server::RuntimeServer) =
+    print(io, "RuntimeServer\n  web client: ", web_address(server), "\n  WebSocket: ", address(server))
 
 # The servers that are open. When Julia ends, `close_all` closes them.
 const OPEN_SERVERS = Set{RuntimeServer}()
@@ -269,15 +282,17 @@ function Base.close(server::RuntimeServer)
 end
 
 """
-    serve(workspace; port=0) -> RuntimeServer
+    serve(workspace; port=0, user=nothing) -> RuntimeServer
 
 Offer the runtime interface of `workspace` on a WebSocket at `ws://127.0.0.1:<port>/<token>`, and
-return the server at once. With the port 0, the operating system picks a free one. The *token* is a
+return the server at once. With the port 0, the operating system picks a free one, and the address is a new
+one each time. With a port of your own, the address stays the same when Julia starts again. The *token* is a
 random text that `serve` makes, and the server refuses a client whose address lacks it: every
 program of this computer reaches the port, but only the programs that get the address from
 `address(server)` can use the workspace and its REPLs. A client that connects there, such as the page of DataBrowserLive, lists the views of the
 workspace, follows their values and writes to them. `close` on the returned server ends every
-connection. `serve` opens no window: `open_browser` does.
+connection. `serve` opens no window: `open_browser` does. The server also gives the web client at
+[`web_address`](@ref), for a browser on this computer or on a phone.
 
 ```julia
 using DataBrowser, DataBrowserCore
@@ -290,29 +305,46 @@ DataBrowser.address(server)  # "ws://127.0.0.1:40123/3f9c…"
 close(server)
 ```
 
+The server answers only this computer. [`connect_phone`](@ref) starts another server, for the phone of the user, and Tailscale passes the
+connections of the phone on to it. That server gets the login of the user in Tailscale as `user`, and refuses each request that does not come
+from a device of this user.
+
 `serve` also calls `plot_windows` of DataBrowserPlots, which gives each plot window of a client a
 figure of its own. `close` on the returned server also closes these windows.
 """
-function serve(workspace; port::Integer=0)::RuntimeServer
+function serve(workspace; port::Integer=0, user::Union{Nothing,String}=nothing)::RuntimeServer
     windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs(terminal_outputs(workspace))
     pictures = Pictures(workspace)
-    token = new_token()
-    agent = HTTP.streamhandler(request -> serve_agent(workspace, repls, pictures, token, request))
+    token = port == 0 ? new_token() : kept_token()
+    clients = Threads.Atomic{Int}(0)
+    ## A request that did not come through Tailscale has no login, and that of the user is never empty.
+    from_user(request) = user === nothing || !isempty(user) && HTTP.header(request, "Tailscale-User-Login", "") == user
+    plain = HTTP.streamhandler() do request
+        from_user(request) || return HTTP.Response(403, "Sign in to Tailscale on this device as the user of the computer.")
+        file = request.method == "GET" ? web_file(workspace, token, request.target) : nothing
+        return file === nothing ? serve_agent(workspace, repls, pictures, token, request) : serve_file(workspace, file)
+    end
     http = HTTP.listen!("127.0.0.1", port) do stream
-        ## A client opens a WebSocket, and an agent sends plain HTTP. Any other request gets the refusal of the agents.
+        ## A client opens a WebSocket. An agent and a browser send plain HTTP. Any other request gets
+        ## the refusal of the agents.
         asked = stream.message
-        (HTTP.WebSockets.isupgrade(asked) && allowed(asked.target, HTTP.header(asked, "Origin", ""), token)) || return agent(stream)
+        (HTTP.WebSockets.isupgrade(asked) && from_user(asked) && allowed(asked.target, HTTP.header(asked, "Origin", ""), token, HTTP.header(asked, "Host", ""))) || return plain(stream)
         HTTP.WebSockets.upgrade(stream; check_origin=Returns(true)) do socket
             ## The interactive thread is the one that answers. A task of another thread wakes that
             ## thread for each message, which takes 0.05 to 0.1 ms: ten times the round trip of a
             ## small message.
             ## TODO: a read that takes long, such as a sorted table of a million rows, holds the
             ## interactive thread; give such a read to another thread.
-            wait(errormonitor(Threads.@spawn :interactive Base.disable_sigint(() -> answer(workspace, repls, pictures, windows, socket))))
+            Threads.atomic_add!(clients, 1)
+            try
+                wait(errormonitor(Threads.@spawn :interactive Base.disable_sigint(() -> answer(workspace, repls, pictures, windows, socket))))
+            finally
+                Threads.atomic_sub!(clients, 1)
+            end
         end
     end
-    server = RuntimeServer(http, token, windows, pictures)
+    server = RuntimeServer(http, token, windows, clients, pictures)
     pictures.address = address(server)
     @lock OPEN_LOCK push!(OPEN_SERVERS, server)
     Threads.atomic_xchg!(CLOSE_AT_EXIT, true) || atexit(close_all)
@@ -360,9 +392,10 @@ function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
         for bytes in socket
             message = MsgPack.unpack(bytes)
             op, id, address = get(message, "op", nothing), get(message, "id", 0), get(message, "address", "")
-            ## The REPLs of the host, the pictures that it asks for, a plot window of the client, or the workspace.
+            ## The REPLs of the host, the pictures that it asks for, a plot window of the client, the setup of phones, or the workspace.
             window = get(message, "window", nothing)
-            target = window !== nothing ? DataBrowserPlots.client_window(windows, window) : startswith(address, "repl/") ? repls : address == "pictures" ? pictures : workspace
+            target = window !== nothing ? DataBrowserPlots.client_window(windows, window) :
+                startswith(address, "repl/") ? repls : address == "pictures" ? pictures : address == "phone" ? phones(workspace) : workspace
             if op == "read"
                 ## A read can wait, for the opening of the workspace, for the writer of `catalog.duckdb` or
                 ## for a computation, so it runs in a task of its own: the messages after it, such as a
@@ -385,9 +418,9 @@ function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
                 end))
                 continue
             end
-            if op == "request" && address == "commands"
-                ## A command is code of the project and can compute for long, so it runs on another
-                ## thread than the answers.
+            if op == "request" && address in ("commands", "phone")
+                ## A command is code of the project and can compute for long, and Tailscale can take seconds, so
+                ## they run on another thread than the answers.
                 errormonitor(Threads.@spawn answered(() -> (; result=request(target, address, message["name"], message["arguments"])), id))
                 continue
             end

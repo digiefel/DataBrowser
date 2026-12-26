@@ -1,0 +1,274 @@
+/* The web client on a phone. The class `phone` comes from phone.ts. The smallest target of a finger is 44 pixels, as
+   the guidelines of iOS ask, except for the lines of long lists. */
+.phone {
+  font-size: 15px;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+/* Two fingers zoom a plot, never the whole web client. */
+.phone body {
+  overscroll-behavior: none;
+  touch-action: pan-x pan-y;
+}
+
+/* The web client reaches under the clock and the line at the bottom of the screen, which `env` measures. */
+.phone db-tiling {
+  height: 100dvh;
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  background: var(--bar);
+}
+
+/* A swipe moves by one screen. The first window of a screen is where a swipe stops. */
+.phone db-tiling > .screen {
+  overflow: auto hidden;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+
+.phone db-window {
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+
+.phone db-window.focused::after {
+  content: none;
+}
+
+.phone db-window > header {
+  height: 44px;
+  padding: 0 4px 0 14px;
+  gap: 2px;
+  font-size: 16px;
+}
+
+.phone db-window > header .view {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+}
+
+.phone db-window > header .kind {
+  color: transparent;
+}
+
+.phone db-window > header button.wire {
+  height: 32px;
+  min-width: 0;
+  padding: 0 10px;
+  margin-left: 8px;
+  background: var(--hover);
+  border-radius: 16px;
+  font-size: 13px;
+  touch-action: none;
+}
+
+.phone db-window > header button.wire svg {
+  flex: none;
+}
+
+.phone db-window > header button:not(.view):not(.wire) {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+  opacity: 1;
+}
+
+.phone db-window > header button:not(.view):not(.wire) svg {
+  width: 20px;
+  height: 20px;
+}
+
+.phone db-window > div {
+  overscroll-behavior-y: contain;
+}
+
+/* A border between two windows of a screen is as wide as a finger needs. */
+.phone .border.down {
+  margin-top: -10px;
+  padding-bottom: 20px;
+  touch-action: none;
+}
+
+/* The bar at the bottom: the work of the workspace, a tab for each screen, and the button that adds one. */
+.phone footer {
+  position: relative;
+  align-items: center;
+  height: 50px;
+  padding: 0 4px env(safe-area-inset-bottom);
+  font-size: 15px;
+}
+
+.phone footer .tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+
+.phone footer .tabs button {
+  flex: none;
+  max-width: 45vw;
+  height: 44px;
+  padding: 0 12px;
+  overflow: hidden;
+  line-height: 44px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phone footer .tabs button[aria-current='page'] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.phone footer .add {
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+}
+
+.phone footer .add svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* A finished workspace leaves the bar to the tabs. The menu of a window opens the status. */
+.phone footer .work {
+  height: 44px;
+  font-size: 13px;
+}
+
+.phone footer .work:not(.failed):has(progress[hidden]) {
+  display: none;
+}
+
+.phone footer .work progress {
+  display: none;
+}
+
+/* What a command does, or why it failed, floats above the bar. */
+.phone footer .notice:not(:empty) {
+  position: absolute;
+  inset: auto 12px calc(100% + 12px);
+  margin: 0;
+  padding: 10px 14px;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  text-align: left;
+  white-space: normal;
+  z-index: 4;
+}
+
+.phone footer .notice:empty {
+  display: none;
+}
+
+/* The picker and the status rise from the bottom, near the thumb. */
+.phone db-picker {
+  align-items: flex-end;
+  padding: 0;
+}
+
+.phone db-picker > div {
+  display: flex;
+  flex-direction: column-reverse;
+  width: 100%;
+  max-height: 80dvh;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-width: 1px 0 0;
+  border-radius: 16px 16px 0 0;
+  animation: rise 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes rise {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phone db-picker > div {
+    animation: none;
+  }
+}
+
+.phone db-picker ul {
+  min-height: 0;
+  max-height: none;
+  overscroll-behavior: contain;
+}
+
+.phone db-picker label {
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+}
+
+/* Safari zooms in on a text field whose letters are smaller than 16 pixels. */
+.phone input {
+  font-size: 16px !important;
+}
+
+.phone db-picker li {
+  padding: 0 12px;
+  font-size: 16px;
+  line-height: 44px;
+}
+
+.phone db-picker li.group {
+  margin: 0;
+  font-size: 12px;
+  line-height: 32px;
+}
+
+/* Without a keyboard, no choice is the current one, and the names of commands say little. */
+.phone db-picker li.current:not(:active) {
+  background: none;
+}
+
+.phone db-picker li .detail {
+  font-size: 13px;
+}
+
+.phone db-status {
+  inset: auto 0 0;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  max-height: 80dvh;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-radius: 16px 16px 0 0;
+}
+
+.phone db-status .close {
+  width: 44px;
+  height: 44px;
+  font-size: 22px;
+  text-align: center;
+}
+
+/* The lists and tables. */
+.phone .tree-twisty {
+  width: 32px;
+}
+
+.phone .tree-twisty svg {
+  width: 16px;
+  height: 16px;
+}
+
+.phone .plot > button {
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: 14px;
+  line-height: 32px;
+}

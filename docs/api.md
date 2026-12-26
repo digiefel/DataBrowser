@@ -255,11 +255,14 @@ DataBrowser.open_browser
 
 ### Runtime interface
 
-`serve` offers `subscribe`, `read` and `write!` to clients on a Unix domain socket.
+`serve` offers `subscribe`, `read` and `write!` to clients on a WebSocket, and `connect_phone` lets a phone in.
 [The runtime interface](runtime-interface.md) describes the messages.
 
 ```@docs
 DataBrowser.serve
+DataBrowser.web_address
+DataBrowser.connect_phone
+DataBrowser.disconnect_phone
 ```
 
 ## Built on the surfaces

@@ -22,6 +22,8 @@ its own. The design is in
 | --- | --- |
 | `web/src/main.ts` | The shell: the tiling layout, windows, and the commands that change them |
 | `web/src/layout.ts` | The layout as a value: a tree of splits |
+| `web/src/phone.ts`, `web/src/phone.css` | What the web client does differently on a phone: screens to swipe through, the menu of a window, and sizes for a finger |
+| `web/src/connect.ts` | The panel that connects a phone: it asks the user for permission, and shows the address as a QR code |
 | `web/src/commands.ts` | Commands, the keys that run them, and the command palette |
 | `web/src/picker.ts` | The picker: a list that filters as the user types |
 | `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
@@ -348,9 +350,10 @@ julia --project=test test/runtests.jl                     # the desktop app; und
 
 The checks start the Julia host `web/test/host.jl` on a temporary folder. `npm test` checks
 the types, then drives the web client in headless Chromium. `web/test/check-host.mjs` checks the shell, the
-tree, the table, the plot and the value. Three checks press the keys and the mouse of each action, on the
+tree, the table, the plot and the value. Five checks press the keys and the mouse of each action, on the
 host `web/test/features.jl`: `web/test/check-windows.mjs` for the commands of the windows,
-`web/test/check-tree.mjs` for the tree, the metadata table and the status, and `web/test/check-data.mjs` for the
+`web/test/check-tree.mjs` for the tree, the metadata table and the status, `web/test/check-phone.mjs` for the web client on a phone,
+`web/test/check-connect.mjs` for the panel that connects a phone, and `web/test/check-data.mjs` for the
 data views, the plots, the plot editor and the REPL. A step that fails there does not stop the later ones.
 `web/test/check-mods.mjs` checks a mod of each form and how
 it loads again when its file changes, and `web/test/check-terminal.mjs` checks the terminal against

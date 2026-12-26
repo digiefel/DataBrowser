@@ -1,4 +1,4 @@
-/* The tree: every line is 22px high, as LINE_HEIGHT in tree.ts. The colors come from style.css. */
+/* The tree: every line is as high as LINE_HEIGHT in phone.ts. The colors come from style.css. */
 .tree {
   --tree-current: light-dark(#3f9d63, #4cae72);
   --tree-failed: light-dark(#d1343f, #f0616d);
@@ -86,7 +86,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 22px;
+  height: var(--line-height);
   padding-right: 10px;
   white-space: nowrap;
 }
@@ -110,7 +110,7 @@
   place-items: center;
   flex: none;
   width: 16px;
-  height: 22px;
+  height: var(--line-height);
   margin-right: -4px;
   color: var(--dim);
 }

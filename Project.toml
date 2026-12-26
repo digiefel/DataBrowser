@@ -24,6 +24,7 @@ PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 REPL = "3fa0cd96-eef1-5676-8a61-b3b8758bbffb"
 RuntimeTransport = "c1f652a6-a0fb-42ef-ae82-a5fc118b253e"
 SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
+Sockets = "6462fe0b-24de-5631-8697-dd941f90decc"
 WgpuMakie = "7c8e2f1a-4b6d-4e9a-8c3f-1d5e7a9b2c4d"
 
 [sources]
@@ -46,6 +47,7 @@ Logging = "1.11.0"
 MsgPack = "1.2.1"
 PrecompileTools = "1.2.1"
 REPL = "1.11.0"
+Sockets = "1.11.0"
 WgpuMakie = "0.3, 0.8"
 julia = "1.13"
 

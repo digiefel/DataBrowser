@@ -6,6 +6,7 @@
 // TODO: the zoomed window and the focused window are kept by each client and lost at a restart.
 
 import './style.css'
+import { MENU, phone } from './phone'
 import './metadata'
 import './tree'
 import './plot'
@@ -22,9 +23,11 @@ import { renderers, type View } from './renderer'
 import { loadMods, RENDERER_CHANGED } from './mods'
 import { givePictures } from './pictures'
 import { commands, followProject, keyOf, notice, run } from './commands'
-import { pick } from './picker'
+import { several } from './list'
+import { pick, type Choice } from './picker'
 import { toggleStatus } from './status'
-import { ancestors, insert, isSplit, leaves, neighbor, place, remove, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
+import { followPhones } from './connect'
+import { ancestors, insert, isSplit, leaves, neighbor, place, remove, screens, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
 
 // Whether two JSON values are equal, whatever the order of their keys.
 const same = (a: any, b: any): boolean =>
@@ -43,7 +46,9 @@ type Step = { before: Layout | undefined; after: Layout | undefined; focused: [s
 // The window of the desktop app DataBrowserLive gives its page two addresses: the Julia host's, for
 // the workspace, and the desktop app's own, for the terminals. It also gives the folder of the
 // workspace, where terminals start, and the folder where terminals keep their output. In the hidden window
-// that an agent gets its pictures from, `databrowserPictures` is true (`pictures.ts`).
+// that an agent gets its pictures from, `databrowserPictures` is true (`pictures.ts`). In a browser, such
+// as that of a phone, the web client has none of these: the Julia host itself gave it, at `<address>/web/`,
+// so it knows the address of the host, and it has no terminals.
 declare global {
   interface Window {
     databrowser?: string
@@ -53,8 +58,7 @@ declare global {
     databrowserPictures?: boolean
   }
 }
-if (!window.databrowser) throw new Error('The page needs the address of a Julia host in window.databrowser')
-const host = connect(window.databrowser)
+const host = connect(window.databrowser ?? new URL('..', location.href).href.replace(/^http/, 'ws').replace(/\/$/, ''))
 const rt = window.databrowserTerminals ? route(host, connect(window.databrowserTerminals)) : host
 // A window whose kind has a new renderer, such as a mod saved again, draws its view again.
 window.addEventListener(RENDERER_CHANGED, event => {
@@ -66,7 +70,10 @@ window.addEventListener(RENDERER_CHANGED, event => {
 const icon = (path: string) => `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor">${path}</svg>`
 // The button of a window whose view takes items: drag it to another window to follow that window's selection.
 const plug = icon('<circle cx="3" cy="6" r="1.5"/><path d="M4.5 6h3M7.5 3.5v5M7.5 4.5h3M7.5 7.5h3"/>')
-const buttons = Object.entries({
+const buttons = Object.entries<string>(phone ? {
+  'select.several': icon('<circle cx="6" cy="6" r="4.5"/><path d="M4 6.2 5.4 7.6 8 4.6"/>'),
+  'window.menu': icon('<path stroke-width="1.6" stroke-linecap="round" d="M2.5 6h0M6 6h0M9.5 6h0"/>'),
+} : {
   'window.split-right': icon('<rect x="1.5" y="2.5" width="9" height="7" rx="1"/><path d="M6 2.5v7"/>'),
   'window.split-down': icon('<rect x="1.5" y="2.5" width="9" height="7" rx="1"/><path d="M1.5 6h9"/>'),
   'window.zoom': icon('<path d="M7 1.5h3.5V5M5 10.5H1.5V7M10.5 1.5 7 5M1.5 10.5 5 7"/>'),
@@ -133,8 +140,9 @@ class DBWindow extends HTMLElement {
     // A view with an input shows where it takes its items from, in the button that changes it.
     const wired = view && Object.keys(view.inputs).length ? `<button class="wire" title="Drag to a window to follow its selection; click for more">${plug}<span></span></button>` : ''
     title.innerHTML =
-      `<button class="view" data-command="window.open-view"></button>${wired}<span class="kind"></span>` +
+      `<button class="view" data-command="window.${phone ? 'menu' : 'open-view'}"></button>${wired}<span class="kind"></span>` +
       buttons.map(([name, drawing]) => `<button data-command="${name}">${drawing}</button>`).join('')
+    if (!Object.values(view?.selects ?? {}).some(({ of }) => of === 'items')) title.querySelector('[data-command="select.several"]')?.remove()
     title.querySelector('.kind')!.textContent = view?.kind ?? 'Missing'
     this.tabIndex = 0
     this.replaceChildren(title, body)
@@ -187,8 +195,8 @@ class DBWindow extends HTMLElement {
 }
 
 // The address of the layout in the workspace: a setting of the client DataBrowserLive. Another client
-// keeps its own layout.
-const LAYOUT = 'client/DataBrowserLive/layout'
+// keeps its own layout, and so does a phone, whose screen needs another arrangement.
+const LAYOUT = `client/DataBrowserLive${phone ? 'Phone' : ''}/layout`
 
 // The views of the workspace, each with its label.
 async function readViews(rt: Runtime): Promise<{ view: View; label: string }[]> {
@@ -215,6 +223,9 @@ class DBTiling extends HTMLElement {
   // The ids of the window with the keyboard focus and of the window zoomed to the whole screen.
   focused = ''
   zoomed = ''
+  // On a phone, the number of the screen that shows, counted from 0, and the tab of each screen.
+  shown = 0
+  tabs = document.createElement('nav')
   loaded = { views: false, layout: false }
   // The number of layouts written by this client, and the text of the last one.
   written = 0
@@ -252,7 +263,11 @@ class DBTiling extends HTMLElement {
     // The status bar shows a failure even when the views can't be read, as after a failed opening.
     this.status.append(this.work, notice)
     this.append(this.screen, this.status)
-    new ResizeObserver(() => this.render()).observe(this.screen)
+    new ResizeObserver(() => {
+      this.render()
+      // The screens have another width after the phone turns.
+      this.screen.scrollLeft = this.shown * this.screen.clientWidth
+    }).observe(this.screen)
 
     // A command of the project runs on the view of the focused window. The buttons show the keys.
     followProject(rt, () => {
@@ -298,6 +313,8 @@ class DBTiling extends HTMLElement {
     let errors = false
     this.work.onclick = () => toggleStatus(rt, selectItem, errors)
     commands.set('status.open', { title: 'Status', run: () => toggleStatus(rt, selectItem) })
+    // The phone itself connects no other phone.
+    if (!phone) followPhones(rt)
     rt.subscribe('status', async () => {
       const text = await rt.read('status').then(whole, () => null)
       if (typeof text !== 'string') return
@@ -348,6 +365,12 @@ class DBTiling extends HTMLElement {
       this.render()
     }
 
+    // The screen of the window `leaf` on a phone.
+    const screenOf = (root: Layout, leaf: Leaf) => screens(root).find(screen => leaves(screen).includes(leaf))!
+    // The layout `root` with the window `second` beside `leaf`. On a phone, what is to the right is the next screen.
+    const beside = (root: Layout, leaf: Leaf, second: Leaf, direction: Split['split']) =>
+      insert(root, phone && direction === 'right' ? screenOf(root, leaf) : leaf, second, direction)
+
     // The new window shows a copy of the view of the focused window, with its settings, which goes its
     // own way from then on. The copy of a view that selects items shares the selection, so that the
     // windows that show the selected items follow both. A copy that selects parts of data starts
@@ -367,7 +390,7 @@ class DBTiling extends HTMLElement {
         const second = { id: fresh(), view }
         this.focused = second.id
         this.zoomed = ''
-        return insert(root, leaf, second, direction)
+        return beside(root, leaf, second, direction)
       })
     commands.set('window.split-right', { title: 'Split right', run: split('right') })
     commands.set('window.split-down', { title: 'Split down', run: split('down') })
@@ -380,7 +403,7 @@ class DBTiling extends HTMLElement {
           const second = { id: fresh(), view: leaf.view, label: leaf.label }
           this.focused = second.id
           this.zoomed = ''
-          return insert(root, leaf, second, 'right')
+          return beside(root, leaf, second, 'right')
         }),
     })
 
@@ -440,49 +463,62 @@ class DBTiling extends HTMLElement {
       })
     }
 
-    // Choose what the focused window shows: under "Running", a terminal or REPL that runs; under
+    // Choose a view, and give it to `show`: under "Running", a terminal or REPL that runs; under
     // "New", a new terminal, REPL or view. Each kind is listed by its name alone; a running terminal
     // or REPL by its own label.
     // A new view can be of each kind that a view type of the host declares and that a renderer of this client draws.
-    commands.set('window.open-view', {
-      title: 'Open view',
-      run: async () => {
-        const types = await rt.read('viewtypes').then(reply => (reply.kind === 'table' ? reply.table.toArray() : []), () => [])
-        // This client chooses the id of the new view. Two view types of one kind are told apart by the name of the type.
-        const drawn = types.filter(({ kind }) => renderers.has(kind))
-        const kinds = drawn.map(({ type, kind }) => ({
-          group: 'New',
-          label: kind,
-          detail: drawn.filter(other => other.kind === kind).length > 1 ? type : '',
-          value: async () => {
-            const { id } = await rt.request('views', 'view.add', { type, id: this.newViewId(kind), selection: this.selection() })
-            await this.list()
-            return id as string
-          },
-        }))
-        // A terminal or a REPL runs while a window shows it.
-        const shown = this.layout ? leaves(this.layout) : []
-        const running = [...new Set(shown.map(leaf => leaf.view).filter(terminal))].map(view => ({
-          group: 'Running',
-          label: this.label(shown.find(leaf => leaf.view === view)!),
-          detail: view.startsWith('repl/') || view === 'terminal/main' ? 'REPL' : 'terminal',
-          value: () => view,
-        }))
-        // The REPL of the terminal where Julia started and the one where an agent runs code run also when no window shows them.
-        const others = []
-        for (const [view, label] of [['terminal/main', 'main REPL'], ['repl/agent', 'agent REPL']]) {
-          const running = await rt.read(`${view.replace('repl/', 'terminal/')}/status`).then(reply => whole(reply).state === 'running', () => false)
-          if (running && !shown.some(leaf => leaf.view === view)) others.push({ group: 'Running', label, detail: 'REPL', value: () => view })
-        }
-        const choices = [
-          ...running,
-          ...others,
+    const open = async (show: (make: () => string | Promise<string>) => void) => {
+      const types = await rt.read('viewtypes').then(reply => (reply.kind === 'table' ? reply.table.toArray() : []), () => [])
+      // This client chooses the id of the new view. Two view types of one kind are told apart by the name of the type.
+      const drawn = types.filter(({ kind }) => renderers.has(kind))
+      const kinds = drawn.map(({ type, kind }) => ({
+        group: 'New',
+        label: kind,
+        detail: drawn.filter(other => other.kind === kind).length > 1 ? type : '',
+        value: async () => {
+          const { id } = await rt.request('views', 'view.add', { type, id: this.newViewId(kind), selection: this.selection() })
+          await this.list()
+          return id as string
+        },
+      }))
+      // A terminal or a REPL runs while a window shows it.
+      const shown = this.layout ? leaves(this.layout) : []
+      const running = [...new Set(shown.map(leaf => leaf.view).filter(terminal))].map(view => ({
+        group: 'Running',
+        label: this.label(shown.find(leaf => leaf.view === view)!),
+        detail: view.startsWith('repl/') || view === 'terminal/main' ? 'REPL' : 'terminal',
+        value: () => view,
+      }))
+      // The REPL of the terminal where Julia started and the one where an agent runs code run also when no window shows them.
+      const others = []
+      for (const [view, label] of !window.databrowserTerminals ? [] : [['terminal/main', 'main REPL'], ['repl/agent', 'agent REPL']]) {
+        const running = await rt.read(`${view.replace('repl/', 'terminal/')}/status`).then(reply => whole(reply).state === 'running', () => false)
+        if (running && !shown.some(leaf => leaf.view === view)) others.push({ group: 'Running', label, detail: 'REPL', value: () => view })
+      }
+      const choices: Choice<() => string | Promise<string>>[] = [
+        ...running,
+        ...others,
+        ...(window.databrowserTerminals ? [
           { group: 'New', label: 'terminal', detail: '', value: () => `terminal/${fresh()}` },
           { group: 'New', label: 'REPL', detail: '', value: () => `repl/${fresh()}` },
-          ...kinds,
-        ]
-        pick('View', choices, show)
-      },
+        ] : []),
+        ...kinds,
+      ]
+      pick('View', choices, show)
+    }
+    commands.set('window.open-view', { title: 'Open view', run: () => open(show) })
+    commands.set('window.add-view', {
+      title: 'Open view in a new window',
+      run: () =>
+        open(make => {
+          if (!this.layout) return first(make)
+          change(async (root, leaf) => {
+            const second = { id: fresh(), view: await make() }
+            this.focused = second.id
+            this.zoomed = ''
+            return beside(root, leaf, second, 'right')
+          })
+        }),
     })
 
     // Rename what the focused window shows. A view gets the label in the workspace, for every client; a
@@ -537,7 +573,7 @@ class DBTiling extends HTMLElement {
         const second = { id: fresh(), view }
         this.focused = second.id
         this.zoomed = ''
-        return insert(root, leaf, second, 'right')
+        return beside(root, leaf, second, 'right')
       })
     })
 
@@ -552,7 +588,7 @@ class DBTiling extends HTMLElement {
     })
 
     // Show a new terminal or REPL in a new window below the focused one. Its window starts the shell of the user, or the REPL.
-    const open = (kind: 'terminal' | 'repl') => () => {
+    const start = (kind: 'terminal' | 'repl') => () => {
       const view = `${kind}/${fresh()}`
       if (!this.layout) return first(() => view)
       change((root, leaf) => {
@@ -562,8 +598,10 @@ class DBTiling extends HTMLElement {
         return insert(root, leaf, second, 'down')
       })
     }
-    commands.set('terminal.new', { title: 'New terminal', run: open('terminal') })
-    commands.set('repl.new', { title: 'New REPL', run: open('repl') })
+    if (window.databrowserTerminals) {
+      commands.set('terminal.new', { title: 'New terminal', run: start('terminal') })
+      commands.set('repl.new', { title: 'New REPL', run: start('repl') })
+    }
 
     // The focused window and the window `id` exchange their places; the focus stays with the window that moved.
     const swap = (id: string | undefined) =>
@@ -572,6 +610,76 @@ class DBTiling extends HTMLElement {
         if (other) [leaf.id, leaf.view, other.id, other.view] = [other.id, other.view, leaf.id, leaf.view]
         return root
       })
+
+    if (phone) {
+      // The next screen, or the one before the last screen.
+      const joined = (root: Layout, leaf: Leaf) => {
+        const all = screens(root)
+        const index = all.indexOf(screenOf(root, leaf))
+        return all[index + 1] ?? all[index - 1]
+      }
+      commands.set('screen.join', {
+        title: 'Put on the screen beside it',
+        run: () =>
+          change((root, leaf) => {
+            const screen = joined(root, leaf)
+            if (!screen) return root
+            const neighbor = leaves(screen)[0]
+            const rest = remove(root, leaf)!
+            return insert(rest, screenOf(rest, neighbor), leaf, 'down')
+          }),
+      })
+      commands.set('screen.leave', {
+        title: 'Give a screen of its own',
+        run: () =>
+          change((root, leaf) => {
+            const neighbor = leaves(screenOf(root, leaf)).find(other => other !== leaf)
+            if (!neighbor) return root
+            const rest = remove(root, leaf)!
+            return insert(rest, screenOf(rest, neighbor), leaf, 'right')
+          }),
+      })
+      commands.set('select.several', {
+        title: 'Select several',
+        run: () => {
+          several.on = !several.on
+          this.render()
+        },
+      })
+      // The menu of the focused window lists what applies to it.
+      commands.set('window.menu', {
+        title: 'Menu',
+        run: () => {
+          const root = this.layout
+          const leaf = root && leaves(root).find(leaf => leaf.id === this.focused)
+          if (!leaf) return
+          const applies: Record<string, boolean> = {
+            'window.swap-left': !!neighbor(this.rects, leaf.id, 'left'),
+            'window.swap-right': !!neighbor(this.rects, leaf.id, 'right'),
+            'screen.join': !!joined(root, leaf),
+            'screen.leave': leaves(screenOf(root, leaf)).length > 1,
+            'window.undo': this.undone.length > 0,
+          }
+          const choices = Object.entries(MENU).flatMap(([group, titles]) => Object.entries(titles).map(([value, label]) => ({ group, label, value })))
+          pick(this.label(leaf), choices.filter(({ value }) => applies[value] ?? true), run)
+        },
+      })
+
+      // The window of the screen where a swipe ends takes the focus, and a tap on a tab moves to its screen.
+      let swiping = 0
+      this.screen.addEventListener('scroll', () => {
+        clearTimeout(swiping)
+        swiping = window.setTimeout(() => {
+          const index = Math.round(this.screen.scrollLeft / this.screen.clientWidth)
+          const screen = this.layout && screens(this.layout)[index]
+          if (!screen || index === this.shown) return
+          this.shown = index
+          focus(leaves(screen)[0].id)
+        }, 100)
+      })
+      this.tabs.className = 'tabs'
+      this.tabs.addEventListener('click', event => focus((event.target as HTMLElement).closest<HTMLElement>('[data-window]')?.dataset.window))
+    }
 
     for (const direction of ['left', 'down', 'up', 'right'] as Direction[]) {
       commands.set(`window.focus-${direction}`, { title: `Focus ${direction}`, run: () => focus(neighbor(this.rects, this.focused, direction)) })
@@ -693,7 +801,7 @@ class DBTiling extends HTMLElement {
       if (border) resized = structuredClone(this.layout)
       // A window moves only when another window is on screen beside it.
       const id = target.closest('header')?.closest<HTMLElement>('db-window')?.dataset.id
-      if (id && this.layout && isSplit(this.layout) && !this.zoomed) carried = { id, x: event.clientX, y: event.clientY }
+      if (id && this.layout && isSplit(this.layout) && !this.zoomed && !phone) carried = { id, x: event.clientX, y: event.clientY }
       if (border || carried) this.setPointerCapture(event.pointerId)
     })
     this.addEventListener('pointermove', event => {
@@ -915,6 +1023,11 @@ class DBTiling extends HTMLElement {
           layout = leaf
           continue
         }
+        // On a phone, it gets a screen of its own.
+        if (phone) {
+          layout = insert(layout, layout, leaf, 'right')
+          continue
+        }
         const rects = new Map<string, Rect>()
         place(layout, { x: 0, y: 0, w: 1, h: 1 }, rects, [])
         const [id, { w, h }] = [...rects].reduce((a, b) => (b[1].w * b[1].h > a[1].w * a[1].h ? b : a))
@@ -929,7 +1042,8 @@ class DBTiling extends HTMLElement {
     this.rects.clear()
     this.borders = []
     const all = this.layout ? leaves(this.layout) : []
-    if (this.layout) place(this.layout, { x: 0, y: 0, w: 1, h: 1 }, this.rects, this.borders)
+    const areas = this.layout ? (phone ? screens(this.layout) : [this.layout]) : []
+    areas.forEach((area, x) => place(area, { x, y: 0, w: 1, h: 1 }, this.rects, this.borders))
     if (!this.rects.has(this.focused)) this.focused = all[0]?.id ?? ''
     const used = all.find(leaf => leaf.id === this.focused)?.view
     if (used && this.recent[0] !== used) this.recent = [used, ...this.recent.filter(id => id !== used)]
@@ -957,7 +1071,10 @@ class DBTiling extends HTMLElement {
       box(window, Math.round(x * width), Math.round(y * height), Math.round((x + w) * width) - (x + w < 1 ? 1 : 0), Math.round((y + h) * height) - (y + h < 1 ? 1 : 0))
       window.hidden = this.zoomed !== '' && this.zoomed !== leaf.id
       window.classList.toggle('focused', leaf.id === this.focused)
-      window.querySelector('[data-command="window.zoom"]')!.ariaPressed = String(this.zoomed === leaf.id)
+      for (const [name, on] of [['window.zoom', this.zoomed === leaf.id], ['select.several', several.on]] as const) {
+        const button = window.querySelector(`[data-command="${name}"]`)
+        if (button) button.ariaPressed = String(on)
+      }
     }
     for (const [id, window] of this.windows) {
       if (this.rects.has(id)) continue
@@ -977,20 +1094,48 @@ class DBTiling extends HTMLElement {
       this.screen.append(border)
     })
 
+    if (phone) this.renderPages(areas)
     // The status bar shows the work of the workspace and opens the command palette.
-    this.status.innerHTML = `<button data-command="palette.open">Commands</button>`
+    else {
+      this.status.innerHTML = `<button data-command="palette.open">Commands</button>`
+      this.status.lastElementChild!.append(Object.assign(document.createElement('kbd'), { textContent: keyOf('palette.open') ?? '' }))
+      this.status.prepend(this.work, notice)
+    }
     // Each button names its command and its key.
     for (const button of this.querySelectorAll<HTMLElement>('[data-command]')) {
       const name = button.dataset.command!
       button.title = [commands.get(name)?.title, keyOf(name)].filter(Boolean).join(' · ')
     }
-    this.status.lastElementChild!.append(Object.assign(document.createElement('kbd'), { textContent: keyOf('palette.open') ?? '' }))
-    this.status.prepend(this.work, notice)
     this.blank.lastElementChild!.textContent = keyOf('window.open-view') ?? ''
 
     // The focused window holds the keyboard focus, unless the picker has it.
     const window = this.windows.get(this.focused)
-    if (window && !window.contains(document.activeElement) && !document.querySelector('db-picker')) window.focus()
+    if (window && !window.contains(document.activeElement) && !document.querySelector('db-picker')) window.focus({ preventScroll: true })
+  }
+
+  // On a phone, draw the bar with a tab for each screen of `all`, and show the screen of the focused window.
+  renderPages(all: Layout[]) {
+    const shown = Math.max(0, all.findIndex(area => leaves(area).some(leaf => leaf.id === this.focused)))
+    this.tabs.replaceChildren(
+      ...all.map((area, index) => {
+        const tab = document.createElement('button')
+        tab.dataset.window = leaves(area)[0].id
+        tab.textContent = leaves(area).map(leaf => this.label(leaf)).join(' + ')
+        if (index === shown) tab.ariaCurrent = 'page'
+        return tab
+      }),
+    )
+    if (!this.tabs.isConnected) {
+      const add = document.createElement('button')
+      add.className = 'add'
+      add.dataset.command = 'window.add-view'
+      add.innerHTML = icon('<path d="M6 2v8M2 6h8"/>')
+      this.status.replaceChildren(this.work, notice, this.tabs, add)
+    }
+    if (shown === this.shown) return
+    this.shown = shown
+    this.tabs.children[shown]?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+    this.screen.scrollTo({ left: shown * this.screen.clientWidth, behavior: 'smooth' })
   }
 }
 

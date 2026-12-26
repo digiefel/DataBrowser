@@ -483,6 +483,64 @@ db-picker .keys footer button:hover {
   background: var(--hover);
 }
 
+/* The panel that connects a phone. */
+db-picker .connect {
+  width: min(400px, 90vw);
+  outline: none;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+db-picker .connect header {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 600;
+}
+
+db-picker .connect .text {
+  padding: 4px 14px;
+}
+
+db-picker .connect .code {
+  width: 220px;
+  margin: 0 auto;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+db-picker .connect .code svg {
+  display: block;
+}
+
+db-picker .connect .state {
+  color: var(--dim);
+  text-align: center;
+}
+
+db-picker .connect footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+}
+
+db-picker .connect footer button {
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+
+db-picker .connect footer button.main {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: white;
+}
+
+db-picker .connect footer button:disabled {
+  opacity: 0.5;
+}
+
 db-picker .detail {
   margin-left: auto;
   color: var(--dim);
@@ -739,7 +797,7 @@ db-status input {
   font: inherit;
 }
 
-/* The error lines: every line is 22px high, as LINE_HEIGHT in status.ts. */
+/* The error lines: every line is as high as LINE_HEIGHT in phone.ts. */
 db-status .status-list {
   position: relative;
   height: 154px;
@@ -760,8 +818,8 @@ db-status .status-lines {
 db-status .status-line {
   display: flex;
   gap: 8px;
-  height: 22px;
-  line-height: 22px;
+  height: var(--line-height);
+  line-height: var(--line-height);
   padding: 0 4px;
   white-space: nowrap;
 }

@@ -43,6 +43,7 @@ module DataBrowser
 using PrecompileTools
 using Artifacts: @artifact_str
 using SHA: sha1
+using Sockets: listen, @ip_str
 
 using DataBrowserAPI
 using DataBrowserRecipes
@@ -55,7 +56,9 @@ import WgpuMakie
 
 include("REPLs.jl")
 include("AgentInterface.jl")
+include("WebClient.jl")
 include("RuntimeInterface.jl")
+include("Phone.jl")
 include("Browser.jl")
 include("ViewPictures.jl")
 include("SharedREPL.jl")
