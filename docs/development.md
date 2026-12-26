@@ -61,19 +61,14 @@ pkg> resolve
 
 ## Change the code
 
-Revise loads changes of Julia code into a running session. Four parts are written in other languages or
-compiled ahead of time, so `scripts/build.sh` builds them:
+Revise loads changes of Julia code into a running session. Three parts are compiled ahead of time,
+or written in another language, so `scripts/build.sh` builds them:
 
 ```text
  you change                           the script builds           to see the change
 ┌──────────────────────────────┐     ┌──────────────────┐     ┌────────────────────────────┐
-│ lib/WgpuMakie/crates         │────▶│ native viewer    │────▶│ restart Julia              │
-│                              │     │ written in Rust  │     │                            │
-└──────────────────────────────┘     └──────────────────┘     └────────────────────────────┘
-┌──────────────────────────────┐     ┌──────────────────┐     ┌────────────────────────────┐
 │ src/viewer, src/host and     │──┬─▶│ native viewer    │────▶│ restart Julia              │
-│ gen/core of lib/WgpuMakie    │  │  │ written in Julia │     │                            │
-│                              │  │  └──────────────────┘     └────────────────────────────┘
+│ gen/core of lib/WgpuMakie    │  │  └──────────────────┘     └────────────────────────────┘
 │                              │  │  ┌──────────────────┐     ┌────────────────────────────┐
 │                              │  └─▶│ web viewer, page │──┬─▶│ close and reopen the       │
 └──────────────────────────────┘     │                  │  │  │ windows of DataBrowser     │
@@ -96,9 +91,8 @@ The builds need these tools:
 
 | Tool | Builds |
 | --- | --- |
-| Rust, from [rustup.rs](https://rustup.rs) | the native viewer written in Rust |
 | Node.js with npm | the page |
-| Julia 1.13 | the desktop app, the web viewer, and the native viewer written in Julia |
+| Julia 1.13 | the desktop app, the web viewer, and the native viewer |
 
 If a build fails, the script says so. Julia then loads the last build of that part in this checkout, or
 the released one if there is none, and either can be older than the code next to it.

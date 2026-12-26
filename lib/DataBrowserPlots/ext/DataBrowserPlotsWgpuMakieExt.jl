@@ -69,7 +69,7 @@ mutable struct Drawing
     dropped::Int
     # The number of messages before those of the current figure.
     start::Int
-    screen::Union{Nothing,WgpuMakie.JuliaScreen}
+    screen::Union{Nothing,WgpuMakie.Screen}
     # The input for the current figure that came before `screen` was set; see `accept_input!`.
     const early_input::Vector{Vector{UInt8}}
     # Increases at each new message and each new status; the function `tell` gets it, as the
@@ -109,7 +109,7 @@ mutable struct PlotWindow
     # The plot of the figure, an `ItemPlot` or a plot made by `@plot`.
     plot::Any
     # The drawing that shows the plot editor, and the screen of the figure that it edits.
-    edited::Union{Nothing,Tuple{Drawing,WgpuMakie.JuliaScreen}}
+    edited::Union{Nothing,Tuple{Drawing,WgpuMakie.Screen}}
     # The file of the plot, which wakes the window when it changes, such as after an edit in a
     # text editor, and the subscription to its address.
     followed::String
@@ -260,7 +260,7 @@ end
 
 # Give the drawing its `screen`, whose figure is ready for the input of the client, after the input
 # that came while the window prepared the figure, such as a zoom of a plot that had just appeared.
-function accept_input!(windows::PlotWindows, drawing::Drawing, screen::WgpuMakie.JuliaScreen)
+function accept_input!(windows::PlotWindows, drawing::Drawing, screen::WgpuMakie.Screen)
     while true
         input = @lock windows.lock begin
             isempty(drawing.early_input) && (drawing.screen = screen; break)
@@ -466,9 +466,9 @@ function draw!(windows::PlotWindows, window::PlotWindow)
 end
 
 # Show `figure` in the drawing: WgpuMakie gives the messages that draw it, which the drawing keeps for the client.
-function display!(windows::PlotWindows, window::PlotWindow, drawing::Drawing, figure; options...)::WgpuMakie.JuliaScreen
+function display!(windows::PlotWindows, window::PlotWindow, drawing::Drawing, figure; options...)::WgpuMakie.Screen
     start = drawing.start
-    return WgpuMakie.display_in_client(figure; size=drawing.size, viewer=:julia, options...) do bytes
+    return WgpuMakie.display_in_client(figure; size=drawing.size, options...) do bytes
         ## A figure that was replaced sends nothing more.
         added = @lock windows.lock drawing.start == start && !(@atomic window.closed) && (push!(drawing.messages, bytes); true)
         added && changed(windows, window, drawing)

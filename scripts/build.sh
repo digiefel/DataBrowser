@@ -15,10 +15,9 @@
 #     ─────────────────────────────────────────────────   ─────────────────────────────────────────
 #     Project.toml of every package                       Manifest.toml of each environment, which git
 #                                                         ignores, and the packages that it lists
-#     lib/WgpuMakie/crates                           native viewer, in crates/target/release
-#     lib/WgpuMakie/gen/core, src/viewer             native viewer written in Julia, in
-#     and src/host                                        lib/WgpuMakie/native
-#     lib/WgpuMakie/gen/core and src/viewer          web viewer, in lib/WgpuMakie/web/core.wasm
+#     lib/WgpuMakie/gen/core, src/viewer                  native viewer, in lib/WgpuMakie/native
+#     and src/host
+#     lib/WgpuMakie/gen/core and src/viewer               web viewer, in lib/WgpuMakie/web/core.wasm
 #     lib/DataBrowserLive, without web                    desktop app, in lib/DataBrowserLive/build
 #     lib/DataBrowserLive/web, and the web viewer         its page, in lib/DataBrowserLive/build/page
 #
@@ -60,10 +59,7 @@ for environment in . examples docs; do
         -e '$install'" '*Project.toml'
 done
 wgpu=lib/WgpuMakie live=lib/DataBrowserLive
-[ "$(uname)" = Darwin ] && library=libwgpu_makie_viewer.dylib || library=libwgpu_makie_viewer.so
-build $wgpu/crates/target/release/$library \
-    "cargo build --release --manifest-path $wgpu/crates/Cargo.toml -p wgpu-makie-library" $wgpu/crates
-# The viewer written in Julia, with which WgpuMakie draws windows and image files unless a program asks for `viewer = :rust`.
+# The viewer of WgpuMakie, which draws windows and image files.
 [ "$(uname)" = Darwin ] && library=wgpu_makie_desktop.dylib || library=wgpu_makie_desktop.so
 build $wgpu/native/$library "julia --startup-file=no --project=$wgpu/gen/core -e '$install' &&
     julia --startup-file=no --project=$wgpu/gen/core $wgpu/gen/core/build.jl library" \
