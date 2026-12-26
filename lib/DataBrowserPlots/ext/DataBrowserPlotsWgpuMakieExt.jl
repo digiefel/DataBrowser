@@ -126,15 +126,15 @@ mutable struct PlotWindow
     followed::String
     following::Any
     # The state `limits` as the axes of the figure have it, the limits that Makie computed for each axis from the
-    # data, by the place of the axis, and whether the window is giving the axes limits that another window wrote.
+    # data, and whether the window is giving the axes limits that another window wrote.
     limits::Dict{String,Vector{Float64}}
-    const automatic::Dict{String,Makie.Rect2d}
+    const automatic::IdDict{Makie.Axis,Makie.Rect2d}
     takes_limits::Bool
 end
 function PlotWindow(id::String, view::String, size::Tuple{Int,Int}, tell)
     loading = (; state="loading", message="", failed=Tuple{String,String}[], failures=0)
     return PlotWindow(id, view, rand(UInt32), Drawing(size, tell), nothing, loading, false, nothing, Base.Event(true), false, [],
-        nothing, ReentrantLock(), nothing, nothing, false, nothing, "", nothing, Dict{String,Vector{Float64}}(), Dict{String,Makie.Rect2d}(), false)
+        nothing, ReentrantLock(), nothing, nothing, false, nothing, "", nothing, Dict{String,Vector{Float64}}(), IdDict{Makie.Axis,Makie.Rect2d}(), false)
 end
 # The windows of one server.
 struct PlotWindows
@@ -509,7 +509,7 @@ function draw_figure!(windows::PlotWindows, window::PlotWindow, at)
     end
     screen = display!(windows, window, window.figure, found.figure)
     restore_limits!(workspace, window, found.figure)
-    source === nothing || save_edits!(workspace, window, source, found.files)
+    source === nothing || save_edits!(workspace, window, found.figure, source, found.files)
     accept_input!(windows, window.figure, screen)
     status!(windows, window, "drawn"; found.failed)
 end
@@ -544,28 +544,39 @@ end
 # for, `targetlimits`; a reset brings back the limits that Makie computed from the data, and removes
 # the axis from the state.
 function restore_limits!(workspace, window::PlotWindow, figure)
-    address = "view/$(window.view)/state/limits"
     @lock WgpuMakie.FIGURE_LOCK begin
         empty!(window.limits)
         empty!(window.automatic)
-        for axis in figure.content
-            axis isa Makie.Axis || continue
-            window.automatic[place(axis)] = axis.targetlimits[]
-            Makie.on(axis.targetlimits) do target
-                window.takes_limits && return
-                saved = copy(current_view(workspace, window.view).limits)
-                if isapprox(target, window.automatic[place(axis)])
-                    delete!(saved, place(axis))
-                else
-                    (x0, y0), (x1, y1) = minimum(target), maximum(target)
-                    saved[place(axis)] = [x0, y0, x1, y1]
-                end
-                window.limits = saved
-                write!(workspace, address, saved)
-            end
-        end
+        follow_limits!(workspace, window, figure)
         take_limits!(workspace, window, figure)
     end
+end
+
+# Save each zoom, pan and reset of the axes of `figure` from now on. The axes have the limits that Makie
+# computed from the data at this moment.
+function follow_limits!(workspace, window::PlotWindow, figure)
+    for axis in figure.content
+        axis isa Makie.Axis || continue
+        followed = haskey(window.automatic, axis)
+        window.automatic[axis] = axis.targetlimits[]
+        followed && continue
+        Makie.on(axis.targetlimits) do target
+            window.takes_limits && return
+            saved = copy(current_view(workspace, window.view).limits)
+            if isapprox(target, window.automatic[axis])
+                delete!(saved, place(axis))
+            else
+                (x0, y0), (x1, y1) = minimum(target), maximum(target)
+                saved[place(axis)] = [x0, y0, x1, y1]
+            end
+            save_limits!(workspace, window, saved)
+        end
+    end
+end
+
+function save_limits!(workspace, window::PlotWindow, limits)
+    window.limits = limits
+    write!(workspace, "view/$(window.view)/state/limits", limits)
 end
 
 # Give the axes of the figure the state `limits` of the view, if it is another one than they have, such as after a zoom of the
@@ -579,7 +590,7 @@ function take_limits!(workspace, window::PlotWindow, figure=shown_figure(window)
         try
             for axis in figure.content
                 axis isa Makie.Axis || continue
-                target = haskey(limits, place(axis)) ? rectangle(limits[place(axis)]) : get(window.automatic, place(axis), axis.targetlimits[])
+                target = haskey(limits, place(axis)) ? rectangle(limits[place(axis)]) : get(window.automatic, axis, axis.targetlimits[])
                 isapprox(target, axis.targetlimits[]) || (axis.targetlimits[] = target)
             end
         finally
@@ -595,11 +606,15 @@ shown_figure(window::PlotWindow) = (screen = window.figure.screen; screen === no
 # of its state `file`, so that a new figure, such as for other items, draws it too. `source` holds the
 # plot of the figure, and `files` its file. A view without a file, such as one that a script gave a plot, gets
 # a new file at its first edit.
-function save_edits!(workspace, window::PlotWindow, source, files)
+function save_edits!(workspace, window::PlotWindow, figure, source, files)
     view = window.view
     Makie.on(source) do plot
         ## Between two steps of the editor's timeline, the figure can show a plot that is no `Graphic`.
         plot isa Graphic || return
+        ## Grafico has drawn the edited plot and reset the limits of its axes. An edit can also add axes, or
+        ## move an axis to another place in the figure, such as when a color adds a colorbar beside it.
+        follow_limits!(workspace, window, figure)
+        isempty(window.limits) || save_limits!(workspace, window, Dict{String,Vector{Float64}}())
         ## A workspace that saves nothing writes no file either.
         ## TODO: once `workspace.config.save` becomes `true`, save the plots that were edited before.
         code = saves(workspace) ? faithful_code(plot) : nothing
