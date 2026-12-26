@@ -380,35 +380,14 @@ Base.@kwdef struct ProcessedLayer <: AbstractDrawable
     axis_names::Tuple{Symbol, Symbol} = (:x, :y) # the x and y axis of its panel that show its positions, such as `(:x, :y2)`
     axes::Int = 1 # which of the Makie axes of its panel draws it, when the panel has several x or y axes
     line::Union{Nothing, Symbol} = nothing # the line of the plot that drew it: its name, such as `f`, or its place, such as `Symbol("line 1")`
-    axis_transforms::OrderedDict{Symbol, Base.Callable} = OrderedDict{Symbol, Base.Callable}() # channel type => forward scale function so analyses can fit in scale space (inverse via `Makie.inverse_transform`)
-    scale_assumed_channel::OrderedDict{Int, Symbol} = OrderedDict{Int, Symbol}() # positional => channel the analysis assumed when fitting in scale space, checked against the resolved layer
 end
 
 # A copy of `p` with the fields that the keywords give.
 function ProcessedLayer(p::ProcessedLayer; plottype = p.plottype, primary = p.primary, positional = p.positional,
         named = p.named, labels = p.labels, attributes = p.attributes, scale_mapping = p.scale_mapping, label = p.label,
-        axis_names = p.axis_names, axes = p.axes, line = p.line, axis_transforms = p.axis_transforms,
-        scale_assumed_channel = p.scale_assumed_channel)::ProcessedLayer
+        axis_names = p.axis_names, axes = p.axes, line = p.line)::ProcessedLayer
     return ProcessedLayer(plottype, primary, positional, named, labels, attributes, scale_mapping, label, axis_names, axes,
-        line, axis_transforms, scale_assumed_channel)
-end
-
-"""
-    ProcessedLayer(l::Layer)
-
-Process a `Layer` and return the resulting `ProcessedLayer`.
-
-Note that this method should not be used anymore as processing a `Layer`
-can now potentially return multiple `ProcessedLayer` objects.
-Therefore, you should use the plural form `ProcessedLayers(layer)`.
-"""
-function ProcessedLayer(l::Layer)
-    processedlayers = ProcessedLayers(l)
-    n = length(processedlayers.layers)
-    if n != 1
-        error("Received $n `ProcessedLayer`s when calling `ProcessedLayer(layer)`. If you have a layer whose processing returns zero or multiple `ProcessedLayer`s, use `ProcessedLayers(layer)` instead.")
-    end
-    return processedlayers.layers[]
+        line)
 end
 
 # The number of pieces of `pl`, for which each of its arguments holds one entry. An argument with one
@@ -558,13 +537,6 @@ function categoricalscales(processedlayer::ProcessedLayer, scale_props, mapped_c
         categoricalscales[key] = CategoricalScale(channeltype, datavalues, label, props)
     end
     return categoricalscales
-end
-
-function has_zcolor(pl::ProcessedLayer)
-    for field in (:primary, :named, :attributes)
-        haskey(getproperty(pl, field), :color) && return false
-    end
-    return pl.plottype <: Union{Heatmap, Contour, Contourf, Surface}
 end
 
 # This method works on a "sliced" `ProcessedLayer`
