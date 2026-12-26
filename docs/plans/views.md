@@ -629,9 +629,8 @@ that can write it, such as CairoMakie for SVG.
   `MakieView` lists them.
 
 The figure waits for every item that did not fail, so that it does not fit and draw again after
-each one. Until then, the window keeps its last figure. The client zooms and pans a figure itself and then writes its limits. DBLive reads
-the figure with `limits: []` and applies the saved limits to it itself, so a zoom makes no new
-figure. A new figure keeps the same limits, also after reopening. If a script reads the figure, the
+each one. Until then, the window keeps its last figure. The client zooms and pans a figure itself and then writes its limits.
+A new figure keeps the same limits, also after reopening. If a script reads the figure, the
 saved limits are part of it.
 
 ### 6.2 Fits and other results

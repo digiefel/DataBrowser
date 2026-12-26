@@ -65,11 +65,38 @@ DataBrowserAPI.output(workspace, view::Matching) = filter(x -> occursin(view.tex
 
 The fields of `view` hold the values of its states, so the method takes no other arguments. The
 workspace computes the output as a computation, keeps the result, and computes it again when the
-items or the states change. A client reads it at the address `view/<id>/output`, and a piece of it
+items or the states change, except for the [`client_states`](@ref) of the view. A client reads it at the address `view/<id>/output`, and a piece of it
 at the address that continues into it, such as `view/<id>/output/total` for the field `total` of a
 named tuple.
 """
 function output end
+
+"""
+    client_states(view::AbstractView) -> Tuple
+
+The names of the states of `view` that only its clients use, and `output` does not. For example, a
+table of metadata has the same output whatever the width of its columns, and the client draws them wider:
+
+```julia
+DataBrowserAPI.client_states(::MetadataTable) = (:widths, :order, :hidden)
+```
+
+When such a state changes, every window that follows the state gets its new value, and the output of the view
+keeps its revision, so no window reads it again. A change of any other state gives the output a new revision:
+
+```text
+    the user widens a column ──▶ view/<view id>/state/widths ──▶ each window draws the column wider
+
+    the user sorts the table ──▶ view/<view id>/state/sort ────▶ each window marks the sorted column
+                             └─▶ view/<view id>/output ────────▶ each window reads the rows again
+```
+
+The default is `()`: `output` may use every state. A state that is missing here only costs reads
+that bring nothing new. A state that is here although `output` uses it leaves the windows with an old
+output. To make this mistake show at once, `output` gets the value that the view was declared with for each of these
+states, unless a read gives another one.
+"""
+client_states(::AbstractView)::Tuple = ()
 
 """
 Supertype for data views. A *data view* shows one value, such as the data of an item: a table, an
