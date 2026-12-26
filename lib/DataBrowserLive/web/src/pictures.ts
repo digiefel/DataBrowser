@@ -11,8 +11,8 @@
 import type { Reply, Runtime } from './runtime'
 import { frames, loadMods } from './mods'
 
-/** How long a view can take until its picture, in milliseconds. */
-const LONGEST = 10000
+/** How long a view can take until its picture, in milliseconds. The first plot of a Julia process can take 10 seconds. */
+const LONGEST = 30000
 
 // The connection to the host for one picture. It counts what the view still waits for: reads, writes and requests without
 // an answer, the function calls of its subscriptions, and values that the host still computes.

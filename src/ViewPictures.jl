@@ -14,9 +14,9 @@
 const PICTURE_LIMIT = (1600, 1200)
 # The hidden window closes this many seconds after the last picture.
 const PICTURE_WINDOW_IDLE = 60
-# How long the host waits for the page, in seconds. The page answers within 10 seconds of its start, also when the view is
+# How long the host waits for the page, in seconds. The page answers within 30 seconds of its start, also when the view is
 # not finished.
-const PICTURE_WAIT = 30
+const PICTURE_WAIT = 40
 
 """
     Pictures(workspace)
