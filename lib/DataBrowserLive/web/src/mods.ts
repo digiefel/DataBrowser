@@ -19,7 +19,8 @@
 // A JavaScript mod exports one object, `{ view, render }`, where `render(el, rt, view)` draws as a
 // renderer does. An HTML mod is a whole page, which names its view type in
 // `<meta name="databrowser-view" content="Note">`. It runs in a frame, and reaches the workspace
-// through the object `databrowser`, which the bridge below gives it: `databrowser.view`, and
+// through the object `databrowser`, which the bridge below gives it: `databrowser.view`, with the same `state`,
+// `write` and `follow` as the `view` of a renderer, and
 // `read`, `write`, `subscribe` and `request` as `rt` has them, over messages between the frame and
 // DataBrowserLive.
 
@@ -121,9 +122,13 @@ function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
   const frame = document.createElement('iframe')
   frame.className = 'mod'
   frame.sandbox.add('allow-scripts')
-  frame.srcdoc = `<script>${BRIDGE}</script><script>databrowser.view = ${JSON.stringify(view)}</script>` + source
+  frame.srcdoc = `<script>${BRIDGE}</script><script>Object.assign(databrowser.view, ${JSON.stringify({ ...view, state: undefined })})</script>` + source
   // The subscriptions of the page, by the number that the bridge gives them.
   const stops = new Map<number, () => void>()
+  // The functions that tell the page the states that it follows, and the number of its writes of states so far. The page
+  // ignores the states that DataBrowserLive sent before it had the last of these writes.
+  const follows: (() => void)[] = []
+  let written = 0
   const loaded = new Promise(resolve => (frame.onload = resolve))
   let handled = () => {}
   const answer = (id: number, message: Record<string, unknown>) => frame.contentWindow?.postMessage({ id, ...message }, '*')
@@ -133,7 +138,15 @@ function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
     try {
       if (op === 'read') answer(id, { reply: plain(await rt.read(address, data.part)) })
       else if (op === 'write') rt.write(address, data.value)
-      else if (op === 'request') answer(id, { result: plain(await rt.request(address, data.name, data.args)) })
+      else if (op === 'follow') {
+        const tell = () => answer(id, { written, state: Object.fromEntries(data.names.filter((name: string) => name in view.state).map((name: string) => [name, view.state[name]])) })
+        follows.push(tell)
+        view.follow(data.names, tell)
+      } else if (op === 'state') {
+        written++
+        view.write(data.values)
+        for (const tell of follows) tell()
+      } else if (op === 'request') answer(id, { result: plain(await rt.request(address, data.name, data.args)) })
       else if (op === 'subscribe') stops.set(id, rt.subscribe(address, revision => answer(id, { revision })))
       else if (op === 'unsubscribe') stops.get(id)?.(), stops.delete(id)
       else if (op === 'handled') handled()
@@ -191,7 +204,37 @@ window.databrowser = (() => {
     })
     send({ ...message, id })
   })
+  // The states of the view, as src/state.ts gives them to a renderer.
+  const state = {}, followers = []
+  let written = 0
+  const view = {
+    state,
+    write(values) {
+      written++
+      Object.assign(state, values)
+      send({ op: 'state', values })
+      for (const tell of followers) tell()
+    },
+    follow(names, f) {
+      let shown
+      const tell = () => {
+        const now = names.every(name => name in state) ? JSON.stringify(names.map(name => state[name])) : undefined
+        if (now === shown) return
+        shown = now
+        f()
+      }
+      followers.push(tell)
+      const id = ++count
+      waiting.set(id, answer => {
+        if (answer.written !== written) return
+        Object.assign(state, answer.state)
+        tell()
+      })
+      send({ op: 'follow', names, id })
+    },
+  }
   return {
+    view,
     read: (address, part = {}) => ask({ op: 'read', address, part }),
     write: (address, value) => send({ op: 'write', address, value }),
     request: (address, name, args = {}) => ask({ op: 'request', address, name, args }),

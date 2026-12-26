@@ -739,12 +739,10 @@ The object that a mod exports gets these keys:
 | `commands` | no | commands for the palette and for keys, by name. Each has a `title`, and a function `run(view)` that gets the view of the active window. Today's commands have the same form, but `run` gets no view. |
 
 `render` gets the object `view`. Its functions are named like the Julia functions that they lead to,
-and replace the `view` and `rt` arguments of today's renderers:
+and replace the addresses of today's `view` and the argument `rt`, beside `view.state` and `view.write` as they are today:
 
 | Name | What it is or does |
 | --- | --- |
-| `view.state` | the state of the view, including changes in other windows and scripts |
-| `view.write(state)` | changes state fields or the selection, and saves them. `view.state` changes at once. |
 | `view.selected`, `view.select(selection)` | what is selected, and a function to change it: the ids of items, or in a `SmartView`, the indices of data, as `write!` takes them today |
 | `view.subscribe(state, draw)` | asks for output and calls `draw` after each new output, change of `view.state` or `view.selected`, or change of size. It returns a *subscription*: `.output` holds the last output, and `.change(state)` asks for another output, unless the state is the same as before. |
 | `view.read(state)` | returns a promise of one output, such as all rows for an export |
@@ -898,7 +896,7 @@ existing read of `item/<id>/subitems`, and sends the indices that the person sel
 
 The first step adds one new view and leaves every existing view as it is. It builds:
 
-1. `view.state`, `view.write`, `view.select` and `view.subscribe`, in DBLive, for this view;
+1. `view.select` and `view.subscribe`, in DBLive, for this view;
 2. `groups(workspace, id)` and `members(workspace, id)`;
 3. `GraphView` and the mod of section 7.1.
 
