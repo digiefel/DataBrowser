@@ -229,12 +229,13 @@ end
     RuntimeServer
 
 The server that `serve` returns. `address(server)` gives the address of its WebSocket, and `close`
-ends it, with its connections and its plot windows. The last server that closes also stops the REPLs.
+ends it, with its connections, its plot windows and the hidden window that takes pictures. The last server that closes also stops the REPLs.
 """
 struct RuntimeServer
     http::HTTP.Server
     token::String
     windows::Any
+    pictures::Any
 end
 
 """
@@ -263,6 +264,7 @@ function Base.close(server::RuntimeServer)
     ## The workspaces of this process share its REPLs, as every REPL evaluates in the same `Main`.
     none_open && stop_repls()
     close(server.windows)
+    close(server.pictures)
     return nothing
 end
 
@@ -294,7 +296,7 @@ figure of its own. `close` on the returned server also closes these windows.
 function serve(workspace; port::Integer=0)::RuntimeServer
     windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs(terminal_outputs(workspace))
-    pictures = Pictures()
+    pictures = Pictures(workspace)
     token = new_token()
     agent = HTTP.streamhandler(request -> serve_agent(workspace, repls, pictures, token, request))
     http = HTTP.listen!("127.0.0.1", port) do stream
@@ -310,14 +312,15 @@ function serve(workspace; port::Integer=0)::RuntimeServer
             wait(errormonitor(Threads.@spawn :interactive answer(workspace, repls, pictures, windows, socket)))
         end
     end
-    server = RuntimeServer(http, token, windows)
+    server = RuntimeServer(http, token, windows, pictures)
+    pictures.address = address(server)
     @lock OPEN_LOCK push!(OPEN_SERVERS, server)
     Threads.atomic_xchg!(CLOSE_AT_EXIT, true) || atexit(close_all)
     return server
 end
 
 # Answer the messages of one client until it disconnects.
-function answer(workspace, repls::REPLs, pictures::Pictures, windows, socket)::Nothing
+function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
     ## The subscriptions of the client, by its number.
     subscriptions = Dict{UInt32,Any}()
     answers = Channel{Pair{UInt32,Vector{UInt8}}}(Inf)

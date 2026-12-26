@@ -250,7 +250,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `config` | `text` | the settings of the project as JSON text, such as `{"save":true,"cache_memory_limit":"1 GB"}`; a `write` takes the settings to change |
 | `status` | `text` | how far the workspace has got, as the JSON text of an object: `level`, `label` and `detail` of `workspace_status`: when `level` is `error`, `label` says what failed, such as `Source Error`, and `detail` why; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
-| `pictures` | `text` | the id of the view of which the host wants a picture now, or an empty text. See [Pictures of the views](#Pictures-of-the-views) |
+| `pictures` | `text` | the view that the hidden window has to draw, as the JSON text of an object with `view`, its id, `width` and `height`, or an empty text. See [Pictures of the views](#Pictures-of-the-views) |
 | `errors` | `table` | one row for each computation that failed, ordered by `id`, the item that it gives or the source item that it reads; the other columns are `call`, `read`, `process` or `evaluate`; `summary`, the error: the second line of the message, after the line that names the call, as in `Failed to read a.csv from DirectorySource("data")`; and `message`, with the stack trace |
 | `timeline` | `table` | one row for each second of the last 10 minutes, oldest first: what the engine did in it. `time` is the end of the second, counted from the opening of the workspace; `reads` and `processes` count the reads and the calls of `process` that ended; `workers` is the number of workers that ran a job, on average; `bookkeeper` the seconds of work of the bookkeeper, and `pass` its longest pass; `gc` the seconds of the garbage collector; `queued`, `given` and `unwritten` the longest queues: computations ready to run, jobs at the workers, and results that wait for their stores; `gap` the longest time in which work remained and the items were not published. The other columns are described in `Timeline.jl` |
 | `inbox` | `items` | one entry for each source item whose read has given no result yet, in the order of the source, with the columns of the items of a tree view; the read takes `range` and `columns` |
@@ -433,7 +433,7 @@ and closes when that connection closes.
 
 | Request | At the address | What the desktop app does |
 | --- | --- | --- |
-| `window.open` | `window/` | opens a window on the page of the folder `folder`, or of the address `url`, with the title `title`, and runs the JavaScript `script` in the page before the page's own scripts; the result is the number of the window |
+| `window.open` | `window/` | opens a window on the page of the folder `folder`, or of the address `url`, with the title `title`, and runs the JavaScript `script` in the page before the page's own scripts. `width` and `height` give its size, and nobody sees the window if `hidden` is 1. The result is the number of the window |
 | `window.close` | `window/` | closes the window numbered `window` |
 | `window.picture` | `window/` | takes a picture of a rectangle of the page in the window `window`, whose corner is at `x` and `y` and whose size is `width` and `height`, in CSS pixels; the result holds the bytes of a PNG file |
 
@@ -502,21 +502,26 @@ the workspace. After Ctrl+D, the status of the terminal is `exited`. The request
 
 An agent runs code in the REPLs over plain HTTP, at the address of the WebSocket with `http` in place of `ws`. The shells of
 DataBrowserLive hold it in the variable `DATABROWSER_URL`. A read of that address gives the guide for agents. There it also
-gets a picture of a view, from the client that shows it.
+gets a picture of a view.
 
 The key Ctrl+C stops the evaluation when it next waits, as in `sleep`, or prints. The REPL of the
 terminal where Julia started is the terminal `terminal/main` of [Terminals](#Terminals).
 
 ### Pictures of the views
 
-Only a client knows how a view looks. So the host asks the clients when an agent wants to see a view: `pictures` gets
-a new revision, and a read of it gives the id of the view. Each client that subscribed to `pictures`
-answers once, and the host takes the first picture. If no client that shows the view can give one, the
-host takes their problems and errors.
+Only a client knows how a view looks. So when an agent wants to see a view, the host opens a window of the desktop app that
+nobody sees, with the page of DataBrowserLive, and that page follows the address `pictures`:
+
+```text
+host ── pictures: {"view": "wave", "width": 800, "height": 600} ──▶ hidden page: draws the view in its top left corner
+host ◀── picture.ready ──────────────────────────────────────────── hidden page: has nothing left to draw
+host ── window.picture ──▶ desktop app
+host ◀── a PNG file ────── desktop app
+```
 
 | `name` | `address` | What the host does |
 | --- | --- | --- |
-| `picture.give` | `pictures` | takes the answer to the `revision` of `pictures`. `shown` says whether the client shows the view. If it does, `bytes` holds a PNG file with the view alone, or `problem` says why there is none, and `errors` lists the errors of the renderer, one text for each |
+| `picture.ready` | `pictures` | takes the picture of the view that the page drew for the `revision` of `pictures`. `complete` is false if the view still waited for something, such as an item that is processed, and `errors` lists the errors of the page, one text for each |
 
 ### Plot windows
 

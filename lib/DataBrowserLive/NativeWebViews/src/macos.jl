@@ -229,8 +229,18 @@ function open_native_window(window::Int, options::Options)
     if @msg Bool webview "respondsToSelector:" selector("setInspectable:")::Ptr{Cvoid}
         @msg Cvoid webview "setInspectable:" true::Bool
     end
-    # The style is titled, closable, miniaturizable and resizable; the backing is buffered.
-    native = @msg id (@msg id objc_class("NSWindow") "alloc") "initWithContentRect:styleMask:backing:defer:" frame::CGRect UInt(1 | 2 | 4 | 8)::UInt UInt(2)::UInt false::Bool
+    if options.hidden
+        # A hidden window lies far outside every screen. WebKit gives the page of a window that nobody can see no animation
+        # frames, unless this setting, which WebKit does not document, turns that off before the page loads.
+        frame = CGRect(-20000, -20000, options.width, options.height)
+        if @msg Bool webview "respondsToSelector:" selector("_setWindowOcclusionDetectionEnabled:")::Ptr{Cvoid}
+            @msg Cvoid webview "_setWindowOcclusionDetectionEnabled:" false::Bool
+        end
+    end
+    # The style is titled, closable, miniaturizable and resizable, and macOS moves a window with a title onto the screen, so
+    # a hidden one has style 0, without a title. The backing is buffered.
+    style = options.hidden ? UInt(0) : UInt(1 | 2 | 4 | 8)
+    native = @msg id (@msg id objc_class("NSWindow") "alloc") "initWithContentRect:styleMask:backing:defer:" frame::CGRect style::UInt UInt(2)::UInt false::Bool
     # The program keeps no reference to a closed window, so AppKit may release it when it closes.
     delegate = new_object(WINDOW_DELEGATE_CLASS[])
     @msg Cvoid native "setDelegate:" delegate::id
@@ -239,12 +249,16 @@ function open_native_window(window::Int, options::Options)
     # The window now holds the web view, so the web view and its page end when the window closes.
     # Without this release, the page of a closed window stays connected, and the program never ends.
     @msg Cvoid webview "release"
-    @msg Cvoid native "center"
+    options.hidden || @msg Cvoid native "center"
     WINDOWS[window] = NativeWindow(native, delegate, scheme_handler, message_handler, options)
 
     url = isempty(options.folder) ? options.url : SCHEME * "://localhost/index.html"
     request = @msg id objc_class("NSURLRequest") "requestWithURL:" (@msg id objc_class("NSURL") "URLWithString:" nsstring(url)::id)::id
     @msg id webview "loadRequest:" request::id
+    if options.hidden
+        @msg Cvoid native "orderBack:" nil::id
+        return nothing
+    end
     @msg Cvoid native "makeKeyAndOrderFront:" nil::id
     @msg Cvoid APPLICATION[] "activateIgnoringOtherApps:" true::Bool
     return nothing

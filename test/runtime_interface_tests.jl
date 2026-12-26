@@ -155,33 +155,3 @@ end
         close_workspace!(workspace)
     end
 end
-
-@testitem "an agent gets the picture of the client that can take one" begin
-    using DataBrowser: Pictures, picture, request, DataBrowserCore
-
-    pictures = Pictures()
-    ## A client that gives `answer` for each picture after `delay` seconds.
-    function client(delay; answer...)
-        given = Dict{String,Any}(String(name) => value for (name, value) in pairs(answer))
-        return DataBrowserCore.subscribe(pictures, "pictures") do revision
-            revision == 0 || @async (sleep(delay); request(pictures, "pictures", "picture.give", merge(given, Dict("revision" => revision))))
-        end
-    end
-    @test picture(pictures, "wave") === nothing
-    other = client(0; shown=false)
-    @test picture(pictures, "wave") === nothing
-
-    ## A page in a browser answers first, and the window of the desktop app has the picture.
-    browser = client(0; shown=true, problem="in a browser", errors=["view/wave: wrong"])
-    window = client(0.3; shown=true, bytes=[0x01], problem="", errors=String[])
-    @test picture(pictures, "wave")["bytes"] == [0x01]
-    close(window)
-    found = picture(pictures, "wave")
-    @test !haskey(found, "bytes") && found["problem"] == "in a browser" && found["errors"] == ["view/wave: wrong"]
-    close(browser)
-
-    ## A client that does not answer in time may show the view.
-    client(5; shown=true)
-    @test picture(pictures, "wave"; seconds=0.2) === missing
-    @test isempty(read(pictures, "pictures").text)
-end

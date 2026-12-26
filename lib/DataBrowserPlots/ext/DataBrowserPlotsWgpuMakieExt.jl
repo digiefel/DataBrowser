@@ -174,7 +174,9 @@ function Base.read(target::ClientWindow, address::AbstractString; from::Integer=
         count, status = total(window), window.status
         first = opened != window.opened || from > count ? window.dropped : clamp(from, window.dropped, count)
         messages = window.messages[first-window.dropped+1:end]
-        return (; kind="messages", revision=window.revision, working=false, window.opened, start=window.start,
+        ## A later revision is on its way while the task draws the figure, or gives it a new size.
+        working = status.state == "loading" || (status.state == "drawn" && window.size != window.shown)
+        return (; kind="messages", revision=window.revision, working, window.opened, start=window.start,
             range=first+1:count, total=count, messages, status...)
     end
 end
@@ -361,7 +363,7 @@ end
 # plot changed since the last read. Otherwise, the figure takes the size of the window.
 function draw!(windows::PlotWindows, window::PlotWindow)
     workspace, view, id = windows.workspace, window.view, window.id
-    @lock(window.owning, stamp(workspace, window) == window.read_at) && return resize_figure!(window)
+    @lock(window.owning, stamp(workspace, window) == window.read_at) && return resize_figure!(windows, window)
     at = stamp(workspace, window)
     ## Each window makes a figure of its own, laid out for its size, which the viewer then
     ## zooms and the plot editor changes. So the window calls `output` of the view itself, with
@@ -395,10 +397,12 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     status!(windows, window, "drawn"; found.failed)
 end
 
-function resize_figure!(window::PlotWindow)
-    (window.screen === nothing || window.size == window.shown) && return
-    window.shown = window.size
-    @lock WgpuMakie.FIGURE_LOCK Makie.resize!(window.screen.scene, window.shown...)
+function resize_figure!(windows::PlotWindows, window::PlotWindow)
+    size = window.size
+    (window.screen === nothing || size == window.shown) && return
+    @lock WgpuMakie.FIGURE_LOCK Makie.resize!(window.screen.scene, size...)
+    @lock windows.lock window.shown = size
+    changed(windows, window)
     return nothing
 end
 

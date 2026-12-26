@@ -41,6 +41,9 @@ tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
 visualize!(workspace, MetadataTable(; items="view/tree/selection"); id="table")
 visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
 
+# The checks draw the pictures of agents in a page of their own, so no hidden window opens.
+DataBrowser.window_open(::Nothing) = true
+DataBrowser.take_picture(::Nothing, width, height) = UInt8[]
 server = serve(workspace)
 # The checks read the address of the runtime interface from this line.
 println("Runtime interface at ", DataBrowser.address(server))

@@ -140,7 +140,8 @@ function open_native_window(window::Int, options::Options)
     ccall((:webkit_settings_set_enable_developer_extras, LIBWEBKIT), Cvoid, (GObject, Cint), settings, 1)
     enable_feature(settings, "WebGPUEnabled")
 
-    native = ccall((:gtk_window_new, LIBGTK), GObject, (Cint,), 0)
+    # GTK draws an offscreen window into memory.
+    native = options.hidden ? ccall((:gtk_offscreen_window_new, LIBGTK), GObject, ()) : ccall((:gtk_window_new, LIBGTK), GObject, (Cint,), 0)
     ccall((:gtk_window_set_title, LIBGTK), Cvoid, (GObject, Cstring), native, options.title)
     ccall((:gtk_window_set_default_size, LIBGTK), Cvoid, (GObject, Cint, Cint),
           native, round(Cint, options.width), round(Cint, options.height))

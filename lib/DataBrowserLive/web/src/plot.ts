@@ -147,7 +147,8 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
         // The figure takes the part of the window that the toolbar and the editor panel leave.
         figureSize => {
           plotted = figureSize
-          if (stop) rt.write(output, figureSize, window)
+          // The next read says whether the host still changes the figure to this size.
+          if (stop) rt.write(output, figureSize, window).then(() => queue(read))
         },
       ).finally(() => (loading.hidden = reply.state !== 'loading'))
       start = reply.start

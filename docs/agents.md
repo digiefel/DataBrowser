@@ -31,7 +31,7 @@ that you assign replaces the one of the user with that name: choose new names.
 | `curl -s "$DATABROWSER_URL/repl/agent/wait"` | the result of code that still ran |
 | `curl -s -X POST "$DATABROWSER_URL/repl/agent/stop"` | stops the code once it next waits or prints; a pure computation runs to its end |
 | `curl -s "$DATABROWSER_URL/repl/<REPL id>?lines=100"` | the last lines that the window of a REPL shows, also of one where the user works |
-| `curl -s "$DATABROWSER_URL/view/<view id>"` | the path of a picture of the view, as the user sees it now, and the errors of its renderer |
+| `curl -s "$DATABROWSER_URL/view/<view id>"` | the path of a picture of the view, 800 by 600 pixels unless you add `?width=…&height=…`, and the errors of its page |
 | `curl -s "$DATABROWSER_URL"` | this guide, with the REPLs that run now |
 
 ## Look things up
@@ -114,14 +114,16 @@ visualize!(workspace, WaveView(); id="<view id>")
 ```
 
 The window of the view opens at once, and draws again each time you save the mod. Look at it after each change: this
-gives the path of a PNG file, which you open, and the errors of the mod.
+gives the path of a PNG file, which you open, and the errors of the mod. DataBrowser draws the view for this picture in a
+window of its own, with the values and mods of this moment, so you need not wait, and a scroll or a zoom that the user made
+only in their window is not in it.
 
 ```sh
 curl -s "$DATABROWSER_URL/view/<view id>"
 ```
 
-`read` and `write!` do in Julia what the mod does, so you can also check the computation, and see how the window shows
-another state:
+`read` and `write!` do in Julia what the mod does, so you can also check the computation, and see how the view looks
+in another state:
 
 ```julia
 using DataBrowser: write!

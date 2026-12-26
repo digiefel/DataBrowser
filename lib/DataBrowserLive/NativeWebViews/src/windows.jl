@@ -368,11 +368,14 @@ Open the window numbered `window`, with a web view that shows the page of `optio
 has made it.
 """
 function open_native_window(window::Int, options::Options)
-    default = Int32(-2147483648)  # CW_USEDEFAULT
+    # A hidden window lies outside every screen, has no frame (WS_POPUP) and no button in the taskbar (WS_EX_TOOLWINDOW), and
+    # never takes the keyboard (WS_EX_NOACTIVATE, SW_SHOWNOACTIVATE).
+    hidden = options.hidden
+    place = hidden ? Int32(-20000) : Int32(-2147483648)  # CW_USEDEFAULT
     handle = ccall((:CreateWindowExW, "user32"), Ptr{Cvoid},
                    (UInt32, Ptr{UInt16}, Ptr{UInt16}, UInt32, Int32, Int32, Int32, Int32,
                     Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
-                   0, CLASS_NAME, wide(options.title), 0x00CF0000, default, default,
+                   hidden ? 0x08000080 : 0x00000000, CLASS_NAME, wide(options.title), hidden ? 0x80000000 : 0x00CF0000, place, place,
                    round(Int32, options.width), round(Int32, options.height), C_NULL, C_NULL, INSTANCE[], C_NULL)
     # Each window has COM objects of its own, so that a callback of WebView2 finds its window.
     native = NativeWindow(handle, C_NULL, options,
@@ -380,7 +383,7 @@ function open_native_window(window::Int, options::Options)
         com_object(IID_WEB_MESSAGE_RECEIVED, @cfunction(received_web_message, HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))),
         com_object(IID_WEB_RESOURCE_REQUESTED, @cfunction(requested_web_resource, HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))))
     WINDOWS[window] = native
-    ccall((:ShowWindow, "user32"), Cint, (Ptr{Cvoid}, Cint), handle, 5)
+    ccall((:ShowWindow, "user32"), Cint, (Ptr{Cvoid}, Cint), handle, hidden ? 4 : 5)
     ENVIRONMENT[] == C_NULL ? start_environment() : create_controller(native)
     return nothing
 end

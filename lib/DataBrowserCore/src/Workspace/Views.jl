@@ -1553,18 +1553,10 @@ end
 
 function read_address(workspace::Workspace, ::Val{:viewtypes}; range=nothing, columns=nothing, _...)
     views = workspace.views
-    ## The concrete subtypes of `AbstractView`, in every loaded module, that `kind` names and
-    ## that their keyword constructor makes with no arguments, and the data views, whose kind is
-    ## `data`. A script may have defined the type and its methods after this task started, so the
-    ## search runs in the latest world.
+    ## The view types that `kind` names, and the data views, whose kind is `data`. A script may have defined the type and
+    ## its methods after this task started, so the search runs in the latest world.
     types = Base.invokelatest() do
-        types, parents = Pair{String,String}[], Any[AbstractView]
-        while !isempty(parents)
-            for T in InteractiveUtils.subtypes(pop!(parents))
-                isabstracttype(T) ? push!(parents, T) :
-                    isconcretetype(T) && hasmethod(T, Tuple{}) && hasmethod(kind, Tuple{Type{T}}) && push!(types, String(kind(T)) => qualified(T))
-            end
-        end
+        types = [String(kind(T)) => qualified(T) for T in types_with_methods(kind, AbstractView)]
         append!(types, ["data" => qualified(T) for T in data_view_types()])
         sort!(types)
     end

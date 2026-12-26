@@ -18,7 +18,7 @@
 # | `GET /repl/<REPL id>` | the last lines that the window of the REPL shows |
 # | `GET /repl/<REPL id>/wait` | the answer of the code that still runs |
 # | `POST /repl/<REPL id>/stop` | stops that code, as Ctrl+C does, and gives its answer |
-# | `GET /view/<view id>` | the path of a new picture of the view, as the window shows it, and the errors of its renderer |
+# | `GET /view/<view id>` | the path of a new picture of the view, and the errors of its page (`ViewPictures.jl`) |
 #
 # Any code can run here, so the server refuses a request without the token, and one with the header `Origin`,
 # which a browser adds when a web page sends code to an address of another site.
@@ -39,7 +39,7 @@ const ANSWER_WAIT = 60
 const ANSWER_LENGTH = 12_000
 
 # Answer the HTTP request of an agent, for the server whose token is `token`.
-function serve_agent(workspace, repls::REPLs, pictures::Pictures, token::String, request)
+function serve_agent(workspace, repls::REPLs, pictures, token::String, request)
     ## The latest world, so that a value shows with the methods defined since the server started.
     status, text = try
         Base.invokelatest(answer_agent, workspace, repls, pictures, token, request)
@@ -51,7 +51,7 @@ function serve_agent(workspace, repls::REPLs, pictures::Pictures, token::String,
 end
 
 # The status and the text of the answer to `request`.
-function answer_agent(workspace, repls::REPLs, pictures::Pictures, token::String, request)::Tuple{Int,String}
+function answer_agent(workspace, repls::REPLs, pictures, token::String, request)::Tuple{Int,String}
     path, query = (split(request.target, '?'; limit=2)..., "")
     place = split(path, '/'; keepempty=false)
     given = isempty(place) ? "" : popfirst!(place)
@@ -74,7 +74,8 @@ function answer_agent(workspace, repls::REPLs, pictures::Pictures, token::String
         place[3] == "stop" && !repl.evaluation[].ended && repl.relay.interrupt()
         return 200, answer(repl, repl.evaluation[], place[3] == "stop" ? 5 : seconds)
     elseif place[1] == "view" && length(place) == 2 && method == "GET"
-        return view_picture(workspace, pictures, HTTP.unescapeuri(String(place[2])))
+        pixels(name, default) = something(tryparse(Int, get(options, name, "")), default)
+        return view_picture(workspace, pictures, HTTP.unescapeuri(String(place[2])), pixels("width", 800), pixels("height", 600))
     end
     return 404, "Nothing is at /$(join(place, '/')). Read the guide: curl -s \"\$DATABROWSER_URL\""
 end
@@ -262,22 +263,6 @@ function draw_prompt(repl::REPL.LineEditREPL, relay::Relay)
         REPL.LineEdit.refresh_line(repl.mistate)
     end
     return
-end
-
-# Save a picture of the view `id`, and give its path with the errors of the renderer.
-function view_picture(workspace, pictures::Pictures, id::String)::Tuple{Int,String}
-    known = collect(String, keys(views(workspace)))
-    id in known || return 404, "No view `$id`. " * (isempty(known) ? "The workspace has none." : "The views: " * join(known, ", ") * ".")
-    found = picture(pictures, id)
-    found === nothing && return 404, "No window shows the view `$id`. Ask the user to open it."
-    found === missing && return 504, "The window did not answer in time. Ask again."
-    errors = found["errors"]
-    said = isempty(errors) ? "The window reports no errors." : "The window reports errors:\n\n" * join(errors, "\n\n")
-    bytes = get(found, "bytes", nothing)
-    bytes === nothing && return 200, "No picture: $(found["problem"]).\n" * said
-    path = joinpath(pictures.folder, replace(id, r"[^\w-]" => "_") * ".png")
-    write(path, bytes)
-    return 200, "Picture: $path\n" * said
 end
 
 # The status and the last `lines` lines that the window of the REPL `id` shows.

@@ -51,6 +51,9 @@ a global variable that the page reads, such as DataBrowserLive's `window.databro
 
 `folders` adds other folders, each at a path of its own: with `["mods" => "/home/ada/project/mods"]`,
 the window serves the file `/home/ada/project/mods/typst/index.html` at `/mods/typst/index.html`.
+
+Nobody sees a window with `hidden`, for a page of which the program only wants pictures ([`take_picture`](@ref)). Its page
+draws as in any other window.
 """
 Base.@kwdef struct Options
     url::String = ""
@@ -60,6 +63,7 @@ Base.@kwdef struct Options
     title::String = "NativeWebViews"
     width::Float64 = 1200
     height::Float64 = 800
+    hidden::Bool = false
 end
 
 """

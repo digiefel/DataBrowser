@@ -129,7 +129,8 @@ if Sys.isapple() || Sys.iswindows() || (Sys.islinux() && (haskey(ENV, "DISPLAY")
         end
     end
 
-    @testset "a picture of a part of the page" begin
+    # The page also draws in a window that nobody sees.
+    @testset "a picture of a part of the page in a $kind window" for kind in ("visible", "hidden")
         mktempdir() do parent
             folder = mkpath(joinpath(parent, "page"))
             # A red box of 40 by 20 pixels on blue. Two frames after the page has loaded, it is on the screen.
@@ -138,14 +139,14 @@ if Sys.isapple() || Sys.iswindows() || (Sys.islinux() && (haskey(ENV, "DISPLAY")
                 <script>onload = () => requestAnimationFrame(() => requestAnimationFrame(() => $POST('drawn')))</script>""")
             file = joinpath(parent, "picture.png")
             project = dirname(@__DIR__)
-            command = `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$project $(joinpath(@__DIR__, "picture.jl")) $folder $file`
+            command = `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$project $(joinpath(@__DIR__, "picture.jl")) $folder $file $kind`
             @test occursin("no window: 0", read(command, String))
             picture = read(file)
             @test picture[1:8] == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
             # The picture has the pixels of the screen, which a sharp screen has more of than the page.
             size(k) = Int(ntoh(only(reinterpret(UInt32, picture[k:k+3]))))
             @test size(17) == 2size(21) && size(17) % 40 == 0
-            haskey(ENV, "KEEP_PICTURE") && cp(file, ENV["KEEP_PICTURE"]; force=true)
+            haskey(ENV, "KEEP_PICTURE") && cp(file, ENV["KEEP_PICTURE"] * "-$kind.png"; force=true)
         end
     end
 end

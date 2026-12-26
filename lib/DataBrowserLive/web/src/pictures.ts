@@ -1,61 +1,123 @@
-// Pictures of the views, for an agent that wants to see what it made. The host asks every client that is connected, and
-// each one answers, with the errors of the renderer (`errors.ts`) beside the picture:
+// Pictures of the views, for an agent that wants to see what it made. The host opens a hidden window of the desktop app
+// with this page, and asks it for one view at a time, at the address `pictures`:
 //
-//     agent ─ GET view/wave ─▶ host ─ pictures ─▶ page ─ window.picture ─▶ desktop app
-//     agent ◀─ file, errors ── host ◀─ picture.give ─ page ◀───── PNG ──── desktop app
+//     host ── pictures: {"view": "wave", "width": 800, "height": 600} ──▶ hidden page: loads the mods, draws the view
+//     host ◀── picture.ready, with the errors ─────────────────────────── hidden page: has nothing left to draw
+//     host ── window.picture ──▶ desktop app: a PNG file of the page
 //
-// The system takes the picture of the part of the window that shows the view, so it is what the user sees. A page in a
-// browser of its own can take none, and gives the errors alone.
+// The page reads the mods and the view again for each picture, so a picture shows everything that the agent wrote before
+// it asked.
 
-import { errorsFor } from './errors'
-import type { Runtime } from './runtime'
+import type { Reply, Runtime } from './runtime'
+import { frames, loadMods } from './mods'
 
-declare global {
-  interface Window {
-    /** What the desktop app gives its page: `window` is the number of the window. */
-    nativeWebViews?: { window: number }
+/** How long a view can take until its picture, in milliseconds. */
+const LONGEST = 10000
+
+// The connection to the host for one picture. It counts what the view still waits for: reads, writes and requests without
+// an answer, the function calls of its subscriptions, and values that the host still computes.
+class Counted implements Runtime {
+  // `begun` counts all of them, also those that ended.
+  private begun = 0
+  private waiting = 0
+  // The addresses whose last reply says that a later value is on its way.
+  private late = new Set<string>()
+  private changed = () => {}
+
+  constructor(private rt: Runtime) {}
+
+  private async wait<T>(work: Promise<T>): Promise<T> {
+    this.begun++
+    this.waiting++
+    try {
+      return await work
+    } finally {
+      this.waiting--
+      this.changed()
+    }
   }
-}
 
-/** The element in which this page draws a view, and a promise that resolves once the view has nothing left to read. */
-export type Shown = { body: HTMLElement; settled: () => Promise<void> }
+  subscribe: Runtime['subscribe'] = (address, f, window) => {
+    // The first revision arrives soon after the host has the subscription.
+    let first = () => {}
+    this.wait(new Promise<void>(resolve => (first = resolve)))
+    let ended = () => {}
+    const end = new Promise<void>(resolve => (ended = resolve))
+    const call = (revision: number) => {
+      const called = this.wait(Promise.race([(async () => f(revision))(), end]))
+      first()
+      return called
+    }
+    const stop = this.rt.subscribe(address, call, window, first)
+    return () => {
+      stop()
+      first()
+      // A window that draws its view again leaves the reads of the old drawing without an answer.
+      ended()
+      this.late.delete(address)
+      this.changed()
+    }
+  }
+  read: Runtime['read'] = (address, part, window) =>
+    this.wait(this.rt.read(address, part, window).then((reply: Reply) => (reply.working ? this.late.add(address) : this.late.delete(address), reply)))
+  write: Runtime['write'] = (address, value, window) => this.wait(this.rt.write(address, value, window))
+  request: Runtime['request'] = (address, name, args) => this.wait(this.rt.request(address, name, args))
 
-// Whether something lies over `body`, such as a menu or the command palette: at one of 25 points spread over `body`, the
-// page shows an element from elsewhere. The borders that the mouse grabs between the windows are not visible.
-function covered(body: HTMLElement): boolean {
-  const { x, y, width, height } = body.getBoundingClientRect()
-  const at = [0.02, 0.25, 0.5, 0.75, 0.98]
-  return at.some(across => at.some(down => {
-    const top = document.elementFromPoint(x + across * width, y + down * height)
-    return !!top && !body.contains(top) && !top.closest('.border')
-  }))
-}
-
-/** Answer each picture that the host asks for. `find` gives where the page shows the view with an id, if it does. */
-export function givePictures(rt: Runtime, find: (view: string) => Shown | undefined) {
-  const give = async (revision: number, view: string) => {
-    // A view that was added a moment ago has no window yet, or one without a size.
-    const visible = () => !!find(view)?.body.clientWidth
-    for (let tries = 0; tries < 40 && !visible(); tries++) await new Promise(resolve => setTimeout(resolve, 50))
-    const shown = find(view)
-    if (!shown) return rt.request('pictures', 'picture.give', { revision, shown: false })
-    await shown.settled()
-    const { x, y, width, height } = shown.body.getBoundingClientRect()
-    let bytes: Uint8Array | undefined
-    let problem = ''
-    if (!window.nativeWebViews) problem = 'the view is in a browser, and only the window of the desktop app gives pictures'
-    else if (!width || !height) problem = 'the view is hidden in the window'
-    else if (covered(shown.body)) problem = 'something lies over the view, such as an open menu or the command palette, so try again once the user closed it'
-    else
-      try {
-        bytes = await rt.request('window/', 'window.picture', { window: window.nativeWebViews.window, x, y, width, height })
-      } catch (error) {
-        problem = (error as Error).message
+  // Resolves once nothing waits and the pages in the frames have handled every answer. With `shown`, all of it is also on
+  // the screen.
+  async quiet(shown: boolean) {
+    for (let begun = -1; begun !== this.begun || this.waiting || this.late.size; ) {
+      // The code that waited for the last answer runs before this timer, and can ask for more.
+      await new Promise(resolve => setTimeout(resolve))
+      if (this.waiting || this.late.size) await new Promise<void>(resolve => (this.changed = resolve))
+      else {
+        begun = this.begun
+        await Promise.all([...document.querySelectorAll('iframe')].map(frame => frames.get(frame)?.()))
+        // The viewer of a plot draws its last messages within three frames, and everything else is on the page after one.
+        for (let frames = !shown ? 0 : document.querySelector('canvas') ? 3 : 1; frames; frames--) await new Promise(requestAnimationFrame)
       }
-    await rt.request('pictures', 'picture.give', { revision, shown: true, bytes, problem, errors: errorsFor(view) })
+    }
   }
+}
+
+// The errors since the last picture: what the page writes to the console as an error, which includes each failure of a
+// mod or a renderer, and the errors that nothing caught.
+const errors = new Set<string>()
+function textOf(error: any): string {
+  // The stack of Chromium starts with the message, and the one of WebKit has the places only.
+  const { stack, message } = error ?? {}
+  return (!stack ? String(message ?? error) : stack.includes(message) ? stack : `${error}\n${stack}`).trim()
+}
+
+/** Draw each view that the host asks for, with `draw`, which returns what removes the view again. */
+export function givePictures(rt: Runtime, draw: (rt: Runtime, asked: { view: string; width: number; height: number }) => Promise<() => void>) {
+  const log = console.error
+  console.error = (...values) => (log(...values), errors.add(values.map(textOf).join(' ')))
+  window.addEventListener('error', event => errors.add(textOf(event.error ?? event.message)))
+  window.addEventListener('unhandledrejection', event => errors.add(textOf(event.reason)))
+
+  let remove = () => {}
   rt.subscribe('pictures', async () => {
     const reply = await rt.read('pictures')
-    if (reply.kind === 'text' && reply.text) await give(reply.revision, reply.text)
+    if (reply.kind !== 'text' || !reply.text) return
+    remove()
+    errors.clear()
+    const counted = new Counted(rt)
+    const drawn = async () => {
+      const stopMods = loadMods(counted)
+      remove = stopMods
+      // A mod is there before the view draws, so that it draws once.
+      await counted.quiet(false)
+      const close = await draw(counted, JSON.parse(reply.text))
+      remove = () => {
+        close()
+        stopMods()
+      }
+      await counted.quiet(true)
+      return true
+    }
+    const late = new Promise<boolean>(resolve => setTimeout(() => resolve(false), LONGEST))
+    const complete = await Promise.race([drawn(), late])
+    await rt.request('pictures', 'picture.ready', { revision: reply.revision, complete, errors: [...errors] })
   })
 }
