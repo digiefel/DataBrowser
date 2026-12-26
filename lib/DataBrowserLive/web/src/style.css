@@ -722,31 +722,31 @@ button.choose::after {
 
 /* The kinds of a part of the code, which the host gives (see `code_colors` in Julia). Other kinds, such as operators,
    have the color of the text. */
-.code :is(.keyword, .builtin) {
+.code pre :is(.keyword, .builtin) {
   color: var(--keyword);
 }
 
-.code :is(.funcall, .funcdef, .macro) {
+.code pre :is(.funcall, .funcdef, .macro) {
   color: var(--function);
 }
 
-.code .type {
+.code pre .type {
   color: var(--type);
 }
 
-.code :is(.string, .string_delim, .char, .char_delim, .regex, .cmd, .cmd_delim) {
+.code pre :is(.string, .string_delim, .char, .char_delim, .regex, .cmd, .cmd_delim) {
   color: var(--string);
 }
 
-.code :is(.number, .bool, .symbol, .singleton_identifier, .backslash_literal) {
+.code pre :is(.number, .bool, .symbol, .singleton_identifier, .backslash_literal) {
   color: var(--number);
 }
 
-.code .comment {
+.code pre .comment {
   color: var(--dim);
 }
 
-.code :is(.error, .unpaired_parentheses) {
+.code pre :is(.error, .unpaired_parentheses) {
   color: var(--error);
 }
 

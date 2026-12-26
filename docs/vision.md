@@ -575,7 +575,7 @@ The runtime is built toward the client-server split below. The other items are o
   separate from stored outputs.
 - **Web client.** A web client served first by a local runtime and later remotely, built over
   the [client API](plans/client-api.md) and starting with a Hazel-inspired structural
-  [code editor](plans/code-editor.md) that shows live inferred types, local variable values from a
+  [code editor](plans/code-editor.md) that shows live inferred types, any view of the workspace on the variables of a
   selected run, and safe structural drags — using an in-browser tolerant parser, and the host for
   semantic proofs and values, while also proving the client API across process
   boundaries.

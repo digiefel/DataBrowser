@@ -87,7 +87,7 @@ end
         W.describe_view!(workspace, "Clock", :Clock, Pair{Symbol,Any}[]; file="mods/clock.js")
         W.visualize!(workspace, W.default_view(workspace, "Clock"); id="clock")
         W.write!(workspace, "view/code/input/code", "view/clock/code")
-        @test next(pieces -> only(pieces).file == "mods/clock.js" && only(pieces).text == mod) === :ok
+        @test next(pieces -> [(piece.file, piece.text) for piece in pieces] == [("mods/clock.js", mod)]) === :ok
     finally
         close_workspace!(workspace)
     end

@@ -93,29 +93,54 @@ since the editor owns its text layout. Mainstream editors like CodeMirror 6 and 
 structural dragging, whereas structural editors like Droplet, `codemirror-blocks`, Strype, and
 MakeCode replace plain text with visual blocks or frames.
 
-## Values in the code
+## Views in the code
 
-Opening the code behind a displayed figure or value shows, beside each local variable, the value
-it held during the computation that produced it. Three constraints govern how the Julia host
-captures those values:
+The code view is a place for other views. Beside or below a piece of the code, it shows any view of the workspace: a
+table under the line that makes a `DataFrame`, an image under one that makes a matrix, a slider beside a number, or a
+view that the project or a mod adds. These are the same views that windows show, with the same inputs, states and outputs:
 
-- Values inside a completed computation exist only if the host recorded them while running; a
-  repeatable computation can rerun to produce them, whereas an acquisition or instrument command
-  never repeats.
-- Capturing locals inside a single call stays cheap when only that top function runs interpreted and
-  everything it calls runs compiled: with `JuliaInterpreter` on `sum(abs2, sort(x))`, that takes a
-  few milliseconds (comparable to a compiled run), whereas interpreting callees takes roughly 65,000
-  times longer.
-- Hazel never hangs because evaluation runs in a web worker killed and restarted after 20 s; the
-  Julia host plays that same role under DBCore.
+```text
+ tree, selection: Resonator 3 ──────────┐
+                                        ▼
+ plot, its code ────▶ code view ── runs the code on the selected item
+                          │
+                          │  function draw_resonance(data, metadata, figure)
+                          │      width = 61                     ◀── a slider, which writes the number
+                          │      smooth = DataFrame(…)          ──▶ a SmartView shows the table
+                          │      strength = spectrum(smooth…)   ──▶ an ImageView shows the matrix
+                          ▼
+           the value of each variable has an address ──▶ any other window can follow it too
+```
 
-Captured values reach the editor through the client API as data, allowing other editors such as VS
-Code to display them as inlay hints.
+A code view therefore has two inputs: the code, and the items that the code runs on, which at first are those of the view
+whose code it shows. The value of each variable gets an address below that of the code view. A view follows this
+address as it follows a selection or the output of another view, so the user can also open the variable in a window
+of its own, or draw it in a plot. A new selection or a saved edit runs the code again.
+
+There are two kinds of view in the code:
+
+- A view that *shows* a value follows the address of a variable. Which view stands where is a state of the code
+  view, so the file of the project holds only code.
+- A view that *edits* stands for an expression that is written out in the code, such as a number, a color or a list of
+  points. It reads its state from that text and writes the text again after each change. This is what Hazel calls
+  a *livelit*. A project or a mod adds one for a type of its own.
+
+One run of the function gives the values of all its variables. Three constraints govern that run:
+
+- Only the function itself runs in an interpreter, `JuliaInterpreter`, and everything it calls runs compiled. This takes about as
+  long as a normal call, whereas interpreting the functions that it calls is thousands of times slower.
+- The run repeats the function, so it is only for functions that can be repeated. A command to an instrument never repeats,
+  and its values exist only if the host recorded them the first time.
+- A function that changes its arguments gets copies, for example a new figure for a function that draws.
+
+While the user drags a slider, defining the function again for each value would compile it each time. Instead, the host can
+compile it once with the number as an argument, and save the file when the user lets go.
 
 ## Open questions
 
 - Should the tolerant in-browser parser adapt tylr's method to Julia or wrap an existing Julia
   grammar, staying responsive on files of thousands of lines?
-- How should the editor display local values for lines executed repeatedly inside a loop?
+- Which pass of a loop, and which of several calls, do the views in the code show?
+- How does a view in the code stay with its line when the user edits the text around it?
 - Should the editor evaluate unsaved text before a file is saved, or only on save?
 - How should macros declare how they inspect and transform their arguments?
