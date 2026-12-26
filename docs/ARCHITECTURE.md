@@ -359,8 +359,9 @@ When a `process` call returns an item with the same id as the item `taken` that 
 `isequal(x, taken)` holds, the worker omits `x` from `outs`. On the bookkeeper, `replace_outputs!`
 removes that computation from `catalog.versions[x]` and adds no further `process` calls below it,
 ending the chain at `taken`. Thus a `process` method that returns the same Julia type it accepts
-runs repeatedly until two consecutive versions are `isequal`, and fails if its results keep changing. `DataBrowserAPI` defines default
-`isequal` and `hash` methods for `AbstractDataItem` from `typeof(x)`, `data(x)`, and `metadata(x)`
+runs repeatedly until two consecutive versions are `isequal`. The number of calls in a row has a
+maximum: a `process` that has not converged by then fails. `DataBrowserAPI` defines default `isequal`
+and `hash` methods for `AbstractDataItem` from `typeof(x)`, `data(x)`, and `metadata(x)`
 (plus `members(x)` for `AbstractGroup`); projects can override both for custom equality such as
 numerical tolerances.
 

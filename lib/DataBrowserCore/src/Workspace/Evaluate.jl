@@ -281,8 +281,7 @@ function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at:
         arguments = Arguments(project, source_of(workspace, catalog.target[c]), read_item(workspace, catalog.target[c]))
         return Job(c, kind, read, arguments, (;), previous, at, catalog.result[c])
     end
-    catalog.depth[c] > MAX_VERSIONS && error("`process` ran $MAX_VERSIONS times in a row, and still gives a new value each time. \
-        It runs again on its own result until that is `isequal` to the value that it took: return a value of another type, or one that stops changing")
+    catalog.depth[c] > MAX_VERSIONS && error("`process` did not converge after $MAX_VERSIONS calls in a row")
     value = Stored(workspace, catalog.maker[catalog.argument[c]], catalog.argument[c]; takes)
     arguments = catalog.kind[c] == PROCESS ? Arguments(project, value) : Arguments(project, value,
         catalog.kind[c] == MEMBER ? prepare_argument(workspace, catalog.group_value[c]) : Members(workspace, c))

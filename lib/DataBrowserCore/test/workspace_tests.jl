@@ -654,7 +654,7 @@ end
     end
 end
 
-@testitem "a `process` that changes its value at each call fails, until its code is repaired" setup=[WorkspaceTests] begin
+@testitem "a looping `process` that never converges fails, but recovers once it is repaired" setup=[WorkspaceTests] begin
     struct EndlessProject <: DataBrowserAPI.AbstractProject end
     DataBrowserAPI.sources(::EndlessProject) = [EngineSource("engine", 1, false)]
     DataBrowserAPI.read(::EndlessProject, source::EngineSource, item::DataBrowserAPI.AbstractDataSourceItem) = DataBrowserAPI.read(TypedProject(), source, item)
