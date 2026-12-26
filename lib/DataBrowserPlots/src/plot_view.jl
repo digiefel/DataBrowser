@@ -15,8 +15,9 @@ figure from a plot made by `@plot` and shows it the same way.
 - The state `limits` holds the limits of each axis that the user zoomed or panned, as
   `[xmin, ymin, xmax, ymax]`. Its key is the place of the axis in the grid of the figure: `"1,2"`
   for `fig[1, 2]`, and `"1,1/2,1"` for the place `[2, 1]` of a layout at `fig[1, 1]`. An axis
-  without a key has its automatic limits, and a reset of its zoom removes its key. A new figure,
-  such as after a change of the items, keeps the limits.
+  without a key has its automatic limits, and a reset of its zoom removes its key. All windows that
+  show the view follow the limits, for example on a phone and on a computer. A new figure,
+  such as after a change of the items, keeps them.
   TODO: when a plot has an axis for each group, a change of the items can move a zoom to the
   axis of another group.
 
