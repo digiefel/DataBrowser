@@ -211,13 +211,7 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
         end
 
         @testset "computations and C libraries" begin
-            ## Text shows while Julia computes, and Ctrl+C from the app stops the computation.
-            @test clear(user, "outer")
-            enter(user, "outer", "puts(\"compu\" * \"ting\"); print(\"on and\" * \" on\"); " * COMPUTE)
-            @test shows(user, "outer", r"^computing"m) && shows(user, "outer", "on and on")
-            type(app, "main", "\x03")
-            @test shows(user, "outer", "InterruptException")
-            ## It also stops a write that waits for the system, after Julia passed on keys meanwhile.
+            ## Ctrl+C stops a write that waits for the system, after Julia passed on keys meanwhile.
             @test clear(user, "outer")
             enter(user, "outer", "write(Base.link_pipe!(Pipe()), zeros(UInt8, 10^7))")
             sleep(1)
@@ -225,6 +219,12 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
             sleep(1)
             type(user, "outer", "\x03")
             @test shows(user, "outer", "InterruptException") && shows(user, "outer", "\"typed ahead\"")
+            ## Text shows while Julia computes, and Ctrl+C from the app stops the computation.
+            @test clear(user, "outer")
+            enter(user, "outer", "puts(\"compu\" * \"ting\"); print(\"on and\" * \" on\"); " * COMPUTE)
+            @test shows(user, "outer", r"^computing"m) && shows(user, "outer", "on and on")
+            type(app, "main", "\x03")
+            @test shows(user, "outer", "InterruptException")
             ## The text of Julia and of the C library stays in order.
             enter(user, "outer", "for i in 1:200; print(\"J\"); puts(\"C\"); end; puts(\"do\" * \"ne\");")
             @test shows(user, "outer", r"^done"m)

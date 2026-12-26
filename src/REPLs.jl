@@ -525,6 +525,9 @@ function Base.display(d::REPLsDisplay, mime::MIME"text/plain", x)
     relay = EVALUATING[]
     relay === nothing && throw(MethodError(display, (d, mime, x)))
     display(REPL.REPLDisplay(relay.repl), mime, x)
+    ## A loop that displays values goes no faster than its text is sent. Otherwise the text would pile up, and still
+    ## show long after Ctrl+C.
+    tell(relay)
     relay.printed === nothing || keep_printed(relay, codeunits(shown(x) * "\n"))
     return stop_if_interrupted(relay)
 end
