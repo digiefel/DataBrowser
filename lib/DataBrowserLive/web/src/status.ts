@@ -6,9 +6,9 @@
 import { whole, type Runtime } from './runtime'
 import { around } from './renderer'
 import { fuzzy } from './picker'
+import { LINE_HEIGHT } from './phone'
 
 // Every error line is 22px high, as in style.css.
-const LINE_HEIGHT = 22
 // Rates count the items of the last 5 seconds.
 const RATE_WINDOW = 5000
 // The seconds of the timeline that the window shows.

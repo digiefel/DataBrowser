@@ -155,3 +155,32 @@ end
         close_workspace!(workspace)
     end
 end
+
+@testitem "a browser gets the web client from the server" begin
+    using DataBrowser
+    using DataBrowser: DataBrowserAPI, HTTP, MsgPack
+
+    struct PageProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.project_name(::PageProject) = "page"
+    DataBrowserAPI.sources(::PageProject) = []
+    DataBrowserAPI.config(::PageProject) = DataBrowserAPI.ProjectConfig(save=false)
+
+    workspace = open_workspace(PageProject())
+    server = DataBrowser.serve(workspace)
+    try
+        page = DataBrowser.page_address(server)
+        get(address) = HTTP.get(address; status_exception=false, retry=false)
+        document = get(page)
+        @test document.status == 200 && startswith(HTTP.header(document, "Content-Type"), "text/html")
+        ## The page asks for the runtime interface from the address where it came from, which a private network gives the server.
+        connect(origin) = HTTP.WebSockets.open(socket -> true, DataBrowser.address(server); headers=["Host" => "desk.example.ts.net", "Origin" => origin], suppress_close_error=true)
+        @test connect("https://desk.example.ts.net")
+        @test_throws Exception connect("https://example.com")
+        ## Without the token, or outside of the folder of the page, there is nothing.
+        @test get(replace(page, server.token => "0"^32)).status == 403
+        @test get(page * "%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/etc/hosts").status == 404
+    finally
+        close(server)
+        close_workspace!(workspace)
+    end
+end

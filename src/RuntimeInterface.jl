@@ -247,7 +247,18 @@ in place of `ws` (`AgentInterface.jl`).
 address(server::RuntimeServer)::String =
     "ws://" * HTTP.server_addr(server.http) * "/" * server.token
 
+"""
+    page_address(server::RuntimeServer) -> String
+
+The address where `server` gives the web client, such as `http://127.0.0.1:4300/<token>/page/`. A browser that opens it
+shows the workspace. On another device, such as a phone, the part `http://127.0.0.1:4300` becomes the address that a
+private network gives the server; [`serve`](@ref) shows how.
+"""
+page_address(server::RuntimeServer)::String = replace(address(server), r"^ws" => "http") * "/page/"
+
 Base.show(io::IO, server::RuntimeServer) = print(io, "RuntimeServer(", repr(address(server)), ")")
+Base.show(io::IO, ::MIME"text/plain", server::RuntimeServer) =
+    print(io, "RuntimeServer\n  page: ", page_address(server), "\n  WebSocket: ", address(server))
 
 # The servers that are open. When Julia ends, `close_all` closes them.
 const OPEN_SERVERS = Set{RuntimeServer}()
@@ -270,12 +281,14 @@ end
     serve(workspace; port=0) -> RuntimeServer
 
 Offer the runtime interface of `workspace` on a WebSocket at `ws://127.0.0.1:<port>/<token>`, and
-return the server at once. With the port 0, the operating system picks a free one. The *token* is a
+return the server at once. With the port 0, the operating system picks a free one, and the address is a new
+one each time. With a port of your own, the address stays the same when Julia starts again. The *token* is a
 random text that `serve` makes, and the server refuses a client whose address lacks it: every
 program of this computer reaches the port, but only the programs that get the address from
 `address(server)` can use the workspace and its REPLs. A client that connects there, such as the page of DataBrowserLive, lists the views of the
 workspace, follows their values and writes to them. `close` on the returned server ends every
-connection. `serve` opens no window: `open_browser` does.
+connection. `serve` opens no window: `open_browser` does. The server also gives the web client at
+[`page_address`](@ref), for a browser on this computer or on a phone.
 
 ```julia
 using DataBrowser, DataBrowserCore
@@ -288,18 +301,39 @@ DataBrowser.address(server)  # "ws://127.0.0.1:40123/3f9c…"
 close(server)
 ```
 
+## On a phone
+
+The server answers only this computer. Tailscale, a private network between the devices of one person, brings it to
+your phone:
+
+1. Install Tailscale on the computer and on the phone, and sign in to the same account on both.
+2. Open the server at a port of your own, here 4300: `server = DataBrowser.serve(workspace; port=4300)`. The REPL then
+   shows the address of the page, `http://127.0.0.1:4300/<token>/page/`.
+3. In a shell of the computer, run `tailscale serve --bg 4300`. It prints an address such as
+   `https://desk.tail1234.ts.net`, which only your devices reach, and it stays after a restart.
+4. On the phone, open `https://desk.tail1234.ts.net/<token>/page/`. In Safari, *Share* and then *Add to Home Screen* gives
+   it an icon and the whole screen.
+
+Whoever has this address and a device in your network can run code on the computer, as in any REPL, so keep
+it to yourself. Do not use `tailscale funnel`, which opens the port to the whole internet. The views are the same
+as in the window of `open_browser`, and the phone keeps an arrangement of its own.
+
 `serve` also calls `plot_windows` of DataBrowserPlots, which gives each plot window of a client a
 figure of its own. `close` on the returned server also closes these windows.
 """
 function serve(workspace; port::Integer=0)::RuntimeServer
     windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs(terminal_outputs(workspace))
-    token = new_token()
-    agent = HTTP.streamhandler(request -> serve_agent(workspace, repls, token, request))
+    token = port == 0 ? new_token() : kept_token()
+    plain = HTTP.streamhandler() do request
+        file = request.method == "GET" ? page_file(workspace, token, request.target) : nothing
+        return file === nothing ? serve_agent(workspace, repls, token, request) : serve_page(workspace, file)
+    end
     http = HTTP.listen!("127.0.0.1", port) do stream
-        ## A client opens a WebSocket, and an agent sends plain HTTP. Any other request gets the refusal of the agents.
+        ## A client opens a WebSocket. An agent and the page of a browser send plain HTTP. Any other request gets
+        ## the refusal of the agents.
         asked = stream.message
-        (HTTP.WebSockets.isupgrade(asked) && allowed(asked.target, HTTP.header(asked, "Origin", ""), token)) || return agent(stream)
+        (HTTP.WebSockets.isupgrade(asked) && allowed(asked.target, HTTP.header(asked, "Origin", ""), token, HTTP.header(asked, "Host", ""))) || return plain(stream)
         HTTP.WebSockets.upgrade(stream; check_origin=Returns(true)) do socket
             ## The interactive thread is the one that answers. A task of another thread wakes that
             ## thread for each message, which takes 0.05 to 0.1 ms: ten times the round trip of a

@@ -55,6 +55,7 @@ import WgpuMakie
 
 include("REPLs.jl")
 include("AgentInterface.jl")
+include("WebPage.jl")
 include("RuntimeInterface.jl")
 include("Browser.jl")
 include("SharedREPL.jl")

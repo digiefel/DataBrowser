@@ -18,8 +18,8 @@ import { around, renderer } from './renderer'
 import { pick } from './picker'
 import { read as readFilter, write as writeFilter, type Condition, type Key } from './filter'
 import { output, whole, type Reply } from './runtime'
+import { LINE_HEIGHT } from './phone'
 
-const LINE_HEIGHT = 22
 const INDENT = 14
 const TRIANGLE = '<svg viewBox="0 0 8 8" width="8" height="8"><path d="M2 1l4 3-4 3z" fill="currentColor"/></svg>'
 

@@ -1,4 +1,4 @@
-/* The table: every row is 24px high, as ROW_HEIGHT in table.ts, and table.ts gives each cell its place and width. */
+/* The table: every row is as high as ROW_HEIGHT in phone.ts, and table.ts gives each cell its place and width. */
 .table .spacer {
   position: relative;
   min-width: 100%;
@@ -12,8 +12,8 @@
 
 .table .row {
   position: relative;
-  height: 24px;
-  line-height: 24px;
+  height: var(--row-height);
+  line-height: var(--row-height);
   font-variant-numeric: tabular-nums;
 }
 
@@ -21,7 +21,7 @@
   position: absolute;
   top: 0;
   box-sizing: border-box;
-  height: 24px;
+  height: var(--row-height);
   padding: 0 8px;
   overflow: hidden;
   white-space: nowrap;
@@ -88,7 +88,7 @@
   top: 0;
   right: 0;
   width: 7px;
-  height: 24px;
+  height: var(--row-height);
   cursor: col-resize;
 }
 
@@ -101,7 +101,7 @@
   position: absolute;
   top: 0;
   width: 2px;
-  height: 24px;
+  height: var(--row-height);
   margin-left: -1px;
   background: var(--accent);
 }
@@ -112,7 +112,7 @@
   display: grid;
   place-items: center;
   width: 24px;
-  height: 24px;
+  height: var(--row-height);
   background: var(--background);
   box-shadow: inset 0 -1px var(--line);
 }

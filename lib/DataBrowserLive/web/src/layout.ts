@@ -1,5 +1,6 @@
 // The tiling layout as a value: a tree of splits that divides the screen among windows.
-// The shell keeps this value in the workspace at the address `client/DataBrowserLive/layout`.
+// The shell keeps this value in the workspace at the address `client/DataBrowserLive/layout`,
+// and the layout of a phone at `client/DataBrowserLivePhone/layout`.
 
 /**
  * A window: `id` names the window, and `view` is the id of the view it shows, or the address of a
@@ -26,6 +27,11 @@ export const isSplit = (node: Layout): node is Split => 'split' in node
 /** The windows of a layout, from the top left. */
 export function leaves(node: Layout): Leaf[] {
   return isSplit(node) ? [...leaves(node.first), ...leaves(node.second)] : [node]
+}
+
+/** The pages of a layout on a phone, from the left: a split to the right puts its two sides on pages of their own, and a page holds a window or the windows of a split down. */
+export function pages(node: Layout): Layout[] {
+  return isSplit(node) && node.split === 'right' ? [...pages(node.first), ...pages(node.second)] : [node]
 }
 
 /** The splits that contain the window `id`, the nearest first. */

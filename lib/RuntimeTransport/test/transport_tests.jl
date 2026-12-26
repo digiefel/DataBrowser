@@ -27,4 +27,7 @@ end
     @test !allowed("/" * "0"^32, "", token)
     @test !allowed("/" * token * "x", "", token)
     @test !allowed("/" * token, "https://example.com", token)
+    ## A page that this server gave, through the address of a private network.
+    @test allowed("/" * token, "https://desk.example.ts.net", token, "desk.example.ts.net")
+    @test !allowed("/" * token, "https://example.com", token, "desk.example.ts.net")
 end

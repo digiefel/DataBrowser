@@ -734,7 +734,7 @@ db-status input {
   font: inherit;
 }
 
-/* The error lines: every line is 22px high, as LINE_HEIGHT in status.ts. */
+/* The error lines: every line is as high as LINE_HEIGHT in phone.ts. */
 db-status .status-list {
   position: relative;
   height: 154px;
@@ -755,8 +755,8 @@ db-status .status-lines {
 db-status .status-line {
   display: flex;
   gap: 8px;
-  height: 22px;
-  line-height: 22px;
+  height: var(--line-height);
+  line-height: var(--line-height);
   padding: 0 4px;
   white-space: nowrap;
 }

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "postinstall": "node fetch-ghostty-vt.mjs",
-    "test": "tsc --noEmit && node test/check-host.mjs && node test/check-windows.mjs && node test/check-tree.mjs && node test/check-data.mjs && node test/check-mods.mjs && node test/check-terminal.mjs"
+    "test": "tsc --noEmit && node test/check-host.mjs && node test/check-windows.mjs && node test/check-tree.mjs && node test/check-data.mjs && node test/check-phone.mjs && node test/check-mods.mjs && node test/check-terminal.mjs"
   },
   "dependencies": {
     "@msgpack/msgpack": "3.1.3",

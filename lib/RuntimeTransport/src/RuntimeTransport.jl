@@ -114,7 +114,7 @@ A new random token of 32 hexadecimal digits, from the random source of the opera
 new_token()::String = bytes2hex(rand(Random.RandomDevice(), UInt8, 16))
 
 """
-    allowed(path, origin, token) -> Bool
+    allowed(path, origin, token, host="") -> Bool
 
 Whether a server whose token is `token` accepts a client that asks to open a WebSocket at `path`,
 the path of its HTTP request, and sends the header `Origin` with the value `origin`, or "" without
@@ -122,12 +122,13 @@ one. The path must be `/` and the token. Besides, the origin must be one of thes
 
 - none, as from a program that is no page, such as Julia;
 - the window of NativeWebViews;
-- a page of a server on this computer, such as the development server of DataBrowserLive.
+- a page of a server on this computer, such as the development server of DataBrowserLive;
+- a page that this server gave, whose origin is `host`, the value of the header `Host` of the request.
 
 A page of any other site that the user visits in a browser is refused.
 """
-function allowed(path::AbstractString, origin::AbstractString, token::String)::Bool
-    return same_token(path, token) && trusted(origin)
+function allowed(path::AbstractString, origin::AbstractString, token::String, host::AbstractString="")::Bool
+    return same_token(path, token) && (trusted(origin) || origin in ("https://" * host, "http://" * host))
 end
 
 # Whether the path `given` is `/` and the token, in a time that does not depend on the first

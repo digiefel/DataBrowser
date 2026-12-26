@@ -1,6 +1,8 @@
 // The picker: a list that filters as the user types, with fuzzy matching, and runs with Enter.
 // Every list that the user picks from uses it: the command palette and the list of views.
 
+import { phone } from './phone'
+
 /**
  * One line of the picker: `label` and `detail` are matched against the typed text, and `detail` and
  * `hint` are shown at the right. The choices of one `group` are listed together under its name, in
@@ -158,5 +160,6 @@ export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (valu
 
   document.body.append(picker)
   draw()
-  input.focus()
+  // On a phone, the keyboard would cover the choices. It comes with a tap on the field.
+  if (!phone) input.focus()
 }
