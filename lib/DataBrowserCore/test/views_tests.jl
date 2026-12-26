@@ -203,6 +203,16 @@ end
         @test read(workspace, "view/table/state/widths/lot").value == 300
         sleep(0.5)
         @test !isready(pieces)
+        # A client that applies a state itself is not told about a new output when another window writes that state.
+        outputs = Channel{Int}(Inf)
+        W.subscribe(revision -> put!(outputs, revision), workspace, "view/table/output"; widths=Dict())
+        take!(outputs)
+        W.write!(workspace, "view/table/state/widths", Dict("lot" => 100))
+        sleep(0.5)
+        @test !isready(outputs)
+        W.write!(workspace, "view/table/state/sort", "label")
+        @test take!(outputs) == W.revision(workspace, "view/table/output")
+        @test_throws Exception W.subscribe(identity, workspace, "view/table/output"; wrong=1)
         # Whoever adds a view gives its id. A taken id fails unless the view replaces the one
         # there, and the id of a removed view can be given again.
         @test id(W.visualize!(workspace, W.MetadataTable(); id="other")) == "other"

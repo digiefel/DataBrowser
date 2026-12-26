@@ -130,6 +130,11 @@ and another one each time the value has a new revision. A `revision` message hol
 revision: when the value changes several times before the host sends the message, the client gets
 one message. The client then asks for the value with a read.
 
+A client can apply some states of a view itself, for example the width of a column or the limits of
+a plot. When it subscribes to the output, it can give these states in `part`, as in
+`{"widths": {}}`. Then a write of them, by this client or another one, sends no new revision. To follow the
+changes made in other windows, the client also subscribes to the address of each of these states.
+
 A second `subscribe` with the same `id` replaces the first. When a client disconnects, the host
 ends its subscriptions.
 

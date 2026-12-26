@@ -415,8 +415,7 @@ as in `MetadataTable`, counts as no input. While items are being computed, Core 
 most every 0.05 seconds, as today. A slow view is computed less often, because the newest request
 waits for the output that is being computed.
 
-A subscription ignores writes to the state fields that it sets itself. For example, the coarse
-output in section 5 always covers the whole signal, so panning never reads it again.
+The coarse output in section 5 always covers the whole signal, so panning never reads it again.
 
 ### 3.7 What happens in each case
 

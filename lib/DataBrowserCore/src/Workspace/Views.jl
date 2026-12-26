@@ -351,6 +351,23 @@ end
 # Give `address` a new revision. The caller holds the lock of the views.
 raise!(views::Views, address::AbstractString)::Int = views.revisions[address] = get(views.revisions, address, 0) + 1
 
+# The revision of `base` without those that the writes of the states at the addresses `applied` gave it.
+# The caller holds the lock of the views.
+revision_without(views::Views, base::AbstractString, applied::Vector{String})::Int =
+    get(views.revisions, base, 0) - sum(state -> get(views.restated, state, 0), applied; init=0)
+
+# The addresses of the states `names` of the view whose output is at `address`.
+function applied_states(views::Views, address::AbstractString, names)::Vector{String}
+    isempty(names) && return String[]
+    x = @lock views.lock viewed(views, address, :output)
+    x === nothing && throw(ArgumentError("Only the output of a view takes values of states, and '$address' is none"))
+    return map(collect(names)) do name
+        state = string(ViewAddress(x, :state, name))
+        @lock views.lock located(views, state)
+        state
+    end
+end
+
 # ## An address continues into its value
 #
 # An address names a value as a path names a file, and it continues into the value: each word after
@@ -781,9 +798,10 @@ followed_base(workspace::Workspace, base::AbstractString) =
     is_item_address(base) ? workspace[item_id(base)] : first(base_value(workspace, base))
 
 """
-    revision(workspace, address) -> Int
+    revision(workspace, address; states...) -> Int
 
-The revision of the value at `address`: a number that increases each time the value changes.
+The revision of the value at `address`: a number that increases each time the value changes. For the
+output of a view, a write of one of the given `states` doesn't count (see [`subscribe`](@ref)).
 
 - `views` counts the views added and removed, and the labels written.
 - `viewtypes` and `commands` count the methods defined in the Julia process.
@@ -801,19 +819,20 @@ The revision of the value at `address`: a number that increases each time the va
 - An address that continues into a value has the revision of its base, the address of that value
   (see [`split_address`](@ref)).
 """
-function revision(workspace::Workspace, address::AbstractString)::Int
+function revision(workspace::Workspace, address::AbstractString; states...)::Int
     views, (base, _) = workspace.views, split_address(address)
+    applied = applied_states(views, base, keys(states))
     ## An address without a value throws here.
     is_item_address(base) && !haskey(workspace, item_id(base)) && error("The workspace has no item with the id '$(item_id(base))'")
     @lock views.lock begin
         is_item_address(base) || base in FIXED_ADDRESSES || client_setting(base) !== nothing ||
             file_address(base) !== nothing || folder_address(base) !== nothing || viewed(views, base, :label) !== nothing || viewed(views, base, :output) !== nothing || viewed(views, base, :view) !== nothing || located(views, base)
-        return get(views.revisions, base, 0)
+        return revision_without(views, base, applied)
     end
 end
 
 """
-    subscribe(f, workspace, address) -> Subscription
+    subscribe(f, workspace, address; states...) -> Subscription
 
 Call `f(revision)` with the revision of the value at `address`: once at the start, and again each
 time the value has a new revision. `close` on the returned subscription ends the calls.
@@ -834,6 +853,16 @@ end
 close(subscription)
 ```
 
+A client can apply some states of a view itself, for example the limits of a plot, which it zooms
+without a new output. It gives these states with the subscription to the output, as it does with
+[`read`](@ref read(::Workspace, ::AbstractString)), and a write of them then doesn't call `f`. To
+follow a zoom in another window, it also subscribes to the state:
+
+```julia
+subscribe(draw_again, workspace, "view/<view id>/output"; limits=Dict())
+subscribe(apply_limits, workspace, "view/<view id>/state/limits")
+```
+
 An address that continues into a value, such as `view/data/output/a.csv`, has the revision of
 the address of that value, but `f` is called only when the piece itself changed. At each new revision, the
 workspace reaches the piece as a read does, which computes the output of a view and loads the data of
@@ -841,13 +870,13 @@ an item when needed, and compares it with the piece before. A piece that holds t
 counts as changed when the item, or the data view that shows it, changed, and any other piece when it
 is no longer `isequal` to the piece before.
 """
-function subscribe(f, workspace::Workspace, address::AbstractString)::Subscription
+function subscribe(f, workspace::Workspace, address::AbstractString; states...)::Subscription
     views, address = workspace.views, one_form(address)
     ## An address without a value throws here.
     revision(workspace, address)
     base, rest = split_address(address)
     stamp_of = isempty(rest) ? nothing : () -> piece_stamp(workspace, address)
-    subscription = Subscription(f, address, base, stamp_of, NOT_STAMPED, -1, false, false, views.event)
+    subscription = Subscription(f, address, base, stamp_of, NOT_STAMPED, applied_states(views, base, keys(states)), -1, false, false, views.event)
     @lock views.lock push!(get!(() -> Subscription[], views.subscriptions, address), subscription)
     (file_address(address) === nothing && folder_address(address) === nothing) || follow_file(workspace, address)
     notify(views.event)
@@ -1075,8 +1104,9 @@ function call_subscribers!(views::Views)::Set{String}
         push!(live, base)
         latest = get(views.revisions, base, 0)
         for subscription in subscriptions
-            (subscription.running || subscription.sent >= latest) && continue
-            subscription.sent, subscription.running = latest, true
+            counted = revision_without(views, base, subscription.applied)
+            (subscription.running || subscription.sent >= counted) && continue
+            subscription.sent, subscription.running = counted, true
             @atomic views.tasks += 1
             Threads.@spawn :interactive Base.disable_sigint(() -> try
                 (@atomic subscription.closed) && return
@@ -2342,7 +2372,8 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             before = label_from(views, x)
             views.values[address] = field.type === ViewOutput ? value : taken_state(field.type, value)
             field.type === ViewOutput ||
-                (stated = view; relabeled = (x, before, label_from(views, x)); raise!(views, string(ViewAddress(x, :output))))
+                (stated = view; relabeled = (x, before, label_from(views, x)); raise!(views, string(ViewAddress(x, :output)));
+                    views.restated[address] = get(views.restated, address, 0) + 1)
         end
         raise!(views, address)
         ## The view as a whole changes with each of its values.
@@ -2662,7 +2693,7 @@ end
 # its entry stays in the file until a view with its id replaces it, or until `unvisualize!` removes
 # it. A client describes the types of its mods after it connects, and their views open then.
 function Views(project::AbstractProject, folder::String)
-    views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
+    views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
         Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)

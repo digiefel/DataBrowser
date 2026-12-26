@@ -331,8 +331,10 @@ function open!(windows::PlotWindows, id::String, view::String, size::Tuple{Int,I
         window.following === nothing || close(window.following)
         shows!(workspace, place(window), String[])
     end)
-    ## The window reads the view again when its output changes: its items or one of its states.
-    woken = [subscribe(_ -> notify(window.wake), workspace, "view/$view/output")]
+    ## The window reads the view again when its output changes: its items or one of its states. It
+    ## gives the state `limits` to the open figure itself (see `take_limits!`).
+    woken = [subscribe(_ -> notify(window.wake), workspace, "view/$view/output"; window.limits),
+        subscribe(_ -> notify(window.wake), workspace, "view/$view/state/limits")]
     ## The window can close before it has its subscriptions.
     closed = @lock windows.lock (append!(window.subscriptions, woken); @atomic window.closed)
     closed && foreach(close, woken)
@@ -384,14 +386,9 @@ function stamp(workspace, window::PlotWindow)::Tuple{Int,UInt,String}
     file, viewed = window.followed, current_view(workspace, window.view)
     plot, labels = window.plot, String[]
     viewed isa MakieView && ((; plot, labels) = fitting(workspace, items(workspace, viewed.items), viewed.plot))
-    return (figure_revision(workspace, window.view), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text),
+    return (revision(workspace, "view/$(window.view)/output"; limits=window.limits), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text),
         join([drawing_code(plot); labels], '\n'))
 end
-
-# The revision of the output of `view` without the changes of its state `limits`, which the open figure
-# takes without a new one (see `take_limits!`). Each write of `limits` raises both revisions by one.
-figure_revision(workspace, view::String)::Int =
-    @lock workspace.views.lock revision(workspace, "view/$view/output") - revision(workspace, "view/$view/state/limits")
 
 # The hash of the code of the functions that draw a plot, which the window follows. A plot made by
 # `@plot` has no such function and skips the hash: after each new method, as each edit in the plot
@@ -434,8 +431,8 @@ function follow!(workspace, window::PlotWindow, file::String)
     window.following = isempty(file) ? nothing : subscribe(_ -> notify(window.wake), workspace, "file/$file")
 end
 
-# Give the figure the limits of the view if only those changed. Otherwise read the view again and draw a new figure, if the view, the file of its plot or the code of its
-# plot changed since the last read.
+# Read the view again and draw a new figure if the view, the file of its plot or the code of its plot changed since the
+# last read. Otherwise, only the limits can have changed, and the open figure takes them.
 function draw!(windows::PlotWindows, window::PlotWindow)
     workspace, view, id = windows.workspace, window.view, window.id
     @lock(window.owning, stamp(workspace, window) == window.read_at) && return take_limits!(workspace, window)
