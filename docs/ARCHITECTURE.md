@@ -458,7 +458,8 @@ without that method stay, and so do those in a durable store. When memory is sho
 that stayed are the last values that the workspace drops from the cache.
 
 The bookkeeper shares the interactive thread with the tasks that answer windows, so `watch!` gives
-it a large batch in short slices, and windows get answers between them. Also,
+it a large batch in short slices, and windows get answers between them. The code that the user runs in
+the Julia REPL waits on that thread too, and Ctrl+C stops only that code: the workspace goes on. Also,
 the list of source items of the whole source is built again only when a source item left the source
 or is new to it, since comparing a million ids takes a large part of a second.
 
@@ -672,7 +673,7 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
   (`catalog.revision[c] = 0`) so the next session runs it again. By contrast,
   `DuckDBStore`'s `write` only enqueues onto its internal `WriteQueue`; if `prepare!` later fails
   to encode an item (for example, metadata that `StructUtils` cannot round-trip into a DuckDB
-  column) or the database `Writer` fails on disk, `DuckDBStore` logs `@error` and drops that entry
+  column), `DuckDBStore` drops that entry
   from the store while the computation remains `COMPUTED` in the catalog, recomputing via
   `recompute_unstored!` only if a reader later requests the value.
 
@@ -809,21 +810,14 @@ chain of computations whose functions change what they take and what they return
   that tasks fill and empty without locks, and a deletion travels as a `Deleted` value, so
   that one task applies writes and deletions in their order. Meanwhile `pending`, a map without
   locks, gives `read` the value or the deletion that waits. A `prepare!` task drains that
-  ring: for an `AbstractDataItem` that `reconstruct(T, id, data, metadata)` can rebuild, it puts
-  metadata into `WideRowStore` (`stored_item_metadata`, with one typed DuckDB column
-  `name::JuliaType` per metadata name and Julia type via `StructUtils.lower` / `make`), puts
-  `StoredShell` (`id` and serialized type) into `stored_item_types`, and puts `data(item)` either
-  into `TabularFamilyStore` (columnar `payload_<id>` tables for DuckDB-compatible Tables.jl tables)
-  or into `stored_values` as a `Serialization` blob alongside the item's `id`; non-reconstructible
-  items (such as `SourceGroup`, keeping their `id`) and non-item values (with `id` set to
-  `missing`) go whole into `stored_values`. One `Writer` task per DuckDB file flushes queued table
+  ring, and saves the metadata of each item and its data in the tables of the file, or the whole
+  value when it is not an item. Data larger than the memory of DuckDB is saved and read too. One `Writer` task per DuckDB file flushes queued table
   mutations when one of its `WriteLimits` is reached: `store_write_interval` since the last write,
   `store_write_item_limit` items waiting in one queue, or `store_write_memory_limit`
   bytes waiting in one queue, three settings of the project config. Each queue is checked on
   its own, since every worker writes the counters of the queues at once. While a queue is at a limit, a task that adds a change to it waits for the write. It executes queries and commits on
   DuckDB's own threads (`gc_safe=true`) so Julia threads stay free. Each read takes a connection of its own from a pool
-  of the file, which it gives back after, so reads on several threads run at once. If a disk flush throws, the
-  file stops accepting writes for the rest of the session. Opening the file reads none of its
+  of the file, which it gives back after, so reads on several threads run at once. Opening the file reads none of its
   values: `learn!` looks up which tables hold a key, and the place of its data, the first time that
   `read` or `haskey` needs it, and the store keeps them, with those of each key that it writes or
   deletes in the session, in a map without locks (`keys`). Each store of a table keeps its changes in

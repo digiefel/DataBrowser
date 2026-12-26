@@ -191,9 +191,9 @@ end
 # once the bookkeeper has finished opening (see `finish_opening!`).
 function start_tasks!(workspace::Workspace)::Nothing
     @atomic workspace.views.closed = false
-    track_task!(workspace, Threads.@spawn :interactive tell!(workspace.views, workspace))
+    track_task!(workspace, Threads.@spawn :interactive Base.disable_sigint(() -> tell!(workspace.views, workspace)))
     track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
-    track_task!(workspace, Threads.@spawn :interactive record!(workspace.timeline, workspace))
+    track_task!(workspace, Threads.@spawn :interactive Base.disable_sigint(() -> record!(workspace.timeline, workspace)))
     track_task!(workspace, watch_code(workspace))
     return nothing
 end
