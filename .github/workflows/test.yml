@@ -110,15 +110,13 @@ jobs:
       - id: viewer
         uses: actions/cache@v6
         with:
-          path: lib/WgpuMakie/web/module
-          key: web-viewer-${{ hashFiles('lib/WgpuMakie/crates/**', 'lib/WgpuMakie/web/build.sh') }}
+          path: lib/WgpuMakie/web/core.wasm
+          key: web-viewer-${{ hashFiles('lib/WgpuMakie/gen/core/**', 'lib/WgpuMakie/src/viewer/**') }}
       - if: steps.viewer.outputs.cache-hit != 'true'
         working-directory: lib/WgpuMakie
         run: |
-          rustup target add wasm32-unknown-unknown
-          version=$(grep -A1 '^name = "wasm-bindgen"$' crates/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
-          cargo install wasm-bindgen-cli --version "$version" --locked
-          sh web/build.sh
+          julia --startup-file=no --project=gen/core -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=gen/core gen/core/build.jl web
       - run: |
           for environment in examples lib/DataBrowserLive; do
             julia --startup-file=no --project=$environment -e 'using Pkg; Pkg.update()'

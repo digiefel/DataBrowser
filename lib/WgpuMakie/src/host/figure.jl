@@ -29,7 +29,7 @@ function open_figure(card::At{Card}, screen::At{Screen})
     figure = At{Figure}(take(sizeof(Figure)))
     address(figure) == 0 && fault()
     store!(address(figure.region), Region())
-    store!(address(figure), Figure(card, open_core(card.largest_buffer), open_runner(card, screen), Region(), Items{UInt8}(figure.region), false, false))
+    store!(address(figure), Figure(card, open_core(card.largest_buffer, card.mixes_values), open_runner(card, screen), Region(), Items{UInt8}(figure.region), false, false))
     return figure
 end
 "Give back all that the figure has. No window may show it any more."
@@ -114,6 +114,21 @@ function copy_numbers!(figure::At{Figure}, width::Int, height::Int, px::Float32,
     works = run!(figure, At{Screen}(0), draw_numbers!(figure.core, width, height, px, area).items)
     if works
         works = read_pixels!(figure.card, texture(figure.runner, ViewerCore.PIECE_NUMBERS).handle, 8, area[1], area[2], area[3], area[4], to)
+        works || take_faults!(figure)
+    end
+    unlock_for!(figure)
+    return works
+end
+
+"""
+Find the box around a part of a plot in the last picture, and copy the words that say what it is to the address `to`: see `find_limits!` of the core.
+"""
+function copy_limits!(figure::At{Figure}, plot::Int, left::Float32, right::Float32, to::Address)
+    lock_for!(figure)
+    core = figure.core
+    works = run!(figure, At{Screen}(0), find_limits!(core, 1, plot, left, right, core.size..., core.px, core.corner).items)
+    if works
+        works = read_buffer!(figure.card, buffer(figure.runner, ViewerCore.LIMITS_FOUND), 4ViewerCore.LIMITS_WORDS, to)
         works || take_faults!(figure)
     end
     unlock_for!(figure)

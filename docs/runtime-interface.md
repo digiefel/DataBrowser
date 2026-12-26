@@ -533,13 +533,18 @@ subscription opens the window, with the size `width` and `height` in `part`, and
 subscription closes it and deletes its figure. When a client disconnects, the host therefore
 closes its plot windows.
 
+A window of a `GraficoView` also has a *plot editor*, a second figure with the controls that change the plot. It has the address
+`view/plot/output/editor`, where the same messages work, with the id of the same window. The client
+subscribes to it while the status of the window has `editing`, and shows it beside the first figure.
+
 | Message | `part` or `value` | What the host does |
 | --- | --- | --- |
 | `subscribe` | `part`: `width` and `height` | opens the window `w` for the view, with a figure of that size; the window gets a new revision at each new message and each new status |
 | `read` | `part`: `from` and `opened` | gives the status of the window, as the kind `messages`, and the messages from the `from`th, counted from 0 |
-| `write` | `value`: `confirmed` and `opened` | deletes the messages that the viewer has applied, the first `confirmed` ones |
-| `write` | `value`: `input` and `opened` | gives the figure the bytes of a message from the viewer, such as the axis limits after a zoom |
-| `write` | `value`: `width` and `height` | gives the figure that size |
+| `write` | `value`: `confirmed` and `opened` | deletes the messages that the viewer has drawn, the first `confirmed` ones |
+| `write` | `value`: `input` and `opened` | gives the figure the bytes of a message from the viewer, such as a turn of the mouse wheel |
+| `write` | `value`: `width` and `height` | makes the next figure with that size; the viewer itself tells the figure on screen its size, as an `input` |
+| `write` | `value`: `editing` | shows the plot editor of a `GraficoView`, or hides it, for each client that reads the status |
 
 `width` and `height` are in logical pixels. The viewer chooses how many pixels of its screen it
 draws for each one, so the figure stays the same when the window moves to another screen.
@@ -562,19 +567,15 @@ again:
             {"confirmed":4,"opened":7215}               ─▶  deletes the 4 messages
 ```
 
-While the client has messages to confirm, the host holds back the changes of the figure, such as
-new points or axis limits, and combines them. After the client has confirmed every message, the
-host sends them as one message, with the latest values. A client that draws slowly therefore gets
-fewer messages, and always the last change. It confirms a message as soon as the viewer has
-applied it, before the viewer draws, so that the next change does not wait for the drawing.
-TODO: a plot added to the figure or removed from it, and the states of the editor panel and the
-timeline, do not wait for the client.
+While the client has several messages to confirm, the host holds back the changes of the figure, such
+as new points or axis limits, and combines them. It then sends them as one message, with the latest
+values. A client that draws slowly therefore gets fewer messages, and always the last change.
 
 In the reply to a read, `range` tells which messages it carries, `total` is the number of messages
 so far, and `start` is the number of messages that came before the current figure. The host draws
 a new figure when the items, the plot or its code change, and deletes the messages of the figure
 before it. Each figure therefore has its own `start`: when a reply has another `start` than the
-figure on screen, the client creates a new viewer, and gives it the messages from `start`.
+figure on screen, the client starts its viewer again with the messages from `start`.
 
 `opened` is a random number that the host gives each opening of a window. A client that connects
 again sends its subscriptions again, and a host that started again opens the window anew, with
@@ -582,7 +583,7 @@ another `opened` and messages counted from 0. A read whose `opened` differs from
 therefore gets the messages of the whole figure, from `start`, and a `confirmed` or an `input`
 whose `opened` differs changes nothing.
 
-The reply also holds the status of the window: `state`, `message`, `failed` and `failures`.
+The reply also holds the status of the window: `state`, `message`, `failed`, `failures` and `editing`.
 `state` is one of these:
 
 | `state` | Meaning |
@@ -594,12 +595,13 @@ The reply also holds the status of the window: `state`, `message`, `failed` and 
 
 `failed` lists the items that failed, each as its label and one line that says why it failed. The list
 holds 100 items at most, and `failures` is the number of all the items that failed.
+`editing` says whether the window shows its plot editor. The host turns it on for a plot without lines,
+such as the empty one of a new `GraficoView`.
 
-`openViewer` in `web/viewer.js` of WgpuMakie is the viewer for a web page: it draws the messages
-on a canvas, and turns the mouse into messages for the input. At each frame, it draws with the size
-of its element and the pixels of the screen. A drag with the left button zooms to
-a rectangle, a drag with the right button pans, and the wheel zooms. The viewer also draws the
-toolbar, the editor panel and the tooltips of WgpuMakie.
+`openViewer` in `web/page.js` of WgpuMakie is the viewer for a web page: it draws the messages
+on a canvas, and turns the mouse, the keyboard and the fingers of the user into messages for the
+input. It follows the size of its element and the pixels of the screen. Makie then zooms and pans the
+figure in Julia, as in a window of its own.
 
 ## Writing a renderer
 

@@ -67,10 +67,8 @@ jobs:
         working-directory: lib/DataBrowserLive/web
       - name: Build the web viewer of WgpuMakie
         run: |
-          rustup target add wasm32-unknown-unknown
-          version=$(grep -A1 '^name = "wasm-bindgen"$' crates/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
-          cargo install wasm-bindgen-cli --version "$version" --locked
-          sh web/build.sh
+          julia --startup-file=no --project=gen/core -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=gen/core gen/core/build.jl web
         working-directory: lib/WgpuMakie
       - run: npm run build
         working-directory: lib/DataBrowserLive/web
