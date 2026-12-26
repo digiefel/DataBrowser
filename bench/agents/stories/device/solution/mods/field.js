@@ -27,9 +27,8 @@ export default {
         pen.fillText(metal ? value + ' V' : 'ε ' + value, left + scale * x + 4, top + scale * (HEIGHT - y) - 4)
       }
     }
-    rt.subscribe(view.state.shapes, async () => {
-      const reply = await rt.read(view.state.shapes)
-      if (!held) shapes = (reply.value ?? reply.values).map(shape => Array.from(shape))
+    view.follow(['shapes'], () => {
+      if (!held) shapes = view.state.shapes.map(shape => Array.from(shape))
       draw()
     })
     rt.subscribe(view.output, async () => {
@@ -61,7 +60,7 @@ export default {
       if (!held) return
       const at = point(event), { shape, from, corner } = held, first = corner ? 2 : 0
       for (const k of [0, 1]) shape[first + k] = Math.max(corner ? 2 : -Infinity, from[first + k] + at[k] - held.at[k])
-      rt.write(view.state.shapes, shapes)
+      view.write({ shapes })
       draw()
     }
     canvas.onpointerup = () => (held = undefined)
@@ -71,7 +70,7 @@ export default {
       const input = document.createElement('input')
       input.value = shape[5]
       input.style.cssText = 'position: absolute; left: 8px; bottom: 8px; width: 80px'
-      input.onchange = () => ((shape[5] = Number(input.value)), rt.write(view.state.shapes, shapes), input.remove())
+      input.onchange = () => ((shape[5] = Number(input.value)), view.write({ shapes }), input.remove())
       el.append(input)
       input.focus()
     }

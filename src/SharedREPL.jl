@@ -70,16 +70,16 @@ function share_repl!(app::DesktopApp)::Union{SharedTerminal,Nothing}
     relay.interrupt = () -> interrupt!(relay, Base.active_repl_backend)
     DataBrowserCore.STOP_USER_CODE[] = relay.interrupt
     DataBrowserCore.pass_interrupts()
-    use_relay!(repl, relay)
     print_through!(relay)
+    use_relay!(repl, relay)
     isempty(early) || write(relay.keys.in, early)
     follow_size!(app, relay)
     atexit(unshare_repl!)
     return shared
 end
 
-# The body of the thread that sends what C libraries print. It goes on after the relay ended, since Windows closes a
-# pipe only once it is empty.
+# The body of the thread that sends what C libraries and the frontend print. It goes on after the relay
+# ended, since Windows closes a pipe only once it is empty.
 function follow_printed(::Ptr{Cvoid})::Cvoid
     relay = shared_relay()
     while wait_printed(relay.output)
@@ -133,11 +133,13 @@ else
             state != 0 && return false
         end
     end
+    # The memory for one read, more than the 64 kB that the pipe holds. So a read empties the pipe, and never ends
+    # within the escape sequence that starts a prompt. The lock of the relay protects it.
+    const READ_MEMORY = Vector{UInt8}(undef, 128 << 10)
     function take_printed(output::RawFD)::Vector{UInt8}
         ## The pipe gives an error at once if it is empty.
-        bytes = Vector{UInt8}(undef, 64 << 10)
-        count = GC.@preserve bytes @ccall read(output::RawFD, pointer(bytes)::Ptr{UInt8}, length(bytes)::Csize_t)::Cssize_t
-        return resize!(bytes, max(count, 0))
+        count = GC.@preserve READ_MEMORY @ccall read(output::RawFD, pointer(READ_MEMORY)::Ptr{UInt8}, length(READ_MEMORY)::Csize_t)::Cssize_t
+        return READ_MEMORY[1:max(count, 0)]
     end
 end
 
@@ -155,7 +157,7 @@ function print_at_once()
     return
 end
 
-# The end of the pipe where C libraries print. Julia would close it once nothing refers to it.
+# The end of the pipe where C libraries and the frontend print. Julia would close it once nothing refers to it.
 const PRINTED = Ref{Base.PipeEndpoint}()
 
 # Let all other code of Julia read and print through `relay`.
@@ -185,6 +187,7 @@ function unshare_repl!()
     shared.ended = true
     Libc.flush_cstdio()
     redirect_stdio(; stdin=shared.streams[1], stdout=shared.streams[2], stderr=shared.streams[3])
+    shared.repl.t.in_stream, shared.repl.t.out_stream, shared.repl.t.err_stream = shared.streams
     close(PRINTED[])
     tell(shared.relay, 'x')
     try
@@ -192,6 +195,5 @@ function unshare_repl!()
     catch
         ## The desktop app ended, and gave the terminal back then.
     end
-    shared.repl.t.in_stream, shared.repl.t.out_stream, shared.repl.t.err_stream = shared.streams
     return
 end

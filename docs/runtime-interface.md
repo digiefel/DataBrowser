@@ -134,6 +134,11 @@ and another one each time the value has a new revision. A `revision` message hol
 revision: when the value changes several times before the host sends the message, the client gets
 one message. The client then asks for the value with a read.
 
+The output of a view has no new revision when only a state changes that the output does not use, such as
+the width of a column or the limits of a plot. The view type names these states in Julia, with
+[`client_states`](@ref DataBrowserAPI.client_states). To draw them as another window changed them, the client
+subscribes to the address of each state.
+
 A second `subscribe` with the same `id` replaces the first. When a client disconnects, the host
 ends its subscriptions.
 
@@ -553,13 +558,18 @@ subscription opens the window, with the size `width` and `height` in `part`, and
 subscription closes it and deletes its figure. When a client disconnects, the host therefore
 closes its plot windows.
 
+A window of a `GraficoView` also has a *plot editor*, a second figure with the controls that change the plot. It has the address
+`view/plot/output/editor`, where the same messages work, with the id of the same window. The client
+subscribes to it while the status of the window has `editing`, and shows it beside the first figure.
+
 | Message | `part` or `value` | What the host does |
 | --- | --- | --- |
 | `subscribe` | `part`: `width` and `height` | opens the window `w` for the view, with a figure of that size; the window gets a new revision at each new message and each new status |
 | `read` | `part`: `from` and `opened` | gives the status of the window, as the kind `messages`, and the messages from the `from`th, counted from 0 |
-| `write` | `value`: `confirmed` and `opened` | deletes the messages that the viewer has applied, the first `confirmed` ones |
-| `write` | `value`: `input` and `opened` | gives the figure the bytes of a message from the viewer, such as the axis limits after a zoom |
-| `write` | `value`: `width` and `height` | gives the figure that size |
+| `write` | `value`: `confirmed` and `opened` | deletes the messages that the viewer has drawn, the first `confirmed` ones |
+| `write` | `value`: `input` and `opened` | gives the figure the bytes of a message from the viewer, such as a turn of the mouse wheel |
+| `write` | `value`: `width` and `height` | makes the next figure with that size; the viewer itself tells the figure on screen its size, as an `input` |
+| `write` | `value`: `editing` | shows the plot editor of a `GraficoView`, or hides it, for each client that reads the status |
 
 `width` and `height` are in logical pixels. The viewer chooses how many pixels of its screen it
 draws for each one, so the figure stays the same when the window moves to another screen.
@@ -582,19 +592,15 @@ again:
             {"confirmed":4,"opened":7215}               ─▶  deletes the 4 messages
 ```
 
-While the client has messages to confirm, the host holds back the changes of the figure, such as
-new points or axis limits, and combines them. After the client has confirmed every message, the
-host sends them as one message, with the latest values. A client that draws slowly therefore gets
-fewer messages, and always the last change. It confirms a message as soon as the viewer has
-applied it, before the viewer draws, so that the next change does not wait for the drawing.
-TODO: a plot added to the figure or removed from it, and the states of the editor panel and the
-timeline, do not wait for the client.
+While the client has several messages to confirm, the host holds back the changes of the figure, such
+as new points or axis limits, and combines them. It then sends them as one message, with the latest
+values. A client that draws slowly therefore gets fewer messages, and always the last change.
 
 In the reply to a read, `range` tells which messages it carries, `total` is the number of messages
 so far, and `start` is the number of messages that came before the current figure. The host draws
 a new figure when the items, the plot or its code change, and deletes the messages of the figure
 before it. Each figure therefore has its own `start`: when a reply has another `start` than the
-figure on screen, the client creates a new viewer, and gives it the messages from `start`.
+figure on screen, the client starts its viewer again with the messages from `start`.
 
 `opened` is a random number that the host gives each opening of a window. A client that connects
 again sends its subscriptions again, and a host that started again opens the window anew, with
@@ -602,7 +608,7 @@ another `opened` and messages counted from 0. A read whose `opened` differs from
 therefore gets the messages of the whole figure, from `start`, and a `confirmed` or an `input`
 whose `opened` differs changes nothing.
 
-The reply also holds the status of the window: `state`, `message`, `failed` and `failures`.
+The reply also holds the status of the window: `state`, `message`, `failed`, `failures` and `editing`.
 `state` is one of these:
 
 | `state` | Meaning |
@@ -614,12 +620,13 @@ The reply also holds the status of the window: `state`, `message`, `failed` and 
 
 `failed` lists the items that failed, each as its label and one line that says why it failed. The list
 holds 100 items at most, and `failures` is the number of all the items that failed.
+`editing` says whether the window shows its plot editor. The host turns it on for a plot without lines,
+such as the empty one of a new `GraficoView`.
 
-`openViewer` in `web/viewer.js` of WgpuMakie is the viewer for a web page: it draws the messages
-on a canvas, and turns the mouse into messages for the input. At each frame, it draws with the size
-of its element and the pixels of the screen. A drag with the left button zooms to
-a rectangle, a drag with the right button pans, and the wheel zooms. The viewer also draws the
-toolbar, the editor panel and the tooltips of WgpuMakie.
+`openViewer` in `web/page.js` of WgpuMakie is the viewer for a web page: it draws the messages
+on a canvas, and turns the mouse, the keyboard and the fingers of the user into messages for the
+input. It follows the size of its element and the pixels of the screen. Makie then zooms and pans the
+figure in Julia, as in a window of its own.
 
 ## Writing a renderer
 
@@ -649,17 +656,16 @@ kind `note` that has a state `text`:
 
 ```ts
 import { renderer } from './renderer'
-import { whole } from './runtime'
 
 export default renderer('note', (el, rt, view) => {
-  rt.subscribe(view.state.text, async () => {
-    el.textContent = String(whole(await rt.read(view.state.text)))
-  })
+  view.follow(['text'], () => (el.textContent = view.state.text))
 })
 ```
 
-`whole(reply)`, from `./runtime`, gives the value of a reply that holds a small value, such as a
-state: a number, a text, a list, or an object with the fields of a structure.
+`view.follow` calls the function once it has the value of each named state, and again after each change, whether
+this window, another one or a script made it. `view.write({ text: 'New' })` changes the state in this window at once and
+in the workspace. Both also take `selection`, what is selected in the view. The file `src/state.ts` explains how they keep
+several windows the same.
 
 The file of a renderer goes in `lib/DataBrowserLive/web/src`, and `src/main.ts` imports it, as it
 imports `./metadata`. From then on, the client draws every view of that kind with it, and the command
@@ -676,15 +682,14 @@ It uses each part of the view in one place:
 ```text
     view.output ───────────── rt.subscribe ────────▶ draw, at each new revision
                               output, the items on screen
-    view.state.range ──────── rt.read, once ───────▶ where to start
-    each other state ──────── rt.subscribe, ───────▶ which columns to show, where, how wide,
-                              rt.read                and sorted by which ones
-    view.outputs.selection ── rt.subscribe, ───────▶ which rows to mark as selected
-                              rt.read
-    a scroll, a sorted, ───── rt.write ────────────▶ the states
-      resized, moved or
-      hidden column
-    a click on a row ──────── rt.write ────────────▶ view.outputs.selection
+    the state range ───────── rt.read, once ───────▶ where to start
+    each other state ──────── view.follow ─────────▶ which columns to show, where, how wide,
+                                                     and sorted by which ones
+    the selection ─────────── view.follow ─────────▶ which rows to mark as selected
+    a sorted, resized, ────── view.write ──────────▶ the states
+      moved or hidden column
+    a scroll ──────────────── rt.write ────────────▶ the state range
+    a click on a row ──────── view.write ──────────▶ the selection
 ```
 
 Its function `draw` reads the rows that fit in the element, starting from the scroll position,
@@ -707,20 +712,13 @@ which the scroll bar needs, although the element holds only the read rows. The r
 size of the element.
 
 A click on a row writes the ids of the selected items to the output, with
-`rt.write(view.outputs.selection, selected)`. The selection holds ids, which keep their meaning
-when the rows change. The renderer also subscribes to the output, because the host or another
-view can write it too:
-
-```ts
-rt.subscribe(view.outputs.selection, async () => {
-  selected = (whole(await rt.read(view.outputs.selection)) ?? []).map(String)
-  draw()
-})
-```
+`view.write({ selection: ids })`. The selection holds ids, which keep their meaning
+when the rows change. The renderer also follows it, with `view.follow(['selection'], draw)`, because the host or another
+view can write it too.
 
 The renderer follows each state in the same way. For
 example, when a person moves a column, the renderer writes the new order with
-`rt.write(view.state.order, order)`: the workspace keeps it, and every window of the view shows
+`view.write({ order })`: the workspace keeps it, and every window of the view shows
 it. The host sorts the items, so after a click on the name of a column, the renderer writes the state
 `sort`, which gives the output a new revision, and reads the items on screen again.
 

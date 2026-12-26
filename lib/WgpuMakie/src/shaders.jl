@@ -275,14 +275,3 @@ function change_parameter!(parameters::Parameters, plot::AbstractPlot, name, val
     end
     return
 end
-
-"""
-    parameter_place(shader, name::Symbol) -> Int
-
-Where the parameter `name` of a [`Transition`](@ref) or [`Animation`](@ref) begins among its parameters on the graphics card, counted from 0 in numbers
-of 32 bits. A web page without Julia changes it there, with `figure.setStep` or `figure.set` of `core.js`.
-"""
-function parameter_place(shader::Union{Transition, Animation}, name::Symbol)
-    type = typeof(map(for_card ∘ to_value, shader.parameters))
-    return Int(fieldoffset(type, Base.fieldindex(type, name))) ÷ 4
-end

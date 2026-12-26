@@ -38,6 +38,6 @@ while true
     isempty(added) && break
     union!(selected, added)
 end
-# The tests of WgpuMakie need a display and its Rust code, so they run in the repository of WgpuMakie.
+# The tests of WgpuMakie need a display and its built viewer, so they run in the repository of WgpuMakie.
 tested = sort!([name for name in selected if name != "WgpuMakie" && isfile(joinpath(ROOT, folders[name], "test", "runtests.jl"))])
 println("[", join(repr.(tested), ","), "]")
