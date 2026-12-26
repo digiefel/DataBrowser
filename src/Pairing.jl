@@ -179,7 +179,8 @@ DataBrowser.unpair_devices(workspace)
 ```
 
 Tailscale must run on the computer and on the phone, signed in as the same user, with HTTPS turned on. If one of these is
-missing, the error says what to do. For HTTPS, the name of the computer goes into a public list of certificates.
+missing, the error says what to do. On Linux, only root may open a port of Tailscale until you run
+`sudo tailscale set --operator=\$USER` once. For HTTPS, the name of the computer goes into a public list of certificates.
 """
 function pair_device(workspace)::String
     pairing = DataBrowser.pairing(workspace)
@@ -195,6 +196,7 @@ function pair_device(workspace)::String
             ## When the network does not allow `serve` yet, Tailscale prints the link that allows it.
             link = match(r"https://login\.tailscale\.com/\S+", printed)
             link === nothing || show!(pairing, merge(state, Dict{String,Any}("step" => "https", "link" => String(link.match))))
+            occursin(r"access denied"i, printed) && error("Tailscale lets only root open a port. Run `sudo tailscale set --operator=\$USER` once in a terminal, and pair again.")
             error("Tailscale did not connect the port $port: " * strip(printed))
         end
         pairing.server, pairing.port = server, port

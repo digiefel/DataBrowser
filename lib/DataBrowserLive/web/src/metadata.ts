@@ -160,6 +160,12 @@ export default renderer('metadata', (el, rt, view) => {
       marker.hidden = false
     }
   }
+  // A finger that scrolls the table, instead of dragging a column.
+  header.onpointercancel = () => {
+    drag = undefined
+    resized = {}
+    marker.hidden = true
+  }
   header.onpointerup = () => {
     if (!drag) return
     const { name, grip, before } = drag
