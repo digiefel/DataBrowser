@@ -8,11 +8,7 @@
 </style>
 <p><span id="count">…</span> <button id="up">Count</button></p>
 <script>
-  const { view, read, write, subscribe } = databrowser
-  let count = 0
-  subscribe(view.state.count, async () => {
-    count = (await read(view.state.count)).value
-    document.getElementById('count').textContent = count
-  })
-  document.getElementById('up').onclick = () => write(view.state.count, count + 1)
+  const { view } = databrowser
+  view.follow(['count'], () => (document.getElementById('count').textContent = view.state.count))
+  document.getElementById('up').onclick = () => view.write({ count: view.state.count + 1 })
 </script>

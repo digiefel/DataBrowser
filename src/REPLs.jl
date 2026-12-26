@@ -56,13 +56,13 @@ const PRINTED_KEPT = 1 << 20
 
 The connection of a REPL to its relay. `repl` is the *frontend*, the part of Julia's REPL that reads the
 keys and draws the prompt, and `evaluating` the task that evaluates its inputs. The frontend reads
-the pipe `keys` and prints into `text`. `size` holds the rows and columns of the terminal, and `raw`
-whether the relay sends each key as it comes, as the prompt needs, or whole lines. `process` is the
-number of the relay's process and `path` that of its terminal on macOS and Linux, which are known once
-`connected` is notified. The relay answers `granted` when a program can have the terminal, `programs`
-holds the programs that have it, and `interrupt` stops the evaluation after Ctrl+C.
-`interrupting` is true while a Ctrl+C waits to do so. For the
-REPL of the terminal where Julia started, `output` is a pipe with what C libraries print.
+the pipe `keys` and prints into `text`. In the REPL of the terminal where Julia started, it prints into
+the pipe `output` instead, which also takes what C libraries print. `size` holds the rows and columns of
+the terminal, and `raw` whether the relay sends each key as it comes, as the prompt needs, or whole lines.
+`process` is the number of the relay's process and `path` that of its terminal on macOS and Linux, which are
+known once `connected` is notified. The relay answers `granted` when a program can have the terminal,
+`programs` holds the programs that have it, and `interrupt` stops the evaluation after Ctrl+C.
+`interrupting` is true while a Ctrl+C waits to do so.
 While an agent runs code (`AgentInterface.jl`), `printed` also takes what the code prints, and
 `typed` holds the keys that the user types meanwhile, which the frontend gets once the code ends.
 """
@@ -97,16 +97,18 @@ end
 
 # Send the relay a message: the letter `kind`, then `bytes`. The messages arrive in the order in which
 # they are sent, after what the frontend and C libraries printed before, so a program starts below the
-# text that Julia printed. Ctrl+C waits until the message is whole.
+# text that Julia printed.
 function tell(relay::Relay, kind::Char, bytes::AbstractVector{UInt8}=UInt8[])
-    Base.disable_sigint() do
-        @lock relay.lock begin
-            send_text(relay)
-            send_message(relay, kind, bytes)
-        end
+    locked(relay) do
+        send_text(relay)
+        send_message(relay, kind, bytes)
     end
     return nothing
 end
+tell(relay::Relay) = locked(() -> send_text(relay), relay)
+# Call `f` while the current task holds the lock of `relay`. Ctrl+C waits until `f` ends: code that it stopped before
+# would keep the lock, and the REPL would wait for it forever.
+locked(f, relay::Relay) = Base.disable_sigint(() -> @lock relay.lock f())
 function send_message(relay::Relay, kind::Char, bytes::AbstractVector{UInt8})
     relay.socket === nothing && return
     try
@@ -119,12 +121,12 @@ end
 
 # Send the relay what C libraries and the frontend printed. The caller holds the lock of `relay`.
 function send_text(relay::Relay)
-    if relay.output !== nothing
-        printed = take_printed(relay.output)
-        isempty(printed) || send_message(relay, 'o', printed)
-    end
-    bytesavailable(relay.text) == 0 && return
-    text = readavailable(relay.text)
+    relay.output === nothing || send_text(relay, take_printed(relay.output))
+    bytesavailable(relay.text) == 0 || send_text(relay, readavailable(relay.text))
+    return
+end
+function send_text(relay::Relay, text::Vector{UInt8})
+    isempty(text) && return
     ## The frontend starts each prompt with the escape sequence that turns bracketed paste on. The frontend
     ## of the REPL that ran before DataBrowser was loaded shows in no other way that it needs single keys,
     ## since Julia runs its loop with the functions of that time.
@@ -144,11 +146,10 @@ send_text_as_it_comes(relay::Relay) = foreach((:interactive, :default)) do pool
         tell(relay)
     end))
 end
-tell(relay::Relay) = Base.disable_sigint(() -> @lock relay.lock send_text(relay))
 
 # Whether the relay sends each key as it comes, or whole lines.
 function set_raw!(relay::Relay, raw::Bool)
-    @lock relay.lock begin
+    locked(relay) do
         ## The text printed before may hold the start of a prompt, which sets `raw`.
         send_text(relay)
         relay.raw == raw && return
@@ -159,11 +160,14 @@ function set_raw!(relay::Relay, raw::Bool)
 end
 
 # Let `repl` read and print through `relay`. The frontend that ran before DataBrowser was loaded knows the
-# types of Julia only, so these streams have such types.
+# types of Julia only, so these streams have such types. The REPL of the terminal where Julia started prints into the
+# pipe of the C libraries, since Ctrl+C can stop its code in the middle of a write: `relay.text` would stay locked, and
+# the REPL would wait for it forever.
 function use_relay!(repl::REPL.LineEditREPL, relay::Relay)
     relay.repl = repl
     repl.t.in_stream = relay.keys.out
-    repl.t.out_stream = repl.t.err_stream = IOContext(relay.text, :color => true, :displaysize => relay.size)
+    text = relay.output === nothing ? relay.text : PRINTED[]
+    repl.t.out_stream = repl.t.err_stream = IOContext(text, :color => true, :displaysize => relay.size)
     return
 end
 
@@ -186,7 +190,7 @@ end
 # Add `bytes` to what the code of an agent printed, if such code runs. The middle of a long text goes, so that code
 # which prints without end does not fill the memory.
 function keep_printed(relay::Relay, bytes)
-    @lock relay.lock begin
+    locked(relay) do
         printed = @something relay.printed return
         append!(printed, bytes)
         length(printed) > 4PRINTED_KEPT && deleteat!(printed, PRINTED_KEPT+1:length(printed)-PRINTED_KEPT)
@@ -404,7 +408,7 @@ function spawn(file, command::Cmd, streams)
     relay = @something relay_of_program() error("the REPL has no terminal any more")
     tell(relay, 'p')
     wait(relay.granted)
-    @lock relay.lock relay.raw = false
+    locked(() -> relay.raw = false, relay)
     process = try
         in_terminal(relay) do input, output
             given = copy(streams)
@@ -417,7 +421,7 @@ function spawn(file, command::Cmd, streams)
         tell(relay, 'l')
         rethrow()
     end
-    @lock relay.lock push!(relay.programs, process)
+    locked(() -> push!(relay.programs, process), relay)
     errormonitor(Threads.@spawn begin
         wait(process)
         @lock relay.lock begin
@@ -521,6 +525,9 @@ function Base.display(d::REPLsDisplay, mime::MIME"text/plain", x)
     relay = EVALUATING[]
     relay === nothing && throw(MethodError(display, (d, mime, x)))
     display(REPL.REPLDisplay(relay.repl), mime, x)
+    ## A loop that displays values goes no faster than its text is sent. Otherwise the text would pile up, and still
+    ## show long after Ctrl+C.
+    tell(relay)
     relay.printed === nothing || keep_printed(relay, codeunits(shown(x) * "\n"))
     return stop_if_interrupted(relay)
 end
@@ -609,7 +616,7 @@ function interrupt!(relay::Relay, backend::REPL.REPLBackend)
         while backend.in_eval && interrupting[]
             task = backend.backend_task
             ## An interrupt while the task sends a message would leave half of it.
-            if task.queue isa Base.IntrusiveLinkedList{Task} && relay.lock.locked_by !== task
+            if waits(task) && relay.lock.locked_by !== task
                 Threads.atomic_xchg!(interrupting, false) && schedule(task, InterruptException(); error=true)
                 return
             end
@@ -619,6 +626,11 @@ function interrupt!(relay::Relay, backend::REPL.REPLBackend)
     end))
     return
 end
+
+# Whether `task` waits. A task without a queue runs or waits for the system, as in a write to a full pipe. On
+# the thread of the current task it can only wait, since one task at a time runs there.
+waits(task::Task) = task.queue isa Base.IntrusiveLinkedList{Task} ||
+    (task.queue === nothing && task !== current_task() && Threads.threadid(task) == Threads.threadid())
 
 # Start the REPL `id` in a terminal of the desktop app, with `rows` and `columns`. A REPL with the id of
 # one from an earlier session prints below its old screen, which the desktop app saved.

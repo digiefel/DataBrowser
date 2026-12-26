@@ -1063,7 +1063,8 @@ manages tiling *windows* (screen panes that each display one view), the *layout*
 are, which the workspace saves with the settings of this client), commands, and key bindings, while
 each *renderer* draws one view kind (such as `:tree`, `:makie` or `:table`), or a terminal, which
 the client runs itself. The host gives each plot window a figure, and sends it as the messages of
-WgpuMakie. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly.
+WgpuMakie. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
+editor of Grafico is a figure too, so the client draws it in the same way, beside the plot of a `GraficoView`.
 
 | Page | Contents |
 | --- | --- |

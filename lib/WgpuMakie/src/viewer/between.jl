@@ -436,7 +436,7 @@ share!(figure::At{Figure}, array::At{ArrayPart}) = (push!(figure.arrays, array);
 # A new array in the figure between, which goes with it.
 function new_array!(core::At{Core}, between::At{Between}, source::Source, size::NTuple{2, Int}, dims::Int)
     count = max(size[1] * size[2], 1) * (source.element == BYTES ? 1 : source.width)
-    array = new!(between.region, ArrayPart(new_id!(core), source, size, dims, 4count, 1, false))
+    array = new!(between.region, ArrayPart(new_id!(core), source, size, dims, 4count, 1, true))
     buffer!(core.commands, array.buffer, 4count, STORAGE)
     push!(between.arrays, array.buffer)
     return array
@@ -645,18 +645,6 @@ function prepare_step!(core::At{Core}, between::At{Between}, number::Int, moment
         end
     end
     group!(list, added.group, step.pipeline, resources)
-    return nothing
-end
-
-"""
-Give the parameter at `place` of the functions of a plot another value, counted from 0 in words of 32 bits. The functions are its step and its painters,
-which all have the same parameters.
-"""
-function set_step_parameter!(core::At{Core}, state::Int, plot::Int, place::Int, value::Float32)
-    own, word = core.states[state].plots[plot], reinterpret(UInt32, value)
-    place < length(own.step.parameters) && (own.step.parameters[place + 1] = word)
-    place < length(own.passing.parameters) && (own.passing.parameters[place + 1] = word)
-    place < length(own.painter.parameters) && (own.painter.parameters[place + 1] = word)
     return nothing
 end
 

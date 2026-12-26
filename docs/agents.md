@@ -91,8 +91,8 @@ export default {
   render(el, rt, view) {
     el.innerHTML = '<input type="range" min="1" max="10" step="0.1"><br><canvas width="400" height="200"></canvas>'
     const [slider, canvas] = [el.querySelector('input'), el.querySelector('canvas')]
-    slider.oninput = () => rt.write(view.state.frequency, Number(slider.value))
-    rt.subscribe(view.state.frequency, async () => (slider.value = (await rt.read(view.state.frequency)).value))
+    slider.oninput = () => view.write({ frequency: Number(slider.value) })
+    view.follow(['frequency'], () => (slider.value = view.state.frequency))
     rt.subscribe(view.output, async () => {
       const { values } = await rt.read(view.output + '/heights')     // one field of the output
       const pen = canvas.getContext('2d')

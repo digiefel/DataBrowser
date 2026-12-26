@@ -108,8 +108,8 @@ Story(
         (; name="draws the potential of the start for ever", file="mods/field.js", change="field.width = nx" => "if (field.done) return\n      field.done = true\n      field.width = nx",
             fails=["the view shows a change of the potential"]),
         (; name="computes only when the user lets go", file="mods/field.js",
-            change="rt.write(view.state.shapes, shapes)\n      draw()\n    }\n    canvas.onpointerup = () => (held = undefined)" =>
-                "draw()\n    }\n    canvas.onpointerup = () => (rt.write(view.state.shapes, shapes), held = undefined)",
+            change="view.write({ shapes })\n      draw()\n    }\n    canvas.onpointerup = () => (held = undefined)" =>
+                "draw()\n    }\n    canvas.onpointerup = () => (view.write({ shapes }), held = undefined)",
             fails=["the potential follows during a drag"]),
         (; name="moves shapes the wrong way", file="mods/field.js", change="at[k] - held.at[k]" => "held.at[k] - at[k]",
             fails=["the mouse moves a shape", "the potential follows during a drag"]),

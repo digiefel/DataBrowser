@@ -80,6 +80,14 @@ The method of `kind` gives the *kind* of the view, a name such as `:metadata`. A
 view of a kind that it has a renderer for, so two view types of the same kind share a renderer.
 Every view type defines this method.
 
+A new value of a state gives the view a new output, which every window then reads. Some states change only
+how a client draws the output, such as the width of a column. The view type names them, and a new width then
+reaches every window without a new output:
+
+```julia
+DataBrowserAPI.client_states(::MetadataTable) = (:widths, :order, :hidden)
+```
+
 You declare a view type of your own in the same way. The view below has an input and a state:
 
 ```julia
@@ -397,7 +405,7 @@ For the view `metadata` of the example:
 | `client/<client name>/<setting>` | a setting of a client | the client or a script writes it |
 | `config` | the settings of the project | a client or a script changes one |
 | `view/metadata/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
-| `view/metadata/output` | what the view shows | an input of the view gets a new revision, or one of its states is written; for a view without inputs, any item of the workspace changes |
+| `view/metadata/output` | what the view shows | an input of the view gets a new revision, or one of its states is written, except its `client_states`; for a view without inputs, any item of the workspace changes |
 | `view/metadata/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
 | `view/metadata/state/range` | the value that the view wrote last, `1:100` at first | the view writes it |
 | `view/metadata/output/total` | one field of the output, and likewise any piece of a value | it has the revision of the output, and a subscriber is called only when the piece changed |
