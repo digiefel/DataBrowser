@@ -1077,7 +1077,7 @@ function call_subscribers!(views::Views)::Set{String}
             (subscription.running || subscription.sent >= latest) && continue
             subscription.sent, subscription.running = latest, true
             @atomic views.tasks += 1
-            Threads.@spawn :interactive try
+            Threads.@spawn :interactive Base.disable_sigint(() -> try
                 (@atomic subscription.closed) && return
                 if subscription.stamp_of !== nothing
                     stamp = try
@@ -1097,7 +1097,7 @@ function call_subscribers!(views::Views)::Set{String}
             finally
                 @lock views.lock subscription.running = false
                 done_task!(views)
-            end
+            end)
         end
     end
     filter!(found -> !isempty(found.second), views.subscriptions)

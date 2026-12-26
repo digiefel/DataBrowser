@@ -458,7 +458,8 @@ without that method stay, and so do those in a durable store. When memory is sho
 that stayed are the last values that the workspace drops from the cache.
 
 The bookkeeper shares the interactive thread with the tasks that answer windows, so `watch!` gives
-it a large batch in short slices, and windows get answers between them. Also,
+it a large batch in short slices, and windows get answers between them. The code that the user runs in
+the Julia REPL waits on that thread too, and Ctrl+C stops only that code: the workspace goes on. Also,
 the list of source items of the whole source is built again only when a source item left the source
 or is new to it, since comparing a million ids takes a large part of a second.
 
