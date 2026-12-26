@@ -31,6 +31,7 @@ that you assign replaces the one of the user with that name: choose new names.
 | `curl -s "$DATABROWSER_URL/repl/agent/wait"` | the result of code that still ran |
 | `curl -s -X POST "$DATABROWSER_URL/repl/agent/stop"` | stops the code once it next waits or prints; a pure computation runs to its end |
 | `curl -s "$DATABROWSER_URL/repl/<REPL id>?lines=100"` | the last lines that the window of a REPL shows, also of one where the user works |
+| `curl -s "$DATABROWSER_URL/view/<view id>"` | the path of a picture of the view, 800 by 600 pixels unless you add `?width=…&height=…`, and the errors of its page |
 | `curl -s "$DATABROWSER_URL"` | this guide, with the REPLs that run now |
 
 ## Look things up
@@ -56,3 +57,81 @@ The code of the project is in files of its folder, and what should stay belongs 
 when Julia ends. After you save a changed function in a file, DataBrowser loads it and computes again what the change affects.
 A new call such as `register_plot!(project, …)` does not run by itself: write it into the file, and also send it to the
 REPL. Then check the result, for example with `data(workspace["<item id>"])`.
+
+## Make a view
+
+If the user wants a tool, such as something to draw in or to move with the mouse, make a new type of view. It has two parts. In Julia, a struct
+holds its *states*, the values that the user changes and the workspace saves, and `output` computes from them. In
+JavaScript, a *mod* draws the result in the window, in a file of the folder `mods` of the project. When the mod writes a state, `output` runs again:
+
+```text
+┌──────────────────────┐   state    ┌──────────────────────┐
+│ mods/wave.js         │───────────▶│ wave.jl              │
+│ draws in the window  │◀───────────│ computes in Julia    │
+└──────────────────────┘   output   └──────────────────────┘
+```
+
+This view shows a sine wave, and a slider changes its frequency. Its Julia part, `wave.jl`:
+
+```julia
+using DataBrowser: DataBrowserAPI
+
+Base.@kwdef struct WaveView <: DataBrowserAPI.AbstractView
+    frequency::Float64 = 2.0                       # a state, with its starting value
+end
+DataBrowserAPI.kind(::Type{WaveView}) = :wave      # a name of its own for each type
+DataBrowserAPI.output(workspace, view::WaveView) = (; heights=[sin(view.frequency * x) for x in range(0, 2π, 200)])
+```
+
+Its mod, `mods/wave.js`:
+
+```js
+export default {
+  view: 'WaveView',
+  render(el, rt, view) {
+    el.innerHTML = '<input type="range" min="1" max="10" step="0.1"><br><canvas width="400" height="200"></canvas>'
+    const [slider, canvas] = [el.querySelector('input'), el.querySelector('canvas')]
+    slider.oninput = () => rt.write(view.state.frequency, Number(slider.value))
+    rt.subscribe(view.state.frequency, async () => (slider.value = (await rt.read(view.state.frequency)).value))
+    rt.subscribe(view.output, async () => {
+      const { values } = await rt.read(view.output + '/heights')     // one field of the output
+      const pen = canvas.getContext('2d')
+      pen.clearRect(0, 0, 400, 200)
+      pen.beginPath()
+      values.forEach((height, k) => pen.lineTo(2 * k, 100 - 90 * height))
+      pen.stroke()
+    })
+  },
+}
+```
+
+Include `wave.jl` in the file of the project, before `open_workspace`, so that the saved view comes back. Then load it now,
+and add the view:
+
+```julia
+include("wave.jl")
+visualize!(workspace, WaveView(); id="<view id>")
+```
+
+The window of the view opens at once, and draws again each time you save the mod. Look at it after each change: this
+gives the path of a PNG file, which you open, and the errors of the mod. DataBrowser draws the view for this picture in a
+window of its own, with the values and mods of this moment, so you need not wait, and a scroll or a zoom that the user made
+only in their window is not in it.
+
+```sh
+curl -s "$DATABROWSER_URL/view/<view id>"
+```
+
+`read` and `write!` do in Julia what the mod does, so you can also check the computation, and see how the view looks
+in another state:
+
+```julia
+using DataBrowser: write!
+write!(workspace, "view/<view id>/state/frequency", 3.0)
+read(workspace, "view/<view id>/output/heights").values
+```
+
+You can't use the mouse in the window, so ask the user to try what needs it, and say what you could not check.
+
+More is in the folder that `pkgdir(DataBrowser)` gives: `docs/views.md` describes inputs, such as the items selected in a tree, and
+"Mods" in `lib/DataBrowserLive/README.md` describes mods that are a whole web page.
