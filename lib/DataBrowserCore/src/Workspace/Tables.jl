@@ -459,8 +459,12 @@ end
 TypeCounts() = TypeCounts(zeros(Int, 4), zeros(Int, 4), 0.0, 0)
 Base.copy(x::TypeCounts) = TypeCounts(copy(x.reads), copy(x.processes), x.seconds, x.jobs)
 
-# The highest priority of a job, for what a window shows or a script asks for. Background work has
-# lower numbers, which the catalog gives (see `want!`), and 0 means that nobody wants a computation.
+# The highest priority of a job, for what a click or a scroll in a window needs at once: the output of a
+# view, and the part of the data of an item that the user selects.
+const IMMEDIATE = 0x04
+# The priority of what a window shows or a script asks for and the code of the project computes, such as
+# the items that the user selects. Background work has lower numbers, which the catalog gives (see
+# `want!`), and 0 means that nobody wants a computation.
 const INTERACTIVE = 0x03
 
 """
@@ -636,7 +640,7 @@ end
 
 Computations waiting to run, by their priorities from 1 to `levels`, highest first.
 `push!(queue, c, priority)` places `c` in `priority` (or removes it when `priority == 0`), and sets
-`queue.rush` for the highest priority, `INTERACTIVE`. `pop!(queue, lowest=1)` returns the
+`queue.rush` for `INTERACTIVE` and higher priorities. `pop!(queue, lowest=1)` returns the
 computation of highest priority, at least `lowest`, skipping stale entries. `delete!(queue, c)`
 removes `c`; `c in queue` reports whether `c` is queued.
 """
@@ -653,7 +657,7 @@ Base.isempty(queue::PriorityQueue) = queue.count == 0
 Base.in(c::ComputationKey, queue::PriorityQueue)::Bool = queue.level[c] != 0
 
 function Base.push!(queue::PriorityQueue, c::ComputationKey, p::UInt8)::PriorityQueue
-    p == length(queue.buckets) && (queue.rush = true)
+    p >= INTERACTIVE && (queue.rush = true)
     queue.level[c] == p && return queue
     (queue.level[c] == 0) == (p == 0) || (queue.count += p == 0 ? -1 : 1)
     queue.level[c] = p
@@ -925,8 +929,8 @@ job. `started` is the `time_ns` at the start of its current job, 0 between jobs,
 nanoseconds of the jobs that it ran, for the timeline and the status. The worker accepts jobs of the priority `lowest`
 or a higher one. `waiting` counts the waits of its job for other results, during which its task runs
 the jobs that the wait needs (see [`nested_job!`](@ref)). `called` holds the [`call_types`](@ref) of
-the calls that the worker of the interactive thread made, each with the number of code changes before
-it.
+the calls that a worker of the interactive thread can make there, each with the number of code changes
+before it (see [`do_job!`](@ref)).
 """
 mutable struct Worker
     const lowest::UInt8

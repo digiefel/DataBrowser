@@ -780,6 +780,8 @@ function handle(server::Server, connection::Connection, bytes::Vector{UInt8})
         elseif op == "request"
             result = request(server, connection, address, text(field(message, "name")), field(message, "arguments"))
             answer!(connection, id, map_value("result" => result))
+        elseif op == "ping"
+            answer!(connection, id, map_value())
         else
             error("unknown op " * op)
         end
