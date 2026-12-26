@@ -20,6 +20,7 @@ import './terminal'
 import { at, connect, route, whole, type Runtime } from './runtime'
 import { renderers, type View } from './renderer'
 import { loadMods, RENDERER_CHANGED } from './mods'
+import { givePictures } from './pictures'
 import { commands, followProject, keyOf, notice, run } from './commands'
 import { pick } from './picker'
 import { toggleStatus } from './status'
@@ -41,19 +42,20 @@ type Step = { before: Layout | undefined; after: Layout | undefined; focused: [s
 
 // The window of the desktop app DataBrowserLive gives its page two addresses: the Julia host's, for
 // the workspace, and the desktop app's own, for the terminals. It also gives the folder of the
-// workspace, where terminals start, and the folder where terminals keep their output.
+// workspace, where terminals start, and the folder where terminals keep their output. In the hidden window
+// that an agent gets its pictures from, `databrowserPictures` is true (`pictures.ts`).
 declare global {
   interface Window {
     databrowser?: string
     databrowserTerminals?: string
     databrowserFolder?: string
     databrowserTerminalOutputs?: string
+    databrowserPictures?: boolean
   }
 }
 if (!window.databrowser) throw new Error('The page needs the address of a Julia host in window.databrowser')
 const host = connect(window.databrowser)
 const rt = window.databrowserTerminals ? route(host, connect(window.databrowserTerminals)) : host
-loadMods(rt)
 // A window whose kind has a new renderer, such as a mod saved again, draws its view again.
 window.addEventListener(RENDERER_CHANGED, event => {
   const kind = (event as CustomEvent<string>).detail
@@ -74,6 +76,9 @@ const buttons = Object.entries({
 /** A window: one view on screen, under a thin title bar with the view's label and kind. */
 class DBWindow extends HTMLElement {
   stops: (() => void)[] = []
+  rt = rt
+  // What the renderer returned: a promise, if it draws later.
+  drawing: unknown
   declared = ''
   id = ''
   view: View | undefined
@@ -147,14 +152,19 @@ class DBWindow extends HTMLElement {
     this.stops.push(() => (drawn = false))
     const subscribe: Runtime['subscribe'] = (address, f, window) => {
       if (!drawn) return () => {}
-      const stop = rt.subscribe(address, f, window)
+      const stop = this.rt.subscribe(address, f, window)
       this.stops.push(stop)
       return stop
     }
     const read: Runtime['read'] = (address, part, window) =>
-      new Promise((resolve, reject) => rt.read(address, part, window).then(reply => drawn && resolve(reply), error => drawn && reject(error)))
-    const done = draw(body, { subscribe, read, write: rt.write, request: rt.request }, view)
-    if (typeof done === 'function') this.stops.push(done as () => void)
+      new Promise((resolve, reject) => this.rt.read(address, part, window).then(reply => drawn && resolve(reply), error => drawn && reject(error)))
+    // A renderer that fails leaves the other windows alone.
+    try {
+      this.drawing = draw(body, { subscribe, read, write: this.rt.write, request: this.rt.request }, view)
+      if (typeof this.drawing === 'function') this.stops.push(this.drawing as () => void)
+    } catch (error) {
+      console.error(error)
+    }
   }
 
   // Show where the view takes its items from: `source`, such as the label of the view whose selection it follows.
@@ -179,6 +189,15 @@ class DBWindow extends HTMLElement {
 // The address of the layout in the workspace: a setting of the client DataBrowserLive. Another client
 // keeps its own layout.
 const LAYOUT = 'client/DataBrowserLive/layout'
+
+// The views of the workspace, each with its label.
+async function readViews(rt: Runtime): Promise<{ view: View; label: string }[]> {
+  const reply = await rt.read('views')
+  return (reply.kind === 'views' ? reply.table.toArray() : []).map(row => ({
+    view: { id: row.id, kind: row.kind, output: `view/${row.id}/output`, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects) },
+    label: row.label,
+  }))
+}
 
 /** The tiling layout: it divides the screen among windows, as the tree of splits at the address `LAYOUT` says. */
 class DBTiling extends HTMLElement {
@@ -449,12 +468,15 @@ class DBTiling extends HTMLElement {
           detail: view.startsWith('repl/') || view === 'terminal/main' ? 'REPL' : 'terminal',
           value: () => view,
         }))
-        // The REPL of the terminal where Julia started runs also when no window shows it.
-        const main = 'terminal/main'
-        const shared = !shown.some(leaf => leaf.view === main) && (await rt.read(`${main}/status`).then(reply => whole(reply).state === 'running', () => false))
+        // The REPL of the terminal where Julia started and the one where an agent runs code run also when no window shows them.
+        const others = []
+        for (const [view, label] of [['terminal/main', 'main REPL'], ['repl/agent', 'agent REPL']]) {
+          const running = await rt.read(`${view.replace('repl/', 'terminal/')}/status`).then(reply => whole(reply).state === 'running', () => false)
+          if (running && !shown.some(leaf => leaf.view === view)) others.push({ group: 'Running', label, detail: 'REPL', value: () => view })
+        }
         const choices = [
           ...running,
-          ...(shared ? [{ group: 'Running', label: 'main REPL', detail: 'REPL', value: () => main }] : []),
+          ...others,
           { group: 'New', label: 'terminal', detail: '', value: () => `terminal/${fresh()}` },
           { group: 'New', label: 'REPL', detail: '', value: () => `repl/${fresh()}` },
           ...kinds,
@@ -854,18 +876,14 @@ class DBTiling extends HTMLElement {
     const repls = [...new Set((this.layout ? leaves(this.layout) : []).map(other => other.view).filter(view => view.startsWith('repl/')))]
     const number = repls.indexOf(leaf.view) + 1
     return leaf.label || this.windows.get(leaf.id)?.programTitle ||
-      (leaf.view === 'terminal/main' ? 'main REPL' : leaf.view.startsWith('repl/') ? `REPL ${number || ''}`.trim() : 'terminal')
+      (leaf.view === 'terminal/main' ? 'main REPL' : leaf.view === 'repl/agent' ? 'agent REPL' : leaf.view.startsWith('repl/') ? `REPL ${number || ''}`.trim() : 'terminal')
   }
 
   // Read the views of the workspace, and show them.
   async list() {
-    const reply = await rt.read('views')
-    this.views.clear()
-    this.labels.clear()
-    for (const row of reply.kind === 'views' ? reply.table.toArray() : []) {
-      this.views.set(row.id, { id: row.id, kind: row.kind, output: `view/${row.id}/output`, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects) })
-      this.labels.set(row.id, row.label)
-    }
+    const views = await readViews(rt)
+    this.views = new Map(views.map(({ view }) => [view.id, view]))
+    this.labels = new Map(views.map(({ view, label }) => [view.id, label]))
     this.loaded.views = true
     this.render()
   }
@@ -977,4 +995,18 @@ class DBTiling extends HTMLElement {
 }
 
 customElements.define('db-window', DBWindow)
-customElements.define('db-tiling', DBTiling)
+if (window.databrowserPictures) {
+  document.body.replaceChildren()
+  // One window in the corner of the page shows each view. `style.css` hides its title bar.
+  const window = document.createElement('db-window') as DBWindow
+  document.body.append(window)
+  givePictures(rt, async (rt, { view: id, width, height }) => {
+    Object.assign(window.style, { left: '0', top: '0', width: `${width}px`, height: `${height}px` })
+    window.rt = rt
+    window.show(id, (await readViews(rt)).find(({ view }) => view.id === id)?.view)
+    await window.drawing
+  })
+} else {
+  loadMods(rt)
+  customElements.define('db-tiling', DBTiling)
+}

@@ -229,23 +229,24 @@ end
     RuntimeServer
 
 The server that `serve` returns. `address(server)` gives the address of its WebSocket, and `close`
-ends it, with its connections, its REPLs and its plot windows.
+ends it, with its connections, its plot windows and the hidden window that takes pictures. The last server that closes also stops the REPLs.
 """
 struct RuntimeServer
-    websocket::HTTP.WebSockets.Server
+    http::HTTP.Server
     token::String
-    repls::REPLs
     windows::Any
+    pictures::Any
 end
 
 """
     address(server::RuntimeServer) -> String
 
 The address of the WebSocket of `server`, such as `ws://127.0.0.1:40123/<token>`, where the token
-is the random text that `serve` made. A client must connect to the whole address.
+is the random text that `serve` made. A client must connect to the whole address. An agent uses the same address with `http`
+in place of `ws` (`AgentInterface.jl`).
 """
 address(server::RuntimeServer)::String =
-    "ws://" * HTTP.WebSockets.server_addr(server.websocket) * "/" * server.token
+    "ws://" * HTTP.server_addr(server.http) * "/" * server.token
 
 Base.show(io::IO, server::RuntimeServer) = print(io, "RuntimeServer(", repr(address(server)), ")")
 
@@ -258,10 +259,12 @@ const OPEN_LOCK = ReentrantLock()
 const CLOSE_AT_EXIT = Threads.Atomic{Bool}(false)
 
 function Base.close(server::RuntimeServer)
-    @lock OPEN_LOCK delete!(OPEN_SERVERS, server)
-    close(server.websocket)
-    close(server.repls)
+    none_open = @lock OPEN_LOCK (delete!(OPEN_SERVERS, server); isempty(OPEN_SERVERS))
+    HTTP.forceclose(server.http)
+    ## The workspaces of this process share its REPLs, as every REPL evaluates in the same `Main`.
+    none_open && stop_repls()
     close(server.windows)
+    close(server.pictures)
     return nothing
 end
 
@@ -293,24 +296,31 @@ figure of its own. `close` on the returned server also closes these windows.
 function serve(workspace; port::Integer=0)::RuntimeServer
     windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs(terminal_outputs(workspace))
+    pictures = Pictures(workspace)
     token = new_token()
-    check(request, origin) = allowed(request.target, something(origin, ""), token)
-    websocket = HTTP.WebSockets.listen!("127.0.0.1", port; check_origin=check) do socket
-        ## The interactive thread is the one that answers. A task of another thread wakes that
-        ## thread for each message, which takes 0.05 to 0.1 ms: ten times the round trip of a
-        ## small message.
-        ## TODO: a read that takes long, such as a sorted table of a million rows, holds the
-        ## interactive thread; give such a read to another thread.
-        wait(errormonitor(Threads.@spawn :interactive Base.disable_sigint(() -> answer(workspace, repls, windows, socket))))
+    agent = HTTP.streamhandler(request -> serve_agent(workspace, repls, pictures, token, request))
+    http = HTTP.listen!("127.0.0.1", port) do stream
+        ## A client opens a WebSocket, and an agent sends plain HTTP. Any other request gets the refusal of the agents.
+        asked = stream.message
+        (HTTP.WebSockets.isupgrade(asked) && allowed(asked.target, HTTP.header(asked, "Origin", ""), token)) || return agent(stream)
+        HTTP.WebSockets.upgrade(stream; check_origin=Returns(true)) do socket
+            ## The interactive thread is the one that answers. A task of another thread wakes that
+            ## thread for each message, which takes 0.05 to 0.1 ms: ten times the round trip of a
+            ## small message.
+            ## TODO: a read that takes long, such as a sorted table of a million rows, holds the
+            ## interactive thread; give such a read to another thread.
+            wait(errormonitor(Threads.@spawn :interactive Base.disable_sigint(() -> answer(workspace, repls, pictures, windows, socket))))
+        end
     end
-    server = RuntimeServer(websocket, token, repls, windows)
+    server = RuntimeServer(http, token, windows, pictures)
+    pictures.address = address(server)
     @lock OPEN_LOCK push!(OPEN_SERVERS, server)
     Threads.atomic_xchg!(CLOSE_AT_EXIT, true) || atexit(close_all)
     return server
 end
 
 # Answer the messages of one client until it disconnects.
-function answer(workspace, repls::REPLs, windows, socket)::Nothing
+function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
     ## The subscriptions of the client, by its number.
     subscriptions = Dict{UInt32,Any}()
     answers = Channel{Pair{UInt32,Vector{UInt8}}}(Inf)
@@ -350,9 +360,9 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
         for bytes in socket
             message = MsgPack.unpack(bytes)
             op, id, address = get(message, "op", nothing), get(message, "id", 0), get(message, "address", "")
-            ## The REPLs of the host, a plot window of the client, or the workspace.
+            ## The REPLs of the host, the pictures that it asks for, a plot window of the client, or the workspace.
             window = get(message, "window", nothing)
-            target = window !== nothing ? DataBrowserPlots.client_window(windows, window) : startswith(address, "repl/") ? repls : workspace
+            target = window !== nothing ? DataBrowserPlots.client_window(windows, window) : startswith(address, "repl/") ? repls : address == "pictures" ? pictures : workspace
             if op == "read"
                 ## A read can wait, for the opening of the workspace, for the writer of `catalog.duckdb` or
                 ## for a computation, so it runs in a task of its own: the messages after it, such as a

@@ -232,3 +232,15 @@ end
         W.close_workspace!(workspace)
     end
 end
+
+@testitem "a script gets dropped data also after the workspace closed" setup=[CacheTests] begin
+    workspace = W.open_workspace(CacheProject(false))
+    result = Computation(remade, 1)
+    evaluate(workspace, result)
+    c = W.key(workspace, result, nothing)
+    W.close_workspace!(workspace)
+    delete!(workspace.stores.cache, Vector{Int}, workspace.catalog.result[c])
+    taken = Threads.@spawn evaluate(workspace, result)
+    @test timedwait(() -> istaskdone(taken), 30) == :ok
+    @test istaskdone(taken) && fetch(taken) == fill(1, 10)
+end

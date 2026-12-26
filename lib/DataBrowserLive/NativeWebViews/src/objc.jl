@@ -92,6 +92,31 @@ function define_class(name::String, superclass::String, protocol::String,
     return class
 end
 
+# An Objective-C *block*, a function that a method takes as an argument and calls later, as Apple's compiler lays it
+# out in memory: https://clang.llvm.org/docs/Block-ABI-Apple.html
+struct BlockDescriptor
+    reserved::Culong
+    size::Culong
+end
+struct Block
+    class::Ptr{Cvoid}
+    flags::Cint
+    reserved::Cint
+    invoke::Ptr{Cvoid}
+    descriptor::Ptr{BlockDescriptor}
+end
+const BLOCK_DESCRIPTOR = Ref(BlockDescriptor(0, sizeof(Block)))
+
+"""
+    block(invoke::Ptr{Cvoid}) -> Ref{Block}
+
+A block that calls `invoke`, a C function pointer made with `@cfunction`, with the pointer of the block as its first
+argument. The caller keeps the result until the call. The flag says that the block holds no variables, so that the
+system never copies it.
+"""
+block(invoke::Ptr{Cvoid}) = Ref(Block(cglobal((:_NSConcreteGlobalBlock, "/usr/lib/libSystem.B.dylib")), Cint(1 << 28), 0, invoke,
+                                      Base.unsafe_convert(Ptr{BlockDescriptor}, BLOCK_DESCRIPTOR)))
+
 """
     load_framework(name::String)
 

@@ -108,8 +108,6 @@ mutable struct PlotWindow
     const owning::ReentrantLock
     # The plot of the figure, an `ItemPlot` or a plot made by `@plot`.
     plot::Any
-    # The hash of the code of a plot, and the world age of Julia in which `drawing_code` computed it.
-    code::@NamedTuple{plot::Any, world::UInt, hash::String}
     # The drawing that shows the plot editor, and the screen of the figure that it edits.
     edited::Union{Nothing,Tuple{Drawing,WgpuMakie.JuliaScreen}}
     # The file of the plot, which wakes the window when it changes, such as after an edit in a
@@ -120,7 +118,7 @@ end
 function PlotWindow(id::String, view::String, size::Tuple{Int,Int}, tell)
     loading = (; state="loading", message="", failed=Tuple{String,String}[], failures=0)
     return PlotWindow(id, view, rand(UInt32), Drawing(size, tell), nothing, loading, false, nothing, Base.Event(true), false, [],
-        nothing, ReentrantLock(), nothing, (; plot=nothing, world=UInt(0), hash=""), nothing, "", nothing)
+        nothing, ReentrantLock(), nothing, nothing, "", nothing)
 end
 # The windows of one server.
 struct PlotWindows
@@ -212,7 +210,10 @@ function Base.read(target::ClientWindow, address::AbstractString; from::Integer=
         count, status = total(drawing), window.status
         first = opened != window.opened || from > count ? drawing.dropped : clamp(from, drawing.dropped, count)
         messages = drawing.messages[first-drawing.dropped+1:end]
-        return (; kind="messages", revision=drawing.revision, working=false, window.opened, start=drawing.start,
+        ## A later revision is on its way while the task draws the figure, or while the figure takes a new size.
+        working = status.state == "loading" ||
+            (status.state == "drawn" && drawing.screen !== nothing && size(drawing.screen.scene) != drawing.size)
+        return (; kind="messages", revision=drawing.revision, working, window.opened, start=drawing.start,
             range=first+1:count, total=count, messages, status..., window.editing)
     end
 end
@@ -379,7 +380,7 @@ function stamp(workspace, window::PlotWindow)::Tuple{Int,UInt,String}
     plot, labels = window.plot, String[]
     viewed isa MakieView && ((; plot, labels) = fitting(workspace, items(workspace, viewed.items), viewed.plot))
     return (revision(workspace, "view/$(window.view)/output"), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text),
-        join([drawing_code(window, plot); labels], '\n'))
+        join([drawing_code(plot); labels], '\n'))
 end
 
 # The hash of the code of the functions that draw a plot, which the window follows. A plot made by
@@ -387,16 +388,20 @@ end
 # editor makes, `code_revision` reads the whole method table, which takes tens of milliseconds.
 # TODO: a plot made by `@plot` can hold functions too, such as one in its mapping; follow them without
 # hashing the data that the plot holds, and without delaying each edit.
-function drawing_code(window::PlotWindow, plot::ItemPlot)::String
-    ## Each step of a zoom saves the limits of its axis, and asks for the hash. To compute it takes a tenth of a
-    ## second, so the window keeps it until Julia gets a new method, which starts a new world age.
-    world = Base.get_world_counter()
-    code = window.code
-    code.plot == plot && code.world == world && return code.hash
-    window.code = (; plot, world, hash=code_revision(Any[plot.setup, plot.draw]).hash)
-    return window.code.hash
+drawing_code(plot::ItemPlot) = @lock DRAWING_CODE begin
+    codes, world = DRAWING_CODE[], Base.get_world_counter()
+    codes.world == world || (empty!(codes.hashes); codes.world = world)
+    get!(() -> code_revision(Any[plot.setup, plot.draw]).hash, codes.hashes, (plot.setup, plot.draw))
 end
-drawing_code(::PlotWindow, plot) = ""
+drawing_code(plot) = ""
+
+# The hash of the code of each plot, by its functions. A hash takes about 100 ms and a new figure needs it
+# three times, so the hashes stay until a new method changes the world counter of Julia.
+mutable struct DrawingCodes
+    world::UInt
+    const hashes::Dict{Tuple{Any,Any},String}
+end
+const DRAWING_CODE = Base.Lockable(DrawingCodes(0, Dict()))
 
 # Make a change to the view or to the file of its plot, which the figure shows already, so that
 # the window does not read the view again for it. An edit in the plot editor makes its change on

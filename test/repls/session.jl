@@ -20,10 +20,19 @@ const APP = DataBrowser.desktop_app()
 const REVISION = revision()
 DataBrowser.share_repl!(APP)
 same_revision() = Base.invokelatest(revision) == REVISION
-const REPLS = DataBrowser.REPLs(mktempdir(; cleanup=false))
+
+# The screens of the REPLs go into a temporary folder.
+const OUTPUTS = mktempdir(; cleanup=false)
+DataBrowser.terminal_outputs(_) = OUTPUTS
+const REPLS = DataBrowser.REPLs(OUTPUTS)
+
+# An empty workspace, which two servers offer. An agent runs code in the REPLs at the address of either.
+workspace = open_workspace(define_project("Agents"; sources=[], config=ProjectConfig(save=false)))
+const SERVER = DataBrowser.serve(workspace)
+const OTHER_SERVER = DataBrowser.serve(workspace)
 
 # Print as a C library does.
 puts(text) = ccall(:puts, Cint, (Cstring,), text)
 
-write(ENV["ADDRESS_FILE"] * ".new", APP.address)
+write(ENV["ADDRESS_FILE"] * ".new", join([APP.address, DataBrowser.address(SERVER), DataBrowser.address(OTHER_SERVER)], "\n"))
 mv(ENV["ADDRESS_FILE"] * ".new", ENV["ADDRESS_FILE"])

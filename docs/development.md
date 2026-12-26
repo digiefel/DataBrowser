@@ -103,6 +103,42 @@ The builds need these tools:
 If a build fails, the script says so. Julia then loads the last build of that part in this checkout, or
 the released one if there is none, and either can be older than the code next to it.
 
+## Write for agents
+
+An agent such as Claude Code works in a terminal of DataBrowser, and learns how to use it from three texts.
+Each one leads to the next, so that nothing is written twice:
+
+```text
+┌───────────────────────────────┐   ┌───────────────────────────────┐   ┌───────────────────────────────┐
+│ skill                         │   │ guide                         │   │ docstrings                    │
+│ skills/databrowser/SKILL.md   │──▶│ docs/agents.md                │──▶│ in the Julia code             │
+│ when to use DataBrowser, and  │   │ how to run code; the running  │   │ what each function does       │
+│ how to get the guide          │   │ DataBrowser sends it          │   │                               │
+└───────────────────────────────┘   └───────────────────────────────┘   └───────────────────────────────┘
+  a copy in the settings of the       from the version that runs, with    `?visualize!`
+  agent: `cat`                        the REPLs that run now:
+                                      `curl -s "$DATABROWSER_URL"`
+```
+
+To install the skill in Claude Code, copy the folder `skills/databrowser` to `~/.claude/skills`; for Codex and Pi, copy
+it to `~/.agents/skills`. These rules keep the texts short and correct. The last column says who works that way:
+
+| Rule | Reason | From |
+| --- | --- | --- |
+| Let the running program give the instructions, and keep the skill to when to use it and the first command. | An installed copy of the instructions becomes wrong with the next version. | Rex (`rex skill show`), Herdr ("the installed binary is the authority") |
+| Write a reference once, and make the help, the page of the website and the guide from it. | Copies drift apart. | Rex |
+| Say in the description of the skill what it does and when to use it, with the words that a user would write. | An agent sees only the description until it opens the skill. | Anthropic, Pi |
+| Leave out what an agent knows, such as Julia or `curl`. | Each line takes room that the task needs. | Anthropic |
+| Show one way to do a thing, as a command to copy. | An agent copies an example more reliably than it follows a description. | Anthropic, Herdr |
+| Let each error say what to do next, with the command. | The agent reads the error at the moment it needs the advice. | Anthropic, Rex |
+| Tell the agent where it is through variables of its terminal. | It spends no commands on finding out. | Rex (`REX_BLOCK`), Herdr (`HERDR_ENV`) |
+| Say what belongs to the user and what an agent must not touch. | Both work in the same place. | Herdr |
+| Try each change of a text on an agent, and read what it sent. | What misleads an agent is seldom what the writer expects. | Anthropic |
+
+`bench/agents/stories.jl` does the last one: it asks an agent for a tool, and checks the result. The top of the file says
+how to run it. If an agent fails or takes a detour, first ask whether the function, its docstring or its error can
+change, and only then add a line to the guide.
+
 ## The repositories of WgpuMakie and Grafico
 
 WgpuMakie and Grafico have repositories of their own, and `lib` holds a copy of each. Open the pull

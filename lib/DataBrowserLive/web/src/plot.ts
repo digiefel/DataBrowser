@@ -149,6 +149,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
 
   // The web view of the desktop app on Linux, WebKitGTK, has no WebGPU, so no viewer opens there.
   const fail = (error: Error) => {
+    console.error(error)
     loading.hidden = true
     status.textContent = status.title = failure = error.message
   }
@@ -209,14 +210,18 @@ function follow(el: HTMLElement, rt: Runtime, address: string, window: string, s
   }
   // Creating a viewer takes a while, so each reply waits for the one before it.
   let last: Promise<unknown> = Promise.resolve()
-  const stop = rt.subscribe(address, () => (last = last.then(read).catch(fail)), { id: window, part: size() })
-  // The viewer tells its figure the size, and the host makes the next figure with it.
-  const observer = new ResizeObserver(() => el.clientWidth && el.clientHeight && rt.write(address, size(), window))
+  const queue = (f: () => unknown) => (last = last.then(f).catch(fail))
+  const stop = rt.subscribe(address, () => queue(read), { id: window, get part() { return size() } })
+  // The viewer tells its figure the size, and the host makes the next figure with it. The next read says whether
+  // the host still changes the figure to this size.
+  const observer = new ResizeObserver(() => {
+    if (el.clientWidth && el.clientHeight) rt.write(address, size(), window).then(() => queue(read)).catch(fail)
+  })
   observer.observe(el)
   return () => {
     ended = true
     observer.disconnect()
     stop()
-    last.then(clear)
+    queue(clear)
   }
 }

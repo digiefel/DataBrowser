@@ -107,6 +107,11 @@ db-window > header {
   overflow: hidden;
 }
 
+/* The hidden window of the pictures shows one view, outside a layout. */
+body > db-window > header {
+  display: none;
+}
+
 db-window > header .view {
   font-weight: 600;
 }

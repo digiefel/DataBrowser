@@ -166,9 +166,10 @@ export interface Window {
 export interface Runtime {
   /**
    * Call `f` when `address` has a new revision. `f` gets the newest revision only, and is not
-   * called again until its previous call returned. The function returned stops the calls.
+   * called again until its previous call returned. The function returned stops the calls. If the host
+   * refuses the address, `refused` is called.
    */
-  subscribe(address: string, f: (revision: number) => unknown, window?: Window): () => void
+  subscribe(address: string, f: (revision: number) => unknown, window?: Window, refused?: () => void): () => void
   /** Ask for a part of the value at `address`. */
   read(address: string, part?: Part, window?: string): Promise<Reply>
   /**
@@ -255,12 +256,15 @@ export function connect(url: string): Runtime {
   join()
 
   return {
-    subscribe(address, f, window) {
+    subscribe(address, f, window, refused) {
       // The revision that waits for a call of `f`; revisions that arrive during a call replace each other.
       let waiting: number | undefined
       let running = false
       const id = start({ op: 'subscribe', address, window: window?.id, part: window?.part }, async ({ revision, message }) => {
-        if (message) return console.error(message)
+        if (message) {
+          console.error(message)
+          return refused?.()
+        }
         waiting = revision
         if (running) return
         running = true
@@ -301,7 +305,7 @@ export function connect(url: string): Runtime {
 export function route(host: Runtime, terminals: Runtime): Runtime {
   const of = (address: string) => (address.startsWith('terminal/') ? terminals : host)
   return {
-    subscribe: (address, f, window) => of(address).subscribe(address, f, window),
+    subscribe: (address, f, window, refused) => of(address).subscribe(address, f, window, refused),
     read: (address, part, window) => of(address).read(address, part, window),
     write: (address, value, window) => of(address).write(address, value, window),
     request: (address, name, args) => of(address).request(address, name, args),
