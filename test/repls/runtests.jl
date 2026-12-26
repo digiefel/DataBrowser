@@ -217,6 +217,14 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
             @test shows(user, "outer", r"^computing"m) && shows(user, "outer", "on and on")
             type(app, "main", "\x03")
             @test shows(user, "outer", "InterruptException")
+            ## It also stops a write that waits for the system, after Julia passed on keys meanwhile.
+            @test clear(user, "outer")
+            enter(user, "outer", "write(Base.link_pipe!(Pipe()), zeros(UInt8, 10^7))")
+            sleep(1)
+            enter(user, "outer", "\"typed \" * \"ahead\"")
+            sleep(1)
+            type(user, "outer", "\x03")
+            @test shows(user, "outer", "InterruptException") && shows(user, "outer", "\"typed ahead\"")
             ## The text of Julia and of the C library stays in order.
             enter(user, "outer", "for i in 1:200; print(\"J\"); puts(\"C\"); end; puts(\"do\" * \"ne\");")
             @test shows(user, "outer", r"^done"m)
