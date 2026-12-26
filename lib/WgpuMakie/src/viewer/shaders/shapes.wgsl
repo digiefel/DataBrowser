@@ -122,7 +122,7 @@ fn inside_shape(in: Corner, uv: vec2f) -> f32 {
   let half = 0.5 * plot.filled * in.pixels;
   let p = (uv - 0.5) * in.pixels;
   switch u32(plot.shape) {
-    case 1 {
+    case 1, 6 {
       let d = abs(p) - half;
       return -(length(max(d, vec2f(0))) + min(max(d.x, d.y), 0));
     }
@@ -273,6 +273,14 @@ fn fill_color(in: Corner) -> vec4f {
   //#if PRESENCE
   color.a *= presence_at(in.piece);
   //#end
+  //#end
+  //#if PAINTED
+  //#if RIM
+  let shown = color.a;
+  //#else
+  let shown = color.a / max(fill.a, 1e-6);
+  //#end
+  color = repaint(color, shown, in.at, vec2f(2 * in.uv.x - 1, 1 - 2 * in.uv.y), in.piece);
   //#end
   if (color.a <= 0.001) { discard; }
   //#if NUMBERS
