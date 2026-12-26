@@ -7,6 +7,7 @@ using SHA: sha1
 import Revise
 import CodeTracking
 using Base: JuliaSyntax
+import JuliaSyntaxHighlighting
 import InteractiveUtils
 import Tables
 import FileWatching, JSON, LMDB, StructUtils, TOML

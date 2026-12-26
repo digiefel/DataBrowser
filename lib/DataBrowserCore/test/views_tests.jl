@@ -287,7 +287,8 @@ end
         @test isempty(readdir(outside))
         W.visualize!(workspace, W.CodeView(; code="file/plots/a.jl"); id="code")
         # The output of the code view is the text of its file, and follows the changes of the file.
-        @test read(workspace, "view/code/output").output == [(file="plots/a.jl", line=1, text="3 + 3\n")]
+        piece = only(read(workspace, "view/code/output").output)
+        @test (piece.file, piece.line, piece.text) == ("plots/a.jl", 1, "3 + 3\n")
         shown = Channel{String}(Inf)
         W.subscribe(_ -> put!(shown, only(read(workspace, "view/code/output").output).text), workspace, "view/code/output")
         @test take!(shown) == "3 + 3\n"
@@ -317,6 +318,20 @@ end
         rm(joinpath(FOLDER, "databrowser.toml"))
         rm(joinpath(FOLDER, "plots"); recursive=true)
     end
+end
+
+@testitem "views: the colors of code" setup=[ViewTests] begin
+    # The text of each colored part, with its kind.
+    parts(file, text) = [(join(collect(text)[first:last]), kind) for (first, last, kind) in W.code_colors(file, text)]
+    # The letters before a part can take several bytes, in Julia code often.
+    found = parts("fit.jl", "σ = \"µm\" # é\nfunction f(x::Vector{Int}) end")
+    @test ("\"", :string_delim) in found && ("µm", :string) in found && ("# é", :comment) in found
+    @test ("function", :keyword) in found && ("Vector{Int}", :type) in found
+    # Each character has at most one color, also in code that is not finished.
+    unfinished = W.code_colors("fit.jl", "f(x::Vector{Int}) = \"\$(x[1")
+    @test !isempty(unfinished) && all((((_, last, _), (first, _, _)),) -> last < first, zip(unfinished, unfinished[2:end]))
+    @test isempty(W.code_colors("mod.js", "let x = 1"))
+    @test isempty(W.code_colors("empty.jl", ""))
 end
 
 @testitem "views: a chain of views, each with its own code" setup=[ViewTests] begin

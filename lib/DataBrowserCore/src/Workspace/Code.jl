@@ -32,9 +32,10 @@ A view of kind `:code`, which shows code. Its input `code` follows the address o
   the plot of a `MakieView` (see [`DataBrowserAPI.code`](@ref)).
 - `file/<path>` is a file of the project, such as `file/plots/plot.jl` (see [`Files.jl`](Files.md)).
 
-The output is a list of pieces of code, each a named tuple `(; file, line, text)`: the path of the
+The output is a list of pieces of code, each a named tuple `(; file, line, text, colors)`: the path of the
 file, from the folder of `databrowser.toml` when the file is in there; the line of that file where the text
-starts; and the text. A file is one piece. The list is empty when `code` is `nothing`, or when the
+starts; the text; and which characters of the text are a keyword, a string and so on (see
+[`code_colors`](@ref)). A file is one piece. The list is empty when `code` is `nothing`, or when the
 view that it follows shows no code of the project, such as a tree, or a plot view without items. The output gets a new
 revision when the code changes, also when a text editor saves its file.
 
@@ -53,7 +54,8 @@ follows_workspace(::CodeView) = false
 DataBrowserAPI.label(view::CodeView) = code_label(view.code)
 code_label(_) = "Code"
 code_label(input::FollowedValue) = file_address(input.address) === nothing ? "Code" : basename(input.address)
-DataBrowserAPI.output(workspace::Workspace, view::CodeView) = code_pieces(workspace, view.code)
+DataBrowserAPI.output(workspace::Workspace, view::CodeView) =
+    [(; piece..., colors=code_colors(piece.file, piece.text)) for piece in code_pieces(workspace, view.code)]
 
 const CodePiece = @NamedTuple{file::String, line::Int, text::String}
 code_pieces(::Workspace, ::Nothing) = CodePiece[]
@@ -64,6 +66,41 @@ code_pieces(pieces::Vector{CodePiece}, _) = pieces
 code_pieces(text::AbstractString, address) =
     [CodePiece((file_address(address) === nothing ? "" : chopprefix(file_address(address), "file/"), 1, text))]
 code_pieces(_, address) = throw(ArgumentError("A code view shows the code of a view, such as 'view/plot/code', or a text, such as 'file/plots/plot.jl', and '$address' is none"))
+
+"""
+    code_colors(file, text) -> Vector{Tuple{Int,Int,Symbol}}
+
+Internal. What each part of the Julia code `text` is, for a client to give it a color: the first
+character, the last character, and the kind, in the order of the text. For example:
+
+```text
+    text      x = sin(1)  # up
+              1 3 5   9   13
+
+    colors    (3, 3, :assignment)  (5, 7, :funcall)  (9, 9, :number)  (13, 16, :comment)
+```
+
+The kinds are those of `JuliaSyntaxHighlighting`, the package with which the REPL of Julia colors its input,
+without their prefix `julia_`. It reads the text with Julia's own parser, so the colors are right for all
+code that Julia accepts, and unfinished code gets colors too. Names of variables and brackets
+have no kind. A file of another language, such as the JavaScript of a mod, gives an empty list.
+"""
+function code_colors(file::AbstractString, text::AbstractString)
+    colors = Tuple{Int,Int,Symbol}[]
+    lowercase(splitext(file)[2]) in ("", ".jl") || return colors
+    found = filter(mark -> mark.label === :face, Base.annotations(JuliaSyntaxHighlighting.highlight(text)))
+    ## The regions count bytes, and a client counts characters.
+    character = cumsum(isvalid(text, byte) for byte in 1:ncodeunits(text))
+    colored = 0
+    for (; region, value) in sort!(found; by=mark -> first(mark.region))
+        kind = chopprefix(String(value), "julia_")
+        ## The type `Vector{Int}` has a region of its own, and so does the `Int` in it.
+        (first(region) <= colored || startswith(kind, "rainbow") || kind == "parentheses") && continue
+        colored = last(region)
+        push!(colors, (character[first(region)], character[last(region)], Symbol(kind)))
+    end
+    return colors
+end
 
 # A view that a project or a package adds shows what its method of `output` gives. The views that come with
 # DataBrowserCore show no code of the project.

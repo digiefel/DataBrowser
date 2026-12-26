@@ -1,13 +1,14 @@
 // The declaration is in Julia: kind :code, input code. The input follows the address of the code: that
 // of another view, `view/<view id>/code`, or a file of the project, such as `file/plots/plot.jl`. The output of
-// the view is a list of pieces of code, each with its file, the line where it starts and its text:
+// the view is a list of pieces of code, each with its file, the line where it starts, its text, and what each part of the text
+// is, such as a keyword or a string, which the host reads with Julia's own parser:
 //
 //     view/<view id>/output ──▶ show ──▶ the place of each piece, then line numbers and code
 //
 // The wire in the title bar chooses the view whose code to show, and the button above the code chooses a file of
 // the project.
 //
-// TODO: editing the code, with highlighting and the completions of the language server. The host
+// TODO: editing the code, with completions from the host. The host
 // already saves a text that a client writes to the address of the file, `file/<path>`.
 
 import { pick } from './picker'
@@ -30,12 +31,29 @@ async function choose(rt: Runtime, folder: string, chosen: (file: string) => voi
   })
 }
 
-type Piece = { file: string; line: number; text: string }
+// `colors` holds, for each colored part of `text`, its first and last character, counted from 1, and its kind.
+type Piece = { file: string; line: number; text: string; colors: [number, number, string][] }
+
+// Fill `code` with the text of `piece`: a `span` for each colored part, whose class is the kind, and plain text between them.
+function color(code: HTMLElement, { text, colors }: Piece) {
+  // The host counts characters as Julia does. A character such as 𝑥 takes two places in a JavaScript string.
+  const characters = [...text]
+  let end = 0
+  for (const [first, last, kind] of colors) {
+    const part = document.createElement('span')
+    part.className = kind
+    part.textContent = characters.slice(first - 1, last).join('')
+    code.append(characters.slice(end, first - 1).join(''), part)
+    end = last
+  }
+  code.append(characters.slice(end).join('').replace(/\n$/, ''))
+}
 
 // Show `pieces` in `el`, each below its place, with the number of each line in its file beside it.
 function show(el: HTMLElement, pieces: Piece[]) {
   el.replaceChildren(
-    ...pieces.map(({ file, line, text }) => {
+    ...pieces.map(piece => {
+      const { file, line, text } = piece
       const place = document.createElement('div')
       place.className = 'place'
       place.textContent = file ? (line > 1 ? `${file}:${line}` : file) : 'In no file yet'
@@ -45,10 +63,10 @@ function show(el: HTMLElement, pieces: Piece[]) {
       numbers.className = 'numbers'
       numbers.textContent = lines.map((_, i) => i + Number(line)).join('\n')
       const code = document.createElement('pre')
-      code.textContent = lines.join('\n')
-      const piece = document.createElement('section')
-      piece.append(place, numbers, code)
-      return piece
+      color(code, piece)
+      const section = document.createElement('section')
+      section.append(place, numbers, code)
+      return section
     }),
   )
 }

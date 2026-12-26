@@ -561,7 +561,7 @@ The runtime is built toward the client-server split below. The other items are o
   states, revisions, items, shared state, and views), while a *host* (initially the Julia
   host) loads *providers* (project code, sources, stores, and views) and executes them on
   request, keeping each store in the host that created its values. Clients talk to DBCore via the
-  client API, and code-editing clients also talk to the host's Julia language server over LSP. Every
+  client API, which also answers a code editor's questions about the code, from the project that the host has loaded. Every
   part keeps one role — DBCore, host with providers, client, or contract — with pure declarations in
   the client and provider contracts and thin transport servers; drawing belongs solely to the renderers of each client.
   Multiple clients
@@ -576,8 +576,8 @@ The runtime is built toward the client-server split below. The other items are o
 - **Web client.** A web client served first by a local runtime and later remotely, built over
   the [client API](plans/client-api.md) and starting with a Hazel-inspired structural
   [code editor](plans/code-editor.md) that shows live inferred types, local variable values from a
-  selected run, and safe structural drags — using an in-browser tolerant parser, the host's LSP for
-  semantic proofs, and the client API for values, while also proving the client API across process
+  selected run, and safe structural drags — using an in-browser tolerant parser, and the host for
+  semantic proofs and values, while also proving the client API across process
   boundaries.
 - **Plots in every client.** The runtime models every Julia plot as a Makie figure drawn per client
   by the appropriate backend: WgpuMakie in the windows of a client, and CairoMakie rendering PNG, SVG, or PDF on the CPU for terminals, agents, and export.

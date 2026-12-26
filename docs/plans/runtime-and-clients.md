@@ -51,7 +51,7 @@ lists optional capabilities where the language allows them.
 | Load providers, run calls, and report each value's id, label, metadata, members, and type (or error) | Infer return types before running, so an entire call chain is known ahead of time |
 | Report which functions accept a given type | Persistent stores across sessions (otherwise results stay in memory) |
 | Compute a code revision per function and report code changes | Custom sources beyond the built-in ones |
-| Send a value or one of its representations to a client | Figure descriptions, local values inside computations, and a language server |
+| Send a value or one of its representations to a client | Figure descriptions, local values inside computations, and answers to a code editor about the code |
 
 ## From a save to the redraw
 

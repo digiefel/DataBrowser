@@ -166,6 +166,9 @@ read(workspace, "view/<view id>/code")                     # the same code, with
 write!(workspace, "view/code/input/code", "file/<path>")   # show a file instead
 ```
 
+The output of a `CodeView` also says which parts of Julia code are a keyword, a string, a type and so on, so that
+each client can color them.
+
 A view type whose `output` calls functions that the user chooses says where their code is with a method of
 `DataBrowserAPI.code`.
 
