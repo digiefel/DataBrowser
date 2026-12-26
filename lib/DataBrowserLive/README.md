@@ -30,7 +30,7 @@ its own. The design is in
 | `web/src/mods.ts` | The mods of the project: renderers in its folder `mods`, loaded while the app runs, and the bridge of a mod that is an HTML page in a frame |
 | `web/src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
 | `web/src/table.ts` | What every table draws with: its cells, its header and its rows |
-| `web/src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws its messages with the web viewer of WgpuMakie, in `lib/WgpuMakie/web` |
+| `web/src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws the plot and its plot editor with the web viewer of WgpuMakie, in `lib/WgpuMakie/web` |
 | `web/src/code.ts` | The renderer of the kind `code`: the code of a file of the project, with the number of each line, again each time the file changes |
 | `web/src/data.ts` | The renderer of the kind `data`, for every data view: one section for each item, which shows the output of the data view that shows its data, the button of a `SmartView` that chooses another data view for a type of value, and the list of displays, one for each data view |
 | `web/src/rows.ts` | The rows that a person selects in a table of data, and the cells that subitems hold |

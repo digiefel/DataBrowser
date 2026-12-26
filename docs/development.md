@@ -67,11 +67,12 @@ compiled ahead of time, so `scripts/build.sh` builds them:
 ```text
  you change                           the script builds           to see the change
 ┌──────────────────────────────┐     ┌──────────────────┐     ┌────────────────────────────┐
-│ src/viewer, src/host and     │────▶│ native viewer    │────▶│ restart Julia              │
-│ gen/core of lib/WgpuMakie    │     │ written in Julia │     │                            │
+│ lib/WgpuMakie/crates         │────▶│ native viewer    │────▶│ restart Julia              │
+│                              │     │ written in Rust  │     │                            │
 └──────────────────────────────┘     └──────────────────┘     └────────────────────────────┘
 ┌──────────────────────────────┐     ┌──────────────────┐     ┌────────────────────────────┐
-│ lib/WgpuMakie/crates         │──┬─▶│ native viewer    │────▶│ restart Julia              │
+│ src/viewer, src/host and     │──┬─▶│ native viewer    │────▶│ restart Julia              │
+│ gen/core of lib/WgpuMakie    │  │  │ written in Julia │     │                            │
 │                              │  │  └──────────────────┘     └────────────────────────────┘
 │                              │  │  ┌──────────────────┐     ┌────────────────────────────┐
 │                              │  └─▶│ web viewer, page │──┬─▶│ close and reopen the       │
@@ -95,10 +96,9 @@ The builds need these tools:
 
 | Tool | Builds |
 | --- | --- |
-| Rust, from [rustup.rs](https://rustup.rs) | the native viewer |
-| `rustup target add wasm32-unknown-unknown`, and `cargo install wasm-bindgen-cli --version <the version of wasm-bindgen in lib/WgpuMakie/crates/Cargo.lock>` | the web viewer |
+| Rust, from [rustup.rs](https://rustup.rs) | the native viewer written in Rust |
 | Node.js with npm | the page |
-| Julia 1.13 | the desktop app, and the native viewer written in Julia |
+| Julia 1.13 | the desktop app, the web viewer, and the native viewer written in Julia |
 
 If a build fails, the script says so. Julia then loads the last build of that part in this checkout, or
 the released one if there is none, and either can be older than the code next to it.
@@ -194,7 +194,7 @@ The tests of DataBrowser on GitHub see the change only after the pull, so run th
 that load WgpuMakie or Grafico before you open the pull request.
 
 Only the repository of WgpuMakie builds its released viewers, which people who install DataBrowser with
-`add` get. So after a change to its Rust code, their plots can fail until WgpuMakie has a new release and
+`add` get. So after a change to a viewer, their plots can fail until WgpuMakie has a new release and
 `lib/WgpuMakie/Artifacts.toml` names it.
 
 ## Environments
