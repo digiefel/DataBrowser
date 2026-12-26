@@ -28,7 +28,7 @@ the whole address, and `open_browser` hands it to the page of its window.
 
 `open_browser` asks the desktop app DataBrowserLive for a window, and gives its page the address of the
 WebSocket in the variable `window.databrowser`. Besides the token, the host also checks where a
-connection comes from: it accepts one only from the window, from the web client that the host itself gave, from a page
+connection comes from: it accepts one only from the window, from the web client that the host itself gave, from a webpage
 of a server on the same computer, such as the development server of DataBrowserLive, and from a
 program that is no page.
 
