@@ -35,6 +35,7 @@ end
 MakieView(; items=String[], plot::AbstractString="", limits=Dict{String,Vector{Float64}}()) =
     MakieView(items, plot, String[], limits)
 DataBrowserAPI.kind(::Type{MakieView}) = :makie
+DataBrowserAPI.client_states(::MakieView) = (:plots, :limits)
 # The label of the plot that the view draws.
 DataBrowserAPI.label(view::MakieView)::String =
     !isempty(view.plot) ? view.plot : !isempty(view.plots) ? first(view.plots) : "Plot"
@@ -78,6 +79,7 @@ GraficoView(; items=String[], plot::Union{Nothing,Graphic}=nothing, file::Abstra
     GraficoView(items, plot, file, limits)
 GraficoView(plot::Graphic; items=String[]) = GraficoView(; items, plot)
 DataBrowserAPI.kind(::Type{GraficoView}) = :grafico
+DataBrowserAPI.client_states(::GraficoView) = (:limits,)
 # TODO: the title of the figure.
 DataBrowserAPI.label(::GraficoView)::String = "Plot"
 

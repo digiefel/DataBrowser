@@ -130,10 +130,10 @@ and another one each time the value has a new revision. A `revision` message hol
 revision: when the value changes several times before the host sends the message, the client gets
 one message. The client then asks for the value with a read.
 
-A client can apply some states of a view itself, for example the width of a column or the limits of
-a plot. When it subscribes to the output, it can give these states in `part`, as in
-`{"widths": {}}`. Then a write of them, by this client or another one, sends no new revision. To follow the
-changes made in other windows, the client also subscribes to the address of each of these states.
+The output of a view has no new revision when only a state changes that the output does not use, such as
+the width of a column or the limits of a plot. The view type names these states in Julia, with
+[`client_states`](@ref DataBrowserAPI.client_states). To draw them as another window changed them, the client
+subscribes to the address of each state.
 
 A second `subscribe` with the same `id` replaces the first. When a client disconnects, the host
 ends its subscriptions.

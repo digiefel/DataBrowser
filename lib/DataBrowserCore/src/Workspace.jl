@@ -67,7 +67,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, FollowedAddress, FollowedItem, FollowedValue, FixedItems, kind, output,
+import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, FollowedAddress, FollowedItem, FollowedValue, FixedItems, kind, client_states, output,
     escape_word, unescape_word
 
 
@@ -420,10 +420,7 @@ mutable struct Subscription
     ## `address` follows from, and what it gave before the last call of `f`; see `subscribe`.
     const stamp_of::Any
     stamp::Any
-    ## For the output of a view: the addresses of the states whose writes don't call `f`.
-    const applied::Vector{String}
-    ## Under the lock of the views: the revision of the last call of `f` without the writes of
-    ## `applied` (see `revision_without`), and whether a call of `f` runs.
+    ## Under the lock of the views: the last revision given to `f`, and whether a call of `f` runs.
     sent::Int
     running::Bool
     @atomic closed::Bool
@@ -447,8 +444,6 @@ mutable struct Views
     const order::Vector{String}
     const values::Dict{String,Any}
     const revisions::Dict{String,Int}
-    ## Under `lock`: how many revisions of the output of its view each state gave, by the address of the state.
-    const restated::Dict{String,Int}
     const subscriptions::Dict{String,Vector{Subscription}}
     ## The items that the reads of their data loaded last, the latest first; see `loaded`.
     const loaded::Vector{Any}

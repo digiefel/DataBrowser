@@ -331,9 +331,9 @@ function open!(windows::PlotWindows, id::String, view::String, size::Tuple{Int,I
         window.following === nothing || close(window.following)
         shows!(workspace, place(window), String[])
     end)
-    ## The window reads the view again when its output changes: its items or one of its states. It
-    ## gives the state `limits` to the open figure itself (see `take_limits!`).
-    woken = [subscribe(_ -> notify(window.wake), workspace, "view/$view/output"; window.limits),
+    ## The window makes a new figure when the output of the view changes, and gives new limits to the
+    ## open figure (see `take_limits!`).
+    woken = [subscribe(_ -> notify(window.wake), workspace, "view/$view/output"),
         subscribe(_ -> notify(window.wake), workspace, "view/$view/state/limits")]
     ## The window can close before it has its subscriptions.
     closed = @lock windows.lock (append!(window.subscriptions, woken); @atomic window.closed)
@@ -386,7 +386,7 @@ function stamp(workspace, window::PlotWindow)::Tuple{Int,UInt,String}
     file, viewed = window.followed, current_view(workspace, window.view)
     plot, labels = window.plot, String[]
     viewed isa MakieView && ((; plot, labels) = fitting(workspace, items(workspace, viewed.items), viewed.plot))
-    return (revision(workspace, "view/$(window.view)/output"; limits=window.limits), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text),
+    return (revision(workspace, "view/$(window.view)/output"), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text),
         join([drawing_code(plot); labels], '\n'))
 end
 
