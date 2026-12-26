@@ -54,8 +54,9 @@
 # id, the other gives its version again, without running.
 #
 # A group process also fails when it takes a version of a member that a member process with the
-# same group gave: each would give a later version of the other without end. To fix any of these,
-# change the type or the id that one of the methods returns.
+# same group gave. The value of the group would then depend on itself, and its final value on the
+# order in which the source items arrive. To fix any of these, change the type or the id that one
+# of the methods returns.
 #
 # A computation fails when it gives one id twice. Like any failure, a failed computation gives no
 # values, and the status panel of the browser shows the error next to it.
@@ -97,9 +98,8 @@
 #     a code change                           ─▶ check_code! (Evaluate.jl)
 # ```
 
-# The number of versions after which the next call of an id fails, because its results keep
-# changing.
-# TODO: no call fails after `MAX_VERSIONS` versions yet.
+# The most calls of `process` in a row, each on a value that the one before gave. The next call fails (see
+# `Job`), since a `process` that changes its value at each call, as with the time, would run without end.
 const MAX_VERSIONS = 100
 
 # ## Source items

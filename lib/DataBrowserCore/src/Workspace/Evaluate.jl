@@ -263,7 +263,8 @@ end
 
 The job that runs the computation `c` with `revision`, with its arguments as a worker reads them, a
 [`Stored`](@ref) for each value. A group process takes the values of its
-members as a [`Members`](@ref) vector. With `takes`, the job of a `process` takes its item out of the
+members as a [`Members`](@ref) vector. A `process` that would be more than `MAX_VERSIONS` calls after
+its `read` throws an error, which fails the computation. With `takes`, the job of a `process` takes its item out of the
 cache (see [`only_consumer`](@ref)).
 """
 function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at::UInt64=workspace.catalog.revision[c]; takes::Bool=false)::Job
@@ -280,6 +281,7 @@ function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at:
         arguments = Arguments(project, source_of(workspace, catalog.target[c]), read_item(workspace, catalog.target[c]))
         return Job(c, kind, read, arguments, (;), previous, at, catalog.result[c])
     end
+    catalog.depth[c] > MAX_VERSIONS && error("`process` did not converge after $MAX_VERSIONS calls in a row")
     value = Stored(workspace, catalog.maker[catalog.argument[c]], catalog.argument[c]; takes)
     arguments = catalog.kind[c] == PROCESS ? Arguments(project, value) : Arguments(project, value,
         catalog.kind[c] == MEMBER ? prepare_argument(workspace, catalog.group_value[c]) : Members(workspace, c))
@@ -505,8 +507,8 @@ const MEMBER_BATCH = 256
 fetch_argument(::Workspace, x::Members) = x
 
 # The member values that the group process `c` takes, in the order of its members. A group process
-# that takes a version made by a member process with the same group would make a later version of
-# the group, then of the member, without end: the computation fails.
+# that takes a version made by a member process with the same group fails: the value of the group
+# would depend on itself, and its final value on the order in which the source items arrive.
 function Members(workspace::Workspace, c::ComputationKey)
     catalog = workspace.catalog
     values = Stored[]
@@ -516,7 +518,7 @@ function Members(workspace::Workspace, c::ComputationKey)
         version = at
         while catalog.kind[version] in (PROCESS, GROUP, MEMBER)
             catalog.kind[version] == MEMBER && catalog.group[version] == catalog.target[c] &&
-                error("the member process of \"$(catalog.ids[x])\" in \"$(catalog.ids[catalog.target[c]])\" gives the version of \"$(catalog.ids[x])\" that this group process takes, so each gives a later version of the other without end: change the type that one of them returns")
+                error("the member process of \"$(catalog.ids[x])\" in \"$(catalog.ids[catalog.target[c]])\" gives the version of \"$(catalog.ids[x])\" that this group process takes, so the value of the group depends on itself: change the type that one of them returns")
             version = catalog.input[version]
         end
         push!(values, Stored(workspace, at, v))
