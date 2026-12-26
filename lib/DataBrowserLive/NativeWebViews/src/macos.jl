@@ -317,7 +317,11 @@ An `NSImage` as a PNG file, or no bytes for `nil`.
 """
 function png(image::id)::Vector{UInt8}
     image == nil && return UInt8[]
-    bitmap = @msg id objc_class("NSBitmapImageRep") "imageRepWithData:" (@msg id image "TIFFRepresentation")::id
+    # `TIFFRepresentation` is the usual way, but macOS keeps up to 512 MB of the memory that its files took.
+    pixels = @msg id image "CGImageForProposedRect:context:hints:" C_NULL::Ptr{Cvoid} nil::id nil::id
+    pixels == nil && return UInt8[]
+    bitmap = @msg id (@msg id objc_class("NSBitmapImageRep") "alloc") "initWithCGImage:" pixels::id
+    @msg id bitmap "autorelease"
     # File type 4 is PNG.
     data = @msg id bitmap "representationUsingType:properties:" UInt(4)::UInt (@msg id objc_class("NSDictionary") "dictionary")::id
     data == nil && return UInt8[]
