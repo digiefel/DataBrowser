@@ -232,3 +232,13 @@ end
         W.close_workspace!(workspace)
     end
 end
+
+@testitem "dropped data comes back also after the workspace closed" setup=[CacheTests] begin
+    workspace = W.open_workspace(CacheProject(false))
+    W.wait_workspace_idle!(workspace)
+    item = workspace["a 1"]
+    W.close_workspace!(workspace)
+    found = Threads.@spawn item.data
+    @test timedwait(() -> istaskdone(found), 30) == :ok
+    @test fetch(found) == [10.0]
+end

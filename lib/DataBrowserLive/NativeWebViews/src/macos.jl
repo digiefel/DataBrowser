@@ -41,7 +41,9 @@ end
 should_terminate_after_last_window_closed(self::id, cmd::Ptr{Cvoid}, application::id)::Bool = false
 
 function did_finish_launching(self::id, cmd::Ptr{Cvoid}, notification::id)::Cvoid
-    @msg Cvoid APPLICATION[] "activateIgnoringOtherApps:" true::Bool
+    # A program with hidden windows alone leaves the keyboard to the app in front.
+    all(native -> native.options.hidden, values(WINDOWS)) ||
+        @msg Cvoid APPLICATION[] "activateIgnoringOtherApps:" true::Bool
     return nothing
 end
 

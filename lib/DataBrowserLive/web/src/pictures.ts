@@ -75,6 +75,8 @@ class Counted implements Runtime {
         await Promise.all([...document.querySelectorAll('iframe')].map(frame => frames.get(frame)?.()))
         // The viewer of a plot draws its last messages within three frames, and everything else is on the page after one.
         for (let frames = !shown ? 0 : document.querySelector('canvas') ? 3 : 1; frames; frames--) await new Promise(requestAnimationFrame)
+        // The observers of sizes run after the callbacks of a frame, and a plot opens in one.
+        await new Promise(resolve => setTimeout(resolve))
       }
     }
   }
