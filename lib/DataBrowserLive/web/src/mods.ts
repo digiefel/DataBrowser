@@ -46,10 +46,13 @@ function use(kind: string, draw: Renderer | undefined) {
 // type itself, the starting value of each state of its views, by name.
 type Loaded = { type: string; draw: Renderer; state?: Record<string, unknown> }
 
+/** The path of each JavaScript mod, by the address that it was imported from, which its errors name. */
+export const sources = new Map<string, string>()
+
 // The renderer that the JavaScript mod at `path` gives, and the name of its view type.
 async function moduleMod(source: string, path: string): Promise<Loaded> {
-  // The last line gives errors the path of the file in place of the address of the blob.
-  const url = URL.createObjectURL(new Blob([source, `\n//# sourceURL=${path}`], { type: 'text/javascript' }))
+  const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
+  sources.set(url, path)
   try {
     const { default: mod } = await import(/* @vite-ignore */ url)
     if (typeof mod?.view !== 'string' || typeof mod?.render !== 'function') throw new Error('a mod exports { view, render }')

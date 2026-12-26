@@ -9,7 +9,7 @@
 // it asked.
 
 import type { Reply, Runtime } from './runtime'
-import { frames, loadMods } from './mods'
+import { frames, loadMods, sources } from './mods'
 
 /** How long a view can take until its picture, in milliseconds. The first plot of a Julia process can take 10 seconds. */
 const LONGEST = 30000
@@ -86,7 +86,9 @@ const errors = new Set<string>()
 function textOf(error: any): string {
   // The stack of Chromium starts with the message, and the one of WebKit has the places only.
   const { stack, message } = error ?? {}
-  return (!stack ? String(message ?? error) : stack.includes(message) ? stack : `${error}\n${stack}`).trim()
+  let text = !stack ? String(error) : stack.includes(message) ? stack : `${error}\n${stack}`
+  for (const [url, path] of sources) text = text.replaceAll(url, path)
+  return text.trim()
 }
 
 /** Draw each view that the host asks for, with `draw`, which returns what removes the view again. */
@@ -102,6 +104,7 @@ export function givePictures(rt: Runtime, draw: (rt: Runtime, asked: { view: str
     if (reply.kind !== 'text' || !reply.text) return
     remove()
     errors.clear()
+    sources.clear()
     const counted = new Counted(rt)
     const drawn = async () => {
       const stopMods = loadMods(counted)
