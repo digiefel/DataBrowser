@@ -309,7 +309,7 @@ end
 
 # Close every browser and server that is open, when Julia ends.
 function close_all()
-    foreach(disconnect_phone, @lock OPEN_LOCK collect(keys(PHONES)))
+    foreach(stop_pairing, @lock OPEN_LOCK collect(keys(PAIRINGS)))
     foreach(close, @lock OPEN_LOCK collect(OPEN_BROWSERS))
     foreach(close, @lock OPEN_LOCK collect(OPEN_SERVERS))
     return nothing

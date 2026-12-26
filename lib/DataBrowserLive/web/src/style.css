@@ -277,6 +277,11 @@ footer button {
   padding: 0 6px;
 }
 
+/* "Pair device", while the workspace is paired. */
+footer button.on {
+  color: var(--accent);
+}
+
 /* How far the workspace has got, between the two buttons. */
 footer .work {
   display: flex;
@@ -483,41 +488,46 @@ db-picker .keys footer button:hover {
   background: var(--hover);
 }
 
-/* The panel that connects a phone. */
-db-picker .connect {
+/* The panel that pairs a device. */
+db-picker .pair {
   width: min(400px, 90vw);
   outline: none;
   font-size: 13px;
   line-height: 1.5;
 }
 
-db-picker .connect header {
+db-picker .pair header {
   padding: 10px 14px;
   border-bottom: 1px solid var(--line);
   font-weight: 600;
 }
 
-db-picker .connect .text {
+db-picker .pair .text {
   padding: 4px 14px;
 }
 
-db-picker .connect .code {
+db-picker .pair .code {
   width: 220px;
   margin: 0 auto;
   border-radius: 6px;
   overflow: hidden;
 }
 
-db-picker .connect .code svg {
+db-picker .pair .code svg {
   display: block;
 }
 
-db-picker .connect .state {
+db-picker .pair .state {
   color: var(--dim);
   text-align: center;
 }
 
-db-picker .connect footer {
+db-picker .pair .note {
+  color: var(--dim);
+  font-size: 12px;
+}
+
+db-picker .pair footer {
   display: flex;
   justify-content: flex-end;
   gap: 6px;
@@ -525,20 +535,16 @@ db-picker .connect footer {
   border-top: 1px solid var(--line);
 }
 
-db-picker .connect footer button {
+db-picker .pair footer button {
   padding: 4px 12px;
   border: 1px solid var(--line);
   border-radius: 5px;
 }
 
-db-picker .connect footer button.main {
+db-picker .pair footer button.main {
   border-color: var(--accent);
   background: var(--accent);
   color: white;
-}
-
-db-picker .connect footer button:disabled {
-  opacity: 0.5;
 }
 
 db-picker .detail {

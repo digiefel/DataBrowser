@@ -185,7 +185,7 @@ end
     end
 end
 
-@testitem "only the user connects a phone, and only the devices of the user get in" begin
+@testitem "a script and a client pair the same devices, and only those of the user get in" begin
     using DataBrowser
     using DataBrowser: DataBrowserAPI, HTTP, JSON
 
@@ -200,6 +200,10 @@ end
         return true, ""
     end
 
+    ## The tokens of the user stay as they are.
+    const TOKENS = mktempdir()
+    DataBrowser.token_file(name::String) = joinpath(TOKENS, name)
+
     struct PhoneProject <: DataBrowserAPI.AbstractProject end
     DataBrowserAPI.project_name(::PhoneProject) = "phone"
     DataBrowserAPI.sources(::PhoneProject) = []
@@ -207,34 +211,29 @@ end
 
     workspace = open_workspace(PhoneProject())
     server = DataBrowser.serve(workspace)
-    setup() = JSON.parse(read(DataBrowser.phones(workspace), "phone").text)
-    ask(; wait) = HTTP.post(replace(DataBrowser.address(server), r"^ws" => "http") * "/phone?wait=$wait"; status_exception=false, retry=false).status
-    click(name) = DataBrowser.request(DataBrowser.phones(workspace), "phone", name, Dict())
+    pairing() = JSON.parse(read(DataBrowser.pairing(workspace), "pairing").text)
+    click(name) = DataBrowser.request(DataBrowser.pairing(workspace), "pairing", name, Dict())
     try
-        ## Without a window that asks the user, an agent gets no phone connected.
-        @test ask(wait=1) == 409
-        window = DataBrowser.subscribe(_ -> nothing, DataBrowser.phones(workspace), "phone")
-        @test ask(wait=0) == 202
-        @test setup()["asked"] && isempty(SERVED)
-        click("phone.refuse")
-        @test !setup()["asked"] && isempty(SERVED)
-        ## The agent that waits gets the answer of the user.
-        asked = Threads.@spawn ask(wait=60)
-        @test timedwait(() -> setup()["asked"], 60) === :ok
-        click("phone.connect")
-        @test fetch(asked) == 200
+        click("pairing.start")
+        @test pairing()["step"] == "paired"
+        @test DataBrowser.pair_device(workspace) == pairing()["address"]
         @test length(SERVED) == 1
 
         ## Tailscale passes the connections on to this computer, with the login of whoever sent them.
-        address = replace(setup()["address"], "https://desk.example.ts.net" => "http://127.0.0.1")
+        paired = pairing()["address"]
+        address = replace(paired, "https://desk.example.ts.net" => "http://127.0.0.1")
         get(login...) = HTTP.get(address, ["Tailscale-User-Login" => name for name in login]; status_exception=false, retry=false).status
         @test get("ada@example.com") == 200
         @test get("bob@example.com") == 403
         @test get() == 403
-        click("phone.disconnect")
+        DataBrowser.unpair_devices(workspace)
+        @test pairing()["step"] == "ready"
         @test last(SERVED)[end] == "off"
         @test_throws Exception get("ada@example.com")
-        close(window)
+        ## The old address stays closed after the next pairing.
+        @test DataBrowser.pair_device(workspace) != paired
+        @test get("ada@example.com") == 403
+        click("pairing.stop")
     finally
         close(server)
         close_workspace!(workspace)
