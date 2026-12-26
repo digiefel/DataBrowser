@@ -296,14 +296,27 @@ function press(pressed: string) {
   else tell(pressed.endsWith(' Escape') ? '' : `${pressed} runs no command`)
 }
 
+// Run the command of the key. The browser repeats the event while the user holds the key. Only the commands of
+// this client run again, for example to keep resizing a window: a command of the project runs once for each press.
+function take(event: KeyboardEvent) {
+  event.preventDefault()
+  const pressed = keyName(event)
+  if (!event.repeat || commands.has(keys.get(pressed) ?? '')) press(pressed)
+}
+
 // While a chord waits for its next key, that key goes to it before any window sees it. A click, or
-// another window of the system, ends the chord.
+// another window of the system, ends the chord. A figure takes every key, so a key with a command runs it before
+// the figure sees the key. The plot editor keeps the keys without Alt, as a text field does.
 document.addEventListener(
   'keydown',
   event => {
-    if (!begun || modifier(event)) return
-    event.preventDefault()
+    if (modifier(event)) return
+    const at = event.target as HTMLElement
+    const first = bound(event) && at.closest?.('.plot') && (event.altKey || !at.closest('.editor'))
+    if (!begun && !first) return
     event.stopPropagation()
+    if (!begun) return take(event)
+    event.preventDefault()
     if (!event.repeat) press(`${begun} ${keyName(event)}`)
   },
   true,
@@ -317,9 +330,5 @@ window.addEventListener('blur', cancel)
 document.addEventListener('keydown', event => {
   if (!bound(event) || document.querySelector('db-picker') || event.defaultPrevented) return
   if (!event.altKey && (event.target as HTMLElement).closest?.('input')) return
-  event.preventDefault()
-  // The browser repeats the event while the user holds the key. Only the commands of this client run
-  // again, for example to keep resizing a window: a command of the project runs once for each press.
-  const pressed = keyName(event)
-  if (!event.repeat || commands.has(keys.get(pressed) ?? '')) press(pressed)
+  take(event)
 })

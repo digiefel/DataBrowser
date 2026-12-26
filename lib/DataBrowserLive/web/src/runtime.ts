@@ -31,7 +31,7 @@ export type Part = {
   /** For a structure: a range of its fields. */
   fields?: Span
   mime?: string
-  /** For a plot window: the number of messages that its viewer has applied, and the opening of the window that they came from. */
+  /** For a plot window: the number of messages that its viewer has got, and the opening of the window that they came from. */
   from?: number
   opened?: number
   /** The kind to cast the value to before the part is taken, such as `table` or `array`. */
@@ -80,7 +80,8 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
    * The status of a plot window, and messages for its viewer. `start` is the number of messages
    * that came before the current figure, and `opened` changes when the host opens the window again,
    * as after a restart of the host. `failed` holds the label and the error of the items that
-   * failed, 100 at most, and `failures` counts them all.
+   * failed, 100 at most, and `failures` counts them all. `editing` tells whether the window shows its
+   * plot editor.
    */
   | {
       kind: 'messages'
@@ -93,6 +94,7 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
       message: string
       failed: [string, string][]
       failures: number
+      editing: boolean
     }
   | { kind: 'scalar'; value: unknown }
   | { kind: 'failure'; message: string }

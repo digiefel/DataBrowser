@@ -1066,6 +1066,8 @@ the client runs itself. The Julia host also gives this web client over HTTP, so 
 without the desktop app, and through a private network a phone does too, once the user allows it: an agent can only ask. On a phone, the same windows lie
 on screens that the user swipes through, in a layout of the phone's own. The host gives each plot window a figure, and sends it as the messages of
 WgpuMakie. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly.
+The plot
+editor of Grafico is a figure too, so the client draws it in the same way, beside the plot of a `GraficoView`.
 
 | Page | Contents |
 | --- | --- |

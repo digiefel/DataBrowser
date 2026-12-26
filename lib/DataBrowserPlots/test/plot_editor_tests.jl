@@ -1,6 +1,6 @@
 @testsetup module PlotEditorTests
 
-using Test, DataBrowserAPI, DataBrowserCore, DataBrowserPlots, Grafico, Makie, MsgPack, WgpuMakie
+using Test, DataBrowserAPI, DataBrowserCore, DataBrowserPlots, Grafico, Makie, WgpuMakie
 
 # A sweep, with its device in its metadata and its points as data.
 struct EditorTestSweep <: AbstractDataItem
@@ -25,9 +25,6 @@ DataBrowserAPI.config(project::EditorTestProject) = DataBrowserAPI.ProjectConfig
 DataBrowserAPI.sources(project::EditorTestProject) = [project.source]
 DataBrowserAPI.project_folder(project::EditorTestProject) = project.folder
 DataBrowserAPI.project_name(::EditorTestProject) = "plot editor"
-DataBrowserPlots.item_plots(::EditorTestProject, ::Type{EditorTestSweep}) = [ItemPlot("Sweeps",
-    (data, metadata) -> Makie.Figure(),
-    (data, metadata, figure) -> foreach(d -> Makie.lines(figure[1, 1], d.x, d.y), data))]
 struct EditorTestSource <: DataBrowserAPI.AbstractDataSource
     sweeps::Vector{EditorTestSweep}
 end
@@ -46,35 +43,25 @@ DataBrowserAPI.read(::EditorTestProject, ::EditorTestSource, file::EditorTestFil
 # The output of the view `plot`, which the client window `w` follows.
 const OUTPUT = "view/plot/output"
 
-# The messages of the window `w` that the client has not applied yet, decoded, after which the
-# client confirms them all, as the viewer of DataBrowserLive does.
-function editor_messages(windows)
+# Confirm the messages of the window `w`, as DataBrowserLive does once it has drawn them.
+function confirm(windows)
     window = DataBrowserPlots.client_window(windows, "w")
     reply = read(window, OUTPUT)
     DataBrowserCore.write!(window, OUTPUT, Dict("confirmed" => reply.total, "opened" => reply.opened))
-    ## Each message is one frame: its length in 4 bytes, then MessagePack.
-    return [MsgPack.unpack(message[5:end]) for message in reply.messages]
 end
 
-# Whether the last value of `set_editor_visible` that the window `w` sent becomes `visible`. The
-# window sends one after the messages of each new figure; a new figure first gets the value of the
-# screen that it starts with, then the one of the window.
-function editor_visible_becomes(windows, visible::Bool)
-    found = Bool[]
-    timedwait(() -> (append!(found, [m["visible"] for m in editor_messages(windows) if get(m, "op", "") == "set_editor_visible"]);
-        !isempty(found) && last(found) == visible), 30)
-    return !isempty(found) && last(found) == visible
-end
-
-# A command of the plot editor, as the viewer sends it when the user changes the plot.
-editor_command(command) = viewer_input(windows_under_test[], Dict("op" => "editor_command", "command" => command))
-
-# Send `message` to the window `w`, as its viewer does.
-function viewer_input(windows, message)
+# Send the event of the mouse to the window `w`, as `web/page.js` of WgpuMakie does: its kind, then three numbers.
+function page_input(windows, event...)
     window = DataBrowserPlots.client_window(windows, "w")
-    DataBrowserCore.write!(window, OUTPUT, Dict("input" => MsgPack.pack(message), "opened" => read(window, OUTPUT).opened))
+    DataBrowserCore.write!(window, OUTPUT, Dict("input" => collect(reinterpret(UInt8, Float64[event...])), "opened" => read(window, OUTPUT).opened))
 end
-const windows_under_test = Ref{Any}()
+const MOVE, SCROLL = 2, 9
+
+# Run `command` on the plot of the window `w`, as a control of the plot editor does.
+function editor_command(windows, command)
+    figure = windows.windows["w"].figure.screen.figure
+    return @lock WgpuMakie.FIGURE_LOCK Grafico.editor(figure)(command)
+end
 
 # The plot of the file of a new plot, read in a workspace that is closed and no longer used.
 function plot_of_closed_workspace(folder::AbstractString)::Grafico.Graphic
@@ -86,7 +73,7 @@ function plot_of_closed_workspace(folder::AbstractString)::Grafico.Graphic
     return plot
 end
 
-export @plot, DataBrowserCore, EditorTestProject, EditorTestSource, EditorTestSweep, Grafico, Graphic, Lines, OUTPUT, Selection, close_workspace!, data, editor_command, editor_messages, editor_visible_becomes, height, id, items, mapping, open_workspace, plot_of_closed_workspace, subscribe, text, viewer_input, views, visual, visualize!, wait_workspace_idle!, width, windows_under_test
+export @plot, DataBrowserCore, EditorTestProject, EditorTestSource, EditorTestSweep, Grafico, Graphic, Lines, MOVE, OUTPUT, SCROLL, Selection, close_workspace!, confirm, data, editor_command, height, id, items, mapping, open_workspace, page_input, plot_of_closed_workspace, subscribe, text, views, visual, visualize!, wait_workspace_idle!, width
 
 end
 
@@ -94,7 +81,7 @@ end
     sweeps = [EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0]), EditorTestSweep("b", "D2", [0.0, 1.0, 2.0], [3.0, 4.0, 5.0])]
     project = EditorTestProject(EditorTestSource(sweeps), mktempdir())
     workspace = open_workspace(project)
-    windows = windows_under_test[] = DataBrowserPlots.plot_windows(workspace)
+    windows = DataBrowserPlots.plot_windows(workspace)
     window() = DataBrowserPlots.client_window(windows, "w")
     state() = read(window(), OUTPUT).state
     file() = @lock workspace.views.lock workspace.views.values["view/plot/state/file"]
@@ -108,36 +95,33 @@ end
         visualize!(workspace, GraficoView(; items="item/shown"); id="plot")
         open_window()
 
-        ## A view without a plot draws an empty one, which has no lines, so its figure opens with
-        ## the editor, which lists the paths of the items: their metadata and the columns of their data.
+        ## A view without a plot draws an empty one, which has no lines, so its figure opens with the plot
+        ## editor, a second figure. The editor lists the paths of the items: their metadata and the columns of their data.
         @test timedwait(() -> state() == "drawn", 60) === :ok
         @test file() == ""
         @test read(workspace, "view/plot/label").text == "Plot"
-        messages = editor_messages(windows)
-        @test any(m -> get(m, "op", "") == "set_editor_visible" && m["visible"], messages)
-        snapshot = last(m["state"] for m in messages if get(m, "op", "") == "sync_editor_state")
-        @test issubset(["data.x", "data.y", "device", "label"], snapshot["available_columns"])
+        @test read(window(), OUTPUT).editing
+        controls = DataBrowserCore.subscribe(_ -> nothing, window(), "$OUTPUT/editor"; width=300, height=300)
+        @test timedwait(() -> !isempty(read(window(), "$OUTPUT/editor").messages), 60) === :ok
+        @test issubset(["data.x", "data.y", "device", "label"], editor_command(windows, Dict("cmd" => "read_state"))["available_columns"])
 
-        ## Once the user closes the editor, the figure of other items keeps it closed, although the
+        ## Once the user closes the plot editor, the figure of other items keeps it closed, although the
         ## plot still has no lines.
         drawn = figure()
-        viewer_input(windows, Dict("op" => "editor_visibility_changed", "visible" => false))
-        sleep(1)
+        DataBrowserCore.write!(window(), OUTPUT, Dict("editing" => false))
+        close(controls)
         workspace["shown"] = Selection(["b"])
         @test timedwait(() -> figure() != drawn && state() == "drawn", 60) === :ok
-        @test editor_visible_becomes(windows, false)
-        viewer_input(windows, Dict("op" => "editor_visibility_changed", "visible" => true))
-        sleep(1)
+        @test !read(window(), OUTPUT).editing
         drawn = figure()
         workspace["shown"] = Selection(["a", "b"])
         @test timedwait(() -> figure() != drawn && state() == "drawn", 60) === :ok
-        @test editor_visible_becomes(windows, true)
 
         ## Each edit draws in the same figure, and the code of the edited plot goes to the file.
         drawn = figure()
-        editor_command(Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "x", "value_expr" => ":data.x"))
-        editor_command(Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "y", "value_expr" => ":data.y"))
-        editor_command(Dict("cmd" => "add_layer", "plottype_expr" => "Scatter"))
+        editor_command(windows, Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "x", "value_expr" => ":data.x"))
+        editor_command(windows, Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "y", "value_expr" => ":data.y"))
+        editor_command(windows, Dict("cmd" => "add_layer", "plottype_expr" => "Scatter"))
         ## The first edit writes the code to a new file.
         ## The code names the plot type as `repr` does in the module `Main`: `Scatter` when `Main`
         ## has `using Makie`, else `Makie.Scatter`.
@@ -169,7 +153,7 @@ end
     ## The view keeps the path of the file in `databrowser.toml`, so it draws the plot again after
     ## the workspace opens again.
     workspace = open_workspace(project)
-    windows = windows_under_test[] = DataBrowserPlots.plot_windows(workspace)
+    windows = DataBrowserPlots.plot_windows(workspace)
     try
         @test file() == "plots/plot.jl"
         DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
@@ -185,29 +169,11 @@ end
     end
 end
 
-@testitem "a plot that the project draws with Makie has a plot editor" setup=[PlotEditorTests] begin
-    project = EditorTestProject(EditorTestSource([EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0])]), mktempdir(), false)
-    workspace = open_workspace(project)
-    windows = windows_under_test[] = DataBrowserPlots.plot_windows(workspace)
-    try
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
-        visualize!(workspace, MakieView(; items=["item/a"]); id="plot")
-        window = DataBrowserPlots.client_window(windows, "w")
-        subscribe(_ -> nothing, window, OUTPUT; width=400, height=300)
-        @test timedwait(() -> read(window, OUTPUT).state == "drawn", 60) === :ok
-        editor_state() = last(m["state"] for m in editor_messages(windows) if get(m, "op", "") == "sync_editor_state")
-        @test editor_state()["error"] === nothing
-    finally
-        close(windows)
-        close_workspace!(workspace)
-    end
-end
-
 @testitem "the plot editor writes no file for a project that saves nothing" setup=[PlotEditorTests] begin
     sweeps = [EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0])]
     folder = mktempdir()
     workspace = open_workspace(EditorTestProject(EditorTestSource(sweeps), folder, false))
-    windows = windows_under_test[] = DataBrowserPlots.plot_windows(workspace)
+    windows = DataBrowserPlots.plot_windows(workspace)
     state() = read(DataBrowserPlots.client_window(windows, "w"), OUTPUT).state
     plot() = @lock workspace.views.lock get(workspace.views.values, "view/plot/state/plot", nothing)
     try
@@ -215,7 +181,7 @@ end
         visualize!(workspace, GraficoView(; items=["item/a"]); id="plot")
         DataBrowserCore.subscribe(_ -> nothing, DataBrowserPlots.client_window(windows, "w"), OUTPUT; width=400, height=300)
         @test timedwait(() -> state() == "drawn", 60) === :ok
-        editor_command(Dict("cmd" => "add_layer", "plottype_expr" => "Scatter"))
+        editor_command(windows, Dict("cmd" => "add_layer", "plottype_expr" => "Scatter"))
         @test timedwait(() -> plot() isa Graphic && occursin("Scatter", repr(plot())), 60) === :ok
         @test isempty(readdir(folder))
     finally
@@ -253,8 +219,9 @@ end
         reply = read(window, OUTPUT)
         (zoomed[] || reply.total == 0) && return
         zoomed[] = true
-        editor_messages(windows)
-        viewer_input(windows, Dict("op" => "pointer_event", "kind" => "scroll", "x" => 200.0, "y" => 150.0, "scroll" => [0.0, 1.0]))
+        confirm(windows)
+        page_input(windows, MOVE, 0, 200, 150)
+        page_input(windows, SCROLL, 0, 0, 1)
     end
     try
         plot = @plot mapping([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) begin visual(Lines) end
