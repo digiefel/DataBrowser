@@ -162,14 +162,16 @@ export interface Window {
   part: Record<string, unknown>
 }
 
+const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+
 /** What a renderer uses to reach the workspace. Addresses come from the view it draws. */
 export interface Runtime {
   /**
    * Call `f` when `address` has a new revision. `f` gets the newest revision only, and is not
    * called again until its previous call returned. The function returned stops the calls. If the host
-   * refuses the address, `refused` is called.
+   * refuses the address, `refused` gets its message.
    */
-  subscribe(address: string, f: (revision: number) => unknown, window?: Window, refused?: () => void): () => void
+  subscribe(address: string, f: (revision: number) => unknown, window?: Window, refused?: (message: string) => void): () => void
   /** Ask for a part of the value at `address`. */
   read(address: string, part?: Part, window?: string): Promise<Reply>
   /**
@@ -182,13 +184,36 @@ export interface Runtime {
   request(address: string, name: string, args?: Record<string, unknown>): Promise<any>
 }
 
+// The client checks the connection when nothing arrived for `QUIET` milliseconds, and then waits `ANSWER`
+// milliseconds for the answer before it opens a second connection. It gives up the first one after `LATE` milliseconds more:
+// on a slow network, the part of a large answer that travels before the answer to `ping` can take that long.
+const QUIET = 5000
+const ANSWER = 3000
+const LATE = 5000
+
 /**
  * The runtime interface of the server at `url`, such as `ws://127.0.0.1:40123`: a Julia host or the desktop app DataBrowserLive.
  * After the connection ends, it connects again every 200 ms, and sends again the subscriptions
  * and each read and request without a reply.
+ *
+ * A connection can also go silent without an end, for example when a phone sleeps or changes to another
+ * network. The browser may notice that only after minutes, so while the user sees the web client, `connect` asks
+ * the server for a sign of life, the message `ping`. Without an answer, it opens a second connection:
+ *
+ *     ping, no answer ──┬── the second connection opens ──▶ the first one is dead, use the second
+ *                       ├── the first one answers late ───▶ the server was busy, close the second
+ *                       └── neither ──────────────────────▶ try again
+ *
+ * `answers` is called with false when the server stops answering, and with true when it answers again.
  */
-export function connect(url: string): Runtime {
+export function connect(url: string, answers?: (now: boolean) => void): Runtime {
   let socket: WebSocket
+  // When the last message arrived, and whether the server answers as far as `answers` knows.
+  let heard = performance.now()
+  let answering = true
+  const tell = (now: boolean) => {
+    if (now !== answering) answers?.((answering = now))
+  }
   let count = 0
   // Each subscription, read and request without a reply, by its number: its message, and the
   // function that takes each answer.
@@ -219,41 +244,87 @@ export function connect(url: string): Runtime {
       })
     })
 
-  const join = () => {
-    socket = new WebSocket(url)
+  // Use the connection `next`, which is open, from now on.
+  const use = (next: WebSocket) => {
+    socket = next
     socket.binaryType = 'arraybuffer'
-    socket.onopen = () => {
-      parts.clear()
-      for (const settle of writes.values()) settle('The connection to the host closed before it answered')
-      writes.clear()
-      for (const { message } of open.values()) socket.send(message)
+    socket.onmessage = receive
+    socket.onclose = () => {
+      tell(false)
+      setTimeout(join, 200)
     }
-    socket.onmessage = ({ data }) => {
-      const id = new DataView(data).getUint32(0, true)
-      const part = new Uint8Array(data, 5)
-      const arrived = parts.get(id) ?? []
-      arrived.push(part)
-      if (!new Uint8Array(data)[4]) return void parts.set(id, arrived)
-      parts.delete(id)
-      let bytes = part
-      if (arrived.length > 1) {
-        bytes = new Uint8Array(arrived.reduce((sum, part) => sum + part.length, 0))
-        let at = 0
-        for (const part of arrived) {
-          bytes.set(part, at)
-          at += part.length
-        }
+    heard = performance.now()
+    tell(true)
+    parts.clear()
+    for (const settle of writes.values()) settle('The connection to the host closed before it answered')
+    writes.clear()
+    for (const { message } of open.values()) socket.send(message)
+  }
+  const join = () => {
+    const next = (socket = new WebSocket(url))
+    next.onopen = () => use(next)
+    next.onclose = () => {
+      tell(false)
+      setTimeout(join, 200)
+    }
+  }
+  const receive = ({ data }: MessageEvent) => {
+    heard = performance.now()
+    tell(true)
+    const id = new DataView(data).getUint32(0, true)
+    const part = new Uint8Array(data, 5)
+    const arrived = parts.get(id) ?? []
+    arrived.push(part)
+    if (!new Uint8Array(data)[4]) return void parts.set(id, arrived)
+    parts.delete(id)
+    let bytes = part
+    if (arrived.length > 1) {
+      bytes = new Uint8Array(arrived.reduce((sum, part) => sum + part.length, 0))
+      let at = 0
+      for (const part of arrived) {
+        bytes.set(part, at)
+        at += part.length
       }
-      const reply = unpack(bytes) as any
-      const written = writes.get(id)
-      if (written) {
-        writes.delete(id)
-        written(reply?.op === 'error' ? String(reply.message) : undefined)
-      } else open.get(id)?.answer(reply)
     }
-    socket.onclose = () => setTimeout(join, 200)
+    const reply = unpack(bytes) as any
+    const written = writes.get(id)
+    if (written) {
+      writes.delete(id)
+      written(reply?.op === 'error' ? String(reply.message) : undefined)
+    } else open.get(id)?.answer(reply)
   }
   join()
+
+  // Whether a check of the connection runs.
+  let checking = false
+  const check = async () => {
+    if (checking || socket.readyState !== WebSocket.OPEN) return
+    checking = true
+    const first = socket
+    const asked = performance.now()
+    const silent = () => socket === first && heard < asked
+    send(pack({ op: 'ping', id: ++count }))
+    await wait(ANSWER)
+    if (silent()) {
+      tell(false)
+      const second = new WebSocket(url)
+      const opened = await Promise.race([new Promise(resolve => (second.onopen = () => resolve(true))), wait(ANSWER)])
+      if (opened) await wait(LATE)
+      if (opened && silent() && second.readyState === WebSocket.OPEN) {
+        first.onmessage = first.onclose = null
+        first.close()
+        use(second)
+      } else second.close()
+    }
+    checking = false
+  }
+  const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible'
+  setInterval(() => visible() && performance.now() - heard > QUIET && check(), 1000)
+  if (typeof document !== 'undefined') {
+    // The user came back to the web client, or the device to a network.
+    document.addEventListener('visibilitychange', () => visible() && check())
+    window.addEventListener('online', check)
+  }
 
   return {
     subscribe(address, f, window, refused) {
@@ -263,7 +334,7 @@ export function connect(url: string): Runtime {
       const id = start({ op: 'subscribe', address, window: window?.id, part: window?.part }, async ({ revision, message }) => {
         if (message) {
           console.error(message)
-          return refused?.()
+          return refused?.(message)
         }
         waiting = revision
         if (running) return

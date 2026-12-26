@@ -55,7 +55,8 @@ declare global {
   }
 }
 if (!window.databrowser) throw new Error('The page needs the address of a Julia host in window.databrowser')
-const host = connect(window.databrowser)
+// While the Julia host does not answer, `style.css` says so in the status bar and fades the windows.
+const host = connect(window.databrowser, now => document.body.classList.toggle('no-answer', !now))
 const rt = window.databrowserTerminals ? route(host, connect(window.databrowserTerminals)) : host
 // A window whose kind has a new renderer, such as a mod saved again, draws its view again.
 window.addEventListener(RENDERER_CHANGED, event => {
@@ -137,6 +138,21 @@ class DBWindow extends HTMLElement {
       `<button class="view" data-command="window.open-view"></button>${wired}<span class="kind"></span>` +
       buttons.map(([name, drawing]) => `<button data-command="${name}">${drawing}</button>`).join('')
     title.querySelector('.kind')!.textContent = view?.kind ?? 'Missing'
+    // Why the view is not up to date: Julia has not answered a read for a second, or something failed.
+    const notice = document.createElement('span')
+    notice.className = 'notice'
+    title.querySelector('.kind')!.after(notice)
+    // The reads that wait for so long, and the last error by the address that the renderer followed, or '' for the renderer itself.
+    const late = new Set<object>()
+    const failures = new Map<string, string>()
+    const say = () => {
+      const [failure] = failures.values()
+      notice.textContent = notice.title = failure ?? (late.size ? 'Waiting for Julia' : '')
+      notice.classList.toggle('failed', !!failure)
+    }
+    const failed = (address: string, message?: string) => {
+      if (message === undefined ? failures.delete(address) : failures.set(address, message)) say()
+    }
     this.tabIndex = 0
     this.replaceChildren(title, body)
     // A kind without a renderer shows its name.
@@ -151,14 +167,32 @@ class DBWindow extends HTMLElement {
     // since the view may be gone.
     let drawn = true
     this.stops.push(() => (drawn = false))
-    const subscribe: Runtime['subscribe'] = (address, f, window) => {
+    const subscribe: Runtime['subscribe'] = (address, f, window, refused = message => failed(address, message)) => {
       if (!drawn) return () => {}
-      const stop = this.rt.subscribe(address, f, window)
+      const follow = async (revision: number) => {
+        try {
+          await f(revision)
+          failed(address)
+        } catch (error) {
+          failed(address, String((error as Error)?.message ?? error))
+          throw error
+        }
+      }
+      const stop = this.rt.subscribe(address, follow, window, refused)
       this.stops.push(stop)
       return stop
     }
     const read: Runtime['read'] = (address, part, window) =>
-      new Promise((resolve, reject) => this.rt.read(address, part, window).then(reply => drawn && resolve(reply), error => drawn && reject(error)))
+      new Promise((resolve, reject) => {
+        const read = {}
+        const timer = setTimeout(() => (late.add(read), say()), 1000)
+        const answered = () => {
+          clearTimeout(timer)
+          if (late.delete(read)) say()
+          return drawn
+        }
+        this.rt.read(address, part, window).then(reply => answered() && resolve(reply), error => answered() && reject(error))
+      })
     // A renderer that fails leaves the other windows alone.
     try {
       const reached = { subscribe, read, write: this.rt.write, request: this.rt.request }
@@ -166,6 +200,7 @@ class DBWindow extends HTMLElement {
       if (typeof this.drawing === 'function') this.stops.push(this.drawing as () => void)
     } catch (error) {
       console.error(error)
+      failed('', String((error as Error)?.message ?? error))
     }
   }
 

@@ -1120,7 +1120,7 @@ when something needs it.
 function Base.setindex!(workspace::Workspace, sub::SubItem, x::AbstractString)::Workspace
     value = Computation(SubItem, String(x), Latest(parent(sub)), sub.indices)
     onbookkeeper(workspace) do
-        request!(workspace.catalog, assign!(workspace, String(x), value), INTERACTIVE)
+        request!(workspace.catalog, assign!(workspace, String(x), value), IMMEDIATE)
         reselected!(workspace, x)
     end
     return workspace

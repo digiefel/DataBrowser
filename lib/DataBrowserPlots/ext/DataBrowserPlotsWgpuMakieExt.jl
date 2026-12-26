@@ -80,6 +80,14 @@ end
 Drawing(size::Tuple{Int,Int}, tell) = Drawing(size, Vector{UInt8}[], 0, 0, nothing, Vector{UInt8}[], 0, tell)
 total(drawing::Drawing) = drawing.dropped + length(drawing.messages)
 
+# The plot that a window drew, or tried to draw, the world counter of Julia at that time, which a new method increases, and the
+# hash of the code of the plot, empty until `follow_code!` has computed it.
+mutable struct DrawnCode
+    const plot::ItemPlot
+    const world::UInt
+    hash::String
+end
+
 mutable struct PlotWindow
     # The id of the window, which the client chose, and the id of the view that it shows.
     const id::String
@@ -104,10 +112,13 @@ mutable struct PlotWindow
 
     # The fields below belong to the task of the window, and to `own!`, which holds `owning`.
     # The stamp of the view, as `stamp` gives it, when the window last read the view.
-    read_at::Union{Nothing,Tuple{Int,UInt,String}}
+    read_at::Union{Nothing,Tuple{Int,UInt,Any,Vector{String}}}
     const owning::ReentrantLock
     # The plot of the figure, an `ItemPlot` or a plot made by `@plot`.
     plot::Any
+    # The code of the plot of a `MakieView`, and whether it is other code now, so that the window has to draw again.
+    @atomic drawn::Union{Nothing,DrawnCode}
+    @atomic outdated::Bool
     # The drawing that shows the plot editor, and the screen of the figure that it edits.
     edited::Union{Nothing,Tuple{Drawing,WgpuMakie.Screen}}
     # The file of the plot, which wakes the window when it changes, such as after an edit in a
@@ -123,23 +134,31 @@ end
 function PlotWindow(id::String, view::String, size::Tuple{Int,Int}, tell)
     loading = (; state="loading", message="", failed=Tuple{String,String}[], failures=0)
     return PlotWindow(id, view, rand(UInt32), Drawing(size, tell), nothing, loading, false, nothing, Base.Event(true), false, [],
-        nothing, ReentrantLock(), nothing, nothing, "", nothing, Dict{String,Vector{Float64}}(), Dict{String,Makie.Rect2d}(), false)
+        nothing, ReentrantLock(), nothing, nothing, false, nothing, "", nothing, Dict{String,Vector{Float64}}(), Dict{String,Makie.Rect2d}(), false)
 end
 # The windows of one server.
 struct PlotWindows
     workspace::Any
     lock::ReentrantLock
     windows::Dict{String,PlotWindow}
+    # Wakes the task that follows the code of the plots.
+    code::Base.Event
     closed::Threads.Atomic{Bool}
 end
 
 function DataBrowserPlots.plot_windows(workspace)
-    windows = PlotWindows(workspace, ReentrantLock(), Dict{String,PlotWindow}(), Threads.Atomic{Bool}(false))
+    windows = PlotWindows(workspace, ReentrantLock(), Dict{String,PlotWindow}(), Base.Event(true), Threads.Atomic{Bool}(false))
+    every() = @lock windows.lock collect(values(windows.windows))
     ## The workspace wakes this task after each definition of a method, such as an edit of the
     ## project that Revise loads. Each window then draws again when its plot or its code is another one.
     errormonitor(Threads.@spawn while !windows.closed[]
         @lock CODE_CHANGED wait(CODE_CHANGED)
-        foreach(window -> notify(window.wake), @lock(windows.lock, collect(values(windows.windows))))
+        foreach(window -> notify(window.wake), every())
+        notify(windows.code)
+    end)
+    errormonitor(Threads.@spawn while !windows.closed[]
+        wait(windows.code)
+        foreach(window -> Base.invokelatest(follow_code!, window), every())
     end)
     return windows
 end
@@ -376,39 +395,51 @@ function clear!(windows::PlotWindows, drawing::Drawing)
     screen === nothing || close(screen)
 end
 
-# The revision of all that the figure is made from, the file of its plot, and the code of its plot with the
-# labels of the plots that fit its items. The window reads the view again when one of them is another
+# The revision of all that the figure is made from: of the view, the file of its plot, and for a `MakieView` the plot that
+# draws its items and the labels of the plots that fit them. The window reads the view again when one of them is another
 # than at its last read. The text of the file stands for its revision, which follows a write only once
-# the folder monitor has seen it. The code of the plot is that of the functions it calls, so a new
-# method elsewhere, such as in the plot editor, changes nothing. A `MakieView` looks for its plot
+# the folder monitor has seen it. A `MakieView` looks for its plot
 # again, because the project can give another one under the same label.
-function stamp(workspace, window::PlotWindow)::Tuple{Int,UInt,String}
+function stamp(workspace, window::PlotWindow)::Tuple{Int,UInt,Any,Vector{String}}
     file, viewed = window.followed, current_view(workspace, window.view)
     plot, labels = window.plot, String[]
     viewed isa MakieView && ((; plot, labels) = fitting(workspace, items(workspace, viewed.items), viewed.plot))
-    return (revision(workspace, "view/$(window.view)/output"), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text),
-        join([drawing_code(plot); labels], '\n'))
+    return (revision(workspace, "view/$(window.view)/output"), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text), plot, labels)
 end
 
-# The hash of the code of the functions that draw a plot, which the window follows. A plot made by
-# `@plot` has no such function and skips the hash: after each new method, as each edit in the plot
-# editor makes, `code_revision` reads the whole method table, which takes tens of milliseconds.
+# The hash of the code of the functions that draw a plot, and the world counter that it holds for. The hash covers all code that
+# the functions can reach, among it Makie, and takes seconds. A new method anywhere in Julia can change it, as each edit in the plot editor, each function
+# defined in a REPL and each file that Revise loads makes one. So a window shows its plot first, and
+# `follow_code!` computes the hash afterwards, on a task of its own.
 # TODO: a plot made by `@plot` can hold functions too, such as one in its mapping; follow them without
 # hashing the data that the plot holds, and without delaying each edit.
-drawing_code(plot::ItemPlot) = @lock DRAWING_CODE begin
+drawing_code(plot::ItemPlot)::Tuple{String,UInt} = @lock DRAWING_CODE begin
     codes, world = DRAWING_CODE[], Base.get_world_counter()
     codes.world == world || (empty!(codes.hashes); codes.world = world)
-    get!(() -> code_revision(Any[plot.setup, plot.draw]).hash, codes.hashes, (plot.setup, plot.draw))
+    get!(() -> code_revision(Any[plot.setup, plot.draw]).hash, codes.hashes, (plot.setup, plot.draw)), world
 end
-drawing_code(plot) = ""
 
-# The hash of the code of each plot, by its functions. A hash takes about 100 ms and a new figure needs it
-# three times, so the hashes stay until a new method changes the world counter of Julia.
+# The hash of the code of each plot, by its functions. Several windows can show one plot, so the hashes stay until
+# a new method changes the world counter of Julia.
 mutable struct DrawingCodes
     world::UInt
     const hashes::Dict{Tuple{Any,Any},String}
 end
 const DRAWING_CODE = Base.Lockable(DrawingCodes(0, Dict()))
+
+# Let the window draw again if the code of its plot is no longer the code that drew it.
+function follow_code!(window::PlotWindow)
+    drawn = @atomic window.drawn
+    drawn === nothing && return
+    hash, world = drawing_code(drawn.plot)
+    ## The first hash is that of the code that drew the figure, unless a method was defined in between. The window
+    ## then draws once more, as nothing tells whether that method changed the plot.
+    same = isempty(drawn.hash) ? world == drawn.world : hash == drawn.hash
+    drawn.hash = hash
+    same && return
+    @atomic window.outdated = true
+    notify(window.wake)
+end
 
 # Make a change to the view or to the file of its plot, which the figure shows already, so that
 # the window does not read the view again for it. An edit in the plot editor makes its change on
@@ -431,16 +462,26 @@ function follow!(workspace, window::PlotWindow, file::String)
     window.following = isempty(file) ? nothing : subscribe(_ -> notify(window.wake), workspace, "file/$file")
 end
 
-# Read the view again and draw a new figure if the view, the file of its plot or the code of its plot changed since the
+# Read the view again and draw a new figure if the view, its plot, or the file or the code of its plot changed since the
 # last read. Otherwise, only the limits can have changed, and the open figure takes them.
 function draw!(windows::PlotWindows, window::PlotWindow)
     workspace, view, id = windows.workspace, window.view, window.id
-    @lock(window.owning, stamp(workspace, window) == window.read_at) && return take_limits!(workspace, window)
-    at = stamp(workspace, window)
+    outdated = @atomicswap window.outdated = false
+    !outdated && @lock(window.owning, stamp(workspace, window) == window.read_at) && return take_limits!(workspace, window)
+    world, at = Base.get_world_counter(), stamp(workspace, window)
+    @atomic window.drawn = at[3] isa ItemPlot ? DrawnCode(at[3], world, "") : nothing
+    draw_figure!(windows, window, at)
+    notify(windows.code)
+end
+function draw_figure!(windows::PlotWindows, window::PlotWindow, at)
+    workspace, view, id = windows.workspace, window.view, window.id
     ## Each window makes a figure of its own, laid out for its size, which the viewer then
     ## zooms and the plot editor changes. So the window calls `output` of the view itself, with
     ## the current states, and leaves alone the output that the workspace keeps for scripts at
     ## `view/<id>/output`: that output is one figure for every reader, and kept unchanged.
+    ## Meanwhile, the client shows that the window loads. A figure that is there stays until the next one is ready,
+    ## and a message about the items before goes away: it says nothing about these.
+    status!(windows, window, "loading")
     local viewed
     found = try
         viewed = current_view(workspace, view)
@@ -454,12 +495,13 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     end
     window.plot = found.plot
     follow!(workspace, window, isempty(found.files) ? "" : only(found.files))
-    window.read_at = (at[1], stamp(workspace, window)[2:3]...)
+    window.read_at = (at[1], stamp(workspace, window)[2:4]...)
     ## The data of the items of the plot stays in the cache while the window shows them.
     shows!(workspace, place(window), [found.drawn; found.waiting])
     offer!(workspace, window, viewed, found.labels)
     clear!(windows, window.figure)
-    found.figure === nothing && return status!(windows, window, isempty(found.waiting) ? "no plot" : "loading"; found.message, found.failed)
+    found.figure === nothing && return status!(windows, window, isempty(found.waiting) ? "no plot" : "loading";
+        message=isempty(found.waiting) ? found.message : "Waiting for $(length(found.waiting)) of $(length(found.waiting) + length(found.drawn)) items", found.failed)
     source = graphic(found.figure)
     ## A plot without lines is there for the user to build.
     if source !== nothing && isempty(source[].lines) && found.plot !== window.opened_for
@@ -609,6 +651,7 @@ function Base.close(windows::PlotWindows)
     windows.closed[] = true
     foreach(window -> close!(windows, window), @lock(windows.lock, collect(values(windows.windows))))
     @lock CODE_CHANGED notify(CODE_CHANGED)
+    notify(windows.code)
     return nothing
 end
 

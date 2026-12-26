@@ -93,10 +93,26 @@ DataBrowserAPI.read(::FlakyProject, ::WafersSource, file::WaferFile) = Wafer(fil
 DataBrowserAPI.eager(::FlakyProject, ::Wafer) = true
 DataBrowserAPI.process(::FlakyProject, wafer::Wafer) = wafer.name == "w2" ? error("w2 cracked") : MeasuredWafer(wafer.name)
 
+# A project with 24 wafers, whose `process` notifies `started` and waits until the test
+# opens the gate.
+struct GatedProject <: AbstractProject
+    started::Base.Event
+    gate::Base.Event
+end
+struct ManyWafers <: AbstractDataSource end
+DataBrowserAPI.id(::ManyWafers) = "wafers"
+DataBrowserAPI.label(::ManyWafers) = "wafers"
+DataBrowserAPI.watch_source(::ManyWafers, on_change; cancel_token) =
+    on_change(DataBrowserAPI.SourceChanges([WaferFile("w$n") for n in 1:24]; complete=true))
+DataBrowserAPI.project_name(::GatedProject) = "gated"
+DataBrowserAPI.sources(::GatedProject) = [ManyWafers()]
+DataBrowserAPI.read(::GatedProject, ::ManyWafers, file::WaferFile) = Wafer(file.name)
+DataBrowserAPI.process(project::GatedProject, wafer::Wafer) = (notify(project.started); wait(project.gate); MeasuredWafer(wafer.name))
+
 # The workspace keeps its views in `databrowser.toml`, in the folder of its project: a temporary one
 # for these tests.
 const FOLDER = mktempdir()
-DataBrowserAPI.project_folder(::Union{WafersProject,FlakyProject}) = FOLDER
+DataBrowserAPI.project_folder(::Union{WafersProject,FlakyProject,GatedProject}) = FOLDER
 
 struct NotesProject <: AbstractProject
     folder::String
@@ -109,7 +125,7 @@ DataBrowserAPI.sources(::NotesProject) = AbstractDataSource[]
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export Drawing, Mark, ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, JSON, Lots, NotesProject, READ_WORKSPACE, ReadingView, SlowCount, W, WafersProject, id
+export Drawing, Mark, ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, GatedProject, JSON, Lots, NotesProject, READ_WORKSPACE, ReadingView, SlowCount, W, WafersProject, id
 
 end
 
@@ -393,6 +409,47 @@ end
         W.visualize!(workspace, SlowCount(); id="slow")
         @test read(workspace, "view/slow/output").output == (; count=[0])
     finally
+        W.close_workspace!(workspace)
+        rm(joinpath(FOLDER, "databrowser.toml"))
+    end
+end
+
+@testitem "views: many items that take long to compute hold up no other view, and all of them show" setup=[ViewTests] begin
+    project = GatedProject(Base.Event(), Base.Event())
+    workspace = W.open_workspace(project)
+    try
+        W.wait_workspace_idle!(workspace; timeout=20)
+        wafers = ["w$n" for n in 1:24]
+        W.visualize!(workspace, W.TreeView(); id="tree")
+        W.visualize!(workspace, W.SmartView(); items="view/tree/selection", id="data")
+        W.write!(workspace, "view/data/state/range", 1:24)
+        # A client follows the data of each selected item. At each of its frames it reads the data of the
+        # items with a new revision, and waits for the next revision of an item while the reply says that a
+        # later value is on its way.
+        W.write!(workspace, "view/tree/selection", wafers)
+        changed, shown = Channel{String}(Inf), Set{String}()
+        for x in wafers
+            W.subscribe(_ -> put!(changed, x), workspace, "view/data/output/$x")
+            put!(changed, x)
+        end
+        client = Threads.@spawn while length(shown) < length(wafers)
+            sleep(0.05)
+            for x in [take!(changed) for _ in 1:Base.n_avail(changed)]
+                read(workspace, "view/data/output/$x").working || push!(shown, x)
+            end
+        end
+        # The user scrolls the tree once each task that computes items waits in `process`.
+        wait(project.started)
+        sleep(1)
+        scroll = Threads.@spawn read(workspace, "view/tree/output"; range=5:10).output.total
+        @test timedwait(() -> istaskdone(scroll), 10) === :ok
+        @test isempty(shown)
+        notify(project.gate)
+        @test timedwait(() -> istaskdone(client), 20) === :ok
+        # All the items stay there to read, more than the 16 that the workspace keeps for reads without a subscription.
+        @test !any(read(workspace, "view/data/output/$x").working for x in wafers)
+    finally
+        notify(project.gate)
         W.close_workspace!(workspace)
         rm(joinpath(FOLDER, "databrowser.toml"))
     end

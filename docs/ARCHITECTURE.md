@@ -193,7 +193,7 @@ metadata. For one file `"a.csv"`, five steps lead from discovery to a client rea
    label and metadata with readiness `UNPROCESSED` (or `WORKING` when `RawTrace` is `eager`).
 5. **On-demand `process` and reading data (`workspace[ids]`, `materialize_items`, `loaded`).** When a
    script evaluates `workspace["a.csv"]` or a client reads `"a.csv"`'s data in a
-   view, the workspace raises computation `2` to top priority (`INTERACTIVE`), ahead of remaining
+   view, the workspace raises computation `2` to the priority `INTERACTIVE`, ahead of remaining
    source reads and background processing. The bookkeeper builds computation `2`'s job with a
    `Stored` for `ItemKey(1)`, and the worker reads a copy of `RawTrace` from its store. It runs `process(project, raw_trace)` and returns
    `CleanTrace("a.csv", ...)`. Because `CleanTrace` carries the id `"a.csv"` of the `RawTrace` it
@@ -279,24 +279,28 @@ others sleep. A worker that has no job left steals one that waits in the queue o
 the schedulers of Go, Tokio and Rayon do. So a long `process` call, or a visualizer that waits for
 another computation, holds up no job behind it: a free worker takes that job.
 
-Every job has a *priority*, a number. A free worker takes the waiting job with the highest one.
-What a view shows or a script asks for has the highest, `INTERACTIVE`. Background work has lower
-numbers: 2 for the reads of source items, which all other work needs, and 1 for the `process` calls
-of [`eager`](api.md) items. Each worker also has a lowest priority that it accepts: `INTERACTIVE` for
-the first worker, 1 for the others. So what a person selects starts at once, whatever background
-calls run:
+Every job has a *priority*. A free worker takes the waiting job with the highest one. The output of a
+view that a window shows, such as the visible part of a tree, comes first, with the priority `IMMEDIATE`. The items that
+the user selected or that a script asks for follow, with `INTERACTIVE`. Background work comes last: first the
+reads of source items, which all other work needs, then the `process` calls of [`eager`](api.md) items. Each
+worker also has a lowest priority that it accepts: the first worker takes only outputs of views, and the
+second also the items that the user selected. So the tree scrolls while selected
+items are still computed, and these start at once, whatever background calls run:
 
 ```text
-  worker 1, from INTERACTIVE           ▐ what a person selected ▌
-  worker 2, from 1     ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
-  worker 3, from 1     ▐ read ▌▐ long process ────────────────────▌
+  worker 1, from IMMEDIATE       ▐ tree ▌        ▐ tree ▌   ▐ table ▌
+  worker 2, from INTERACTIVE           ▐ items that the user selected ▌
+  worker 3, any job    ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
+  worker 4, any job    ▐ read ▌▐ long process ────────────────────▌
 ```
 
-The first worker runs on Julia's interactive thread, where no background call runs. The other
-workers run background calls on the remaining threads, several workers for each thread: Julia never
+The first two workers run on Julia's interactive thread, which also answers the windows. A call that takes
+long, or that Julia has to compile first, would keep that thread from answering, so a worker gives such
+a call to the remaining threads. The other
+workers run background calls there, several workers for each thread: Julia never
 interrupts a running call, so while a background call waits, for a slow drive or for another
 computation, another worker runs the next job on its thread. Since jobs wait at the workers too, the
-bookkeeper takes back those of lower priority when an interactive job comes.
+bookkeeper takes back those of lower priority when a job for the user comes.
 
 When a view or a script needs data that left the cache, the engine makes it again as interactive
 work. A job that needs such data makes it itself. Either way, tasks that need the same data have it
@@ -502,12 +506,13 @@ read from `catalog.value[x]` (the deepest version that already has a result):
 
 ### Priorities, edges, and `propagate!`
 
-The engine schedules `MISSING` and `STALE` computations across three priority levels in
+The engine schedules `MISSING` and `STALE` computations by priority in
 `catalog.queue` (`PriorityQueue`), popped highest-priority first and LIFO within each level:
 
-1. `INTERACTIVE` (`0x03`): computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, a view loading item data (`loaded`), or the output of a view;
-2. `0x02`: all `READ` computations, including the read of the whole source;
-3. `0x01`: `PROCESS`, `GROUP`, and `MEMBER` computations that take an
+1. `IMMEDIATE`: the outputs of views, and the parts of items that the user selects;
+2. `INTERACTIVE`: computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, or a view loading item data (`loaded`);
+3. all `READ` computations, including the read of the whole source;
+4. `PROCESS`, `GROUP`, and `MEMBER` computations that take an
    `eager` value, enabled once the initial source scan finishes.
 
 The workspace *wants* background work permanently for the session (`want!`), whereas a script or
@@ -969,7 +974,7 @@ sequenceDiagram
   `release_selections!` removes one made for an output once no view uses it. `catalog.lmdb` keeps each assigned computation in its `selections`
   database, which a rebuild and a new catalog version keep, and `restore_selections!` assigns them
   again when the workspace opens. A view or a script that assigns a `SubItem` requests it at
-  `INTERACTIVE`; the worker that makes it describes its `parent` and `parentindices`, which
+  `IMMEDIATE`; the worker that makes it describes its `parent` and `parentindices`, which
   `set_parent!` keeps in the `subitems` of the parent, and the parent goes to `workspace.changed`,
   so the inputs that hold it get a new revision. A read of `[id, "subitems"]` gives them to a
   client, and requests the subitems that are stale ([selections](plans/selections.md#Highlighting-the-subitems-of-an-item)).
