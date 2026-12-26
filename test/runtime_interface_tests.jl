@@ -184,3 +184,59 @@ end
         close_workspace!(workspace)
     end
 end
+
+@testitem "only the user connects a phone, and only the devices of the user get in" begin
+    using DataBrowser
+    using DataBrowser: DataBrowserAPI, HTTP, JSON
+
+    ## A Tailscale that is ready, and keeps what `serve` was asked.
+    const SERVED = Vector{String}[]
+    DataBrowser.tailscale_program() = "tailscale"
+    function DataBrowser.tailscale(arguments::Vector{String})
+        arguments == ["status", "--json"] && return true, """{"BackendState": "Running", "CertDomains": ["desk.example.ts.net"],
+            "Self": {"DNSName": "desk.example.ts.net.", "UserID": 1}, "User": {"1": {"LoginName": "ada@example.com"}}}"""
+        arguments == ["serve", "status", "--json"] && return true, "{}"
+        push!(SERVED, arguments)
+        return true, ""
+    end
+
+    struct PhoneProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.project_name(::PhoneProject) = "phone"
+    DataBrowserAPI.sources(::PhoneProject) = []
+    DataBrowserAPI.config(::PhoneProject) = DataBrowserAPI.ProjectConfig(save=false)
+
+    workspace = open_workspace(PhoneProject())
+    server = DataBrowser.serve(workspace)
+    setup() = JSON.parse(read(DataBrowser.phones(workspace), "phone").text)
+    ask(; wait) = HTTP.post(replace(DataBrowser.address(server), r"^ws" => "http") * "/phone?wait=$wait"; status_exception=false, retry=false).status
+    click(name) = DataBrowser.request(DataBrowser.phones(workspace), "phone", name, Dict())
+    try
+        ## Without a window that asks the user, an agent gets no phone connected.
+        @test ask(wait=1) == 409
+        window = DataBrowser.subscribe(_ -> nothing, DataBrowser.phones(workspace), "phone")
+        @test ask(wait=0) == 202
+        @test setup()["asked"] && isempty(SERVED)
+        click("phone.refuse")
+        @test !setup()["asked"] && isempty(SERVED)
+        ## The agent that waits gets the answer of the user.
+        asked = Threads.@spawn ask(wait=60)
+        @test timedwait(() -> setup()["asked"], 60) === :ok
+        click("phone.connect")
+        @test fetch(asked) == 200
+        @test length(SERVED) == 1
+
+        ## Tailscale passes the connections on to this computer, with the login of whoever sent them.
+        address = replace(setup()["address"], "https://desk.example.ts.net" => "http://127.0.0.1")
+        get(login...) = HTTP.get(address, ["Tailscale-User-Login" => name for name in login]; status_exception=false, retry=false).status
+        @test get("ada@example.com") == 200
+        @test get("bob@example.com") == 403
+        @test get() == 403
+        click("phone.disconnect")
+        @test last(SERVED)[end] == "off"
+        @test_throws Exception get("ada@example.com")
+        close(window)
+    finally
+        close(server)
+        close_workspace!(workspace)
+    end
+end

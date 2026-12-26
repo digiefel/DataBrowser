@@ -25,6 +25,7 @@ import { commands, followProject, keyOf, notice, run } from './commands'
 import { several } from './list'
 import { pick, type Choice } from './picker'
 import { toggleStatus } from './status'
+import { followPhones } from './connect'
 import { ancestors, insert, isSplit, leaves, neighbor, place, remove, screens, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
 
 // Whether two JSON values are equal, whatever the order of their keys.
@@ -293,6 +294,8 @@ class DBTiling extends HTMLElement {
     let errors = false
     this.work.onclick = () => toggleStatus(rt, selectItem, errors)
     commands.set('status.open', { title: 'Status', run: () => toggleStatus(rt, selectItem) })
+    // The phone itself connects no other phone.
+    if (!phone) followPhones(rt)
     rt.subscribe('status', async () => {
       const text = await rt.read('status').then(whole, () => null)
       if (typeof text !== 'string') return
