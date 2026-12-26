@@ -100,6 +100,7 @@
 
 # The most calls of `process` in a row, each on a value that the one before gave. The next call fails (see
 # `Job`), since a `process` that changes its value at each call, as with the time, would run without end.
+# The docstring of `process` in DataBrowserAPI gives this number too.
 const MAX_VERSIONS = 100
 
 # ## Source items

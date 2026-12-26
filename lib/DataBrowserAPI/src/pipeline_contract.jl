@@ -84,8 +84,8 @@ value is a later version of that value, and a result with another id is a new va
 always an item: plain data, such as a table, is only ever the data of an item.
 
 When a method takes the result too, the workspace calls it again on the result, until the result is `isequal`
-to the value that the call took. The number of calls in a row has a maximum: a method that has not
-converged by then, for example because its result holds the time, fails.
+to the value that the call took. A chain of calls that has not converged after
+100 calls fails, for example because each result holds the time of its call.
 
 The metadata of the processed item is `metadata(processed_item)`: copy the metadata of `item` into
 it to keep it.
