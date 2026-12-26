@@ -82,7 +82,7 @@ DataBrowserAPI.client_states(::MetadataTable) = (:widths, :order, :hidden)
 ```
 
 When such a state changes, every window that follows the state gets its new value, and the output of the view
-keeps its revision, so no window reads it again. A change of any other state gives the output a new revision:
+keeps its revision, so the windows need no new one. A change of any other state gives the output a new revision:
 
 ```text
     the user widens a column ──▶ view/<view id>/state/widths ──▶ each window draws the column wider
