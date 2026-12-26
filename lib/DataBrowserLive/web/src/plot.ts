@@ -117,7 +117,10 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
   }
   // Creating a viewer takes a while, so each change of the viewer waits for the one before it.
   let last: Promise<unknown> = Promise.resolve()
-  const queue = (f: () => unknown) => (last = last.then(f).catch(error => (status.textContent = String(error.message ?? error))))
+  const queue = (f: () => unknown) => (last = last.then(f).catch(error => {
+    console.error(error)
+    status.textContent = String(error.message ?? error)
+  }))
 
   // Show the status, and give the viewer the messages that it lacks. A new figure starts again in
   // the viewer of the window, which keeps its canvas and its panels. A host that opened the window
