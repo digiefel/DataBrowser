@@ -1123,15 +1123,15 @@ class DBTiling extends HTMLElement {
   // On a phone, draw the bar with a tab for each screen of `all`, and show the screen of the focused window.
   renderPages(all: Layout[]) {
     const shown = Math.max(0, all.findIndex(area => leaves(area).some(leaf => leaf.id === this.focused)))
-    this.tabs.replaceChildren(
-      ...all.map((area, index) => {
-        const tab = document.createElement('button')
-        tab.dataset.window = leaves(area)[0].id
-        tab.textContent = leaves(area).map(leaf => this.label(leaf)).join(' + ')
-        if (index === shown) tab.ariaCurrent = 'page'
-        return tab
-      }),
-    )
+    // A tab that is replaced under a finger loses the tap, so the tabs stay as long as nothing changed.
+    const tabs = all.map((area, index) => {
+      const tab = document.createElement('button')
+      tab.dataset.window = leaves(area)[0].id
+      tab.textContent = leaves(area).map(leaf => this.label(leaf)).join(' + ')
+      if (index === shown) tab.ariaCurrent = 'page'
+      return tab
+    })
+    if (tabs.length !== this.tabs.children.length || tabs.some((tab, index) => !tab.isEqualNode(this.tabs.children[index]))) this.tabs.replaceChildren(...tabs)
     if (!this.tabs.isConnected) {
       const add = document.createElement('button')
       add.className = 'add'
