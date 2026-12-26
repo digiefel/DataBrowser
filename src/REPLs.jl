@@ -495,11 +495,6 @@ end
 before_repls(f, arguments...) = Base.invoke_in_world(WORLD_BEFORE[], f, arguments...)
 const WORLD_BEFORE = Ref{UInt}(0)
 
-# Write to `stream`, such as `Relay.text`, as `Base.unsafe_write` does. The write holds the lock of the stream, and
-# Ctrl+C in the middle of it would leave the stream locked: the prompt would wait for the lock forever.
-write_whole(stream::Base.BufferStream, bytes::Ptr{UInt8}, count::UInt)::Int =
-    Base.disable_sigint(() -> before_repls(unsafe_write, stream, bytes, count))
-
 # Let the standard streams and the programs of `run` belong to the REPL that runs the task.
 # TODO: Pkg shows no progress bar for a download from here on, as it draws one only on a `TTY`.
 function route_streams!()
@@ -514,7 +509,30 @@ function route_streams!()
     Core.eval(Base, :(spawn_opts_inherit() = $program_streams()))
     Core.eval(Base, :(_spawn_primitive(file, command::Cmd, streams::SpawnIOs) = $spawn(file, command, streams)))
     Core.eval(REPL.Terminals, :(raw!(t::TTYTerminal, raw::Bool) = $raw_keys!(t, raw)))
-    Core.eval(Base, :(unsafe_write(stream::BufferStream, bytes::Ptr{UInt8}, count::UInt) = $write_whole(stream, bytes, count)))
+    return
+end
+
+# The stream where `display` prints a value: the `text` of a relay. A write to `text` locks it, and Ctrl+C in the middle
+# of the write would leave it locked: the prompt would wait for the lock forever. So Ctrl+C waits until the write ends.
+# TODO: the frontend prints errors to `text` itself, so Ctrl+C in the milliseconds that this takes could still lock it.
+struct DisplayStream <: IO
+    text::Base.BufferStream
+end
+Base.unsafe_write(stream::DisplayStream, bytes::Ptr{UInt8}, count::UInt) = Base.disable_sigint(() -> unsafe_write(stream.text, bytes, count))
+Base.write(stream::DisplayStream, byte::UInt8) = write(stream, Ref(byte))
+
+# Show `x` in the REPL of `relay` as Julia's REPL does, but through a `DisplayStream`. Julia's display prints where the
+# terminal of its REPL prints, so it gets a REPL with that stream and the settings of the real one. The frontend can't
+# print to a `DisplayStream` itself, since the one that ran before DataBrowser was loaded knows the types of Julia only.
+function display_value(relay::Relay, mime::MIME"text/plain", x)
+    repl = relay.repl
+    stream = IOContext(DisplayStream(relay.text), :color => true, :displaysize => relay.size)
+    printer = REPL.LineEditREPL(REPL.Terminals.TTYTerminal("xterm-256color", devnull, stream, stream), true)
+    settings = (:answer_color, :options, :mistate, :last_shown_line_infos)
+    foreach(field -> setproperty!(printer, field, getproperty(repl, field)), settings)
+    display(REPL.REPLDisplay(printer), mime, x)
+    ## The places in the code that the value lists, as `methods(f)` does, which a key of the prompt opens.
+    repl.last_shown_line_infos = printer.last_shown_line_infos
     return
 end
 
@@ -526,7 +544,7 @@ Base.display(d::REPLsDisplay, x) = display(d, MIME("text/plain"), x)
 function Base.display(d::REPLsDisplay, mime::MIME"text/plain", x)
     relay = EVALUATING[]
     relay === nothing && throw(MethodError(display, (d, mime, x)))
-    display(REPL.REPLDisplay(relay.repl), mime, x)
+    display_value(relay, mime, x)
     relay.printed === nothing || keep_printed(relay, codeunits(shown(x) * "\n"))
     return stop_if_interrupted(relay)
 end

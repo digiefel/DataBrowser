@@ -32,6 +32,18 @@ end
 const SHARED = Ref{Union{Nothing,SharedTerminal}}(nothing)
 shared_relay() = SHARED[] === nothing ? nothing : SHARED[].relay
 
+# The display of the shared REPL. It stands right above the one of Julia for the same REPL in Julia's list of displays,
+# so that a display that a package or the user added later still goes first.
+struct SharedDisplay <: AbstractDisplay end
+Base.display(d::SharedDisplay, x) = display(d, MIME("text/plain"), x)
+Base.display(::SharedDisplay, mime::MIME"text/plain", x) = display_value(shared_relay(), mime, x)
+function add_shared_display!(repl::REPL.LineEditREPL)
+    displays = Base.Multimedia.displays
+    place = findlast(display -> display isa REPL.REPLDisplay && display.repl === repl, displays)
+    insert!(displays, something(place, length(displays)) + 1, SharedDisplay())
+    return
+end
+
 """
     share_repl!(app::DesktopApp) -> Union{SharedTerminal, Nothing}
 
@@ -71,6 +83,7 @@ function share_repl!(app::DesktopApp)::Union{SharedTerminal,Nothing}
     DataBrowserCore.STOP_USER_CODE[] = relay.interrupt
     DataBrowserCore.pass_interrupts()
     use_relay!(repl, relay)
+    add_shared_display!(repl)
     print_through!(relay)
     isempty(early) || write(relay.keys.in, early)
     follow_size!(app, relay)
@@ -186,6 +199,7 @@ function unshare_repl!()
     Libc.flush_cstdio()
     redirect_stdio(; stdin=shared.streams[1], stdout=shared.streams[2], stderr=shared.streams[3])
     close(PRINTED[])
+    filter!(!=(SharedDisplay()), Base.Multimedia.displays)
     tell(shared.relay, 'x')
     try
         request(shared.app, "terminal/main", "terminal.detach", Dict{String,Any}())
