@@ -108,7 +108,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
   // The editor takes each key that its window gets, such as Ctrl+Z, which takes back an edit there.
   editor.addEventListener('keydown', event => {
     event.stopPropagation()
-    // In a text field of the editor, this selects its text. The browser would also select the text of the page.
+    // In a text field of the editor, this selects its text. The browser or webview would also select all other text of the web client.
     if ((event.ctrlKey || event.metaKey) && event.key === 'a') event.preventDefault()
   })
   const figures = document.createElement('div')
@@ -199,7 +199,7 @@ function follow(el: HTMLElement, rt: Runtime, address: string, window: string, s
     if (viewer?.restart(reply.messages)) return
     // A viewer whose graphics device was lost gives its place to a new one.
     viewer?.close()
-    // The first viewer of the page can take seconds to open, after the host has drawn the figure.
+    // The first viewer of the web client can take seconds to open, after the host has drawn the figure.
     viewer = await openViewer(el, reply.messages, input => rt.write(address, { input, opened }, window), {
       applied: count => rt.write(address, { confirmed: start + count, opened }, window),
     })
