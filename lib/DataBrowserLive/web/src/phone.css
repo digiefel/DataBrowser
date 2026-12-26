@@ -1,4 +1,4 @@
-/* The page on a phone. The class `phone` comes from phone.ts. The smallest target of a finger is 44 pixels, as
+/* The web client on a phone. The class `phone` comes from phone.ts. The smallest target of a finger is 44 pixels, as
    the guidelines of iOS ask, except for the lines of long lists. */
 .phone {
   font-size: 15px;
@@ -7,13 +7,13 @@
   overscroll-behavior: none;
 }
 
-/* Two fingers zoom a plot, never the whole page. */
+/* Two fingers zoom a plot, never the whole web client. */
 .phone body {
   overscroll-behavior: none;
   touch-action: pan-x pan-y;
 }
 
-/* The page reaches under the clock and the line at the bottom of the screen, which `env` measures. */
+/* The web client reaches under the clock and the line at the bottom of the screen, which `env` measures. */
 .phone db-tiling {
   height: 100dvh;
   box-sizing: border-box;
@@ -21,7 +21,7 @@
   background: var(--bar);
 }
 
-/* A swipe moves by one page. The first window of a page is where a swipe stops. */
+/* A swipe moves by one screen. The first window of a screen is where a swipe stops. */
 .phone db-tiling > .screen {
   overflow: auto hidden;
   scroll-snap-type: x mandatory;
@@ -87,14 +87,14 @@
   overscroll-behavior-y: contain;
 }
 
-/* A border between two windows of a page is as wide as a finger needs. */
+/* A border between two windows of a screen is as wide as a finger needs. */
 .phone .border.down {
   margin-top: -10px;
   padding-bottom: 20px;
   touch-action: none;
 }
 
-/* The bar at the bottom: the work of the workspace, a tab for each page, and the button that adds a page. */
+/* The bar at the bottom: the work of the workspace, a tab for each screen, and the button that adds one. */
 .phone footer {
   position: relative;
   align-items: center;

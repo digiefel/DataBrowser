@@ -29,9 +29,9 @@ export function leaves(node: Layout): Leaf[] {
   return isSplit(node) ? [...leaves(node.first), ...leaves(node.second)] : [node]
 }
 
-/** The pages of a layout on a phone, from the left: a split to the right puts its two sides on pages of their own, and a page holds a window or the windows of a split down. */
-export function pages(node: Layout): Layout[] {
-  return isSplit(node) && node.split === 'right' ? [...pages(node.first), ...pages(node.second)] : [node]
+/** The screens of a layout on a phone, from the left: a split to the right puts its two sides on screens of their own, and a screen holds a window or the windows of a split down. */
+export function screens(node: Layout): Layout[] {
+  return isSplit(node) && node.split === 'right' ? [...screens(node.first), ...screens(node.second)] : [node]
 }
 
 /** The splits that contain the window `id`, the nearest first. */

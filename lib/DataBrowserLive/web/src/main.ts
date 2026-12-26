@@ -25,7 +25,7 @@ import { commands, followProject, keyOf, notice, run } from './commands'
 import { several } from './list'
 import { pick, type Choice } from './picker'
 import { toggleStatus } from './status'
-import { ancestors, insert, isSplit, leaves, neighbor, pages, place, remove, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
+import { ancestors, insert, isSplit, leaves, neighbor, place, remove, screens, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
 
 // Whether two JSON values are equal, whatever the order of their keys.
 const same = (a: any, b: any): boolean =>
@@ -203,8 +203,8 @@ class DBTiling extends HTMLElement {
   // The ids of the window with the keyboard focus and of the window zoomed to the whole screen.
   focused = ''
   zoomed = ''
-  // On a phone, the page on screen, counted from 0, and the tab of each page.
-  page = 0
+  // On a phone, the number of the screen that shows, counted from 0, and the tab of each screen.
+  shown = 0
   tabs = document.createElement('nav')
   loaded = { views: false, layout: false }
   // The number of layouts written by this client, and the text of the last one.
@@ -245,8 +245,8 @@ class DBTiling extends HTMLElement {
     this.append(this.screen, this.status)
     new ResizeObserver(() => {
       this.render()
-      // The pages have another width after the phone turns.
-      this.screen.scrollLeft = this.page * this.screen.clientWidth
+      // The screens have another width after the phone turns.
+      this.screen.scrollLeft = this.shown * this.screen.clientWidth
     }).observe(this.screen)
 
     // A command of the project runs on the view of the focused window. The buttons show the keys.
@@ -343,11 +343,11 @@ class DBTiling extends HTMLElement {
       this.render()
     }
 
-    // The page of the window `leaf` on a phone.
-    const pageOf = (root: Layout, leaf: Leaf) => pages(root).find(page => leaves(page).includes(leaf))!
-    // The layout `root` with the window `second` beside `leaf`. On a phone, what is to the right is the next page.
+    // The screen of the window `leaf` on a phone.
+    const screenOf = (root: Layout, leaf: Leaf) => screens(root).find(screen => leaves(screen).includes(leaf))!
+    // The layout `root` with the window `second` beside `leaf`. On a phone, what is to the right is the next screen.
     const beside = (root: Layout, leaf: Leaf, second: Leaf, direction: Split['split']) =>
-      insert(root, phone && direction === 'right' ? pageOf(root, leaf) : leaf, second, direction)
+      insert(root, phone && direction === 'right' ? screenOf(root, leaf) : leaf, second, direction)
 
     // The new window shows a copy of the view of the focused window, with its settings, which goes its
     // own way from then on. The copy of a view that selects items shares the selection, so that the
@@ -590,31 +590,31 @@ class DBTiling extends HTMLElement {
       })
 
     if (phone) {
-      // The next page, or the one before the last page.
+      // The next screen, or the one before the last screen.
       const joined = (root: Layout, leaf: Leaf) => {
-        const all = pages(root)
-        const index = all.indexOf(pageOf(root, leaf))
+        const all = screens(root)
+        const index = all.indexOf(screenOf(root, leaf))
         return all[index + 1] ?? all[index - 1]
       }
-      commands.set('page.join', {
+      commands.set('screen.join', {
         title: 'Put on the screen beside it',
         run: () =>
           change((root, leaf) => {
-            const page = joined(root, leaf)
-            if (!page) return root
-            const neighbor = leaves(page)[0]
+            const screen = joined(root, leaf)
+            if (!screen) return root
+            const neighbor = leaves(screen)[0]
             const rest = remove(root, leaf)!
-            return insert(rest, pageOf(rest, neighbor), leaf, 'down')
+            return insert(rest, screenOf(rest, neighbor), leaf, 'down')
           }),
       })
-      commands.set('page.leave', {
+      commands.set('screen.leave', {
         title: 'Give a screen of its own',
         run: () =>
           change((root, leaf) => {
-            const neighbor = leaves(pageOf(root, leaf)).find(other => other !== leaf)
+            const neighbor = leaves(screenOf(root, leaf)).find(other => other !== leaf)
             if (!neighbor) return root
             const rest = remove(root, leaf)!
-            return insert(rest, pageOf(rest, neighbor), leaf, 'right')
+            return insert(rest, screenOf(rest, neighbor), leaf, 'right')
           }),
       })
       commands.set('select.several', {
@@ -634,8 +634,8 @@ class DBTiling extends HTMLElement {
           const applies: Record<string, boolean> = {
             'window.swap-left': !!neighbor(this.rects, leaf.id, 'left'),
             'window.swap-right': !!neighbor(this.rects, leaf.id, 'right'),
-            'page.join': !!joined(root, leaf),
-            'page.leave': leaves(pageOf(root, leaf)).length > 1,
+            'screen.join': !!joined(root, leaf),
+            'screen.leave': leaves(screenOf(root, leaf)).length > 1,
             'window.undo': this.undone.length > 0,
           }
           const choices = Object.entries(MENU).flatMap(([group, titles]) => Object.entries(titles).map(([value, label]) => ({ group, label, value })))
@@ -643,16 +643,16 @@ class DBTiling extends HTMLElement {
         },
       })
 
-      // The window of the page where a swipe ends takes the focus, and a tap on a tab moves to its page.
+      // The window of the screen where a swipe ends takes the focus, and a tap on a tab moves to its screen.
       let swiping = 0
       this.screen.addEventListener('scroll', () => {
         clearTimeout(swiping)
         swiping = window.setTimeout(() => {
-          const page = Math.round(this.screen.scrollLeft / this.screen.clientWidth)
-          const shown = this.layout && pages(this.layout)[page]
-          if (!shown || page === this.page) return
-          this.page = page
-          focus(leaves(shown)[0].id)
+          const index = Math.round(this.screen.scrollLeft / this.screen.clientWidth)
+          const screen = this.layout && screens(this.layout)[index]
+          if (!screen || index === this.shown) return
+          this.shown = index
+          focus(leaves(screen)[0].id)
         }, 100)
       })
       this.tabs.className = 'tabs'
@@ -1005,7 +1005,7 @@ class DBTiling extends HTMLElement {
           layout = leaf
           continue
         }
-        // On a phone, it gets a page of its own.
+        // On a phone, it gets a screen of its own.
         if (phone) {
           layout = insert(layout, layout, leaf, 'right')
           continue
@@ -1024,7 +1024,7 @@ class DBTiling extends HTMLElement {
     this.rects.clear()
     this.borders = []
     const all = this.layout ? leaves(this.layout) : []
-    const areas = this.layout ? (phone ? pages(this.layout) : [this.layout]) : []
+    const areas = this.layout ? (phone ? screens(this.layout) : [this.layout]) : []
     areas.forEach((area, x) => place(area, { x, y: 0, w: 1, h: 1 }, this.rects, this.borders))
     if (!this.rects.has(this.focused)) this.focused = all[0]?.id ?? ''
     const used = all.find(leaf => leaf.id === this.focused)?.view
@@ -1095,15 +1095,15 @@ class DBTiling extends HTMLElement {
     if (window && !window.contains(document.activeElement) && !document.querySelector('db-picker')) window.focus({ preventScroll: true })
   }
 
-  // On a phone, draw the bar with a tab for each page of `all`, and bring the page of the focused window on screen.
+  // On a phone, draw the bar with a tab for each screen of `all`, and show the screen of the focused window.
   renderPages(all: Layout[]) {
-    const page = Math.max(0, all.findIndex(area => leaves(area).some(leaf => leaf.id === this.focused)))
+    const shown = Math.max(0, all.findIndex(area => leaves(area).some(leaf => leaf.id === this.focused)))
     this.tabs.replaceChildren(
       ...all.map((area, index) => {
         const tab = document.createElement('button')
         tab.dataset.window = leaves(area)[0].id
         tab.textContent = leaves(area).map(leaf => this.label(leaf)).join(' + ')
-        if (index === page) tab.ariaCurrent = 'page'
+        if (index === shown) tab.ariaCurrent = 'page'
         return tab
       }),
     )
@@ -1114,10 +1114,10 @@ class DBTiling extends HTMLElement {
       add.innerHTML = icon('<path d="M6 2v8M2 6h8"/>')
       this.status.replaceChildren(this.work, notice, this.tabs, add)
     }
-    if (page === this.page) return
-    this.page = page
-    this.tabs.children[page]?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
-    this.screen.scrollTo({ left: page * this.screen.clientWidth, behavior: 'smooth' })
+    if (shown === this.shown) return
+    this.shown = shown
+    this.tabs.children[shown]?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+    this.screen.scrollTo({ left: shown * this.screen.clientWidth, behavior: 'smooth' })
   }
 }
 
