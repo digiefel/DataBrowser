@@ -99,7 +99,7 @@ end
 function draw!(place::LinePlace, line::NewMapping)
     (; panel, grid) = place
     align_columns!(grid)
-    role, column = Ref(line.role), Ref("")
+    role, column = Ref{Union{Nothing, String}}(line.role), Ref("")
     show_roles! = if line.role === nothing
         roles = dropdown!(place, 1, Choice(line.roles), "role"; labelcolor = HINT_TEXT) do picked
             role[] = picked

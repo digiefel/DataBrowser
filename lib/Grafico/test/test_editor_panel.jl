@@ -73,6 +73,36 @@ field(blocks) = only(b for b in blocks if b isa EditorPanel.Field)
     @test line[1][] == Point2f.(1:5, 5:-1:1)
 end
 
+@testset "The panel maps a column to the role that the user chooses" begin
+    user = PanelUser(Figure(@plot data((; a = 1:5, b = 5:-1:1)) * mapping(:a, :b) * visual(Scatter)))
+    new = last([row for row in rows(user) if row.line isa EditorPanel.NewMapping])
+    roles = first(b for b in new.blocks if b isa EditorPanel.Dropdown)
+    click(user, roles)
+    ## The second option of the open list is `color`.
+    click(user, roles; below = 40)
+    click(user, only(b for b in new.blocks if b isa Plate && b.label[] == "+"))
+    new_state(user)
+    @test occursin("color = :a", repr(Grafico.graphic(user.figure)[]))
+end
+
+@testset "A list with more options than fit in the window scrolls to its last one" begin
+    user = PanelUser(Figure(@plot data((; a = 1:5, b = 5:-1:1)) * mapping(:a, :b) * visual(Scatter)))
+    resize!(user.panel.figure, 300, 262)
+    ## The header's row for a new role is above those of the layers.
+    new = filter(row -> row.line isa EditorPanel.NewMapping, rows(user))[2]
+    roles = first(b for b in new.blocks if b isa EditorPanel.Dropdown)
+    click(user, roles)
+    ## Five options fit below the control. A drag up scrolls the list to its end.
+    fifth = minimum(window_box(roles)) + Vec2f(20, -5 - 4.5 * 23)
+    events(user).mouseposition[] = Tuple(Float64.(fifth))
+    button(user, Mouse.press)
+    events(user).mouseposition[] = Tuple(Float64.(fifth + Vec2f(0, 300)))
+    button(user, Mouse.release)
+    @test roles.is_open[]
+    click_at(user, fifth)
+    @test roles.label[] == "group"
+end
+
 @testset "The panel edits the layers of a Grafico plot and shows its changes" begin
     table = [(x = Float64(i), y = Float64(i)^2) for i in 1:5]
     user = PanelUser(Figure(@plot data(table) * mapping(:x, :y) begin
