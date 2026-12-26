@@ -283,12 +283,15 @@ end
 const SNAPSHOTS = Dict{Int,Base.RefValue{Block}}()
 
 function took_snapshot(called::Ptr{Block}, image::id, error::id)::Cvoid
+    # AppKit frees what this call makes only at the next event, and a hidden window gets none.
+    pool = ccall((:objc_autoreleasePoolPush, LIBOBJC), Ptr{Cvoid}, ())
     for (picture, kept) in SNAPSHOTS
         Base.unsafe_convert(Ptr{Block}, kept) == called || continue
         delete!(SNAPSHOTS, picture)
         picture_taken(picture, png(image))
         break
     end
+    ccall((:objc_autoreleasePoolPop, LIBOBJC), Cvoid, (Ptr{Cvoid},), pool)
     return nothing
 end
 

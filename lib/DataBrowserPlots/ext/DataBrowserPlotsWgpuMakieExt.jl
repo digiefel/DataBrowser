@@ -335,8 +335,20 @@ end
 # editor makes, `code_revision` reads the whole method table, which takes tens of milliseconds.
 # TODO: a plot made by `@plot` can hold functions too, such as one in its mapping; follow them without
 # hashing the data that the plot holds, and without delaying each edit.
-drawing_code(plot::ItemPlot) = code_revision(Any[plot.setup, plot.draw]).hash
+drawing_code(plot::ItemPlot) = @lock DRAWING_CODE begin
+    codes, world = DRAWING_CODE[], Base.get_world_counter()
+    codes.world == world || (empty!(codes.hashes); codes.world = world)
+    get!(() -> code_revision(Any[plot.setup, plot.draw]).hash, codes.hashes, (plot.setup, plot.draw))
+end
 drawing_code(plot) = ""
+
+# The hash of the code of each plot, by its functions. A hash takes about 100 ms and a new figure needs it
+# three times, so the hashes stay until a new method changes the world counter of Julia.
+mutable struct DrawingCodes
+    world::UInt
+    const hashes::Dict{Tuple{Any,Any},String}
+end
+const DRAWING_CODE = Base.Lockable(DrawingCodes(0, Dict()))
 
 # Make a change to the view or to the file of its plot, which the figure shows already, so that
 # the window does not read the view again for it. An edit in the plot editor makes its change on
