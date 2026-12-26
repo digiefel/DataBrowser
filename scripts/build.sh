@@ -16,9 +16,9 @@
 #     Project.toml of every package                       Manifest.toml of each environment, which git
 #                                                         ignores, and the packages that it lists
 #     lib/WgpuMakie/crates                           native viewer, in crates/target/release
-#     lib/WgpuMakie/crates and web                   web viewer, in lib/WgpuMakie/web/module
 #     lib/WgpuMakie/gen/core, src/viewer             native viewer written in Julia, in
 #     and src/host                                        lib/WgpuMakie/native
+#     lib/WgpuMakie/gen/core and src/viewer          web viewer, in lib/WgpuMakie/web/core.wasm
 #     lib/DataBrowserLive, without web                    desktop app, in lib/DataBrowserLive/build
 #     lib/DataBrowserLive/web, and the web viewer         its page, in lib/DataBrowserLive/build/page
 #
@@ -63,12 +63,15 @@ wgpu=lib/WgpuMakie live=lib/DataBrowserLive
 [ "$(uname)" = Darwin ] && library=libwgpu_makie_viewer.dylib || library=libwgpu_makie_viewer.so
 build $wgpu/crates/target/release/$library \
     "cargo build --release --manifest-path $wgpu/crates/Cargo.toml -p wgpu-makie-library" $wgpu/crates
-build $wgpu/web/module "sh $wgpu/web/build.sh" $wgpu/crates $wgpu/web
 # The viewer written in Julia, with which WgpuMakie draws windows and image files unless a program asks for `viewer = :rust`.
 [ "$(uname)" = Darwin ] && library=wgpu_makie_desktop.dylib || library=wgpu_makie_desktop.so
 build $wgpu/native/$library "julia --startup-file=no --project=$wgpu/gen/core -e '$install' &&
     julia --startup-file=no --project=$wgpu/gen/core $wgpu/gen/core/build.jl library" \
     $wgpu/gen/core $wgpu/src/viewer $wgpu/src/host
+# The same viewer for web pages, which draws the plots of DataBrowserLive.
+build $wgpu/web/core.wasm "julia --startup-file=no --project=$wgpu/gen/core -e '$install' &&
+    julia --startup-file=no --project=$wgpu/gen/core $wgpu/gen/core/build.jl web" \
+    $wgpu/gen/core $wgpu/src/viewer
 # The new app replaces the old one only when it is complete, and keeps its page.
 # macOS keeps the GPU programs that WebKit compiles, which takes seconds, in a folder named after the
 # identifier in the signature of the app. The same identifier for each build keeps them.
@@ -79,5 +82,5 @@ build $live/build "cd $live && rm -rf build.new && julia --startup-file=no --pro
     { [ ! -e build/page ] || mv build/page* build.new; } && rm -rf build && mv build.new build" \
     $live ":!$live/web"
 build $live/build/page "cd $live/web && npm install && npm run build && rm -rf ../build/page && cp -R dist ../build/page" \
-    $live/web $wgpu/crates $wgpu/web
+    $live/web $wgpu/web $wgpu/gen/core $wgpu/src/viewer
 exit 0    # git takes the exit status of `post-checkout` for its own

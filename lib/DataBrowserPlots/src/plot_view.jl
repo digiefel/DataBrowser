@@ -239,8 +239,8 @@ end
 
 The plot windows of the clients of `workspace`. Each window that shows a [`MakieView`](@ref) or a
 [`GraficoView`](@ref) has a Makie figure of its own, made by the plot of the view, and the client
-draws it with the viewer of WgpuMakie. A window of a `GraficoView` also has the plot editor of
-Grafico. `plot_windows` has a method only after `using WgpuMakie`. `serve` of DataBrowser calls
+draws it with the viewer of WgpuMakie. A window can also show the plot editor of Grafico, which is
+a second figure. `plot_windows` has a method only after `using WgpuMakie`. `serve` of DataBrowser calls
 it, and `close` on the result closes every window.
 
 A window draws a new figure when the items or the plot of its view change, when the file of the
@@ -251,7 +251,7 @@ The window first finds the plot from the types of the items, which the workspace
 their data (see [`fitting`](@ref)), so a selection that no plot draws computes and loads nothing.
 
 A client window reaches its figure through [`client_window`](@ref), at the address of the output of
-the view, `view/<id>/output`.
+the view, `view/<id>/output`, and its plot editor at `view/<id>/output/editor`.
 
 ```julia
 windows = plot_windows(workspace)
@@ -268,17 +268,19 @@ function plot_windows end
 
 The window `id` of a client, among the plot windows `windows` that [`plot_windows`](@ref) gives,
 as the target of `subscribe`, `read` and `write!` of DataBrowserCore at the address of the output
-of a [`MakieView`](@ref) or a [`GraficoView`](@ref), such as `view/plot/output`. The client chooses
-the id. The guide to the runtime interface describes the messages:
+of a [`MakieView`](@ref) or a [`GraficoView`](@ref), such as `view/plot/output`, or at the address of its
+plot editor, `view/plot/output/editor`. The client chooses the id. The guide to the runtime interface describes the messages:
 
 - `subscribe(f, window, address; width, height)` opens the window with that size, in logical
   pixels, and a figure of its own. `f` gets each new revision of the window, and `close` on the
-  result closes the window and deletes its figure.
+  result closes the window and deletes its figure. At the address of the plot editor, it opens and closes
+  only the plot editor of an open window.
 - `read(window, address; from=0)` gives the status of the window, and the messages that draw its
   figure, from the `from`th, counted from 0.
 - `write!(window, address, value)` takes a map with `confirmed`, the number of messages that the
-  client has applied; `input`, the bytes of a message of the viewer, such as the axis limits after
-  a zoom; or `width` and `height`, the new size of the window.
+  client has drawn; `input`, the bytes of a message of the viewer, such as a turn of the mouse
+  wheel; `width` and `height`, the size of the next figure; or `editing`, whether the client should
+  show the plot editor.
 
 !!! warning "Deprecated"
     A plot window is the only view whose client reads its output through a protocol of its own,

@@ -1,6 +1,6 @@
 using CSV
 using DataFrames: DataFrame, nrow
-using Grafico: @plot, binned, mapping, visual
+using Grafico: @plot, binned, editor, mapping, visual
 using WgpuMakie.Makie: Lines, Scatter
 
 # A project for the precompile workload, on the CSV files of `PRECOMPILE_FIXTURES`. The functions of
@@ -105,18 +105,17 @@ function _precompile_browser(workspace, ids)::Nothing
     return nothing
 end
 
-# Open a plot window, draw plots of the selected items in it as DataBrowserLive does, and hide and show
-# a layer of each in the plot editor, so that the first plot and the first edit of a session come from
-# compiled code.
+# Open a plot window with its plot editor, draw plots of the selected items in it as DataBrowserLive does, zoom
+# them, and hide and show a layer of each, so that the first plot, zoom and edit of a session come from compiled code.
 function _precompile_plot(workspace)::Nothing
     windows = DataBrowserPlots.plot_windows(workspace)
     window = DataBrowserPlots.client_window(windows, "precompile")
     address = "view/plot/output"
-    ## The messages of the window that came since the last call.
-    function receive()
+    ## Wait for a message of the figure at `address`, and confirm it.
+    function receive(address)
         reply = read(window, address)
+        timedwait(() -> !isempty((reply = read(window, address)).messages), 60) === :ok || error("The precompile workload got no figure at '$address'")
         DataBrowserCore.write!(window, address, Dict("confirmed" => reply.total, "opened" => reply.opened))
-        return reply.messages
     end
     for plot in (
         @plot(mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = binned(:filename)), begin
@@ -133,15 +132,21 @@ function _precompile_plot(workspace)::Nothing
         state() = read(window, address).state
         timedwait(() -> state() != "loading", 120)
         state() == "drawn" || error("The plot window of the precompile workload is '$(state())'")
-        receive()
-        for visible in (false, true)
-            command = Dict("cmd" => "set_layer_visible", "layer_id" => 1, "visible" => visible)
-            DataBrowserCore.write!(window, address, Dict("opened" => read(window, address).opened,
-                "input" => MsgPack.pack(Dict("op" => "editor_command", "command" => command))))
-            ## The window answers an edit with the new state of the plot editor.
-            timedwait(() -> any(message -> occursin("sync_editor_state", String(copy(message))), receive()), 60) === :ok ||
-                error("The plot editor of the precompile workload did not answer")
+        receive(address)
+        controls = DataBrowserCore.subscribe(_ -> nothing, window, "$address/editor"; width=300, height=400)
+        receive("$address/editor")
+        ## The user moves the pointer over the figure and turns the wheel: see `web/page.js` of WgpuMakie.
+        for event in ([2, 0, 300, 200], [9, 0, 0, 1])
+            DataBrowserCore.write!(window, address, Dict("opened" => read(window, address).opened, "input" => reinterpret(UInt8, Float64.(event))))
+            receive(address)
         end
+        figure = windows.windows["precompile"].figure.screen.figure
+        for visible in (false, true)
+            @lock WgpuMakie.FIGURE_LOCK editor(figure)(Dict{String,Any}("cmd" => "set_layer_visible", "layer_id" => 1, "visible" => visible))
+            receive(address)
+            receive("$address/editor")
+        end
+        close(controls)
         close(watch)
     end
     close(windows)
