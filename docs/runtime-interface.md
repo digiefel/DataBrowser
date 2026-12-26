@@ -510,7 +510,7 @@ subscription opens the window, with the size `width` and `height` in `part`, and
 subscription closes it and deletes its figure. When a client disconnects, the host therefore
 closes its plot windows.
 
-The *plot editor* is a second figure, with the controls that change the plot. It has the address
+A window of a `GraficoView` also has a *plot editor*, a second figure with the controls that change the plot. It has the address
 `view/plot/output/editor`, where the same messages work, with the id of the same window. The client
 subscribes to it while the status of the window has `editing`, and shows it beside the first figure.
 
@@ -521,7 +521,7 @@ subscribes to it while the status of the window has `editing`, and shows it besi
 | `write` | `value`: `confirmed` and `opened` | deletes the messages that the viewer has drawn, the first `confirmed` ones |
 | `write` | `value`: `input` and `opened` | gives the figure the bytes of a message from the viewer, such as a turn of the mouse wheel |
 | `write` | `value`: `width` and `height` | makes the next figure with that size; the viewer itself tells the figure on screen its size, as an `input` |
-| `write` | `value`: `editing` | shows the plot editor, or hides it, for each client that reads the status |
+| `write` | `value`: `editing` | shows the plot editor of a `GraficoView`, or hides it, for each client that reads the status |
 
 `width` and `height` are in logical pixels. The viewer chooses how many pixels of its screen it
 draws for each one, so the figure stays the same when the window moves to another screen.

@@ -44,7 +44,7 @@ DataBrowserAPI.label(view::MakieView)::String =
 
 A view of kind `:grafico`: a plot made by `@plot` of Grafico, drawn with the items of its input
 `items`. `Figure(plot)` turns the plot into a Makie figure, and the view shows that figure as a
-[`MakieView`](@ref) shows its own, with the plot editor of Grafico beside it.
+[`MakieView`](@ref) shows its own. The user can also open the plot editor of Grafico beside it.
 
 - The state `file` holds the path of a Julia file, from the folder of `databrowser.toml`, whose
   code makes the plot, such as `plots/grafico1.jl`. The view draws again when the file changes. The
@@ -239,7 +239,7 @@ end
 
 The plot windows of the clients of `workspace`. Each window that shows a [`MakieView`](@ref) or a
 [`GraficoView`](@ref) has a Makie figure of its own, made by the plot of the view, and the client
-draws it with the viewer of WgpuMakie. A window can also show the plot editor of Grafico, which is
+draws it with the viewer of WgpuMakie. A window of a `GraficoView` can also show the plot editor of Grafico, which is
 a second figure. `plot_windows` has a method only after `using WgpuMakie`. `serve` of DataBrowser calls
 it, and `close` on the result closes every window.
 
@@ -268,7 +268,7 @@ function plot_windows end
 
 The window `id` of a client, among the plot windows `windows` that [`plot_windows`](@ref) gives,
 as the target of `subscribe`, `read` and `write!` of DataBrowserCore at the address of the output
-of a [`MakieView`](@ref) or a [`GraficoView`](@ref), such as `view/plot/output`, or at the address of its
+of a [`MakieView`](@ref) or a [`GraficoView`](@ref), such as `view/plot/output`, or, for a `GraficoView`, at the address of its
 plot editor, `view/plot/output/editor`. The client chooses the id. The guide to the runtime interface describes the messages:
 
 - `subscribe(f, window, address; width, height)` opens the window with that size, in logical
@@ -280,7 +280,7 @@ plot editor, `view/plot/output/editor`. The client chooses the id. The guide to 
 - `write!(window, address, value)` takes a map with `confirmed`, the number of messages that the
   client has drawn; `input`, the bytes of a message of the viewer, such as a turn of the mouse
   wheel; `width` and `height`, the size of the next figure; or `editing`, whether the client should
-  show the plot editor.
+  show the plot editor of a `GraficoView`.
 
 !!! warning "Deprecated"
     A plot window is the only view whose client reads its output through a protocol of its own,

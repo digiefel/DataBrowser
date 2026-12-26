@@ -10,7 +10,7 @@
 #                                                          the viewer, or the new size of the window
 #     unsubscribe                                      ──▶ closes the window, and deletes its figure
 #
-# The plot editor of the window is a second figure, whose controls Grafico draws with Makie. The client
+# A window of a `GraficoView` also has a plot editor, a second figure whose controls Grafico draws with Makie. The client
 # shows it beside the first one while the status of the window says `editing`, and uses it with the same
 # messages, at the address `view/<id>/output/editor`:
 #
@@ -45,7 +45,7 @@ using DataBrowserCore: subscribe, views, write!
 using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserCore.Workspace: CODE_CHANGED, current_view, items, label, revision, saves, shows!
 using DataBrowserPlots: ItemPlot, MakieView, GraficoView, faithful_code, fitting, item_error, unused_plot_file
-using DataBrowserPlots.Grafico: Graphic, editor, graphic, plot_editor
+using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
 
 # The place of `axis` in the grid of its figure, the key of the state `limits` of a view:
@@ -88,7 +88,7 @@ mutable struct PlotWindow
     # again, or a window opened again under the same id, counts its messages from 0.
     const opened::UInt32
     const figure::Drawing
-    # The plot editor, while the client shows it.
+    # The plot editor of a `GraficoView`, while the client shows it.
     editor::Union{Nothing,Drawing}
     # `failed` holds the label and the error of the items that failed, 100 at most, and `failures` counts them all.
     status::@NamedTuple{state::String, message::String, failed::Vector{Tuple{String,String}}, failures::Int}
@@ -191,6 +191,7 @@ function DataBrowserCore.subscribe(f, target::ClientWindow, address::AbstractStr
     size = size_of(width, height)
     if is_editor
         window, _ = opened_drawing(target, "view/$view/output")
+        has_editor(current_view(windows.workspace, view), view)
         editor = Drawing(size, f)
         @lock windows.lock window.editor = editor
         f(editor.revision)
@@ -236,7 +237,7 @@ function DataBrowserCore.write!(target::ClientWindow, address::AbstractString, v
     if current && haskey(value, "input")
         input = Vector{UInt8}(value["input"])
         ## The client shows a figure from its first messages, while the task of the window still
-        ## prepares its axes and its editor, so the input waits for `accept_input!`. A client that has
+        ## prepares its axes, so the input waits for `accept_input!`. A client that has
         ## confirmed no message of the figure still shows the one before it, which is closed.
         screen = @lock windows.lock begin
             drawing.screen === nothing && drawing.dropped > drawing.start && push!(drawing.early_input, input)
@@ -249,6 +250,7 @@ function DataBrowserCore.write!(target::ClientWindow, address::AbstractString, v
         @lock windows.lock drawing.size = size_of(value["width"], value["height"])
     end
     if haskey(value, "editing")
+        has_editor(current_view(windows.workspace, window.view), window.view)
         @lock windows.lock window.editing = value["editing"]
         changed(windows, window, window.figure)
     end
@@ -335,6 +337,12 @@ end
 shows_figures(::Union{MakieView,GraficoView}, view::AbstractString) = nothing
 shows_figures(declared, view::AbstractString) =
     error("The view '$view' is a $(nameof(typeof(declared))), and a plot window shows a MakieView or a GraficoView")
+
+# Only a `GraficoView` has a plot editor: Grafico keeps the definition of its plot, so it can change the plot and
+# save the edits as code. The figure of a `MakieView` comes from a function of the project.
+has_editor(::GraficoView, view::AbstractString) = nothing
+has_editor(declared, view::AbstractString) =
+    error("The view '$view' is a $(nameof(typeof(declared))), and only a GraficoView has a plot editor")
 
 first_line(error) = String(first(split(sprint(showerror, error), '\n')))
 
@@ -445,8 +453,6 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     if source !== nothing && isempty(source[].lines) && found.plot !== window.opened_for
         window.editing, window.opened_for = true, found.plot
     end
-    ## The figure of an `ItemPlot` gets a plot editor here; that of a plot made by `@plot` has one already.
-    @lock WgpuMakie.FIGURE_LOCK editor(found.figure)
     screen = display!(windows, window, window.figure, found.figure)
     restore_limits!(workspace, window, found.figure)
     source === nothing || save_edits!(workspace, window, source, found.files)
@@ -512,7 +518,7 @@ end
 # An edit in the plot editor draws a new plot in the figure, and the view keeps its code in the file
 # of its state `file`, so that a new figure, such as for other items, draws it too. `source` holds the
 # plot of the figure, and `files` its file. A view without a file, such as one that a script gave a plot, gets
-# a new file at its first edit. The edits of an `ItemPlot` last as long as its figure.
+# a new file at its first edit.
 function save_edits!(workspace, window::PlotWindow, source, files)
     view = window.view
     Makie.on(source) do plot

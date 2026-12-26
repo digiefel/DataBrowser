@@ -25,9 +25,6 @@ DataBrowserAPI.config(project::EditorTestProject) = DataBrowserAPI.ProjectConfig
 DataBrowserAPI.sources(project::EditorTestProject) = [project.source]
 DataBrowserAPI.project_folder(project::EditorTestProject) = project.folder
 DataBrowserAPI.project_name(::EditorTestProject) = "plot editor"
-DataBrowserPlots.item_plots(::EditorTestProject, ::Type{EditorTestSweep}) = [ItemPlot("Sweeps",
-    (data, metadata) -> Makie.Figure(),
-    (data, metadata, figure) -> foreach(d -> Makie.lines(figure[1, 1], d.x, d.y), data))]
 struct EditorTestSource <: DataBrowserAPI.AbstractDataSource
     sweeps::Vector{EditorTestSweep}
 end
@@ -166,25 +163,6 @@ end
         ## The end of the subscription closes the window.
         close(watch)
         @test_throws ErrorException state()
-    finally
-        close(windows)
-        close_workspace!(workspace)
-    end
-end
-
-@testitem "a plot that the project draws with Makie has a plot editor" setup=[PlotEditorTests] begin
-    project = EditorTestProject(EditorTestSource([EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0])]), mktempdir(), false)
-    workspace = open_workspace(project)
-    windows = DataBrowserPlots.plot_windows(workspace)
-    try
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
-        visualize!(workspace, MakieView(; items=["item/a"]); id="plot")
-        window = DataBrowserPlots.client_window(windows, "w")
-        subscribe(_ -> nothing, window, OUTPUT; width=400, height=300)
-        @test timedwait(() -> read(window, OUTPUT).state == "drawn", 60) === :ok
-        subscribe(_ -> nothing, window, "$OUTPUT/editor"; width=300, height=300)
-        @test timedwait(() -> !isempty(read(window, "$OUTPUT/editor").messages), 60) === :ok
-        @test editor_command(windows, Dict("cmd" => "read_state"))["error"] === nothing
     finally
         close(windows)
         close_workspace!(workspace)

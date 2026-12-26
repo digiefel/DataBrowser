@@ -18,7 +18,7 @@
 //     write view/<id>/output   ◀── viewer ◀── mouse, keyboard and fingers: the messages drawn,
 //                                             and what the user did
 //
-// The button Edit shows the plot editor beside the figure. It is a figure too, with a viewer of its own at
+// In a GraficoView, the button Edit shows the plot editor beside the figure. It is a figure too, with a viewer of its own at
 // the address `view/<id>/output/editor`.
 
 import { openViewer } from '../../../WgpuMakie/web/page.js'
@@ -36,7 +36,7 @@ commands.set('plot.choose', {
   run: () => choosers.get(document.querySelector('db-window.focused .plot')!)?.(),
 })
 
-// Show the plot editor of the focused window, or hide it.
+// Show the plot editor of the focused window, a GraficoView, or hide it.
 commands.set('plot.edit', {
   title: 'Edit plot',
   run: () => document.querySelector<HTMLButtonElement>('db-window.focused .plot > .edit')?.click(),
@@ -90,12 +90,13 @@ function grafico(el: HTMLElement, rt: Runtime, view: View): HTMLElement {
 }
 
 renderer('makie', (el, rt, view) => draw(el, rt, view, makie(el, rt, view)))
-renderer('grafico', (el, rt, view) => draw(el, rt, view, grafico(el, rt, view)))
+renderer('grafico', (el, rt, view) => draw(el, rt, view, grafico(el, rt, view), true))
 
 type Messages = Extract<Reply, { kind: 'messages' }>
 
-// Draw the figure of the view in `el`, below `button` and the status, with a spinner until it shows.
-function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
+// Draw the figure of the view in `el`, below `button` and the status, with a spinner until it shows. If the
+// view is `editable`, the button Edit is there too.
+function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, editable = false) {
   const status = document.createElement('span')
   const edit = document.createElement('button')
   edit.className = 'edit'
@@ -119,7 +120,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
   loading.title = 'Loading'
   loading.hidden = true
   el.classList.add('plot')
-  el.append(button, status, edit, figures, loading)
+  el.append(button, status, ...(editable ? [edit] : []), figures, loading)
 
   const output = `view/${view.id}/output`
   // The id of this window in the host, which keeps the figures for it.
