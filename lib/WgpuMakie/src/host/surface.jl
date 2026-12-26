@@ -6,21 +6,22 @@ struct Texture <: Record
     views::Items{C.WGPUTextureView}
 end
 
-function open_texture!(region::At{Region}, card::At{Card}, width, height, format; samples = 1, usage = ViewerCore.ATTACHMENT, levels = 1)
-    description = make(C.WGPUTextureDescriptor; usage, dimension = C.WGPUTextureDimension_2D, size = C.WGPUExtent3D(width % UInt32, height % UInt32, 0x00000001),
+function open_texture!(region::At{Region}, card::At{Card}, width, height, format; depth = 0, samples = 1, usage = ViewerCore.ATTACHMENT, levels = 1)
+    ## A texture with a depth is a box.
+    description = make(C.WGPUTextureDescriptor; usage, dimension = depth == 0 ? C.WGPUTextureDimension_2D : C.WGPUTextureDimension_3D, size = C.WGPUExtent3D(width % UInt32, height % UInt32, max(depth, 1) % UInt32),
         format, mipLevelCount = levels, sampleCount = samples)
     given = given!(region, description)
     texture = new!(region, Texture(C.wgpuDeviceCreateTexture(card.device, given), Items{C.WGPUTextureView}(region)))
     give_back!(region, given)
     for level in 0:(levels - 1)
-        push!(texture.views, view_level(region, texture.handle, level))
+        push!(texture.views, view_level(region, texture.handle, level, depth == 0 ? C.WGPUTextureViewDimension_2D : C.WGPUTextureViewDimension_3D))
     end
     return texture
 end
 give_back!(region::At{Region}, given::Ptr{T}) where {T} = give_back!(region, Address(given), sizeof(T))
 
-function view_level(region::At{Region}, texture, level)
-    description = make(C.WGPUTextureViewDescriptor; dimension = C.WGPUTextureViewDimension_2D, baseMipLevel = level, mipLevelCount = 1, arrayLayerCount = 1,
+function view_level(region::At{Region}, texture, level, dimension = C.WGPUTextureViewDimension_2D)
+    description = make(C.WGPUTextureViewDescriptor; dimension, baseMipLevel = level, mipLevelCount = 1, arrayLayerCount = 1,
         aspect = C.WGPUTextureAspect_All)
     given = given!(region, description)
     view = C.wgpuTextureCreateView(texture, given)
@@ -182,35 +183,54 @@ function read_pixels!(card::At{Card}, texture::C.WGPUTexture, bytes::Int, left::
     size = row * height
     given = (given!(region, make(C.WGPUBufferDescriptor; usage = COPY_TARGET | MAP_READ, size)),
         given!(region, make(C.WGPUTexelCopyTextureInfo; texture, origin = C.WGPUOrigin3D(left % UInt32, top % UInt32, 0x00000000), aspect = C.WGPUTextureAspect_All)),
-        given!(region, C.WGPUExtent3D(width % UInt32, height % UInt32, 0x00000001)), given!(region, zeroed(Cuint)))
+        given!(region, C.WGPUExtent3D(width % UInt32, height % UInt32, 0x00000001)))
     buffer = C.wgpuDeviceCreateBuffer(card.device, given[1])
     target = given!(region, C.WGPUTexelCopyBufferInfo(C.WGPUTexelCopyBufferLayout(UInt64(0), row % UInt32, height % UInt32), buffer))
     encoder = C.wgpuDeviceCreateCommandEncoder(card.device, C_NULL)
     C.wgpuCommandEncoderCopyTextureToBuffer(encoder, given[2], target, given[3])
+    read_copy!(card, encoder, buffer, row, bytes * width, height, to)
+    foreach(piece -> give_back!(region, piece), given)
+    give_back!(region, target)
+    return !has_fault(card)
+end
+"Copy the first `bytes` bytes of a buffer on the graphics card to the address `to`. Returns whether that worked."
+function read_buffer!(card::At{Card}, from::C.WGPUBuffer, bytes::Int, to::Address)
+    description = given!(card.region, make(C.WGPUBufferDescriptor; usage = COPY_TARGET | MAP_READ, size = bytes))
+    buffer = C.wgpuDeviceCreateBuffer(card.device, description)
+    encoder = C.wgpuDeviceCreateCommandEncoder(card.device, C_NULL)
+    C.wgpuCommandEncoderCopyBufferToBuffer(encoder, from, UInt64(0), buffer, UInt64(0), bytes % UInt64)
+    read_copy!(card, encoder, buffer, bytes, bytes, 1, to)
+    give_back!(card.region, description)
+    return !has_fault(card)
+end
+
+# Run the commands in `encoder`, which fill `buffer`, wait for them, and copy `height` rows of `bytes` bytes to the address `to`. In the buffer, a row
+# begins every `row` bytes. This gives back the encoder and the buffer.
+function read_copy!(card::At{Card}, encoder::C.WGPUCommandEncoder, buffer::C.WGPUBuffer, row::Int, bytes::Int, height::Int, to::Address)
+    region, size = card.region, row * height
+    mapped = given!(region, zeroed(Cuint))
     commands = given!(region, C.wgpuCommandEncoderFinish(encoder, C_NULL))
     ## wgpu ends the whole process if it gets faulty commands here.
     if !has_fault(card)
         C.wgpuQueueSubmit(card.queue, 1 % Csize_t, commands)
-        mapped = given[4]
         info = make(C.WGPUBufferMapCallbackInfo; mode = C.WGPUCallbackMode_AllowProcessEvents, userdata1 = Ptr{Cvoid}(mapped), callback = @exported(viewer_on_mapped))
         C.wgpuBufferMapAsync(buffer, MAP_READ % UInt64, Csize_t(0), size % Csize_t, info)
         C.wgpuDevicePoll(card.device, 0x00000001, C_NULL)
         if unsafe_load(mapped) == UInt32(C.WGPUMapAsyncStatus_Success)
             from = Address(C.wgpuBufferGetConstMappedRange(buffer, Csize_t(0), size % Csize_t))
             for y in 0:(height - 1)
-                copy_bytes!(after(to, y * bytes * width), after(from, y * row), bytes * width)
+                copy_bytes!(after(to, y * bytes), after(from, y * row), bytes)
             end
             C.wgpuBufferUnmap(buffer)
         else
-            has_fault(card) || fault!(card, t"wgpu could not read the picture")
+            has_fault(card) || fault!(card, t"wgpu could not read what the graphics card made")
         end
     end
     C.wgpuCommandBufferRelease(unsafe_load(commands))
     C.wgpuCommandEncoderRelease(encoder)
     free(buffer)
-    foreach(piece -> give_back!(region, piece), given)
-    give_back!(region, target)
+    give_back!(region, mapped)
     give_back!(region, commands)
-    return !has_fault(card)
+    return nothing
 end
 free(buffer::C.WGPUBuffer) = (C.wgpuBufferDestroy(buffer); C.wgpuBufferRelease(buffer))

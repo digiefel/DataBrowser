@@ -1,3 +1,2 @@
 # The Windows machines of GitHub would give these files line endings that sh cannot read.
 *.sh text eol=lf
-Cargo.lock text eol=lf

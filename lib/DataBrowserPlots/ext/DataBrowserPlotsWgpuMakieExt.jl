@@ -6,9 +6,18 @@
 #     subscribe view/<id>/output as w, with its size  ──▶ opens the window, with a figure of its own
 #     read view/<id>/output as w, from N               ──▶ the status, and the messages from the Nth
 #     write view/<id>/output as w: confirmed, input
-#       or the size                                    ◀── what the viewer has applied, a message of
+#       or the size                                    ◀── what the viewer has drawn, a message of
 #                                                          the viewer, or the new size of the window
 #     unsubscribe                                      ──▶ closes the window, and deletes its figure
+#
+# A window of a `GraficoView` also has a plot editor, a second figure whose controls Grafico draws with Makie. The client
+# shows it beside the first one while the status of the window says `editing`, and uses it with the same
+# messages, at the address `view/<id>/output/editor`:
+#
+#     ┌──────────────────────┬─────────────┐
+#     │ view/<id>/output     │ …/editor    │
+#     │ figure of the plot   │ plot editor │
+#     └──────────────────────┴─────────────┘
 #
 # A window of a `GraficoView` that has no plot yet draws an empty one, with the plot editor open,
 # for the user to build. The first edit writes the code to a new file, such as `plots/grafico1.jl`,
@@ -17,8 +26,8 @@
 # Each message builds on those before it, so the client applies all of them, in order. The host
 # keeps a message until the client confirms it. A new figure starts with messages that draw all of
 # it, and the host then drops the messages of the figure before it.
-# While the client has messages to confirm, WgpuMakie combines the changes of the figure into one
-# update, and sends it after the client confirmed them all.
+# While the client has messages to confirm, WgpuMakie combines the changes of the figure into one update,
+# and sends it when the client can keep up.
 #
 # DEPRECATED: a plot window is the one place where a view has an address protocol of its own. Every
 # other view gives its output at `view/<id>/output`, and a client reads that output, and any piece of
@@ -36,7 +45,7 @@ using DataBrowserCore: subscribe, views, write!
 using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserCore.Workspace: CODE_CHANGED, current_view, items, label, revision, saves, shows!
 using DataBrowserPlots: ItemPlot, MakieView, GraficoView, faithful_code, fitting, item_error, unused_plot_file
-using DataBrowserPlots.Grafico: Graphic, editor, graphic
+using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
 
 # The place of `axis` in the grid of its figure, the key of the state `limits` of a view:
@@ -51,13 +60,8 @@ function place(axis::Makie.Axis)
     return join(places, "/")
 end
 
-mutable struct PlotWindow
-    # The id of the window, which the client chose, and the id of the view that it shows.
-    const id::String
-    const view::String
-    # A random number for this opening of the window, which tells a client that a host that started
-    # again, or a window opened again under the same id, counts its messages from 0.
-    const opened::UInt32
+# A figure that the viewer of a client draws from messages: the figure of the plot, or its plot editor.
+mutable struct Drawing
     # In logical pixels. The client alone knows the pixels of its screen.
     size::Tuple{Int,Int}
     # The messages that the client has not confirmed, and the number of messages before them.
@@ -65,18 +69,37 @@ mutable struct PlotWindow
     dropped::Int
     # The number of messages before those of the current figure.
     start::Int
-    # `failed` holds the label and the error of the items that failed, 100 at most, and `failures` counts them all.
-    status::@NamedTuple{state::String, message::String, failed::Vector{Tuple{String,String}}, failures::Int}
-    # Increases at each new message and each new status; the function `tell` gets it, as the
-    # subscription that opened the window asks.
-    revision::Int
-    const tell::Any
-    # Wakes the task of the window, which alone builds, resizes and closes its figure.
-    const wake::Base.Event
-    @atomic closed::Bool
     screen::Union{Nothing,WgpuMakie.Screen}
     # The input for the current figure that came before `screen` was set; see `accept_input!`.
     const early_input::Vector{Vector{UInt8}}
+    # Increases at each new message and each new status; the function `tell` gets it, as the
+    # subscription that opened the drawing asks.
+    revision::Int
+    const tell::Any
+end
+Drawing(size::Tuple{Int,Int}, tell) = Drawing(size, Vector{UInt8}[], 0, 0, nothing, Vector{UInt8}[], 0, tell)
+total(drawing::Drawing) = drawing.dropped + length(drawing.messages)
+
+mutable struct PlotWindow
+    # The id of the window, which the client chose, and the id of the view that it shows.
+    const id::String
+    const view::String
+    # A random number for this opening of the window, which tells a client that a host that started
+    # again, or a window opened again under the same id, counts its messages from 0.
+    const opened::UInt32
+    const figure::Drawing
+    # The plot editor of a `GraficoView`, while the client shows it.
+    editor::Union{Nothing,Drawing}
+    # `failed` holds the label and the error of the items that failed, 100 at most, and `failures` counts them all.
+    status::@NamedTuple{state::String, message::String, failed::Vector{Tuple{String,String}}, failures::Int}
+    # Whether the client should show the plot editor. The next figure, such as for other items, keeps it as
+    # the user left it. It opens by itself once for each plot that has no lines yet, such as a new
+    # one: `opened_for` is the last plot that it opened for.
+    editing::Bool
+    opened_for::Any
+    # Wakes the task of the window, which alone builds and closes its figures.
+    const wake::Base.Event
+    @atomic closed::Bool
     subscriptions::Vector{Any}
 
     # The fields below belong to the task of the window, and to `own!`, which holds `owning`.
@@ -85,13 +108,8 @@ mutable struct PlotWindow
     const owning::ReentrantLock
     # The plot of the figure, an `ItemPlot` or a plot made by `@plot`.
     plot::Any
-    # Whether the plot editor is open. The next figure, such as for other items, keeps it as the
-    # user left it. It opens by itself once for each plot that has no lines yet, such as a new
-    # one: `opened_for` is the last plot that it opened for.
-    editing::Bool
-    opened_for::Any
-    # The size of the figure, which follows `size`.
-    shown::Tuple{Int,Int}
+    # The drawing that shows the plot editor, and the screen of the figure that it edits.
+    edited::Union{Nothing,Tuple{Drawing,WgpuMakie.Screen}}
     # The file of the plot, which wakes the window when it changes, such as after an edit in a
     # text editor, and the subscription to its address.
     followed::String
@@ -99,11 +117,9 @@ mutable struct PlotWindow
 end
 function PlotWindow(id::String, view::String, size::Tuple{Int,Int}, tell)
     loading = (; state="loading", message="", failed=Tuple{String,String}[], failures=0)
-    return PlotWindow(id, view, rand(UInt32), size, Vector{UInt8}[], 0, 0, loading, 0, tell, Base.Event(true), false, nothing, [], [],
-        nothing, ReentrantLock(), nothing, false, nothing, size, "", nothing)
+    return PlotWindow(id, view, rand(UInt32), Drawing(size, tell), nothing, loading, false, nothing, Base.Event(true), false, [],
+        nothing, ReentrantLock(), nothing, nothing, "", nothing)
 end
-total(window::PlotWindow) = window.dropped + length(window.messages)
-
 # The windows of one server.
 struct PlotWindows
     workspace::Any
@@ -130,106 +146,135 @@ struct ClientWindow
 end
 DataBrowserPlots.client_window(windows::PlotWindows, id::AbstractString) = ClientWindow(windows, String(id))
 
-# The id of the view whose output is at `address`, such as `plot` for `view/plot/output`.
-function viewed(address::AbstractString)::String
-    found = match(r"^view/(.+)/output$", address)
+# The id of the view whose output is at `address`, such as `plot` for `view/plot/output`, and whether the
+# address is the one of its plot editor, such as `view/plot/output/editor`.
+function viewed(address::AbstractString)::Tuple{String,Bool}
+    found = match(r"^view/(.+)/output(/editor)?$", address)
     found === nothing && error("A plot window shows the output of a view, at `view/<id>/output`, and not '$address'")
-    return String(only(found.captures))
+    return String(found[1]), found[2] !== nothing
 end
 
-# The window that the client opened as `target` for the view at `address`.
-function opened_window(target::ClientWindow, address::AbstractString)::PlotWindow
-    view = viewed(address)
+# The window that the client opened as `target` for the view at `address`, and its figure there.
+function opened_drawing(target::ClientWindow, address::AbstractString)::Tuple{PlotWindow,Drawing}
+    view, is_editor = viewed(address)
     window = @lock target.windows.lock get(target.windows.windows, target.id, nothing)
-    (window === nothing || window.view != view) &&
-        error("No window '$(target.id)' shows '$address': a subscription to the address opens it")
-    return window
+    drawing = window === nothing || window.view != view ? nothing : is_editor ? window.editor : window.figure
+    drawing === nothing && error("No window '$(target.id)' shows '$address': a subscription to the address opens it")
+    return window, drawing
 end
 
-# Give the window a new revision, and tell it to the subscription that opened it.
-function changed(windows::PlotWindows, window::PlotWindow)
-    revision = @lock windows.lock window.revision += 1
-    (@atomic window.closed) || window.tell(revision)
+# Give the drawing a new revision, and tell it to the subscription that opened it.
+function changed(windows::PlotWindows, window::PlotWindow, drawing::Drawing)
+    revision = @lock windows.lock drawing.revision += 1
+    (@atomic window.closed) || drawing.tell(revision)
 end
 
-# The subscription that closes the window `window` when it ends.
+# The subscription that closes the window `window`, or only its plot editor `editor`, when it ends.
 struct PlotWatch
     windows::PlotWindows
     window::PlotWindow
+    editor::Union{Nothing,Drawing}
 end
-Base.close(watch::PlotWatch) = close!(watch.windows, watch.window)
+function Base.close(watch::PlotWatch)
+    (; windows, window, editor) = watch
+    editor === nothing && return close!(windows, window)
+    @lock windows.lock window.editor === editor && (window.editor = nothing)
+    notify(window.wake)
+    return nothing
+end
 
 function DataBrowserCore.subscribe(f, target::ClientWindow, address::AbstractString; width, height)::PlotWatch
-    window = open!(target.windows, target.id, viewed(address), size_of(width, height), f)
-    f(window.revision)
-    return PlotWatch(target.windows, window)
+    (; windows, id) = target
+    view, is_editor = viewed(address)
+    size = size_of(width, height)
+    if is_editor
+        window, _ = opened_drawing(target, "view/$view/output")
+        has_editor(current_view(windows.workspace, view), view)
+        editor = Drawing(size, f)
+        @lock windows.lock window.editor = editor
+        f(editor.revision)
+        notify(window.wake)
+        return PlotWatch(windows, window, editor)
+    end
+    window = open!(windows, id, view, size, f)
+    f(window.figure.revision)
+    return PlotWatch(windows, window, nothing)
 end
 
 # The status of the window, and the messages from the `from`th, counted from 0, of the opening
 # `opened` of the window. A client that has none of the messages of the current figure, or has
 # messages of another opening, as after a restart of the host, gets them from `start`, for a new viewer.
 function Base.read(target::ClientWindow, address::AbstractString; from::Integer=0, opened::Integer=-1, _...)
-    window = opened_window(target, address)
+    window, drawing = opened_drawing(target, address)
     @lock target.windows.lock begin
-        count, status = total(window), window.status
-        first = opened != window.opened || from > count ? window.dropped : clamp(from, window.dropped, count)
-        messages = window.messages[first-window.dropped+1:end]
-        ## A later revision is on its way while the task draws the figure, or gives it a new size.
-        working = status.state == "loading" || (status.state == "drawn" && window.size != window.shown)
-        return (; kind="messages", revision=window.revision, working, window.opened, start=window.start,
-            range=first+1:count, total=count, messages, status...)
+        count, status = total(drawing), window.status
+        first = opened != window.opened || from > count ? drawing.dropped : clamp(from, drawing.dropped, count)
+        messages = drawing.messages[first-drawing.dropped+1:end]
+        ## A later revision is on its way while the task draws the figure, or while the figure takes a new size.
+        working = status.state == "loading" ||
+            (status.state == "drawn" && drawing.screen !== nothing && size(drawing.screen.scene) != drawing.size)
+        return (; kind="messages", revision=drawing.revision, working, window.opened, start=drawing.start,
+            range=first+1:count, total=count, messages, status..., window.editing)
     end
 end
 
-# A write of the client: `confirmed`, the number of messages that its viewer has applied; `input`,
-# a message of its viewer, such as the axis limits after a zoom; or `width` and `height`, the new
-# size of the window. A write can hold several of them. `confirmed` and `input` come with `opened`,
-# and a client that has not read the window since it opened again, as after a restart of the host,
-# changes nothing.
+# A write of the client: `confirmed`, the number of messages that its viewer has drawn; `input`,
+# a message of its viewer, such as a turn of the mouse wheel; `width` and `height`, the size at which
+# the next figure starts; or `editing`, whether the window shows its plot editor. A write can hold
+# several of them. `confirmed` and `input` come with `opened`, and a client that has not read the window since
+# it opened again, as after a restart of the host, changes nothing.
 function DataBrowserCore.write!(target::ClientWindow, address::AbstractString, value::AbstractDict)
-    windows, window = target.windows, opened_window(target, address)
+    windows = target.windows
+    window, drawing = opened_drawing(target, address)
     current = get(value, "opened", -1) == window.opened
     if current && haskey(value, "confirmed")
         @lock windows.lock begin
-            confirmed = clamp(Int(value["confirmed"]) - window.dropped, 0, length(window.messages))
-            deleteat!(window.messages, 1:confirmed)
-            window.dropped += confirmed
+            confirmed = clamp(Int(value["confirmed"]) - drawing.dropped, 0, length(drawing.messages))
+            deleteat!(drawing.messages, 1:confirmed)
+            drawing.dropped += confirmed
         end
-        confirm!(windows, window)
+        confirm!(windows, drawing)
     end
     if current && haskey(value, "input")
         input = Vector{UInt8}(value["input"])
         ## The client shows a figure from its first messages, while the task of the window still
-        ## prepares its axes and its editor, so the input waits for `accept_input!`. A client that has
+        ## prepares its axes, so the input waits for `accept_input!`. A client that has
         ## confirmed no message of the figure still shows the one before it, which is closed.
         screen = @lock windows.lock begin
-            window.screen === nothing && window.dropped > window.start && push!(window.early_input, input)
-            window.screen
+            drawing.screen === nothing && drawing.dropped > drawing.start && push!(drawing.early_input, input)
+            drawing.screen
         end
         screen === nothing || WgpuMakie.receive!(screen, input)
     end
     if haskey(value, "width")
-        @lock windows.lock window.size = size_of(value["width"], value["height"])
-        notify(window.wake)
+        ## The viewer itself tells its figure about a new size, as input.
+        @lock windows.lock drawing.size = size_of(value["width"], value["height"])
+    end
+    if haskey(value, "editing")
+        has_editor(current_view(windows.workspace, window.view), window.view)
+        @lock windows.lock window.editing = value["editing"]
+        changed(windows, window, window.figure)
     end
     return nothing
 end
 
-# Give the window its `screen`, whose figure is ready for the input of the client, after the input
+# Give the drawing its `screen`, whose figure is ready for the input of the client, after the input
 # that came while the window prepared the figure, such as a zoom of a plot that had just appeared.
-function accept_input!(windows::PlotWindows, window::PlotWindow, screen::WgpuMakie.Screen)
+function accept_input!(windows::PlotWindows, drawing::Drawing, screen::WgpuMakie.Screen)
     while true
         input = @lock windows.lock begin
-            isempty(window.early_input) && (window.screen = screen; return)
-            popfirst!(window.early_input)
+            isempty(drawing.early_input) && (drawing.screen = screen; break)
+            popfirst!(drawing.early_input)
         end
         WgpuMakie.receive!(screen, input)
     end
+    ## The client can have confirmed messages before the drawing had its screen.
+    confirm!(windows, drawing)
 end
 
-# Tell the figure of `window` how many of its messages the client has confirmed.
-function confirm!(windows::PlotWindows, window::PlotWindow)
-    screen, count = @lock windows.lock window.screen, window.dropped - window.start
+# Tell the figure of `drawing` how many of its messages the client has confirmed.
+function confirm!(windows::PlotWindows, drawing::Drawing)
+    screen, count = @lock windows.lock drawing.screen, drawing.dropped - drawing.start
     screen === nothing || WgpuMakie.confirm!(screen, count)
 end
 
@@ -266,16 +311,18 @@ function open!(windows::PlotWindows, id::String, view::String, size::Tuple{Int,I
             try
                 ## The latest world, so that the plot can be a function defined after the window opened.
                 Base.invokelatest(draw!, windows, window)
+                Base.invokelatest(show_editor!, windows, window)
             catch error
                 ## The view can go away together with its window while the window draws it.
                 (@atomic window.closed) && break
                 @error "Failed to draw the plot window '$id'" exception = (error, catch_backtrace())
                 window.read_at = nothing
-                clear!(windows, window)
+                clear!(windows, window.figure)
                 status!(windows, window, "failed"; message=first_line(error))
             end
         end
-        clear!(windows, window)
+        clear!(windows, window.figure)
+        window.edited === nothing || clear!(windows, first(window.edited))
         window.following === nothing || close(window.following)
         shows!(workspace, place(window), String[])
     end)
@@ -292,6 +339,12 @@ shows_figures(::Union{MakieView,GraficoView}, view::AbstractString) = nothing
 shows_figures(declared, view::AbstractString) =
     error("The view '$view' is a $(nameof(typeof(declared))), and a plot window shows a MakieView or a GraficoView")
 
+# Only a `GraficoView` has a plot editor: Grafico keeps the definition of its plot, so it can change the plot and
+# save the edits as code. The figure of a `MakieView` comes from a function of the project.
+has_editor(::GraficoView, view::AbstractString) = nothing
+has_editor(declared, view::AbstractString) =
+    error("The view '$view' is a $(nameof(typeof(declared))), and only a GraficoView has a plot editor")
+
 first_line(error) = String(first(split(sprint(showerror, error), '\n')))
 
 # Give the window a new status, and a new revision. `failed` holds the ids of the items that failed.
@@ -301,16 +354,16 @@ function status!(windows::PlotWindows, window::PlotWindow, state::String; messag
     status = (; state, message, failed=Tuple{String,String}[explain(x) for x in first(failed, 100)], failures=length(failed))
     status == window.status && return
     @lock windows.lock window.status = status
-    changed(windows, window)
+    changed(windows, window, window.figure)
 end
 
-# Close the figure of the window, and drop its messages.
-function clear!(windows::PlotWindows, window::PlotWindow)
+# Close the figure of the drawing, and drop its messages.
+function clear!(windows::PlotWindows, drawing::Drawing)
     screen = @lock windows.lock begin
-        screen, window.screen = window.screen, nothing
-        window.start = window.dropped = total(window)
-        empty!(window.messages)
-        empty!(window.early_input)
+        screen, drawing.screen = drawing.screen, nothing
+        drawing.start = drawing.dropped = total(drawing)
+        empty!(drawing.messages)
+        empty!(drawing.early_input)
         screen
     end
     screen === nothing || close(screen)
@@ -372,10 +425,10 @@ function follow!(workspace, window::PlotWindow, file::String)
 end
 
 # Read the view again and draw a new figure, if the view, the file of its plot or the code of its
-# plot changed since the last read. Otherwise, the figure takes the size of the window.
+# plot changed since the last read.
 function draw!(windows::PlotWindows, window::PlotWindow)
     workspace, view, id = windows.workspace, window.view, window.id
-    @lock(window.owning, stamp(workspace, window) == window.read_at) && return resize_figure!(windows, window)
+    @lock(window.owning, stamp(workspace, window) == window.read_at) && return
     at = stamp(workspace, window)
     ## Each window makes a figure of its own, laid out for its size, which the viewer then
     ## zooms and the plot editor changes. So the window calls `output` of the view itself, with
@@ -389,7 +442,7 @@ function draw!(windows::PlotWindows, window::PlotWindow)
         (@atomic window.closed) && return
         @error "Failed to draw the view '$view' in the plot window '$id'" exception = (error, catch_backtrace())
         window.read_at = at
-        clear!(windows, window)
+        clear!(windows, window.figure)
         return status!(windows, window, "failed"; message=first_line(error))
     end
     window.plot = found.plot
@@ -398,37 +451,42 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     ## The data of the items of the plot stays in the cache while the window shows them.
     shows!(workspace, place(window), [found.drawn; found.waiting])
     offer!(workspace, window, viewed, found.labels)
-    clear!(windows, window)
+    clear!(windows, window.figure)
     found.figure === nothing && return status!(windows, window, isempty(found.waiting) ? "no plot" : "loading"; found.message, found.failed)
-    screen = display!(windows, window, found.figure)
+    source = graphic(found.figure)
+    ## A plot without lines is there for the user to build.
+    if source !== nothing && isempty(source[].lines) && found.plot !== window.opened_for
+        window.editing, window.opened_for = true, found.plot
+    end
+    screen = display!(windows, window, window.figure, found.figure)
     restore_limits!(workspace, window, found.figure)
-    attach_editor!(workspace, window, screen, found)
-    accept_input!(windows, window, screen)
-    ## The client can have confirmed messages before the window had its screen.
-    confirm!(windows, window)
+    source === nothing || save_edits!(workspace, window, source, found.files)
+    accept_input!(windows, window.figure, screen)
     status!(windows, window, "drawn"; found.failed)
 end
 
-function resize_figure!(windows::PlotWindows, window::PlotWindow)
-    size = window.size
-    (window.screen === nothing || size == window.shown) && return
-    @lock WgpuMakie.FIGURE_LOCK Makie.resize!(window.screen.scene, size...)
-    @lock windows.lock window.shown = size
-    changed(windows, window)
-    return nothing
+# Show `figure` in the drawing: WgpuMakie gives the messages that draw it, which the drawing keeps for the client.
+function display!(windows::PlotWindows, window::PlotWindow, drawing::Drawing, figure; options...)::WgpuMakie.Screen
+    start = drawing.start
+    return WgpuMakie.display_in_client(figure; size=drawing.size, options...) do bytes
+        ## A figure that was replaced sends nothing more.
+        added = @lock windows.lock drawing.start == start && !(@atomic window.closed) && (push!(drawing.messages, bytes); true)
+        added && changed(windows, window, drawing)
+    end
 end
 
-# Show `figure` in the window: WgpuMakie gives the messages that draw it, which the window keeps for
-# the client. The figure of an `ItemPlot` gets a plot editor here; that of a plot made by `@plot` has one already.
-function display!(windows::PlotWindows, window::PlotWindow, figure)::WgpuMakie.Screen
-    start = window.start
-    window.shown = window.size
-    @lock WgpuMakie.FIGURE_LOCK editor(figure)
-    ## The page of the client loads the viewer that is written in Rust.
-    return WgpuMakie.display_in_client(figure; size=window.shown, viewer=:rust) do bytes
-        ## A figure that was replaced sends nothing more.
-        added = @lock windows.lock window.start == start && !(@atomic window.closed) && (push!(window.messages, bytes); true)
-        added && changed(windows, window)
+# Show the controls of the plot editor for the present figure, if the client asks for them. The editor of
+# the figure before closes, or the one that the client no longer shows.
+function show_editor!(windows::PlotWindows, window::PlotWindow)
+    drawing, screen = @lock windows.lock window.editor, window.figure.screen
+    window.edited == (drawing, screen) && return
+    window.edited === nothing || clear!(windows, first(window.edited))
+    window.edited = nothing
+    (drawing === nothing || screen === nothing) && return
+    window.edited = (drawing, screen)
+    @lock WgpuMakie.FIGURE_LOCK begin
+        controls = plot_editor(screen.figure).figure
+        accept_input!(windows, drawing, display!(windows, window, drawing, controls; toolbar=false))
     end
 end
 
@@ -463,20 +521,11 @@ function restore_limits!(workspace, window::PlotWindow, figure)
 end
 
 # An edit in the plot editor draws a new plot in the figure, and the view keeps its code in the file
-# of its state `file`, so that a new figure, such as for other items, draws it too. A view without a
-# file, such as one that a script gave a plot, gets a new file at its first edit. The edits of
-# an `ItemPlot` last as long as its figure.
-function attach_editor!(workspace, window::PlotWindow, screen::WgpuMakie.Screen, found)
+# of its state `file`, so that a new figure, such as for other items, draws it too. `source` holds the
+# plot of the figure, and `files` its file. A view without a file, such as one that a script gave a plot, gets
+# a new file at its first edit.
+function save_edits!(workspace, window::PlotWindow, source, files)
     view = window.view
-    source = graphic(found.figure)
-    if source !== nothing && isempty(source[].lines) && found.plot !== window.opened_for
-        window.editing, window.opened_for = true, found.plot
-    end
-    ## The viewer keeps its panels from the figure before, so it gets the state either way.
-    WgpuMakie.set_editor!(screen, window.editing)
-    Makie.on(visible -> window.editing = visible, screen.editor_visible)
-    source === nothing && return
-    files = found.files
     Makie.on(source) do plot
         ## Between two steps of the editor's timeline, the figure can show a plot that is no `Graphic`.
         plot isa Graphic || return

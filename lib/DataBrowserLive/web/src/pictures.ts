@@ -118,7 +118,10 @@ function textOf(error: any): string {
 export function givePictures(host: Runtime, show: (rt: Runtime, asked: { view: string; width: number; height: number }) => Promise<void>) {
   const log = console.error
   console.error = (...values) => (log(...values), errors.add(values.map(textOf).join(' ')))
-  window.addEventListener('error', event => errors.add(textOf(event.error ?? event.message)))
+  window.addEventListener('error', event => {
+    // The browser reports this when a new size changes another one, as that of a plot does, and then goes on.
+    if (!event.message.startsWith('ResizeObserver loop')) errors.add(textOf(event.error ?? event.message))
+  })
   window.addEventListener('unhandledrejection', event => errors.add(textOf(event.reason)))
 
   const rt = new Counted(host)
