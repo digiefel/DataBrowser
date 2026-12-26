@@ -54,8 +54,10 @@ using DataBrowserPlots
 import WgpuMakie
 
 include("REPLs.jl")
+include("AgentInterface.jl")
 include("RuntimeInterface.jl")
 include("Browser.jl")
+include("ViewPictures.jl")
 include("SharedREPL.jl")
 include("Precompile.jl")
 

@@ -98,6 +98,12 @@ end
         @test isdir(joinpath(outputs, "fromthepage.output"))
         @test request(host, 3, "window/", "window.open", Dict())["op"] == "error"
 
+        ## A picture of a part of the window is a PNG file, and a window that does not exist gives an error.
+        part = Dict("window" => window, "x" => 0, "y" => 0, "width" => 40, "height" => 20)
+        picture = request(host, 8, "window/", "window.picture", part)["result"]
+        @test picture[1:8] == b"\x89PNG\r\n\x1a\n"
+        @test request(host, 9, "window/", "window.picture", merge(part, Dict("window" => 99)))["op"] == "error"
+
         ## A second connection, such as a second host, opens a window of its own.
         other = Connection(address)
         second = request(other, 1, "window/", "window.open", Dict("folder" => page, "script" => script, "title" => "Other"))["result"]

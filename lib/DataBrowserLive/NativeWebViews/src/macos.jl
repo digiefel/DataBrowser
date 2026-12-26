@@ -41,7 +41,9 @@ end
 should_terminate_after_last_window_closed(self::id, cmd::Ptr{Cvoid}, application::id)::Bool = false
 
 function did_finish_launching(self::id, cmd::Ptr{Cvoid}, notification::id)::Cvoid
-    @msg Cvoid APPLICATION[] "activateIgnoringOtherApps:" true::Bool
+    # A program with hidden windows alone leaves the keyboard to the app in front.
+    all(native -> native.options.hidden, values(WINDOWS)) ||
+        @msg Cvoid APPLICATION[] "activateIgnoringOtherApps:" true::Bool
     return nothing
 end
 
@@ -229,8 +231,18 @@ function open_native_window(window::Int, options::Options)
     if @msg Bool webview "respondsToSelector:" selector("setInspectable:")::Ptr{Cvoid}
         @msg Cvoid webview "setInspectable:" true::Bool
     end
-    # The style is titled, closable, miniaturizable and resizable; the backing is buffered.
-    native = @msg id (@msg id objc_class("NSWindow") "alloc") "initWithContentRect:styleMask:backing:defer:" frame::CGRect UInt(1 | 2 | 4 | 8)::UInt UInt(2)::UInt false::Bool
+    if options.hidden
+        # A hidden window lies far outside every screen. WebKit gives the page of a window that nobody can see no animation
+        # frames, unless this setting, which WebKit does not document, turns that off before the page loads.
+        frame = CGRect(-20000, -20000, options.width, options.height)
+        if @msg Bool webview "respondsToSelector:" selector("_setWindowOcclusionDetectionEnabled:")::Ptr{Cvoid}
+            @msg Cvoid webview "_setWindowOcclusionDetectionEnabled:" false::Bool
+        end
+    end
+    # The style is titled, closable, miniaturizable and resizable, and macOS moves a window with a title onto the screen, so
+    # a hidden one has style 0, without a title. The backing is buffered.
+    style = options.hidden ? UInt(0) : UInt(1 | 2 | 4 | 8)
+    native = @msg id (@msg id objc_class("NSWindow") "alloc") "initWithContentRect:styleMask:backing:defer:" frame::CGRect style::UInt UInt(2)::UInt false::Bool
     # The program keeps no reference to a closed window, so AppKit may release it when it closes.
     delegate = new_object(WINDOW_DELEGATE_CLASS[])
     @msg Cvoid native "setDelegate:" delegate::id
@@ -239,12 +251,18 @@ function open_native_window(window::Int, options::Options)
     # The window now holds the web view, so the web view and its page end when the window closes.
     # Without this release, the page of a closed window stays connected, and the program never ends.
     @msg Cvoid webview "release"
-    @msg Cvoid native "center"
+    options.hidden || @msg Cvoid native "center"
     WINDOWS[window] = NativeWindow(native, delegate, scheme_handler, message_handler, options)
 
     url = isempty(options.folder) ? options.url : SCHEME * "://localhost/index.html"
     request = @msg id objc_class("NSURLRequest") "requestWithURL:" (@msg id objc_class("NSURL") "URLWithString:" nsstring(url)::id)::id
     @msg id webview "loadRequest:" request::id
+    if options.hidden
+        @msg Cvoid native "orderBack:" nil::id
+        return nothing
+    end
+    # The policy 0 gives the program its Dock icon and its menu bar.
+    @msg Bool APPLICATION[] "setActivationPolicy:" 0::Int
     @msg Cvoid native "makeKeyAndOrderFront:" nil::id
     @msg Cvoid APPLICATION[] "activateIgnoringOtherApps:" true::Bool
     return nothing
@@ -261,11 +279,63 @@ function close_native_window(window::Int)
     return nothing
 end
 
+# The block of each picture that WebKit has not given yet, by the number of the picture. Only the main thread uses it.
+const SNAPSHOTS = Dict{Int,Base.RefValue{Block}}()
+
+function took_snapshot(called::Ptr{Block}, image::id, error::id)::Cvoid
+    # AppKit frees what this call makes only at the next event, and a hidden window gets none.
+    pool = ccall((:objc_autoreleasePoolPush, LIBOBJC), Ptr{Cvoid}, ())
+    for (picture, kept) in SNAPSHOTS
+        Base.unsafe_convert(Ptr{Block}, kept) == called || continue
+        delete!(SNAPSHOTS, picture)
+        picture_taken(picture, png(image))
+        break
+    end
+    ccall((:objc_autoreleasePoolPop, LIBOBJC), Cvoid, (Ptr{Cvoid},), pool)
+    return nothing
+end
+
+"""
+    take_native_picture(window::Int, picture::Int, area::Area)
+
+Ask WebKit for a picture of the part `area` of the page in the window numbered `window`, which `took_snapshot` receives.
+"""
+function take_native_picture(window::Int, picture::Int, area::Area)
+    webview = @msg id WINDOWS[window].window "contentView"
+    configuration = new_object(objc_class("WKSnapshotConfiguration"))
+    @msg Cvoid configuration "setRect:" CGRect(area.x, area.y, area.width, area.height)::CGRect
+    SNAPSHOTS[picture] = block(@cfunction(took_snapshot, Cvoid, (Ptr{Block}, id, id)))
+    @msg Cvoid webview "takeSnapshotWithConfiguration:completionHandler:" configuration::id Base.unsafe_convert(Ptr{Block}, SNAPSHOTS[picture])::Ptr{Block}
+    @msg Cvoid configuration "release"
+    return nothing
+end
+
+"""
+    png(image::id) -> Vector{UInt8}
+
+An `NSImage` as a PNG file, or no bytes for `nil`.
+"""
+function png(image::id)::Vector{UInt8}
+    image == nil && return UInt8[]
+    # `TIFFRepresentation` is the usual way, but macOS keeps up to 512 MB of the memory that its files took.
+    pixels = @msg id image "CGImageForProposedRect:context:hints:" C_NULL::Ptr{Cvoid} nil::id nil::id
+    pixels == nil && return UInt8[]
+    bitmap = @msg id (@msg id objc_class("NSBitmapImageRep") "alloc") "initWithCGImage:" pixels::id
+    @msg id bitmap "autorelease"
+    # File type 4 is PNG.
+    data = @msg id bitmap "representationUsingType:properties:" UInt(4)::UInt (@msg id objc_class("NSDictionary") "dictionary")::id
+    data == nil && return UInt8[]
+    bytes = Vector{UInt8}(undef, @msg UInt data "length")
+    GC.@preserve bytes @msg Cvoid data "getBytes:length:" pointer(bytes)::Ptr{UInt8} UInt(length(bytes))::UInt
+    return bytes
+end
+
 """
     start_application(name::String) -> Bool
 
-Load AppKit and WebKit, define the classes of the program and prepare the application, with a Dock
-icon and a menu bar whose first menu has the items "Hide `name`" and "Quit `name`".
+Load AppKit and WebKit, define the classes of the program and prepare the application, with a menu bar
+whose first menu has the items "Hide `name`" and "Quit `name`". Its first visible window brings the Dock
+icon and shows the menu bar.
 """
 function start_application(name::String)::Bool
     load_framework("AppKit")
@@ -273,8 +343,8 @@ function start_application(name::String)::Bool
     define_classes()
     application = @msg id objc_class("NSApplication") "sharedApplication"
     APPLICATION[] = application
-    # A program outside an .app bundle gets no Dock icon and no menu bar unless it asks for them.
-    @msg Bool application "setActivationPolicy:" 0::Int
+    # A program with hidden windows alone has no Dock icon and no menu bar: 1 is the policy of an accessory.
+    @msg Bool application "setActivationPolicy:" 1::Int
     @msg Cvoid application "setMainMenu:" main_menu(name)::id
     @msg Cvoid application "setDelegate:" new_object(APP_DELEGATE_CLASS[])::id
     return true

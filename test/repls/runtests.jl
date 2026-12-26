@@ -68,7 +68,9 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
         enter(user, "outer", "include($(repr(joinpath(@__DIR__, "session.jl"))));")
         soon(() -> isfile(file) || occursin("ERROR", screen(user, "outer")); timeout=120)
         isfile(file) || error("Julia did not share its REPL:\n" * screen(user, "outer"))
-        app = Page(read(file, String))
+        address, agents, other_agents = readlines(file)
+        agents, other_agents = replace.((agents, other_agents), "ws:" => "http:")
+        app = Page(address)
 
         @testset "the REPL where Julia started" begin
             @test shows(app, "main", "julia>")
@@ -136,6 +138,76 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
                 enter(page, id, "Threads.@spawn println(\"from a \" * \"task\"); sleep(1)")
                 @test shows(page, id, "from a task")
             end
+        end
+
+        @testset "code of an agent" begin
+            ## Without a time limit, a REPL that hangs would stop the whole test, and nothing would say where.
+            ask_agent(method, path, code=""; headers=[]) = HTTP.request(method, "$agents$path", headers, code; status_exception=false, retry=false, request_timeout=45)
+            run_code(code; wait=30) = String(ask_agent("POST", "/repl/agent?wait=$wait", code).body)
+            @test occursin("/repl/agent", String(ask_agent("GET", "").body))
+            ## The answer holds what the code prints and its value, or its error, and the window shows both.
+            @test run_code("println(\"three\"); shared = 41 + 1") == "three\n42\n"
+            @test shows(app, "agent", r"^julia> println.*\nthree\n42$"m)
+            @test occursin("DomainError", run_code("sqrt(-1)"))
+            @test occursin("ParseError", run_code("f(1"))
+            @test occursin("open a file", lowercase(run_code("?open")))
+            @test occursin("Hello", run_code("run(`$(Sys.iswindows() ? "cmd /c echo Hello" : "echo Hello")`); nothing"))
+            ## The user has the same variables, and keeps the line that they are typing in the REPL of the agent.
+            enter(user, "outer", "shared + 100")
+            @test shows(user, "outer", r"^142"m)
+            type(app, "agent", "half a li")
+            @test shows(app, "agent", "julia> half a li")
+            @test run_code("6 * 7") == "42\n"
+            @test shows(text -> endswith(text, "42\n\njulia> half a li"), app, "agent")
+            type(app, "agent", "\x03")
+            @test occursin("half a li", String(ask_agent("GET", "/repl/agent").body))
+            ## Code that takes longer than the request goes on, and other code has to wait or go elsewhere.
+            @test occursin("Still running", run_code("while true; sleep(0.05); end"; wait=0.5))
+            @test ask_agent("POST", "/repl/agent", "1").status == 409
+            @test String(ask_agent("POST", "/repl/agent/stop").body) == "Stopped.\n"
+            @test run_code("1 + 1") == "2\n"
+            ## The first code sent to a REPL runs as any other, also after the REPL closed.
+            for k in 1:4
+                @test strip(String(ask_agent("POST", "/repl/new$k", "10 + $k").body)) == "$(10 + k)"
+            end
+            for k in 1:8
+                type(app, "new1", "\x04")
+                k == 1 || sleep(0.01k)
+                @test soon(() -> strip(String(ask_agent("POST", "/repl/new1", "20 + $k").body)) == "$(20 + k)")
+                @test shows(app, "new1", Regex("^$(20 + k)", "m"))
+            end
+            ## While code runs, the window shows what it prints as it comes. Keys and new sizes wait until it ends.
+            steps = @async run_code("for k in 1:4; println(\"step \", k); sleep(0.5); end")
+            @test shows(app, "agent", r"^step 1$"m)
+            type(app, "agent", "later")
+            send(app, Dict("op" => "write", "address" => "terminal/agent/size", "value" => Dict("rows" => 41, "columns" => 110)))
+            @test fetch(steps) == "step 1\nstep 2\nstep 3\nstep 4\n"
+            @test shows(app, "agent", "julia> later")
+            @test all(k -> occursin(Regex("^(later)?step $k\$", "m"), screen(app, "agent")), 1:4)
+            type(app, "agent", "\x03")
+            ## The same holds for the keys that came just before the code, which a new REPL is slow to draw.
+            @test strip(String(ask_agent("POST", "/repl/typing", "1").body)) == "1"
+            type(app, "typing", "sum(x) + ha")
+            @test String(ask_agent("POST", "/repl/typing", "for k in 1:4; println(\"step \", k); sleep(0.2); end").body) == "step 1\nstep 2\nstep 3\nstep 4\n"
+            @test shows(app, "typing", r"^step 1\nstep 2\nstep 3\nstep 4\n\njulia> sum\(x\) \+ ha"m)
+            ## Ctrl+C in the window stops the code.
+            waiting = @async run_code("sleep(1000)")
+            @test shows(app, "agent", "julia> sleep(1000)")
+            sleep(0.5)
+            type(app, "agent", "\x03")
+            @test fetch(waiting) == "Stopped.\n"
+            ## The answer to code that prints much holds the beginning and the end.
+            long = run_code("print(\"first\"); for _ in 1:5000; print(\"x\" ^ 1000); end; print(\"last\")")
+            @test startswith(long, "first") && endswith(long, "last\n") && length(long) < 13_000
+            ## Every workspace that is open in this process has the same REPLs, and they stay when one closes.
+            other(code) = String(HTTP.post("$other_agents/repl/agent"; body=code, request_timeout=45).body)
+            @test other("shared + 1") == "43\n"
+            enter(user, "outer", "close(OTHER_SERVER)")
+            sleep(1)
+            @test run_code("shared + 2") == "44\n"
+            ## No web page and no program without the token can run code.
+            @test ask_agent("POST", "/repl/agent", "1"; headers=["Origin" => "https://example.org"]).status == 403
+            @test HTTP.post(replace(agents, r"/[0-9a-f]+$" => "/wrong/repl/agent"); body="1", status_exception=false, request_timeout=45).status == 403
         end
 
         @testset "computations and C libraries" begin

@@ -105,6 +105,8 @@ const IID_CONTROLLER_COMPLETED = GUID(0x6C4819F3, 0xC9B7, 0x4260, (0x81, 0x27, 0
 const IID_WEB_RESOURCE_REQUESTED = GUID(0xAB00B74C, 0x15F1, 0x4646, (0x80, 0xE8, 0xE7, 0x63, 0x41, 0xD2, 0x5D, 0x71))
 const IID_WEB_MESSAGE_RECEIVED = GUID(0x57213F19, 0x00E6, 0x49FA, (0x8E, 0x07, 0x89, 0x8E, 0xA0, 0x1E, 0xCB, 0xD2))
 
+const IID_DEVTOOLS_COMPLETED = GUID(0x5C4889F0, 0x5EF6, 0x4C5A, (0x95, 0x2C, 0xD8, 0xF1, 0xB9, 0x2D, 0x05, 0x74))
+
 """A COM object of this program: its vtable, then the identifier of the one interface it has."""
 struct ComObject
     vtable::Ptr{Ptr{Cvoid}}
@@ -366,11 +368,14 @@ Open the window numbered `window`, with a web view that shows the page of `optio
 has made it.
 """
 function open_native_window(window::Int, options::Options)
-    default = Int32(-2147483648)  # CW_USEDEFAULT
+    # A hidden window lies outside every screen, has no frame (WS_POPUP) and no button in the taskbar (WS_EX_TOOLWINDOW), and
+    # never takes the keyboard (WS_EX_NOACTIVATE, SW_SHOWNOACTIVATE).
+    hidden = options.hidden
+    place = hidden ? Int32(-20000) : Int32(-2147483648)  # CW_USEDEFAULT
     handle = ccall((:CreateWindowExW, "user32"), Ptr{Cvoid},
                    (UInt32, Ptr{UInt16}, Ptr{UInt16}, UInt32, Int32, Int32, Int32, Int32,
                     Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}),
-                   0, CLASS_NAME, wide(options.title), 0x00CF0000, default, default,
+                   hidden ? 0x08000080 : 0x00000000, CLASS_NAME, wide(options.title), hidden ? 0x80000000 : 0x00CF0000, place, place,
                    round(Int32, options.width), round(Int32, options.height), C_NULL, C_NULL, INSTANCE[], C_NULL)
     # Each window has COM objects of its own, so that a callback of WebView2 finds its window.
     native = NativeWindow(handle, C_NULL, options,
@@ -378,7 +383,7 @@ function open_native_window(window::Int, options::Options)
         com_object(IID_WEB_MESSAGE_RECEIVED, @cfunction(received_web_message, HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))),
         com_object(IID_WEB_RESOURCE_REQUESTED, @cfunction(requested_web_resource, HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))))
     WINDOWS[window] = native
-    ccall((:ShowWindow, "user32"), Cint, (Ptr{Cvoid}, Cint), handle, 5)
+    ccall((:ShowWindow, "user32"), Cint, (Ptr{Cvoid}, Cint), handle, hidden ? 4 : 5)
     ENVIRONMENT[] == C_NULL ? start_environment() : create_controller(native)
     return nothing
 end
@@ -392,6 +397,50 @@ function close_native_window(window::Int)
     native = get(WINDOWS, window, nothing)
     native === nothing || ccall((:DestroyWindow, "user32"), Cint, (Ptr{Cvoid},), native.handle)
     return nothing
+end
+
+# The number of the picture that each COM object receives. Only the main thread uses it.
+const SNAPSHOTS = Dict{Ptr{Cvoid},Int}()
+
+# `answer` is the JSON text {"data":"<the PNG file in base64>"}.
+function took_screenshot(handler::Ptr{Cvoid}, result::HRESULT, answer::Ptr{UInt16})::HRESULT
+    trace("took a picture: HRESULT " * string(result))
+    picture = pop!(SNAPSHOTS, handler, 0)
+    parts = result == 0 && answer != C_NULL ? split(from_wide(answer), '"') : SubString{String}[]
+    picture_taken(picture, length(parts) >= 4 ? from_base64(String(parts[4])) : UInt8[])
+    return 0
+end
+
+"""
+    take_native_picture(window::Int, picture::Int, area::Area)
+
+Ask WebView2 for a picture of the part `area` of the page in the window numbered `window`, through the tools of Edge
+for developers, which `took_screenshot` receives.
+"""
+function take_native_picture(window::Int, picture::Int, area::Area)
+    controller = WINDOWS[window].controller
+    ## The window opened a moment ago, and WebView2 has not made its web view yet.
+    controller == C_NULL && return picture_taken(picture, UInt8[])
+    webview = Ref{Ptr{Cvoid}}(C_NULL)
+    ccall(method(controller, 25), HRESULT, (Ptr{Cvoid}, Ref{Ptr{Cvoid}}), controller, webview)  # get_CoreWebView2
+    handler = com_object(IID_DEVTOOLS_COMPLETED, @cfunction(took_screenshot, HRESULT, (Ptr{Cvoid}, HRESULT, Ptr{UInt16})))
+    SNAPSHOTS[handler] = picture
+    clip = "{\"x\":" * string(area.x) * ",\"y\":" * string(area.y) * ",\"width\":" * string(area.width) * ",\"height\":" * string(area.height) * ",\"scale\":1}"
+    asked = ccall(method(webview[], 36), HRESULT, (Ptr{Cvoid}, Ptr{UInt16}, Ptr{UInt16}, Ptr{Cvoid}),  # CallDevToolsProtocolMethod
+                  webview[], wide("Page.captureScreenshot"), wide("{\"format\":\"png\",\"clip\":" * clip * "}"), handler)
+    ccall(method(webview[], 2), UInt32, (Ptr{Cvoid},), webview[])  # Release
+    trace("asked for a picture: HRESULT " * string(asked))
+    asked == 0 || took_screenshot(handler, asked, Ptr{UInt16}(C_NULL))
+    return nothing
+end
+
+# The bytes that `text` holds in base64.
+function from_base64(text::String)::Vector{UInt8}
+    bytes = Vector{UInt8}(undef, 3 * (ncodeunits(text) ÷ 4) + 3)
+    count = Ref(UInt32(length(bytes)))
+    decoded = ccall((:CryptStringToBinaryA, "crypt32"), Cint, (Ptr{UInt8}, UInt32, UInt32, Ptr{UInt8}, Ref{UInt32}, Ptr{UInt32}, Ptr{UInt32}),
+                    text, ncodeunits(text), 1, bytes, count, C_NULL, C_NULL)
+    return decoded == 0 ? UInt8[] : resize!(bytes, Int(count[]))
 end
 
 """

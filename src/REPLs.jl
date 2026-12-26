@@ -36,6 +36,7 @@
 # calls `yield`.
 # TODO: Ctrl+C does not stop a command of the package mode, which Julia runs in the frontend.
 # TODO: a program that an input leaves running, as with `run(command; wait=false)`, gets no keys.
+# TODO: the code of an agent gets no keys, so `readline` in it waits until someone stops the code.
 
 import HTTP
 import REPL
@@ -46,6 +47,9 @@ import DataBrowserCore: request
 
 # The output that the desktop app keeps for a REPL; beyond it, the oldest half goes.
 const REPL_LIMIT = 64 << 20
+
+# How many bytes of what the code of an agent prints stay, at the beginning and at the end.
+const PRINTED_KEPT = 1 << 20
 
 """
     Relay
@@ -59,6 +63,8 @@ number of the relay's process and `path` that of its terminal on macOS and Linux
 holds the programs that have it, and `interrupt` stops the evaluation after Ctrl+C.
 `interrupting` is true while a Ctrl+C waits to do so. For the
 REPL of the terminal where Julia started, `output` is a pipe with what C libraries print.
+While an agent runs code (`AgentInterface.jl`), `printed` also takes what the code prints, and
+`typed` holds the keys that the user types meanwhile, which the frontend gets once the code ends.
 """
 mutable struct Relay
     const id::String
@@ -80,11 +86,13 @@ mutable struct Relay
     process::Int
     path::String
     output::Union{Nothing,Base.OS_HANDLE}
+    printed::Union{Nothing,Vector{UInt8}}
+    typed::Union{Nothing,Vector{UInt8}}
 end
 function Relay(id::String, size::Tuple{Int,Int})
     keys = Base.link_pipe!(Pipe(); reader_supports_async=true, writer_supports_async=true)
     return Relay(id, new_token(), keys, Base.BufferStream(), ReentrantLock(), Base.Event(), Base.Event(true), Base.Event(),
-        Base.Process[], nothing, nothing, () -> nothing, Threads.Atomic{Bool}(false), nothing, size, false, 0, "", nothing)
+        Base.Process[], nothing, nothing, () -> nothing, Threads.Atomic{Bool}(false), nothing, size, false, 0, "", nothing, nothing, nothing)
 end
 
 # Send the relay a message: the letter `kind`, then `bytes`. The messages arrive in the order in which
@@ -166,11 +174,25 @@ struct RelayStream <: IO
     relay::Relay
 end
 function Base.unsafe_write(stream::RelayStream, bytes::Ptr{UInt8}, count::UInt)
-    count == 0 || tell(stream.relay, 'o', unsafe_wrap(Vector{UInt8}, bytes, count))
+    count == 0 || show_printed(stream.relay, unsafe_wrap(Vector{UInt8}, bytes, count))
     stop_if_interrupted(stream.relay)
     return Int(count)
 end
-Base.write(stream::RelayStream, byte::UInt8) = (tell(stream.relay, 'o', [byte]); stop_if_interrupted(stream.relay); 1)
+Base.write(stream::RelayStream, byte::UInt8) = (show_printed(stream.relay, [byte]); stop_if_interrupted(stream.relay); 1)
+function show_printed(relay::Relay, bytes::Vector{UInt8})
+    keep_printed(relay, bytes)
+    return tell(relay, 'o', bytes)
+end
+# Add `bytes` to what the code of an agent printed, if such code runs. The middle of a long text goes, so that code
+# which prints without end does not fill the memory.
+function keep_printed(relay::Relay, bytes)
+    @lock relay.lock begin
+        printed = @something relay.printed return
+        append!(printed, bytes)
+        length(printed) > 4PRINTED_KEPT && deleteat!(printed, PRINTED_KEPT+1:length(printed)-PRINTED_KEPT)
+    end
+    return
+end
 Base.isopen(stream::RelayStream) = stream.relay.socket !== nothing
 Base.iswritable(stream::RelayStream) = isopen(stream)
 Base.isreadable(stream::RelayStream) = isreadable(stream.relay.keys.out)
@@ -227,7 +249,7 @@ function join_relay(socket)
             isempty(message) && continue
             kind, bytes = Char(message[1]), message[2:end]
             if kind == 'k'
-                write(relay.keys.in, bytes)
+                @lock relay.lock relay.typed === nothing ? write(relay.keys.in, bytes) : append!(relay.typed, bytes)
             elseif kind == 'c'
                 relay.interrupt()
             elseif kind == 'p'
@@ -259,9 +281,16 @@ function start_relay!(app, relay::Relay, name::String, arguments::Dict{String,An
     program = desktop_command()
     environment = Dict{String,String}("DATABROWSER_REPL" => relay_address(relay))
     foreach(((key, value),) -> environment[String(key)] = value, variables)
+    arguments = merge(Dict{String,Any}("command" => program.exec[1], "args" => [program.exec[2:end]; "--repl"], "env" => environment,
+        "limit" => REPL_LIMIT), arguments)
     try
-        request(app, "terminal/$(relay.id)", name, merge(Dict{String,Any}("command" => program.exec[1], "args" => [program.exec[2:end]; "--repl"],
-            "env" => environment, "limit" => REPL_LIMIT), arguments))
+        ## The process of the REPL that had this terminal before ends a moment after its connection. Until then the
+        ## desktop app leaves the terminal as it is, and gives the settings of that process instead of these.
+        stop = time() + 10
+        while request(app, "terminal/$(relay.id)", name, arguments)["env"]["DATABROWSER_REPL"] != environment["DATABROWSER_REPL"]
+            time() < stop || error("a program of the last REPL `$(relay.id)` still uses its terminal")
+            sleep(0.02)
+        end
         timer = Timer(_ -> notify(relay.connected), 60)
         wait(relay.connected)
         close(timer)
@@ -300,8 +329,9 @@ end
 # that nothing shows, before it draws.
 function redraw_prompt(repl::REPL.LineEditREPL, relay::Relay)
     state = repl.mistate
-    (state === nothing || !relay.raw) && return
+    state === nothing && return
     @lock state.line_modify_lock begin
+        relay.raw || return
         mode = REPL.LineEdit.state(state)
         mode isa Union{REPL.LineEdit.PromptState,REPL.LineEdit.PrefixSearchState} || return
         REPL.LineEdit.refresh_multi_line(REPL.LineEdit.TerminalBuffer(IOBuffer()), REPL.LineEdit.terminal(mode), mode)
@@ -351,6 +381,8 @@ relay_of(::Any) = nothing
 # that it cannot take them from the prompt.
 function relay_of_program()::Union{Nothing,Relay}
     relay = @something EVALUATING[] shared_relay() return nothing
+    ## The agent needs what a program prints, so the program prints as the code does.
+    relay.printed === nothing || return nothing
     return relay.socket !== nothing && relay.evaluating === current_task() ? relay : nothing
 end
 
@@ -484,15 +516,13 @@ end
 # value in the REPL that runs the input. For other code it throws a `MethodError`, after which Julia
 # tries the next display of its list, such as the terminal where Julia started.
 struct REPLsDisplay <: AbstractDisplay end
-function Base.display(d::REPLsDisplay, x)
-    EVALUATING[] === nothing && throw(MethodError(display, (d, x)))
-    display(REPL.REPLDisplay(EVALUATING[].repl), x)
-    return stop_if_interrupted(EVALUATING[])
-end
+Base.display(d::REPLsDisplay, x) = display(d, MIME("text/plain"), x)
 function Base.display(d::REPLsDisplay, mime::MIME"text/plain", x)
-    EVALUATING[] === nothing && throw(MethodError(display, (d, mime, x)))
-    display(REPL.REPLDisplay(EVALUATING[].repl), mime, x)
-    return stop_if_interrupted(EVALUATING[])
+    relay = EVALUATING[]
+    relay === nothing && throw(MethodError(display, (d, mime, x)))
+    display(REPL.REPLDisplay(relay.repl), mime, x)
+    relay.printed === nothing || keep_printed(relay, codeunits(shown(x) * "\n"))
+    return stop_if_interrupted(relay)
 end
 
 # What a REPL of the host shows the value of an input with: Julia's list of displays. A REPL without
@@ -501,37 +531,64 @@ struct ListedDisplays <: AbstractDisplay end
 Base.display(::ListedDisplays, x) = display(x)
 
 # One REPL of the host: the frontend, which reads the keys and draws the prompt, the backend, which
-# evaluates, and the relay. `ended` is notified once the REPL and its relay ended.
+# evaluates, and the relay. `ended` is notified once the REPL and its relay ended, and
+# `evaluation` is the last code that an agent ran in it (`AgentInterface.jl`).
 struct HostREPL
     frontend::REPL.LineEditREPL
     backend::REPL.REPLBackend
     relay::Relay
     ended::Base.Event
+    evaluation::Ref{Any}
 end
 
-# The REPLs of one server, by their id, and the folder where the desktop app saves their screens.
-# The lock guards the REPLs of every server.
+# The REPLs that run, by their id. All servers of this process share them, as they share the desktop app with its
+# terminals: every REPL evaluates in the same `Main`, which holds the variables of each open workspace.
+const HOST_REPLS = Dict{String,HostREPL}()
+const REPLS_LOCK = ReentrantLock()
+# Held while a REPL starts or its terminal ends, so that two servers do not start the same one.
+const STARTING = ReentrantLock()
+
+"""
+    REPLs(outputs)
+
+What a server offers at `repl/<REPL id>`: the REPLs of the host. `outputs` is the folder where the desktop app saves
+the screens of those that this server starts.
+"""
 struct REPLs
-    repls::Dict{String,HostREPL}
     outputs::String
 end
-REPLs(outputs::String) = REPLs(Dict{String,HostREPL}(), outputs)
-const REPLS_LOCK = ReentrantLock()
+
+# The REPL `id`, started with `rows` and `columns` if it does not run.
+function running!(repls::REPLs, id::String, rows::Int, columns::Int)::HostREPL
+    return @lock STARTING begin
+        repl = @lock REPLS_LOCK get(HOST_REPLS, id, nothing)
+        if repl !== nothing && ending(repl)
+            wait(repl.ended)
+            repl = nothing
+        end
+        repl === nothing ? start!(repls, id, rows, columns) : repl
+    end
+end
+# Whether `repl` stopped evaluating, as after Ctrl+D. Its terminal ends a little later.
+ending(repl::HostREPL) = repl.relay.evaluating !== nothing && istaskdone(repl.relay.evaluating)
 
 function request(repls::REPLs, address::AbstractString, name::AbstractString, arguments)
     id = String(split(address, '/')[2])
-    repl = @lock REPLS_LOCK get(repls.repls, id, nothing)
     if name == "repl.start"
-        repl === nothing && start!(repls, id, Int(get(arguments, "rows", 24)), Int(get(arguments, "columns", 80)))
+        running!(repls, id, Int(get(arguments, "rows", 24)), Int(get(arguments, "columns", 80)))
     elseif name == "repl.stop"
         ## The REPL ends when its keys end, then the desktop app forgets its terminal.
         app = DESKTOP_APP[]
+        repl = @lock REPLS_LOCK get(HOST_REPLS, id, nothing)
         errormonitor(@async Base.disable_sigint(() -> begin
             repl === nothing || (close(repl.relay.keys.in); wait(repl.ended))
-            app === nothing || try
-                request(app, "terminal/$id", "terminal.stop", Dict{String,Any}())
-            catch
-                ## The desktop app never held it, or ended.
+            @lock STARTING begin
+                ## A REPL with this id that started meanwhile keeps its terminal.
+                app === nothing || haskey(HOST_REPLS, id) || try
+                    request(app, "terminal/$id", "terminal.stop", Dict{String,Any}())
+                catch
+                    ## The desktop app never held it, or ended.
+                end
             end
         end))
     else
@@ -565,7 +622,7 @@ end
 
 # Start the REPL `id` in a terminal of the desktop app, with `rows` and `columns`. A REPL with the id of
 # one from an earlier session prints below its old screen, which the desktop app saved.
-function start!(repls::REPLs, id::String, rows::Int, columns::Int)
+function start!(repls::REPLs, id::String, rows::Int, columns::Int)::HostREPL
     app = @something DESKTOP_APP[] error("A REPL of the host needs the desktop app DataBrowserLive")
     relay = Relay(id, (rows, columns))
     start_relay!(app, relay, "terminal.start", Dict{String,Any}("rows" => rows, "columns" => columns, "outputs" => repls.outputs))
@@ -575,9 +632,9 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
     REPLsDisplay() in Base.Multimedia.displays || pushdisplay(REPLsDisplay())
     route_streams!()
     backend = REPL.REPLBackend()
-    repl = HostREPL(frontend, backend, relay, Base.Event())
+    repl = HostREPL(frontend, backend, relay, Base.Event(), Ref{Any}(nothing))
     relay.interrupt = () -> (interrupt_programs(relay); interrupt!(relay, backend))
-    @lock REPLS_LOCK repls.repls[id] = repl
+    @lock REPLS_LOCK HOST_REPLS[id] = repl
 
     ## The backend evaluates on a thread of its own, so that the interactive thread keeps answering
     ## the clients. Its loop is the one of `REPL.start_repl_backend`.
@@ -594,7 +651,9 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
             end
             show_value == -1 && break
             Logging.with_logger(logger) do
-                if show_value == 2
+                if asked isa Evaluation
+                    evaluate!(repl, asked)
+                elseif show_value == 2
                     ## A function that the frontend asks for, such as the one that shows a value.
                     backend.in_eval = true
                     answer = try
@@ -629,12 +688,13 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
             put!(backend.repl_channel, (nothing, -1))
         end
         wait(evaluating)
-        @lock REPLS_LOCK delete!(repls.repls, id)
+        @lock REPLS_LOCK cancel(repl.evaluation[])
         unfollow()
         end_relay(relay)
+        @lock REPLS_LOCK delete!(HOST_REPLS, id)
         notify(repl.ended)
     end))
-    return nothing
+    return repl
 end
 
 # End `relay` once its terminal has all that the REPL printed.
@@ -648,5 +708,5 @@ function end_relay(relay::Relay)
     return nothing
 end
 
-# Stop every REPL, as the server closes.
-Base.close(repls::REPLs) = foreach(id -> request(repls, "repl/$id", "repl.stop", Dict()), collect(keys(repls.repls)))
+# Stop every REPL, as the last server closes.
+stop_repls() = foreach(id -> request(REPLs(""), "repl/$id", "repl.stop", Dict()), @lock REPLS_LOCK collect(keys(HOST_REPLS)))

@@ -1,0 +1,9 @@
+[Wire]
+order = ["device"]
+
+    [Wire.clients.DataBrowserLive.layout]
+    id = "w-device"
+    view = "device"
+
+    [Wire.views.device.view]
+    type = "Main.CrossSection"

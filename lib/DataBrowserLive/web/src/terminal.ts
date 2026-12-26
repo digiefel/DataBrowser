@@ -301,7 +301,7 @@ export default renderer('terminal', async (el, rt, view) => {
     if (address === 'terminal/main') return void (status.textContent = 'No main REPL')
     const started = repl
       ? rt.request(view.id, 'repl.start', fit())
-      : rt.request(address, name, { command: '', args: [], folder: window.databrowserFolder ?? '', outputs: window.databrowserTerminalOutputs ?? '', env: {}, limit: LIMIT, ...fit() })
+      : rt.request(address, name, { command: '', args: [], folder: window.databrowserFolder ?? '', outputs: window.databrowserTerminalOutputs ?? '', env: { DATABROWSER_URL: window.databrowser!.replace(/^ws/, 'http') }, limit: LIMIT, ...fit() })
     await started.catch(error => (status.textContent = error.message))
   }
   again.addEventListener('click', () => void start('terminal.start'))

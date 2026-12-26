@@ -1,0 +1,24 @@
+[Empty]
+order = ["sketch"]
+
+    [Empty.clients.DataBrowserLive.layout]
+    id = "w-sketch-2"
+    view = "sketch"
+
+    [Empty.views.sketch.state]
+    document = "{\"shapes\":[{\"at\":\"height - top\",\"depth\":\"top\",\"h\":\"depth\",\"id\":\"r1\",\"op\":\"extrude\",\"plane\":\"xy\",\"type\":\"rect\",\"w\":\"width\",\"x\":0,\"y\":0},{\"depth\":\"height - top\",\"group\":\"legs\",\"h\":\"leg\",\"id\":\"r2\",\"op\":\"extrude\",\"plane\":\"xy\",\"type\":\"rect\",\"w\":\"leg\",\"x\":\"inset\",\"y\":\"inset\"},{\"depth\":\"height - top\",\"group\":\"legs\",\"h\":\"leg\",\"id\":\"r3\",\"op\":\"extrude\",\"plane\":\"xy\",\"type\":\"rect\",\"w\":\"leg\",\"x\":\"width - inset - leg\",\"y\":\"inset\"},{\"depth\":\"height - top\",\"group\":\"legs\",\"h\":\"leg\",\"id\":\"r4\",\"op\":\"extrude\",\"plane\":\"xy\",\"type\":\"rect\",\"w\":\"leg\",\"x\":\"width - inset - leg\",\"y\":\"depth - inset - leg\"},{\"depth\":\"height - top\",\"group\":\"legs\",\"h\":\"leg\",\"id\":\"r5\",\"op\":\"extrude\",\"plane\":\"xy\",\"type\":\"rect\",\"w\":\"leg\",\"x\":\"inset\",\"y\":\"depth - inset - leg\"},{\"angle\":360,\"at\":\"depth/2\",\"axis\":\"v\",\"closed\":true,\"id\":\"l1\",\"op\":\"revolve\",\"pivot\":\"width*0.75\",\"plane\":\"xz\",\"pts\":[[\"vase*0.6\",0],[\"vase\",8],[\"vase*0.35\",20],[\"vase*0.6\",28],[0,28]],\"type\":\"line\",\"x\":\"width*0.75\",\"y\":\"height\"},{\"angle\":270,\"at\":\"depth/2\",\"axis\":\"v\",\"closed\":true,\"id\":\"l2\",\"op\":\"revolve\",\"pivot\":\"width*0.3\",\"plane\":\"xz\",\"pts\":[[8,0],[17,9],[15,9],[7,2],[0,2]],\"type\":\"line\",\"x\":\"width*0.3\",\"y\":\"height\"},{\"from\":\"r2\",\"id\":\"d1\",\"plane\":\"xy\",\"to\":\"r3\",\"type\":\"dim\"},{\"id\":\"t1\",\"plane\":\"xy\",\"text\":\"Table {width} × {depth} × {height} cm. Change width under ƒx.\",\"type\":\"text\",\"x\":0,\"y\":-18},{\"id\":\"t2\",\"plane\":\"xy\",\"text\":\"Wood: {(r1.volume + 4*r2.volume)/1000} litres\",\"type\":\"text\",\"x\":0,\"y\":-30}],\"unit\":\"cm\"}"
+
+        [Empty.views.sketch.state.parameters]
+        depth = "70"
+        height = "75"
+        inset = "5"
+        leg = "6"
+        top = "4"
+        vase = "11"
+        width = "120"
+
+    [Empty.views.sketch.view]
+    document = "{\"unit\":\"mm\",\"shapes\":[]}"
+    type = "Main.SketchView"
+
+        [Empty.views.sketch.view.parameters]
