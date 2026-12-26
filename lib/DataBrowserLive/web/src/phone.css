@@ -271,7 +271,8 @@
   height: 16px;
 }
 
-.phone .plot > button {
+.phone .plot > button,
+.phone .code > button {
   min-height: 32px;
   padding: 0 12px;
   font-size: 14px;
