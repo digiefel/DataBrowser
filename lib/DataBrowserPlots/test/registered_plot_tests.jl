@@ -20,6 +20,8 @@ end
 DataBrowserAPI.sources(project::PlotTestProject) = [project.source]
 DataBrowserAPI.project_name(::PlotTestProject) = "registered plot"
 DataBrowserAPI.config(::PlotTestProject) = DataBrowserAPI.ProjectConfig(save=false)
+const PLOT_TEST_FOLDER = mktempdir()
+DataBrowserAPI.project_folder(::PlotTestProject) = PLOT_TEST_FOLDER
 struct PlotTestSource <: DataBrowserAPI.AbstractDataSource
     traces::Vector{PlotTestTrace}
 end
@@ -83,6 +85,32 @@ end
         ## The plot editor lists the metadata and the fields of the data of the first item.
         columns = Grafico.sample_columns(workspace[["a"]])
         @test columns.device == ["D1"] && columns[Symbol("data.y")] == [1.0, 2.0]
+    finally
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "the code of a plot view is the code of the plot that it draws" setup=[RegisteredPlotTests] begin
+    using DataBrowserCore: visualize!, write!
+    workspace = open_workspace(PlotTestProject(PlotTestSource([PlotTestTrace("a", "D1", [1.0, 2.0])])))
+    code(view) = [text for text in read(workspace, "view/$view/code").table.text]
+    try
+        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        ## The two functions of the plot are in one statement, which shows once. Without items, no plot is chosen.
+        visualize!(workspace, MakieView(; items=["item/a"]); id="makie")
+        @test startswith(only(code("makie")), "DataBrowserPlots.item_plots(") && occursin("foreach(d -> lines!(axis, d.y), data)", only(code("makie")))
+        write!(workspace, "view/makie/input/items", String[])
+        @test isempty(code("makie"))
+        ## A plot of a script is in no file, so its code is the plot printed as code.
+        plot = @plot mapping(1:3, [2.0, 4.0, 6.0]) begin
+            visual(Lines)
+        end
+        visualize!(workspace, GraficoView(; plot); id="grafico")
+        @test repr(Grafico.evaluate_code(only(code("grafico")))) == repr(plot)
+        text = "# My plot\n" * repr(plot)
+        write!(workspace, "file/plots/mine.jl", text)
+        write!(workspace, "view/grafico/state/file", "plots/mine.jl")
+        @test code("grafico") == [text]
     finally
         close_workspace!(workspace)
     end

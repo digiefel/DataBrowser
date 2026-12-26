@@ -5,6 +5,8 @@ using Dates: now
 import Dates
 using SHA: sha1
 import Revise
+import CodeTracking
+using Base: JuliaSyntax
 import InteractiveUtils
 import Tables
 import FileWatching, JSON, LMDB, StructUtils, TOML
@@ -67,7 +69,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, FollowedAddress, FollowedItem, FollowedValue, FixedItems, kind, client_states, output,
+import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, FollowedAddress, FollowedItem, FollowedValue, FixedItems, kind, client_states, output, code,
     escape_word, unescape_word
 
 
@@ -476,6 +478,8 @@ mutable struct Views
     ## Under `lock`: for each view, the error that its `output` threw last, with the values that it
     ## read with, as `OutputOf` writes them; see `view_output`.
     const thrown::Dict{String,Pair{String,Any}}
+    ## Under `lock`: for each view whose code was read, the addresses of the files that are that code; see `view_code`.
+    const code_files::Dict{String,Vector{String}}
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int
@@ -1055,6 +1059,7 @@ include("Workspace/Files.jl")
 include("Workspace/Lists.jl")
 include("Workspace/Orders.jl")
 include("Workspace/Tree.jl")
+include("Workspace/Code.jl")
 include("Workspace/Commands.jl")
 
 end

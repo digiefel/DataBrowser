@@ -141,6 +141,7 @@ DataBrowserAPI.AbstractDataView
 DataBrowserAPI.kind
 DataBrowserAPI.output
 DataBrowserAPI.client_states
+DataBrowserAPI.code
 DataBrowserAPI.ViewInput
 DataBrowserAPI.SelectionOutput
 DataBrowserAPI.ViewOutput
