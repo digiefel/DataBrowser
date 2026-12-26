@@ -132,12 +132,25 @@ Compare timings of the same machine, Julia version, thread count and workload.
 
 The page of every run is at https://digiefel.github.io/DataBrowser/: the workflow builds it with
 `bench/timeline.jl` after each benchmark. Locally, each run of the engine benchmark builds
-`bench/results/timeline.html`; `julia bench/timeline.jl` builds it alone, in about 5 s. The page
-lists the commits of all branches with their runs. It compares each measurement of one run, the
-*head*, with another run, the *base*, next to a chart of its last 20 runs. At first the head is the
-newest run and the base the run before it: click a run to make it the base, and click it again to
-make it the head. A change is marked as worse or better only when it is larger than three times the
-usual spread of those runs. The page also shows the timeline of the head run, if it has one.
+`bench/results/timeline.html`; `julia bench/timeline.jl` builds it alone, in about 20 s. The page explains
+the generated projects, shows each measurement on each machine and over time, and lists the pull requests
+and commits that changed it.
+
+GitHub gives each run one of several processors, and the slowest takes up to 1.6 times as long as the
+fastest. So the page estimates the speed of each processor from consecutive runs of nearly the same
+code, and divides it out before it compares runs of different processors. It also estimates how much a
+measurement varies by chance, and reports a change only when it is much larger than that and a second
+run confirms it. The comments in `bench/timeline.html` explain the calculation.
+
+`status.txt` also holds the machine of the run, with its processor, cores and memory, and the versions
+of the packages. To add runs on another computer to the page, attach their `status.txt` to the commit
+that they measured, under `refs/notes/submissions`. A note there can hold several runs, one after the other:
+
+```sh
+git fetch origin 'refs/notes/*:refs/notes/*'
+git notes --ref=submissions append --file=bench/status.txt <commit>
+git push origin refs/notes/submissions
+```
 
 The engine workload uses prepared type-API values: 200 items × 10,000 rows × four Float64 columns.
 Throughput uses logical uncompressed payload bytes. `reopen_ms` is the time to open the workspace
