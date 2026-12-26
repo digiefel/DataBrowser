@@ -84,9 +84,9 @@ value is a later version of that value, and a result with another id is a new va
 always an item: plain data, such as a table, is only ever the data of an item.
 
 When a method takes the result too, the workspace calls it again on the result, until the result is `isequal`
-to the value that the call took. If the chain of calls has not
-converged after `MAX_VERSIONS` calls (a constant of DataBrowserCore), it fails. This happens for
-example when each result holds the time of its call.
+to the value that the call took. If the chain of calls has not converged after
+`DataBrowserCore.Workspace.MAX_VERSIONS` calls, it fails. This happens for example when each result
+holds the time of its call.
 
 The metadata of the processed item is `metadata(processed_item)`: copy the metadata of `item` into
 it to keep it.
