@@ -122,8 +122,8 @@ one. The path must be `/` and the token. Besides, the origin must be one of thes
 
 - none, as from a program that is no page, such as Julia;
 - the window of NativeWebViews;
-- a page of a server on this computer, such as the development server of DataBrowserLive;
-- a page that this server gave, whose origin is `host`, the value of the header `Host` of the request.
+- a webpage from a server on this computer, such as the development server of DataBrowserLive;
+- the web client that this server gave, whose origin is `host`, the value of the header `Host` of the request.
 
 A page of any other site that the user visits in a browser is refused.
 """

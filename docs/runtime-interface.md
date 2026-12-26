@@ -28,12 +28,12 @@ the whole address, and `open_browser` hands it to the page of its window.
 
 `open_browser` asks the desktop app DataBrowserLive for a window, and gives its page the address of the
 WebSocket in the variable `window.databrowser`. Besides the token, the host also checks where a
-connection comes from: it accepts one only from the window, from a page that the host itself gave, from a page
+connection comes from: it accepts one only from the window, from the web client that the host itself gave, from a page
 of a server on the same computer, such as the development server of DataBrowserLive, and from a
 program that is no page.
 
-The host gives the page of DataBrowserLive too, over HTTP at `http://127.0.0.1:40123/3f9c…/page/`, which
-`DataBrowser.page_address(server)` returns. A page opened there takes the address of the WebSocket from its own
+The host gives the web client of DataBrowserLive too, over HTTP at `http://127.0.0.1:40123/3f9c…/web/`, which
+`DataBrowser.web_address(server)` returns. The web client opened there takes the address of the WebSocket from its own
 address, and has no terminals, which need the desktop app. The docstring of `serve` says how a phone opens it.
 
 Every value has an *address*, a string such as `views` or `view/metadata/output`, and a

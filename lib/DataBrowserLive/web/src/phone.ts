@@ -1,4 +1,4 @@
-// What the page does differently on a phone. The windows, their commands and their views are those of the
+// What the web client does differently on a phone. The windows, their commands and their views are those of the
 // desktop. The layout of a phone has its own address in the workspace, and it is drawn as pages:
 //
 //     layout                              desktop                 phone
@@ -10,7 +10,7 @@
 //                                         └──────┴──────┘         └──────┘  └──────┘
 //                                         one screen              one page, and the next after a swipe
 //
-// A native app that shows this page in a web view gets the same.
+// A native app that shows the web client in a web view gets the same.
 
 import './phone.css'
 
@@ -37,10 +37,10 @@ export const MENU: Record<string, Record<string, string>> = {
   Arrange: {
     'window.swap-left': 'Move left',
     'window.swap-right': 'Move right',
-    'page.join': 'Put on the page beside it',
-    'page.leave': 'Give a page of its own',
+    'page.join': 'Put on the screen beside it',
+    'page.leave': 'Give a screen of its own',
     'window.split-down': 'Copy below',
-    'window.split-right': 'Copy to a new page',
+    'window.split-right': 'Copy to a new screen',
     'window.undo': 'Undo',
   },
   Workspace: {

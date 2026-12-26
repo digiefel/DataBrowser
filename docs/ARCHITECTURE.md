@@ -1068,9 +1068,9 @@ so a REPL window shows its old screen after Julia starts again. Its *shell*
 manages tiling *windows* (screen panes that each display one view), the *layout* (where the windows
 are, which the workspace saves with the settings of this client), commands, and key bindings, while
 each *renderer* draws one view kind (such as `:tree`, `:makie` or `:table`), or a terminal, which
-the client runs itself. The Julia host also gives this page over HTTP, so a browser shows a workspace
+the client runs itself. The Julia host also gives this web client over HTTP, so a browser shows a workspace
 without the desktop app, and through a private network a phone does too. On a phone, the same windows lie
-on pages that the user swipes through, in a layout of the phone's own. The host gives each plot window a figure, and sends it as the messages of
+on screens that the user swipes through, in a layout of the phone's own. The host gives each plot window a figure, and sends it as the messages of
 WgpuMakie. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly.
 
 | Page | Contents |

@@ -248,17 +248,17 @@ address(server::RuntimeServer)::String =
     "ws://" * HTTP.server_addr(server.http) * "/" * server.token
 
 """
-    page_address(server::RuntimeServer) -> String
+    web_address(server::RuntimeServer) -> String
 
-The address where `server` gives the web client, such as `http://127.0.0.1:4300/<token>/page/`. A browser that opens it
+The address where `server` gives the web client, such as `http://127.0.0.1:4300/<token>/web/`. A browser that opens it
 shows the workspace. On another device, such as a phone, the part `http://127.0.0.1:4300` becomes the address that a
 private network gives the server; [`serve`](@ref) shows how.
 """
-page_address(server::RuntimeServer)::String = replace(address(server), r"^ws" => "http") * "/page/"
+web_address(server::RuntimeServer)::String = replace(address(server), r"^ws" => "http") * "/web/"
 
 Base.show(io::IO, server::RuntimeServer) = print(io, "RuntimeServer(", repr(address(server)), ")")
 Base.show(io::IO, ::MIME"text/plain", server::RuntimeServer) =
-    print(io, "RuntimeServer\n  page: ", page_address(server), "\n  WebSocket: ", address(server))
+    print(io, "RuntimeServer\n  web client: ", web_address(server), "\n  WebSocket: ", address(server))
 
 # The servers that are open. When Julia ends, `close_all` closes them.
 const OPEN_SERVERS = Set{RuntimeServer}()
@@ -288,7 +288,7 @@ program of this computer reaches the port, but only the programs that get the ad
 `address(server)` can use the workspace and its REPLs. A client that connects there, such as the page of DataBrowserLive, lists the views of the
 workspace, follows their values and writes to them. `close` on the returned server ends every
 connection. `serve` opens no window: `open_browser` does. The server also gives the web client at
-[`page_address`](@ref), for a browser on this computer or on a phone.
+[`web_address`](@ref), for a browser on this computer or on a phone.
 
 ```julia
 using DataBrowser, DataBrowserCore
@@ -308,10 +308,10 @@ your phone:
 
 1. Install Tailscale on the computer and on the phone, and sign in to the same account on both.
 2. Open the server at a port of your own, here 4300: `server = DataBrowser.serve(workspace; port=4300)`. The REPL then
-   shows the address of the page, `http://127.0.0.1:4300/<token>/page/`.
+   shows the address of the web client, `http://127.0.0.1:4300/<token>/web/`.
 3. In a shell of the computer, run `tailscale serve --bg 4300`. It prints an address such as
    `https://desk.tail1234.ts.net`, which only your devices reach, and it stays after a restart.
-4. On the phone, open `https://desk.tail1234.ts.net/<token>/page/`. In Safari, *Share* and then *Add to Home Screen* gives
+4. On the phone, open `https://desk.tail1234.ts.net/<token>/web/`. In Safari, *Share* and then *Add to Home Screen* gives
    it an icon and the whole screen.
 
 Whoever has this address and a device in your network can run code on the computer, as in any REPL, so keep
@@ -326,11 +326,11 @@ function serve(workspace; port::Integer=0)::RuntimeServer
     repls = REPLs(terminal_outputs(workspace))
     token = port == 0 ? new_token() : kept_token()
     plain = HTTP.streamhandler() do request
-        file = request.method == "GET" ? page_file(workspace, token, request.target) : nothing
-        return file === nothing ? serve_agent(workspace, repls, token, request) : serve_page(workspace, file)
+        file = request.method == "GET" ? web_file(workspace, token, request.target) : nothing
+        return file === nothing ? serve_agent(workspace, repls, token, request) : serve_file(workspace, file)
     end
     http = HTTP.listen!("127.0.0.1", port) do stream
-        ## A client opens a WebSocket. An agent and the page of a browser send plain HTTP. Any other request gets
+        ## A client opens a WebSocket. An agent and a browser send plain HTTP. Any other request gets
         ## the refusal of the agents.
         asked = stream.message
         (HTTP.WebSockets.isupgrade(asked) && allowed(asked.target, HTTP.header(asked, "Origin", ""), token, HTTP.header(asked, "Host", ""))) || return plain(stream)

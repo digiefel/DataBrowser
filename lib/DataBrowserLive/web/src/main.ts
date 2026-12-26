@@ -44,8 +44,8 @@ type Step = { before: Layout | undefined; after: Layout | undefined; focused: [s
 // The window of the desktop app DataBrowserLive gives its page two addresses: the Julia host's, for
 // the workspace, and the desktop app's own, for the terminals. It also gives the folder of the
 // workspace, where terminals start, and the folder where terminals keep their output. In a browser, such
-// as that of a phone, the page has none of these: the Julia host itself gave the page, at `<address>/page/`,
-// so the page knows the address of the host, and it has no terminals.
+// as that of a phone, the web client has none of these: the Julia host itself gave it, at `<address>/web/`,
+// so it knows the address of the host, and it has no terminals.
 declare global {
   interface Window {
     databrowser?: string
@@ -597,7 +597,7 @@ class DBTiling extends HTMLElement {
         return all[index + 1] ?? all[index - 1]
       }
       commands.set('page.join', {
-        title: 'Put on the page beside it',
+        title: 'Put on the screen beside it',
         run: () =>
           change((root, leaf) => {
             const page = joined(root, leaf)
@@ -608,7 +608,7 @@ class DBTiling extends HTMLElement {
           }),
       })
       commands.set('page.leave', {
-        title: 'Give a page of its own',
+        title: 'Give a screen of its own',
         run: () =>
           change((root, leaf) => {
             const neighbor = leaves(pageOf(root, leaf)).find(other => other !== leaf)
