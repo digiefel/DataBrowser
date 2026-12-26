@@ -51,6 +51,7 @@ function prepare!(core::At{Core}, figure::At{Figure}, width::Int, height::Int, p
     end
     measure_dashes!(core)
     choose_points!(core)
+    write_pixels!(core)
     ## A scene outside of the picture keeps its changes until it comes into view, such as an item of a list that scrolls.
     for i in figure.order
         is_shown(core, figure.scenes[i]) || continue
@@ -280,7 +281,7 @@ end
 function features_of(core::At{Core}, plot::At{Plot})
     kind = KINDS[plot.kind]
     roles = kind.roles
-    features = Features(0)
+    features = has_painter(plot) ? PAINTED : Features(0)
     has_array(plot, roles.clip_planes) && (features |= CUT)
     is_picture = false
     if has_array(plot, roles.color)
@@ -296,13 +297,14 @@ function features_of(core::At{Core}, plot::At{Plot})
         value_of(plot, kind, roles.strokewidth) != 0 && (features |= RIM)
         value_of(plot, kind, roles.glowwidth) > 0 && (features |= RIM)
     end
-    kind.pieces == EACH_STRING && return CURVES
+    kind.pieces == EACH_STRING && return CURVES | features & PAINTED
     if value_of(plot, kind, roles.written) > 0
         features = features & ~(PRESENCE | RIM) | WRITTEN
     end
     is_flat = kind.pieces in (EACH_POINT, EACH_SEGMENT)
-    is_flat && plot.opaque && !plot.overdraw && !is_picture && !plot.see_through && (features |= HARD)
-    kind.pieces == EACH_POINT && features & (HARD | RIM | CURVES | CUT) == HARD && value_of(plot, kind, roles.shape) == 1 && (features |= SQUARE)
+    ## A painter can make a pixel see-through.
+    is_flat && plot.opaque && features & PAINTED == 0 && !plot.overdraw && !is_picture && !plot.see_through && (features |= HARD)
+    kind.pieces == EACH_POINT && features & (HARD | RIM | CURVES | CUT) == HARD && value_of(plot, kind, roles.shape) in (1, FAST_PIXEL) && (features |= SQUARE)
     plot.see_through && (features |= SEE_THROUGH)
     if value_of(plot, kind, roles.shading) > 0 && (kind.pieces == ONE_BOX || has_array(plot, roles.normal))
         features |= LIT
@@ -326,11 +328,14 @@ end
 
 # Bring the plot on the graphics card up to date: its shared values, its pipeline, and the group of its buffers.
 function update!(core::At{Core}, plot::At{Plot})
+    has_painter(plot) && send_painter!(core, plot)
     made = 0
     for number in plot.arrays
         number == 0 || (made += core.figure.arrays[number].made)
     end
-    plot.changed || made != plot.drawn_with || return nothing
+    ## An animation can have moved the pieces.
+    plot.changed |= made != plot.drawn_with
+    plot.changed || return nothing
     count_pieces(core, plot) == 0 && return nothing
     kind = KINDS[plot.kind]
     features = features_of(core, plot)
@@ -340,7 +345,8 @@ function update!(core::At{Core}, plot::At{Plot})
         plot.values[first + 1], plot.values[first + 2] = Float32(color.size[1]), Float32(color.size[2])
     end
     send!(core, plot.uniform, plot.values, plot.pipeline == 0)
-    pipeline = pipeline_for!(core, plot, kind, kind.shader, features)
+    is_as_pixels(plot) && (features = pixel_features(core, plot) | DEPTH)
+    pipeline = pipeline_for!(core, plot, kind, is_as_pixels(plot) ? PIXELS_SHADER : kind.shader, features)
     is_new = features & DASHES != 0 && make_room!(core, plot)
     plot.way == ALL_PIECES || (is_new |= make_room!(core, plot, plot.selection))
     if pipeline != plot.pipeline || made != plot.drawn_with || is_new
@@ -366,6 +372,7 @@ function resources!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, features::
     for added in added_buffers(features)
         added.access == NO_ACCESS || push!(list, buffer_of(core, plot, added.name, which))
     end
+    features & PAINTED != 0 && features & COMPUTES == 0 && push!(list, plot.paint)
     return list
 end
 function buffer_of(core::At{Core}, plot::At{Plot}, name::BufferName, which::Int)
@@ -373,15 +380,19 @@ function buffer_of(core::At{Core}, plot::At{Plot}, name::BufferName, which::Int)
     name == LIST_BUFFER && return which == 1 ? plot.selection.lists[1] : plot.selection.lists[2]
     name == FARTHEST_BUFFER && return core.farthest
     name == BITS_BUFFER && return plot.selection.bits
+    ## The buffer `blocks` of a line has the pixels of markers.
     return plot.selection.blocks
 end
 
 # The pipeline for a plot with these features and arrays. The first plot that needs it makes it.
 function pipeline_for!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, body::Constants{<:ShaderPart}, features::Features)
     computes = features & COMPUTES != 0
+    ## A computation needs only the places of the pieces, and not their colors.
+    computes && (features &= ~PAINTED)
     ## A graphics card draws every hidden layer of a plot whose colors join those behind them. If they replace those, it can skip them.
     covers = !computes && hides(core, plot)
     key = mixed(mixed(plot.kind % UInt64, UInt64(features)), UInt64(plot.overdraw) | UInt64(covers) << 1)
+    features & PAINTED != 0 && (key = mixed(key, plot.painter.key))
     sources = empty!(core.sources)
     bindings = empty!(core.bindings)
     push!(bindings, Binding(READS_UNIFORM, computes ? COMPUTING : VERTEX | FRAGMENT))
@@ -395,11 +406,12 @@ function pipeline_for!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, body::C
     for added in added_buffers(features)
         added.access == NO_ACCESS || push!(bindings, Binding(added.access, added.stages))
     end
+    features & PAINTED != 0 && push!(bindings, Binding(READS_UNIFORM, FRAGMENT))
     known = find(core.pipelines, key)
     known == 0 || return known % UInt32
     id = new_id!(core)
     put!(core.pipelines, key, Int(id))
-    shader_text!(empty!(core.shader), kind, body, sources, features, covers)
+    shader_text!(empty!(core.shader), kind, body, sources, features, covers, plot.painter.text)
     if computes
         compute_pipeline!(core.commands, id, core.shader, bindings)
     else
@@ -563,13 +575,16 @@ function draw!(core::At{Core}, group::Group, scene::At{Scene}, area::Rectangle, 
         is_in(group, scene, plot) && is_in(pass, core, plot) && is_drawn(core, scene, plot) || continue
         kind = KINDS[plot.kind]
         pieces = count_pieces(core, plot)
-        if plot.way != ALL_PIECES && pass != NUMBERS_PASS
+        if is_as_pixels(plot)
+            draw_pixels!(core, plot, kind, pass == NUMBERS_PASS ? NUMBERS : Features(0))
+            continue
+        elseif plot.way != ALL_PIECES && pass != NUMBERS_PASS
             draw_selected!(core, plot, kind, pass)
             continue
         end
         pipeline, own_group = plot.pipeline, plot.group
         if pass == NUMBERS_PASS
-            features = features_of(core, plot) & ~(HARD | SEE_THROUGH | LAYERS | LISTED | THINNED) | NUMBERS
+            features = features_of(core, plot) & ~(HARD | SEE_THROUGH | LISTED | THINNED | PAINTED) | NUMBERS
             pipeline = pipeline_for!(core, plot, kind, kind.shader, features)
             if plot.way != ALL_PIECES
                 own_group = plot.selection.rest[2]
@@ -589,6 +604,14 @@ function draw!(core::At{Core}, group::Group, scene::At{Scene}, area::Rectangle, 
     end
     return nothing
 end
+# Draw the markers that `pixels.wgsl` wrote into the pixels, and those that are too large for it. `NUMBERS` as `what` draws their numbers.
+function draw_pixels!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, what::Features)
+    list, selection = core.commands, plot.selection
+    draw!(list, pipeline_for!(core, plot, kind, PIXELS_SHADER, pixel_features(core, plot) | DEPTH | what), plot.group, 4)
+    plot.way == SMALL_AS_PIXELS && draw_indirect!(list, pipeline_for!(core, plot, kind, kind.shader, features_of(core, plot) | LISTED | what), selection.rest[1], selection.draws, 0)
+    return nothing
+end
+
 # Draw the pieces of a large plot that are in one of its two lists: those that were visible in the last picture, or those that are missing.
 function draw_selected!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, pass::Pass)
     selection = plot.selection
