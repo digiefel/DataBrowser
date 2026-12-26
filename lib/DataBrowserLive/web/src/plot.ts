@@ -106,7 +106,11 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
   editor.className = 'editor'
   editor.hidden = true
   // The editor takes each key that its window gets, such as Ctrl+Z, which takes back an edit there.
-  editor.addEventListener('keydown', event => event.stopPropagation())
+  editor.addEventListener('keydown', event => {
+    event.stopPropagation()
+    // In a text field of the editor, this selects its text. The browser would also select the text of the page.
+    if ((event.ctrlKey || event.metaKey) && event.key === 'a') event.preventDefault()
+  })
   const figures = document.createElement('div')
   figures.append(figure, editor)
   // A spinner in the middle of the figure while the host draws it and its viewer opens.
@@ -127,16 +131,25 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
   }
   let stop: (() => void) | undefined
   let stopEditor: (() => void) | undefined
+  // Why no viewer opened, until the next one opens.
+  let failure = ''
   const show = (reply: Messages, opens: boolean) => {
+    if (opens) failure = ''
     loading.hidden = reply.state !== 'loading' && !opens
     // The message says why there is no figure. A long one is cut off, so the tooltip shows all of it.
-    status.textContent = reply.message || (reply.state === 'drawn' && reply.failures ? `${reply.failures} failed` : '')
-    status.title = reply.message
+    status.textContent = reply.message || failure || (reply.state === 'drawn' && reply.failures ? `${reply.failures} failed` : '')
+    status.title = reply.message || failure
     edit.classList.toggle('on', (editing = reply.editing))
     if (editor.hidden !== editing) return
     editor.hidden = !editing
-    if (editing) stopEditor = follow(editor, rt, `${output}/editor`, window)
+    if (editing) stopEditor = follow(editor, rt, `${output}/editor`, window, () => {}, fail)
     else stopEditor?.()
+  }
+
+  // The web view of the desktop app on Linux, WebKitGTK, has no WebGPU, so no viewer opens there.
+  const fail = (error: Error) => {
+    loading.hidden = true
+    status.textContent = status.title = failure = error.message
   }
 
   // The window has its size, or closed. A window hidden by a zoomed one has no size.
@@ -145,15 +158,16 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
       observer.disconnect()
       stopEditor?.()
       stop?.()
-    } else if (figure.clientWidth && figure.clientHeight) stop ??= follow(figure, rt, output, window, show)
+    } else if (figure.clientWidth && figure.clientHeight) stop ??= follow(figure, rt, output, window, show, fail)
   })
   observer.observe(figure)
 }
 
 // Draw in `el` the figure that the host keeps at `address` for the window `window`, until the caller
-// calls the function returned. `show` gets each reply of the host, and whether a viewer opens for it.
+// calls the function returned. `show` gets each reply of the host, and whether a viewer opens for it, and
+// `fail` the error when the figure cannot be drawn.
 // The subscription makes the figure in the host, with the size of `el`, and its end deletes it.
-function follow(el: HTMLElement, rt: Runtime, address: string, window: string, show: (reply: Messages, opens: boolean) => void = () => {}) {
+function follow(el: HTMLElement, rt: Runtime, address: string, window: string, show: (reply: Messages, opens: boolean) => void, fail: (error: Error) => void) {
   const size = () => ({ width: el.clientWidth, height: el.clientHeight })
   // The viewer of the figure on screen, the opening of the window in the host and the number of
   // messages before that figure, and the number of messages that the viewer has got.
@@ -194,7 +208,7 @@ function follow(el: HTMLElement, rt: Runtime, address: string, window: string, s
   }
   // Creating a viewer takes a while, so each reply waits for the one before it.
   let last: Promise<unknown> = Promise.resolve()
-  const stop = rt.subscribe(address, () => (last = last.then(read)), { id: window, part: size() })
+  const stop = rt.subscribe(address, () => (last = last.then(read).catch(fail)), { id: window, part: size() })
   // The viewer tells its figure the size, and the host makes the next figure with it.
   const observer = new ResizeObserver(() => el.clientWidth && el.clientHeight && rt.write(address, size(), window))
   observer.observe(el)
