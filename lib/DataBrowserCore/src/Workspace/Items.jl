@@ -68,7 +68,7 @@ function publish!(workspace::Workspace)::Nothing
     empty!(catalog.linked)
     ## While the rows that wait for the writer of `catalog.duckdb` hold as much memory as the stores
     ## let the values that wait for their files hold, the writer writes at once, and the bookkeeper
-    ## waits for it.
+    ## waits for it, unless its writes fail (see `held`).
     @lock items.lock while items.row_bytes >= (@atomic items.row_byte_limit) && !items.closed && items.written != typemax(Int)
         notify(items.published)
         wait(items.published)
@@ -96,6 +96,13 @@ function hand_rows!(workspace::Workspace)::Nothing
     empty!(catalog.value_rows)
     return nothing
 end
+
+# Whether background work waits: the writes of `catalog.duckdb` fail, as on a full disk, and the rows
+# that wait for it hold as much memory as they may. The workers then compute only what windows and
+# scripts ask for. A new try takes the rows out of `rows` for a moment, and background work waits for
+# its outcome too.
+held(items::Items)::Bool = (@atomic items.failed) &&
+    @lock items.lock items.row_bytes >= (@atomic items.row_byte_limit) || !isempty(items.writing)
 
 # About the bytes of memory that the row `entry` of `items.rows` holds.
 row_bytes(entry::Pair{ItemKey,SavedRow})::Int = sizeof(entry) + ncodeunits(first(last(entry))) + last(last(entry)).bytes
