@@ -256,7 +256,12 @@
   text-align: center;
 }
 
-/* The lists and tables. */
+/* The lists and tables. A finger on the right border of a column changes its width, and elsewhere it scrolls. */
+.phone .table .grip {
+  width: 24px;
+  touch-action: none;
+}
+
 .phone .tree-twisty {
   width: 32px;
 }

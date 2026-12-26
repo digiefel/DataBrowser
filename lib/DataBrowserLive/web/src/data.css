@@ -99,11 +99,6 @@
   background: var(--hover);
 }
 
-/* A drag across the rows of a table selects them, and selects no text. */
-.value-body.selectable .rows {
-  user-select: none;
-}
-
 /* A cell that a view selected, in this window or another one, is tinted; the rows that this view
    selects are filled. */
 .value-body .rows .row > .marked {

@@ -3,7 +3,6 @@
   --tree-current: light-dark(#3f9d63, #4cae72);
   --tree-failed: light-dark(#d1343f, #f0616d);
   --tree-outdated: light-dark(#c48a12, #e0a93a);
-  user-select: none;
   font-variant-numeric: tabular-nums;
 }
 
