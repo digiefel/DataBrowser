@@ -83,6 +83,10 @@ A vector is several results, and an empty vector is no result. A result with the
 value is a later version of that value, and a result with another id is a new value. A result is
 always an item: plain data, such as a table, is only ever the data of an item.
 
+When a method takes the result too, the workspace calls it again on the result, until the result is `isequal`
+to the value that the call took. A method whose result is new each time, for example because it holds the
+time, fails after many calls.
+
 The metadata of the processed item is `metadata(processed_item)`: copy the metadata of `item` into
 it to keep it.
 

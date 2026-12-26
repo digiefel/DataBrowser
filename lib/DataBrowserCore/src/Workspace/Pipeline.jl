@@ -97,9 +97,8 @@
 #     a code change                           ─▶ check_code! (Evaluate.jl)
 # ```
 
-# The number of versions after which the next call of an id fails, because its results keep
-# changing.
-# TODO: no call fails after `MAX_VERSIONS` versions yet.
+# The most calls of `process` in a row, each on a value that the one before gave. The next call fails (see
+# `Job`), since a `process` that changes its value at each call, as with the time, would run without end.
 const MAX_VERSIONS = 100
 
 # ## Source items

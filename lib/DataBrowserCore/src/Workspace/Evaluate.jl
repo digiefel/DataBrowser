@@ -263,7 +263,8 @@ end
 
 The job that runs the computation `c` with `revision`, with its arguments as a worker reads them, a
 [`Stored`](@ref) for each value. A group process takes the values of its
-members as a [`Members`](@ref) vector. With `takes`, the job of a `process` takes its item out of the
+members as a [`Members`](@ref) vector. A `process` that would be more than `MAX_VERSIONS` calls after
+its `read` throws an error, which fails the computation. With `takes`, the job of a `process` takes its item out of the
 cache (see [`only_consumer`](@ref)).
 """
 function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at::UInt64=workspace.catalog.revision[c]; takes::Bool=false)::Job
@@ -280,6 +281,8 @@ function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at:
         arguments = Arguments(project, source_of(workspace, catalog.target[c]), read_item(workspace, catalog.target[c]))
         return Job(c, kind, read, arguments, (;), previous, at, catalog.result[c])
     end
+    catalog.depth[c] > MAX_VERSIONS && error("`process` ran $MAX_VERSIONS times in a row, and still gives a new value each time. \
+        It runs again on its own result until that is `isequal` to the value that it took: return a value of another type, or one that stops changing")
     value = Stored(workspace, catalog.maker[catalog.argument[c]], catalog.argument[c]; takes)
     arguments = catalog.kind[c] == PROCESS ? Arguments(project, value) : Arguments(project, value,
         catalog.kind[c] == MEMBER ? prepare_argument(workspace, catalog.group_value[c]) : Members(workspace, c))

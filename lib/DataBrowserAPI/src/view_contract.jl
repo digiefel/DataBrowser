@@ -60,7 +60,7 @@ items of the workspace defines a method, such as a list of the items whose id co
 @kwdef struct Matching <: AbstractView
     text::String = ""
 end
-DataBrowserAPI.output(workspace, view::Matching) = filter(x -> occursin(view.text, id(x)), items(workspace))
+DataBrowserAPI.output(workspace, view::Matching) = filter(x -> occursin(view.text, x), items(workspace))
 ```
 
 The fields of `view` hold the values of its states, so the method takes no other arguments. The

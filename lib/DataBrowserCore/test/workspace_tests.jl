@@ -654,6 +654,25 @@ end
     end
 end
 
+@testitem "a `process` that changes its value at each call fails, until its code is repaired" setup=[WorkspaceTests] begin
+    struct EndlessProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.sources(::EndlessProject) = [EngineSource("engine", 1, false)]
+    DataBrowserAPI.read(::EndlessProject, source::EngineSource, item::DataBrowserAPI.AbstractDataSourceItem) = DataBrowserAPI.read(TypedProject(), source, item)
+    DataBrowserAPI.eager(::EndlessProject, ::EngineItem) = true
+    DataBrowserAPI.process(::EndlessProject, i::EngineItem) = EngineItem(id(i), (x=i.data.x .+ 1,), metadata(i))
+    ws = W.open_workspace(EndlessProject())
+    try
+        settled(ws)
+        @test first(only(W.workspace_status(ws).errors)) == "only"
+        @eval DataBrowserAPI.process(::EndlessProject, i::EngineItem) = EngineItem(id(i), (x=min.(i.data.x .+ 1, 5),), metadata(i))
+        check_code(ws)
+        @test isempty(W.workspace_status(ws).errors)
+        @test data(only(W.materialize_items(ws, ["only"]))).x == [5]
+    finally
+        W.close_workspace!(ws)
+    end
+end
+
 @testitem "a result isequal to the last one, with other metadata, replaces the value in its store" setup=[WorkspaceTests] begin
     @eval DataBrowserAPI.process(::DataOnlyProject, i::EngineItem{:read}) = DataOnlyItem("only", i.data, Dict(:phase => 1))
     ws = W.open_workspace(DataOnlyProject())
