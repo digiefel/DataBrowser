@@ -17,7 +17,7 @@ register_plot!(project, :line; label="Waves", setup=(d, m) -> Figure(), draw=(d,
     foreach(x -> lines!(axis, 0:0.01:6, t -> sin(x.k * t)), d)
 end)
 workspace = open_workspace(project); wait_workspace_idle!(workspace)
-visualize!(workspace, TreeView(; selection=DataBrowser.Selection(collect(items(workspace)))); id="tree")
+visualize!(workspace, TreeView(; selection=DataBrowser.Selection(filter(endswith(".txt"), collect(items(workspace))))); id="tree")
 visualize!(workspace, MetadataTable(); id="table")
 visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
 write(joinpath(folder, "mods", "table.html"), """<!doctype html><meta name="databrowser-view" content="MetadataTable"><h1 id="t">waiting</h1>
