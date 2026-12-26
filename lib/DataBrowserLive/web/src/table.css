@@ -129,6 +129,24 @@
   background: var(--selected);
 }
 
+/* On a phone, the first column stays in place while the others scroll sideways under it. */
+.table .row > .pinned {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--background);
+  box-shadow: inset -1px 0 var(--line);
+}
+
+.table .header > .pinned {
+  margin-right: auto;
+  box-shadow: inset -1px -1px var(--line);
+}
+
+.table .rows .row.selected > .pinned {
+  background: var(--selected);
+}
+
 /* The row of an item that failed. */
 .table .rows .row.failed {
   color: light-dark(#d1343f, #f0616d);

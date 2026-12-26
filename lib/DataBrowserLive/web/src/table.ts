@@ -14,7 +14,7 @@ const digits = (x: number): string => {
 }
 
 // A value as a cell shows it: nothing for a missing value, and the elements of a list.
-const shown = (value: unknown, format = digits): string =>
+export const shown = (value: unknown, format = digits): string =>
   value == null ? ''
   : typeof value === 'number' ? format(value)
   : typeof value !== 'object' ? String(value)
