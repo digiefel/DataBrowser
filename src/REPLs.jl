@@ -132,9 +132,9 @@ end
 # answers while the other threads compute, and one on another thread, so that the text shows
 # while the REPL of the terminal computes on the interactive thread.
 send_text_as_it_comes(relay::Relay) = foreach((:interactive, :default)) do pool
-    errormonitor(Threads.@spawn pool while !pass_interrupts(() -> eof(relay.text), relay)
+    errormonitor(Threads.@spawn pool Base.disable_sigint(() -> while !eof(relay.text)
         tell(relay)
-    end)
+    end))
 end
 tell(relay::Relay) = Base.disable_sigint(() -> @lock relay.lock send_text(relay))
 
@@ -197,20 +197,6 @@ function stop_if_interrupted(relay::Relay)
     return
 end
 
-# Call `f`, which waits, and wait again after each Ctrl+C. When the user presses Ctrl+C in the REPL of the
-# terminal where Julia started, Julia throws an `InterruptException` into the task that waited last on its first
-# thread. That can be a task that serves the REPL, which then stops the evaluation in its place.
-function pass_interrupts(f, relay::Relay)
-    while true
-        try
-            return f()
-        catch error
-            error isa InterruptException || rethrow()
-            relay.interrupt()
-        end
-    end
-end
-
 # The WebSocket where the relays of this process connect, and those that the host waits for or has, by
 # the token of their address.
 const RELAY_SERVER = Ref{Union{Nothing,HTTP.WebSockets.Server}}(nothing)
@@ -223,7 +209,7 @@ function relay_address(relay::Relay)::String
         RELAYS[relay.token] = relay
         if RELAY_SERVER[] === nothing
             known(request, origin) = origin === nothing && haskey(RELAYS, chopprefix(request.target, "/"))
-            RELAY_SERVER[] = HTTP.WebSockets.listen!(socket -> wait(errormonitor(Threads.@spawn :interactive join_relay(socket))), "127.0.0.1", 0; check_origin=known)
+            RELAY_SERVER[] = HTTP.WebSockets.listen!(socket -> wait(errormonitor(Threads.@spawn :interactive Base.disable_sigint(() -> join_relay(socket)))), "127.0.0.1", 0; check_origin=known)
         end
         RELAY_SERVER[]
     end
@@ -237,7 +223,7 @@ function join_relay(socket)
     relay === nothing && return nothing
     try
         while true
-            message = pass_interrupts(() -> HTTP.WebSockets.receive(socket), relay)
+            message = HTTP.WebSockets.receive(socket)
             isempty(message) && continue
             kind, bytes = Char(message[1]), message[2:end]
             if kind == 'k'
@@ -292,7 +278,7 @@ function follow_size!(app, relay::Relay)
     subscription, sizes = start(app, Dict{String,Any}("op" => "subscribe", "address" => "terminal/$(relay.id)/size"))
     errormonitor(Threads.@spawn try
         while true
-            pass_interrupts(() -> take!(sizes), relay)
+            take!(sizes)
             fields = ask(app, Dict{String,Any}("op" => "read", "address" => "terminal/$(relay.id)/size"))
             haskey(fields, "fields") || continue
             size = Tuple(Int(field["value"]) for field in fields["fields"])
@@ -540,14 +526,14 @@ function request(repls::REPLs, address::AbstractString, name::AbstractString, ar
     elseif name == "repl.stop"
         ## The REPL ends when its keys end, then the desktop app forgets its terminal.
         app = DESKTOP_APP[]
-        errormonitor(@async begin
+        errormonitor(@async Base.disable_sigint(() -> begin
             repl === nothing || (close(repl.relay.keys.in); wait(repl.ended))
             app === nothing || try
                 request(app, "terminal/$id", "terminal.stop", Dict{String,Any}())
             catch
                 ## The desktop app never held it, or ended.
             end
-        end)
+        end))
     else
         error("The host has no request '$name'")
     end
@@ -562,7 +548,7 @@ end
 function interrupt!(relay::Relay, backend::REPL.REPLBackend)
     interrupting = relay.interrupting
     (backend.in_eval && !Threads.atomic_xchg!(interrupting, true)) || return
-    errormonitor(@async begin
+    errormonitor(@async Base.disable_sigint(() -> begin
         while backend.in_eval && interrupting[]
             task = backend.backend_task
             ## An interrupt while the task sends a message would leave half of it.
@@ -573,7 +559,7 @@ function interrupt!(relay::Relay, backend::REPL.REPLBackend)
             sleep(0.05)
         end
         backend.in_eval || (interrupting[] = false)
-    end)
+    end))
     return
 end
 
@@ -630,7 +616,7 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
 
     ## The frontend reads the keys and draws the prompt. It ends with Ctrl+D, or when `repl.stop`
     ## closes the keys. The relay then ends, and the windows see it exit.
-    errormonitor(@async begin
+    errormonitor(@async Base.disable_sigint(() -> begin
         try
             ## Pkg gives its mode to the REPL that the process started with only, so this REPL asks for it as Pkg does.
             ## TODO: `REPL.load_pkg` and `repl_init` are internal to Julia's REPL and to Pkg.
@@ -647,7 +633,7 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)
         unfollow()
         end_relay(relay)
         notify(repl.ended)
-    end)
+    end))
     return nothing
 end
 
