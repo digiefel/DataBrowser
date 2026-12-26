@@ -114,11 +114,16 @@ mutable struct PlotWindow
     # text editor, and the subscription to its address.
     followed::String
     following::Any
+    # The state `limits` as the axes of the figure have it, the limits that Makie computed for each axis from the
+    # data, by the place of the axis, and whether the window is giving the axes limits that another window wrote.
+    limits::Dict{String,Vector{Float64}}
+    const automatic::Dict{String,Makie.Rect2d}
+    takes_limits::Bool
 end
 function PlotWindow(id::String, view::String, size::Tuple{Int,Int}, tell)
     loading = (; state="loading", message="", failed=Tuple{String,String}[], failures=0)
     return PlotWindow(id, view, rand(UInt32), Drawing(size, tell), nothing, loading, false, nothing, Base.Event(true), false, [],
-        nothing, ReentrantLock(), nothing, nothing, "", nothing)
+        nothing, ReentrantLock(), nothing, nothing, "", nothing, Dict{String,Vector{Float64}}(), Dict{String,Makie.Rect2d}(), false)
 end
 # The windows of one server.
 struct PlotWindows
@@ -369,7 +374,7 @@ function clear!(windows::PlotWindows, drawing::Drawing)
     screen === nothing || close(screen)
 end
 
-# The revision of the output of the view, the file of its plot, and the code of its plot with the
+# The revision of all that the figure is made from, the file of its plot, and the code of its plot with the
 # labels of the plots that fit its items. The window reads the view again when one of them is another
 # than at its last read. The text of the file stands for its revision, which follows a write only once
 # the folder monitor has seen it. The code of the plot is that of the functions it calls, so a new
@@ -379,9 +384,14 @@ function stamp(workspace, window::PlotWindow)::Tuple{Int,UInt,String}
     file, viewed = window.followed, current_view(workspace, window.view)
     plot, labels = window.plot, String[]
     viewed isa MakieView && ((; plot, labels) = fitting(workspace, items(workspace, viewed.items), viewed.plot))
-    return (revision(workspace, "view/$(window.view)/output"), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text),
+    return (figure_revision(workspace, window.view), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text),
         join([drawing_code(plot); labels], '\n'))
 end
+
+# The revision of the output of `view` without the changes of its state `limits`, which the open figure
+# takes without a new one (see `take_limits!`). Each write of `limits` raises both revisions by one.
+figure_revision(workspace, view::String)::Int =
+    @lock workspace.views.lock revision(workspace, "view/$view/output") - revision(workspace, "view/$view/state/limits")
 
 # The hash of the code of the functions that draw a plot, which the window follows. A plot made by
 # `@plot` has no such function and skips the hash: after each new method, as each edit in the plot
@@ -424,11 +434,11 @@ function follow!(workspace, window::PlotWindow, file::String)
     window.following = isempty(file) ? nothing : subscribe(_ -> notify(window.wake), workspace, "file/$file")
 end
 
-# Read the view again and draw a new figure, if the view, the file of its plot or the code of its
+# Give the figure the limits of the view if only those changed. Otherwise read the view again and draw a new figure, if the view, the file of its plot or the code of its
 # plot changed since the last read.
 function draw!(windows::PlotWindows, window::PlotWindow)
     workspace, view, id = windows.workspace, window.view, window.id
-    @lock(window.owning, stamp(workspace, window) == window.read_at) && return
+    @lock(window.owning, stamp(workspace, window) == window.read_at) && return take_limits!(workspace, window)
     at = stamp(workspace, window)
     ## Each window makes a figure of its own, laid out for its size, which the viewer then
     ## zooms and the plot editor changes. So the window calls `output` of the view itself, with
@@ -494,31 +504,53 @@ end
 # changes the state. Makie zooms and pans the axes, so the state follows the limits that Makie aims
 # for, `targetlimits`; a reset brings back the limits that Makie computed from the data, and removes
 # the axis from the state.
-# TODO: a write of `limits` from elsewhere shows only in the next figure.
 function restore_limits!(workspace, window::PlotWindow, figure)
     address = "view/$(window.view)/state/limits"
     @lock WgpuMakie.FIGURE_LOCK begin
-        limits = current_view(workspace, window.view).limits
+        empty!(window.limits)
+        empty!(window.automatic)
         for axis in figure.content
             axis isa Makie.Axis || continue
-            automatic = axis.targetlimits[]
-            if haskey(limits, place(axis))
-                x0, y0, x1, y1 = limits[place(axis)]
-                axis.targetlimits[] = Makie.Rect2d(x0, y0, x1 - x0, y1 - y0)
-            end
+            window.automatic[place(axis)] = axis.targetlimits[]
             Makie.on(axis.targetlimits) do target
+                window.takes_limits && return
                 saved = copy(current_view(workspace, window.view).limits)
-                if isapprox(target, automatic)
+                if isapprox(target, window.automatic[place(axis)])
                     delete!(saved, place(axis))
                 else
                     (x0, y0), (x1, y1) = minimum(target), maximum(target)
                     saved[place(axis)] = [x0, y0, x1, y1]
                 end
-                own!(() -> write!(workspace, address, saved), workspace, window)
+                window.limits = saved
+                write!(workspace, address, saved)
             end
         end
+        take_limits!(workspace, window, figure)
     end
 end
+
+# Give the axes of the figure the state `limits` of the view, if it is another one than they have, such as after a zoom of the
+# same view on another device. The window doesn't write these limits back: by then, the user can have zoomed further there.
+function take_limits!(workspace, window::PlotWindow, figure=shown_figure(window))
+    figure === nothing && return
+    @lock WgpuMakie.FIGURE_LOCK begin
+        limits = current_view(workspace, window.view).limits
+        limits == window.limits && return
+        window.limits, window.takes_limits = copy(limits), true
+        try
+            for axis in figure.content
+                axis isa Makie.Axis || continue
+                target = haskey(limits, place(axis)) ? rectangle(limits[place(axis)]) : get(window.automatic, place(axis), axis.targetlimits[])
+                isapprox(target, axis.targetlimits[]) || (axis.targetlimits[] = target)
+            end
+        finally
+            window.takes_limits = false
+        end
+    end
+    return
+end
+rectangle((x0, y0, x1, y1)) = Makie.Rect2d(x0, y0, x1 - x0, y1 - y0)
+shown_figure(window::PlotWindow) = (screen = window.figure.screen; screen === nothing ? nothing : screen.figure)
 
 # An edit in the plot editor draws a new plot in the figure, and the view keeps its code in the file
 # of its state `file`, so that a new figure, such as for other items, draws it too. `source` holds the

@@ -233,3 +233,32 @@ end
         close_workspace!(workspace)
     end
 end
+
+@testitem "a zoom in one window moves the open figure of another window" setup=[PlotEditorTests] begin
+    using WgpuMakie
+    using Makie: Axis, Rect2d, reset_limits!
+    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir(), false))
+    windows = DataBrowserPlots.plot_windows(workspace)
+    ## The windows of a phone and of a computer, which have different sizes.
+    open_window(id, width) = (window = DataBrowserPlots.client_window(windows, id); DataBrowserCore.subscribe(_ -> nothing, window, OUTPUT; width, height=300); window)
+    wait_for(f) = @test timedwait(f, 60) === :ok
+    try
+        plot = @plot mapping([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) begin visual(Lines) end
+        visualize!(workspace, GraficoView(; plot); id="plot")
+        phone, computer = open_window("phone", 300), open_window("computer", 600)
+        axis(id) = only(block for block in windows.windows[id].figure.screen.figure.content if block isa Axis)
+        limits(id) = axis(id).targetlimits[]
+        wait_for(() -> all(window -> read(window, OUTPUT).state == "drawn", (phone, computer)))
+        start, automatic = read(computer, OUTPUT).start, limits("computer")
+        for step in 1:20
+            @lock WgpuMakie.FIGURE_LOCK axis("phone").targetlimits[] = Rect2d(1 + step / 20, 2, 1, 3)
+        end
+        wait_for(() -> limits("computer") == Rect2d(2, 2, 1, 3))
+        @lock WgpuMakie.FIGURE_LOCK reset_limits!(axis("phone"))
+        wait_for(() -> limits("computer") ≈ automatic)
+        @test read(computer, OUTPUT).start == start
+    finally
+        close(windows)
+        close_workspace!(workspace)
+    end
+end
