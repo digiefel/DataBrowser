@@ -410,14 +410,15 @@ DataBrowserAPI.project_name(::ManyProject) = "many"
 DataBrowserAPI.sources(::ManyProject) = [EngineSource("engine", 1, false)]
 DataBrowserAPI.read(::ManyProject, ::EngineSource, ::EngineSourceItem) = [EngineItem("item-$n", (x=[n],), Dict()) for n in 1:5000]
 
-# A project whose `process` calls each work for 100 ms, and keep when each call ran.
+# A project whose `process` calls each work for 100 ms, and keep when each call ran. Each thread has ten
+# calls, so that a thread that the opening still uses for a moment changes the total little.
 struct LongCallsProject <: AbstractProject
     calls::Base.Lockable{Vector{Tuple{UInt64,UInt64}},ReentrantLock}
 end
 LongCallsProject() = LongCallsProject(Base.Lockable(Tuple{UInt64,UInt64}[]))
 DataBrowserAPI.project_name(::LongCallsProject) = "long calls"
 DataBrowserAPI.sources(::LongCallsProject) = [EngineSource("engine", 1, false)]
-DataBrowserAPI.read(::LongCallsProject, ::EngineSource, ::EngineSourceItem) = [EngineItem("long-$n", (x=[n],), Dict()) for n in 1:12]
+DataBrowserAPI.read(::LongCallsProject, ::EngineSource, ::EngineSourceItem) = [EngineItem("long-$n", (x=[n],), Dict()) for n in 1:10Threads.nthreads(:default)]
 DataBrowserAPI.eager(::LongCallsProject, ::EngineItem) = true
 function DataBrowserAPI.process(project::LongCallsProject, item::EngineItem{:read})
     started = time_ns()
@@ -1353,6 +1354,45 @@ end
             try
                 settled(ws)
                 @test [W.metadata(ws, x)[:name] for x in ("a", "b")] == ["a", "b"]
+            finally
+                W.close_workspace!(ws)
+            end
+        finally
+            Base.set_active_project(ENVIRONMENT)
+        end
+    end
+end
+
+@testitem "a workspace stops reading items when it cannot write their metadata, and goes on once it can" setup=[WorkspaceTests] begin
+    mktempdir() do depot
+        Base.set_active_project(joinpath(depot, "Project.toml"))
+        try
+            reads = Threads.Atomic{Int}(0)
+            @eval DataBrowserAPI.read(::DescribedStreamProject, ::NamedStream, s::NamedStreamItem) =
+                (Threads.atomic_add!($reads, 1); EngineItem(s.name, (x=[1],), Dict(:name => s.name)))
+            STREAM_REPORT[] = nothing
+            ws = W.open_workspace(DescribedStreamProject(false))
+            try
+                watched_stream()
+                settled(ws)
+                # The metadata that waits for `catalog.duckdb` may take this much memory.
+                ws.config.store_write_memory_limit = "10 KB"
+                # Without one of its tables, each write of the file fails.
+                W.query(ws, "ALTER TABLE recent RENAME TO hidden")
+                STREAM_REPORT[](DataBrowserAPI.SourceChanges([NamedStreamItem("item $n") for n in 1:20_000]))
+                # Wait until a second passes without a read.
+                before = -1
+                while reads[] == 0 || reads[] != before
+                    before = reads[]
+                    sleep(1)
+                end
+                @test reads[] < 20_000
+                # A script still gets the item that it asks for.
+                @test ws["item 20000"].data.x == [1]
+
+                W.query(ws, "ALTER TABLE hidden RENAME TO recent")
+                settled(ws)
+                @test length(found(ws, "name LIKE 'item %'")) == 20_000
             finally
                 W.close_workspace!(ws)
             end

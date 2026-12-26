@@ -1418,7 +1418,7 @@ const ORDERS_INTERVAL = 10.0
 # two writes. When a write fails, as when the disk is full, the task tries again after
 # `WRITE_INTERVAL` seconds, until a write succeeds; meanwhile, queries read what it wrote before.
 function write_items!(items::Items, workspace::Workspace)::Nothing
-    tags, wrote, failed = nothing, time(), false
+    tags, wrote = nothing, time()
     ## The sets of changed items that the writer takes, and empty ones that take their place, so that
     ## no set grows again from empty at each write.
     spare_unwritten, spare_linked = Set{IdKey}(), Set{IdKey}()
@@ -1434,7 +1434,7 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
         while true
             ## The version, its changed items and the tags, together.
             version, unwritten, linked, shared = @lock items.lock begin
-                while !items.closed && (failed ? time() - wrote < WRITE_INTERVAL : isempty(items.unwritten) && isempty(items.rows) &&
+                while !items.closed && ((@atomic items.failed) ? time() - wrote < WRITE_INTERVAL : isempty(items.unwritten) && isempty(items.rows) &&
                         (@atomic workspace.shared).tags === tags && items.written >= shown(items, workspace) ||
                         items.working && items.queries == 0 && items.row_bytes < (@atomic items.row_byte_limit) &&
                         time() - wrote < WRITE_INTERVAL)
@@ -1452,17 +1452,18 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
                 empty!(unknown)
                 shared.tags === tags || edit!(table, shared.tags.assignments)
                 tags = shared.tags
+                failed = @atomicswap items.failed = false
                 working = @lock items.lock (items.written = max(version.generation, shared.generation); notify(items.published); items.working)
                 ## Once the work ends, the rows leave the log of DuckDB for the file, so that the next
                 ## opening does not read the log again, whichever way this session ends.
                 ## TODO: a read of a tree at the same moment leaves them there until the next write.
-                working || (checkpoint!(table); wake_bookkeeper!(workspace))
+                working || checkpoint!(table)
+                ## The bookkeeper gives out background work again after a failed write.
+                (failed || !working) && wake_bookkeeper!(workspace)
                 failed && @info "The workspace writes $QUERY_FILENAME again"
-                failed = false
             catch error
                 ## The log gets one error, however many times the write fails again.
-                failed || @error "The workspace could not write $QUERY_FILENAME: it tries again, and meanwhile queries read what it wrote before" exception=(error, catch_backtrace())
-                failed = true
+                (@atomicswap items.failed = true) || @error "The workspace could not write $QUERY_FILENAME: it tries again, and meanwhile queries read what it wrote before" exception=(error, catch_backtrace())
                 ## Queries do not wait for a write that may fail for long.
                 @lock items.lock (union!(items.unwritten, unwritten); union!(items.linked, linked); items.written = typemax(Int); notify(items.published))
                 wake_bookkeeper!(workspace)
@@ -1472,7 +1473,8 @@ function write_items!(items::Items, workspace::Workspace)::Nothing
         end
     catch error
         @error "The workspace stops writing $QUERY_FILENAME: queries read what it wrote before" exception=(error, catch_backtrace())
-        ## Queries no longer wait.
+        ## Queries and background work no longer wait.
+        @atomic items.failed = false
         @lock items.lock (items.written = typemax(Int); notify(items.published))
         @atomic items.checked = true
         wake_bookkeeper!(workspace)

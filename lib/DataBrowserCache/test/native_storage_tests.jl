@@ -235,24 +235,46 @@ end
     end
 end
 
-@testitem "a DuckDB store keeps what it wrote before a large value" setup=[StorageTests] begin
+@testitem "a DuckDB store saves what it could not write once it can write again" setup=[StorageTests] begin
+    using Logging
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
+        errors = TestLogger(min_level=Logging.Error)
+        store = with_logger(() -> DuckDBStore(path), errors)
+        rename(from, to) = DataBrowserCache._run(store.serialized, "ALTER TABLE $from RENAME TO $to")
+
+        # Without one of its tables, each write of the file fails.
+        rename("item_data", "hidden")
+        write(store, 1, table("a", [1, 2]))
+        @test timedwait(() -> !isempty(errors.logs), 60) == :ok
+        @test read(store, TableItem, 1).data.x == [1, 2]
+
+        rename("hidden", "item_data")
+        write(store, 2, table("b", [3, 4]))
+        close(store)
         store = DuckDBStore(path)
-        write(store, 1, TextItem("small", "kept", Dict()))
+        @test [item.data.x for item in read(store, TableItem, [1, 2])] == [[1, 2], [3, 4]]
         close(store)
-        # A value four times DuckDB's memory limit: its write may fail, and then the value counts
-        # as missing.
-        limit = DataBrowserCache.CACHE_MEMORY_LIMIT_MIB[]
-        set_cache_memory_limit!(8)
-        store = try DuckDBStore(path) finally set_cache_memory_limit!(limit) end
-        large = "x"^(32 * 2^20)
-        write(store, 2, TextItem("large", large, Dict()))
-        close(store)
-        store = DuckDBStore(path)
-        @test read(store, TextItem, 1).text == "kept"
-        @test something(only(read(store, TextItem, [2])), (; text=large)).text == large
-        close(store)
+    end
+end
+
+@testitem "a DuckDB store saves and reads more data than fits in its memory" setup=[StorageTests] begin
+    mktempdir() do dir
+        path, limit = joinpath(dir, "values.duckdb"), DataBrowserCache.CACHE_MEMORY_LIMIT_MIB[]
+        set_cache_memory_limit!(64)
+        try
+            array(n) = TextItem("array", fill(n, 100, 100, 1000), Dict{Symbol,Any}())
+            series(n) = TextItem("series", (values=fill(n, 1_000_000), note="a"), Dict{Symbol,Any}())
+            items = [array(1.0); series.(2.0:9.0)]
+            store = DuckDBStore(path)
+            foreach(n -> write(store, n, items[n]), eachindex(items))
+            close(store)
+            store = DuckDBStore(path)
+            @test [item.text for item in read(store, TextItem, eachindex(items))] == [item.text for item in items]
+            close(store)
+        finally
+            set_cache_memory_limit!(limit)
+        end
     end
 end
 
@@ -284,7 +306,7 @@ end
         DuckDB = DataBrowserCache.DuckDB
         database = DuckDB.DB(path)
         count(table) = only(DuckDB.DBInterface.execute(database, "SELECT count(*) AS n FROM $table")).n
-        @test [count(table) for table in ("item_data", "stored_item_types", "stored_item_metadata", "stored_values")] == [2, 2, 2, 0]
+        @test [count(table) for table in ("item_data", "stored_item_types", "stored_item_metadata")] == [2, 2, 2]
         @test count("payload_0") == 2
         DuckDB.DBInterface.close!(database)
     end
