@@ -309,7 +309,7 @@ function serve(workspace; port::Integer=0)::RuntimeServer
             ## small message.
             ## TODO: a read that takes long, such as a sorted table of a million rows, holds the
             ## interactive thread; give such a read to another thread.
-            wait(errormonitor(Threads.@spawn :interactive answer(workspace, repls, pictures, windows, socket)))
+            wait(errormonitor(Threads.@spawn :interactive Base.disable_sigint(() -> answer(workspace, repls, pictures, windows, socket))))
         end
     end
     server = RuntimeServer(http, token, windows, pictures)
@@ -324,13 +324,13 @@ function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
     ## The subscriptions of the client, by its number.
     subscriptions = Dict{UInt32,Any}()
     answers = Channel{Pair{UInt32,Vector{UInt8}}}(Inf)
-    sending = errormonitor(Threads.@spawn :interactive try
+    sending = errormonitor(Threads.@spawn :interactive Base.disable_sigint(() -> try
         send_in_parts(part -> HTTP.WebSockets.send(socket, part), answers)
     catch error
         ## The client left, or the connection ended; Reseau reports a closed socket as a
         ## SystemError, such as "write: Broken pipe".
         error isa Union{InvalidStateException,HTTP.WebSockets.WebSocketError,Base.IOError,EOFError,SystemError} || rethrow()
-    end)
+    end))
     ## The Arrow streams of a read are written into a buffer that an earlier read left, so that an
     ## answer allocates little beyond its bytes. There is one buffer for each read that runs at once.
     streams, streams_lock = IOBuffer[], ReentrantLock()
@@ -367,7 +367,7 @@ function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
                 ## A read can wait, for the opening of the workspace, for the writer of `catalog.duckdb` or
                 ## for a computation, so it runs in a task of its own: the messages after it, such as a
                 ## click or a read of `status`, get their answers meanwhile.
-                errormonitor(Threads.@spawn :interactive begin
+                errormonitor(Threads.@spawn :interactive Base.disable_sigint(() -> begin
                     stream = @lock streams_lock isempty(streams) ? IOBuffer() : pop!(streams)
                     try
                         answered(id) do
@@ -382,7 +382,7 @@ function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
                         ## can take it.
                         @lock streams_lock push!(streams, stream)
                     end
-                end)
+                end))
                 continue
             end
             if op == "request" && address == "commands"
