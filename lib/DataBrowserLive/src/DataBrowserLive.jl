@@ -27,9 +27,11 @@ databrowser-live --folder FOLDER [--idle-seconds 60]
 The desktop app prints the address of its WebSocket, such as `ws://127.0.0.1:40123/<token>`, where
 the token is a random text without which the desktop app refuses a connection. The Julia process
 connects to it and sends the request `window.open` at the address `window/`, with the
-fields of [`NativeWebViews.Options`](@ref): `folder` or `url`, `script` and `title`, and `mods`, the
-folder of the project's mods, which the window serves at `/mods/`. The answer is
-the number of the window. `window.close` with the field `window` closes it. A read of `window/`
+fields of [`NativeWebViews.Options`](@ref): `folder` or `url`, `script`, `title`, `width`, `height` and `hidden`, and `mods`,
+the folder of the project's mods, which the window serves at `/mods/`. The answer is
+the number of the window. `window.picture` with the
+fields `window`, `x`, `y`, `width` and `height` gives a picture of that part of the page, in pixels of the page, as the bytes of
+a PNG file. `window.close` with the field `window` closes it. A read of `window/`
 gives the numbers of the windows that are open, and its revision goes up each time a window opens
 or closes, so the Julia process learns when the user closes its window.
 
@@ -42,7 +44,7 @@ serves the terminals and refuses `window.open`, so the web client in a browser c
 module DataBrowserLive
 
 import NativeWebViews, TerminalServer
-using NativeWebViews: Options, EVENTS, open_window, close_window, run_windows, run_task, print_line
+using NativeWebViews: Options, EVENTS, open_window, close_window, Area, take_picture, cancel, run_windows, run_task, print_line
 using TerminalServer: Value, Connection, map_value, field, text, integer, start_server, stop_server
 
 """
@@ -68,7 +70,9 @@ function TerminalServer.window_request(windows::Windows, connection::Connection,
         mods = text(field(arguments, "mods"))
         options = Options(; url=text(field(arguments, "url")), folder=text(field(arguments, "folder")),
                           folders=isempty(mods) ? Pair{String,String}[] : ["mods" => mods], script=text(field(arguments, "script")),
-                          title=isempty(text(field(arguments, "title"))) ? "DataBrowser" : text(field(arguments, "title")))
+                          title=isempty(text(field(arguments, "title"))) ? "DataBrowser" : text(field(arguments, "title")),
+                          width=integer(field(arguments, "width"), 1200), height=integer(field(arguments, "height"), 800),
+                          hidden=integer(field(arguments, "hidden"), 0) == 1)
         isempty(options.url) == isempty(options.folder) && error("window.open needs a folder or a url")
         window = open_window(options)
         @lock windows.lock begin
@@ -80,6 +84,14 @@ function TerminalServer.window_request(windows::Windows, connection::Connection,
     elseif name == "window.close"
         close_window(integer(field(arguments, "window"), 0))
         return Value()
+    elseif name == "window.picture"
+        side(name) = Float64(integer(field(arguments, name), 0))
+        picture = take_picture(integer(field(arguments, "window"), 0), Area(side("x"), side("y"), side("width"), side("height")))
+        ## The host that asks waits, so a system that never answers must not hold it for long.
+        run_task(@noinline () -> (TerminalServer.Reseau.IOPoll.sleep(5.0); cancel(picture)))
+        bytes = fetch(picture)
+        isempty(bytes) && error("the system gave no picture of the window")
+        return Value(bytes)
     end
     error("unknown request " * name)
 end

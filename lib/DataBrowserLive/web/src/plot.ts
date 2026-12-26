@@ -117,7 +117,10 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
   }
   // Creating a viewer takes a while, so each change of the viewer waits for the one before it.
   let last: Promise<unknown> = Promise.resolve()
-  const queue = (f: () => unknown) => (last = last.then(f).catch(error => (status.textContent = String(error.message ?? error))))
+  const queue = (f: () => unknown) => (last = last.then(f).catch(error => {
+    console.error(error)
+    status.textContent = String(error.message ?? error)
+  }))
 
   // Show the status, and give the viewer the messages that it lacks. A new figure starts again in
   // the viewer of the window, which keeps its canvas and its panels. A host that opened the window
@@ -132,6 +135,8 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
     if (reply.state === 'no plot' || reply.state === 'failed') clear()
     if (!reply.messages.length) return
     const same = reply.opened === opened && reply.start === start
+    // A window that the host opened again starts at the size that the subscription gave it.
+    if (viewer && reply.opened !== opened) rt.write(output, size(), window)
     opened = reply.opened
     if (same) viewer!.receive(reply.messages)
     else if (viewer?.restart(reply.messages)) start = reply.start
@@ -147,7 +152,8 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
         // The figure takes the part of the window that the toolbar and the editor panel leave.
         figureSize => {
           plotted = figureSize
-          if (stop) rt.write(output, figureSize, window)
+          // The next read says whether the host still changes the figure to this size.
+          if (stop) rt.write(output, figureSize, window).then(() => queue(read))
         },
       ).finally(() => (loading.hidden = reply.state !== 'loading'))
       start = reply.start
@@ -167,7 +173,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
       return void queue(clear)
     }
     if (!figure.clientWidth || !figure.clientHeight) return
-    if (!stop) return void (stop = rt.subscribe(output, () => queue(read), { id: window, part: size() }))
+    if (!stop) return void (stop = rt.subscribe(output, () => queue(read), { id: window, get part() { return size() } }))
     // The viewer tells the size of the figure after the window resized.
     if (!viewer) rt.write(output, size(), window)
   })

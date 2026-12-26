@@ -134,6 +134,24 @@ function request(connection::DesktopApp, address::String, name::String, argument
     return answer["result"]
 end
 
+# Open a window of `app` with the web client, which connects to the server of `workspace` at `address`, and give its number.
+# `script` sets what else the page needs, and `options` are further fields of the request `window.open`.
+function open_page(app::DesktopApp, workspace, address::String, script::String; options...)::Int
+    ## The window serves the mods of the project at `/mods/`, so that a mod can be a folder of files.
+    page = (; folder=web_client(), mods=joinpath(realpath(workspace.folder), "mods"), script="window.databrowser = '$address'; $script", title="DataBrowser")
+    return request(app, "window/", "window.open", Dict{String,Any}(String(name) => value for (name, value) in pairs((; page..., options...))))
+end
+
+function close_window(app::DesktopApp, window::Int)
+    HTTP.WebSockets.isclosed(app.socket) && return nothing
+    try
+        request(app, "window/", "window.close", Dict{String,Any}("window" => window))
+    catch
+        ## The desktop app ended.
+    end
+    return nothing
+end
+
 """
     Browser
 
@@ -187,13 +205,7 @@ function Base.close(browser::Browser)
         browser.closed = true
     end
     @lock OPEN_LOCK delete!(OPEN_BROWSERS, browser)
-    if !HTTP.WebSockets.isclosed(browser.app.socket)
-        try
-            request(browser.app, "window/", "window.close", Dict{String,Any}("window" => browser.window))
-        catch
-            ## The desktop app ended.
-        end
-    end
+    close_window(browser.app, browser.window)
     release(browser.app)
     close(browser.server)
     return nothing
@@ -280,13 +292,9 @@ function open_browser(workspace)::Browser
     share_repl!(app)
     window = try
         ## Terminals start in the folder of the workspace.
-        folder = realpath(workspace.folder)
-        script = "window.databrowser = '$(address(server))'; window.databrowserTerminals = '$(app.address)'; " *
-                 "window.databrowserFolder = $(JSON.json(folder)); " *
-                 "window.databrowserTerminalOutputs = $(JSON.json(terminal_outputs(workspace)))"
-        ## The window serves the mods of the project at `/mods/`, so that a mod can be a folder of files.
-        request(app, "window/", "window.open", Dict{String,Any}("folder" => web_client(), "mods" => joinpath(folder, "mods"),
-                                                               "script" => script, "title" => "DataBrowser"))
+        open_page(app, workspace, address(server), "window.databrowserTerminals = '$(app.address)'; " *
+            "window.databrowserFolder = $(JSON.json(realpath(workspace.folder))); " *
+            "window.databrowserTerminalOutputs = $(JSON.json(terminal_outputs(workspace)))")
     catch
         release(app)
         close(server)

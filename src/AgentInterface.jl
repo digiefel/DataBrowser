@@ -18,6 +18,7 @@
 # | `GET /repl/<REPL id>` | the last lines that the window of the REPL shows |
 # | `GET /repl/<REPL id>/wait` | the answer of the code that still runs |
 # | `POST /repl/<REPL id>/stop` | stops that code, as Ctrl+C does, and gives its answer |
+# | `GET /view/<view id>` | the path of a new picture of the view, and the errors of its page (`ViewPictures.jl`) |
 #
 # Any code can run here, so the server refuses a request without the token, and one with the header `Origin`,
 # which a browser adds when a web page sends code to an address of another site.
@@ -38,10 +39,10 @@ const ANSWER_WAIT = 60
 const ANSWER_LENGTH = 12_000
 
 # Answer the HTTP request of an agent, for the server whose token is `token`.
-function serve_agent(workspace, repls::REPLs, token::String, request)
+function serve_agent(workspace, repls::REPLs, pictures, token::String, request)
     ## The latest world, so that a value shows with the methods defined since the server started.
     status, text = try
-        Base.invokelatest(answer_agent, workspace, repls, token, request)
+        Base.invokelatest(answer_agent, workspace, repls, pictures, token, request)
     catch error
         500, "The request failed: " * sprint(showerror, error)
     end
@@ -50,7 +51,7 @@ function serve_agent(workspace, repls::REPLs, token::String, request)
 end
 
 # The status and the text of the answer to `request`.
-function answer_agent(workspace, repls::REPLs, token::String, request)::Tuple{Int,String}
+function answer_agent(workspace, repls::REPLs, pictures, token::String, request)::Tuple{Int,String}
     path, query = (split(request.target, '?'; limit=2)..., "")
     place = split(path, '/'; keepempty=false)
     given = isempty(place) ? "" : popfirst!(place)
@@ -72,6 +73,9 @@ function answer_agent(workspace, repls::REPLs, token::String, request)::Tuple{In
         (repl === nothing || repl.evaluation[] === nothing) && return 404, "No code of an agent ran in the REPL $(place[2])."
         place[3] == "stop" && !repl.evaluation[].ended && repl.relay.interrupt()
         return 200, answer(repl, repl.evaluation[], place[3] == "stop" ? 5 : seconds)
+    elseif place[1] == "view" && length(place) == 2 && method == "GET"
+        pixels(name, default) = something(tryparse(Int, get(options, name, "")), default)
+        return view_picture(workspace, pictures, HTTP.unescapeuri(String(place[2])), pixels("width", 800), pixels("height", 600))
     end
     return 404, "Nothing is at /$(join(place, '/')). Read the guide: curl -s \"\$DATABROWSER_URL\""
 end

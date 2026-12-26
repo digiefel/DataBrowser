@@ -242,24 +242,24 @@ function shown(value, view::AbstractDataView, whole::AbstractDataView=view)
         Failure(sprint(showerror, error))
     end
     names = value isa Failure || !(whole isa SmartView) ? String[] :
-        [qualified(T) for T in data_view_types() if T !== SmartView && Base.invokelatest(applicable, output, value, T())]
+        [qualified(T) for T in concrete_types(AbstractDataView) if T !== SmartView && Base.invokelatest(applicable, output, value, T())]
     return DataShown(found, qualified(typeof(view)), printed(typeof(value)), names, found === value, stored(view))
 end
 
-# The data view types that a user can choose: the concrete subtypes of `AbstractDataView`, in the
-# loaded modules, that their constructor makes with no arguments, sorted by name. They are found
-# again after a method is defined, as the view types of `viewtypes` are.
-const DATA_VIEW_TYPES = Base.Lockable(Ref{Pair{UInt,Vector{DataType}}}(UInt(0) => DataType[]))
-function data_view_types()::Vector{DataType}
+# The concrete subtypes of `S`, in every loaded module, that their constructor makes with no arguments, sorted by name. The
+# search takes about 40 ms, so its result stays until Julia defines something new, which changes the world counter.
+const CONCRETE_TYPES = Base.Lockable(Dict{Type,Pair{UInt,Vector{DataType}}}())
+function concrete_types(S::Type)::Vector{DataType}
     world = Base.get_world_counter()
-    @lock DATA_VIEW_TYPES begin
-        kept = DATA_VIEW_TYPES[]
-        first(kept[]) == world && return last(kept[])
+    return @lock CONCRETE_TYPES begin
+        known = get(CONCRETE_TYPES[], S, nothing)
+        known !== nothing && first(known) == world && return last(known)
         found = DataType[]
-        concrete(T) = T isa DataType && isconcretetype(T) ? (Base.invokelatest(hasmethod, T, Tuple{}) && push!(found, T)) : foreach(concrete, InteractiveUtils.subtypes(T))
-        concrete(AbstractDataView)
-        kept[] = world => sort!(found; by=qualified)
-        return last(kept[])
+        add(T) = isabstracttype(T) ? foreach(add, InteractiveUtils.subtypes(T)) :
+            isconcretetype(T) && Base.invokelatest(hasmethod, T, Tuple{}) && push!(found, T)
+        add(S)
+        CONCRETE_TYPES[][S] = world => sort!(found; by=qualified)
+        found
     end
 end
 
