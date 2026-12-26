@@ -29,7 +29,7 @@ the token is a random text without which the desktop app refuses a connection. T
 connects to it and sends the request `window.open` at the address `window/`, with the
 fields of [`NativeWebViews.Options`](@ref): `folder` or `url`, `script`, `title`, `width`, `height` and `hidden`, and `mods`,
 the folder of the project's mods, which the window serves at `/mods/`. The answer is
-the number of the window, which its page also has as `window.nativeWebViews.window`. `window.picture` with the
+the number of the window. `window.picture` with the
 fields `window`, `x`, `y`, `width` and `height` gives a picture of that part of the page, in pixels of the page, as the bytes of
 a PNG file. `window.close` with the field `window` closes it. A read of `window/`
 gives the numbers of the windows that are open, and its revision goes up each time a window opens

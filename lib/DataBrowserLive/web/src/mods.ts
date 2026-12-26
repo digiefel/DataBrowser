@@ -213,10 +213,9 @@ async function described(rt: Runtime, loaded: Loaded): Promise<Loaded> {
 
 /**
  * Load the mods of the project, and follow the folder `mods`: a new or saved mod loads, and a mod
- * that goes away gives its kind back to the renderer that comes with DataBrowserLive. The function returned
- * stops all that, and gives every kind back.
+ * that goes away gives its kind back to the renderer that comes with DataBrowserLive.
  */
-export function loadMods(rt: Runtime): () => void {
+export function loadMods(rt: Runtime) {
   // The kind of each view type of the host, by the name of the type.
   let kinds = new Map<string, string>()
   // Each mod, by its file name: what stops following its file, its view type, and its renderer.
@@ -238,7 +237,7 @@ export function loadMods(rt: Runtime): () => void {
     applied = new Set(wanted.keys())
   }
 
-  const stops = [rt.subscribe('viewtypes', async () => {
+  rt.subscribe('viewtypes', async () => {
     const reply = await rt.read('viewtypes').catch(() => undefined)
     if (reply?.kind !== 'table') return
     // A mod names a type by its name alone, such as `Note` for `Main.Note`, or with its module.
@@ -248,7 +247,8 @@ export function loadMods(rt: Runtime): () => void {
       kinds.set(String(type).split('.').at(-1)!, String(kind))
     }
     apply()
-  }), rt.subscribe('file/mods/', async () => {
+  })
+  rt.subscribe('file/mods/', async () => {
     const names = ((await rt.read('file/mods/').catch(() => undefined)) as (Reply & { kind: 'array' }) | undefined)?.values ?? []
     const present = new Set(Array.from(names, String).filter(name => /\.js$|\.html$|\/$/.test(name)))
     for (const [name, mod] of mods) if (!present.has(name)) mod.stop(), mods.delete(name)
@@ -285,11 +285,5 @@ export function loadMods(rt: Runtime): () => void {
       })
     }
     apply()
-  })]
-  return () => {
-    for (const { stop } of mods.values()) stop()
-    for (const stop of stops) stop()
-    mods.clear()
-    apply()
-  }
+  })
 }

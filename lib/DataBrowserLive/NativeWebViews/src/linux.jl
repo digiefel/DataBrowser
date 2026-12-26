@@ -124,7 +124,7 @@ function open_native_window(window::Int, options::Options)
     data = Ptr{Cvoid}(UInt(window))
     manager = ccall((:webkit_user_content_manager_new, LIBWEBKIT), GObject, ())
     # Frames 1 is the top frame only; time 0 is the start of the document.
-    source = page_script(window, options, WEBKIT_POST)
+    source = page_script(options, WEBKIT_POST)
     script = ccall((:webkit_user_script_new, LIBWEBKIT), GObject, (Cstring, Cint, Cint, Ptr{Cvoid}, Ptr{Cvoid}),
                    source, 1, 0, C_NULL, C_NULL)
     ccall((:webkit_user_content_manager_add_script, LIBWEBKIT), Cvoid, (GObject, GObject), manager, script)

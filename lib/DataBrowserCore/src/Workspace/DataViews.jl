@@ -242,26 +242,26 @@ function shown(value, view::AbstractDataView, whole::AbstractDataView=view)
         Failure(sprint(showerror, error))
     end
     names = value isa Failure || !(whole isa SmartView) ? String[] :
-        [qualified(T) for T in data_view_types() if T !== SmartView && Base.invokelatest(applicable, output, value, T())]
+        [qualified(T) for T in concrete_types(AbstractDataView) if T !== SmartView && Base.invokelatest(applicable, output, value, T())]
     return DataShown(found, qualified(typeof(view)), printed(typeof(value)), names, found === value, stored(view))
 end
 
-# The concrete subtypes of `S` that a method of `f` takes, as the type itself or as a value of it, and that their
-# constructor makes with no arguments. A view type always comes with a method, of `kind` or of `output`, so this finds what
-# `InteractiveUtils.subtypes` finds, without a search through every loaded module, which takes 40 ms.
-function types_with_methods(f, S::Type)::Vector{DataType}
-    found = Set{DataType}()
-    add(T) = isabstracttype(T) ? (T === S || foreach(add, InteractiveUtils.subtypes(T))) :
-        isconcretetype(T) && hasmethod(T, Tuple{}) && push!(found, T)
-    for method in methods(f), argument in Base.unwrap_unionall(method.sig).parameters[2:end]
-        T = argument isa DataType && argument <: Type ? only(argument.parameters) : argument
-        T isa Type && T !== Union{} && T <: S && add(T)
+# The concrete subtypes of `S`, in every loaded module, that their constructor makes with no arguments, sorted by name. The
+# search takes about 40 ms, so its result stays until Julia defines something new, which changes the world counter.
+const CONCRETE_TYPES = Base.Lockable(Dict{Type,Pair{UInt,Vector{DataType}}}())
+function concrete_types(S::Type)::Vector{DataType}
+    world = Base.get_world_counter()
+    return @lock CONCRETE_TYPES begin
+        known = get(CONCRETE_TYPES[], S, nothing)
+        known !== nothing && first(known) == world && return last(known)
+        found = DataType[]
+        add(T) = isabstracttype(T) ? foreach(add, InteractiveUtils.subtypes(T)) :
+            isconcretetype(T) && Base.invokelatest(hasmethod, T, Tuple{}) && push!(found, T)
+        add(S)
+        CONCRETE_TYPES[][S] = world => sort!(found; by=qualified)
+        found
     end
-    return collect(found)
 end
-
-# The data view types that a user can choose, sorted by name, with those defined a moment ago.
-data_view_types()::Vector{DataType} = sort!(Base.invokelatest(types_with_methods, output, AbstractDataView); by=qualified)
 
 # A data view comes back from `databrowser.toml` and from a client as the table that `stored`
 # gives, with the name of its type under `type`.

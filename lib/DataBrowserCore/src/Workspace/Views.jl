@@ -1556,8 +1556,8 @@ function read_address(workspace::Workspace, ::Val{:viewtypes}; range=nothing, co
     ## The view types that `kind` names, and the data views, whose kind is `data`. A script may have defined the type and
     ## its methods after this task started, so the search runs in the latest world.
     types = Base.invokelatest() do
-        types = [String(kind(T)) => qualified(T) for T in types_with_methods(kind, AbstractView)]
-        append!(types, ["data" => qualified(T) for T in data_view_types()])
+        types = [String(kind(T)) => qualified(T) for T in concrete_types(AbstractView) if hasmethod(kind, Tuple{Type{T}})]
+        append!(types, ["data" => qualified(T) for T in concrete_types(AbstractDataView)])
         sort!(types)
     end
     ## The view types that clients described follow, by their names.

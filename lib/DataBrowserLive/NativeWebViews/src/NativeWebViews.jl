@@ -90,15 +90,14 @@ const MESSAGE_HANDLER_NAME = "nativeWebViews"
 const WEBKIT_POST = "window.webkit.messageHandlers." * MESSAGE_HANDLER_NAME * ".postMessage(text)"
 
 """
-    page_script(window::Int, options::Options, post::String) -> String
+    page_script(options::Options, post::String) -> String
 
 The script that runs in the page before the page's own scripts: it defines
 `window.nativeWebViews.postMessage(text)`, which sends `text` to the program with the web view's
-own function `post`, and `window.nativeWebViews.window`, the number of the window, and then runs the
-script of `options`.
+own function `post`, and then runs the script of `options`.
 """
-page_script(window::Int, options::Options, post::String) =
-    "window.nativeWebViews = { postMessage: (text) => " * post * ", window: " * string(window) * " };\n" * options.script
+page_script(options::Options, post::String) =
+    "window.nativeWebViews = { postMessage: (text) => " * post * " };\n" * options.script
 
 """
     Event

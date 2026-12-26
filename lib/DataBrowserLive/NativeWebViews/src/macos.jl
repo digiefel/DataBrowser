@@ -217,7 +217,7 @@ function open_native_window(window::Int, options::Options)
     message_handler = new_object(MESSAGE_HANDLER_CLASS[])
     controller = @msg id configuration "userContentController"
     # Injection time 0 is the start of the document, before the page's own scripts.
-    source = page_script(window, options, WEBKIT_POST)
+    source = page_script(options, WEBKIT_POST)
     script = @msg id (@msg id objc_class("WKUserScript") "alloc") "initWithSource:injectionTime:forMainFrameOnly:" nsstring(source)::id 0::Int true::Bool
     @msg Cvoid controller "addUserScript:" script::id
     @msg Cvoid controller "addScriptMessageHandler:name:" message_handler::id nsstring(MESSAGE_HANDLER_NAME)::id

@@ -437,8 +437,6 @@ and closes when that connection closes.
 | `window.close` | `window/` | closes the window numbered `window` |
 | `window.picture` | `window/` | takes a picture of a rectangle of the page in the window `window`, whose corner is at `x` and `y` and whose size is `width` and `height`, in CSS pixels; the result holds the bytes of a PNG file |
 
-The page finds the number of its own window in `window.nativeWebViews.window`.
-
 ### Running a command of the project
 
 A command is a function of the project with a name, which `commands` lists. The request

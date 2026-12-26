@@ -301,7 +301,7 @@ function created_controller(handler::Ptr{Cvoid}, result::HRESULT, controller::Pt
     ccall(method(settings[], 10), HRESULT, (Ptr{Cvoid}, Cint), settings[], 0)  # put_IsStatusBarEnabled
 
     ccall(method(webview[], 27), HRESULT, (Ptr{Cvoid}, Ptr{UInt16}, Ptr{Cvoid}),  # AddScriptToExecuteOnDocumentCreated
-          webview[], wide(page_script(window, options, "window.chrome.webview.postMessage(text)")), C_NULL)
+          webview[], wide(page_script(options, "window.chrome.webview.postMessage(text)")), C_NULL)
     token = Ref{Int64}(0)
     ccall(method(webview[], 34), HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}, Ref{Int64}),  # add_WebMessageReceived
           webview[], native.message_handler, token)
