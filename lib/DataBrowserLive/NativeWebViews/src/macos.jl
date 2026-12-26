@@ -261,6 +261,8 @@ function open_native_window(window::Int, options::Options)
         @msg Cvoid native "orderBack:" nil::id
         return nothing
     end
+    # The policy 0 gives the program its Dock icon and its menu bar.
+    @msg Bool APPLICATION[] "setActivationPolicy:" 0::Int
     @msg Cvoid native "makeKeyAndOrderFront:" nil::id
     @msg Cvoid APPLICATION[] "activateIgnoringOtherApps:" true::Bool
     return nothing
@@ -324,8 +326,9 @@ end
 """
     start_application(name::String) -> Bool
 
-Load AppKit and WebKit, define the classes of the program and prepare the application, with a Dock
-icon and a menu bar whose first menu has the items "Hide `name`" and "Quit `name`".
+Load AppKit and WebKit, define the classes of the program and prepare the application, with a menu bar
+whose first menu has the items "Hide `name`" and "Quit `name`". Its first visible window brings the Dock
+icon and shows the menu bar.
 """
 function start_application(name::String)::Bool
     load_framework("AppKit")
@@ -333,8 +336,8 @@ function start_application(name::String)::Bool
     define_classes()
     application = @msg id objc_class("NSApplication") "sharedApplication"
     APPLICATION[] = application
-    # A program outside an .app bundle gets no Dock icon and no menu bar unless it asks for them.
-    @msg Bool application "setActivationPolicy:" 0::Int
+    # A program with hidden windows alone has no Dock icon and no menu bar: 1 is the policy of an accessory.
+    @msg Bool application "setActivationPolicy:" 1::Int
     @msg Cvoid application "setMainMenu:" main_menu(name)::id
     @msg Cvoid application "setDelegate:" new_object(APP_DELEGATE_CLASS[])::id
     return true

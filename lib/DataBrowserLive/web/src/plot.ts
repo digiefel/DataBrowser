@@ -135,6 +135,8 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
     if (reply.state === 'no plot' || reply.state === 'failed') clear()
     if (!reply.messages.length) return
     const same = reply.opened === opened && reply.start === start
+    // A window that the host opened again starts at the size that the subscription gave it.
+    if (viewer && reply.opened !== opened) rt.write(output, size(), window)
     opened = reply.opened
     if (same) viewer!.receive(reply.messages)
     else if (viewer?.restart(reply.messages)) start = reply.start
@@ -171,7 +173,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement) {
       return void queue(clear)
     }
     if (!figure.clientWidth || !figure.clientHeight) return
-    if (!stop) return void (stop = rt.subscribe(output, () => queue(read), { id: window, part: size() }))
+    if (!stop) return void (stop = rt.subscribe(output, () => queue(read), { id: window, get part() { return size() } }))
     // The viewer tells the size of the figure after the window resized.
     if (!viewer) rt.write(output, size(), window)
   })

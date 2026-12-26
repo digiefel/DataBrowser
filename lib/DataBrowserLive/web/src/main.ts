@@ -997,15 +997,14 @@ class DBTiling extends HTMLElement {
 customElements.define('db-window', DBWindow)
 if (window.databrowserPictures) {
   document.body.replaceChildren()
-  // Draw one view in the corner of the page. `style.css` hides the title bar of its window.
+  // One window in the corner of the page shows each view. `style.css` hides its title bar.
+  const window = document.createElement('db-window') as DBWindow
+  document.body.append(window)
   givePictures(rt, async (rt, { view: id, width, height }) => {
-    const window = document.createElement('db-window') as DBWindow
     Object.assign(window.style, { left: '0', top: '0', width: `${width}px`, height: `${height}px` })
-    document.body.append(window)
     window.rt = rt
     window.show(id, (await readViews(rt)).find(({ view }) => view.id === id)?.view)
     await window.drawing
-    return () => window.close()
   })
 } else {
   loadMods(rt)

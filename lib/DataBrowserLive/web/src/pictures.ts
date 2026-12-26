@@ -5,8 +5,9 @@
 //     host ◀── picture.ready, with the errors ─────────────────────────── hidden page: has nothing left to draw
 //     host ── window.picture ──▶ desktop app: a PNG file of the page
 //
-// The page reads the mods and the view again for each picture, so a picture shows everything that the agent wrote before
-// it asked.
+// For each picture, the page subscribes again to everything that it follows, as after a lost connection. So the mods and
+// the view are read again, and a picture shows everything that the agent wrote before it asked. The window stays, because
+// opening the viewer of a plot takes longer than anything else.
 
 import type { Reply, Runtime } from './runtime'
 import { frames, loadMods, sources } from './mods'
@@ -14,7 +15,7 @@ import { frames, loadMods, sources } from './mods'
 /** How long a view can take until its picture, in milliseconds. The first plot of a Julia process can take 10 seconds. */
 const LONGEST = 30000
 
-// The connection to the host for one picture. It counts what the view still waits for: reads, writes and requests without
+// The connection of the page to the host. It counts what the view still waits for: reads, writes and requests without
 // an answer, the function calls of its subscriptions, and values that the host still computes.
 class Counted implements Runtime {
   // `begun` counts all of them, also those that ended.
@@ -23,6 +24,8 @@ class Counted implements Runtime {
   // The addresses whose last reply says that a later value is on its way.
   private late = new Set<string>()
   private changed = () => {}
+  // For each subscription, the function that makes it again.
+  private subscriptions = new Set<() => void>()
 
   constructor(private rt: Runtime) {}
 
@@ -38,30 +41,48 @@ class Counted implements Runtime {
   }
 
   subscribe: Runtime['subscribe'] = (address, f, window) => {
-    // The first revision arrives soon after the host has the subscription.
-    let first = () => {}
-    this.wait(new Promise<void>(resolve => (first = resolve)))
-    let ended = () => {}
-    const end = new Promise<void>(resolve => (ended = resolve))
-    const call = (revision: number) => {
-      const called = this.wait(Promise.race([(async () => f(revision))(), end]))
-      first()
-      return called
-    }
-    const stop = this.rt.subscribe(address, call, window, first)
-    return () => {
+    let stop = () => {}
+    let last: Promise<unknown> = Promise.resolve()
+    const start = () => {
       stop()
-      first()
-      // A window that draws its view again leaves the reads of the old drawing without an answer.
-      ended()
-      this.late.delete(address)
-      this.changed()
+      // The first revision arrives soon after the host has the subscription.
+      let first = () => {}
+      this.wait(new Promise<void>(resolve => (first = resolve)))
+      let ended = () => {}
+      const end = new Promise<void>(resolve => (ended = resolve))
+      const call = (revision: number) => {
+        // A call from before `again` ends first, so that what it read does not replace a newer value.
+        const called = this.wait(Promise.race([last.then(() => f(revision)), end]))
+        last = called.catch(() => {})
+        first()
+        return called
+      }
+      const unsubscribe = this.rt.subscribe(address, call, window, first)
+      stop = () => {
+        unsubscribe()
+        first()
+        // A window that draws its view again leaves the reads of the old drawing without an answer.
+        ended()
+        this.late.delete(address)
+        this.changed()
+      }
+    }
+    start()
+    this.subscriptions.add(start)
+    return () => {
+      this.subscriptions.delete(start)
+      stop()
     }
   }
   read: Runtime['read'] = (address, part, window) =>
     this.wait(this.rt.read(address, part, window).then((reply: Reply) => (reply.working ? this.late.add(address) : this.late.delete(address), reply)))
   write: Runtime['write'] = (address, value, window) => this.wait(this.rt.write(address, value, window))
   request: Runtime['request'] = (address, name, args) => this.wait(this.rt.request(address, name, args))
+
+  // Subscribe again to everything, so that every value is read again.
+  again() {
+    for (const start of [...this.subscriptions]) start()
+  }
 
   // Resolves once nothing waits and the pages in the frames have handled every answer. With `shown`, all of it is also on
   // the screen.
@@ -93,36 +114,33 @@ function textOf(error: any): string {
   return text.trim()
 }
 
-/** Draw each view that the host asks for, with `draw`, which returns what removes the view again. */
-export function givePictures(rt: Runtime, draw: (rt: Runtime, asked: { view: string; width: number; height: number }) => Promise<() => void>) {
+/** Draw each view that the host asks for, with `show`. */
+export function givePictures(host: Runtime, show: (rt: Runtime, asked: { view: string; width: number; height: number }) => Promise<void>) {
   const log = console.error
   console.error = (...values) => (log(...values), errors.add(values.map(textOf).join(' ')))
   window.addEventListener('error', event => errors.add(textOf(event.error ?? event.message)))
   window.addEventListener('unhandledrejection', event => errors.add(textOf(event.reason)))
 
-  let remove = () => {}
-  rt.subscribe('pictures', async () => {
-    const reply = await rt.read('pictures')
+  const rt = new Counted(host)
+  let readAgain = () => {
+    loadMods(rt)
+    readAgain = () => rt.again()
+  }
+  host.subscribe('pictures', async () => {
+    const reply = await host.read('pictures')
     if (reply.kind !== 'text' || !reply.text) return
-    remove()
     errors.clear()
     sources.clear()
-    const counted = new Counted(rt)
     const drawn = async () => {
-      const stopMods = loadMods(counted)
-      remove = stopMods
+      readAgain()
       // A mod is there before the view draws, so that it draws once.
-      await counted.quiet(false)
-      const close = await draw(counted, JSON.parse(reply.text))
-      remove = () => {
-        close()
-        stopMods()
-      }
-      await counted.quiet(true)
+      await rt.quiet(false)
+      await show(rt, JSON.parse(reply.text))
+      await rt.quiet(true)
       return true
     }
     const late = new Promise<boolean>(resolve => setTimeout(() => resolve(false), LONGEST))
     const complete = await Promise.race([drawn(), late])
-    await rt.request('pictures', 'picture.ready', { revision: reply.revision, complete, errors: [...errors] })
+    await host.request('pictures', 'picture.ready', { revision: reply.revision, complete, errors: [...errors] })
   })
 }
