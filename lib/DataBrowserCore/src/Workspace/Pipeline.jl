@@ -54,8 +54,9 @@
 # id, the other gives its version again, without running.
 #
 # A group process also fails when it takes a version of a member that a member process with the
-# same group gave: each would give a later version of the other without end. To fix any of these,
-# change the type or the id that one of the methods returns.
+# same group gave. The value of the group would then depend on itself, and its final value on the
+# order in which the source items arrive. To fix any of these, change the type or the id that one
+# of the methods returns.
 #
 # A computation fails when it gives one id twice. Like any failure, a failed computation gives no
 # values, and the status panel of the browser shows the error next to it.

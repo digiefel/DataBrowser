@@ -398,8 +398,8 @@ other)` returns `false` in constant time whenever `height[c] <= height[other]`:
   single group, `sync_member_call!` skips adding a `MEMBER` call for `group` when `v` already came
   from a `MEMBER` call of `group`. Likewise, if a `GROUP` call on `g` would take a member version
   whose upstream chain includes a `MEMBER` call for `g`, `Members` throws an error and fails the
-  `GROUP` call, preventing the group and member from triggering new versions of each other without
-  end.
+  `GROUP` call: the value of the group would depend on itself, and its final value on the order in
+  which the source items arrive.
 
 ### Order-independent conflicts
 

@@ -508,8 +508,8 @@ const MEMBER_BATCH = 256
 fetch_argument(::Workspace, x::Members) = x
 
 # The member values that the group process `c` takes, in the order of its members. A group process
-# that takes a version made by a member process with the same group would make a later version of
-# the group, then of the member, without end: the computation fails.
+# that takes a version made by a member process with the same group fails: the value of the group
+# would depend on itself, and its final value on the order in which the source items arrive.
 function Members(workspace::Workspace, c::ComputationKey)
     catalog = workspace.catalog
     values = Stored[]
@@ -519,7 +519,7 @@ function Members(workspace::Workspace, c::ComputationKey)
         version = at
         while catalog.kind[version] in (PROCESS, GROUP, MEMBER)
             catalog.kind[version] == MEMBER && catalog.group[version] == catalog.target[c] &&
-                error("the member process of \"$(catalog.ids[x])\" in \"$(catalog.ids[catalog.target[c]])\" gives the version of \"$(catalog.ids[x])\" that this group process takes, so each gives a later version of the other without end: change the type that one of them returns")
+                error("the member process of \"$(catalog.ids[x])\" in \"$(catalog.ids[catalog.target[c]])\" gives the version of \"$(catalog.ids[x])\" that this group process takes, so the value of the group depends on itself: change the type that one of them returns")
             version = catalog.input[version]
         end
         push!(values, Stored(workspace, at, v))
