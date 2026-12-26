@@ -22,9 +22,12 @@
 #                           ├──▶ view/<id of the code view>/input/code ──▶ its output, a list of pieces
 #     file/<path> ──────────┘
 # ```
+#
+# A code view can also run the code and show the value of each variable, in the code or in another
+# view (see [The values of the variables](#The-values-of-the-variables)).
 
 """
-    CodeView(; code=nothing)
+    CodeView(; code=nothing, items=nothing, views=Dict())
 
 A view of kind `:code`, which shows code. Its input `code` follows the address of that code:
 
@@ -32,39 +35,61 @@ A view of kind `:code`, which shows code. Its input `code` follows the address o
   the plot of a `MakieView` (see [`DataBrowserAPI.code`](@ref)).
 - `file/<path>` is a file of the project, such as `file/plots/plot.jl` (see [`Files.jl`](Files.md)).
 
-The output is a list of pieces of code, each a named tuple `(; file, line, text, colors)`: the path of the
-file, from the folder of `databrowser.toml` when the file is in there; the line of that file where the text
-starts; the text; and which characters of the text are a keyword, a string and so on (see
-[`code_colors`](@ref)). A file is one piece. The list is empty when `code` is `nothing`, or when the
-view that it follows shows no code of the project, such as a tree, or a plot view without items. The output gets a new
-revision when the code changes, also when a text editor saves its file.
+The input `items` holds the items that the code runs on, for the values of its variables. While it is
+`nothing`, these are the items of the view whose code this view shows.
+
+The state `views` says which variables show their value in the code. It holds a data view for each of
+them, by the path of the variable, such as `"1/total"` for the variable `total` of the first
+function (see [`code_variables`](@ref)). A click on a variable adds a `SmartView` or removes it again.
+
+The output is `(; pieces, variables, shown)`:
+
+- `pieces` is a list of pieces of code, each a named tuple `(; file, line, text, variables, colors)`: the path of the
+  file, from the folder of `databrowser.toml` when the file is in there; the line of that file where the text
+  starts; the text; the variables in it; and which characters of the text are a keyword, a string and so on (see
+  [`code_colors`](@ref)). A file is one piece. The list is empty when `code` is `nothing`, or when the
+  view that it follows shows no code of the project, such as a tree, or a plot view without items.
+- `variables` leads to the value of each variable: `view/<view id>/output/variables/1/total` is
+  an address that any view can follow, and `variables[1]["total"]` is that value in Julia. The code runs when
+  something first reads a value.
+- `shown` leads to what the data view of each variable in `views` shows.
+
+The output gets a new revision when the code or the items change, also when a text editor saves the file of the code.
 
 ```julia
 view = visualize!(workspace, CodeView(; code="view/<view id>/code"); id="code")
-output(view)[1].text                                                  # the code, as text
+output(view).pieces[1].text                                           # the code, as text
+output(view).variables[1]["<name>"]                                   # the value of a variable
+write!(workspace, "view/code/state/views/1%2F<name>", SmartView())    # show it in the code
 write!(workspace, "view/code/input/code", "file/<path of a file>")    # show a file instead
 ```
 """
 struct CodeView <: AbstractView
     code::Union{Nothing,ViewInput}
+    items::Union{Nothing,ViewInput}
+    views::Dict{String,AbstractDataView}
 end
-CodeView(; code=nothing) = CodeView(code)
+CodeView(; code=nothing, items=nothing, views=Dict{String,AbstractDataView}()) = CodeView(code, items, views)
 DataBrowserAPI.kind(::Type{CodeView}) = :code
 follows_workspace(::CodeView) = false
 DataBrowserAPI.label(view::CodeView) = code_label(view.code)
 code_label(_) = "Code"
 code_label(input::FollowedValue) = file_address(input.address) === nothing ? "Code" : basename(input.address)
-DataBrowserAPI.output(workspace::Workspace, view::CodeView) =
-    [(; piece..., colors=code_colors(piece.file, piece.text)) for piece in code_pieces(workspace, view.code)]
+function DataBrowserAPI.output(workspace::Workspace, view::CodeView)
+    pieces = [(; piece..., colors=code_colors(piece.file, piece.text)) for piece in code_pieces(workspace, view.code)]
+    x = READ_VIEW[]
+    return CodeOutput(pieces, Variables(workspace, CodeRun(x, view.code, view.items)), ShownVariables(x, view.views))
+end
 
-const CodePiece = @NamedTuple{file::String, line::Int, text::String}
+const CodePiece = @NamedTuple{file::String, line::Int, text::String, variables::Vector{Tuple{Int,Int,String}}}
+CodePiece(file, line, text) = CodePiece((file, line, text, []))
 code_pieces(::Workspace, ::Nothing) = CodePiece[]
 code_pieces(workspace::Workspace, input::FollowedAddress) =
     code_pieces(workspace, @lock workspace.views.lock taken_input(workspace.views, input.address))
 code_pieces(workspace::Workspace, input::FollowedValue) = code_pieces(workspace[input], input.address)
 code_pieces(pieces::Vector{CodePiece}, _) = pieces
 code_pieces(text::AbstractString, address) =
-    [CodePiece((file_address(address) === nothing ? "" : chopprefix(file_address(address), "file/"), 1, text))]
+    [CodePiece(file_address(address) === nothing ? "" : chopprefix(file_address(address), "file/"), 1, text)]
 code_pieces(_, address) = throw(ArgumentError("A code view shows the code of a view, such as 'view/plot/code', or a text, such as 'file/plots/plot.jl', and '$address' is none"))
 
 """
@@ -119,29 +144,38 @@ function view_code(workspace::Workspace, x::AbstractString)::Vector{CodePiece}
     files = String[file for file in map(whole_file, places) if file !== nothing]
     @lock workspace.views.lock workspace.views.code_files[x] = files
     foreach(file -> follow_file(workspace, file), files)
-    return unique!(CodePiece[code_piece(workspace, place) for place in places])
+    pieces = CodePiece[]
+    for (number, place) in enumerate(places)
+        piece = code_piece(workspace, place, number)
+        ## The functions `setup` and `draw` of a plot are in one call, and so in one piece.
+        at = findfirst(other -> (other.file, other.line, other.text) == (piece.file, piece.line, piece.text), pieces)
+        at === nothing ? push!(pieces, piece) : union!(pieces[at].variables, piece.variables)
+    end
+    foreach(piece -> sort!(piece.variables), pieces)
+    return pieces
 end
 whole_file(::Any) = nothing
 whole_file(place::NamedTuple{(:file,)}) = file_address("file/" * place.file)
 
-# The text of one place that `DataBrowserAPI.code` gives.
-code_piece(::Workspace, place::NamedTuple{(:text,)}) = CodePiece(("", 1, place.text))
-code_piece(workspace::Workspace, place::NamedTuple{(:file,)}) = CodePiece((place.file, 1, read_file(workspace, "file/" * place.file, 0).text))
+# The text of one place that `DataBrowserAPI.code` gives, the `number`th.
+code_piece(::Workspace, place::NamedTuple{(:text,)}, _) = CodePiece("", 1, place.text)
+code_piece(workspace::Workspace, place::NamedTuple{(:file,)}, _) = CodePiece(place.file, 1, read_file(workspace, "file/" * place.file, 0).text)
 # Revise tells CodeTracking where a method is after edits above it moved it. A method of a file that Revise
 # does not track is at the line where Julia read it, so after such an edit the text can be another one.
 # The text of a method defined in the REPL comes from the history of the REPL. If its text is
 # nowhere, as in a script given to `julia -e`, the piece has only the place.
-function code_piece(workspace::Workspace, method::Method)
+function code_piece(workspace::Workspace, method::Method, number)
     file, line = CodeTracking.whereis(method)
     source = try
         CodeTracking.src_from_file_or_REPL(file)
     catch
         nothing
     end
-    source === nothing && return CodePiece((file, line, ""))
+    source === nothing && return CodePiece(file, line, "")
     first_line, text = statement_at(source, line)
     inside = relpath(file, workspace.folder)
-    return CodePiece((isabspath(file) && !startswith(inside, "..") ? replace(inside, '\\' => '/') : file, first_line, text))
+    return CodePiece((isabspath(file) && !startswith(inside, "..") ? replace(inside, '\\' => '/') : file, first_line, text,
+        code_variables(text, line - first_line + 1, number)))
 end
 
 """
@@ -161,7 +195,7 @@ is the whole call, which says what the function is for:
 """
 function statement_at(source::AbstractString, line::Integer)::Tuple{Int,String}
     parsed = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; ignore_errors=true, ignore_warnings=true)
-    lines(node) = first(JuliaSyntax.source_location(parsed.source, JuliaSyntax.first_byte(node))):first(JuliaSyntax.source_location(parsed.source, JuliaSyntax.last_byte(node)))
+    lines(node) = node_lines(parsed.source, node)
     ## From the whole file inwards: the last statement on the way to the node that starts at `line`.
     node, found = parsed, nothing
     while !JuliaSyntax.is_leaf(node)
@@ -175,6 +209,8 @@ function statement_at(source::AbstractString, line::Integer)::Tuple{Int,String}
     found === nothing && return Int(line), ""
     return first(lines(found)), String(JuliaSyntax.sourcetext(found))
 end
+
+node_lines(source, node) = first(JuliaSyntax.source_location(source, JuliaSyntax.first_byte(node))):first(JuliaSyntax.source_location(source, JuliaSyntax.last_byte(node)))
 
 # Give the address of the code of each view a new revision when that code may be other than at the last pass of
 # `tell!`: when the output of the view changed, since other items can have another plot, when a
@@ -194,4 +230,255 @@ function raise_code!(views::Views, told::Told, inputs)::Bool
     end
     filter!(found -> haskey(views.views, found.first), told.codes)
     return followed
+end
+
+# ## The values of the variables
+#
+# A code view knows the variables of the functions that it shows, and runs these functions to get their
+# values, so that the user can look inside a computation. A click on a variable shows its value below
+# the line, and any other view can follow the address of the value:
+#
+# ```text
+#     view/plot/code ──────┐
+#                          ▼
+#     items ──▶ view/code/output/variables ─── one run of `setup` and `draw` with these items
+#                 ├─ 1/figure     Figure()
+#                 ├─ 2/trace      a DataFrame     ──▶ any view with an input: view/table/input/items
+#                 └─ 2/peak       3.02            ──▶ below its line in the code view:
+#                                                     view/code/output/shown/2%2Fpeak
+# ```
+#
+# The function `DataBrowserAPI.calls` of the view gives the calls to run. One run serves every variable,
+# and runs only when something reads a variable. It has the priority of what a window shows, and the
+# workspace keeps its result as it keeps the output of a view.
+#
+# TODO: the values of a run stay in memory after the user hides the last variable, until the code view leaves.
+
+"""
+    code_variables(text, line, number) -> Vector{Tuple{Int,Int,String}}
+
+Internal. The variables of the function at the line `line` of the Julia code `text`, counted from 1: for
+each one the first and the last character of its name where it first gets a value, and its *path*,
+the number `number` of the function and the name, joined by `/`:
+
+```text
+    function draw(data, figure)         (15, 18, "2/data")  (21, 26, "2/figure")
+        total = sum(data)               (33, 37, "2/total")
+        for x in data                   (59, 59, "2/x")
+```
+
+The variables of a function inside this one, such as `x -> x + 1`, are left out, since they get a value at each of its calls.
+"""
+function code_variables(text::AbstractString, line::Integer, number::Integer)
+    parsed = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, text; ignore_errors=true, ignore_warnings=true)
+    found = Dict{String,Tuple{Int,Int,String}}()
+    f = function_at(parsed, parsed.source, line)
+    f === nothing && return Tuple{Int,Int,String}[]
+    signature, body = f
+    foreach(node -> given_values!(found, text, node, number), signature)
+    assigned!(found, text, body, number)
+    return sort!(collect(values(found)))
+end
+
+kind_of(node) = string(JuliaSyntax.kind(node))
+# Whether `node` makes a function. An operation with `do` has one in its last part.
+makes_function(node) = kind_of(node) in ("function", "->", "do", "macro", "generator")
+
+# The arguments and the body of the function in `node` that starts at `line`: the outermost one, as a
+# function can start with another one on its line; or else the innermost one around `line`.
+function function_at(node, source, line)
+    JuliaSyntax.is_leaf(node) && return nothing
+    if kind_of(node) in ("function", "->", "do") && first(node_lines(source, node)) == line
+        return signature_and_body(node)
+    end
+    for child in JuliaSyntax.children(node)
+        line in node_lines(source, child) || continue
+        found = function_at(child, source, line)
+        found === nothing || return found
+    end
+    return kind_of(node) in ("function", "->", "do") ? signature_and_body(node) : nothing
+end
+function signature_and_body(node)
+    children = JuliaSyntax.children(node)
+    length(children) < 2 && return nothing
+    signature = children[1]
+    while kind_of(signature) == "where" || startswith(kind_of(signature), "::") && kind_of(JuliaSyntax.children(signature)[1]) in ("call", "where")
+        signature = JuliaSyntax.children(signature)[1]
+    end
+    JuliaSyntax.is_leaf(signature) && return [signature], children[2]
+    ## The first child of `draw(data)` is the name of the function; `(data, figure)` has none.
+    return JuliaSyntax.children(signature)[(kind_of(signature) == "call" ? 2 : 1):end], children[2]
+end
+
+# Add the variables to which `node`, an argument or the left side of `=`, gives a value: a name, a name
+# with a type or a default, or several of them.
+function given_values!(found, text, node, number)::Nothing
+    kind = kind_of(node)
+    if kind == "Identifier"
+        name = string(node.val)
+        span = JuliaSyntax.byte_range(node)
+        get!(found, name, (length(text, 1, first(span)), length(text, 1, last(span)), "$number/$name"))
+    elseif kind in ("::", "=", "...") && !JuliaSyntax.is_leaf(node)
+        ## `::Int` names no variable.
+        kind == "::" && length(JuliaSyntax.children(node)) == 1 || given_values!(found, text, JuliaSyntax.children(node)[1], number)
+    elseif kind in ("tuple", "parameters", "cartesian_iterator")
+        foreach(child -> given_values!(found, text, child, number), JuliaSyntax.children(node))
+    end
+    return nothing
+end
+
+# Add the variables that get a value in the code of `node`, outside the functions in it.
+function assigned!(found, text, node, number)::Nothing
+    (JuliaSyntax.is_leaf(node) || makes_function(node) || kind_of(node) in ("quote", "global")) && return nothing
+    children = JuliaSyntax.children(node)
+    ## In `plot(x; color=:red)` and `(color=:red,)`, `=` gives a name to a value.
+    names_values = kind_of(node) in ("call", "dotcall", "tuple", "parameters", "ref", "curly", "vect")
+    for child in children
+        if !JuliaSyntax.is_leaf(child) && kind_of(child) in ("=", "op=", "in")
+            names_values || given_values!(found, text, JuliaSyntax.children(child)[1], number)
+            foreach(inner -> assigned!(found, text, inner, number), JuliaSyntax.children(child)[2:end])
+        else
+            assigned!(found, text, child, number)
+        end
+    end
+    return nothing
+end
+
+"""
+    ShownVariables(view_id, views)
+
+Internal. The variables that the code view `view_id` shows in the code, each with its data view, by the path of the variable.
+The address `view/<view id>/output/shown/<path>` gives the value of a variable as its data view shows it, in the form that an item has in
+the output of a data view, so a client draws both in the same way.
+"""
+struct ShownVariables
+    view_id::String
+    views::Dict{String,AbstractDataView}
+end
+function field(x::ShownVariables, path::AbstractString)
+    view = get(() -> error("The code view shows no variable '$path'"), x.views, path)
+    return ValueShown(path, FollowedValue("view/$(x.view_id)/output/variables/$path"), view)
+end
+
+"""
+    CodeRun(view_id, code, items)
+
+Internal. A run of the code that the code view `view_id` shows, whose inputs are `code` and `items`. The workspace
+computes its [`output`](@ref DataBrowserAPI.output) as it computes that of a view: a [`RunValues`](@ref) with a dictionary for each
+function of the code, in the order of `DataBrowserAPI.code`.
+"""
+struct CodeRun <: AbstractView
+    view_id::String
+    code::Union{Nothing,ViewInput}
+    items::Union{Nothing,ViewInput}
+end
+
+"""
+    Variables(workspace, run::CodeRun)
+
+Internal. The values that `run` gives. The code runs when something first reads a value: at the address of a variable, or
+in Julia as `output(view).variables[2]["peak"]`.
+"""
+struct Variables
+    run::CodeRun
+    ## The function that runs the code. With a `Workspace` here instead, the code revision of the output would follow
+    ## the code of the whole workspace.
+    values::Function
+end
+Variables(workspace::Workspace, run::CodeRun) = Variables(run, () -> compute(workspace, run.view_id, run).values)
+# A copy of the function would copy the workspace that it holds.
+DataBrowserCache.safe_copy(x::Variables, ::Ref{Int}) = x
+Base.getindex(x::Variables, number::Integer) = x.values()[number]
+field(x::Variables, number::AbstractString) = x[parse(Int, number)]
+kindof(::Variables) = :structure
+part(x::Variables, ::Val{:structure}; asked...) = part(Tuple(x.values()), Val(:structure); asked...)
+Base.show(io::IO, x::Variables) = print(io, "the values of the variables, such as `variables[1][\"<name>\"]`")
+
+"""
+    CodeOutput(pieces, variables, shown)
+
+Internal. The output of a [`CodeView`](@ref). A read of it gives the pieces alone. Its address continues into the
+values of the variables, as `view/<view id>/output/variables/2/peak`, and into what the data view of a
+variable shows, as `view/<view id>/output/shown/2%2Fpeak`.
+"""
+struct CodeOutput{P}
+    pieces::P
+    variables::Variables
+    shown::ShownVariables
+end
+brief(x::CodeOutput) = (; x.pieces)
+part(x::CodeOutput, kind::Val{:structure}; asked...) = part(brief(x), kind; asked...)
+
+"""
+    RunValues(values)
+
+Internal. The value of each variable of a run, by its name, for each function of the code. Every read gets the values themselves. A copy
+for each read, as other results have, would copy all variables to show one, and some values, such as a task, have no copy.
+So a view that follows a variable must not change it.
+
+TODO: the memory cache does not count the bytes of these values.
+"""
+struct RunValues
+    values::Vector{Dict{String,Any}}
+end
+DataBrowserCache.safe_copy(x::RunValues, ::Ref{Int}) = x
+
+function DataBrowserAPI.output(workspace::Workspace, x::CodeRun)
+    address = x.code isa FollowedValue ? view_address(x.code.address) : nothing
+    address !== nothing && address.part === :code || return RunValues([])
+    view = run_on(current_view(workspace, address.view), x.items)
+    places = Base.invokelatest(DataBrowserAPI.code, workspace, view)
+    pieces = view_code(workspace, address.view)
+    ## A function that does not run leaves its variables without a value.
+    values = [Dict{String,Any}(split(path, '/')[2] => Failure("No value: the items of the view are not computed yet, or this function does not run for them")
+        for piece in pieces for (_, _, path) in piece.variables if startswith(path, "$number/")) for number in eachindex(places)]
+    for (f, args...) in Base.invokelatest(DataBrowserAPI.calls, workspace, view)
+        number = findfirst(==(Base.invokelatest(which, f, Base.typesof(args...))), places)
+        number === nothing || merge!(values[number], local_values(f, args, keys(values[number])))
+    end
+    return RunValues(values)
+end
+
+# `view` with the items `items` in its first input, or `view` itself when `items` is `nothing`.
+run_on(view::AbstractView, ::Nothing) = view
+function run_on(view::AbstractView, items::ViewInput)
+    fields = view_fields(view)
+    first_input = findfirst(field -> field.role === :input, fields)
+    return with_fields(view, [i == first_input ? items : field.value for (i, field) in enumerate(fields)])
+end
+
+# `JuliaInterpreter` keeps the code of the functions that it ran, and two runs at once can disturb each other.
+const RUNS_LOCK = ReentrantLock()
+
+"""
+    local_values(f, args, names) -> Dict{String,Any}
+
+Internal. The value that each variable of `names` has at the end of the call `f(args...)`. The call runs in
+`JuliaInterpreter`, which keeps the variables of `f`, and every function that `f` calls runs compiled, so the
+run takes about as long as a normal call. A variable in a loop has the value of its last pass.
+
+If the call throws an error, the variables have the values from just before it, and those that have none yet
+hold the error, so that the user can see what led to it.
+
+TODO: a loop in `f` itself runs in the interpreter too, which is much slower than compiled code.
+"""
+function local_values(f, args::Tuple, names)::Dict{String,Any}
+    frame, reason = nothing, "No value: this run of the function did not get to it"
+    @lock RUNS_LOCK try
+        frame = JuliaInterpreter.enter_call(f, args...)
+        ## A function with keywords calls another one, which holds its code.
+        frame = JuliaInterpreter.maybe_step_through_wrapper!(frame)
+        JuliaInterpreter.finish!(JuliaInterpreter.NonRecursiveInterpreter(), frame)
+    catch error
+        reason = "No value: the function failed before. " * sprint(showerror, error)
+    end
+    values = Dict{String,Any}(name => Failure(reason) for name in names)
+    frame === nothing && return values
+    for variable in JuliaInterpreter.locals(frame)
+        name, value = String(variable.name), variable.value
+        ## Julia keeps a variable that a function inside `f` changes in a box.
+        value isa Core.Box && (isdefined(value, :contents) || continue; value = value.contents)
+        haskey(values, name) && (values[name] = value)
+    end
+    return values
 end

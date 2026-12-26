@@ -287,10 +287,10 @@ end
         @test isempty(readdir(outside))
         W.visualize!(workspace, W.CodeView(; code="file/plots/a.jl"); id="code")
         # The output of the code view is the text of its file, and follows the changes of the file.
-        piece = only(read(workspace, "view/code/output").output)
+        piece = only(read(workspace, "view/code/output").output.pieces)
         @test (piece.file, piece.line, piece.text) == ("plots/a.jl", 1, "3 + 3\n")
         shown = Channel{String}(Inf)
-        W.subscribe(_ -> put!(shown, only(read(workspace, "view/code/output").output).text), workspace, "view/code/output")
+        W.subscribe(_ -> put!(shown, only(read(workspace, "view/code/output").output.pieces).text), workspace, "view/code/output")
         @test take!(shown) == "3 + 3\n"
         W.write!(workspace, "file/plots/a.jl", "4 + 4\n")
         @test timedwait(() -> isready(shown) && take!(shown) == "4 + 4\n", 10) === :ok

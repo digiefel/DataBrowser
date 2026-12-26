@@ -209,11 +209,11 @@ Internal. The fields of `view`: its inputs, its outputs and its states, in order
 type has the fields of the type, and a [`ClientView`](@ref) has one state of the type `Any` for each
 state that its client gave.
 """
-view_fields(view::AbstractView) = ViewField[ViewField(name, F, getfield(view, name)) for (name, F) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))]
+view_fields(view::Union{AbstractView,AbstractDataView}) = ViewField[ViewField(name, F, getfield(view, name)) for (name, F) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))]
 view_fields(view::ClientView) = ViewField[ViewField(name, Any, value) for (name, value) in view.states]
 
 # `view` with `values` in place of the values of its fields, in the order of `view_fields`.
-with_fields(view::AbstractView, values) = typeof(view)(values...)
+with_fields(view::Union{AbstractView,AbstractDataView}, values) = typeof(view)(values...)
 with_fields(view::ClientView, values) = ClientView(view.type, view.kind, [name => value for ((name, _), value) in zip(view.states, values)], view.file)
 
 # `view` with `f(field)` in place of the value of each of its states.
@@ -1887,8 +1887,13 @@ function compute_output(workspace::Workspace, x::AbstractString, given::NamedTup
             end
         end
     end
+    return compute(workspace, x, view)
+end
+
+# The output of `view`, whose states have their values, as a computation for the view `x` of `workspace`.
+function compute(workspace::Workspace, x::AbstractString, view::AbstractView)
     check_code!(workspace)
-    catalog, value = workspace.catalog, Computation(view_output, OutputOf(x, view))
+    views, catalog, value = workspace.views, workspace.catalog, Computation(view_output, OutputOf(x, view))
     while true
         c = onbookkeeper(workspace) do
             ## The view can leave the workspace during the read. `keep_output!` forgets the outputs of such a
@@ -1983,9 +1988,10 @@ function input_at(views::Views, address::AbstractString, value)
     at = view_address(address)
     view = at === nothing || at.part !== :input ? nothing : get(views.views, at.view, nothing)
     view === nothing && return nothing
-    any(field -> field.name === at.name && field.role === :input, view_fields(view)) ||
-        error("The workspace has no value at the address '$address'")
-    input = taken_input(views, value)
+    field = view_field(view, at.name)
+    field !== nothing && field.role === :input || error("The workspace has no value at the address '$address'")
+    ## Only an input that can be empty, such as those of a code view, takes `nothing`.
+    input = value === nothing && Nothing <: field.type ? nothing : taken_input(views, value)
     return at.view, with_fields(view, [field.name === at.name ? input : field.value for field in view_fields(view)])
 end
 # The input that follows the value at `address`: an item, such as "item/picked", and the selection of
@@ -2387,10 +2393,20 @@ end
 # `x` with `value` in place of the piece `rest`: the entry of a dictionary under the key `rest[1]`,
 # which `nothing` removes.
 function with_piece(x::AbstractDict, rest::Vector{String}, value)
-    length(rest) == 1 || error("A write to a piece of a dictionary takes one of its keys, not '$(join(rest, '/'))'")
-    key = convert(keytype(x), only(rest))
+    key = convert(keytype(x), first(rest))
+    if length(rest) > 1
+        haskey(x, key) || error("The state has no entry '$key'")
+        x[key] = with_piece(x[key], rest[2:end], value)
+        return x
+    end
     value === nothing ? delete!(x, key) : (x[key] = taken_state(valtype(x), value))
     return x
+end
+# A data view inside a state, such as one that a code view shows, has states of its own.
+function with_piece(x::AbstractDataView, rest::Vector{String}, value)
+    any(field -> string(field.name) == first(rest), view_fields(x)) || error("A $(typeof(x)) has no state '$(first(rest))'")
+    return with_fields(x, [string(field.name) != first(rest) ? field.value :
+        length(rest) == 1 ? taken_state(field.type, value) : with_piece(copy_state(field.value), rest[2:end], value) for field in view_fields(x)])
 end
 with_piece(x, rest::Vector{String}, _) = error("A write to a piece of a value takes a key of a dictionary, and a value of the type $(typeof(x)) has none")
 

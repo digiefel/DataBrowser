@@ -123,7 +123,7 @@ DataBrowser provides these view types:
 | `TableView`, `ImageView`, `TextView`, `PageView` | `:data` | `items` | `selection` | `range` |
 | `StructureView` | `:data` | `items` | `selection` | `range`, `expanded` |
 | `SmartView` | `:data` | `items` | `selection` | `range`, `views` |
-| `CodeView` | `:code` | `code` | | |
+| `CodeView` | `:code` | `code`, `items` | | `views` |
 
 A `MetadataTable` shows one row for each item of the workspace, groups included, with the metadata
 of the item in the columns. With other `items`, it shows these. A `TreeView` shows items as a tree in which a group holds its members, for the kinds of
@@ -169,8 +169,30 @@ write!(workspace, "view/code/input/code", "file/<path>")   # show a file instead
 The output of a `CodeView` also says which parts of Julia code are a keyword, a string, a type and so on, so that
 each client can color them.
 
+A `CodeView` also shows what the code computes. In DataBrowserLive, each variable whose value it can show is underlined. A click on
+the variable shows its value below the line, and another click hides it. To get the values, the workspace runs
+the functions again on the items of the view, or on those of the input `items`. The value of each variable
+has an address, so any other view can follow it:
+
+```text
+    view/plot/code ─────────┐
+                            ├──▶ view/code ──▶ run `draw` on "Run 3"
+    view/tree/selection ────┘                      │
+                                                   ├─ data    view/code/output/variables/2/data
+                                                   └─ peak    view/code/output/variables/2/peak ──▶ any other view
+```
+
+```julia
+output(view).variables[2]["peak"]                                       # the value, in Julia
+write!(workspace, "view/code/state/views/2%2Fpeak", SmartView())        # show it in the code, as a click does
+write!(workspace, "view/code/input/items", "view/<view id>/selection")  # run the code on other items
+visualize!(workspace, TableView(); items="view/code/output/variables/2/peak", id="peak")
+```
+
+The number is that of the function: the code of a plot has two, `setup` and `draw`.
+
 A view type whose `output` calls functions that the user chooses says where their code is with a method of
-`DataBrowserAPI.code`.
+`DataBrowserAPI.code`, and how to call them with a method of `DataBrowserAPI.calls`.
 
 A *data view* shows the data of each of its items, which is a value of any type, through a method
 `output(value, view)` that turns one value into what a client draws. DataBrowser provides five data

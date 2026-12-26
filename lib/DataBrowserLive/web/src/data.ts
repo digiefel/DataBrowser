@@ -80,9 +80,9 @@ export const element = (tag: string, className: string, text = '') => Object.ass
 
 /**
  * Draw the data view `view` in `el`, one section for each of its items. Returns the function that
- * draws the data of every item again.
+ * draws the data of every item again. The output of `view` lists the items, unless `known` holds them.
  */
-export function dataView(el: HTMLElement, rt: Runtime, view: View) {
+export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id: string; label: string }[]) {
   el.classList.add('value')
   // How the data view of each item shows it, after its last read.
   const states = new Map<string, Shown>()
@@ -156,7 +156,7 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View) {
   // One section for each item: its label and the type of its data, then the data. Each section
   // follows what the view shows of its item, which changes only when the item or its data view changes.
   const list = async () => {
-    const output = (await outputOf(rt, view.output, {})) as { total: number; items: { id: string; label: string }[] } | undefined
+    const output = known ? { total: known.length, items: known } : ((await outputOf(rt, view.output, {})) as { total: number; items: { id: string; label: string }[] } | undefined)
     const items = output?.items ?? []
     if (sections.length && items.map(item => item.id).join('\n') === sections.map(item => item.id).join('\n')) return
     for (const item of sections) item.stop()
@@ -184,7 +184,8 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View) {
     if (output && output.total > items.length) el.append(element('div', 'value-note', `${output.total} items`))
     if (!items.length) el.append(element('div', 'value-note', 'No items'))
   }
-  rt.subscribe(view.output, list)
+  if (known) list()
+  else rt.subscribe(view.output, list)
   return () => Promise.all(sections.map(item => item.redraw()))
 }
 

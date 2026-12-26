@@ -4,7 +4,7 @@ The [vision](../vision.md) sets the goals for the web client's structural code e
 Hazel) and splits its work between an in-browser parser, the Julia host, which answers questions about the code, and
 the client API; [Runtime and clients](runtime-and-clients.md) follows a file save to redrawing, and
 [tabs](tabs.md) covers analysis files and debug windows. Nothing here is built yet: the parser,
-the answers of the host, legal code drags, and runtime value capture remain open.
+the answers of the host, legal code drags, and views that edit the code remain open.
 
 ## Structure while typing
 
@@ -95,43 +95,27 @@ MakeCode replace plain text with visual blocks or frames.
 
 ## Views in the code
 
-The code view is a place for other views. Beside or below a piece of the code, it shows any view of the workspace: a
-table under the line that makes a `DataFrame`, an image under one that makes a matrix, a slider beside a number, or a
-view that the project or a mod adds. These are the same views that windows show, with the same inputs, states and outputs:
+The code view shows the value of a variable below its line after a click on the variable, through a data view. The rest of this
+section adds the other views: a plot of a variable, a slider beside a number, or a view that the project or a mod
+adds. These are the same views that windows show, with the same inputs, states and outputs:
 
 ```text
- tree, selection: Resonator 3 ──────────┐
-                                        ▼
- plot, its code ────▶ code view ── runs the code on the selected item
-                          │
-                          │  function draw_resonance(data, metadata, figure)
-                          │      width = 61                     ◀── a slider, which writes the number
-                          │      smooth = DataFrame(…)          ──▶ a SmartView shows the table
-                          │      strength = spectrum(smooth…)   ──▶ an ImageView shows the matrix
-                          ▼
-           the value of each variable has an address ──▶ any other window can follow it too
+ function draw_resonance(data, metadata, figure)
+     width = 61                     ◀── a slider, which writes the number in the file
+     smooth = DataFrame(…)          ──▶ a plot of the columns
+     color = :crimson               ◀── a color picker, which writes the name in the file
 ```
-
-A code view therefore has two inputs: the code, and the items that the code runs on, which at first are those of the view
-whose code it shows. The value of each variable gets an address below that of the code view. A view follows this
-address as it follows a selection or the output of another view, so the user can also open the variable in a window
-of its own, or draw it in a plot. A new selection or a saved edit runs the code again.
 
 There are two kinds of view in the code:
 
-- A view that *shows* a value follows the address of a variable. Which view stands where is a state of the code
-  view, so the file of the project holds only code.
+- A view that *shows* a value follows the address of a variable. A data view does so now. A view of any other type, such as a plot
+  view, needs a place in the code instead of a window of its own, which the layout of each client has to know.
 - A view that *edits* stands for an expression that is written out in the code, such as a number, a color or a list of
   points. It reads its state from that text and writes the text again after each change. This is what Hazel calls
   a *livelit*. A project or a mod adds one for a type of its own.
 
-One run of the function gives the values of all its variables. Three constraints govern that run:
-
-- Only the function itself runs in an interpreter, `JuliaInterpreter`, and everything it calls runs compiled. This takes about as
-  long as a normal call, whereas interpreting the functions that it calls is thousands of times slower.
-- The run repeats the function, so it is only for functions that can be repeated. A command to an instrument never repeats,
-  and its values exist only if the host recorded them the first time.
-- A function that changes its arguments gets copies, for example a new figure for a function that draws.
+A function that does more than compute, such as one that sends a command to an instrument, must not run again to show its variables.
+The host can only show values that it recorded the first time.
 
 While the user drags a slider, defining the function again for each value would compile it each time. Instead, the host can
 compile it once with the number as an argument, and save the file when the user lets go.

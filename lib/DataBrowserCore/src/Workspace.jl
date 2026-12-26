@@ -5,7 +5,7 @@ using Dates: now
 import Dates
 using SHA: sha1
 import Revise
-import CodeTracking
+import CodeTracking, JuliaInterpreter
 using Base: JuliaSyntax
 import JuliaSyntaxHighlighting
 import InteractiveUtils

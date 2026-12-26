@@ -33,7 +33,7 @@ body {
 
 input,
 textarea,
-.code pre:not(.numbers),
+.code section > pre:not(.numbers),
 .value-text,
 .value-scalar,
 .value-body.failed,
@@ -686,12 +686,13 @@ button.choose::after {
 }
 
 .code > div {
+  container-type: inline-size;
   flex: 1;
   min-height: 0;
   overflow: auto;
 }
 
-.code section {
+.code > div > section {
   display: grid;
   grid-template-columns: max-content 1fr;
   width: max-content;
@@ -710,14 +711,60 @@ button.choose::after {
   position: sticky;
   left: 0;
   justify-self: start;
-  padding: 6px 8px 0;
+  padding: 6px 8px 4px;
   color: var(--dim);
 }
 
-.code pre {
+.code section > pre {
   margin: 0;
-  padding: 4px 8px;
+  padding: 0 8px;
   font: 12px/1.5 var(--mono);
+}
+
+/* A variable whose value a click shows below its line. */
+.code .variable {
+  cursor: pointer;
+  text-decoration: underline dotted var(--dim);
+  text-underline-offset: 3px;
+}
+
+.code .variable:hover,
+.code .variable.open {
+  text-decoration: underline solid var(--accent);
+}
+
+/* The value of a variable, with the button that opens it in a window at the right of its title. */
+.code .inside {
+  grid-column: 2;
+  position: relative;
+  width: min(480px, 100cqw - 72px);
+  margin: 4px 8px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.code .inside .value.alone .value-body {
+  max-height: 220px;
+}
+
+.code .inside .value-title {
+  padding-right: 28px;
+}
+
+.code .inside > .to-window {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  color: var(--dim);
+}
+
+.code .inside > .to-window:hover {
+  color: var(--text);
+  background: var(--hover);
 }
 
 /* The kinds of a part of the code, which the host gives (see `code_colors` in Julia). Other kinds, such as operators,
@@ -750,7 +797,7 @@ button.choose::after {
   color: var(--error);
 }
 
-.code pre.numbers {
+.code section > pre.numbers {
   position: sticky;
   left: 0;
   color: var(--dim);
