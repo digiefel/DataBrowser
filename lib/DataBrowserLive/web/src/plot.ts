@@ -25,7 +25,7 @@ import { openViewer } from '../../../WgpuMakie/web/page.js'
 import { commands } from './commands'
 import { pick } from './picker'
 import { renderer, type View } from './renderer'
-import { whole, type Reply, type Runtime } from './runtime'
+import type { Reply, Runtime } from './runtime'
 
 // For each plot on screen, the function that opens the picker of its plots.
 const choosers = new WeakMap<Element, () => void>()
@@ -43,28 +43,21 @@ commands.set('plot.edit', {
 })
 
 // The button that opens the picker of the plots of a MakieView.
-function makie(el: HTMLElement, rt: Runtime, view: View): HTMLElement {
+function makie(el: HTMLElement, view: View): HTMLElement {
   const chosen = document.createElement('button')
   chosen.className = 'choose'
   chosen.dataset.command = 'plot.choose'
   // The host draws the plot of the state `plot`, or the first plot that fits while the state is empty.
-  let plots: string[] = []
-  let plot = ''
-  const label = () => (chosen.textContent = (plot ? plots.find(value => value === plot) : plots[0]) ?? 'No plot')
-  rt.subscribe(view.state.plots, async () => {
-    plots = [...(whole(await rt.read(view.state.plots)) ?? [])].map(String)
-    label()
-  })
-  rt.subscribe(view.state.plot, async () => {
-    const reply = await rt.read(view.state.plot)
-    plot = reply.kind === 'text' ? reply.text : ''
-    label()
+  const plots = (): string[] => (view.state.plots ?? []).map(String)
+  view.follow(['plots', 'plot'], () => {
+    const { plot } = view.state
+    chosen.textContent = (plot ? plots().find(value => value === plot) : plots()[0]) ?? 'No plot'
   })
   choosers.set(el, () =>
     pick(
       'Plot',
-      plots.map(value => ({ label: value, value })),
-      value => rt.write(view.state.plot, value),
+      plots().map(value => ({ label: value, value })),
+      plot => view.write({ plot }),
     ),
   )
   return chosen
@@ -72,25 +65,23 @@ function makie(el: HTMLElement, rt: Runtime, view: View): HTMLElement {
 
 // The button with the name of the file of a GraficoView, which opens the code of the file beside
 // the window. A view gets its file at the first edit in the plot editor.
-function grafico(el: HTMLElement, rt: Runtime, view: View): HTMLElement {
+function grafico(el: HTMLElement, view: View): HTMLElement {
   const code = document.createElement('button')
   code.title = 'Show the code of the plot'
-  let file = ''
-  rt.subscribe(view.state.file, async () => {
-    const reply = await rt.read(view.state.file)
-    file = reply.kind === 'text' ? reply.text : ''
+  view.follow(['file'], () => {
+    const file: string = view.state.file ?? ''
     code.textContent = file.split('/').at(-1)!
     code.hidden = !file
   })
   code.onclick = event => {
     event.stopPropagation()
-    el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', settings: { file } } }))
+    el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', settings: { file: view.state.file } } }))
   }
   return code
 }
 
-renderer('makie', (el, rt, view) => draw(el, rt, view, makie(el, rt, view)))
-renderer('grafico', (el, rt, view) => draw(el, rt, view, grafico(el, rt, view), true))
+renderer('makie', (el, rt, view) => draw(el, rt, view, makie(el, view)))
+renderer('grafico', (el, rt, view) => draw(el, rt, view, grafico(el, view), true))
 
 type Messages = Extract<Reply, { kind: 'messages' }>
 

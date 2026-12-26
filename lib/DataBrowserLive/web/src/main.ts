@@ -19,7 +19,8 @@ import './grid'
 import './data'
 import './terminal'
 import { at, connect, route, whole, type Runtime } from './runtime'
-import { renderers, type View } from './renderer'
+import { renderers, type DeclaredView } from './renderer'
+import { withState } from './state'
 import { loadMods, RENDERER_CHANGED } from './mods'
 import { givePictures } from './pictures'
 import { commands, followProject, keyOf, notice, run } from './commands'
@@ -88,7 +89,7 @@ class DBWindow extends HTMLElement {
   drawing: unknown
   declared = ''
   id = ''
-  view: View | undefined
+  view: DeclaredView | undefined
   // The title that the program of a terminal sets.
   programTitle = ''
 
@@ -127,7 +128,7 @@ class DBWindow extends HTMLElement {
   }
 
   // Draw the view `id`. A window keeps what it shows until the declaration of its view changes.
-  show(id: string, view: View | undefined) {
+  show(id: string, view: DeclaredView | undefined) {
     const declared = JSON.stringify(view ?? id)
     if (declared === this.declared) return
     this.declared = declared
@@ -168,7 +169,8 @@ class DBWindow extends HTMLElement {
       new Promise((resolve, reject) => this.rt.read(address, part, window).then(reply => drawn && resolve(reply), error => drawn && reject(error)))
     // A renderer that fails leaves the other windows alone.
     try {
-      this.drawing = draw(body, { subscribe, read, write: this.rt.write, request: this.rt.request }, view)
+      const reached = { subscribe, read, write: this.rt.write, request: this.rt.request }
+      this.drawing = draw(body, reached, withState(reached, view))
       if (typeof this.drawing === 'function') this.stops.push(this.drawing as () => void)
     } catch (error) {
       console.error(error)
@@ -199,17 +201,17 @@ class DBWindow extends HTMLElement {
 const LAYOUT = `client/DataBrowserLive${phone ? 'Phone' : ''}/layout`
 
 // The views of the workspace, each with its label.
-async function readViews(rt: Runtime): Promise<{ view: View; label: string }[]> {
+async function readViews(rt: Runtime): Promise<{ view: DeclaredView; label: string }[]> {
   const reply = await rt.read('views')
   return (reply.kind === 'views' ? reply.table.toArray() : []).map(row => ({
-    view: { id: row.id, kind: row.kind, output: `view/${row.id}/output`, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), state: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects) },
+    view: { id: row.id, kind: row.kind, output: `view/${row.id}/output`, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), addresses: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects) },
     label: row.label,
   }))
 }
 
 /** The tiling layout: it divides the screen among windows, as the tree of splits at the address `LAYOUT` says. */
 class DBTiling extends HTMLElement {
-  views = new Map<string, View>()
+  views = new Map<string, DeclaredView>()
   // The label of each view, by its id.
   labels = new Map<string, string>()
   // The ids of the views that had the keyboard focus, the latest first.
@@ -921,7 +923,7 @@ class DBTiling extends HTMLElement {
   }
 
   // The views of the workspace, those that had the keyboard focus first, the latest first.
-  used(): View[] {
+  used(): DeclaredView[] {
     return [...new Set([...this.recent, ...this.views.keys()])].flatMap(id => this.views.get(id) ?? [])
   }
 
@@ -1064,7 +1066,7 @@ class DBTiling extends HTMLElement {
         this.screen.append(window)
       }
       // A window shows a view of the workspace, or a terminal or a REPL, which the terminal renderer draws.
-      window.show(leaf.view, terminal(leaf.view) ? { id: leaf.view, kind: 'terminal', output: '', inputs: {}, outputs: {}, state: {}, follows: {}, selects: {} } : this.views.get(leaf.view))
+      window.show(leaf.view, terminal(leaf.view) ? { id: leaf.view, kind: 'terminal', output: '', inputs: {}, outputs: {}, addresses: {}, follows: {}, selects: {} } : this.views.get(leaf.view))
       window.name(this.label(leaf))
       if (!terminal(leaf.view)) window.source(this.source(leaf.view))
       const { x, y, w, h } = this.zoomed === leaf.id ? { x: 0, y: 0, w: 1, h: 1 } : this.rects.get(leaf.id)!
