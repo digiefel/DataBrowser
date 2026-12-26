@@ -177,8 +177,8 @@ const LIST_PADDING = 5     # above the first option and below the last
 
 """
 A control that shows the chosen option, and opens a list of the options on a click. While the list is
-open, letters that the user types leave only the options that contain them in this order, and the
-mouse wheel scrolls a list of more than `rows` options.
+open, letters that the user types leave only the options that contain them in this order. The list
+shows as many options as fit in the window, `rows` at most, and the mouse wheel or a drag scrolls the rest.
 """
 Makie.@Block Dropdown begin
     @attributes begin
@@ -197,7 +197,7 @@ Makie.@Block Dropdown begin
         options = String[]
         "A dim text at the right of each option, or no texts."
         notes = String[]
-        "How many options the open list shows at once."
+        "How many options the open list shows at once, at most."
         rows = 10
         is_open = false
         "A function that returns the part of the scene that the window shows, where the list has to fit."
@@ -236,17 +236,25 @@ function Makie.initialize_block!(dropdown::Dropdown)
 
     ## The places in `options` of the options that contain the typed letters, and those that the list shows.
     found = lift((options, q) -> findall(o -> contains_letters(q, o), options), scene, dropdown.options, query)
-    shown = lift(scene, found, first_row, dropdown.rows) do found, first_row, rows
-        found[first_row:min(end, first_row + rows - 1)]
+    window() = dropdown.visible_area[] isa Makie.Automatic ? scene.viewport[] : dropdown.visible_area[]()
+    ## The list opens below the control, or above it if it does not fit below and has more room there.
+    room = lift(scene, bbox, dropdown.options, dropdown.rows, is_open) do bbox, options, rows, _
+        fits(points) = floor(Int, (points - 2LIST_PADDING) / ROW_HEIGHT)
+        below = fits(minimum(bbox)[2] - minimum(window())[2])
+        above = fits(maximum(window())[2] - maximum(bbox)[2])
+        opens_below = below >= min(length(options), rows) || below >= above
+        (; opens_below, rows = clamp(opens_below ? below : above, 1, rows))
     end
-    ## The list opens below the control, or above it if the window ends before the list does.
-    list = lift(scene, bbox, shown, dropdown.notes, is_open) do bbox, shown, notes, _
+    shown = lift(scene, found, first_row, room) do found, first_row, room
+        found[first_row:min(end, first_row + room.rows - 1)]
+    end
+    ## The list is as wide as the control, or wider if an option needs it.
+    list = lift(scene, bbox, shown, dropdown.options, room) do bbox, shown, options, room
         height = ROW_HEIGHT * max(length(shown), 1) + 2LIST_PADDING
-        window = dropdown.visible_area[] isa Makie.Automatic ? scene.viewport[] : dropdown.visible_area[]()
-        x, y = minimum(bbox)
-        above = y - height < minimum(window)[2] && maximum(bbox)[2] + height < maximum(window)[2]
-        y = above ? maximum(bbox)[2] : y - height
-        Rect2f(x, y, widths(bbox)[1], height)
+        left, right = minimum(bbox)[1], maximum(window())[1]
+        longest = is_open[] ? maximum(option -> text_width(option, TEXT_FONT, 13), options; init = 0.0f0) + 28 : 0.0f0
+        width = max(widths(bbox)[1], min(longest, right - left))
+        Rect2f(left, room.opens_below ? minimum(bbox)[2] - height : maximum(bbox)[2], width, height)
     end
     ## Most lists of a panel never open, so the plots of a list are made when it first opens.
     function draw_list!()
@@ -275,6 +283,14 @@ function Makie.initialize_block!(dropdown::Dropdown)
         end
         raise!(text!(scene, lift((l, r) -> [right(l, i) for i in eachindex(r)], scene, list, remarks); text = remarks,
             color = MUTED_TEXT, font = TEXT_FONT, fontsize = 10, align = (:right, :center), visible = is_open, inspectable = false), 220)
+        ## A bar at the right edge tells that the list has more options, and where the shown ones are among them.
+        bar = lift(scene, list, found, first_row) do list, found, first_row
+            count, height = length(shown[]), widths(list)[2] - 2LIST_PADDING
+            count < length(found) || return Rect2f(minimum(list), 0, 0)
+            top = maximum(list)[2] - LIST_PADDING - height * (first_row - 1) / length(found)
+            Rect2f(maximum(list)[1] - 5, top - height * count / length(found), 3, height * count / length(found))
+        end
+        raise!(poly!(scene, bar; color = HINT_TEXT, strokewidth = 0, visible = is_open, inspectable = false), 220)
         return
     end
     drawn = Ref(false)
@@ -291,6 +307,7 @@ function Makie.initialize_block!(dropdown::Dropdown)
         row[] = 1
         return
     end
+    scroll_to!(first) = (first_row[] = clamp(first, 1, max(length(found[]) - room[].rows + 1, 1)); nothing)
     function pick!(i)
         is_open[] = false
         i in eachindex(shown[]) && (dropdown.picked[] = dropdown.options[][shown[][i]])
@@ -300,22 +317,37 @@ function Makie.initialize_block!(dropdown::Dropdown)
     ## An open list takes each event before the controls under it do: a `Field` listens with
     ## priority 70.
     ev = Makie.events(scene)
+    ## A press in the list: the height of the pointer and the option at the top then, and whether the
+    ## pointer has moved the list since. A finger scrolls the list this way.
+    pressed = Ref{Union{Nothing, @NamedTuple{y::Float32, first_row::Int, moved::Bool}}}(nothing)
     on(scene, ev.mouseposition; priority = 80) do _
         is_open[] || return Consume(false)
+        if pressed[] !== nothing
+            press = pressed[]
+            rows = round(Int, (pointer(scene)[2] - press.y) / ROW_HEIGHT)
+            pressed[] = (; press.y, press.first_row, moved = press.moved || rows != 0)
+            scroll_to!(press.first_row + rows)
+        end
         i = row_at(pointer(scene))
         i == 0 || i == row[] || (row[] = i)
-        return Consume(i != 0)
+        return Consume(i != 0 || pressed[] !== nothing)
     end
+    ## A click picks an option when the button goes up, because until then it can become a drag.
     on(scene, ev.mousebutton; priority = 80) do button
-        (is_open[] && button.action == Mouse.press) || return Consume(false)
+        is_open[] || return Consume(false)
         i = row_at(pointer(scene))
-        inside = pointer(scene) in bbox[]
-        i == 0 ? (is_open[] = false) : pick!(i)
-        return Consume(i != 0 || inside)
+        if button.action == Mouse.press
+            i == 0 ? (is_open[] = false) : (pressed[] = (; y = pointer(scene)[2], first_row = first_row[], moved = false))
+            return Consume(i != 0 || pointer(scene) in bbox[])
+        end
+        press, pressed[] = pressed[], nothing
+        press === nothing && return Consume(false)
+        i == 0 || press.moved || pick!(i)
+        return Consume(true)
     end
     on(scene, ev.scroll; priority = 80) do (_, y)
         is_open[] || return Consume(false)
-        first_row[] = clamp(first_row[] - Int(sign(y)), 1, max(length(found[]) - dropdown.rows[] + 1, 1))
+        scroll_to!(first_row[] - Int(sign(y)))
         return Consume(true)
     end
     on(scene, ev.unicode_input; priority = 80) do letter
@@ -329,8 +361,9 @@ function Makie.initialize_block!(dropdown::Dropdown)
         key == Keyboard.backspace && search!(chop(query[]))
         key == Keyboard.escape && (is_open[] = false)
         key == Keyboard.enter && pick!(row[])
-        key == Keyboard.down && (row[] = min(row[] + 1, length(shown[])))
-        key == Keyboard.up && (row[] = max(row[] - 1, 1))
+        ## At the end of the shown options, the list scrolls.
+        key == Keyboard.down && (row[] < length(shown[]) ? (row[] += 1) : scroll_to!(first_row[] + 1))
+        key == Keyboard.up && (row[] > 1 ? (row[] -= 1) : scroll_to!(first_row[] - 1))
         return Consume(true)
     end
     on(scene, ev.mouseposition; priority = 60) do _
@@ -341,6 +374,7 @@ function Makie.initialize_block!(dropdown::Dropdown)
         (button.button == Mouse.left && button.action == Mouse.press && pointer(scene) in bbox[]) || return Consume(false)
         search!("")
         row[] = 0
+        pressed[] = nothing
         is_open[] = true
         return Consume(true)
     end
