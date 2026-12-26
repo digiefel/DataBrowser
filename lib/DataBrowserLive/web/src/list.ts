@@ -39,8 +39,6 @@ export type ListOptions = {
   keydown?: (event: KeyboardEvent) => boolean
   /** Called with each new revision of the view's output, once the scroll position is known. Draws the list by default. */
   changed?: () => unknown
-  /** The states that the renderer applies itself, such as the widths of the columns: a change of one of them does not call `changed`. */
-  applies?: string[]
 }
 
 export type List = {
@@ -160,7 +158,7 @@ export function scrolledList(options: ListOptions): List {
     .catch(() => {})
     .finally(() => {
       started = true
-      rt.subscribe(view.output, options.changed ?? draw, { part: Object.fromEntries((options.applies ?? []).map(name => [name, null])) })
+      rt.subscribe(view.output, options.changed ?? draw)
     })
 
   return {

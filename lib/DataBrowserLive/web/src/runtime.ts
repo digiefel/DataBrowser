@@ -155,11 +155,10 @@ export function whole(reply: Reply): any {
  * A window of this client that follows an address with a value of its own in the host, such as a
  * plot window, which has a figure of its own: `id` is chosen by the client, and `part` holds what
  * the host needs to open the window, such as its size. A read or a write with the same id reaches
- * that window, and the end of the subscription closes it. For the output of a view, `part` without `id`
- * gives the states that the renderer applies itself: a write of one of them is no new revision.
+ * that window, and the end of the subscription closes it.
  */
 export interface Window {
-  id?: string
+  id: string
   part: Record<string, unknown>
 }
 

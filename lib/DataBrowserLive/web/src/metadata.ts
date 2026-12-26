@@ -120,7 +120,6 @@ export default renderer('metadata', (el, rt, view) => {
       return range ? range.cells.toArray().map((values: any) => String(values.id)) : []
     },
     ready: () => ready && names.length > 0,
-    applies: ['widths', 'order', 'hidden'],
     moved: () => el.scrollLeft !== left,
     // A read of no items gives the names of the columns, which can change with each revision.
     changed: async () => {
