@@ -22,13 +22,13 @@
       <div class="buttons"><a class="button" href="#install">Install</a><a class="button quiet" href="https://github.com/digiefel/WgpuMakie">Source code</a></div>
     </div>
     <div class="card">
-      <h2>Animated transitions between figures</h2>
+      <h2>Large interactive datasets</h2>
       <pre>ax = Axis(fig[1, 1]; xreversed = true)
 scatter!(ax, longitude, latitude;
     color, markersize)</pre>
     </div>
     <div class="card">
-      <h2>Computed live on the GPU</h2>
+      <h2>With animated transitions</h2>
       <pre>ax = Axis(fig[1, 1]; yreversed = true)
 scatter!(ax, colour, brightness;
     color, markersize)</pre>
@@ -48,7 +48,7 @@ barplot!(fig[2, 2], counts2;
     <canvas aria-hidden="true"></canvas>
     <canvas class="scale" aria-hidden="true"></canvas>
     <div class="title">
-      <h2>Explore large datasets interactively</h2>
+      <h2>Natively, and in the web</h2>
       <p class="live"><output>10,000,000</output> points in view</p>
     </div>
   </div>
@@ -118,11 +118,11 @@ barplot!(fig[2, 2], counts2;
   <h2>Demos</h2>
   <div class="turns"><button aria-label="Demo before"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></button><button aria-label="Next demo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div>
   <div class="demos">
-    <a class="demo" href="wind-tunnel.html"><span class="frame"><video poster="pictures/demos/wind-tunnel.webp" muted loop playsinline preload="none" aria-hidden="true"><source src="pictures/demos/wind-tunnel.mp4" type="video/mp4"><source src="pictures/demos/wind-tunnel.webm" type="video/webm"></video></span><b>Wind tunnel</b></a>
-    <a class="demo" href="living-blob.html"><span class="frame"><video poster="pictures/demos/living-blob.webp" muted loop playsinline preload="none" aria-hidden="true"><source src="pictures/demos/living-blob.mp4" type="video/mp4"><source src="pictures/demos/living-blob.webm" type="video/webm"></video></span><b>Animated particles</b></a>
+    <a class="demo" href="wind-tunnel.html"><span class="frame"><img src="pictures/demos/wind-tunnel.webp" alt="" loading="lazy"><canvas data-figure="wind-tunnel" aria-hidden="true"></canvas></span><b>Wind tunnel</b></a>
+    <a class="demo" href="living-blob.html"><span class="frame"><img src="pictures/demos/living-blob.webp" alt="" loading="lazy"><canvas data-figure="animated-particles" aria-hidden="true"></canvas></span><b>Animated particles</b></a>
     <a class="demo" href="four-panels.html"><span class="frame"><img src="pictures/demos/four-panels.webp" alt="" loading="lazy"></span><b>Composite figures</b></a>
     <a class="demo" href="how-a-plot-gets-drawn.html"><span class="frame"><video poster="pictures/demos/how-a-plot-gets-drawn.webp" muted loop playsinline preload="none" aria-hidden="true"><source src="pictures/demos/how-a-plot-gets-drawn.mp4" type="video/mp4"><source src="pictures/demos/how-a-plot-gets-drawn.webm" type="video/webm"></video></span><b>How WgpuMakie draws plots</b></a>
-    <a class="demo" href="surface-and-meshes.html"><span class="frame"><video poster="pictures/demos/surface-and-meshes.webp" muted loop playsinline preload="none" aria-hidden="true"><source src="pictures/demos/surface-and-meshes.mp4" type="video/mp4"><source src="pictures/demos/surface-and-meshes.webm" type="video/webm"></video></span><b>Surface and meshes</b></a>
+    <a class="demo" href="surface-and-meshes.html"><span class="frame"><img src="pictures/demos/surface-and-meshes.webp" alt="" loading="lazy"><canvas data-figure="surface-and-meshes" aria-hidden="true"></canvas></span><b>Surface and meshes</b></a>
   </div>
   <div class="marks"></div>
 </section>
@@ -151,7 +151,7 @@ WgpuMakie.activate!()</pre>
 </footer>
 </div>
 </main>
-<button class="step up" aria-label="Up"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+<button class="step up" disabled aria-label="Up"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
 <button class="step down" aria-label="Down"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
 
 <script type="module" src="start-page.js"></script>

@@ -219,15 +219,6 @@ function Scales(; kwargs...)
     return Scales(dict)
 end
 
-# The settings of the scales of any roles, such as `:x` and `:wrap`, by role.
-function _internal_scales(; kwargs...)
-    dict = OrderedDict{Symbol, OrderedDict{Symbol, Any}}()
-    for (kw, value) in pairs(kwargs)
-        dict[kw] = _kwdict(value, kw)
-    end
-    return Scales(dict)
-end
-
 ## The scales of a figure
 
 # A scale of a figure: its role, and its name when a sum of plots has several scales for that role,
@@ -596,68 +587,11 @@ datetime2float(x::Union{DateTime, Date}) = datetime2float(DateTime(x) - DateTime
 datetime2float(x::Time) = datetime2float(x - Time(0))
 datetime2float(x::Period) = Millisecond(x) / Millisecond(1)
 
-# Analyses like Loess need numeric inputs, so temporal
-# types must be converted to floats before fitting. The results are then converted back
-# to temporal types via `from_unitless_numerical`, because the continuous scale system determines
-# axis tick formatting (e.g., date labels) from the element type of the output arrays.
-# If we left the output as plain floats, that type information would be lost.
+# Dates and times as numbers, and any other value as it is.
 to_unitless_numerical(x::AbstractVector{<:TimeType}) = map(datetime2float, x)
 to_unitless_numerical(x::AbstractVector) = x
 to_unitless_numerical(x::TimeType) = datetime2float(x)
 to_unitless_numerical(x) = x
-
-function from_unitless_numerical(x̂::AbstractVector{<:Real}, ::AbstractVector{<:Union{DateTime, Date}})
-    epoch = DateTime(2020, 01, 01)
-    return [epoch + Millisecond(round(Int64, v)) for v in x̂]
-end
-function from_unitless_numerical(x̂::AbstractVector{<:Real}, ::AbstractVector{<:Time})
-    return [Time(0) + Millisecond(round(Int64, v)) for v in x̂]
-end
-from_unitless_numerical(x̂, ::AbstractVector) = x̂
-
-apply_scale_forward(::Nothing, xn) = xn
-function apply_scale_forward(t::Pair, xn)
-    forward = last(t)
-    x̂n = try
-        forward.(xn)
-    catch e
-        e isa DomainError ? _scale_domain_error(t, e.val) : rethrow()
-    end
-    bad = findfirst(i -> isfinite(xn[i]) && !isfinite(x̂n[i]), eachindex(xn))
-    bad === nothing || _scale_domain_error(t, xn[bad])
-    return x̂n
-end
-apply_scale_inverse(::Nothing, x̂n) = x̂n
-apply_scale_inverse(t::Pair, x̂n) = Makie.inverse_transform(last(t)).(x̂n)
-
-struct ScaleDomainError <: Exception
-    forward::Any
-    value::Any
-    analysis::Union{Nothing, Symbol}
-    channel::Union{Nothing, Symbol}
-end
-ScaleDomainError(forward, value) = ScaleDomainError(forward, value, nothing, nothing)
-
-function Base.showerror(io::IO, e::ScaleDomainError)
-    on_channel = e.channel === nothing ? "" : " set for channel `$(e.channel)`"
-    fit_by = e.analysis === nothing ? "Analyses fit" : "`$(e.analysis)` fits"
-    hint = e.channel === nothing ? "a display-only axis scale attribute (e.g. `axis = (; yscale = log10)`)" :
-        "`axis = (; $(e.channel)scale = $(e.forward))`"
-    return print(
-        io,
-        "The scale function `$(e.forward)`$on_channel is not finite at the data value `$(e.value)`. ",
-        "$fit_by in transformed scale space, so every value mapped onto a scale-transformed channel must lie in the function's domain (e.g. strictly positive for `log`). ",
-        "Filter the offending rows, or use $hint instead, which transforms only the display and leaves the analysis in data space.",
-    )
-end
-
-_scale_domain_error(t::Pair, value) = throw(ScaleDomainError(last(t), value, nothing, first(t)))
-
-to_transformed_numerical(v, t) = apply_scale_forward(t, to_unitless_numerical(v))
-from_transformed_numerical(v̂, ref, t) = from_unitless_numerical(apply_scale_inverse(t, v̂), ref)
-
-to_transformed_nested(::Nothing, v) = map(to_unitless_numerical, v)
-to_transformed_nested(t::Pair, v) = map(g -> apply_scale_forward(t, to_unitless_numerical(g)), v)
 
 # Rescaling methods that do not depend on context
 elementwise_rescale(value::Union{TimeType, Period}) = datetime2float(value)
