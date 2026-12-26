@@ -6,8 +6,6 @@ struct CodeField end
 struct ReadOnly end
 "A field for text, without the quotes that the code has around it."
 struct TextField end
-"A checkbox."
-struct Toggle end
 "A list of options, with a note for each one or no notes."
 struct Choice
     options::Vector{String}
@@ -20,26 +18,29 @@ struct Segments
 end
 "A list of colormaps, with a strip that shows the colors of the chosen one."
 struct ColormapChoice end
-"A number that the user drags to the left or right: a multiple of `step`, which changes by `speed` for each point."
-struct Drag
+"The themes, each with a small picture."
+struct ThemeChoice end
+"A number from `low` to `high`, a multiple of `step`, that the user drags along a line."
+struct Range
     low::Float64
     high::Float64
     step::Float64
-    speed::Float64
 end
-Drag(low, high, step) = Drag(low, high, step, step)
 "A box that shows the color, and opens a color picker."
 struct Swatch end
-const Control = Union{CodeField, ReadOnly, TextField, Toggle, Choice, Segments, ColormapChoice, Drag, Swatch}
+const Control = Union{CodeField, ReadOnly, TextField, Choice, Segments, ColormapChoice, ThemeChoice, Range, Swatch}
 
 ## Without these methods, two lists with the same options would differ.
 Base.:(==)(a::Choice, b::Choice) = a.options == b.options && a.notes == b.notes
 Base.:(==)(a::Segments, b::Segments) = a.options == b.options
 
+const NO_COLUMNS = Choice(String[])
+const YES_NO = Segments(["yes" => "true", "no" => "false"])
 const COLORMAPS = [":viridis", ":plasma", ":inferno", ":magma", ":cividis", ":turbo", ":coolwarm", ":RdBu",
     ":grays", ":thermal", ":haline", ":batlow", ":balance", ":roma", ":vik"]
 const MARKERS = [":circle", ":rect", ":diamond", ":utriangle", ":dtriangle", ":cross", ":xcross", ":star5"]
-const LINESTYLES = [":solid", ":dash", ":dot", ":dashdot"]
+const LINESTYLES = ["solid" => ":solid", "dash" => ":dash", "dot" => ":dot"]
+const THEMES = ["none", "default", "dark", "black", "light", "minimal", "ggplot2", "latexfonts"]
 
 _color(code) = try
     Makie.to_color(evaluate_attribute(code))
@@ -50,29 +51,29 @@ end
 text_of(code) = (value = Meta.parse(code; raise = false); value isa String ? value : nothing)
 
 "Whether the control can show the value `code`. If it cannot, the panel shows a `CodeField`."
-shows(::Union{CodeField, ReadOnly}, code) = true
+shows(::Union{CodeField, ReadOnly, ThemeChoice}, code) = true
 shows(::TextField, code) = text_of(code) !== nothing
-shows(::Toggle, code) = code in ("true", "false")
 shows(control::Choice, code) = code in control.options
 shows(control::Segments, code) = any(option -> last(option) == code, control.options)
 shows(::ColormapChoice, code) = code in COLORMAPS
-shows(::Drag, code) = tryparse(Float64, code) !== nothing
+shows(::Range, code) = tryparse(Float64, code) !== nothing
 shows(::Swatch, code) = _color(code) isa Colorant
 
 "Whether the control has the button `ƒ`, which changes it to a field for code."
 takes_code(::Control) = true
-takes_code(::Union{CodeField, ReadOnly, Toggle}) = false
+takes_code(::Union{CodeField, ReadOnly, ThemeChoice}) = false
 
 "The control for an attribute of a plot, such as `alpha`."
 function attribute_control(key)
     key in ("color", "strokecolor", "glowcolor") && return Swatch()
-    key == "markersize" && return Drag(1, 64, 0.5)
-    key == "fontsize" && return Drag(4, 72, 0.5)
-    key in ("linewidth", "strokewidth", "glowwidth") && return Drag(0, 20, 0.2)
-    key == "alpha" && return Drag(0, 1, 0.02)
+    key == "markersize" && return Range(1, 40, 0.5)
+    key == "fontsize" && return Range(4, 72, 1)
+    key in ("linewidth", "strokewidth", "glowwidth") && return Range(0, 12, 0.5)
+    key == "alpha" && return Range(0, 1, 0.05)
+    key == "bins" && return Range(1, 100, 1)
     key == "colormap" && return ColormapChoice()
     key == "marker" && return Choice(MARKERS)
-    key == "linestyle" && return Choice(LINESTYLES)
+    key == "linestyle" && return Segments(LINESTYLES)
     key in ("text", "label") && return TextField()
     return CodeField()
 end
@@ -87,6 +88,7 @@ struct LinePlace
     row::Row
     grid::GridLayout
 end
+palette(place::LinePlace) = place.panel.palette
 
 # Make a block of the type `B` in the given columns of the line.
 function add!(place::LinePlace, B, columns; kw...)
@@ -100,57 +102,66 @@ function add!(place::LinePlace, B, columns; kw...)
 end
 
 # The place for blocks side by side in the given columns of the line.
-function inside(place::LinePlace, columns, count; gap = 4)
+function inside(place::LinePlace, columns, count; gap = 0)
     inner = quiet_grid(1, count)
     place.grid[1, columns] = inner
     count > 1 && colgap!(inner, gap)
     return LinePlace(place.panel, place.page, place.row, inner)
 end
 
-const LEFT_CORNERS = (4, 0, 0, 4)
-const RIGHT_CORNERS = (0, 4, 4, 0)
+const NAME_WIDTH = 98        # of the role of an argument, or the name of a setting, in points
+const CODE_WIDTH = 28        # of the button `ƒ`
+const REMOVE_WIDTH = 24      # of the button at the end of a line
 
-# A name, a control, its `ƒ` button and the button at the end of the line, in columns of the same
-# width in every line.
-function align_columns!(grid)
-    colsize!(grid, 1, Fixed(NAME_WIDTH))
-    colsize!(grid, 3, Fixed(22))
-    colsize!(grid, 4, Fixed(22))
-    colgap!(grid, 1, 4)
-    colgap!(grid, 2, 0)
-    colgap!(grid, 3, 4)
-    return
+# The place for a name, a control, its list of columns, its `ƒ` button and the button at the end of the
+# line, which have the same width in every line.
+function aligned(place::LinePlace; name = NAME_WIDTH, columns = 0)
+    inner = inside(place, 1, 5)
+    for (i, width) in (1 => name, 3 => columns, 4 => CODE_WIDTH, 5 => REMOVE_WIDTH)
+        colsize!(inner.grid, i, Fixed(width))
+    end
+    return inner
 end
 
 # The functions stop with the scene of the block, when the panel deletes the block.
 on_click(f, plate) = on(_ -> f(), plate.blockscene, plate.clicks)
 
-const NAME_WIDTH = 74
-fit_name(text) = shorten(text, TEXT_FONT, 13, NAME_WIDTH)
-name!(place, text) = add!(place, Label, 1; text = fit_name(text), color = MUTED_TEXT, font = TEXT_FONT, fontsize = 13,
-    halign = :right, tellwidth = false, tellheight = false)
+plate!(place, columns; settings...) = add!(place, Plate, columns; labelcolor = palette(place).text, height = ROW_HEIGHT, settings...)
+# The name of a setting. It shows as much of a long name as fits.
+name!(place, label) = plate!(place, 1; label, labelcolor = palette(place).dim, fontsize = 12, align = :left)
 
-# A small button in the color of its action, such as `×`.
-button!(place, columns, label, color; settings...) = add!(place, Plate, columns; label, labelcolor = color,
-    color = with_alpha(color, 0.11), color_hover = with_alpha(color, 0.35), strokecolor = BORDER_COLOR,
-    strokecolor_hover = color, fontsize = 15, height = 20, settings...)
-remove!(place, columns) = button!(place, columns, "×", CORAL)
-plus!(place, columns) = button!(place, columns, "+", TEAL)
-
-const HIDDEN = rgb(0, 0, 0, 0)
-checkcolor(on) = [on ? VALUE_TEXT : HIDDEN]
-
-# A checkbox. `show!(on)` of the returned function sets its mark.
-function check!(place, column, on; settings...)
-    box = add!(place, Plate, column; width = 14, height = 14, tellwidth = true, corners = (3, 3, 3, 3), color = rgb(60, 60, 60),
-        color_hover = rgb(75, 75, 75), drawing = CHECK_MARK, drawingcolor = checkcolor(on), settings...)
-    return box, on -> set!(box.drawingcolor, checkcolor(on))
+# A button that shows only while `show!(true)`.
+function hiding_button!(place, columns, label)
+    (; dim) = palette(place)
+    button = plate!(place, columns; label, labelcolor = dim, fontsize = 15, padding = 0)
+    return button, on -> set!(button.labelcolor, on ? dim : CLEAR)
 end
 
-# A field for typed text on a dark background, which `commit` receives when the user presses Enter
-# or leaves the field. Escape brings back the text from before.
-function field!(commit, place, columns, text; hint = "", font = CODE_FONT, corners = (4, 4, 4, 4), takes_empty = false)
-    field = add!(place, Field, columns; text, hint, font, corners)
+# The button `ƒ`, which changes between the control of the line and a field for its code.
+function code_button!(place, columns)
+    p = palette(place)
+    button = plate!(place, columns; label = "ƒ", font = TITLE_FONT, fontsize = 16, padding = 0)
+    function show!(line)
+        set!(button.color, line.typed ? p.code_on : p.code)
+        set!(button.labelcolor, line.typed ? RGBAf(1, 1, 1, 1) : p.code_text)
+    end
+    show!(place.row.line)
+    on_click(() -> type_code!(place, !place.row.line.typed), button)
+    return show!
+end
+function type_code!(place, typed)
+    (; panel, row) = place
+    key = subject(row.line)
+    after_event(panel) do
+        typed ? push!(panel.typed, key) : delete!(panel.typed, key)
+        typed && (panel.focus = key)
+    end
+end
+
+# A field for typed text, which `commit` receives when the user presses Enter or leaves the field.
+# Escape brings back the text from before.
+function field!(commit, place, columns, text; hint = "", font = CODE_FONT, takes_empty = false)
+    field = add!(place, Field, columns; text, hint, font, palette = palette(place))
     shown = Ref(text)
     on(field.blockscene, field.focused) do focused
         typed = strip(field.text[])
@@ -167,9 +178,10 @@ function field!(commit, place, columns, text; hint = "", font = CODE_FONT, corne
     return field, show_text!
 end
 
-function dropdown!(pick, place, columns, options::Choice, label; corners = (4, 4, 4, 4), labelcolor = VALUE_TEXT, settings...)
-    dropdown = add!(place, Dropdown, columns; options = options.options, notes = options.notes, label, corners, labelcolor,
-        visible_area = () -> visible_area(place.page.area), settings...)
+function dropdown!(pick, place, columns, options::Choice, label; settings...)
+    p = palette(place)
+    dropdown = add!(place, Dropdown, columns; options = options.options, notes = options.notes, label, palette = p,
+        color = p.field, labelcolor = p.text, visible_area = () -> visible_area(place.page.area), settings...)
     on(pick, dropdown.blockscene, dropdown.picked)
     return dropdown
 end
@@ -186,28 +198,22 @@ Make the control of a setting with the value `code`. It calls `edit(code)` with 
 control of the same type, such as another list of options.
 """
 function control!(edit, type_code, place, ::CodeField, code)
-    _, show_code! = field!(edit, place, 2:3, code)
+    _, show_code! = field!(edit, place, 2, code)
     return (_, code) -> show_code!(code)
 end
 
 function control!(edit, type_code, place, ::ReadOnly, code)
-    text = add!(place, Plate, 2:3; label = code, labelcolor = MUTED_TEXT, align = :left, height = 20)
+    text = plate!(place, 2:4; label = code, labelcolor = palette(place).dim, align = :left)
     return (_, code) -> set!(text.label, code)
 end
 
 function control!(edit, type_code, place, ::TextField, code)
-    _, show_text! = field!(text -> edit(repr(text)), place, 2, something(text_of(code), ""); font = TEXT_FONT, corners = LEFT_CORNERS, takes_empty = true)
+    _, show_text! = field!(text -> edit(repr(text)), place, 2, something(text_of(code), ""); font = TEXT_FONT, takes_empty = true)
     return (_, code) -> show_text!(something(text_of(code), ""))
 end
 
-function control!(edit, type_code, place, ::Toggle, code)
-    box, show_check! = check!(place, 2, code == "true"; tellwidth = false, halign = :left)
-    on_click(() -> edit(string(place.row.line.code != "true")), box)
-    return (_, code) -> show_check!(code == "true")
-end
-
 function control!(edit, type_code, place, control::Choice, code)
-    dropdown = dropdown!(edit, place, 2, control, code; corners = LEFT_CORNERS)
+    dropdown = dropdown!(edit, place, 2, control, code)
     return function (control, code)
         show_options!(dropdown, control)
         set!(dropdown.label, code)
@@ -215,73 +221,66 @@ function control!(edit, type_code, place, control::Choice, code)
 end
 
 function control!(edit, type_code, place, control::Segments, code)
-    count = length(control.options)
-    inner = inside(place, 2, count; gap = 1)
-    color(option, code) = last(option) == code ? CHOSEN_COLOR : CONTROL_COLOR
+    p = palette(place)
+    inner = inside(place, 2, length(control.options); gap = 2)
+    colors(option, code) = last(option) == code ? (p.text, p.ground) : (p.field, p.text)
     plates = map(enumerate(control.options)) do (i, option)
-        plate = add!(inner, Plate, i; label = first(option), color = color(option, code), color_hover = HOVER_COLOR,
-            corners = i == 1 ? LEFT_CORNERS : (0, 0, 0, 0), height = 20)
+        color, labelcolor = colors(option, code)
+        plate = plate!(inner, i; label = first(option), color, labelcolor, fontsize = 12, padding = 2)
         on_click(() -> edit(last(place.row.line.control.options[i])), plate)
         plate
     end
     return function (control, code)
         for (plate, option) in zip(plates, control.options)
+            color, labelcolor = colors(option, code)
             set!(plate.label, first(option))
-            set!(plate.color, color(option, code))
+            set!(plate.color, color)
+            set!(plate.labelcolor, labelcolor)
         end
     end
 end
 
 function control!(edit, type_code, place, ::ColormapChoice, code)
-    colors(code) = Makie.to_color.(Makie.resample_cmap(Symbol(code[2:end]), 5))
-    strip = [Point2f[(x, -5), (x + 4.4, -5), (x + 4.4, 5), (x, 5)] for x in range(-11; step = 4.4, length = 5)]
+    colors(code) = Makie.to_color.(Makie.resample_cmap(Symbol(code[2:end]), 6))
+    strip = reduce(vcat, [box(6x, -7, 6, 14) for x in -3:2])
     inner = inside(place, 2, 2)
-    preview = add!(inner, Plate, 1; width = 22, height = 20, tellwidth = true, drawing = strip, drawingcolor = colors(code))
-    dropdown = dropdown!(edit, inner, 2, Choice(COLORMAPS), code; corners = LEFT_CORNERS)
+    preview = plate!(inner, 1; color = palette(place).field, drawing = strip, drawingcolor = colors(code))
+    dropdown = dropdown!(edit, inner, 2, Choice(COLORMAPS), code)
+    colsize!(inner.grid, 1, Fixed(46))
     return function (_, code)
         set!(preview.drawingcolor, colors(code))
         set!(dropdown.label, code)
     end
 end
 
+function control!(edit, type_code, place, ::ThemeChoice, code)
+    dropdown = dropdown!(name -> edit(name), place, 2:4, Choice(THEMES), code; drawings = [theme_drawing(theme, palette(place)) for theme in THEMES])
+    return (_, code) -> set!(dropdown.label, code)
+end
+
 function control!(edit, type_code, place, ::Swatch, code)
-    inner = inside(place, 2, 2; gap = 6)
-    swatch = add!(inner, ColorButton, 1; width = 40, tellwidth = true, color = _color(code),
-        visible_area = () -> visible_area(place.page.area))
-    text = add!(inner, Plate, 2; label = code, labelcolor = MUTED_TEXT, align = :left, padding = 0, height = 20)
+    inner = inside(place, 2, 2)
+    p = palette(place)
+    swatch = add!(inner, ColorButton, 1; color = _color(code), palette = p, visible_area = () -> visible_area(place.page.area))
+    colsize!(inner.grid, 1, Fixed(32))
+    text = plate!(inner, 2; label = code, color = p.field, align = :left, padding = 6)
+    translate!(swatch.blockscene, 0, 0, 1)
     on(color -> edit(color_code(color)), swatch.blockscene, swatch.picked)
-    on_click(type_code, text)
+    on_click(() -> after_event(() -> swatch.is_open[] = true, place.panel), text)
     return function (_, code)
         set!(swatch.color, _color(code))
         set!(text.label, code)
     end
 end
 
-function control!(edit, type_code, place, control::Drag, code)
-    plate = add!(place, Plate, 2; label = code, color = CONTROL_COLOR, color_hover = HOVER_COLOR,
-        corners = LEFT_CORNERS, height = 20)
-    start = Ref((0.0, 0.0))      # the position of the pointer and the value when the drag began
-    mouse = Makie.addmouseevents!(plate.blockscene, plate.layoutobservables.computedbbox)
-    Makie.onmouseleftdragstart(mouse) do event
-        start[] = (event.prev_px[1], parse(Float64, plate.label[]))
-        return Consume(true)
+function control!(edit, type_code, place, control::Range, code)
+    slider = add!(place, NumberSlider, 2; low = control.low, high = control.high, step = control.step, value = parse(Float64, code), palette = palette(place))
+    on(value -> edit(number_code(value, slider.step[])), slider.blockscene, slider.picked)
+    on_click(type_code, slider)
+    return function (control, code)
+        set!(slider.low, control.low)
+        set!(slider.high, control.high)
+        set!(slider.step, control.step)
+        set!(slider.value, parse(Float64, code))
     end
-    Makie.onmouseleftdrag(mouse) do event
-        x, value = start[]
-        (; control) = place.row.line
-        code = number_code(clamp(value + (event.px[1] - x) * control.speed, control.low, control.high), control.step)
-        if code != plate.label[]
-            plate.label[] = code
-            edit(code)
-        end
-        return Consume(true)
-    end
-    on_click(type_code, plate)
-    return (_, code) -> set!(plate.label, code)
-end
-
-# The number as code, at a multiple of `step`: `9`, `9.5` or `0.82`.
-function number_code(value, step)
-    value = round(round(value / step) * step; digits = 3)
-    return isinteger(value) ? string(Int(value)) : string(value)
 end

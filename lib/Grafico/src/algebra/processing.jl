@@ -202,29 +202,20 @@ end
 # Whether the role `key` only tells groups apart, so that its values are categories even if they are numbers.
 always_categories(key::Symbol) = hardcoded_mapping(key) !== nothing || key in (:dodge, :stack, :side)
 
-analysis_typename(f) = nameof(typeof(f))
-
-function process(layer::Layer, axis_transforms = OrderedDict{Symbol, Base.Callable}())::ProcessedLayers
+function process(layer::Layer)::ProcessedLayers
     ready = prepared(place_arguments(layer))
-    ready isa Layer && return process_prepared(ready, axis_transforms)
-    return ProcessedLayers(reduce(vcat, [process_prepared(prepared(l), axis_transforms).layers for l in ready.layers]))
+    ready isa Layer && return process_prepared(ready)
+    return ProcessedLayers(reduce(vcat, [process_prepared(prepared(l)).layers for l in ready.layers]))
 end
 
-function process_prepared(layer::Layer, axis_transforms)
+function process_prepared(layer::Layer)
     processedlayer = process_mappings(layer)
     grouped_entry = group(processedlayer; pregrouped = layer.data === Pregrouped())
     primary = NamedArguments()
     for (k, vs) in pairs(grouped_entry.primary)
         store!(primary, k, map(getuniquevalue, vs))
     end
-    transformed = try
-        foldl((processed, step) -> step(processed), layer.steps; init = ProcessedLayer(grouped_entry; primary, axis_transforms))
-    catch e
-        (e isa ScaleDomainError && e.analysis === nothing) ? e : rethrow()
-    end
-    if transformed isa ScaleDomainError
-        throw(ScaleDomainError(transformed.forward, transformed.value, analysis_typename(first(layer.steps)), transformed.channel))
-    end
+    transformed = foldl((processed, step) -> step(processed), layer.steps; init = ProcessedLayer(grouped_entry; primary))
     found = ProcessedLayer[]
     for transformed_processlayer in (ProcessedLayers(transformed)::ProcessedLayers).layers
         attributes = merge(mandatory_attributes(transformed_processlayer.plottype), transformed_processlayer.attributes)

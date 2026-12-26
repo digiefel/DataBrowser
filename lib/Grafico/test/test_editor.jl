@@ -31,7 +31,7 @@ redo!(fig) = step_to!(fig, "next_step")
     run_edit(fig, "add_layer"; plottype_expr = "Lines")
     run_edit(fig, "move_layer"; layer_id = 2, delta = -1)
     @test occursin(r"visual\(Lines\)\n.*visual\(Scatter", repr(source[]))
-    run_edit(fig, "set_coord"; key = "xscale", expr = "log10")
+    run_edit(fig, "set_axes"; key = "xscale", expr = "log10")
     @test only(axes_of(fig)).xscale[] === log10
 
     before = source[]
@@ -414,4 +414,27 @@ end
         @test undo!(fig)
         @test occursin("markersize = 9", repr(shown[]))
     end
+end
+
+@testset "An edit that fails leaves the figure as it was" begin
+    fig = Figure(@plot data((; x = [1.0, 10, 100], y = 1:3, c = ["a", "b", "a"])) * mapping(:x, :y; col = :c) begin
+        visual(Scatter)
+        Axes(x = (; scale = log10))
+    end)
+    @test length(axes_of(fig)) == 2
+    ## Makie draws `ABLines` only on linear axes.
+    @test run_edit(fig, "add_layer"; plottype_expr = "ABLines") isa String
+    @test length(axes_of(fig)) == 2
+    @test run_edit(fig, "add_layer"; plottype_expr = "Lines") === nothing
+    @test length(axes_of(fig)) == 2
+end
+
+@testset "The theme sets the gaps between the panels" begin
+    box(axis) = axis.layoutobservables.computedbbox[]
+    function gap(theme)
+        plot = data((; x = 1:3, y = 1:3, c = ["a", "b", "a"])) * mapping(:x, :y; col = :c) * visual(Scatter)
+        left, right = axes_of(Figure(plot * theme))
+        return minimum(box(right))[1] - maximum(box(left))[1]
+    end
+    @test gap(Theme(colgap = 60)) ≈ gap(Theme(colgap = 20)) + 40 atol = 1
 end

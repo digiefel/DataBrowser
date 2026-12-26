@@ -14,13 +14,14 @@ function click_through!(panel::PlotEditor)
     end
     click_all!()
     (; open_item) = panel
-    push!(panel.typed, Visual(open_item.id, "markersize"), Visual(open_item.id, "color"))
+    push!(panel.typed, open_item, Visual(open_item.id, "markersize"), Visual(open_item.id, "color"))
     show!()
     empty!(panel.typed)
     show!()
-    for layer in panel.state["layers"]
-        panel.open_item = LayerItem(layer["id"])
+    for item in [[LayerItem(layer["id"]) for layer in panel.state["layers"]]; "Axes"; "Scales"; "Theme"; "Inspector"]
+        panel.open_item = item
         show!()
+        click_all!()
     end
     show!(merge(panel.state, Dict("columns" => [], "error" => nothing)))
     panel.open_item = open_item

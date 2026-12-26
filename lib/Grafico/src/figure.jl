@@ -199,7 +199,7 @@ function panels_spec(plot::Graphic; axis=(;), legend=(;), colorbar=(;), facet=(;
     plots = plots_of(plot)
     (; layers, runs, axes, scales, texts) = combined(plots, facet_scales, panel, settings,
         plot.theme === nothing ? Makie.Attributes() : makie_theme(plot.theme), axis)
-    ae = compute_axes_grid(ProcessedLayers(ProcessedLayer[first(pair) for pair in layers]), scales, axes, runs,
+    ae = compute_axes_grid(ProcessedLayer[first(pair) for pair in layers], scales, axes, runs,
         _kwdict(facet, :facet), _header_labels(plot.header))
 
     ## The plots of each Makie axis, and the place of the first one among those of all axes, which the
@@ -258,7 +258,7 @@ function panels_spec(plot::Graphic; axis=(;), legend=(;), colorbar=(;), facet=(;
     rows_down, cols_right = shift
     any(!=(0), shift) && (cells = [(moved(p[1], rows_down), moved(p[2], cols_right), p[3:end]...) => s for (p, s) in cells])
     grid = S.GridLayout(cells; placed.xaxislinks, placed.yaxislinks)::Makie.GridLayoutSpec
-    grid = sized_layout(grid, placed, shift, plot.layout === nothing ? Dict{Symbol,Any}() : Dict{Symbol,Any}(pairs(plot.layout.settings)))
+    grid = sized_layout(grid, placed, shift, Dict{Symbol,Any}(pairs(grid_settings(plot, (;)))))
     return with_colorbars(grid, ae, colorbar)
 end
 
@@ -469,8 +469,7 @@ end
 # role the line takes from the header is left out of the layers whose plot type cannot show it, such
 # as `markersize` of `Lines`. Its values still divide the line's points into groups, as other roles'
 # values do, and stay among the values of the groups for the legend.
-# `settings` gives the settings of an axis by its name.
-function processed_lines(lines::Vector{PlotLine}, settings=_ -> (;))::Vector{Vector{Pair{ProcessedLayer,NamedArguments}}}
+function processed_lines(lines::Vector{PlotLine})::Vector{Vector{Pair{ProcessedLayer,NamedArguments}}}
     drawn = Layers[line.layers === nothing || line.layers === false ? Layers(Layer[]) : mapped_layers(drawable(line.layers)) for line in lines]
     ## A shape, such as an annotation, is on the axes of the plot's other layers, if these are all on the same ones.
     pairs_of_axes = Tuple{Symbol,Symbol}[]
@@ -485,7 +484,7 @@ function processed_lines(lines::Vector{PlotLine}, settings=_ -> (;))::Vector{Vec
         of_line = Pair{ProcessedLayer,NamedArguments}[]
         for layer in drawn[i].layers
             layer = names !== nothing && fixes_all(layer) ? on_axes(names, layer) : layer
-            for p in (process(layer, axis_transforms(name -> get(settings(name), :scale, identity), axes_of(layer)))::ProcessedLayers).layers
+            for p in process(layer).layers
                 shown = channel_mapping(p)
                 primary, named, labels = copy(p.primary), copy(p.named), copy(p.labels)
                 ## The roles of the header that the plot type cannot show.
@@ -949,7 +948,8 @@ const _GRAFICO_THEME_DROPS = Dict(:Legend => (:show, :position, :merge), :Colorb
 _theme_block(::Nothing, ::Symbol) = (;)
 _theme_block(theme::PlotTheme, block::Symbol) = (val = get(theme.settings, block, nothing); val isa NamedTuple ? val : (;))
 _theme_legend_settings(theme) = _theme_block(theme, :Legend)
-_theme_colorbar_settings(theme) = _theme_block(theme, :Colorbar)
+# `theme_black` of Makie 0.24 sets `spinecolor`, which `Colorbar` does not have.
+_theme_colorbar_settings(theme) = Base.structdiff(_theme_block(theme, :Colorbar), (; spinecolor = nothing))
 
 function _strip_grafico_theme_keys(settings::NamedTuple)
     out = Pair{Symbol,Any}[]
@@ -1227,7 +1227,10 @@ function makie_theme(theme::PlotTheme)::Makie.Theme
     base = theme.base === nothing ? Makie.current_default_theme() :
         theme.base === :default ? Makie.Theme() : getproperty(Makie, Symbol(:theme_, theme.base))()
     cleaned = _strip_grafico_theme_keys(theme.settings)
-    return merge(Makie.Theme(; pairs(cleaned)...), base)
+    merged = merge(Makie.Theme(; pairs(cleaned)...), base)
+    ## The SpecApi of Makie fails if a theme has a setting that `Colorbar` lacks.
+    haskey(merged, :Colorbar) && delete!(merged[:Colorbar], :spinecolor)
+    return merged
 end
 
 _tget(attrs, key, default) = haskey(attrs, key) ? attrs[key][] : default

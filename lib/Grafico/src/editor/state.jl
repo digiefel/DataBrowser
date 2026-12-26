@@ -14,11 +14,6 @@ function layer_of(editor::FigureEditor, plot)
     return findfirst(i -> something(lines[i].layers.result, Symbol("line ", i)) === Grafico.DRAWN_LINES[plot], eachindex(lines))
 end
 
-# The value of a line typed in the GUI, such as `linear() * visual(Lines)` or `fit(curve, (a = 1,))`:
-# what the line adds to the header of a `@plot` block, with its paths, such as `:data.V`, as values.
-_eval_line(text::AbstractString) =
-    only(Grafico.evaluate_code("@plot mapping() begin\n$text\nend").lines).layers.layer
-
 # The value of a mapping typed in the GUI, such as `:data.V => log10 => "V (log)"`.
 _eval_mapped(text::AbstractString) = only(Grafico.evaluate_code("@plot mapping($text)").lines).layers.layer.positional[1]
 
@@ -30,39 +25,35 @@ function _entry(value)
 end
 _entries(settings) = Any[Any[string(k), _entry(v)] for (k, v) in pairs(settings)]
 
-# The roles of a layer's mapping, each with its value, its label and its function after `=>`.
-function _mapping_entries(layer)
+# The arguments of a layer's mapping, in order: those that count by their position, then those with a
+# role. `key` is what the commands call an argument: its position, or its role. `argument` is what a
+# position means to a plot type that takes arguments of the given `forms`, or `nothing` if it means nothing.
+# A value has its label and its function after `=>`.
+function _mapping_entries(layer, forms)
     layer isa Grafico.Layer || return Any[]
-    ## One position alone is y, as in `lines(ys)` and as `set_mapping` names it.
-    # TODO: name the positions as `signatures` of the plot type does: `Hist` takes x alone.
-    places = length(layer.positional) == 1 ? (:y,) : Grafico.POSITIONAL_ROLES
-    roles = Tuple{Symbol, Any}[(role, v) for (role, v) in zip(places, layer.positional) if v !== nothing]
-    append!(roles, [(k, v) for (k, v) in pairs(layer.named)])
-    entries = Any[]
-    for (role, value) in roles
+    places = Grafico.place_names(forms, length(layer.positional))
+    arguments = Any[(i, get(places, i, nothing), value) for (i, value) in enumerate(layer.positional) if value !== nothing]
+    append!(arguments, [(string(role), string(role), value) for (role, value) in pairs(layer.named)])
+    return map(arguments) do (key, argument, value)
         label, transform = nothing, nothing
         if value isa Pair
             value, rest = first(value), last(value)
             rest isa Pair ? ((transform, label) = (first(rest), last(rest))) :
                 rest isa AbstractString ? (label = rest) : (transform = rest)
         end
-        push!(entries, Dict{String, Any}("role" => string(role), "value_expr" => Grafico.code(value),
+        Dict{String, Any}("key" => key, "argument" => argument === nothing ? nothing : string(argument), "value_expr" => Grafico.code(value),
             "label" => label === nothing ? nothing : string(label),
-            "transform_expr" => transform === nothing ? nothing : Grafico.code(transform)))
+            "transform_expr" => transform === nothing ? nothing : Grafico.code(transform))
     end
-    return entries
 end
 
 # A line of the plot as the editor's layers list shows it. `id` is its place among the lines, and
 # after them come the named lines, such as `f = fit(...)`.
-function _layer_entry(id::Int, name, line, visible::Bool, header)
+function _layer_entry(id::Int, name, line, visible::Bool, header, missing_arguments)
     layer = line.layer
+    forms = Grafico.argument_forms(layer)
     found = layer isa Grafico.Layer ? layer.steps : Any[]
     visual = findlast(step -> step isa Grafico.Visual, found)
-    analyses = layer isa Grafico.Layer ? filter(step -> !(step isa Grafico.Visual), found) : Any[layer]
-    ## A line that draws a named result, such as `f * visual(Lines)`, starts with its name.
-    analysis = String[Grafico.code(step) for step in analyses]
-    line.result === nothing || pushfirst!(analysis, string(line.result))
     data = layer isa Grafico.Layer && layer.data !== nothing && (header === nothing || layer.data !== header.data) ?
         Grafico.code(Grafico.Layer(; data = layer.data)) : nothing
     return Dict{String, Any}(
@@ -70,9 +61,14 @@ function _layer_entry(id::Int, name, line, visible::Bool, header)
         "name" => name === nothing ? nothing : string(name),
         "visible" => visible,
         "data_expr" => data,
-        "mapping" => _mapping_entries(layer),
-        "analysis_expr" => isempty(analysis) ? nothing : join(analysis, " * "),
+        "mapping" => _mapping_entries(layer, forms),
+        "arguments" => string.(Grafico._names(reverse(forms))),
+        "missing_arguments" => string.(missing_arguments),
         "plottype_expr" => visual === nothing || found[visual].plottype === Makie.Plot{Makie.plot} ? "" : Grafico.code(found[visual].plottype),
+        ## An annotation, such as `visual(HLines, 4)`, takes its numbers from `visual` instead of a mapping.
+        "is_annotation" => visual !== nothing && !isempty(found[visual].arguments),
+        ## The code of the steps that compute, such as `apply(:y => mean)`, by their place among the steps.
+        "computations" => Any[Any[i, Grafico.code(step)] for (i, step) in enumerate(found) if !(step isa Grafico.Visual)],
         "visual_kwargs" => visual === nothing ? Any[] : _entries(found[visual].attributes),
         "is_statement_only" => name !== nothing,
         "code" => Grafico.code(line),
@@ -163,12 +159,6 @@ end
 # The settings of the block `block`, `:Legend` or `:Colorbar`, in the theme of a plot.
 _theme_settings(plot, block::Symbol) = plot.theme === nothing ? (;) : get(plot.theme.settings, block, (;))
 
-# The plot with the setting `key` of the scale of `role`: `Axes` holds those of the axes, and `Scales`
-# those of the other roles.
-# TODO: change the settings of a second y axis, such as `y2`, too.
-_set_scale(plot, role::Symbol, key::Symbol, value) =
-    role in (:x, :y, :z) ? Grafico.set_axes(plot, Symbol(role, key), value) : Grafico.set_scale(plot, role, key, value)
-
 # The axis whose coordinates the marks of a plot take: the first one.
 function _primary_axis_id(figure::Figure)
     i = findfirst(block -> block isa Makie.Axis, figure.content)
@@ -184,22 +174,18 @@ function read_state(editor::FigureEditor)
     if source !== nothing
         plot = source[]
         n = length(plot.lines)
-        layers = Any[_layer_entry(id, nothing, line.layers, line.drawn, plot.header)
-            for (id, line) in enumerate(plot.lines) if !(line.layers.layer isa Grafico.AbstractMark)]
-        append!(layers, [_layer_entry(n + k, name, line, true, plot.header) for (k, (name, line)) in enumerate(plot.steps)])
-        ## The panel shows the scale, the direction and the limits of an axis with the coordinates, and its
-        ## other settings, such as the label, with the scales of the other roles.
-        coords = Any[]
+        ids = findall(line -> !(line.layers.layer isa Grafico.AbstractMark), plot.lines)
+        ## The header asks for the arguments that all the layers need, and each layer for its others.
+        needed = [Grafico.missing_arguments(plot, line.layers) for line in plot.lines[ids]]
+        shared = isempty(ids) ? Grafico.missing_arguments(plot, Grafico.InputLine(Grafico.Layer(), nothing)) : intersect(needed...)
+        forms = Grafico.argument_forms(plot)
+        layers = Any[_layer_entry(id, nothing, plot.lines[id].layers, plot.lines[id].drawn, plot.header, setdiff(own, shared)) for (id, own) in zip(ids, needed)]
+        append!(layers, [_layer_entry(n + k, name, line, true, plot.header, Symbol[]) for (k, (name, line)) in enumerate(plot.steps)])
         scales = Any[Any[string(role), _entries(settings)] for (role, settings) in plot.scales]
-        for step in plot.axes, (k, v) in pairs(step)
-            if v isa NamedTuple
-                shown = [sk => sv for (sk, sv) in pairs(v) if k in (:x, :y) && sk in (:scale, :reversed, :limits)]
-                append!(coords, [Any[string(k, sk), _entry(sv)] for (sk, sv) in shown])
-                others = Base.structdiff(v, (; shown...))
-                isempty(others) || push!(scales, Any[string(k), _entries(others)])
-            else
-                push!(coords, Any[string(k), _entry(v)])
-            end
+        ## The settings of all the axes, by the names that `Axes` also takes, such as `xscale`.
+        axes = Any[]
+        for step in plot.axes, (key, value) in pairs(step)
+            append!(axes, value isa NamedTuple ? [Any[string(key, name), entry] for (name, entry) in _entries(value)] : [Any[string(key), _entry(value)]])
         end
         theme = plot.theme === nothing ? nothing : Dict{String, Any}(
             "base" => plot.theme.base === nothing ? nothing : string(plot.theme.base),
@@ -217,10 +203,12 @@ function read_state(editor::FigureEditor)
             "available_columns" => String[c["name"] for c in columns],
             "columns" => columns,
             "header_data_expr" => plot.header isa Grafico.Layer && plot.header.data !== nothing ? Grafico.code(Grafico.Layer(; data = plot.header.data)) : nothing,
-            "header_mapping" => _mapping_entries(plot.header),
+            "header_mapping" => _mapping_entries(plot.header, forms),
+            "header_arguments" => string.(Grafico._names(reverse(forms))),
+            "header_missing_arguments" => string.(shared),
             "layers" => layers,
             "scales" => scales,
-            "coords" => coords,
+            "axes" => axes,
             "legend" => [_entries(_theme_settings(plot, :Legend)); _entries(plot.texts)],
             "theme" => theme,
             "inspector" => inspector,
@@ -251,10 +239,10 @@ function read_state(editor::FigureEditor)
         "has_grafico" => false,
         "available_columns" => String[],
         "header_data_expr" => nothing,
-        "header_mapping" => Any[],
+        "header_mapping" => Any[], "header_arguments" => String[], "header_missing_arguments" => String[],
         "layers" => Any[],
         "scales" => Any[],
-        "coords" => Any[],
+        "axes" => Any[],
         "legend" => Any[],
         "theme" => nothing,
         "inspector" => nothing,

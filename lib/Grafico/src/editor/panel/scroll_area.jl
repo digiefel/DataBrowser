@@ -3,9 +3,9 @@
 #
 #     contents, 2048 points high           window, 760 points high
 #     ┌──────────────────┐ y = 2048
-#     │ first card       │
+#     │ first layer      │
 #     │                  │ y = 1948 ────▶ ┌──────────────────┐ y = 760
-#     │ second card      │                │ second card      │
+#     │ second layer     │                │ second layer     │
 #     │                  │                │                  │
 #     │                  │ y = 1188 ────▶ └──────────────────┘ y = 0
 #     │ (empty)          │
@@ -36,8 +36,8 @@ Makie.get_space(::ScrollCamera) = :pixel
 #                                      │ Coasting  │─────────────────────────────┘
 #                                      └───────────┘ slows down until it rests
 #
-# macOS sends the movement after the fingers lift as more scroll events. Elsewhere, `Coasting` computes
-# it. The times are in seconds, the speeds in points per second, and both are positive toward the end
+# macOS sends the movement after the fingers leave the touchpad as more scroll events. Elsewhere, and
+# after a finger leaves a touchscreen, `Coasting` computes it. The times are in seconds, the speeds in points per second, and both are positive toward the end
 # of the contents.
 abstract type Motion end
 
@@ -144,8 +144,45 @@ function ScrollArea(parent::Scene; step = 30)
         animate!(area)
         return Consume(true)
     end
+    drag_to_scroll!(area, from)
     place!(area)
     return area
+end
+
+# A finger on a touchscreen comes as a drag of the left mouse button. It scrolls the contents, unless a
+# control under it takes the drag: with priority -1, the area gets only what no control has used.
+function drag_to_scroll!(area, from)
+    height() = from.mouseposition[][2]
+    pressed = Ref{Union{Nothing, Float64}}(nothing)
+    last_height = Ref(0.0)
+    ## A control may use the event in which the button goes up, so this comes before all of them.
+    on(area.scene, from.mousebutton; priority = 100) do _
+        if pressed[] !== nothing && area.motion isa Following
+            follow!(area, 0.0, time())
+            lift!(area, area.motion, time(); system_coasts = false)
+            animate!(area)
+        end
+        pressed[] = nothing
+        return Consume(false)
+    end
+    on(area.scene, from.mousebutton; priority = -1) do button
+        starts = button.button == Mouse.left && button.action == Mouse.press && area.visible
+        starts && Vec2(from.mouseposition[]) in area.parent.viewport[] || return Consume(false)
+        pressed[] = last_height[] = height()
+        area.motion isa Union{Gliding, Coasting} && (area.motion = Resting(false))
+        return Consume(false)
+    end
+    on(area.scene, from.mouseposition; priority = -1) do _
+        pressed[] === nothing && return Consume(false)
+        if !(area.motion isa Following)
+            abs(height() - pressed[]) < DRAG_START && return Consume(false)
+            grab!(area, time())
+        end
+        points, last_height[] = last_height[] - height(), height()
+        follow!(area, points, time())
+        return Consume(true)
+    end
+    return
 end
 
 """
@@ -303,11 +340,11 @@ end
 pull!(area, ::Coasting, points, now) = coast!(area, area.scrolled - points, now)
 
 # The fingers leave the touchpad, or the movement that macOS sends ends.
-lift!(area, motion, now) = nothing
-lift!(area, ::Coasting, now) = (area.motion = Resting(false); area.speed = 0; nothing)
-function lift!(area, ::Following, now)
+lift!(area, motion, now; system_coasts = area.system_coasts) = nothing
+lift!(area, ::Coasting, now; system_coasts = area.system_coasts) = (area.motion = Resting(false); area.speed = 0; nothing)
+function lift!(area, ::Following, now; system_coasts = area.system_coasts)
     stop = clamp(area.scrolled, 0, scroll_length(area))
-    coasts = !area.system_coasts && abs(area.speed) > COAST_SPEED
+    coasts = !system_coasts && abs(area.speed) > COAST_SPEED
     area.motion = area.scrolled != stop ? Spring(stop, area.scrolled - stop, 0, now) :
         coasts ? Coasting(false) : Resting(false)
     return
