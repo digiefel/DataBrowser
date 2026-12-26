@@ -1,0 +1,148 @@
+params = [["width", "80"], ["depth", "50"], ["height", "35"], ["thick", "4"], ["leg", "5"], ["vase", "8"], ["top", "height + thick"]]
+unit = "mm"
+
+[[shapes]]
+id = "tabletop"
+kind = "rect"
+op = "extrude"
+plane = "xy"
+
+    [shapes.f]
+    h = "depth"
+    height = "thick"
+    offset = "height"
+    w = "width"
+    x = "-width/2"
+    y = "-depth/2"
+[[shapes]]
+group = "legs"
+id = "leg1"
+kind = "rect"
+op = "extrude"
+plane = "xy"
+
+    [shapes.f]
+    h = "leg"
+    height = "height"
+    offset = "0"
+    w = "leg"
+    x = "-width/2"
+    y = "-depth/2"
+[[shapes]]
+group = "legs"
+id = "leg2"
+kind = "rect"
+op = "extrude"
+plane = "xy"
+
+    [shapes.f]
+    h = "leg"
+    height = "height"
+    offset = "0"
+    w = "leg"
+    x = "width/2 - leg"
+    y = "-depth/2"
+[[shapes]]
+group = "legs"
+id = "leg3"
+kind = "rect"
+op = "extrude"
+plane = "xy"
+
+    [shapes.f]
+    h = "leg"
+    height = "height"
+    offset = "0"
+    w = "leg"
+    x = "width/2 - leg"
+    y = "depth/2 - leg"
+[[shapes]]
+group = "legs"
+id = "leg4"
+kind = "rect"
+op = "extrude"
+plane = "xy"
+
+    [shapes.f]
+    h = "leg"
+    height = "height"
+    offset = "0"
+    w = "leg"
+    x = "-width/2"
+    y = "depth/2 - leg"
+[[shapes]]
+axis = "v"
+closed = true
+id = "vase_body"
+kind = "path"
+op = "revolve"
+plane = "xz"
+
+    [shapes.f]
+    angle = "360"
+    offset = "0"
+    x1 = "0"
+    x2 = "vase"
+    x3 = "1.4vase"
+    x4 = "0.55vase"
+    x5 = "0.8vase"
+    x6 = "0"
+    y1 = "top"
+    y2 = "top"
+    y3 = "top + 7"
+    y4 = "top + 17"
+    y5 = "top + 22"
+    y6 = "top + 22"
+[[shapes]]
+id = "coaster"
+kind = "ellipse"
+op = "extrude"
+plane = "xy"
+
+    [shapes.f]
+    cx = "24"
+    cy = "-10"
+    height = "2"
+    offset = "top"
+    rx = "8"
+    ry = "8"
+[[shapes]]
+arrow = true
+id = "pointer"
+kind = "path"
+plane = "xy"
+
+    [shapes.f]
+    offset = "top"
+    x1 = "48"
+    x2 = "28"
+    y1 = "-40"
+    y2 = "-18"
+[[shapes]]
+id = "note"
+kind = "text"
+plane = "xy"
+text = "coaster: drag me"
+
+    [shapes.f]
+    offset = "top"
+    x = "44"
+    y = "-45"
+[[shapes]]
+id = "title"
+kind = "text"
+plane = "xy"
+text = "Table {width} × {depth}, {top} mm high"
+
+    [shapes.f]
+    offset = "0"
+    x = "-40"
+    y = "-depth/2 - 14"
+[[shapes]]
+a = "leg1"
+b = "leg2"
+id = "span"
+kind = "dim"
+plane = "xy"
+
+    [shapes.f]

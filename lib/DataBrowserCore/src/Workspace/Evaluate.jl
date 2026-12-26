@@ -548,11 +548,12 @@ The computation stays computed: it ran before with the same revision. Its last e
 one.
 
 A job of a worker makes the result itself, and waits when another task makes it already. For a view or a
-script, a worker makes it, in an `INTERACTIVE` job. A part of an item, as `view` gives it,
-is made at once, as it takes no time.
+script, a worker makes it, in an `INTERACTIVE` job. After the workspace closed, no worker runs, so the
+script makes it itself. A part of an item, as `view` gives it, is made at once, as it takes no time.
 """
 function recompute_unstored!(workspace::Workspace, c::ComputationKey)
     on_worker = this_worker(workspace) !== nothing
+    itself() = on_worker || workspace.bookkeeper === nothing
     ## `here` says whether this task makes the result itself: a job of a worker, or a part of an item.
     remake, here = onbookkeeper(workspace) do
         catalog = workspace.catalog
@@ -560,11 +561,11 @@ function recompute_unstored!(workspace::Workspace, c::ComputationKey)
         found = get(workspace.remaking, (c, at), nothing)
         if found !== nothing
             found.takers += 1
-            return found, on_worker
+            return found, itself()
         end
         places = Dict{String,UInt64}(catalog.ids[catalog.idkey[v]] => catalog.value_revision[v] for v in values_of(catalog, c))
         new = workspace.remaking[(c, at)] = Remake(Job(workspace, c, catalog.kind[c], Stored(workspace, c), at), places, false, Base.Event(), Base.Event(), 1, nothing)
-        makes = on_worker || new.job.f in (view, pick, SubItem)
+        makes = itself() || new.job.f in (view, pick, SubItem)
         if !makes
             push!(workspace.prepared, Job(c, REMAKE, new, Arguments(), (;), nothing, at, at))
             workspace.running += 1

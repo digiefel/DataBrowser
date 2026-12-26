@@ -60,6 +60,7 @@ include("WebClient.jl")
 include("RuntimeInterface.jl")
 include("Phone.jl")
 include("Browser.jl")
+include("ViewPictures.jl")
 include("SharedREPL.jl")
 include("Precompile.jl")
 

@@ -1,0 +1,51 @@
+{
+  "checks": [
+    {
+      "name": "the page shows the view without an error",
+      "passed": true,
+      "reason": ""
+    },
+    {
+      "name": "the potential between two plates is right",
+      "passed": true,
+      "reason": ""
+    },
+    {
+      "name": "the permittivity counts",
+      "passed": true,
+      "reason": ""
+    },
+    {
+      "name": "the view shows a change of the potential",
+      "passed": true,
+      "reason": ""
+    },
+    {
+      "name": "the mouse moves a shape",
+      "passed": true,
+      "reason": ""
+    },
+    {
+      "name": "the potential follows during a drag",
+      "passed": true,
+      "reason": ""
+    },
+    {
+      "name": "the drawing is still there after reopening",
+      "passed": false,
+      "reason": ""
+    }
+  ],
+  "dollars": null,
+  "done": 328,
+  "errors": 4,
+  "first_view": 152,
+  "requests": 25,
+  "solved": false,
+  "story": "device",
+  "tokens": 159516,
+  "date": "2026-12-24T01:35:00",
+  "commit": "06d093c1",
+  "model": "sonnet",
+  "agent": "a helper of a Claude Code session in the cloud"
+}

@@ -229,7 +229,7 @@ end
     RuntimeServer
 
 The server that `serve` returns. `address(server)` gives the address of its WebSocket, and `close`
-ends it, with its connections and its plot windows. The last server that closes also stops the REPLs.
+ends it, with its connections, its plot windows and the hidden window that takes pictures. The last server that closes also stops the REPLs.
 """
 struct RuntimeServer
     http::HTTP.Server
@@ -237,6 +237,7 @@ struct RuntimeServer
     windows::Any
     # The number of clients that are connected now.
     clients::Threads.Atomic{Int}
+    pictures::Any
 end
 
 """
@@ -276,6 +277,7 @@ function Base.close(server::RuntimeServer)
     ## The workspaces of this process share its REPLs, as every REPL evaluates in the same `Main`.
     none_open && stop_repls()
     close(server.windows)
+    close(server.pictures)
     return nothing
 end
 
@@ -313,6 +315,7 @@ figure of its own. `close` on the returned server also closes these windows.
 function serve(workspace; port::Integer=0, user::Union{Nothing,String}=nothing)::RuntimeServer
     windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs(terminal_outputs(workspace))
+    pictures = Pictures(workspace)
     token = port == 0 ? new_token() : kept_token()
     clients = Threads.Atomic{Int}(0)
     ## A request that did not come through Tailscale has no login, and that of the user is never empty.
@@ -320,7 +323,7 @@ function serve(workspace; port::Integer=0, user::Union{Nothing,String}=nothing):
     plain = HTTP.streamhandler() do request
         from_user(request) || return HTTP.Response(403, "Sign in to Tailscale on this device as the user of the computer.")
         file = request.method == "GET" ? web_file(workspace, token, request.target) : nothing
-        return file === nothing ? serve_agent(workspace, repls, token, request) : serve_file(workspace, file)
+        return file === nothing ? serve_agent(workspace, repls, pictures, token, request) : serve_file(workspace, file)
     end
     http = HTTP.listen!("127.0.0.1", port) do stream
         ## A client opens a WebSocket. An agent and a browser send plain HTTP. Any other request gets
@@ -335,20 +338,21 @@ function serve(workspace; port::Integer=0, user::Union{Nothing,String}=nothing):
             ## interactive thread; give such a read to another thread.
             Threads.atomic_add!(clients, 1)
             try
-                wait(errormonitor(Threads.@spawn :interactive Base.disable_sigint(() -> answer(workspace, repls, windows, socket))))
+                wait(errormonitor(Threads.@spawn :interactive Base.disable_sigint(() -> answer(workspace, repls, pictures, windows, socket))))
             finally
                 Threads.atomic_sub!(clients, 1)
             end
         end
     end
-    server = RuntimeServer(http, token, windows, clients)
+    server = RuntimeServer(http, token, windows, clients, pictures)
+    pictures.address = address(server)
     @lock OPEN_LOCK push!(OPEN_SERVERS, server)
     Threads.atomic_xchg!(CLOSE_AT_EXIT, true) || atexit(close_all)
     return server
 end
 
 # Answer the messages of one client until it disconnects.
-function answer(workspace, repls::REPLs, windows, socket)::Nothing
+function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
     ## The subscriptions of the client, by its number.
     subscriptions = Dict{UInt32,Any}()
     answers = Channel{Pair{UInt32,Vector{UInt8}}}(Inf)
@@ -388,10 +392,10 @@ function answer(workspace, repls::REPLs, windows, socket)::Nothing
         for bytes in socket
             message = MsgPack.unpack(bytes)
             op, id, address = get(message, "op", nothing), get(message, "id", 0), get(message, "address", "")
-            ## The REPLs of the host, a plot window of the client, the setup of phones, or the workspace.
+            ## The REPLs of the host, the pictures that it asks for, a plot window of the client, the setup of phones, or the workspace.
             window = get(message, "window", nothing)
             target = window !== nothing ? DataBrowserPlots.client_window(windows, window) :
-                startswith(address, "repl/") ? repls : address == "phone" ? phones(workspace) : workspace
+                startswith(address, "repl/") ? repls : address == "pictures" ? pictures : address == "phone" ? phones(workspace) : workspace
             if op == "read"
                 ## A read can wait, for the opening of the workspace, for the writer of `catalog.duckdb` or
                 ## for a computation, so it runs in a task of its own: the messages after it, such as a

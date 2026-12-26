@@ -219,6 +219,14 @@ the code that compiles again for each project.
 process ends, including the processes that it starts for other numbers of threads and for
 `bench/startup.jl`.
 
+### How well agents use DataBrowser
+
+`bench/agents/stories.jl` lets an agent make a tool that a user asks for, such as a drawing of a device with its electric
+field. The benchmark then uses that tool with the mouse and from Julia, and compares its results with known answers. A
+person judges the 3D sketch tool. Run it after a change of the guide for agents, of the skill or of the answers that
+agents get. It uses the account of the agent, so it does not run on GitHub. The folder `bench/agents/gallery` keeps the
+tools that agents made, and `bench/agents/open.jl` opens one of them.
+
 ## A whole session
 
 The session benchmark measures what a person waits for, from the start of Julia until the reply

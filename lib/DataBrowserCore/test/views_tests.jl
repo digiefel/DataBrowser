@@ -48,6 +48,15 @@ function DataBrowserAPI.label(view::ReadingView)
     return timedwait(() -> istaskdone(reading), 5) === :ok ? view.name : "waited for the workspace"
 end
 
+# Views whose author writes one method for several of them.
+abstract type Chart <: AbstractView end
+struct Bars <: Chart end
+struct Lines <: Chart end
+DataBrowserAPI.kind(::Type{<:Chart}) = :chart
+struct Dots <: AbstractView end
+struct Rings <: AbstractView end
+DataBrowserAPI.kind(::Union{Type{Dots},Type{Rings}}) = :marks
+
 # The code of a view that others follow, which a test defines again.
 lots(wafers, picked) = (; lot=[DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])
 
@@ -437,6 +446,17 @@ end
     finally
         W.close_workspace!(workspace)
         Base.set_active_project(ENVIRONMENT)
+    end
+end
+
+@testitem "views: the list of view types holds types that share one method of `kind`" setup=[ViewTests] begin
+    workspace = W.open_workspace(NotesProject(mktempdir()))
+    try
+        types = read(workspace, "viewtypes").table
+        kinds = Dict(last(split(type, '.')) => kind for (type, kind) in zip(types.type, types.kind))
+        @test get.(Ref(kinds), ["Bars", "Lines", "Dots", "Rings"], "") == ["chart", "chart", "marks", "marks"]
+    finally
+        W.close_workspace!(workspace)
     end
 end
 
