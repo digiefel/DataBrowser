@@ -14,11 +14,6 @@ function layer_of(editor::FigureEditor, plot)
     return findfirst(i -> something(lines[i].layers.result, Symbol("line ", i)) === Grafico.DRAWN_LINES[plot], eachindex(lines))
 end
 
-# The value of a line typed in the GUI, such as `linear() * visual(Lines)` or `fit(curve, (a = 1,))`:
-# what the line adds to the header of a `@plot` block, with its paths, such as `:data.V`, as values.
-_eval_line(text::AbstractString) =
-    only(Grafico.evaluate_code("@plot mapping() begin\n$text\nend").lines).layers.layer
-
 # The value of a mapping typed in the GUI, such as `:data.V => log10 => "V (log)"`.
 _eval_mapped(text::AbstractString) = only(Grafico.evaluate_code("@plot mapping($text)").lines).layers.layer.positional[1]
 
@@ -30,12 +25,11 @@ function _entry(value)
 end
 _entries(settings) = Any[Any[string(k), _entry(v)] for (k, v) in pairs(settings)]
 
-# The roles of a layer's mapping, each with its value, its label and its function after `=>`.
-function _mapping_entries(layer)
+# The roles of a layer's mapping, whose plot type takes arguments of the
+# given `forms`, each with its value, its label and its function after `=>`.
+function _mapping_entries(layer, forms)
     layer isa Grafico.Layer || return Any[]
-    ## One position alone is y, as in `lines(ys)` and as `set_mapping` names it.
-    # TODO: name the positions as `signatures` of the plot type does: `Hist` takes x alone.
-    places = length(layer.positional) == 1 ? (:y,) : Grafico.POSITIONAL_ROLES
+    places = Grafico.place_names(forms, length(layer.positional))
     roles = Tuple{Symbol, Any}[(role, v) for (role, v) in zip(places, layer.positional) if v !== nothing]
     append!(roles, [(k, v) for (k, v) in pairs(layer.named)])
     entries = Any[]
@@ -55,14 +49,11 @@ end
 
 # A line of the plot as the editor's layers list shows it. `id` is its place among the lines, and
 # after them come the named lines, such as `f = fit(...)`.
-function _layer_entry(id::Int, name, line, visible::Bool, header)
+function _layer_entry(id::Int, name, line, visible::Bool, header, missing_arguments)
     layer = line.layer
+    forms = Grafico.argument_forms(layer)
     found = layer isa Grafico.Layer ? layer.steps : Any[]
     visual = findlast(step -> step isa Grafico.Visual, found)
-    analyses = layer isa Grafico.Layer ? filter(step -> !(step isa Grafico.Visual), found) : Any[layer]
-    ## A line that draws a named result, such as `f * visual(Lines)`, starts with its name.
-    analysis = String[Grafico.code(step) for step in analyses]
-    line.result === nothing || pushfirst!(analysis, string(line.result))
     data = layer isa Grafico.Layer && layer.data !== nothing && (header === nothing || layer.data !== header.data) ?
         Grafico.code(Grafico.Layer(; data = layer.data)) : nothing
     return Dict{String, Any}(
@@ -70,8 +61,9 @@ function _layer_entry(id::Int, name, line, visible::Bool, header)
         "name" => name === nothing ? nothing : string(name),
         "visible" => visible,
         "data_expr" => data,
-        "mapping" => _mapping_entries(layer),
-        "analysis_expr" => isempty(analysis) ? nothing : join(analysis, " * "),
+        "mapping" => _mapping_entries(layer, forms),
+        "arguments" => string.(Grafico._names(reverse(forms))),
+        "missing_arguments" => string.(missing_arguments),
         "plottype_expr" => visual === nothing || found[visual].plottype === Makie.Plot{Makie.plot} ? "" : Grafico.code(found[visual].plottype),
         "visual_kwargs" => visual === nothing ? Any[] : _entries(found[visual].attributes),
         "is_statement_only" => name !== nothing,
@@ -184,9 +176,13 @@ function read_state(editor::FigureEditor)
     if source !== nothing
         plot = source[]
         n = length(plot.lines)
-        layers = Any[_layer_entry(id, nothing, line.layers, line.drawn, plot.header)
-            for (id, line) in enumerate(plot.lines) if !(line.layers.layer isa Grafico.AbstractMark)]
-        append!(layers, [_layer_entry(n + k, name, line, true, plot.header) for (k, (name, line)) in enumerate(plot.steps)])
+        ids = findall(line -> !(line.layers.layer isa Grafico.AbstractMark), plot.lines)
+        ## The header asks for the arguments that all the layers need, and each layer for its others.
+        needed = [Grafico.missing_arguments(plot, line.layers) for line in plot.lines[ids]]
+        shared = isempty(ids) ? Grafico.missing_arguments(plot, Grafico.InputLine(Grafico.Layer(), nothing)) : intersect(needed...)
+        forms = Grafico.argument_forms(plot)
+        layers = Any[_layer_entry(id, nothing, plot.lines[id].layers, plot.lines[id].drawn, plot.header, setdiff(own, shared)) for (id, own) in zip(ids, needed)]
+        append!(layers, [_layer_entry(n + k, name, line, true, plot.header, Symbol[]) for (k, (name, line)) in enumerate(plot.steps)])
         ## The panel shows the scale, the direction and the limits of an axis with the coordinates, and its
         ## other settings, such as the label, with the scales of the other roles.
         coords = Any[]
@@ -217,7 +213,9 @@ function read_state(editor::FigureEditor)
             "available_columns" => String[c["name"] for c in columns],
             "columns" => columns,
             "header_data_expr" => plot.header isa Grafico.Layer && plot.header.data !== nothing ? Grafico.code(Grafico.Layer(; data = plot.header.data)) : nothing,
-            "header_mapping" => _mapping_entries(plot.header),
+            "header_mapping" => _mapping_entries(plot.header, forms),
+            "header_arguments" => string.(Grafico._names(reverse(forms))),
+            "header_missing_arguments" => string.(shared),
             "layers" => layers,
             "scales" => scales,
             "coords" => coords,
@@ -251,7 +249,7 @@ function read_state(editor::FigureEditor)
         "has_grafico" => false,
         "available_columns" => String[],
         "header_data_expr" => nothing,
-        "header_mapping" => Any[],
+        "header_mapping" => Any[], "header_arguments" => String[], "header_missing_arguments" => String[],
         "layers" => Any[],
         "scales" => Any[],
         "coords" => Any[],

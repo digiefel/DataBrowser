@@ -313,8 +313,6 @@ function _edited_graphic(editor::FigureEditor, plot, kind::String, cmd::Dict{Str
         isempty(parts) || get(cmd, "label", nothing) === nothing || push!(parts, repr(string(cmd["label"])))
         mapped = isempty(parts) ? nothing : _eval_mapped(join(parts, " => "))
         return Grafico.set_mapping(plot, line(), Symbol(cmd["role"]), mapped)
-    elseif kind == "set_analysis"
-        return Grafico.set_analysis(plot, line(), cmd["analysis_expr"] === nothing ? nothing : _eval_line(string(cmd["analysis_expr"])))
     elseif kind == "set_scale"
         return _set_scale(plot, Symbol(cmd["role"]), key(), value("expr"))
     elseif kind == "remove_scale"
