@@ -39,6 +39,8 @@ export type ListOptions = {
   keydown?: (event: KeyboardEvent) => boolean
   /** Called with each new revision of the view's output, once the scroll position is known. Draws the list by default. */
   changed?: () => unknown
+  /** The states that the renderer applies itself, such as the widths of the columns: a change of one of them does not call `changed`. */
+  applies?: string[]
 }
 
 export type List = {
@@ -64,7 +66,6 @@ export function scrolledList(options: ListOptions): List {
   let top = 0 // the scroll position to draw
   let written = 0 // the first line on screen last written to the view's state, counted from 0
   let settling = 0 // the timer that writes the scroll position once the scroll stops
-  let selected: string[] = [] // the ids of the selected lines, as the view's output holds them
   let cursor = -1
   let anchor = -1 // the line where a range selection starts
   let total = 0
@@ -73,6 +74,9 @@ export function scrolledList(options: ListOptions): List {
   let drawing = false
   let again = false
   let choosing: Promise<void> = Promise.resolve() // the last selection by a click or a key
+
+  // The ids of the selected lines. An output that was never written holds none.
+  const selected = (): string[] => (view.state.selection ?? []).map(String)
 
   const draw = async () => {
     again = true
@@ -84,7 +88,7 @@ export function scrolledList(options: ListOptions): List {
         // A hidden list, as behind a zoomed window, keeps its lines until it shows again.
         if (!scroller.clientHeight) break
         const asked = around(scroller, top, height)
-        const shown = await options.show(asked, new Set(selected), cursor)
+        const shown = await options.show(asked, new Set(selected()), cursor)
         if (!shown) continue
         total = shown.total
         drawn = [asked[0], asked[0] + shown.count]
@@ -97,11 +101,7 @@ export function scrolledList(options: ListOptions): List {
     }
   }
 
-  const choose = (ids: string[]) => {
-    selected = ids
-    rt.write(view.outputs.selection, selected)
-    draw()
-  }
+  const choose = (ids: string[]) => view.write({ selection: ids })
 
   // The selection holds ids, which keep their meaning when the lines change.
   // TODO(scale): a range asks the host for the id of each of its lines.
@@ -119,7 +119,8 @@ export function scrolledList(options: ListOptions): List {
       // Keep the line of the cursor on screen, below the header.
       top = Math.max(Math.min(top, line * height), (line + 1 + header) * height - scroller.clientHeight)
       if (how !== 'toggle') return choose(found)
-      choose(selected.includes(found[0]) ? selected.filter(id => id !== found[0]) : [...selected, found[0]])
+      const before = selected()
+      choose(before.includes(found[0]) ? before.filter(id => id !== found[0]) : [...before, found[0]])
     })
     return choosing
   }
@@ -132,7 +133,7 @@ export function scrolledList(options: ListOptions): List {
     clearTimeout(settling)
     settling = window.setTimeout(() => {
       const line = Math.floor(top / height)
-      if (line !== written) rt.write(view.state.range, [(written = line), line + Math.ceil(scroller.clientHeight / height)])
+      if (line !== written) rt.write(view.addresses.range, [(written = line), line + Math.ceil(scroller.clientHeight / height)])
     }, 300)
     if (options.moved?.() || around(scroller, top, height, drawn, total) !== drawn) draw()
   })
@@ -151,18 +152,15 @@ export function scrolledList(options: ListOptions): List {
   parent?.addEventListener('keydown', pressed)
   new ResizeObserver(draw).observe(scroller)
 
-  rt.subscribe(view.outputs.selection, async () => {
-    selected = ((whole(await rt.read(view.outputs.selection)) as unknown[] | null) ?? []).map(String)
-    draw()
-  })
+  view.follow(['selection'], draw)
   // TODO: two windows of one view should each keep their own scroll position.
   // The state holds the positions of the items on screen, counted from 1.
-  rt.read(view.state.range)
+  rt.read(view.addresses.range)
     .then(batch => (top = (written = Number((whole(batch) as ArrayLike<number> | null)?.[0] ?? 1) - 1) * height))
     .catch(() => {})
     .finally(() => {
       started = true
-      rt.subscribe(view.output, options.changed ?? draw)
+      rt.subscribe(view.output, options.changed ?? draw, { part: Object.fromEntries((options.applies ?? []).map(name => [name, null])) })
     })
 
   return {

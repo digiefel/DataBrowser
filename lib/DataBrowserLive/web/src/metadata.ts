@@ -9,7 +9,7 @@ import { commands, keyOf } from './commands'
 import { pick } from './picker'
 import { howOf, scrolledList } from './list'
 import { renderer } from './renderer'
-import { output, whole } from './runtime'
+import { output } from './runtime'
 import { fill, ROW_HEIGHT, WIDTH } from './table'
 
 const MIN_WIDTH = 40
@@ -42,26 +42,24 @@ export default renderer('metadata', (el, rt, view) => {
   el.append(header, spacer)
 
   let left = 0 // the horizontal scroll position drawn
-  // The state of the view, as the workspace holds it: the width of each resized column in pixels,
-  // the names of the columns in the order to show them, the names of the hidden columns, and its
-  // sort, the text of a SQL ORDER BY, such as `"pulse" DESC`.
-  let widths: Record<string, number> = {}
-  let order: string[] = []
-  let hidden: string[] = []
-  let sort = ''
+  // The states of the view that the table follows: the width of each resized column in pixels, the
+  // names of the columns in the order to show them, the names of the hidden columns, and its sort, the
+  // text of a SQL ORDER BY, such as `"pulse" DESC`.
+  const state = view.state as { widths: Record<string, number>; order: string[]; hidden: string[]; sort: string }
+  let resized: Record<string, number> = {} // the width of a column while its border is dragged
   // The ORDER BY of one column, ascending or descending.
   const sortBy = (name: string, down: boolean) => `"${name.replaceAll('"', '""')}"${down ? ' DESC' : ''}`
-  let waiting = 4 // the number of values of the state that the host has not given yet
+  let ready = false // whether the host has given the states
   let names: string[] = [] // the name of every column of the input, once the host has given them
 
   // The columns that the table shows, each with its place: first the ones that the state `order`
   // names, then the others as the input gives them.
   const columns = () => {
     let left = 0
-    return [...order.filter(name => names.includes(name)), ...names.filter(name => !order.includes(name))]
-      .filter(name => !hidden.includes(name))
+    return [...state.order.filter(name => names.includes(name)), ...names.filter(name => !state.order.includes(name))]
+      .filter(name => !state.hidden.includes(name))
       .map(name => {
-        const width = widths[name] ?? WIDTH
+        const width = resized[name] ?? state.widths[name] ?? WIDTH
         left += width
         return { name, left: left - width, width }
       })
@@ -92,8 +90,8 @@ export default renderer('metadata', (el, rt, view) => {
     // Each name has a grip at its right border, which changes the width of the column.
     for (const name of header.children as Iterable<HTMLElement>) {
       const column = name.dataset.column ?? ''
-      if (sort === sortBy(column, false)) name.ariaSort = 'ascending'
-      if (sort === sortBy(column, true)) name.ariaSort = 'descending'
+      if (state.sort === sortBy(column, false)) name.ariaSort = 'ascending'
+      if (state.sort === sortBy(column, true)) name.ariaSort = 'descending'
       name.append(Object.assign(document.createElement('i'), { className: 'grip' }))
     }
     header.append(marker, button)
@@ -121,7 +119,8 @@ export default renderer('metadata', (el, rt, view) => {
       const range = await output(rt, view.output, { range: lines, columns: ['id'] })
       return range ? range.cells.toArray().map((values: any) => String(values.id)) : []
     },
-    ready: () => !waiting && names.length > 0,
+    ready: () => ready && names.length > 0,
+    applies: ['widths', 'order', 'hidden'],
     moved: () => el.scrollLeft !== left,
     // A read of no items gives the names of the columns, which can change with each revision.
     changed: async () => {
@@ -143,13 +142,13 @@ export default renderer('metadata', (el, rt, view) => {
     const target = event.target as HTMLElement
     const name = target.closest<HTMLElement>('[data-column]')?.dataset.column
     if (!name || event.button !== 0) return
-    drag = { name, x: event.clientX, width: widths[name] ?? WIDTH, grip: target.className === 'grip', before: name }
+    drag = { name, x: event.clientX, width: state.widths[name] ?? WIDTH, grip: target.className === 'grip', before: name }
     header.setPointerCapture(event.pointerId)
   }
   header.onpointermove = event => {
     if (!drag) return
     if (drag.grip) {
-      widths = { ...widths, [drag.name]: Math.max(MIN_WIDTH, Math.round(drag.width + event.clientX - drag.x)) }
+      resized = { [drag.name]: Math.max(MIN_WIDTH, Math.round(drag.width + event.clientX - drag.x)) }
       draw()
     } else if (!marker.hidden || Math.abs(event.clientX - drag.x) > 4) {
       // The column goes before the first column whose middle is right of the pointer, or last.
@@ -166,41 +165,30 @@ export default renderer('metadata', (el, rt, view) => {
     if (!drag) return
     const { name, grip, before } = drag
     drag = undefined
-    if (grip) return rt.write(view.state.widths, widths)
+    if (grip) {
+      const widths = { ...state.widths, ...resized }
+      resized = {}
+      return view.write({ widths })
+    }
     if (marker.hidden) {
-      rt.write(view.state.sort, (sort = sort === sortBy(name, false) ? sortBy(name, true) : sort === sortBy(name, true) ? '' : sortBy(name, false)))
-      return draw()
+      return view.write({ sort: state.sort === sortBy(name, false) ? sortBy(name, true) : state.sort === sortBy(name, true) ? '' : sortBy(name, false) })
     }
     marker.hidden = true
     if (before === name) return
-    order = columns().map(column => column.name).filter(other => other !== name)
+    const order = columns().map(column => column.name).filter(other => other !== name)
     order.splice(before ? order.indexOf(before) : order.length, 0, name)
-    rt.write(view.state.order, order)
-    draw()
+    view.write({ order })
   }
 
   // The picker lists every column, with a mark at the ones that the table shows, and hides or shows the picked one.
   pickers.set(el, () =>
-    pick('Column', names.map(name => ({ label: name, hint: hidden.includes(name) ? '' : '✓', value: name })), name => {
-      hidden = hidden.includes(name) ? hidden.filter(other => other !== name) : [...hidden, name]
-      rt.write(view.state.hidden, hidden)
-      draw()
+    pick('Column', names.map(name => ({ label: name, hint: state.hidden.includes(name) ? '' : '✓', value: name })), name => {
+      view.write({ hidden: state.hidden.includes(name) ? state.hidden.filter(other => other !== name) : [...state.hidden, name] })
     }),
   )
 
-  // Take each value of the state from the host, and draw once they are all here. Each of them can
-  // also change in the host or in another window.
-  const follow = (address: string, set: (value: any) => void) => {
-    let first = true
-    rt.subscribe(address, async () => {
-      set(whole(await rt.read(address)))
-      if (first) waiting--
-      first = false
-      draw()
-    })
-  }
-  follow(view.state.widths, value => (widths = value))
-  follow(view.state.order, value => (order = [...value]))
-  follow(view.state.hidden, value => (hidden = [...value]))
-  follow(view.state.sort, value => (sort = String(value ?? '')))
+  view.follow(['widths', 'order', 'hidden', 'sort'], () => {
+    ready = true
+    draw()
+  })
 })

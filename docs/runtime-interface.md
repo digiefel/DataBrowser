@@ -636,17 +636,16 @@ kind `note` that has a state `text`:
 
 ```ts
 import { renderer } from './renderer'
-import { whole } from './runtime'
 
 export default renderer('note', (el, rt, view) => {
-  rt.subscribe(view.state.text, async () => {
-    el.textContent = String(whole(await rt.read(view.state.text)))
-  })
+  view.follow(['text'], () => (el.textContent = view.state.text))
 })
 ```
 
-`whole(reply)`, from `./runtime`, gives the value of a reply that holds a small value, such as a
-state: a number, a text, a list, or an object with the fields of a structure.
+`view.follow` calls the function once it has the value of each named state, and again after each change, whether
+this window, another one or a script made it. `view.write({ text: 'New' })` changes the state in this window at once and
+in the workspace. Both also take `selection`, what is selected in the view. The file `src/state.ts` explains how they keep
+several windows the same.
 
 The file of a renderer goes in `lib/DataBrowserLive/web/src`, and `src/main.ts` imports it, as it
 imports `./metadata`. From then on, the client draws every view of that kind with it, and the command
@@ -663,15 +662,14 @@ It uses each part of the view in one place:
 ```text
     view.output ───────────── rt.subscribe ────────▶ draw, at each new revision
                               output, the items on screen
-    view.state.range ──────── rt.read, once ───────▶ where to start
-    each other state ──────── rt.subscribe, ───────▶ which columns to show, where, how wide,
-                              rt.read                and sorted by which ones
-    view.outputs.selection ── rt.subscribe, ───────▶ which rows to mark as selected
-                              rt.read
-    a scroll, a sorted, ───── rt.write ────────────▶ the states
-      resized, moved or
-      hidden column
-    a click on a row ──────── rt.write ────────────▶ view.outputs.selection
+    the state range ───────── rt.read, once ───────▶ where to start
+    each other state ──────── view.follow ─────────▶ which columns to show, where, how wide,
+                                                     and sorted by which ones
+    the selection ─────────── view.follow ─────────▶ which rows to mark as selected
+    a sorted, resized, ────── view.write ──────────▶ the states
+      moved or hidden column
+    a scroll ──────────────── rt.write ────────────▶ the state range
+    a click on a row ──────── view.write ──────────▶ the selection
 ```
 
 Its function `draw` reads the rows that fit in the element, starting from the scroll position,
@@ -694,20 +692,13 @@ which the scroll bar needs, although the element holds only the read rows. The r
 size of the element.
 
 A click on a row writes the ids of the selected items to the output, with
-`rt.write(view.outputs.selection, selected)`. The selection holds ids, which keep their meaning
-when the rows change. The renderer also subscribes to the output, because the host or another
-view can write it too:
-
-```ts
-rt.subscribe(view.outputs.selection, async () => {
-  selected = (whole(await rt.read(view.outputs.selection)) ?? []).map(String)
-  draw()
-})
-```
+`view.write({ selection: ids })`. The selection holds ids, which keep their meaning
+when the rows change. The renderer also follows it, with `view.follow(['selection'], draw)`, because the host or another
+view can write it too.
 
 The renderer follows each state in the same way. For
 example, when a person moves a column, the renderer writes the new order with
-`rt.write(view.state.order, order)`: the workspace keeps it, and every window of the view shows
+`view.write({ order })`: the workspace keeps it, and every window of the view shows
 it. The host sorts the items, so after a click on the name of a column, the renderer writes the state
 `sort`, which gives the output a new revision, and reads the items on screen again.
 

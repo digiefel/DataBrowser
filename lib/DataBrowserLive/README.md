@@ -413,7 +413,10 @@ scripts run:
 
 | Name | What it is or does |
 | --- | --- |
-| `databrowser.view` | the view: its `id`, and the addresses of its `state`, `inputs` and `outputs` |
+| `databrowser.view` | the view: its `id`, and the addresses of its states, in `addresses`, and of its `inputs` and `outputs` |
+| `databrowser.view.state` | the values of the states that the page follows or has written, also after a change in another window |
+| `databrowser.view.write(values)` | gives states new values, such as `{ count: 3 }`, here at once and in the workspace |
+| `databrowser.view.follow(names, f)` | calls `f()` once the states `names` are known, and after each change of one |
 | `databrowser.read(address, part)` | a promise of the value at `address`, as `rt.read` gives it, where each Arrow table is a list of rows |
 | `databrowser.write(address, value)` | writes `value` to `address` |
 | `databrowser.subscribe(address, f)` | calls `f(revision)` at each new revision of `address`, and returns the function that stops it |
@@ -435,13 +438,9 @@ This is the mod of `Counter` in `examples/mods`, whole:
 <meta name="databrowser-view" content="Counter" />
 <p><span id="count">…</span> <button id="up">Count</button></p>
 <script>
-  const { view, read, write, subscribe } = databrowser
-  let count = 0
-  subscribe(view.state.count, async () => {
-    count = (await read(view.state.count)).value
-    document.getElementById('count').textContent = count
-  })
-  document.getElementById('up').onclick = () => write(view.state.count, count + 1)
+  const { view } = databrowser
+  view.follow(['count'], () => (document.getElementById('count').textContent = view.state.count))
+  document.getElementById('up').onclick = () => view.write({ count: view.state.count + 1 })
 </script>
 ```
 
@@ -463,7 +462,8 @@ Revise loads the type.
 
 ## Add a renderer
 
-A renderer draws one kind of view into an element, and reaches the workspace only through `rt`:
+A renderer draws one kind of view into an element. `view.follow` and `view.write` keep the states of the view the
+same in all its windows, and `rt` reaches everything else in the workspace, such as an input:
 
 ```ts
 import { renderer } from './renderer'

@@ -95,11 +95,11 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View) {
       const shown = states.get(item)
       if (!shown) return
       // The items that share the data view share its state: in a SmartView, the items of one type.
-      for (const other of states.values()) if (!view.state.views || other.type === shown.type) other.state = { ...other.state, expanded: keys }
+      for (const other of states.values()) if (!view.addresses.views || other.type === shown.type) other.state = { ...other.state, expanded: keys }
       // A SmartView keeps the state of the data view that it chose for the type of the value; any
       // other data view keeps its own.
-      if (view.state.views) rt.write(at(view.state.views, shown.type), shown.state)
-      else if (view.state.expanded) rt.write(view.state.expanded, keys)
+      if (view.addresses.views) rt.write(at(view.addresses.views, shown.type), shown.state)
+      else if (view.addresses.expanded) rt.write(view.addresses.expanded, keys)
     },
     inside: (body, address, key) => show(body, address, key),
   }
@@ -141,7 +141,7 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View) {
 
   // The button of a SmartView that picks another data view for the type of the value.
   const picker = (title: HTMLElement, shown: Shown | undefined) => {
-    if (!view.state.views) return
+    if (!view.addresses.views) return
     const button = title.querySelector<HTMLElement>('.value-pick') ?? element('button', 'value-pick')
     title.append(button)
     button.hidden = !shown || !shown.views.length
@@ -149,7 +149,7 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View) {
     button.textContent = `${shortName(shown.view)} ▾`
     button.onclick = () => {
       const choices = [{ label: 'Automatic', hint: '', value: '' }, ...shown.views.map(name => ({ label: shortName(name), hint: name === shown.view ? '✓' : '', value: name }))]
-      pick('Show as', choices, name => rt.write(at(view.state.views, shown.type), name ? { type: name } : null))
+      pick('Show as', choices, name => rt.write(at(view.addresses.views, shown.type), name ? { type: name } : null))
     }
   }
 

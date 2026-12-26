@@ -17,7 +17,7 @@ import { howOf, scrolledList } from './list'
 import { around, renderer } from './renderer'
 import { pick } from './picker'
 import { read as readFilter, write as writeFilter, type Condition, type Key } from './filter'
-import { output, whole, type Reply } from './runtime'
+import { output } from './runtime'
 
 const LINE_HEIGHT = 22
 const INDENT = 14
@@ -33,9 +33,6 @@ type Line = {
   readiness: string
   color: string
 }
-
-// The list of ids that a state or an output holds; an output that was never written holds none.
-const ids = (reply: Reply): string[] => ((whole(reply) as unknown[] | null) ?? []).map(String)
 
 // Show `line`, at the number `at` of its list, in `div`. Only what changed is set.
 const fill = (div: HTMLElement, line: Line, at: number) => {
@@ -187,12 +184,13 @@ export default renderer('tree', (el, rt, view) => {
   el.classList.add('tree')
   el.append(header, filters, empty, main, bar, inbox)
 
-  let expanded: string[] = [] // the ids of the expanded groups, as the view's state holds them
-  let collapsed: string[] = [] // the ids of the groups collapsed while the filters open them
-  let sort = 'label' // the state sort: the text of a SQL ORDER BY, such as "pulse DESC, label"
-  let groupby: Record<string, boolean> = {} // the state groupby: the kinds of groups checked or unchecked
+  // The states of the view that the tree follows: the ids of the expanded groups, and of the groups
+  // collapsed while the filters open them; the order, as the text of a SQL ORDER BY, such as
+  // "pulse DESC, label"; the kinds of groups checked or unchecked; the filter, as a SQL condition; and
+  // what to do with the failed reads.
+  const state = view.state as { expanded?: string[]; collapsed?: string[]; sort?: string; groupby?: Record<string, boolean>; filter?: string; search?: string; failed?: string }
   let kinds: { kind: string; label: string; groupby: boolean }[] = [] // the kinds of the groups of the workspace
-  let filter = '' // the state filter: a SQL condition
+  let filter = '' // the state filter that `tags` and `conditions` show
   let tags: Record<string, string> = {} // the tags in the filter, each with "hide" or "only"
   let conditions: Condition[] = [] // the other conditions in the filter, and those turned off, which only this window keeps
   let known: { name: string; color: string }[] = [] // the tags of the workspace
@@ -238,48 +236,42 @@ export default renderer('tree', (el, rt, view) => {
   // collapses into the state `collapsed`. The host reads the lines after the write.
   const toggle = (line: Line) => {
     const id = line.id
-    expanded = line.expanded ? expanded.filter(x => x !== id) : [...expanded, id]
-    collapsed = line.expanded ? [...collapsed, id] : collapsed.filter(x => x !== id)
-    rt.write(view.state.expanded, expanded)
-    rt.write(view.state.collapsed, collapsed)
-    draw()
+    const [expanded, collapsed] = [state.expanded ?? [], state.collapsed ?? []]
+    view.write({
+      expanded: line.expanded ? expanded.filter(x => x !== id) : [...expanded, id],
+      collapsed: line.expanded ? [...collapsed, id] : collapsed.filter(x => x !== id),
+    })
   }
 
-  // The groups collapsed under the earlier filters open again under the new ones.
-  const filtered = () => {
-    if (collapsed.length) rt.write(view.state.collapsed, (collapsed = []))
-    draw()
-  }
+  // What a new filter also writes: the groups collapsed under the earlier filters open again.
+  const filtered = () => (state.collapsed?.length ? { collapsed: [] } : {})
   // Write the tags and the conditions to the view's state.
   const writeFilters = () => {
     filter = writeFilter({ tags, conditions }, keys)
-    rt.write(view.state.filter, filter)
+    view.write({ filter, ...filtered() })
     drawFilters()
-    filtered()
   }
   // The words of the text field reach the state search once the typing pauses.
   let pausing = 0
   field.oninput = () => {
     clearTimeout(pausing)
-    pausing = window.setTimeout(() => (rt.write(view.state.search, field.value), filtered()), 150)
+    pausing = window.setTimeout(() => view.write({ search: field.value, ...filtered() }), 150)
   }
 
   // The Sort button shows the state sort. Its menu holds the text of the SQL ORDER BY, which Enter
   // writes, such as "pulse DESC, label"; the columns are id, label and the metadata keys.
   const drawSort = () => {
-    sortButton.textContent = `Sort: ${sort || 'None'}`
+    sortButton.textContent = `Sort: ${state.sort || 'None'}`
   }
   let closeSort = () => {}
   const openSort = () => {
     closeSort()
-    const text = Object.assign(document.createElement('input'), { className: 'tree-filter', value: sort, spellcheck: false })
+    const text = Object.assign(document.createElement('input'), { className: 'tree-filter', value: state.sort ?? '', spellcheck: false })
     text.placeholder = 'ORDER BY, such as: pulse DESC, label'
     text.title = `Columns: id, label${keys.map(k => `, "${k.key}"`).join('')}`
     text.onkeydown = event => {
       if (event.key !== 'Enter') return
-      rt.write(view.state.sort, (sort = text.value.trim()))
-      drawSort()
-      draw()
+      view.write({ sort: text.value.trim() })
       closeSort()
     }
     const rect = sortButton.getBoundingClientRect()
@@ -290,7 +282,7 @@ export default renderer('tree', (el, rt, view) => {
   // The Group by button names the kinds of groups that the tree groups by. Its menu has a line for
   // each kind of the groups of the workspace, with a checkmark when the tree groups by it: as the
   // state groupby says, or else as the project says.
-  const grouped = (k: { kind: string; groupby: boolean }) => groupby[k.kind] ?? k.groupby
+  const grouped = (k: { kind: string; groupby: boolean }) => state.groupby?.[k.kind] ?? k.groupby
   const drawGroup = () => {
     groupButton.textContent = `Group by: ${kinds.filter(grouped).map(k => k.label).join(', ') || 'None'}`
   }
@@ -299,10 +291,7 @@ export default renderer('tree', (el, rt, view) => {
     closeGroup()
     const rows = kinds.map(k =>
       button(`${grouped(k) ? '✓' : '\u2003'} ${k.label}`, () => {
-        groupby = { ...groupby, [k.kind]: !grouped(k) }
-        rt.write(view.state.groupby, groupby)
-        drawGroup()
-        draw()
+        view.write({ groupby: { ...state.groupby, [k.kind]: !grouped(k) } })
         openGroup()
       }),
     )
@@ -414,24 +403,15 @@ export default renderer('tree', (el, rt, view) => {
   }
 
   // The badge shows the number of failed reads and what the tree does with them.
-  let failed = 'hide'
   let failures = 0
   const drawBadge = () => {
+    const failed = state.failed ?? 'hide'
     badge.textContent = `failed ${failures.toLocaleString('en-US')} ${MARK[failed] ?? ''}`.trimEnd()
     badge.title = failed === 'hide' ? 'Hidden' : failed === 'only' ? 'Only' : 'Shown'
     badge.classList.toggle('on', failed !== 'hide')
   }
-  badge.onclick = () => {
-    failed = NEXT[failed] ?? 'hide'
-    rt.write(view.state.failed, failed)
-    drawBadge()
-    draw()
-  }
-  rt.subscribe(view.state.failed, async () => {
-    failed = String(whole(await rt.read(view.state.failed)) ?? 'hide')
-    drawBadge()
-    draw()
-  })
+  badge.onclick = () => view.write({ failed: NEXT[state.failed ?? 'hide'] ?? 'hide' })
+  view.follow(['failed'], drawBadge)
   rt.subscribe('failed', async () => {
     const batch = await rt.read('failed', { range: [0, 0] })
     failures = batch.kind === 'items' ? batch.total : 0
@@ -489,40 +469,27 @@ export default renderer('tree', (el, rt, view) => {
     return true
   }
 
-  // The expanded groups can also change in the host or in another window.
-  rt.subscribe(view.state.expanded, async () => {
-    expanded = ids(await rt.read(view.state.expanded))
-    draw()
-  })
-  // The order and the filters can change in the host too. The text field keeps what the person
-  // types while it has the keyboard.
-  rt.subscribe(view.state.collapsed, async () => (collapsed = ids(await rt.read(view.state.collapsed))))
-  rt.subscribe(view.state.sort, async () => {
-    sort = String(whole(await rt.read(view.state.sort)) ?? '')
-    drawSort()
-  })
-  rt.subscribe(view.state.groupby, async () => {
-    groupby = { ...((whole(await rt.read(view.state.groupby)) as Record<string, boolean> | null) ?? {}) }
-    drawGroup()
-  })
+  // The host makes the lines from these states, so the tree reads them again after each change of one.
+  view.follow(['expanded', 'collapsed', 'sort', 'groupby', 'filter', 'search', 'failed'], draw)
+  view.follow(['sort'], drawSort)
+  view.follow(['groupby'], drawGroup)
   rt.subscribe('grouptypes', async () => {
     const batch = await rt.read('grouptypes')
     kinds = batch.kind === 'table' ? batch.table.toArray().map(row => ({ kind: String(row.kind), label: String(row.label), groupby: Boolean(row.groupby) })) : []
     drawGroup()
   })
-  rt.subscribe(view.state.filter, async () => {
-    const text = String(whole(await rt.read(view.state.filter)) ?? '')
-    // What this window wrote comes back, and its parts stay as the person edits them.
-    if (text === filter) return
-    filter = text
-    const found = readFilter(text)
+  view.follow(['filter'], () => {
+    // The parts of a filter that this window wrote stay as the user edits them.
+    if (state.filter === filter) return
+    filter = state.filter ?? ''
+    const found = readFilter(filter)
     tags = found.tags
     conditions = [...found.conditions, ...conditions.filter(c => c.show === 'show')]
     drawFilters()
   })
-  rt.subscribe(view.state.search, async () => {
-    const text = String(whole(await rt.read(view.state.search)) ?? '')
-    if (document.activeElement !== field) field.value = text
+  // The text field keeps what the user types while it has the keyboard.
+  view.follow(['search'], () => {
+    if (document.activeElement !== field) field.value = state.search ?? ''
   })
   // The tags and the metadata keys of the workspace, which the filter bar and the Sort menu offer.
   rt.subscribe('tags', async () => {
