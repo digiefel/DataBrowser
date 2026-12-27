@@ -213,10 +213,10 @@ end
     workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir(), false))
     windows = DataBrowserPlots.plot_windows(workspace)
     window = DataBrowserPlots.client_window(windows, "w")
-    zoomed = Ref(false)
-    ## The client scrolls over the plot as soon as it has the first messages of the figure.
-    function scroll_at_once(_)
-        reply = read(window, OUTPUT)
+    zoomed, received = Ref(false), Ref(0)
+    ## The client scrolls over the plot as soon as it has the first messages of the figure. It gets each message once, without a read.
+    function scroll_at_once(reply)
+        received[] += length(reply.messages)
         (zoomed[] || reply.total == 0) && return
         zoomed[] = true
         confirm(windows)
@@ -228,6 +228,7 @@ end
         visualize!(workspace, GraficoView(; plot); id="plot")
         DataBrowserCore.subscribe(scroll_at_once, window, OUTPUT; width=400, height=300)
         @test timedwait(() -> !isempty(DataBrowserCore.Workspace.current_view(workspace, "plot").limits), 60) === :ok
+        @test timedwait(() -> received[] == read(window, OUTPUT).total, 60) === :ok
     finally
         close(windows)
         close_workspace!(workspace)
