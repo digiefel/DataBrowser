@@ -21,8 +21,9 @@ class Counted implements Runtime {
   // `begun` counts all of them, also those that ended.
   private begun = 0
   private waiting = 0
-  // The addresses whose last reply says that a later value is on its way.
+  // The addresses whose last reply says that a later value is on its way, and the revision of the last reply of each address.
   private late = new Set<string>()
+  private revisions = new Map<string, number>()
   private changed = () => {}
   // For each subscription, the function that makes it again.
   private subscriptions = new Set<() => void>()
@@ -40,6 +41,15 @@ class Counted implements Runtime {
     }
   }
 
+  // Note whether `reply`, from a read or with a new revision, says that a later value of `address` is on its way. A read
+  // can overtake an older reply.
+  private note(address: string, reply: Reply) {
+    if (reply.revision < (this.revisions.get(address) ?? -1)) return
+    this.revisions.set(address, reply.revision)
+    if (reply.working) this.late.add(address)
+    else this.late.delete(address)
+  }
+
   subscribe: Runtime['subscribe'] = (address, f, window) => {
     let stop = () => {}
     let last: Promise<unknown> = Promise.resolve()
@@ -51,6 +61,7 @@ class Counted implements Runtime {
       let ended = () => {}
       const end = new Promise<void>(resolve => (ended = resolve))
       const call: typeof f = (revision, reply) => {
+        if (reply) this.note(address, reply)
         // A call from before `again` ends first, so that what it read does not replace a newer value.
         const called = this.wait(Promise.race([last.then(() => f(revision, reply)), end]))
         last = called.catch(() => {})
@@ -64,6 +75,7 @@ class Counted implements Runtime {
         // A window that draws its view again leaves the reads of the old drawing without an answer.
         ended()
         this.late.delete(address)
+        this.revisions.delete(address)
         this.changed()
       }
     }
@@ -75,7 +87,7 @@ class Counted implements Runtime {
     }
   }
   read: Runtime['read'] = (address, part, window) =>
-    this.wait(this.rt.read(address, part, window).then((reply: Reply) => (reply.working ? this.late.add(address) : this.late.delete(address), reply)))
+    this.wait(this.rt.read(address, part, window).then(reply => (this.note(address, reply), reply)))
   write: Runtime['write'] = (address, value, window) => this.wait(this.rt.write(address, value, window))
   request: Runtime['request'] = (address, name, args) => this.wait(this.rt.request(address, name, args))
 
