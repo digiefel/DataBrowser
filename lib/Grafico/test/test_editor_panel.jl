@@ -231,9 +231,16 @@ end
     click(user, button_of(line(user, "scale"), "×"))
     @test waits_for(() -> axis(user).xscale[] === identity)
 
-    color = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b; color = :a) * visual(Scatter)))
+    ## `Scales` can add the first argument that has a scale.
+    color = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) begin
+        visual(Scatter)
+    end))
     click(color, first(line(color, "Scales")))
     @test waits_for(() -> color.panel.open_item == "Scales")
+    click_word(color, "+ color")
+    @test waits_for(() -> "color" in names(color))
+    drag(color, minimum(window_box(last(b for b in line(color, "color") if b isa Dropdown))) .+ (20, -5 - 25 * 0.5))
+    @test waits_for(() -> occursin("color = :a", code(color)))
     click_word(color, "+ scale")
     @test has_code(color, "Scales(color = (; scale = log10))")
 

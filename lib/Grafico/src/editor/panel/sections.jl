@@ -124,10 +124,21 @@ function scales_lines(panel)
     given = Dict(role => codes(entries) for (role, entries) in panel.state["scales"])
     mapped = [entry["key"] for entry in all_arguments(panel)]
     roles = [role for role in ATTRIBUTE_ROLES if role in mapped || haskey(given, role)]
-    isempty(roles) && return Any[]
+    isempty(roles) && return first_scale_lines(panel)
     of_color = ("scale", "colormap", "colorrange")
     return section_lines(panel, "Scales", [Part(role, role == "color" ? SCALE_OFFERS : filter(offer -> !(offer.key in of_color), SCALE_OFFERS),
         get(given, role, Pair{String, String}[]), key -> ScaleSetting(role, key)) for role in roles])
+end
+
+# Before any argument has a scale, the section offers to map one, as `+ color` above the layers does.
+function first_scale_lines(panel)
+    layers = drawn_layers(panel)
+    layer = has_one_mapping(layers, panel.state) ? only(layers)["id"] : nothing
+    shown = section_lines(panel, "Scales", [Part("", Offer[], Pair{String, String}[], nothing)])
+    panel.open_item == "Scales" || return shown
+    ## The line of the new argument stands in its layer, so that layer opens.
+    ask(role) = panel -> (layer === nothing || (panel.open_item = LayerItem(layer)); ask!(panel, layer, role))
+    return push!(shown, Actions(:scales, ["+ $role" => ask(role) for role in ATTRIBUTE_ROLES]))
 end
 
 # Which panels share their axes and labels, for a plot that has several.

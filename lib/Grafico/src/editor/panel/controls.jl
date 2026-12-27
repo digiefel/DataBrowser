@@ -233,7 +233,13 @@ function control!(edit, type_code, place, control::Segments, code)
         on_click(() -> edit(last(place.row.line.control.options[i])), plate)
         plate
     end
+    ## A longer word gets a wider button, so that all of them can be read in a narrow panel.
+    fit(options) = for (i, (label, _)) in enumerate(options)
+        colsize!(inner.grid, i, Auto(false, text_width(label, TEXT_FONT, 12) + 4))
+    end
+    fit(control.options)
     return function (control, code)
+        fit(control.options)
         for (plate, option) in zip(plates, control.options)
             color, labelcolor = colors(option, code)
             set!(plate.label, first(option))
