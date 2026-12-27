@@ -386,10 +386,25 @@ end
         output(; states...) = W.read(workspace, "view/code/output/parts/1/1"; states...).output
         @test output() == 3.5 && output(; x=5.0) == 7.0
 
-        change() = W.change_part!(workspace, "file/points.jl", Dict("first" => part.first, "last" => part.last, "old" => old, "state" => Dict("x" => 0x04)))
+        (; version) = W.brief(DataBrowserAPI.output(W.views(workspace)["code"])).pieces[1]
+        change() = W.change_part!(workspace, "file/points.jl", Dict("first" => part.first, "last" => part.last, "version" => version, "state" => Dict("x" => 0x04)))
         # An argument with the same value keeps its text, and the comment stays.
-        @test change() == (; text="Point(4, #= up =# 2)", sample="●", saved=true) && read(path, String) == replace(code, "1.5" => "4")
-        @test_throws "has another text" change()
+        @test change() == (; text="Point(4, #= up =# 2)", sample="●", version=W.read(workspace, "file/points.jl").version) && read(path, String) == replace(code, "1.5" => "4")
+        @test_throws "has changed" change()
+
+        # Someone swaps two lines, and the same characters are the same code of another variable. A change made for the file before
+        # fails, whether it is a trial or not.
+        write(path, "left = Point(1, 2)\nmain = Point(1, 2)\n")
+        (; version, text) = W.read(workspace, "file/points.jl")
+        place = (; version, first=8, last=18)
+        @test text[8:18] == "Point(1, 2)"
+        swapped = "main = Point(1, 2)\nleft = Point(1, 2)\n"
+        write(path, swapped)
+        for trial in (true, false)
+            @test_throws "has changed" W.write!(workspace, "file/points.jl", (; place..., new="Point(9, 2)", trial))
+            @test_throws "has changed" W.change_part!(workspace, "file/points.jl", (; place..., state=Dict("x" => 9), trial))
+        end
+        @test read(path, String) == swapped
         @test length(DataBrowserCore.Workspace.code_parts("whole Point(1, 2)", @__MODULE__)) == 1
     finally
         W.close_workspace!(workspace)

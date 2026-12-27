@@ -26,7 +26,7 @@
 // line, drawn by the renderer or the mod for its type. The states of this view are in the code, so when the view writes them, the host changes the code. Each
 // window opens its own views:
 //
-//     14   width = 12              the slider moves ──▶ request `part.change` at `file/<path>` {first, last, old: '9', state: {text: '12'}, trial: true}
+//     14   width = 12              the slider moves ──▶ request `part.change` at `file/<path>` {version, first, last, state: {text: '12'}, trial: true}
 //                                                       the plot draws with 12, and the file still has 9
 //        0 ─────●────── 18
 //                                  the user lets go ──▶ the same request without `trial`: the file has 12
@@ -62,7 +62,7 @@ async function choose(rt: Runtime, folder: string, chosen: (file: string) => voi
 
 // `colors` holds, for each colored part of `text`, its first and last character, counted from 1, and its kind. `variables`
 // holds the place of each variable in the same way, and its path, such as `2/total`. `start` is the place of the text in the file.
-type Piece = { file: string; line: number; start: number; text: string; variables: [number, number, string][]; colors: [number, number, string][]; parts: Part[] }
+type Piece = { file: string; version: string; line: number; start: number; text: string; variables: [number, number, string][]; colors: [number, number, string][]; parts: Part[] }
 
 // A part of the code with a view, as `CodePart` in Julia describes it: its first and last character, counted from 1, its name, its sample, and either the text
 // that a click writes in its place, or the view that a click opens, with its states.
@@ -182,7 +182,7 @@ export default renderer('code', (el, rt, view) => {
   file.onclick = () =>
     choose(rt, '', path => rt.write(`view/${view.id}/input/code`, `file/${path}`)).catch(error => say(error.message))
   // Each open variable, by its path: its value at the end of the line and below it, one of them hidden, and the end of the subscriptions of that value.
-  const opened = new Map<string, { line: HTMLElement; box: HTMLElement; stops: (() => void)[]; update?: (state: Record<string, unknown>) => void }>()
+  const opened = new Map<string, { line: HTMLElement; box: HTMLElement; stops: (() => void)[]; again?: () => void }>()
   let views: Record<string, unknown> = {}
   let pieces: Piece[] = []
   // Each part with an open view, by its path: the part as it was when the user opened it.
@@ -194,9 +194,13 @@ export default renderer('code', (el, rt, view) => {
   }
   // The changes that wait for the host, by the path of the part. While the host handles one, a newer one replaces the one that waits,
   // so a fast drag skips values and never falls behind.
-  type Change = { state: Record<string, unknown>; trial: boolean } | { text: string; trial: false }
+  type Change = { state: Record<string, unknown>; trial: boolean } | { new: string; trial: false }
   const waiting = new Map<string, Change>()
   let sending = false
+  // The versions of the files that the changes of this view made. Any other new version comes from someone else, such as an editor.
+  const own = new Set<string>()
+  // Done when the host has answered the change that it handles now.
+  let answered: Promise<unknown> = Promise.resolve()
   // Called when the code of the view arrives again, as after a save.
   let arrived = () => {}
   const send = async (path: string, change: Change) => {
@@ -204,47 +208,36 @@ export default renderer('code', (el, rt, view) => {
     waiting.set(path, waiting.get(path)?.trial === false ? ({ ...change, trial: false } as Change) : change)
     if (sending) return
     sending = true
-    let refused: string | undefined
     for (const [path, change] of waiting) {
       waiting.delete(path)
-      refused = undefined
       const at = place(path)
       if (!at) continue
       const { piece, part } = at
-      const written = { first: piece.start + part.first - 1, last: piece.start + part.last - 1, old: at.text }
+      // The host refuses the change if the file has another version now, since these characters can be other code then.
+      const where = { version: piece.version, first: piece.start + part.first - 1, last: piece.start + part.last - 1 }
       // The places in the text are other ones after a save, so the next change waits for the new code.
       const code = new Promise<void>(done => (arrived = done))
-      if ('text' in change) refused = await rt.write(`file/${piece.file}`, { ...written, new: change.text })
-      else {
-        try {
-          const { text, sample, saved } = (await rt.request(`file/${piece.file}`, 'part.change', { ...written, ...change })) as { text: string; sample: string; saved: boolean }
-          // The code shows what the view stands for now, also while the file has the old value.
-          const [first, ...others] = body.querySelectorAll<HTMLElement>(`.part[data-path="${path}"]`)
-          if (first) {
-            first.textContent = text
-            showSample(first, sample)
-          }
+      let refused: string | undefined
+      const asked = rt.request(`file/${piece.file}`, 'part.change', { ...where, ...change }) as Promise<{ text: string; sample: string; version: string }>
+      answered = asked.then(({ version }) => own.add(version)).catch(() => {})
+      try {
+        const { text, sample, version } = await asked
+        // The code shows what the view stands for now, also while the file has the old value.
+        const [first, ...others] = body.querySelectorAll<HTMLElement>(`.part[data-path="${path}"]`)
+        if (first && place(path)?.piece.version === piece.version) {
+          first.textContent = text
+          showSample(first, sample)
           for (const other of others) other.replaceChildren()
-          if (saved && text !== at.text) await Promise.race([code, new Promise(done => setTimeout(done, 5000))])
-        } catch (error: any) {
-          refused = String(error.message ?? error)
         }
+        if (version !== piece.version) await Promise.race([code, new Promise(done => setTimeout(done, 5000))])
+      } catch (error: any) {
+        refused = String(error.message ?? error)
       }
       const box = opened.get(path)?.box
       box?.querySelector(':scope > .refused')?.remove()
       if (refused) box?.append(element('p', 'refused', refused))
     }
     sending = false
-    // A view keeps the value that the host refused, beside the error, so that the user can correct it.
-    if (!refused) catchUp()
-  }
-  // Give each open view of a part the state that the code has now, which another view or an editor can have changed.
-  const catchUp = () => {
-    if (sending) return
-    for (const path of parts.keys()) {
-      const now = place(path)
-      if (now) opened.get(path)?.update?.(now.part.state)
-    }
   }
   const showSample = (mark: HTMLElement, sample: string) => {
     mark.querySelector('.sample')?.remove()
@@ -265,10 +258,7 @@ export default renderer('code', (el, rt, view) => {
     // While a finger or a mouse button is down in the view, each new value is a trial, and the last one is saved when the user lets go.
     let pressed = false
     let tried = false
-    // Whether the view shows a trial, which the code in the file does not have.
-    let trying = false
     const save = () => {
-      trying = false
       back.disabled = JSON.stringify(state) === JSON.stringify(part.state)
       tried = false
       send(path, { state, trial: false })
@@ -280,25 +270,21 @@ export default renderer('code', (el, rt, view) => {
     }
     window.addEventListener('pointerup', release, true)
     window.addEventListener('pointercancel', release, true)
-    let state: Record<string, unknown>
-    let followers: { names: string[]; f: () => unknown }[] = []
-    const changed = (values: Record<string, unknown>) => {
-      Object.assign(state, values)
-      for (const { names, f } of followers) if (names.some(name => name in values)) f()
-    }
+    let state = { ...part.state }
+    // After an edit of the file by someone else, a new view takes the place of this one, and a drag in this one has no effect any more.
+    let ended = false
     const show = () => {
       end?.()
-      state = { ...part.state }
-      followers = []
+      const followers: { names: string[]; f: () => unknown }[] = []
       const inner: View = {
         ...view, id: `${view.id}${path}`, kind: part.kind, output: at(view.output, 'parts', String(number + 1), String(i + 1)), inputs: {}, outputs: {}, addresses: {}, follows: {}, selects: {}, state,
         write(values, { trial = false } = {}) {
-          changed(values)
+          if (ended) return
+          Object.assign(state, values)
+          for (const { names, f } of followers) if (names.some(name => name in values)) f()
           if (pressed) tried = true
-          if (pressed || trial) {
-            trying = true
-            send(path, { state: { ...state }, trial: true })
-          } else save()
+          if (pressed || trial) send(path, { state: { ...state }, trial: true })
+          else save()
         },
         follow(names, f) {
           followers.push({ names, f })
@@ -317,20 +303,18 @@ export default renderer('code', (el, rt, view) => {
       }
     }
     back.onclick = () => {
+      state = { ...part.state }
       show()
       save()
     }
     show()
     stops.push(() => {
+      ended = true
       window.removeEventListener('pointerup', release, true)
       window.removeEventListener('pointercancel', release, true)
       end?.()
     })
-    const update = (next: Record<string, unknown>) => {
-      const values = Object.fromEntries(Object.entries(next).filter(([name, value]) => JSON.stringify(value) !== JSON.stringify(state[name])))
-      if (!trying && Object.keys(values).length) changed(values)
-    }
-    const added = { line: element('span', ''), box, stops, update }
+    const added = { line: element('span', ''), box, stops, again: show }
     opened.set(path, added)
     return added
   }
@@ -388,7 +372,6 @@ export default renderer('code', (el, rt, view) => {
     // A part on several lines has a mark on each, and its sample after the last one.
     const last = new Map([...body.querySelectorAll<HTMLElement>('.part')].map(mark => [mark.dataset.path!, mark]))
     for (const [path, mark] of last) showSample(mark, place(path)!.part.sample)
-    catchUp()
   }
   body.onclick = event => {
     const path = (event.target as HTMLElement).closest<HTMLElement>('.variable, .part')?.dataset.path
@@ -396,7 +379,7 @@ export default renderer('code', (el, rt, view) => {
     if (!path || !getSelection()?.isCollapsed) return
     if (path.startsWith('=')) {
       const { part } = place(path)!
-      if (part.click !== null) return send(path, { text: part.click, trial: false })
+      if (part.click !== null) return send(path, { new: part.click, trial: false })
       if (!parts.delete(path)) {
         parts.set(path, part)
         // The host prepares the function for other values while the user reaches for the view.
@@ -411,9 +394,7 @@ export default renderer('code', (el, rt, view) => {
     if (!pieces.some(piece => piece.parts.some(part => part.kind === kind))) return
     for (const path of parts.keys()) {
       if (place(path)?.part.kind !== kind) continue
-      for (const stop of opened.get(path)?.stops ?? []) stop()
-      opened.delete(path)
-      parts.set(path, place(path)!.part)
+      if (renderers.has(kind)) opened.get(path)?.again?.()
     }
     draw()
   }
@@ -426,7 +407,17 @@ export default renderer('code', (el, rt, view) => {
       const [found, stored] = await Promise.all([output(rt, view.output, {}), rt.read(view.addresses.views).then(whole)])
       const next = JSON.stringify([found.pieces, Object.keys(stored)])
       if (next === drawn) return
+      // The answer to a change says which version the file got from it.
+      await answered
       drawn = next
+      // The places and the open views belong to one version of the code.
+      if (!(found.pieces as Piece[]).every(({ file, version }, i) => pieces[i]?.file === file && (pieces[i].version === version || own.has(version)))) {
+        waiting.clear()
+        for (const path of parts.keys()) {
+          for (const stop of opened.get(path)?.stops ?? []) stop()
+          opened.delete(path)
+        }
+      }
       pieces = found.pieces
       arrived()
       views = stored

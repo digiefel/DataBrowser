@@ -21,8 +21,17 @@
 """
     write_file(workspace, address, change)
 
-Change a part of the file at `address`: `change` has the first and the last character of the part, `first` and `last`, its text now,
-`old`, and its new text, `new`. The write fails if the file has another text there, as after an edit elsewhere.
+Change a part of the file at `address`: `change` has the first and the last character of the part, `first` and `last`, its new text,
+`new`, and the `version` of the file in which these characters were counted. If the file has changed since, the write fails, because the same
+characters can be another part of the code now:
+
+```text
+    width = 9          the user opens a slider for the 9 of `width`, the character 9 of the file
+    delay = 9
+
+    delay = 9          someone swaps the lines, and the character 9 is the 9 of `delay`
+    width = 9
+```
 
 With `trial=true`, the file stays as it is, and the functions of the project run with the new text for now, so that the user sees what a
 value does before saving it. This works for a constant in a function that Revise tracks (see [`tune_constant!`](@ref)). In a file that Revise does not
@@ -30,15 +39,12 @@ track, such as that of a plot that the plot editor made, a trial saves the file,
 code, such as `const WIDTH = 9`, a trial does nothing, and the change shows once it is saved.
 """
 function write_file(workspace::Workspace, address::AbstractString, change::Union{AbstractDict,NamedTuple})::Nothing
-    (; first, last, old, new, trial) = (; trial=false, (Symbol(name) => value for (name, value) in pairs(change))...)
-    path = file_path(workspace, address)
-    (path === nothing || !isfile(path)) && error("'$address' names no file of the project")
-    text = Base.read(path, String)
-    (1 <= first <= last <= length(text) && text[nextind(text, 0, first):nextind(text, 0, last)] == old) ||
-        error("'$address' has another text than '$old' at the characters $first to $last now")
+    (; version, first, last, new, trial) = (; trial=false, (Symbol(name) => value for (name, value) in pairs(change))...)
+    (; path, text) = text_of_version(workspace, address, version)
+    1 <= first <= last <= length(text) || error("'$address' has no characters $first to $last")
     endswith(path, ".jl") && !(Meta.parse(new; raise=false) isa Union{Number,Symbol,QuoteNode,String,Expr} && is_complete(new)) &&
         error("'$new' is no value in Julia")
-    changed = string(text[1:prevind(text, nextind(text, 0, first))], new, text[nextind(text, 0, last + 1):end])
+    changed = spliced(text, first, last, new)
     if trial
         return is_tracked(path) ? tune_constant!(path, text, first, last, new) : write_file(workspace, address, changed)
     end
@@ -57,6 +63,16 @@ function write_file(workspace::Workspace, address::AbstractString, change::Union
     notify(workspace.views.event)
     return nothing
 end
+# The path and the text of the file at `address`, which must have the version `version`.
+function text_of_version(workspace::Workspace, address::AbstractString, version::AbstractString)
+    path = file_path(workspace, address)
+    (path === nothing || !isfile(path)) && error("'$address' names no file of the project")
+    text = Base.read(path, String)
+    text_version(text) == version || error("'$address' has changed")
+    return (; path, text)
+end
+# `text` with `new` in place of the characters `first` to `last`.
+spliced(text, first, last, new) = string(text[1:prevind(text, nextind(text, 0, first))], new, text[nextind(text, 0, last + 1):end])
 is_complete(new) = !(Meta.isexpr(Meta.parse(new; raise=false), (:error, :incomplete)))
 
 # What Julia runs instead of a function in a file, while the user changes a constant in it.

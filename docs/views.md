@@ -326,15 +326,16 @@ A module that is off stays in memory, and none of the methods that it adds to Da
 A script or an agent changes a part of a file, and can try a value first:
 
 ```julia
-code = read(workspace, "file/<path>").text
-place = last(findfirst("width = 9", code))                # the character 9, in a file with only ASCII characters
-change = (; first=place, last=place, old="9", new="12")
+(; text, version) = read(workspace, "file/<path>")
+place = last(findfirst("width = 9", text))                # the character 9, in a file with only ASCII characters
+change = (; version, first=place, last=place, new="12")
 
 write!(workspace, "file/<path>", (; change..., trial=true))   # the plot shows it, and the file still has 9
 write!(workspace, "file/<path>", change)                      # the file has 12
 ```
 
-If the file has another text than `old` at that place, the write fails, so the edit of someone else stays.
+`version` is another one after each change of the file. If someone edits the file between the read and the write, the write fails, since the character can
+belong to another part of the code then. Read the file again after each of your own changes too.
 
 A view type whose `output` calls functions that the user chooses says where their code is with a method of
 `DataBrowserAPI.code`, and how to call them with a method of `DataBrowserAPI.calls`.

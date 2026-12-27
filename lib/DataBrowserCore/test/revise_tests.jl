@@ -201,10 +201,13 @@ end
         shows(x) = timedwait(() -> isequal(shown(), x), 20; pollint=0.02) === :ok
         # The place of the constant that `name` gets, in the file, from what the code view shows.
         function change(name, new; trial=false)
+            ## After a write, the output comes from the new file a moment later.
+            current() = only(API.output(code_view).pieces).version == W.read(workspace, "file/scaled.jl").version
+            @test timedwait(current, 20; pollint=0.02) === :ok
             piece = only(API.output(code_view).pieces)
             constant = only(part for part in piece.parts if part.name == name)
             first, last = (constant.first, constant.last) .+ (piece.start - 1)
-            return (; first, last, old=join(collect(piece.text)[constant.first:constant.last]), new, trial)
+            return (; piece.version, first, last, new, trial)
         end
         @test shows(22)
 
@@ -215,8 +218,8 @@ end
         W.write!(workspace, "file/scaled.jl", change("offset", "12"; trial=true))
         @test shows(26) && Base.get_world_counter() == world && read(path, String) == code
         # The view of the constant changes it too.
-        (; first, last, old) = change("offset", "")
-        @test W.change_part!(workspace, "file/scaled.jl", (; first, last, old, state=Dict("text" => "15"), trial=true)).text == "15"
+        (; version, first, last) = change("offset", "")
+        @test W.change_part!(workspace, "file/scaled.jl", (; version, first, last, state=Dict("text" => "15"), trial=true)).text == "15"
         @test shows(32) && read(path, String) == code
         # A number of another type.
         W.write!(workspace, "file/scaled.jl", change("offset", "0.5"; trial=true))
@@ -226,8 +229,6 @@ end
         W.write!(workspace, "file/scaled.jl", change("offset", "20"))
         saved = replace(code, "offset=10" => "offset=20")
         @test shows(42) && read(path, String) == saved
-        # The place in the text is another one now, or the text is.
-        @test_throws "has another text" W.write!(workspace, "file/scaled.jl", (; change("offset", "7")..., old="10"))
         @test_throws "is no value" W.write!(workspace, "file/scaled.jl", change("offset", "7)"))
 
         # An edit elsewhere in the file counts at once, and Julia then runs the code of the file.

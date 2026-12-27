@@ -92,34 +92,32 @@ sent(value::Base.BitUnsigned) = value > typemax(Int) ? value : Int(value)
 sent(values::AbstractVector) = map(sent, values)
 
 """
-    change_part!(workspace, address, change) -> (; text, sample, saved)
+    change_part!(workspace, address, change) -> (; text, sample, version)
 
 Internal. Change the part of the file at `address` that a view in the code stands for. `change` has the first and the last character of the part,
-`first` and `last`, its text now, `old`, and the new values of the states of the view, `state`. With `trial=true`, the file stays as it is (see
-[`write!`](@ref)). The result is the new text of the part, with its sample, and
-whether the file has this text now, as after a trial in a file that Revise does not track.
+`first` and `last`, the `version` of the file in which these characters were counted, and either the new values of the states of the view, `state`, or
+the new text of the part, `new`. With `trial=true`, the file stays as it is (see [`write_file`](@ref)). The result is the new text of the part, with
+its sample, and the version of the file after the change, so that a client can tell its own changes from those of others.
 """
 function change_part!(workspace::Workspace, address::AbstractString, change)
-    (; first, last, old, state, trial) = (; trial=false, symbol_keys(change)...)
-    path = file_path(workspace, address)
-    path === nothing && error("'$address' names no file of the project")
-    file = Base.read(path, String)
-    (1 <= first <= last <= length(file) && file[nextind(file, 0, first):nextind(file, 0, last)] == old) ||
-        error("'$address' has another text than '$old' at the characters $first to $last now")
+    (; version, first, last, state, new, trial) = (; trial=false, state=nothing, new=nothing, symbol_keys(change)...)
+    (; path, text) = text_of_version(workspace, address, version)
+    1 <= first <= last <= length(text) || error("'$address' has no characters $first to $last")
     ## An extension can need the code around the part, such as the name that gets the value.
-    (; line, before, after) = statement_around(file, first, last)
+    (; line, before, constant, after) = statement_around(text, first, last)
+    old = String(constant)
     mod = module_of(path, line, before * old * after)
-    function part_of(text)
-        found = code_parts(before * text * after, mod)
-        at = findfirst(part -> (part.first, part.last) == length(before) .+ (1, length(text)), found)
+    function part_of(code)
+        found = code_parts(before * code * after, mod)
+        at = findfirst(part -> (part.first, part.last) == length(before) .+ (1, length(code)), found)
         return at === nothing ? nothing : found[at]
     end
     part = part_of(old)
     part === nothing && error("'$old' has no view in the code now")
-    new = Base.invokelatest(rewritten, old, Base.invokelatest(as_code, with_values(part.view, Dict(name => sent(value) for (name, value) in symbol_keys(state)))), mod)
-    new == old && trial || write_file(workspace, address, (; first, last, old, new, trial))
+    new = new !== nothing ? String(new) : Base.invokelatest(rewritten, old, Base.invokelatest(as_code, with_values(part.view, Dict(name => sent(value) for (name, value) in symbol_keys(state)))), mod)
+    new == old && trial || write_file(workspace, address, (; version, first, last, new, trial))
     changed = part_of(new)
-    return (; text=new, sample=changed === nothing ? "" : changed.sample, saved=!trial || !is_tracked(path))
+    return (; text=new, sample=changed === nothing ? "" : changed.sample, version=trial && is_tracked(path) ? version : text_version(spliced(text, first, last, new)))
 end
 
 # The text of the code `new`, which replaces `old`. In a call with the same function and as many arguments, only the arguments with other values change.

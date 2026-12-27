@@ -44,8 +44,8 @@ function (see [`variable_places`](@ref)). A click on a variable adds a `SmartVie
 
 The output is `(; pieces, variables, shown)`:
 
-- `pieces` is a list of pieces of code, each a named tuple `(; file, line, start, text, variables, colors, parts)`: the path of the
-  file, from the folder of `databrowser.toml` when the file is in there; the line of that file where the text
+- `pieces` is a list of pieces of code, each a named tuple `(; file, version, line, start, text, variables, colors, parts)`: the path of the
+  file, from the folder of `databrowser.toml` when the file is in there; the version of the file, which is another one after each edit; the line of that file where the text
   starts, and the character; the text; the variables in it; which characters of the text are a keyword, a string and so on (see
   [`code_colors`](@ref)); and the parts with a view that changes them (see [`CodePart`](@ref)), none for a file outside the project. A file is one piece. The list is empty when `code` is `nothing`, or when the
   view that it follows shows no code of the project, such as a tree, or a plot view without items.
@@ -83,8 +83,8 @@ function DataBrowserAPI.output(workspace::Workspace, view::CodeView)
     return CodeOutput(pieces, Variables(() -> run_code(workspace, x, view)), ShownVariables(x, view.views), CodeParts(pieces))
 end
 
-const CodePiece = @NamedTuple{file::String, line::Int, start::Int, text::String, variables::Vector{Tuple{Int,Int,String}}}
-CodePiece(file, line, text) = CodePiece((file, line, 1, text, []))
+const CodePiece = @NamedTuple{file::String, version::String, line::Int, start::Int, text::String, variables::Vector{Tuple{Int,Int,String}}}
+CodePiece(file, line, text) = CodePiece((file, text_version(text), line, 1, text, []))
 # The parts of `piece` with a view: only in a Julia file of the project, since a view changes the file, and not in one of a package elsewhere.
 function parts_of(workspace::Workspace, piece)::Vector{CodePart}
     path = endswith(piece.file, ".jl") ? file_path(workspace, "file/" * piece.file) : nothing
@@ -179,12 +179,12 @@ whole_file(place::NamedTuple{(:file,)}) = file_address("file/" * place.file)
 code_piece(::Workspace, place::NamedTuple{(:text,)}, _) = CodePiece("", 1, place.text)
 code_piece(workspace::Workspace, place::NamedTuple{(:file,)}, _) = CodePiece(place.file, 1, read_file(workspace, "file/" * place.file, 0).text)
 function code_piece(workspace::Workspace, method::Method, number)
-    (; file, first_line, start, text, line) = method_source(method)
+    (; file, version, first_line, start, text, line) = method_source(method)
     inside = relpath(file, workspace.folder)
-    return CodePiece((isabspath(file) && !startswith(inside, "..") ? replace(inside, '\\' => '/') : file, first_line, start, text,
+    return CodePiece((isabspath(file) && !startswith(inside, "..") ? replace(inside, '\\' => '/') : file, version, first_line, start, text,
         code_variables(text, line, number)))
 end
-# The statement that defines `method`: its file, its first line and first character there, its text, and the line of the text where the function starts.
+# The statement that defines `method`: its file with the version of its text, its first line and first character there, its text, and the line of the text where the function starts.
 # Revise tells CodeTracking where a method is after edits above it moved it. A method of a file that Revise
 # does not track is at the line where Julia read it, so after such an edit the text can be another one.
 # The text of a method defined in the REPL comes from the history of the REPL. If its text is
@@ -196,9 +196,9 @@ function method_source(method::Method)
     catch
         nothing
     end
-    source === nothing && return (; file, first_line=line, start=1, text="", line=1)
+    source === nothing && return (; file, version="", first_line=line, start=1, text="", line=1)
     first_line, start, text = statement_at(source, line)
-    return (; file, first_line, start, text, line=line - first_line + 1)
+    return (; file, version=text_version(source), first_line, start, text, line=line - first_line + 1)
 end
 
 """

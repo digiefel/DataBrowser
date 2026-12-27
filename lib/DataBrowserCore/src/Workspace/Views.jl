@@ -2316,9 +2316,10 @@ write!(workspace, "client/DataBrowserLive/layout", (; id="w-<view id>", view="<v
 ```
 
     write!(workspace, "file/<path>", text)
-    write!(workspace, "file/<path>", (; first, last, old, new, trial=false))
+    write!(workspace, "file/<path>", (; version, first, last, new, trial=false))
 
-Replace the text of a file of the project, or only its characters from `first` to `last`, which are `old` now, with `new`. With `trial=true`, the
+Replace the text of a file of the project, or only its characters from `first` to `last`, with `new`. `version`
+is the version of the file in which these characters were counted, as a read of the file gives it, and the write fails if the file has changed since. With `trial=true`, the
 functions of the project run with the new value of a constant for now, and the file stays as it is (see [`Constants.jl`](Constants.md)). The output of a
 [`CodeView`](@ref) gives the parts of the code that a view can change, with their places.
 

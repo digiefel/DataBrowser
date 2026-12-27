@@ -94,8 +94,10 @@ function read_file(workspace::Workspace, address::AbstractString, at::Int; range
     path = file_path(workspace, address)
     path === nothing && error("'$address' names no file of the project")
     text = isfile(path) ? Base.read(path, String) : ""
-    return (; part(text, Val(:text); range)..., revision=at, working=false)
+    return (; part(text, Val(:text); range)..., version=text_version(text), revision=at, working=false)
 end
+# Another text has another version. Text and not a number, since a client in JavaScript would round a number of this size.
+text_version(text::AbstractString)::String = string(hash(text); base=16)
 
 # Replace the text of the file at `address` with `value`.
 function write_file(workspace::Workspace, address::AbstractString, value::AbstractString)::Nothing
