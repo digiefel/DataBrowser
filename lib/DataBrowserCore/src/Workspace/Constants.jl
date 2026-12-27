@@ -82,8 +82,20 @@ end
 # The name on the left side of `=`, also with a type, or `""` for another left side, such as `x[1]`.
 given_name(node) = kind_of(node) == "Identifier" ? string(node.val) : startswith(kind_of(node), "::") && !JuliaSyntax.is_leaf(node) ? given_name(JuliaSyntax.children(node)[1]) : ""
 
-# The kind and the value of the constant that `node` is as a whole, or `nothing`. To add a kind, add a function such as `written_date`
-# here, and the control in controls.ts of DataBrowserLive. The rest handles a constant as Julia code, whatever its kind.
+# ### Adding a kind
+#
+# `constants_in!` asks `constant_of` about the whole expression first, and about its parts only when the answer is `nothing`:
+#
+# ```text
+#     DateTime(2026, 12, 20)    a date         ──▶ one constant, and nobody asks about 2026, 12 and 20
+#     DateTime(year, 12, 20)    `nothing`      ──▶ `year` is a variable, 12 is a number, 20 is a number
+# ```
+#
+# So a new kind takes a line in `constant_of` with a function that recognizes how it is written, as `is_interval` does for `0.5 .. 3`. The
+# client then needs a control for the kind, as `intervalParts` in controls.ts of DataBrowserLive. The control gets the text of the
+# constant and gives back another text, such as `0.5 .. 4`. All that follows, below in this file, handles this text as Julia code of any type.
+
+# The kind and the value of the constant that `node` is as a whole, or `nothing`.
 function constant_of(node)
     kind = kind_of(node)
     kind == "Bool" && return (; kind=:switch, value="")
@@ -167,9 +179,21 @@ const DATE_TYPES = Dict{String,Type}("Date" => Dates.Date, "DateTime" => Dates.D
 
 const Choice = @NamedTuple{text::String, sample::String}
 
-# The lists by their name, in the order in which a symbol is looked up: `:gold` is a color and a colormap, and the first list counts. A list
-# is a function until its first use, since the samples of all colormaps take a moment. The lists are behind a lock, so that a code revision
-# does not follow them into Makie.
+"""
+    CHOICES
+
+The lists of symbols that a code view gives a control, each with its name. A package or a project adds a list of its own:
+
+```julia
+waveforms = [(text=":sine", sample="∿"), (text=":square", sample="⊓"), (text=":triangle", sample="△")]
+@lock CHOICES push!(CHOICES[], "waveform" => waveforms)
+```
+
+`text` is the symbol as the code has it. The client draws `sample` beside it: a character, the lengths of the dashes and gaps of a
+line, such as `"3 3"`, or colors, such as `"#440154 #21918c #fde725"`. If two lists have a symbol, the first one counts, as for `:gold`, which is a
+color and a colormap. A function that returns a list can take its place, and runs at the first use.
+"""
+## The lock keeps a code revision from following the lists into Makie.
 const CHOICES = Base.Lockable(Pair{String,Any}[])
 
 """
