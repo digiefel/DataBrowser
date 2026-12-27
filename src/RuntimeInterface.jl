@@ -18,6 +18,8 @@
 #     {op: "request", id, address: A,
 #      name: NAME, arguments: {...}}                    ─▶
 #                                                       ◀─ {result: ...}
+#     {op: "ping", id}                                  ─▶
+#                                                       ◀─ {}, which shows that the host answers
 # ```
 #
 # A failed read, write or request gets `{op: "error", message: M}` instead. A write without `id`
@@ -442,6 +444,8 @@ function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
                     id == 0 ? nothing : Dict{String,Any}()
                 elseif op == "request"
                     (; result=request(target, address, message["name"], message["arguments"]))
+                elseif op == "ping"
+                    Dict{String,Any}()
                 else
                     error("The runtime interface has no op '$op'")
                 end

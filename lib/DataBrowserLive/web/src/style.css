@@ -637,7 +637,14 @@ db-picker b {
   border-top-color: var(--accent);
   border-radius: 50%;
   pointer-events: none;
-  animation: spin 0.8s linear infinite;
+  /* A plot that is ready in a moment shows no spinner. */
+  animation: spin 0.8s linear infinite, wait 0.3s step-end;
+}
+
+@keyframes wait {
+  from {
+    opacity: 0;
+  }
 }
 
 @keyframes spin {
@@ -958,4 +965,28 @@ db-status .status-message {
   border-radius: 4px;
   font: 11px var(--mono);
   white-space: pre-wrap;
+}
+
+/* The error that stopped the view of a window. */
+db-window > header .notice {
+  overflow: hidden;
+  margin-right: 8px;
+  text-overflow: ellipsis;
+  color: light-dark(#d1343f, #f0616d);
+}
+
+/* While Julia does not answer, the windows show what was there before. The terminals run in the desktop app, and go on. */
+body.no-answer footer::before {
+  content: 'No answer from Julia';
+  align-self: center;
+  margin-left: 6px;
+  color: light-dark(#d1343f, #f0616d);
+}
+
+body.no-answer footer .work {
+  display: none;
+}
+
+body.no-answer db-window > div:not(.terminal) {
+  opacity: 0.5;
 }

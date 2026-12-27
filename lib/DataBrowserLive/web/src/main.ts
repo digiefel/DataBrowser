@@ -59,7 +59,11 @@ declare global {
     databrowserPictures?: boolean
   }
 }
-const host = connect(window.databrowser ?? new URL('..', location.href).href.replace(/^http/, 'ws').replace(/\/$/, ''))
+// While the Julia host does not answer, `style.css` says so in the status bar and fades the windows.
+const host = connect(
+  window.databrowser ?? new URL('..', location.href).href.replace(/^http/, 'ws').replace(/\/$/, ''),
+  now => document.body.classList.toggle('no-answer', !now),
+)
 const rt = window.databrowserTerminals ? route(host, connect(window.databrowserTerminals)) : host
 // A window whose kind has a new renderer, such as a mod saved again, draws its view again.
 window.addEventListener(RENDERER_CHANGED, event => {
@@ -151,6 +155,17 @@ class DBWindow extends HTMLElement {
       buttons.map(([name, drawing]) => `<button data-command="${name}">${drawing}</button>`).join('')
     if (!Object.values(view?.selects ?? {}).some(({ of }) => of === 'items')) title.querySelector('[data-command="select.several"]')?.remove()
     title.querySelector('.kind')!.textContent = view?.kind ?? 'Missing'
+    // The error that stopped the view.
+    const notice = document.createElement('span')
+    notice.className = 'notice'
+    title.querySelector('.kind')!.after(notice)
+    // The last error by the address that the renderer followed, or '' for the renderer itself.
+    const failures = new Map<string, string>()
+    const failed = (address: string, message?: string) => {
+      if (message === undefined) failures.delete(address)
+      else failures.set(address, message)
+      notice.textContent = notice.title = [...failures.values()][0] ?? ''
+    }
     this.tabIndex = 0
     this.replaceChildren(title, body)
     // A kind without a renderer shows its name.
@@ -165,9 +180,18 @@ class DBWindow extends HTMLElement {
     // since the view may be gone.
     let drawn = true
     this.stops.push(() => (drawn = false))
-    const subscribe: Runtime['subscribe'] = (address, f, window) => {
+    const subscribe: Runtime['subscribe'] = (address, f, window, refused = message => failed(address, message)) => {
       if (!drawn) return () => {}
-      const stop = this.rt.subscribe(address, f, window)
+      const follow = async (revision: number) => {
+        try {
+          await f(revision)
+          failed(address)
+        } catch (error) {
+          failed(address, String((error as Error)?.message ?? error))
+          throw error
+        }
+      }
+      const stop = this.rt.subscribe(address, follow, window, refused)
       this.stops.push(stop)
       return stop
     }
@@ -180,6 +204,7 @@ class DBWindow extends HTMLElement {
       if (typeof this.drawing === 'function') this.stops.push(this.drawing as () => void)
     } catch (error) {
       console.error(error)
+      failed('', String((error as Error)?.message ?? error))
     }
   }
 
