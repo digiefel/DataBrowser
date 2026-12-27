@@ -199,7 +199,7 @@ function panels_spec(plot::Graphic; axis=(;), legend=(;), colorbar=(;), facet=(;
     plots = plots_of(plot)
     (; layers, runs, axes, scales, texts) = combined(plots, facet_scales, panel, settings,
         plot.theme === nothing ? Makie.Attributes() : makie_theme(plot.theme), axis)
-    ae = compute_axes_grid(ProcessedLayers(ProcessedLayer[first(pair) for pair in layers]), scales, axes, runs,
+    ae = compute_axes_grid(ProcessedLayer[first(pair) for pair in layers], scales, axes, runs,
         _kwdict(facet, :facet), _header_labels(plot.header))
 
     ## The plots of each Makie axis, and the place of the first one among those of all axes, which the
@@ -469,8 +469,7 @@ end
 # role the line takes from the header is left out of the layers whose plot type cannot show it, such
 # as `markersize` of `Lines`. Its values still divide the line's points into groups, as other roles'
 # values do, and stay among the values of the groups for the legend.
-# `settings` gives the settings of an axis by its name.
-function processed_lines(lines::Vector{PlotLine}, settings=_ -> (;))::Vector{Vector{Pair{ProcessedLayer,NamedArguments}}}
+function processed_lines(lines::Vector{PlotLine})::Vector{Vector{Pair{ProcessedLayer,NamedArguments}}}
     drawn = Layers[line.layers === nothing || line.layers === false ? Layers(Layer[]) : mapped_layers(drawable(line.layers)) for line in lines]
     ## A shape, such as an annotation, is on the axes of the plot's other layers, if these are all on the same ones.
     pairs_of_axes = Tuple{Symbol,Symbol}[]
@@ -485,7 +484,7 @@ function processed_lines(lines::Vector{PlotLine}, settings=_ -> (;))::Vector{Vec
         of_line = Pair{ProcessedLayer,NamedArguments}[]
         for layer in drawn[i].layers
             layer = names !== nothing && fixes_all(layer) ? on_axes(names, layer) : layer
-            for p in (process(layer, axis_transforms(name -> get(settings(name), :scale, identity), axes_of(layer)))::ProcessedLayers).layers
+            for p in process(layer).layers
                 shown = channel_mapping(p)
                 primary, named, labels = copy(p.primary), copy(p.named), copy(p.labels)
                 ## The roles of the header that the plot type cannot show.

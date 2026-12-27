@@ -68,8 +68,6 @@ function Base.map(f, first::OriginArray, others::AbstractVector...)
 end
 Base.Broadcast.broadcasted(f, a::OriginArray) =
     OriginArray(f.(a.values), a.origins; a.rows, a.dataset)
-Grafico._narrow_nonmissing(a::OriginArray) =
-    OriginArray(Grafico._narrow_nonmissing(a.values), a.origins; a.rows, a.dataset)
 Grafico._entry_argument(a::OriginArray) = a.values
 
 Grafico._concat_data_from(first::OriginArray, arrays) = foldl(vcat, arrays)
