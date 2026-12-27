@@ -93,10 +93,22 @@ DataBrowserAPI.read(::FlakyProject, ::WafersSource, file::WaferFile) = Wafer(fil
 DataBrowserAPI.eager(::FlakyProject, ::Wafer) = true
 DataBrowserAPI.process(::FlakyProject, wafer::Wafer) = wafer.name == "w2" ? error("w2 cracked") : MeasuredWafer(wafer.name)
 
+# A project with 24 wafers.
+struct ManyWafersProject <: AbstractProject end
+struct ManyWafers <: AbstractDataSource end
+DataBrowserAPI.id(::ManyWafers) = "wafers"
+DataBrowserAPI.label(::ManyWafers) = "wafers"
+DataBrowserAPI.watch_source(::ManyWafers, on_change; cancel_token) =
+    on_change(DataBrowserAPI.SourceChanges([WaferFile("w$n") for n in 1:24]; complete=true))
+DataBrowserAPI.project_name(::ManyWafersProject) = "many wafers"
+DataBrowserAPI.sources(::ManyWafersProject) = [ManyWafers()]
+DataBrowserAPI.read(::ManyWafersProject, ::ManyWafers, file::WaferFile) = Wafer(file.name)
+DataBrowserAPI.process(::ManyWafersProject, wafer::Wafer) = MeasuredWafer(wafer.name)
+
 # The workspace keeps its views in `databrowser.toml`, in the folder of its project: a temporary one
 # for these tests.
 const FOLDER = mktempdir()
-DataBrowserAPI.project_folder(::Union{WafersProject,FlakyProject}) = FOLDER
+DataBrowserAPI.project_folder(::Union{WafersProject,FlakyProject,ManyWafersProject}) = FOLDER
 
 struct NotesProject <: AbstractProject
     folder::String
@@ -109,7 +121,7 @@ DataBrowserAPI.sources(::NotesProject) = AbstractDataSource[]
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export Drawing, Mark, ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, JSON, Lots, NotesProject, READ_WORKSPACE, ReadingView, SlowCount, W, WafersProject, id
+export Drawing, Mark, ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, ManyWafersProject, JSON, Lots, NotesProject, READ_WORKSPACE, ReadingView, SlowCount, W, WafersProject, id
 
 end
 
@@ -285,22 +297,22 @@ end
         @test_throws Exception W.write!(workspace, "file/plots/outside/a.jl", "")
         @test_throws Exception read(workspace, "file/plots/outside/a.jl")
         @test isempty(readdir(outside))
-        W.visualize!(workspace, W.CodeView(; file="plots/a.jl"); id="code")
-        @test read(workspace, "view/code/state/file").text == "plots/a.jl"
+        W.visualize!(workspace, W.CodeView(; code="file/plots/a.jl"); id="code")
         # The output of the code view is the text of its file, and follows the changes of the file.
-        @test read(workspace, "view/code/output").output == "3 + 3\n"
+        piece = only(read(workspace, "view/code/output").output.pieces)
+        @test (piece.file, piece.line, piece.text) == ("plots/a.jl", 1, "3 + 3\n")
         shown = Channel{String}(Inf)
-        W.subscribe(_ -> put!(shown, read(workspace, "view/code/output").output), workspace, "view/code/output")
+        W.subscribe(_ -> put!(shown, only(read(workspace, "view/code/output").output.pieces).text), workspace, "view/code/output")
         @test take!(shown) == "3 + 3\n"
         W.write!(workspace, "file/plots/a.jl", "4 + 4\n")
         @test timedwait(() -> isready(shown) && take!(shown) == "4 + 4\n", 10) === :ok
 
-        # A view without a label shows the name that its type gives, which follows its states; a
+        # A view without a label shows the name that its type gives, which follows its states and inputs; a
         # written label replaces it, and an empty label brings it back.
         W.visualize!(workspace, W.TreeView(); id="tree")
         labels() = Dict(zip(read(workspace, "views").table.id, read(workspace, "views").table.label))
         @test labels()["tree"] == "Tree" && labels()["code"] == "a.jl"
-        W.write!(workspace, "view/code/state/file", "plots/b.jl")
+        W.write!(workspace, "view/code/input/code", "file/plots/b.jl")
         @test labels()["code"] == "b.jl"
         W.write!(workspace, "view/code/label", "Fit code")
         @test read(workspace, "view/code/label").text == "Fit code" == labels()["code"]
@@ -318,6 +330,37 @@ end
         rm(joinpath(FOLDER, "databrowser.toml"))
         rm(joinpath(FOLDER, "plots"); recursive=true)
     end
+end
+
+@testitem "views: the colors of code" setup=[ViewTests] begin
+    # The text of each colored part, with its kind.
+    parts(file, text) = [(join(collect(text)[first:last]), kind) for (first, last, kind) in W.code_colors(file, text)]
+    # The letters before a part can take several bytes, in Julia code often.
+    found = parts("fit.jl", "σ = \"µm\" # é\nfunction f(x::Vector{Int}) end")
+    @test ("\"", :string_delim) in found && ("µm", :string) in found && ("# é", :comment) in found
+    @test ("function", :keyword) in found && ("Vector{Int}", :type) in found
+    # Each character has at most one color, also in code that is not finished.
+    unfinished = W.code_colors("fit.jl", "f(x::Vector{Int}) = \"\$(x[1")
+    @test !isempty(unfinished) && all((((_, last, _), (first, _, _)),) -> last < first, zip(unfinished, unfinished[2:end]))
+    @test isempty(W.code_colors("mod.js", "let x = 1"))
+    @test isempty(W.code_colors("empty.jl", ""))
+end
+
+@testitem "views: the constants of code" setup=[ViewTests] begin
+    @lock W.CHOICES append!(W.CHOICES[], ["color" => [(text=":gold", sample="#ffd700")], "dashes" => () -> [(text=":dash", sample="3 3"), (text=":gold", sample="")]])
+    # The text of each constant, with its kind, its name and its value.
+    constants(text) = [(join(collect(text)[first:last]), kind, name, value) for (; first, last, kind, name, value) in W.code_constants(text)]
+    @test constants("σ = -1.5e-3; f(x; n=2) = x[1]; on = true; m = :column") == [("-1.5e-3", :number, "σ", ""), ("2", :number, "n", ""), ("true", :switch, "on", "")]
+    @test constants("plot(x; color=(\"#f80\", 0.5), fill=RGBf(1, 0, 0), strokecolor=:gold, :dash, :column)") ==
+        [("(\"#f80\", 0.5)", :color, "color", "#ff880080"), ("RGBf(1, 0, 0)", :color, "fill", "#ff0000ff"), (":gold", :color, "strokecolor", "#ffd700ff"), (":dash", :choice, "", "dashes")]
+    @test constants("Date(2026, 12, 20), DateTime(\"2026-12-20T14:30:00\"), Date(2026, 2, 31)")[1:2] ==
+        [("Date(2026, 12, 20)", :date, "", "2026-12-20"), ("DateTime(\"2026-12-20T14:30:00\")", :date, "", "2026-12-20T14:30:00")]
+    @test constants("inside = -1 .. 2.5; low .. 3") == [("-1 .. 2.5", :interval, "inside", ""), ("3", :number, "", "")]
+    # A date that is known only when the code runs is no constant, so its numbers are.
+    @test constants("Date(year, 12, 20)") == [("12", :number, "", ""), ("20", :number, "", "")]
+    # The text of a string is no constant, and neither is what stands inside it.
+    @test isempty(constants("\"A docstring 5\"\nf() = (label=\"A \\\"b\\\"\", other=\"n = \$(3)\")"))
+    @test isempty(constants("")) && constants("f(3") == [("3", :number, "", "")]
 end
 
 @testitem "views: a chain of views, each with its own code" setup=[ViewTests] begin
@@ -392,6 +435,40 @@ end
         W.wait_workspace_idle!(workspace; timeout=20)
         W.visualize!(workspace, SlowCount(); id="slow")
         @test read(workspace, "view/slow/output").output == (; count=[0])
+    finally
+        W.close_workspace!(workspace)
+        rm(joinpath(FOLDER, "databrowser.toml"))
+    end
+end
+
+@testitem "views: every selected item shows its data, however many the user selects" setup=[ViewTests] begin
+    workspace = W.open_workspace(ManyWafersProject())
+    try
+        W.wait_workspace_idle!(workspace; timeout=20)
+        wafers = ["w$n" for n in 1:24]
+        W.visualize!(workspace, W.TreeView(); id="tree")
+        W.visualize!(workspace, W.SmartView(); items="view/tree/selection", id="data")
+        W.write!(workspace, "view/data/state/range", 1:24)
+        # A client follows the data of each selected item. At each of its frames it reads the data of the
+        # items with a new revision, and waits for the next revision of an item while the reply says that a
+        # later value is on its way.
+        W.write!(workspace, "view/tree/selection", wafers)
+        changed, shown = Channel{String}(Inf), Set{String}()
+        subscriptions = map(wafers) do x
+            put!(changed, x)
+            W.subscribe(_ -> put!(changed, x), workspace, "view/data/output/$x")
+        end
+        client = Threads.@spawn while length(shown) < length(wafers)
+            sleep(0.05)
+            for x in [take!(changed) for _ in 1:Base.n_avail(changed)]
+                read(workspace, "view/data/output/$x").working || push!(shown, x)
+            end
+        end
+        @test timedwait(() -> istaskdone(client), 20) === :ok
+        # The data stays there to read for as long as the client follows it, and leaves the memory afterwards.
+        @test !any(read(workspace, "view/data/output/$x").working for x in wafers)
+        foreach(close, subscriptions)
+        @test timedwait(() -> isempty(workspace.views.loaded), 20) === :ok
     finally
         W.close_workspace!(workspace)
         rm(joinpath(FOLDER, "databrowser.toml"))

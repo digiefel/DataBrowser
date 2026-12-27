@@ -7,7 +7,7 @@
 //
 // A GraficoView shows a plot made by `@plot`, which the user builds in the plot editor. Its state
 // `file` holds the path of the file whose code makes the plot, such as
-// `plots/grafico1.jl`, and the button with the name of the file opens a code view of that file
+// `plots/grafico1.jl`, and the button with the name of the file opens a code view of the plot
 // beside the window.
 //
 // Each window that shows the view is a plot window of the host, with a figure of its own. The
@@ -22,6 +22,7 @@
 // the address `view/<id>/output/editor`. The user drags the line between the two to change the size of the editor, which every
 // plot editor of this client then has: its width in pixels beside the figure, and its share of the height below it.
 
+import { device } from '../../../WgpuMakie/web/host.js'
 import { openViewer } from '../../../WgpuMakie/web/page.js'
 import { commands } from './commands'
 import { pick } from './picker'
@@ -55,7 +56,7 @@ function makie(el: HTMLElement, view: View): HTMLElement {
   const plots = (): string[] => (view.state.plots ?? []).map(String)
   view.follow(['plots', 'plot'], () => {
     const { plot } = view.state
-    chosen.textContent = (plot ? plots().find(value => value === plot) : plots()[0]) ?? 'No plot'
+    chosen.textContent = (plot ? plots().find(value => value === plot) : plots()[0]) ?? 'Plot'
   })
   choosers.set(el, () =>
     pick(
@@ -79,7 +80,7 @@ function grafico(el: HTMLElement, view: View): HTMLElement {
   })
   code.onclick = event => {
     event.stopPropagation()
-    el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', settings: { file: view.state.file } } }))
+    el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', inputs: { code: `view/${view.id}/code` } } }))
   }
   return code
 }
@@ -141,7 +142,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
     edit.classList.toggle('on', (editing = reply.editing))
     if (editor.hidden !== editing) return
     editor.hidden = !editing
-    if (editing) stopEditor = follow(editor, rt, `${output}/editor`, window, () => {}, fail)
+    if (editing) stopEditor = follow(editor, rt, `${output}/editor`, window, () => {}, fail, () => {})
     else stopEditor?.()
   }
 
@@ -152,13 +153,30 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
     status.textContent = status.title = failure = error.message
   }
 
+  // The browser lost the graphics card, as after a reset of its driver or a long time in the background, and every
+  // figure on it stopped. The host has already dropped the messages that drew them, so the window opens
+  // again in the host. The pause keeps a card that is lost again and again from filling the time of the browser.
+  const lost = async () => {
+    const edited = editing
+    stopEditor?.()
+    stopEditor = undefined
+    editor.hidden = true
+    stop?.()
+    stop = undefined
+    loading.hidden = false
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    if (!el.isConnected) return
+    stop ??= follow(figure, rt, output, window, show, fail, lost)
+    if (edited) rt.write(output, { editing: true }, window)
+  }
+
   // The window has its size, or closed. A window hidden by a zoomed one has no size.
   const observer = new ResizeObserver(() => {
     if (!el.isConnected) {
       observer.disconnect()
       stopEditor?.()
       stop?.()
-    } else if (figure.clientWidth && figure.clientHeight) stop ??= follow(figure, rt, output, window, show, fail)
+    } else if (figure.clientWidth && figure.clientHeight) stop ??= follow(figure, rt, output, window, show, fail, lost)
   })
   observer.observe(figure)
 }
@@ -203,9 +221,9 @@ function resize(figures: HTMLElement, divider: HTMLElement, editor: HTMLElement,
 
 // Draw in `el` the figure that the host keeps at `address` for the window `window`, until the caller
 // calls the function returned. `show` gets each reply of the host, and whether a viewer opens for it, and
-// `fail` the error when the figure cannot be drawn.
+// `fail` the error when the figure cannot be drawn. `lost` is called when the browser loses the graphics card of the figure.
 // The subscription makes the figure in the host, with the size of `el`, and its end deletes it.
-function follow(el: HTMLElement, rt: Runtime, address: string, window: string, show: (reply: Messages, opens: boolean) => void, fail: (error: Error) => void) {
+function follow(el: HTMLElement, rt: Runtime, address: string, window: string, show: (reply: Messages, opens: boolean) => void, fail: (error: Error) => void, lost: () => void) {
   const size = () => ({ width: el.clientWidth, height: el.clientHeight })
   // The viewer of the figure on screen, the opening of the window in the host and the number of
   // messages before that figure, and the number of messages that the viewer has got.
@@ -223,7 +241,10 @@ function follow(el: HTMLElement, rt: Runtime, address: string, window: string, s
   // Give the viewer the messages that it lacks. A new figure starts again in the viewer, which keeps its
   // canvas. A host that opened the window again, as after a restart, sends the whole figure.
   const read = async () => {
-    const reply = await rt.read(address, { from: received, opened }, window).catch(() => undefined)
+    const reply = await rt.read(address, { from: received, opened }, window).catch(error => {
+      // The host closes the window before the last read of a figure that ended gets its answer.
+      if (!ended) throw error
+    })
     if (reply?.kind !== 'messages' || ended) return
     const same = reply.opened === opened && reply.start === start
     const opens = reply.messages.length > 0 && !viewer
@@ -234,14 +255,14 @@ function follow(el: HTMLElement, rt: Runtime, address: string, window: string, s
     start = reply.start
     received = reply.range[1]
     if (same && viewer) return viewer.receive(reply.messages)
-    if (viewer?.restart(reply.messages)) return
-    // A viewer whose graphics device was lost gives its place to a new one.
-    viewer?.close()
+    // Does nothing when the browser has lost the graphics card, because `lost` then opens the window again.
+    if (viewer) return viewer.restart(reply.messages)
     // The first viewer of the web client can take seconds to open, after the host has drawn the figure.
     viewer = await openViewer(el, reply.messages, input => rt.write(address, { input, opened }, window), {
       applied: count => rt.write(address, { confirmed: start + count, opened }, window),
     })
     if (opens) show(reply, false)
+    device().then((card: { lost: Promise<unknown> }) => card.lost).then(() => ended || lost())
     if (ended) clear()
   }
   // Creating a viewer takes a while, so each reply waits for the one before it.

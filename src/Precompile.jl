@@ -1,7 +1,7 @@
 using CSV
 using DataFrames: DataFrame, nrow
 using Grafico: @plot, binned, editor, mapping, visual
-using WgpuMakie.Makie: Lines, Scatter
+using WgpuMakie.Makie: Axis, Figure, Lines, Scatter, lines!
 
 # A project for the precompile workload, on the CSV files of `PRECOMPILE_FIXTURES`. The functions of
 # a user's project compile when the project first runs; this project runs the package code around
@@ -21,6 +21,12 @@ function _precompile_project()
         ## Two levels of groups, as a lab's chips and devices, so that the groups are kept too.
         collection=(data, metadata) -> (; chip=first(split(metadata[:filename], '_')), device=metadata[:filename]),
     )
+    register_plot!(project, :iv; label="Voltage",
+        setup=(data, metadata) -> Figure(),
+        draw=function (data, metadata, figure)
+            axis = Axis(figure[1, 1]; xlabel="Current (A)")
+            foreach(d -> lines!(axis, d.Current_A, d.VoltageHigh_V), data)
+        end)
     return project
 end
 
@@ -153,6 +159,17 @@ function _precompile_plot(workspace)::Nothing
     return nothing
 end
 
+# Show the code of the plot of the selected items, and the value of a variable in it. The function runs in JuliaInterpreter, whose
+# compiled code Julia throws away when it loads Makie, so the workload of DataBrowserCore can't compile it for a session with plots.
+function _precompile_code(workspace)::Nothing
+    visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot", replace=true)
+    views = Dict{String,DataBrowserCore.AbstractDataView}("2/axis" => SmartView())
+    visualize!(workspace, CodeView(; code="view/plot/code", views); id="code", replace=true)
+    read(workspace, "view/code/output")
+    isempty(read(workspace, "view/code/output/shown/2%2Faxis").shown.type) && error("The precompile workload got no value of a variable")
+    return nothing
+end
+
 # Open a workspace of the precompile project on the fixtures, read its processed items, select
 # every item, serve it as `open_browser` does and draw a plot; then open it again from the cache.
 function _precompile_engine()::Nothing
@@ -175,6 +192,7 @@ function _precompile_engine()::Nothing
             _precompile_browser(workspace, ids)
             select!(views(workspace)["tree"], filter(endswith(".csv"), ids)[1:2])
             _precompile_plot(workspace)
+            _precompile_code(workspace)
             close_workspace!(workspace)
             # Open the folder again: now the items come from the cache.
             workspace = open_workspace(project)

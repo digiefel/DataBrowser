@@ -131,6 +131,23 @@ function DataBrowserAPI.output(workspace::Workspace.Workspace, view::GraficoView
     return shown(workspace, fitting(workspace, ids, plot), isempty(view.file) ? String[] : [view.file])
 end
 
+# The code of the plot: the functions that draw it, or for a plot made by `@plot`, its file or the
+# plot printed as code. No plot draws a selection without items, or items whose types are not known yet.
+function DataBrowserAPI.code(workspace::Workspace.Workspace, view::MakieView)
+    (; plot) = fitting(workspace, Workspace.items(workspace, view.items), view.plot)
+    return plot === nothing ? Method[] : [collect(methods(plot.setup)); collect(methods(plot.draw))]
+end
+# The same calls as in `Figure(plot, workspace, ids)`. No plot draws items that are still computing.
+function DataBrowserAPI.calls(workspace::Workspace.Workspace, view::MakieView)
+    (; plot, drawn, waiting) = fitting(workspace, Workspace.items(workspace, view.items), view.plot)
+    (plot === nothing || isempty(drawn) || !isempty(waiting)) && return []
+    data = DataBrowserAPI.data.(workspace[drawn])
+    metadata = [DataBrowserAPI.metadata(workspace, x) for x in drawn]
+    return [(plot.setup, data, metadata), (plot.draw, data, metadata, plot.setup(data, metadata))]
+end
+DataBrowserAPI.code(::Workspace.Workspace, view::GraficoView) =
+    isempty(view.file) ? [(; text=repr(something(view.plot, EMPTY_PLOT)))] : [(; view.file)]
+
 # What a plot view shows for `found`, the answer of `fitting`, and the files of its plot. A plot made
 # by `@plot` that reads nothing yet draws even without items, so that the user can start it in the
 # plot editor.

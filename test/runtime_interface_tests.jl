@@ -155,3 +155,87 @@ end
         close_workspace!(workspace)
     end
 end
+
+@testitem "a browser gets the web client from the server" begin
+    using DataBrowser
+    using DataBrowser: DataBrowserAPI, HTTP, MsgPack
+
+    struct WebProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.project_name(::WebProject) = "web"
+    DataBrowserAPI.sources(::WebProject) = []
+    DataBrowserAPI.config(::WebProject) = DataBrowserAPI.ProjectConfig(save=false)
+
+    workspace = open_workspace(WebProject())
+    server = DataBrowser.serve(workspace)
+    try
+        client = DataBrowser.web_address(server)
+        get(address) = HTTP.get(address; status_exception=false, retry=false)
+        document = get(client)
+        @test document.status == 200 && startswith(HTTP.header(document, "Content-Type"), "text/html")
+        ## The web client asks for the runtime interface from the address where it came from, which a private network gives the server.
+        connect(origin) = HTTP.WebSockets.open(socket -> true, DataBrowser.address(server); headers=["Host" => "desk.example.ts.net", "Origin" => origin], suppress_close_error=true)
+        @test connect("https://desk.example.ts.net")
+        @test_throws Exception connect("https://example.com")
+        ## Without the token, or outside of the folder of the web client, there is nothing.
+        @test get(replace(client, server.token => "0"^32)).status == 403
+        @test get(client * "%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/etc/hosts").status == 404
+    finally
+        close(server)
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "a script and a client pair the same devices, and only those of the user get in" begin
+    using DataBrowser
+    using DataBrowser: DataBrowserAPI, HTTP, JSON
+
+    ## A Tailscale that is ready, and keeps what `serve` was asked.
+    const SERVED = Vector{String}[]
+    DataBrowser.tailscale_program() = "tailscale"
+    function DataBrowser.tailscale(arguments::Vector{String})
+        arguments == ["status", "--json"] && return true, """{"BackendState": "Running", "CertDomains": ["desk.example.ts.net"],
+            "Self": {"DNSName": "desk.example.ts.net.", "UserID": 1}, "User": {"1": {"LoginName": "ada@example.com"}}}"""
+        arguments == ["serve", "status", "--json"] && return true, "{}"
+        push!(SERVED, arguments)
+        return true, ""
+    end
+
+    ## The tokens of the user stay as they are.
+    const TOKENS = mktempdir()
+    DataBrowser.token_file(name::String) = joinpath(TOKENS, name)
+
+    struct PhoneProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.project_name(::PhoneProject) = "phone"
+    DataBrowserAPI.sources(::PhoneProject) = []
+    DataBrowserAPI.config(::PhoneProject) = DataBrowserAPI.ProjectConfig(save=false)
+
+    workspace = open_workspace(PhoneProject())
+    server = DataBrowser.serve(workspace)
+    pairing() = JSON.parse(read(DataBrowser.pairing(workspace), "pairing").text)
+    click(name) = DataBrowser.request(DataBrowser.pairing(workspace), "pairing", name, Dict())
+    try
+        click("pairing.start")
+        @test pairing()["step"] == "paired"
+        @test DataBrowser.pair_device(workspace) == pairing()["address"]
+        @test length(SERVED) == 1
+
+        ## Tailscale passes the connections on to this computer, with the login of whoever sent them.
+        paired = pairing()["address"]
+        address = replace(paired, "https://desk.example.ts.net" => "http://127.0.0.1")
+        get(login...) = HTTP.get(address, ["Tailscale-User-Login" => name for name in login]; status_exception=false, retry=false).status
+        @test get("ada@example.com") == 200
+        @test get("bob@example.com") == 403
+        @test get() == 403
+        DataBrowser.unpair_devices(workspace)
+        @test pairing()["step"] == "ready"
+        @test last(SERVED)[end] == "off"
+        @test_throws Exception get("ada@example.com")
+        ## The old address stays closed after the next pairing.
+        @test DataBrowser.pair_device(workspace) != paired
+        @test get("ada@example.com") == 403
+        click("pairing.stop")
+    finally
+        close(server)
+        close_workspace!(workspace)
+    end
+end

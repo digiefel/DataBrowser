@@ -9,10 +9,17 @@ import { commands, keyOf } from './commands'
 import { pick } from './picker'
 import { howOf, scrolledList } from './list'
 import { renderer } from './renderer'
-import { output } from './runtime'
-import { fill, ROW_HEIGHT, WIDTH } from './table'
+import { output, whole } from './runtime'
+import { phone } from './phone'
+import { fill, ROW_HEIGHT, shown, WIDTH } from './table'
 
 const MIN_WIDTH = 40
+// A phone has columns as wide as their contents, up to this width in pixels, and up to half of the screen for the first one.
+const MAX_FITTED = 260
+// The widths that a finger gave to columns on a phone, by the id of the view and the name of the column. They stay apart
+// from the state `widths`, which holds those of larger screens.
+const PHONE_WIDTHS = 'client/DataBrowserLivePhone/widths'
+const PADDING = 18 // the space beside the text of a cell, and one pixel for the line and one for rounding
 const BUTTON = 24 // the room that the header keeps for its button, after the last column
 
 // The command `metadata.columns` opens the picker of columns of the table in the focused window.
@@ -47,6 +54,20 @@ export default renderer('metadata', (el, rt, view) => {
   // text of a SQL ORDER BY, such as `"pulse" DESC`.
   const state = view.state as { widths: Record<string, number>; order: string[]; hidden: string[]; sort: string }
   let resized: Record<string, number> = {} // the width of a column while its border is dragged
+  // On a phone: the width that fits the contents of a column, once the table has read some, and those that a finger gave.
+  const fitted: Record<string, number> = {}
+  let chosenWidths: Record<string, Record<string, number>> = {}
+  const widthOf = (name: string) => (phone ? chosenWidths[view.id]?.[name] ?? fitted[name] : state.widths[name]) ?? WIDTH
+  // The width in pixels of the longest of `lines` in the cells of the table.
+  const lengthOf = (lines: string[]) => {
+    const probe = document.createElement('div')
+    probe.style.cssText = 'position: absolute; visibility: hidden; white-space: pre; font-weight: 500; font-variant-numeric: tabular-nums'
+    probe.textContent = lines.join('\n')
+    el.append(probe)
+    const length = Math.ceil(probe.getBoundingClientRect().width)
+    probe.remove()
+    return length
+  }
   // The ORDER BY of one column, ascending or descending.
   const sortBy = (name: string, down: boolean) => `"${name.replaceAll('"', '""')}"${down ? ' DESC' : ''}`
   let ready = false // whether the host has given the states
@@ -59,20 +80,20 @@ export default renderer('metadata', (el, rt, view) => {
     return [...state.order.filter(name => names.includes(name)), ...names.filter(name => !state.order.includes(name))]
       .filter(name => !state.hidden.includes(name))
       .map(name => {
-        const width = resized[name] ?? state.widths[name] ?? WIDTH
+        const width = resized[name] ?? widthOf(name)
         left += width
         return { name, left: left - width, width }
       })
   }
 
   // Read the rows `asked` of the visible columns and show them.
-  const show = async (asked: [number, number], chosen: Set<string>, cursor: number) => {
+  const show = async (asked: [number, number], chosen: Set<string>, cursor: number): Promise<{ total: number; count: number } | undefined> => {
     const first = asked[0]
     left = el.scrollLeft
     // The columns on screen, and the ones less than WIDTH pixels to the left or right of it, which a
     // short scroll shows. Every row also carries its id, and its readiness when the input has one.
     const all = columns()
-    const placed = all.filter(column => column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
+    const placed = all.filter((column, i) => (phone && i === 0) || column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
     const found = await output(rt, view.output, {
       range: asked,
       columns: [...new Set(['id', ...names.filter(name => name === 'readiness'), ...placed.map(column => column.name)])],
@@ -82,6 +103,16 @@ export default renderer('metadata', (el, rt, view) => {
     const width = all.reduce((sum, column) => sum + column.width, BUTTON)
     header.style.width = rows.style.width = spacer.style.width = `${width}px`
     const values = found.cells.toArray()
+    // The first rows that the table reads give the width of each column, which then stays, so that nothing moves in a
+    // scroll. Narrower columns leave room for more of them, so the table reads again.
+    const unfitted = phone && values.length ? placed.filter(column => !(column.name in fitted)) : []
+    for (const { name } of unfitted) {
+      const json = fields.get(name)!.metadata.has('json')
+      const texts = values.map((row: any) => shown(json && row[name] != null ? JSON.parse(String(row[name])) : row[name]))
+      const length = lengthOf([`↓ ${name}`, ...texts]) + PADDING
+      fitted[name] = Math.max(MIN_WIDTH, Math.min(length, name === all[0].name ? Math.floor(el.clientWidth / 2) : MAX_FITTED))
+    }
+    if (unfitted.length) return show(asked, chosen, cursor)
     const typed = placed.map(column => {
       const type = fields.get(column.name)!.type
       return { ...column, number: DataType.isInt(type) || DataType.isFloat(type), json: fields.get(column.name)!.metadata.has('json') }
@@ -94,6 +125,7 @@ export default renderer('metadata', (el, rt, view) => {
       if (state.sort === sortBy(column, true)) name.ariaSort = 'descending'
       name.append(Object.assign(document.createElement('i'), { className: 'grip' }))
     }
+    if (phone) for (const row of [header, ...rows.children]) row.firstElementChild?.classList.add('pinned')
     header.append(marker, button)
     button.title = [commands.get('metadata.columns')?.title, keyOf('metadata.columns')].filter(Boolean).join(' · ')
     for (const [i, row] of ([...rows.children] as HTMLElement[]).entries()) {
@@ -141,7 +173,7 @@ export default renderer('metadata', (el, rt, view) => {
     const target = event.target as HTMLElement
     const name = target.closest<HTMLElement>('[data-column]')?.dataset.column
     if (!name || event.button !== 0) return
-    drag = { name, x: event.clientX, width: state.widths[name] ?? WIDTH, grip: target.className === 'grip', before: name }
+    drag = { name, x: event.clientX, width: widthOf(name), grip: target.className === 'grip', before: name }
     header.setPointerCapture(event.pointerId)
   }
   header.onpointermove = event => {
@@ -160,10 +192,21 @@ export default renderer('metadata', (el, rt, view) => {
       marker.hidden = false
     }
   }
+  // A finger that scrolls the table, instead of dragging a column.
+  header.onpointercancel = () => {
+    drag = undefined
+    resized = {}
+    marker.hidden = true
+  }
   header.onpointerup = () => {
     if (!drag) return
     const { name, grip, before } = drag
     drag = undefined
+    if (grip && phone) {
+      chosenWidths = { ...chosenWidths, [view.id]: { ...chosenWidths[view.id], ...resized } }
+      resized = {}
+      return rt.write(PHONE_WIDTHS, chosenWidths)
+    }
     if (grip) {
       const widths = { ...state.widths, ...resized }
       resized = {}
@@ -186,6 +229,10 @@ export default renderer('metadata', (el, rt, view) => {
     }),
   )
 
+  if (phone) rt.subscribe(PHONE_WIDTHS, async () => {
+    chosenWidths = JSON.parse(whole(await rt.read(PHONE_WIDTHS)) ?? '{}')
+    draw()
+  })
   view.follow(['widths', 'order', 'hidden', 'sort'], () => {
     ready = true
     draw()

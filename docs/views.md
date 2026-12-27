@@ -123,7 +123,7 @@ DataBrowser provides these view types:
 | `TableView`, `ImageView`, `TextView`, `PageView` | `:data` | `items` | `selection` | `range` |
 | `StructureView` | `:data` | `items` | `selection` | `range`, `expanded` |
 | `SmartView` | `:data` | `items` | `selection` | `range`, `views` |
-| `CodeView` | `:code` | | | `file` |
+| `CodeView` | `:code` | `code`, `items` | | `views` |
 
 A `MetadataTable` shows one row for each item of the workspace, groups included, with the metadata
 of the item in the columns. With other `items`, it shows these. A `TreeView` shows items as a tree in which a group holds its members, for the kinds of
@@ -141,9 +141,122 @@ a plot made by `@plot` of Grafico, which the user builds in the plot editor. The
 of both keeps the zoom of each axis, so a new figure of other items, or of the same items after
 the workspace opens again, shows the same part of each axis. The state `file` of a `GraficoView`
 names a file of the project, such as `plots/grafico1.jl`, whose code makes the plot; the plot editor
-writes the code of the plot there after each edit. A `CodeView` shows the code of such a file, and
-its output is the text of the file. As for every view, `output(workspace, view)` gives what a plot
+writes the code of the plot there after each edit. As for every view, `output(workspace, view)` gives what a plot
 view shows: its Makie figure, as `output(workspace, view).figure`.
+
+A `CodeView` shows the code of the project that makes what another view shows. Its input `code` follows the code
+of that view, at the address `view/<view id>/code`, so it shows other code when the user chooses another
+plot or edits the file:
+
+| The view that it follows | The code that it shows |
+| --- | --- |
+| a view of a type that the project defines | its method of `output` |
+| a view of a mod without Julia code | the file of the mod |
+| a `MakieView` | the functions that draw its plot, such as the call of `register_plot!` |
+| a `GraficoView` | the file of its plot, or the plot printed as code until it has a file |
+| a view that comes with DataBrowser, such as a `TreeView` | none |
+
+The file of a `GraficoView` is both its code and what the view keeps of its plot, so an edit in the
+plot editor shows in the code view, and an edit of the file shows in the plot. The input
+can also follow a file of the project, such as `file/plots/grafico1.jl`:
+
+```julia
+visualize!(workspace, CodeView(; code="view/<view id>/code"); id="code")
+read(workspace, "view/<view id>/code")                     # the same code, without a code view
+write!(workspace, "view/code/input/code", "file/<path>")   # show a file instead
+```
+
+The output of a `CodeView` also says which parts of Julia code are a keyword, a string, a type and so on, so that
+each client can color them.
+
+A `CodeView` also shows what the code computes. In DataBrowserLive, each variable whose value it can show is underlined. A click on
+the variable shows its value, and another click hides it. A short value, such as a number or `(x = 1, y = 2)`, stands at the
+end of the line, and a larger one, such as a table, opens below. If the code gives a variable a value at several places, each place
+shows its own. To get the values, the workspace runs
+the functions again on the items of the view, or on those of the input `items`. The value of each variable
+has an address, so any other view can follow it:
+
+```text
+    view/plot/code ─────────┐
+                            ├──▶ view/code ──▶ run `draw` on "Run 3"
+    view/tree/selection ────┘                      │
+                                                   ├─ data    view/code/output/variables/2/data
+                                                   └─ peak    view/code/output/variables/2/peak ──▶ any other view
+```
+
+```julia
+output(view).variables[2]["peak"]                                       # the value, in Julia
+write!(workspace, "view/code/state/views/2%2Fpeak", SmartView())        # show it in the code, as a click does
+write!(workspace, "view/code/input/items", "view/<view id>/selection")  # run the code on other items
+visualize!(workspace, TableView(); items="view/code/output/variables/2/peak", id="peak")
+```
+
+The number is that of the function: the code of a plot has two, `setup` and `draw`.
+
+### Change a value in the code
+
+A *constant* is a value that is written out in the code, such as `9` or `:crimson`. In DataBrowserLive, a constant that
+has a control stands on a gray background. A click opens the control below the line. While the user moves it, the plot follows,
+and once the user lets go, the new value is in the file.
+
+| Written in the code | Control |
+| --- | --- |
+| `width = 9`, `1.5e-9` | a slider, and a field with buttons for one step |
+| `0.5 .. 3` | a slider and a field for each end |
+| `grid = true` | none: a click changes it to `false` |
+| `:crimson`, `"#dc143c"`, `colorant"red"`, `(:gray, 0.5)`, `RGBf(1, 0, 0)` | a color picker with opacity |
+| `Date(2026, 12, 20)`, `DateTime("2026-12-20T14:30:00")`, `Time(14, 30)` | a calendar, and fields for the time |
+| `:dash`, `:star5`, `:viridis` | the line styles, markers or colormaps of Makie, each with a sample |
+| `"a text"`, `:other_symbol`, `x[1]`, `0x1f` | none |
+
+**A constant can contain others.** Then the outermost one gets the control, and its parts get none:
+
+```julia
+start = DateTime(2026, 12, 20)       # one date, with a calendar
+start = DateTime(year, 12, 20)       # two numbers, 12 and 20: the date is known only when the code runs
+color = (:gray, 0.5)                 # one color with its opacity
+color = (:gray, alpha)               # one color, :gray
+limits = (0, 8)                      # two numbers, since a tuple is no constant of its own
+```
+
+**Symbols of a package or a project.** A symbol gets a control when it is in one of the lists in `CHOICES`, where DataBrowserPlots
+puts those of Makie. This example adds a list for the waveforms of a signal generator. After that, a click on `:sine` in the code shows the three
+of them:
+
+```julia
+import DataBrowserCore: Workspace
+
+waveforms = [
+    (text=":sine", sample="∿"),          # `text` is what the code says
+    (text=":square", sample="⊓"),        # `sample` is what the list shows beside it
+    (text=":triangle", sample="△"),
+]
+@lock Workspace.CHOICES push!(Workspace.CHOICES[], "waveform" => waveforms)
+```
+
+A script does this once, and a package in its `__init__`. A sample is one of three things: a character, as here; the lengths of the dashes and gaps of a line, such as `"3 3"`; or colors, such as
+`"#440154 #21918c #fde725"`. The match goes by the symbol alone, so `:sine` gets the list wherever it stands in the code. If two lists have a symbol, the
+first one counts.
+
+**Another type.** A type that is written in a way of its own, such as the interval `0.5 .. 3`, needs two functions in DataBrowser: one in Julia that
+recognizes it in the code, and one in TypeScript that draws its control. For an interval these are `is_interval` in
+[`Constants.jl`](code/lib/DataBrowserCore/src/Workspace/Constants.md) and `intervalParts` in `controls.ts` of DataBrowserLive.
+
+**From Julia.** A script or an agent changes a part of a file with the same call as the controls:
+
+```julia
+code = read(workspace, "file/<path>").text
+place = last(findfirst("width = 9", code))                # the character 9, in a file with only ASCII characters
+change = (; first=place, last=place, old="9", new="12")
+
+write!(workspace, "file/<path>", (; change..., trial=true))   # the plot shows it, and the file still has 9
+write!(workspace, "file/<path>", change)                      # the file has 12
+```
+
+If the file has another text than `old` at that place, the write fails, so the edit of someone else stays.
+
+A view type whose `output` calls functions that the user chooses says where their code is with a method of
+`DataBrowserAPI.code`, and how to call them with a method of `DataBrowserAPI.calls`.
 
 A *data view* shows the data of each of its items, which is a value of any type, through a method
 `output(value, view)` that turns one value into what a client draws. DataBrowser provides five data

@@ -395,20 +395,11 @@ end
 # editor makes, `code_revision` reads the whole method table, which takes tens of milliseconds.
 # TODO: a plot made by `@plot` can hold functions too, such as one in its mapping; follow them without
 # hashing the data that the plot holds, and without delaying each edit.
-drawing_code(plot::ItemPlot) = @lock DRAWING_CODE begin
-    codes, world = DRAWING_CODE[], Base.get_world_counter()
-    codes.world == world || (empty!(codes.hashes); codes.world = world)
-    get!(() -> code_revision(Any[plot.setup, plot.draw]).hash, codes.hashes, (plot.setup, plot.draw))
+function drawing_code(plot::ItemPlot)
+    (; hash, objects) = code_revision(Any[plot.setup, plot.draw])
+    return string(hash, objects)
 end
 drawing_code(plot) = ""
-
-# The hash of the code of each plot, by its functions. A hash takes about 100 ms and a new figure needs it
-# three times, so the hashes stay until a new method changes the world counter of Julia.
-mutable struct DrawingCodes
-    world::UInt
-    const hashes::Dict{Tuple{Any,Any},String}
-end
-const DRAWING_CODE = Base.Lockable(DrawingCodes(0, Dict()))
 
 # Make a change to the view or to the file of its plot, which the figure shows already, so that
 # the window does not read the view again for it. An edit in the plot editor makes its change on
@@ -441,6 +432,9 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     ## zooms and the plot editor changes. So the window calls `output` of the view itself, with
     ## the current states, and leaves alone the output that the workspace keeps for scripts at
     ## `view/<id>/output`: that output is one figure for every reader, and kept unchanged.
+    ## Meanwhile, the client shows that the window loads. A figure that is there stays until the next one is ready,
+    ## and a message about the items before goes away: it says nothing about these.
+    status!(windows, window, "loading")
     local viewed
     found = try
         viewed = current_view(workspace, view)
@@ -459,7 +453,8 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     shows!(workspace, place(window), [found.drawn; found.waiting])
     offer!(workspace, window, viewed, found.labels)
     clear!(windows, window.figure)
-    found.figure === nothing && return status!(windows, window, isempty(found.waiting) ? "no plot" : "loading"; found.message, found.failed)
+    found.figure === nothing && return status!(windows, window, isempty(found.waiting) ? "no plot" : "loading";
+        message=isempty(found.waiting) ? found.message : "Waiting for $(length(found.waiting)) of $(length(found.waiting) + length(found.drawn)) items", found.failed)
     source = graphic(found.figure)
     ## A plot without lines is there for the user to build.
     if source !== nothing && isempty(source[].lines) && found.plot !== window.opened_for

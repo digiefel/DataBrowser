@@ -20,6 +20,8 @@ end
 DataBrowserAPI.sources(project::PlotTestProject) = [project.source]
 DataBrowserAPI.project_name(::PlotTestProject) = "registered plot"
 DataBrowserAPI.config(::PlotTestProject) = DataBrowserAPI.ProjectConfig(save=false)
+const PLOT_TEST_FOLDER = mktempdir()
+DataBrowserAPI.project_folder(::PlotTestProject) = PLOT_TEST_FOLDER
 struct PlotTestSource <: DataBrowserAPI.AbstractDataSource
     traces::Vector{PlotTestTrace}
 end
@@ -36,10 +38,12 @@ DataBrowserAPI.fingerprint(::PlotTestFile) = 1
 DataBrowserAPI.read(::PlotTestProject, ::PlotTestSource, file::PlotTestFile) =
     file.trace.device == "broken" ? error("the device is broken") : file.trace
 
-# The plot of the traces, through the type API.
+# The plot of the traces, through the type API. It draws the traces of the device `slow` once the test opens the gate.
+const GATE = Base.Event()
 DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestTrace}) = [ItemPlot("Traces",
     (data, metadata) -> Figure(),
     function (data, metadata, figure)
+        any(m -> m[:device] == "slow", metadata) && wait(GATE)
         axis = Axis(figure[1, 1]; title=join([m[:device] for m in metadata], ", "))
         foreach(d -> lines!(axis, d.y), data)
     end)]
@@ -53,7 +57,7 @@ DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestOther}) =
 DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestThird}) =
     [ItemPlot("Both", shared_setup, shared_draw), ItemPlot("Traces", shared_setup, (data, metadata, figure) -> 1)]
 
-export @plot, Axis, DataBrowserCore, Figure, FixedItems, Grafico, Graphic, Lines, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
+export @plot, Axis, DataBrowserCore, Figure, FixedItems, GATE, Grafico, Graphic, Lines, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
 
 end
 
@@ -83,6 +87,32 @@ end
         ## The plot editor lists the metadata and the fields of the data of the first item.
         columns = Grafico.sample_columns(workspace[["a"]])
         @test columns.device == ["D1"] && columns[Symbol("data.y")] == [1.0, 2.0]
+    finally
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "the code of a plot view is the code of the plot that it draws" setup=[RegisteredPlotTests] begin
+    using DataBrowserCore: visualize!, write!
+    workspace = open_workspace(PlotTestProject(PlotTestSource([PlotTestTrace("a", "D1", [1.0, 2.0])])))
+    code(view) = [text for text in read(workspace, "view/$view/code").table.text]
+    try
+        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        ## The two functions of the plot are in one statement, which shows once. Without items, no plot is chosen.
+        visualize!(workspace, MakieView(; items=["item/a"]); id="makie")
+        @test startswith(only(code("makie")), "DataBrowserPlots.item_plots(") && occursin("foreach(d -> lines!(axis, d.y), data)", only(code("makie")))
+        write!(workspace, "view/makie/input/items", String[])
+        @test isempty(code("makie"))
+        ## A plot of a script is in no file, so its code is the plot printed as code.
+        plot = @plot mapping(1:3, [2.0, 4.0, 6.0]) begin
+            visual(Lines)
+        end
+        visualize!(workspace, GraficoView(; plot); id="grafico")
+        @test repr(Grafico.evaluate_code(only(code("grafico")))) == repr(plot)
+        text = "# My plot\n" * repr(plot)
+        write!(workspace, "file/plots/mine.jl", text)
+        write!(workspace, "view/grafico/state/file", "plots/mine.jl")
+        @test code("grafico") == [text]
     finally
         close_workspace!(workspace)
     end
@@ -153,5 +183,52 @@ end
         @test all(told)
     finally
         close_workspace!(workspace)
+    end
+end
+
+@testitem "a plot window drops the old message and says that it loads as soon as another item is selected" setup=[RegisteredPlotTests] begin
+    using WgpuMakie
+    using DataBrowserCore.Workspace: Selection, subscribe, visualize!, wait_workspace_idle!
+    traces = [PlotTestTrace(name, device, [1.0, 2.0]) for (name, device) in ("a" => "D1", "b" => "D2", "broken" => "broken", "slow" => "slow")]
+    workspace = open_workspace(PlotTestProject(PlotTestSource(traces)))
+    windows = DataBrowserPlots.plot_windows(workspace)
+    window = DataBrowserPlots.client_window(windows, "w")
+    status() = read(window, "view/plot/output")
+    show!(name) = workspace["shown"] = Selection([name])
+    waits(f) = timedwait(f, 60; pollint=0.01) === :ok
+    try
+        wait_workspace_idle!(workspace)
+        show!("a")
+        visualize!(workspace, MakieView(; items="item/shown"); id="plot")
+        subscribe(_ -> nothing, window, "view/plot/output"; width=400, height=300)
+        @test waits(() -> status().state == "drawn")
+        show!("broken")
+        @test waits(() -> !isempty(status().message))
+
+        ## The message says nothing about the item selected now, so it goes away before the plot is ready.
+        show!("slow")
+        @test waits(() -> status().state == "loading" && isempty(status().message))
+        notify(GATE)
+        @test waits(() -> status().state == "drawn")
+    finally
+        notify(GATE)
+        close(windows)
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "an open figure is no part of the code of a plot, wherever the code reaches it" begin
+    using DataBrowserCore, DataBrowserPlots, Makie, WgpuMakie
+    revision(held) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> held]).hash
+    function open_figure(numbers)
+        screen = WgpuMakie.Screen(; visible=false)
+        figure = lines(numbers).figure
+        display(screen, figure)
+        return screen, figure
+    end
+    (one, first_figure), (two, second_figure) = open_figure(1:3), open_figure(4:9)
+    @test revision(first_figure) == revision(second_figure)
+    for hold in (identity, x -> [x], x -> Any[x], x -> Dict("shown" => x), x -> Ref{Any}(x), x -> (; x), x -> () -> x)
+        @test revision(hold(one)) == revision(hold(two))
     end
 end
