@@ -252,7 +252,7 @@ function hardcoded_or_mapped_channel(processedlayer, key::Union{Int, Symbol}, ma
     hardcoded !== nothing && return hardcoded
     if !haskey(mapped_channels, key)
         sym = Makie.plotsym(processedlayer.plottype)
-        error("`$sym` has no role `$key`")
+        throw(ArgumentError("`$sym` has no role `$key`"))
     end
     return mapped_channels[key]
 end
