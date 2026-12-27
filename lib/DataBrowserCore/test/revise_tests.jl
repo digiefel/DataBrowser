@@ -71,13 +71,15 @@ end
         W.subscribe(_ -> put!(shown, read(workspace, "view/code/output").output.pieces), workspace, "view/code/output")
         # The next output that `is_new` accepts.
         next(is_new) = timedwait(() -> isready(shown) && is_new(take!(shown)), 20; pollint=0.02)
+        # An edit removes the method before it defines the new one, so an output in between has no piece.
+        next_piece(is_new) = next(pieces -> length(pieces) == 1 && is_new(only(pieces)))
         method = code[findfirst("function", code)[1]:end]
-        @test next(pieces -> only(pieces).text == method && only(pieces).line == 7) === :ok
+        @test next_piece(piece -> piece.text == method && piece.line == 7) === :ok
         # An edit that changes the method, and a comment that only moves it.
         write(path, replace(read(path, String), "/ 2" => "/ 2.0"))
-        @test next(pieces -> occursin("view.x / 2.0", only(pieces).text)) === :ok
+        @test next_piece(piece -> occursin("view.x / 2.0", piece.text)) === :ok
         write(path, "# A comment.\n" * read(path, String))
-        @test next(pieces -> only(pieces).line == 8 && startswith(only(pieces).text, "function")) === :ok
+        @test next_piece(piece -> piece.line == 8 && startswith(piece.text, "function")) === :ok
         # A tree comes with DataBrowser, so it shows no code of the project.
         W.write!(workspace, "view/code/input/code", "view/tree/code")
         @test next(isempty) === :ok
