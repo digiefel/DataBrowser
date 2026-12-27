@@ -1849,7 +1849,8 @@ function view_output(x::OutputRead)
     Base.invokelatest(applicable, output, x.workspace, view) ||
         error("A view of the type $(typeof(view)) has no output: `output(workspace, view)` has no method for it")
     try
-        return with(() -> Base.invokelatest(output, x.workspace, view), READ_VIEW => x.output.view_id)
+        run() = with(() -> Base.invokelatest(output, x.workspace, view), READ_VIEW => x.output.view_id)
+        return runs_code(view) && !(view isa CodeView) ? recorded(run, x.workspace, x.output.view_id) : run()
     catch error
         @lock views.lock views.thrown[x.output.view_id] = x.output.form => error
         rethrow()
@@ -2737,7 +2738,7 @@ end
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Bool}(), Dict{String,Held}(), 0)
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Bool}(), Dict{String,Held}(), WatchedRuns(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing || merge!(views.modules, get(table, "modules", Dict()))

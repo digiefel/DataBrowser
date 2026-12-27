@@ -34,11 +34,8 @@ Clicking a local variable offers "Show in a window". That debug window belongs t
 and shows the value from the relevant run, without inserting debug code into the user's function;
 opening the helper's source in another tab does not bring the first tab's debug windows along.
 
-[The code editor plan](code-editor.md#Values-from-the-run-itself) describes how a run records a variable. A local variable cannot be recovered from a completed run unless
-it was retained; a debug request may rerun repeatable analysis on retained input, yet it must never
-repeat acquisition or instrument commands and never block the GUI thread. Capturing locals during
-non-repeatable execution needs a separate experiment, and multi-item selections or source edits also
-need defined behavior.
+The first request for a local value of a function runs that function once more. This suits an analysis on retained input, yet a request must never repeat an
+acquisition or a command to an instrument, so such code needs a way to say that it runs only at Run.
 
 From any displayed value, the user can open the code that produced it and see the local values held
 during that computation, so the starting value identifies the relevant run.

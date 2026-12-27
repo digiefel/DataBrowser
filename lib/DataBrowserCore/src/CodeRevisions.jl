@@ -808,9 +808,9 @@ function value_hash(walk::Walk, @nospecialize(x))::String
     return bytes2hex(digest!(context))
 end
 
-# The hash of each mutable value when the walk first saw it, by object identity. The weak reference
-# tells a live object from a new one at the same address.
-const FIRST_SEEN = Dict{UInt,Tuple{WeakRef,String}}()
+# The hash of each mutable value when the walk first saw it, and whether it held a live object then, by object identity. The weak reference
+# tells the value from a new one at the same address.
+const FIRST_SEEN = Dict{UInt,Tuple{WeakRef,String,Bool}}()
 
 """
     plain(T) -> Bool
@@ -882,18 +882,21 @@ function value_hash!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Not
         x isa Base.AbstractLock || (walk.live = true)
     elseif ismutable(x)
         known = @lock LOCK get(FIRST_SEEN, objectid(x), nothing)
-        known = known !== nothing && known[1].value === x ? known[2] : nothing
+        known, was_live = known !== nothing && known[1].value === x ? known[2:3] : (nothing, false)
         if haskey(seen, x)
             ## Met before in this walk: its stored hash, or a cycle while the walk is still inside `x`.
             put(something(known, "<cycle>"))
         else
             seen[x] = nothing
-            inner = known === nothing ? SHA1_CTX() : nothing
+            inner, outside = known === nothing ? SHA1_CTX() : nothing, walk.live
+            walk.live = false
             contents!(walk, inner, x, seen)
             if known === nothing
-                known = bytes2hex(digest!(inner))
-                @lock LOCK FIRST_SEEN[objectid(x)] = (WeakRef(x), known)
+                known, was_live = bytes2hex(digest!(inner)), walk.live
+                @lock LOCK FIRST_SEEN[objectid(x)] = (WeakRef(x), known, was_live)
             end
+            ## A list that was empty and gets its first live object, such as a list of open windows, is no edit either.
+            walk.live = outside || was_live
             put(known)
         end
     else

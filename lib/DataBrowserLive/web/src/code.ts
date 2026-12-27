@@ -387,6 +387,7 @@ export default renderer('code', (el, rt, view) => {
       }
       return draw()
     }
+    if (followed.startsWith('file/') && !view.follows.items && !(path in views)) el.dispatchEvent(new CustomEvent('db-take-items', { bubbles: true }))
     rt.write(at(view.addresses.views, path), path in views ? null : { type: 'DataBrowserCore.Workspace.SmartView', views: {} })
   }
   // A mod for the view of a part loaded or went away: draw these parts again.

@@ -5,7 +5,7 @@ using Dates: now
 import Dates
 using SHA: sha1
 import Revise
-import CodeTracking, JuliaInterpreter
+import CodeTracking
 using Base: JuliaSyntax
 import JuliaSyntaxHighlighting
 import InteractiveUtils
@@ -21,7 +21,7 @@ using CancellationTokens:
     is_cancellation_requested
 
 using Base.ScopedValues: ScopedValue, with
-using ..CodeRevisions: CodeRevision, Tuned, code_age, code_revision, tune!
+using ..CodeRevisions: CodeRevision, Tuned, changeable, code_age, code_revision, content, tune!
 import ..CodeRevisions
 using DataBrowserAPI: metadata_dict
 
@@ -456,6 +456,33 @@ mutable struct Held
 end
 Held() = Held(nothing, nothing, 0, false, 0, false, false)
 
+# The values that one code view wants (see `Variables.jl`): the code that it shows, and for each of its functions the signatures of its methods and the runs that can give them.
+const WantedFunction = @NamedTuple{signatures::Vector{Any}, runs::Vector{Any}}
+struct WantedValues
+    code::String
+    functions::Dict{String,WantedFunction}
+end
+# A run that a code view waits for, and the recorders whose values it needs.
+mutable struct AskedRun
+    const recorders::Set{Any}
+    @atomic done::Bool
+end
+# The runs whose variables the code views show, under the lock of the views (see `Variables.jl`).
+struct WatchedRuns
+    ## What each code view wants, by its id, the runs among these, and the last recording of each run.
+    wanted::Dict{String,WantedValues}
+    runs::Set{Any}
+    recordings::Dict{Any,Any}
+    asked::Dict{Any,AskedRun}
+    ## How many windows run the code of each view themselves.
+    drawers::Dict{String,Int}
+    ## The code views with a value that waits for a run, those that run now with how many calls of `run!`, and those that may start a run although their mode is `single`.
+    waiting::Set{String}
+    working::Dict{String,Int}
+    forced::Set{String}
+end
+WatchedRuns() = WatchedRuns(Dict(), Set(), Dict(), Dict(), Dict(), Set(), Dict(), Set())
+
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
 values written to their outputs and states. The workspace saves them in the file `databrowser.toml` between sessions. See
@@ -510,6 +537,7 @@ mutable struct Views
     const modules::Dict{String,Bool}
     ## Under `lock`: the views in the mode `single`; see `Runs.jl`.
     const held::Dict{String,Held}
+    const watched::WatchedRuns
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int
@@ -1089,6 +1117,8 @@ include("Workspace/Tree.jl")
 include("Workspace/Parts.jl")
 include("Workspace/Code.jl")
 include("Workspace/Runs.jl")
+include("Workspace/Recorders.jl")
+include("Workspace/Variables.jl")
 include("Workspace/Previews.jl")
 include("Workspace/Constants.jl")
 include("Workspace/Modules.jl")

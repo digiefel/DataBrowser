@@ -44,7 +44,7 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: subscribe, views, write!
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserCore.Workspace: CODE_CHANGED, behind!, current_view, items, label, revision, run_view, running, saves, shown!, shows!
+using DataBrowserCore.Workspace: CODE_CHANGED, behind!, current_view, draws!, items, label, recorded, revision, run_view, running, saves, shown!, shows!
 using DataBrowserPlots: ItemPlot, MakieView, GraficoView, faithful_code, fitting, item_error, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
@@ -324,6 +324,7 @@ function open!(windows::PlotWindows, id::String, view::String, size::Tuple{Int,I
     ## messages of the clients. The windows make and change their figures one at a time, so a plot
     ## that takes long to make delays the updates of the others. The task draws
     ## again each time it is woken, with the latest values, until the window closes.
+    draws!(workspace, view, 1)
     errormonitor(Threads.@spawn begin
         while true
             wait(window.wake)
@@ -344,6 +345,7 @@ function open!(windows::PlotWindows, id::String, view::String, size::Tuple{Int,I
         clear!(windows, window.figure)
         window.edited === nothing || clear!(windows, first(window.edited))
         window.following === nothing || close(window.following)
+        draws!(workspace, view, -1)
         shows!(workspace, place(window), String[])
     end)
     ## The window makes a new figure when the output of the view changes, and gives new limits to the
@@ -468,7 +470,7 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     ## The first run of the view waits for its items, and wakes the window at its end.
     viewed === nothing && return
     found = try
-        running(() -> @lock(WgpuMakie.FIGURE_LOCK, DataBrowserAPI.output(workspace, viewed)), workspace, view)
+        running(() -> recorded(() -> @lock(WgpuMakie.FIGURE_LOCK, DataBrowserAPI.output(workspace, viewed)), workspace, view), workspace, view)
     catch error
         (@atomic window.closed) && return
         @error "Failed to draw the view '$view' in the plot window '$id'" exception = (error, catch_backtrace())

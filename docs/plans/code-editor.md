@@ -118,34 +118,16 @@ Several values that belong together need a widget of their own too: the two ends
 moves in the plot itself, the breakpoints of a curve, and a small matrix. Besides, a user who does not know which value to
 look for could see the plot for several of them side by side, and click the best one.
 
-### Values from the run itself
+### Loops and functions that run several times
 
-A click on a variable asks for its value, and the next run of the function records it, as a breakpoint that resumes at once. The code view and the plot then
-show two parts of one run, so they always belong together:
+When a loop has several passes, or a run calls a function several times, the code view shows the values of the last pass or call. A widget at the line of the loop, such as a slider over
+its passes, would show those of any other pass from the same run:
 
 ```text
-    function draw(data, metadata, figure)
-        trace = smooth(only(data))        ◀─ the user clicked `trace`: the run records its value here
-        lines!(Axis(figure[1, 1]), trace)
+    for sweep in sweeps            ◀─ pass 3 of 12   ──●─────────
+        peak = maximum(sweep)         0.42
     end
-
-    one run of `draw` ──┬──▶ the figure in the plot window
-                        └──▶ the value of `trace` in the code view
 ```
-
-A function that does more than compute, such as one that sends a command to an instrument, so runs no extra time to show a variable. The request changes the
-compiled function alone. The file and the results that the workspace keeps stay as they are.
-
-When the function runs next follows from the modes of the two views, `continuous` and `single`:
-
-| plot | code view | after a click on a variable |
-| --- | --- | --- |
-| continuous | continuous | the function runs once, and the plot and the value show that run |
-| continuous | single | the value waits for the next run of the plot, or for Run in the code view |
-| single | continuous or single | the value waits for Run in one of the two views, which updates both |
-
-This holds for every function that DataBrowser runs: `read` and `process` of the project, the functions of a plot, and what these call. The user can open the
-file of `process` and click a variable there. `process` runs once for each item, so the code view shows the value for the selected item.
 
 ### Scripts
 
@@ -155,8 +137,7 @@ A code view that shows a file which no view calls could run that file as a scrip
 
 - Should the tolerant in-browser parser adapt tylr's method to Julia or wrap an existing Julia
   grammar, staying responsive on files of thousands of lines?
-- Which pass of a loop, and which of several calls, do the views in the code show? One widget could choose among the passes that the run recorded, and the same
-  widget among the calls of a function that runs several times or calls itself. How many passes does a run keep?
+- Can the widget of a loop also choose among the calls of a function that runs several times or calls itself? How many passes does a run keep?
 - Does a script run as a whole, or in parts?
 - How does the user look at a value that the code changes in place, such as a vector before and after `push!`? A copy
   after each assignment would cost much memory for large data.
