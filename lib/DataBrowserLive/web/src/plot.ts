@@ -181,11 +181,12 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
 function follow(el: HTMLElement, rt: Runtime, address: string, window: string, show: (reply: Messages, opens: boolean) => void, fail: (error: Error) => void, lost: () => void) {
   const size = () => ({ width: el.clientWidth, height: el.clientHeight })
   // The viewer of the figure on screen, the opening of the window in the host and the number of
-  // messages before that figure, and the number of messages that the viewer has got.
+  // messages before that figure, the number of messages that the viewer has got, and the last reply.
   let viewer: Awaited<ReturnType<typeof openViewer>> | undefined
   let opened = -1
   let start = -1
   let received = 0
+  let latest: Messages | undefined
   let ended = false
   const clear = () => {
     viewer?.close()
@@ -193,15 +194,24 @@ function follow(el: HTMLElement, rt: Runtime, address: string, window: string, s
     start = -1
   }
 
-  // Give the viewer the messages that it lacks. A new figure starts again in the viewer, which keeps its
+  // Whether `reply` has the next messages for the viewer.
+  const continues = (reply: Messages) => (reply.opened === opened && reply.start === start ? reply.range[0] <= received : reply.range[0] === reply.start)
+
+  // Give the viewer the messages that it lacks: those of `reply`, which came with the revision, or, if some before them are
+  // missing, those of a read. A new figure starts again in the viewer, which keeps its
   // canvas. A host that opened the window again, as after a restart, sends the whole figure.
-  const read = async () => {
-    const reply = await rt.read(address, { from: received, opened }, window).catch(error => {
-      // The host closes the window before the last read of a figure that ended gets its answer.
-      if (!ended) throw error
-    })
-    if (reply?.kind !== 'messages' || ended) return
+  const read = async (reply?: Reply) => {
+    if (reply?.kind !== 'messages' || !continues(reply))
+      reply = await rt.read(address, { from: received, opened }, window).catch(error => {
+        // The host closes the window before the last read of a figure that ended gets its answer.
+        if (!ended) throw error
+        return undefined
+      })
+    // A read overtakes the answers of the subscription that were on their way, so these are older.
+    if (reply?.kind !== 'messages' || ended || (reply.opened === latest?.opened && reply.revision < latest.revision)) return
+    latest = reply
     const same = reply.opened === opened && reply.start === start
+    if (same) reply.messages.splice(0, received - reply.range[0])
     const opens = reply.messages.length > 0 && !viewer
     show(reply, opens)
     if (reply.state === 'no plot' || reply.state === 'failed') clear()
@@ -223,11 +233,11 @@ function follow(el: HTMLElement, rt: Runtime, address: string, window: string, s
   // Creating a viewer takes a while, so each reply waits for the one before it.
   let last: Promise<unknown> = Promise.resolve()
   const queue = (f: () => unknown) => (last = last.then(f).catch(fail))
-  const stop = rt.subscribe(address, () => queue(read), { id: window, get part() { return size() } })
+  const stop = rt.subscribe(address, (_, reply) => queue(() => read(reply)), { id: window, get part() { return size() } })
   // The viewer tells its figure the size, and the host makes the next figure with it. The next read says whether
   // the host still changes the figure to this size.
   const observer = new ResizeObserver(() => {
-    if (el.clientWidth && el.clientHeight) rt.write(address, size(), window).then(() => queue(read)).catch(fail)
+    if (el.clientWidth && el.clientHeight) rt.write(address, size(), window).then(() => queue(() => read())).catch(fail)
   })
   observer.observe(el)
   return () => {
