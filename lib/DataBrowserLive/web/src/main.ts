@@ -149,20 +149,16 @@ class DBWindow extends HTMLElement {
       buttons.map(([name, drawing]) => `<button data-command="${name}">${drawing}</button>`).join('')
     if (!Object.values(view?.selects ?? {}).some(({ of }) => of === 'items')) title.querySelector('[data-command="select.several"]')?.remove()
     title.querySelector('.kind')!.textContent = view?.kind ?? 'Missing'
-    // Why the view is not up to date: Julia has not answered a read for a second, or something failed.
+    // The error that stopped the view.
     const notice = document.createElement('span')
     notice.className = 'notice'
     title.querySelector('.kind')!.after(notice)
-    // The reads that wait for so long, and the last error by the address that the renderer followed, or '' for the renderer itself.
-    const late = new Set<object>()
+    // The last error by the address that the renderer followed, or '' for the renderer itself.
     const failures = new Map<string, string>()
-    const say = () => {
-      const [failure] = failures.values()
-      notice.textContent = notice.title = failure ?? (late.size ? 'Waiting for Julia' : '')
-      notice.classList.toggle('failed', !!failure)
-    }
     const failed = (address: string, message?: string) => {
-      if (message === undefined ? failures.delete(address) : failures.set(address, message)) say()
+      if (message === undefined) failures.delete(address)
+      else failures.set(address, message)
+      notice.textContent = notice.title = [...failures.values()][0] ?? ''
     }
     this.tabIndex = 0
     this.replaceChildren(title, body)
@@ -194,16 +190,7 @@ class DBWindow extends HTMLElement {
       return stop
     }
     const read: Runtime['read'] = (address, part, window) =>
-      new Promise((resolve, reject) => {
-        const read = {}
-        const timer = setTimeout(() => (late.add(read), say()), 1000)
-        const answered = () => {
-          clearTimeout(timer)
-          if (late.delete(read)) say()
-          return drawn
-        }
-        this.rt.read(address, part, window).then(reply => answered() && resolve(reply), error => answered() && reject(error))
-      })
+      new Promise((resolve, reject) => this.rt.read(address, part, window).then(reply => drawn && resolve(reply), error => drawn && reject(error)))
     // A renderer that fails leaves the other windows alone.
     try {
       const reached = { subscribe, read, write: this.rt.write, request: this.rt.request }

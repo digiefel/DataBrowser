@@ -990,14 +990,11 @@ db-status .status-message {
   white-space: pre-wrap;
 }
 
-/* What a window waits for, or what failed in it. */
+/* The error that stopped the view of a window. */
 db-window > header .notice {
   overflow: hidden;
   margin-right: 8px;
   text-overflow: ellipsis;
-}
-
-db-window > header .notice.failed {
   color: light-dark(#d1343f, #f0616d);
 }
 

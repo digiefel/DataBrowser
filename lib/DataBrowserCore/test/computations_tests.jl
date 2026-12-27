@@ -126,6 +126,14 @@ DataBrowserAPI.read(::ReplayProject, ::ScannedFolder, file::SourceFile) =
 DataBrowserAPI.process(::ReplayProject, value::VectorValueItem{:read}) = VectorValueItem{:processed}(2 .* value.data, value.calibration)
 
 const code_calls = Ref(0)
+
+# A model whose field can hold anything, as a figure or a trained network does.
+mutable struct TestModel
+    gain::Any
+end
+const MODEL = TestModel(2)
+const model_calls = Ref(0)
+predict(x) = (model_calls[] += 1; MODEL.gain * x)
 code_increment(value) = (code_calls[] += 1; value + 1)
 
 # A chain A → B → C: `made_b` takes A and returns B, which `used_b` takes. Each function changes
@@ -234,7 +242,7 @@ DataBrowserAPI.config(::Union{
         ReplayProject, KeptProject, SharingProject, RefusingProject, SlowStoreProject}) =
     ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 
-export ENVIRONMENT, CW, ComputationItem, ComputationProject, DataBrowserAPI, EQUAL_INPUTS, EQUAL_READERS, KEPT_CALLS, KeptProject, MemoryCache, PolicyProject, PolicySource, RETURNED_B, RefusingProject, RefusingStore, ReplayProject, SharingProject, SlowStore, SlowStoreProject, UncachedComputationProject, scan!, VectorValueItem, VectorValueProject, code_calls, code_increment, data, equal_input, equal_reader, failing_fit, id, kept_total, made_a, made_b, metadata, process, used_b
+export model_calls, predict, ENVIRONMENT, CW, ComputationItem, ComputationProject, DataBrowserAPI, EQUAL_INPUTS, EQUAL_READERS, KEPT_CALLS, KeptProject, MemoryCache, PolicyProject, PolicySource, RETURNED_B, RefusingProject, RefusingStore, ReplayProject, SharingProject, SlowStore, SlowStoreProject, UncachedComputationProject, scan!, VectorValueItem, VectorValueProject, code_calls, code_increment, data, equal_input, equal_reader, failing_fit, id, kept_total, made_a, made_b, metadata, process, used_b
 
 end
 
@@ -474,7 +482,7 @@ end
     end
 end
 
-@testitem "first calls and long calls leave the interactive thread to the windows" setup=[ComputationTests] begin
+@testitem "the first call of a function leaves the interactive thread to the windows" setup=[ComputationTests] begin
     using .ComputationTests: ComputationProject, CW
     using DataBrowserCore
 
@@ -485,11 +493,6 @@ end
     try
         @test [evaluate(workspace, Computation(pool, n)) for n in 1:3] == [1, 2, 3]
         @test first(POOLS) == :default
-        empty!(POOLS)
-        ## A call that computes for a tenth of a second.
-        long(value::Int) = (stop = time() + 0.1; while time() < stop; end; pool(value))
-        @test [evaluate(workspace, Computation(long, n)) for n in 1:3] == [1, 2, 3]
-        @test all(==(:default), POOLS)
     finally
         CW.close_workspace!(workspace)
     end
@@ -526,6 +529,24 @@ end
         @test code_calls[] == 1
         @eval ComputationTests code_increment(value) = (code_calls[] += 1; value + 2)
         @test evaluate(workspace, value) == 6
+    finally
+        CW.close_workspace!(workspace)
+    end
+end
+
+@testitem "a computation is computed again when a global model that it reads is defined again" setup=[ComputationTests] begin
+    workspace = CW.open_workspace(ComputationProject())
+    try
+        CW.wait_workspace_idle!(workspace)
+        value = Computation(predict, 5)
+        @test evaluate(workspace, value) == 10
+        @eval ComputationTests another_definition() = 1
+        @test evaluate(workspace, value) == 10
+        @test model_calls[] == 1
+        @eval ComputationTests const MODEL = TestModel(3)
+        @test evaluate(workspace, value) == 15
+        @eval ComputationTests const MODEL = TestModel(4)
+        @test evaluate(workspace, value) == 20
     finally
         CW.close_workspace!(workspace)
     end

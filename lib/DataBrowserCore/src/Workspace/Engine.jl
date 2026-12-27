@@ -31,22 +31,16 @@
 # are current.
 #
 # Every job has a *priority*, a number. A free worker takes the waiting job with the highest one.
-# The output of a view and what the user selects have the highest, `IMMEDIATE`. The items that a window
-# shows or a script asks for have the next one, `INTERACTIVE`. Background work has lower
+# What a window shows or a script asks for has the highest, `INTERACTIVE`. Background work has lower
 # numbers: 2 for the reads of source items, which all other work needs, and 1 for the calls of
 # `process` on the values that the project makes [`eager`](@ref).
 #
-# Each worker also has a lowest priority that it accepts: `IMMEDIATE` for the first worker,
-# `INTERACTIVE` for the second, 1 for the others. The first two run on Julia's interactive thread, with
-# the bookkeeper, where no background call runs, so what the user selects starts at once, whatever
-# background calls run. The first worker leaves the items to the others, so a tree still scrolls while
-# the items selected in it take minutes to compute.
-#
-# However, the interactive thread also answers the windows, and a long call there would freeze all of
-# them. So the second worker runs a call there only if the last call of its kind was short. Any other
-# call goes to the threads for project code (see `do_job!`), and the worker waits for it while the
-# interactive thread goes on. The first call of a function is always such a call, since Julia then
-# compiles the function, which can take seconds.
+# Each worker also has a lowest priority that it accepts: `INTERACTIVE` for the first worker, 1 for
+# the others. The first worker runs on Julia's interactive thread, with the bookkeeper, where no
+# background call runs, so what a person selects starts at once, whatever background calls run.
+# However, Julia compiles a function at its first call, which can take seconds, and the interactive
+# thread also answers the windows. So the first worker makes the first call of each function on the
+# threads for project code (see `do_job!`), and waits for it while the interactive thread goes on.
 #
 # The other workers run background calls on the threads for project code, `WORKERS_PER_THREAD` for
 # each thread. Julia never interrupts a task, so a worker gets a thread only when a call on it waits
@@ -55,10 +49,9 @@
 # waits, the other background work waits too.
 #
 # ```text
-#   worker 1, from IMMEDIATE             ▐ tree ▌        ▐ tree ▌▐ table ▌
-#   worker 2, from INTERACTIVE           ▐ the items that the user selected ▌
-#   worker 3, from 1     ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
-#   worker 4, from 1     ▐ read ▌▐ long process ────────────────────▌
+#   worker 1, from INTERACTIVE           ▐ what a person selected ▌
+#   worker 2, from 1     ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
+#   worker 3, from 1     ▐ read ▌▐ long process ────────────────────▌
 # ```
 #
 # A computation whose input is not current yet requests it with its own priority, and waits for it.
@@ -93,8 +86,8 @@
 # many workers as they keep busy, while the others sleep.
 #
 # ```text
-#   worker 3   ▐ process 1 ───────▌▐ process 3 ───────▌
-#   worker 4     ▐ steals process 2 ───────▌▐ steals process 4 ───────▌
+#   worker 2   ▐ process 1 ───────▌▐ process 3 ───────▌
+#   worker 3     ▐ steals process 2 ───────▌▐ steals process 4 ───────▌
 # ```
 
 # The jobs in the queue of a worker, at most.
@@ -103,11 +96,6 @@ const DEPTH = 32
 const WORKERS_PER_THREAD = 4
 # How long a task that finds no work looks again before it sleeps.
 const SPIN_NS = 50_000
-# The longest call that the interactive thread makes for the items that a window shows: the windows get no
-# answer meanwhile, and a pause of this length is one that nobody sees.
-const SHORT_CALL_NS = 20_000_000
-# How long a call for a window waits for a free thread, in seconds, before the interactive thread makes it.
-const FREE_THREAD_WAIT = 0.1
 # The longest time that the bookkeeper keeps the interactive thread while it has work (see `bookkeep!`).
 const YIELD_NS = 2_000_000
 # The longest that one function given to the bookkeeper runs when it splits a long task into
@@ -248,11 +236,11 @@ end
 """
     start_workers!(workspace)
 
-Start the bookkeeper and the workers of the workspace: one worker that accepts only `IMMEDIATE`
-jobs, one that also accepts `INTERACTIVE` jobs, and `WORKERS_PER_THREAD` background workers for each
-Julia thread that runs project code. The bookkeeper and the first two workers run on the interactive
-thread when Julia has one, where no background call runs, so that a long background job never holds up
-what the user selects or the results of the others.
+Start the bookkeeper and the workers of the workspace: one worker that accepts only `INTERACTIVE`
+jobs, and `WORKERS_PER_THREAD` background workers for each Julia thread that runs project code. The
+bookkeeper and the first worker run on the interactive thread when Julia has one, where no
+background call runs, so that a long background job never holds up what a person selects or the
+results of the others.
 """
 function start_workers!(workspace::Workspace)::Nothing
     interactive = Threads.nthreads(:interactive) > 0
@@ -261,9 +249,9 @@ function start_workers!(workspace::Workspace)::Nothing
     ## Ctrl+C stops the code of the user, and never these tasks (see `Interrupts.jl`).
     DataBrowserCore.pass_interrupts()
     ## A worker that runs looks for jobs in the queues of the others, so the list is complete first.
-    append!(workspace.workers, [new_worker(lowest) for lowest in [IMMEDIATE, INTERACTIVE, fill(0x01, WORKERS_PER_THREAD * Threads.nthreads(:default))...]])
-    for worker in workspace.workers
-        worker.task = Threads.@spawn((worker.lowest >= INTERACTIVE ? pool : :default), Base.disable_sigint(() -> work!(workspace, worker)))
+    append!(workspace.workers, [new_worker(n == 0 ? INTERACTIVE : 0x01) for n in 0:WORKERS_PER_THREAD * Threads.nthreads(:default)])
+    for (n, worker) in enumerate(workspace.workers)
+        worker.task = Threads.@spawn((n == 1 ? pool : :default), Base.disable_sigint(() -> work!(workspace, worker)))
     end
     @atomic workspace.stopping = false
     workspace.failure = nothing
@@ -320,14 +308,12 @@ function work!(workspace::Workspace, worker::Worker)::Nothing
     task_local_storage(:databrowser_worker, (workspace, worker))
     yielded, idle = time_ns(), UInt64(0)
     while true
-        ## The other tasks of the default threads, such as the writer of `catalog.duckdb`, which a tree waits for, and the task that draws a
+        ## The other tasks of the default threads, such as `answer!` and the task that draws a
         ## plot, run between two jobs, every 10 ms at most.
-        ## TODO: when calls that compute for seconds hold all the default threads, these tasks wait for them, and so do the
-        ## windows. A thread that no background call takes would repair this, but such calls would then have one thread less.
         time_ns() - yielded >= 10_000_000 && (yield(); yielded = time_ns())
         ## A first call that a person waits for gets a thread before the next background job.
         first_call = @atomic workspace.first_call
-        first_call === nothing || worker.lowest >= INTERACTIVE || wait(first_call)
+        first_call === nothing || worker.lowest == INTERACTIVE || wait(first_call)
         (@atomic worker.stop) && return nothing
         if isempty(worker.jobs)
             job = steal!(workspace, worker)
@@ -383,13 +369,13 @@ end
     steal!(workspace, worker) -> Job
 
 Take a job that waits in the queue of another worker, the one that waited longest, or `NO_JOB`. When it
-finds one, it wakes another worker that sleeps, which looks for the next. The first two workers,
-which run only what the user asks for, steal nothing; and a worker whose queue of jobs given
+finds one, it wakes another worker that sleeps, which looks for the next. The first worker,
+which runs only what a person asks for, steals nothing; and a worker whose queue of jobs given
 back is half full steals nothing either, until the bookkeeper empties it.
 """
 function steal!(workspace::Workspace, worker::Worker)::Job
     workers = workspace.workers
-    worker.lowest >= INTERACTIVE && return NO_JOB
+    worker.lowest == INTERACTIVE && return NO_JOB
     done = worker.done
     (@atomic :monotonic done.head.value) - (@atomic :acquire done.tail.value) > (done.mask + 1) ÷ 2 && return NO_JOB
     job = NO_JOB
@@ -415,7 +401,7 @@ end
 # Wake one worker that sleeps and may steal.
 function wake_thief!(workspace::Workspace)::Nothing
     for worker in workspace.workers
-        worker.lowest >= INTERACTIVE && continue
+        worker.lowest == INTERACTIVE && continue
         (@atomic :monotonic worker.sleeping) || continue
         wake!(worker)
         return nothing
@@ -431,53 +417,25 @@ run!(workspace::Workspace, worker::Worker)::Int = trypush!(worker.done, do_job!(
 """
     do_job!(workspace, worker, job) -> Done
 
-Run `job` for `worker` with [`run_job!`](@ref). Two kinds of calls would keep the interactive thread
-from answering the windows, so a task of the threads for project code makes them:
-
-- the first call of a function with arguments of these types, or the first since the code changed,
-  since Julia compiles the function then;
-- a call of the project's code whose last call took longer than `SHORT_CALL_NS`.
-
-The worker waits for that task, and the interactive thread answers the windows meanwhile. The
-background workers start no job until the task has started, so it gets the first thread on which a
-background call ends. An output that a window waits for does not wait that long: if no thread took the task
-after `FREE_THREAD_WAIT` seconds, because calls of the project's code hold them all, the worker makes
-the call itself.
-
-TODO: a call that takes long after a short one of its kind, as for a much larger file, still freezes
-the windows once.
+Run `job` for `worker` with [`run_job!`](@ref). When the interactive thread would call a function
+for the first time with arguments of these types, or for the first time since the code changed, a task
+of the threads for project code makes the call, since Julia compiles the function then. The worker waits for
+that task, and the interactive thread answers the windows meanwhile. The background workers start no
+job until the task has started, so it gets the first thread on which a background call ends.
 """
 function do_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     Threads.threadpool() === :interactive || return run_job!(workspace, worker, job)
     call = (@atomic(workspace.code_changes), call_types(job.kind == REMAKE ? job.f.job : job))
-    if call in worker.called
-        done, taken = timed_job!(workspace, worker, job)
-    else
-        ## `claimed` is true once the task or the worker makes the call.
-        started, claimed = Base.Event(), Threads.Atomic{Bool}(false)
-        function begins()
-            Threads.atomic_xchg!(claimed, true) && return false
-            @atomic workspace.first_call = nothing
-            notify(started)
-            return true
-        end
-        @atomic workspace.first_call = started
-        task = Threads.@spawn :default if begins()
-            task_local_storage(:databrowser_worker, (workspace, worker))
-            timed_job!(workspace, worker, job)
-        end
-        worker.lowest == IMMEDIATE && timedwait(() -> claimed[], FREE_THREAD_WAIT; pollint=0.005)
-        done, taken = (worker.lowest == IMMEDIATE && begins() ? timed_job!(workspace, worker, job) : fetch(task))::Tuple{Done,UInt64}
-    end
-    ## An output stays on the interactive thread however long it takes: on the others, it would wait
-    ## for the calls of the project's code.
-    worker.lowest == IMMEDIATE || taken <= SHORT_CALL_NS ? push!(worker.called, call) : delete!(worker.called, call)
-    return done
-end
-# The end of `job`, and the nanoseconds that it took.
-function timed_job!(workspace::Workspace, worker::Worker, job::Job)::Tuple{Done,UInt64}
-    started = time_ns()
-    return run_job!(workspace, worker, job), time_ns() - started
+    call in worker.called && return run_job!(workspace, worker, job)
+    push!(worker.called, call)
+    started = Base.Event()
+    @atomic workspace.first_call = started
+    return fetch(Threads.@spawn :default begin
+        @atomic workspace.first_call = nothing
+        notify(started)
+        task_local_storage(:databrowser_worker, (workspace, worker))
+        run_job!(workspace, worker, job)
+    end)::Done
 end
 
 # What Julia compiles the function of `job` for: the function, the types of its arguments, and the
@@ -771,7 +729,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
             ## while the ones before them do not, and the others steal the jobs that wait.
             drained = isempty(worker.jobs)
             while worker.out < DEPTH
-                job = next_job!(workspace, reports, waits ? max(INTERACTIVE, worker.lowest) : worker.lowest)
+                job = next_job!(workspace, reports, waits ? INTERACTIVE : worker.lowest)
                 job === NO_JOB && break
                 ## The slot that the job takes waits before the worker can see the job.
                 ring = worker.jobs
@@ -844,7 +802,7 @@ function next_job!(workspace::Workspace, reports::Vector{Any}, lowest::UInt8)::J
     end
 end
 
-# When an `INTERACTIVE` or `IMMEDIATE` job came, take back all jobs of lower priority that wait, so that none runs
+# When an `INTERACTIVE` job came, take back all jobs of lower priority that wait, so that none runs
 # before it. A worker skips a job taken back.
 function revoke!(workspace::Workspace)::Bool
     workspace.catalog.queue.rush || return false
@@ -1181,7 +1139,7 @@ end
 Want the computation `c` with `priority`, as background work wants it, or with 0 no longer, or
 request it, as a window or a script does. A want lasts; a request ends when the computation is
 current or failed. The
-computation runs at the highest of the two, and so do the inputs that it waits for, at `INTERACTIVE` at most. A request of a
+computation runs at the highest of the two, and so do the inputs that it waits for. A request of a
 group process also requests its members (see [`ask_members!`](@ref)), and it runs once they are
 all computed; a want runs it with the member versions that are current or run anyway.
 """
@@ -1214,16 +1172,15 @@ will_run(catalog::Catalog, c::ComputationKey)::Bool =
 runnable(catalog::Catalog, c::ComputationKey)::Bool =
     catalog.state[c] in (MISSING, STALE) && catalog.waiting[c] == 0 && !catalog.running[c]
 
-# Give `c` the priority of its want and request, and the inputs that it waits for the same priority, or
-# `INTERACTIVE` if it is higher: a call of the project's code must not hold up the first worker.
-# A computation that waits for nothing is decided (see `decide!`).
+# Give `c` the priority of its want and request, and the inputs that it waits for the same priority:
+# a computation that waits for nothing is decided (see `decide!`).
 function demand!(catalog::Catalog, c::ComputationKey)::Nothing
     demanded = push!(catalog.demanded, c)
     while !isempty(demanded)
         c = pop!(demanded)
         p = refresh_priority!(catalog, c)
         ## Its job may wait at a worker, behind others.
-        p >= INTERACTIVE && catalog.running[c] && (catalog.queue.rush = true)
+        p == INTERACTIVE && catalog.running[c] && (catalog.queue.rush = true)
         catalog.kind[c] == GROUP && catalog.request[c] > 0 && push!(catalog.asks, c)
         if catalog.waiting[c] == 0
             push!(catalog.ready, c)
@@ -1231,9 +1188,8 @@ function demand!(catalog::Catalog, c::ComputationKey)::Nothing
         end
         for e in input_edges(catalog, c)
             input = catalog.edge_input[e]
-            asked = min(p, INTERACTIVE)
-            (catalog.pending[e] && !catalog.weak[e] && catalog.priority[input] < asked) || continue
-            catalog.request[input] = max(catalog.request[input], asked)
+            (catalog.pending[e] && !catalog.weak[e] && catalog.priority[input] < p) || continue
+            catalog.request[input] = max(catalog.request[input], p)
             push!(demanded, input)
         end
     end
