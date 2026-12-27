@@ -31,7 +31,7 @@ redo!(fig) = step_to!(fig, "next_step")
     run_edit(fig, "add_layer"; plottype_expr = "Lines")
     run_edit(fig, "move_layer"; layer_id = 2, delta = -1)
     @test occursin(r"visual\(Lines\)\n.*visual\(Scatter", repr(source[]))
-    run_edit(fig, "set_coord"; key = "xscale", expr = "log10")
+    run_edit(fig, "set_axes"; key = "xscale", expr = "log10")
     @test only(axes_of(fig)).xscale[] === log10
 
     before = source[]
@@ -414,4 +414,57 @@ end
         @test undo!(fig)
         @test occursin("markersize = 9", repr(shown[]))
     end
+end
+
+@testset "An edit that fails leaves the figure as it was" begin
+    fig = Figure(@plot data((; x = [1.0, 10, 100], y = 1:3, c = ["a", "b", "a"])) * mapping(:x, :y; col = :c) begin
+        visual(Scatter)
+        Axes(x = (; scale = log10))
+    end)
+    @test length(axes_of(fig)) == 2
+    ## Makie draws `ABLines` only on linear axes.
+    @test run_edit(fig, "add_layer"; plottype_expr = "ABLines") isa String
+    @test length(axes_of(fig)) == 2
+    @test run_edit(fig, "add_layer"; plottype_expr = "Lines") === nothing
+    @test length(axes_of(fig)) == 2
+end
+
+@testset "The theme sets the gaps between the panels" begin
+    box(axis) = axis.layoutobservables.computedbbox[]
+    function gap(theme)
+        plot = data((; x = 1:3, y = 1:3, c = ["a", "b", "a"])) * mapping(:x, :y; col = :c) * visual(Scatter)
+        left, right = axes_of(Figure(plot * theme))
+        return minimum(box(right))[1] - maximum(box(left))[1]
+    end
+    @test gap(Theme(colgap = 60)) ≈ gap(Theme(colgap = 20)) + 40 atol = 1
+end
+
+@testset "A formula typed for an argument draws, prints and gives way" begin
+    rows = (length = [8.0, 0.5, 20.0, 0.2, 0.3], threshold = [5.0, 1.0, 7.0, 2.0, 3.0])
+    fig = Figure(@plot data(rows) * mapping(:length, :threshold) begin
+        visual(Scatter)
+        visual(Lines)
+    end)
+    line() = only(p for p in only(axes_of(fig)).scene.plots if p isa Lines)
+    set(role, value_expr) = run_edit(fig, "set_mapping"; layer_id = 2, role, value_expr)
+    @test set("x", "binned(:length, [0, 1, 10, 30])") === nothing
+    @test set("y", "mean(:threshold)") === nothing
+    @test line()[1][] == [Point2(0.5, 2.0), Point2(5.5, 5.0), Point2(20.0, 7.0)]
+    code = repr(Grafico.graphic(fig)[])
+    shown = shown_state(fig)["layers"][2]
+    @test [entry["value_expr"] for entry in shown["mapping"]] == ["binned(:length, [0, 1, 10, 30])", "mean(:threshold)"]
+    @test isempty(shown["computations"]) && isempty(shown["missing_arguments"])
+    @test occursin("y = mean(:threshold)", code) && !occursin("apply", code)
+    again = Figure(Grafico.evaluate_code(replace(code, "data(rows)" => "data($rows)")))
+    @test only(p for p in only(axes_of(again)).scene.plots if p isa Lines)[1][] == line()[1][]
+    @test set("y", "maximum(:threshold)") === nothing
+    @test last.(line()[1][]) == [3.0, 5.0, 7.0]
+    @test set("y", ":threshold") === nothing
+    @test !occursin("apply", repr(Grafico.graphic(fig)[]))
+end
+
+@testset "A layer added as Smooth keeps its name" begin
+    fig = Figure(@plot data((x = 1:9.0, y = 1:9.0)) * mapping(:x, :y) * visual(Scatter))
+    @test run_edit(fig, "add_layer"; plottype_expr = "Smooth") === nothing
+    @test shown_state(fig)["layers"][2]["plottype_expr"] == "Smooth"
 end

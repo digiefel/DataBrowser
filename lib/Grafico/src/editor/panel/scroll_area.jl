@@ -3,9 +3,9 @@
 #
 #     contents, 2048 points high           window, 760 points high
 #     ┌──────────────────┐ y = 2048
-#     │ first card       │
+#     │ first layer      │
 #     │                  │ y = 1948 ────▶ ┌──────────────────┐ y = 760
-#     │ second card      │                │ second card      │
+#     │ second layer     │                │ second layer     │
 #     │                  │                │                  │
 #     │                  │ y = 1188 ────▶ └──────────────────┘ y = 0
 #     │ (empty)          │
@@ -14,8 +14,11 @@
 # In every backend, a scroll moves the viewport of this scene, and with it those of all the scenes inside.
 # A window that `moves_scenes` leaves the viewports as they are and reads `scroll_offset`, how far to move
 # the scene to the right and up. For a panel of 90 scenes, this takes 0.03 ms instead of 4 ms.
+# In a browser, such a window also scrolls the contents under a finger at once, before Julia does. For this, it calls
+# `scroll_limits`: see `scroll_limits(area)`.
 struct ScrollCamera <: Makie.AbstractCamera
     scroll_offset::Observable{Vec2f}
+    scroll_limits::Any
 end
 Makie.get_space(::ScrollCamera) = :pixel
 
@@ -36,8 +39,8 @@ Makie.get_space(::ScrollCamera) = :pixel
 #                                      │ Coasting  │─────────────────────────────┘
 #                                      └───────────┘ slows down until it rests
 #
-# macOS sends the movement after the fingers lift as more scroll events. Elsewhere, `Coasting` computes
-# it. The times are in seconds, the speeds in points per second, and both are positive toward the end
+# macOS sends the movement after the fingers leave the touchpad as more scroll events. Elsewhere, and
+# after a finger leaves a touchscreen, `Coasting` computes it. The times are in seconds, the speeds in points per second, and both are positive toward the end
 # of the contents.
 abstract type Motion end
 
@@ -110,6 +113,8 @@ mutable struct ScrollArea
     animated::Bool
     # Whether the system sends the movement after the fingers lift.
     system_coasts::Bool
+    # The places among the contents where a control takes the drag of a finger, such as a handle.
+    drags::Any
 end
 
 function ScrollArea(parent::Scene; step = 30)
@@ -121,10 +126,10 @@ function ScrollArea(parent::Scene; step = 30)
     ## inside the one that moves.
     moved = Scene(parent; events, viewport = Observable(parent.viewport[]; ignore_equal_values = true), camera = Makie.campixel!)
     offset = Observable(Vec2f(0); ignore_equal_values = true)
-    camera = ScrollCamera(offset)
+    camera = ScrollCamera(offset, () -> scroll_limits(area))
     Makie.cameracontrols!(moved, camera)
     scene = Scene(moved; camera = Makie.campixel!)
-    area = ScrollArea(parent, moved, scene, camera, step, 0, 0, true, Resting(false), 0, 0, false, Sys.isapple())
+    area = ScrollArea(parent, moved, scene, camera, step, 0, 0, true, Resting(false), 0, 0, false, Sys.isapple(), () -> Rect2f[])
     ## Outside the area, the contents see the pointer just beside them, unless the user drags it there.
     function follow()
         position, window = Vec2(from.mouseposition[]), parent.viewport[]
@@ -144,8 +149,45 @@ function ScrollArea(parent::Scene; step = 30)
         animate!(area)
         return Consume(true)
     end
+    drag_to_scroll!(area, from)
     place!(area)
     return area
+end
+
+# A finger on a touchscreen comes as a drag of the left mouse button. It scrolls the contents, unless a
+# control under it takes the drag: with priority -1, the area gets only what no control has used.
+function drag_to_scroll!(area, from)
+    height() = from.mouseposition[][2]
+    pressed = Ref{Union{Nothing, Float64}}(nothing)
+    last_height = Ref(0.0)
+    ## A control may use the event in which the button goes up, so this comes before all of them.
+    on(area.scene, from.mousebutton; priority = 100) do _
+        if pressed[] !== nothing && area.motion isa Following
+            follow!(area, 0.0, time())
+            lift!(area, area.motion, time(); system_coasts = false)
+            animate!(area)
+        end
+        pressed[] = nothing
+        return Consume(false)
+    end
+    on(area.scene, from.mousebutton; priority = -1) do button
+        starts = button.button == Mouse.left && button.action == Mouse.press && area.visible
+        starts && Vec2(from.mouseposition[]) in area.parent.viewport[] || return Consume(false)
+        pressed[] = last_height[] = height()
+        area.motion isa Union{Gliding, Coasting} && (area.motion = Resting(false))
+        return Consume(false)
+    end
+    on(area.scene, from.mouseposition; priority = -1) do _
+        pressed[] === nothing && return Consume(false)
+        if !(area.motion isa Following)
+            abs(height() - pressed[]) < DRAG_START && return Consume(false)
+            grab!(area, time())
+        end
+        points, last_height[] = last_height[] - height(), height()
+        follow!(area, points, time())
+        return Consume(true)
+    end
+    return
 end
 
 """
@@ -163,6 +205,15 @@ visible_area(area::ScrollArea) = (window = area.parent.viewport[]; Rect2f(minimu
 
 # How far the user can scroll down, in points.
 scroll_length(area) = Float64(max(area.height - widths(area.parent.viewport[])[2], 0))
+
+# What a window needs to scroll the contents by itself: how far they can still move up and down, how long they coast, and the
+# places in the window where a control takes a drag.
+function scroll_limits(area::ScrollArea)
+    area.visible || return nothing
+    up = clamp(scroll_length(area) - area.scrolled, 0, scroll_length(area))
+    to_window = Vec2f(minimum(area.moved.viewport[])) + area.camera.scroll_offset[]
+    return (; up, down = max(area.scrolled, 0), coast_time = COAST_TIME, drags = [place + to_window for place in area.drags()])
+end
 
 # The scene of the contents grows in steps of this many points in both directions. When it grows, Makie
 # computes all the contents again, so most changes of the window or of the contents must
@@ -303,11 +354,11 @@ end
 pull!(area, ::Coasting, points, now) = coast!(area, area.scrolled - points, now)
 
 # The fingers leave the touchpad, or the movement that macOS sends ends.
-lift!(area, motion, now) = nothing
-lift!(area, ::Coasting, now) = (area.motion = Resting(false); area.speed = 0; nothing)
-function lift!(area, ::Following, now)
+lift!(area, motion, now; system_coasts = area.system_coasts) = nothing
+lift!(area, ::Coasting, now; system_coasts = area.system_coasts) = (area.motion = Resting(false); area.speed = 0; nothing)
+function lift!(area, ::Following, now; system_coasts = area.system_coasts)
     stop = clamp(area.scrolled, 0, scroll_length(area))
-    coasts = !area.system_coasts && abs(area.speed) > COAST_SPEED
+    coasts = !system_coasts && abs(area.speed) > COAST_SPEED
     area.motion = area.scrolled != stop ? Spring(stop, area.scrolled - stop, 0, now) :
         coasts ? Coasting(false) : Resting(false)
     return

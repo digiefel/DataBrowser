@@ -168,7 +168,7 @@ spec(plot::Union{Layer,Layers}, args...; options...) = spec(Graphic(plot), args.
 function spec(plot::Graphic, args...; options...)
     is_grid(plot) && return spec_of_grid(plot, args...; options...)
     if takes_input(plot)
-        isempty(args) && throw(ArgumentError("The plot reads paths of its input, such as `:data.V`; draw it with `Figure(plot, input)`"))
+        isempty(args) && throw(ArgumentError("The plot got no input"))
         ## The latest world: code that the browser runs defines the plot after the caller started.
         return spec(Base.invokelatest(resolve, plot, first(args)), Base.tail(args)...; options...)
     end
@@ -258,7 +258,7 @@ function panels_spec(plot::Graphic; axis=(;), legend=(;), colorbar=(;), facet=(;
     rows_down, cols_right = shift
     any(!=(0), shift) && (cells = [(moved(p[1], rows_down), moved(p[2], cols_right), p[3:end]...) => s for (p, s) in cells])
     grid = S.GridLayout(cells; placed.xaxislinks, placed.yaxislinks)::Makie.GridLayoutSpec
-    grid = sized_layout(grid, placed, shift, plot.layout === nothing ? Dict{Symbol,Any}() : Dict{Symbol,Any}(pairs(plot.layout.settings)))
+    grid = sized_layout(grid, placed, shift, Dict{Symbol,Any}(pairs(grid_settings(plot, (;)))))
     return with_colorbars(grid, ae, colorbar)
 end
 
@@ -948,7 +948,8 @@ const _GRAFICO_THEME_DROPS = Dict(:Legend => (:show, :position, :merge), :Colorb
 _theme_block(::Nothing, ::Symbol) = (;)
 _theme_block(theme::PlotTheme, block::Symbol) = (val = get(theme.settings, block, nothing); val isa NamedTuple ? val : (;))
 _theme_legend_settings(theme) = _theme_block(theme, :Legend)
-_theme_colorbar_settings(theme) = _theme_block(theme, :Colorbar)
+# `theme_black` of Makie 0.24 sets `spinecolor`, which `Colorbar` does not have.
+_theme_colorbar_settings(theme) = Base.structdiff(_theme_block(theme, :Colorbar), (; spinecolor = nothing))
 
 function _strip_grafico_theme_keys(settings::NamedTuple)
     out = Pair{Symbol,Any}[]
@@ -1226,7 +1227,10 @@ function makie_theme(theme::PlotTheme)::Makie.Theme
     base = theme.base === nothing ? Makie.current_default_theme() :
         theme.base === :default ? Makie.Theme() : getproperty(Makie, Symbol(:theme_, theme.base))()
     cleaned = _strip_grafico_theme_keys(theme.settings)
-    return merge(Makie.Theme(; pairs(cleaned)...), base)
+    merged = merge(Makie.Theme(; pairs(cleaned)...), base)
+    ## The SpecApi of Makie fails if a theme has a setting that `Colorbar` lacks.
+    haskey(merged, :Colorbar) && delete!(merged[:Colorbar], :spinecolor)
+    return merged
 end
 
 _tget(attrs, key, default) = haskey(attrs, key) ? attrs[key][] : default
@@ -1359,6 +1363,7 @@ inherit(::Layer, ::Union{Nothing,Bool}) = nothing
 function inherit(header::Layer, line::Layer)
     line.data === nothing || return line
     fixes_all(line) && return line
+    line = scaled_from_header(header, line)
     own = isempty(line.positional)
     dropped_pos = Set{Symbol}()
     set_named = NamedArguments()
@@ -1431,6 +1436,9 @@ evaluate_analysis(analysis, columns, _) = analysis(columns)
 # Other layers stay as they are.
 resolve(::Union{Nothing,Bool}, _, _, _=nothing) = nothing
 function resolve(layer::Layer, items, axes, points=nothing)::Union{Layer,Layers,Result}
+    given, layer = layer, with_scaled(layer, axes)
+    ## Code that computes the points again would not have the columns of `scaled`.
+    layer === given || (points = nothing)
     layer, items, points = formulas_first(layer, items, axes, points)
     shown = lined_up(layer, axes)
     analyses = filter(step -> step isa Apply, layer.steps)
@@ -1466,8 +1474,8 @@ function _resolve(names, layer::Layer, items, axes, points, others=Pair{Symbol,A
     ## The layers of a shape with units have nothing to compute.
     layer isa Layers && return on_axes(names, layer)
     computes(first(found)) ||
-        error("An apply takes the rows of its line before any visual, as in `apply(:x => mean) * visual(VLines)`")
-    layer.data isa Columns || error("An apply needs rows: data and a mapping, such as data(rows) * mapping(:x, :y)")
+        error("`apply` comes after `visual`")
+    layer.data isa Columns || error("`apply` got no data")
     named = Pair{Symbol,Any}[collect(layer.named); others]
     step = on_axes(names, first(found))
     settings = (; x=computing_settings(names[1], axes), y=computing_settings(names[2], axes), z=axes(:z),

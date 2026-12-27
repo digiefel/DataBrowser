@@ -59,7 +59,10 @@ logarithmic axis. The name is that of the role: `:x`, `:y2` or `:color`, whichev
   axis, and converts the result back: on a `log10` axis, this is the geometric mean. `scaled(:color)` does the
   same with the `scale` of `Scales(color = ...)`. Without `scaled`, `apply(:height => mean)` averages the
   column `height`.
-- In [`mapping`](@ref), `color = scaled(:y)` with `visual(Hist)` colors each bar by its count, and
+- In [`mapping`](@ref), it stands wherever a column can. `color = scaled(:x)` colors by `log10(x)`, and `x = binned(scaled(:x), 5)`
+  makes five bins that look equally wide. A result that goes back to the role itself, like this one, returns to the units of
+  the data. In a line of a `@plot` block that replaces `x`, `scaled(:x)` is the `x` of the header.
+- With `visual(Hist)`, `color = scaled(:y)` colors each bar by its count, and
   `scaled(:x)` by its bin. If the bars lie along x, as with `mapping(y = :height)`, the count is on x: then
   `scaled(:x)` is the count and `scaled(:y)` the bin.
 - In [`Axes`](@ref), `link = (scaled(:x), scaled(:x2))` puts the two values of a row at the same place,
@@ -141,10 +144,122 @@ category(value, raw) = !(value isa Pair) ? raw : first(value) isa Union{Pair,Bin
     last(value) isa Function ? last(value)(raw) :
     last(value) isa Pair && first(last(value)) isa Function ? first(last(value))(raw) : raw
 
+# `value` with the edges of its bins, where `binned(:diameter, 5)` gives only their number, for the rows of `column`.
+with_edges(value, column) = value
+with_edges(value::Pair, column) = with_edges(first(value), column) => last(value)
+with_edges(value::Binned{<:Any,<:Integer}, column) =
+    Binned(value.selector, bin_edges(value.edges, map(raw -> category(value.selector, raw), column)), value.by, value.rev)
+
+# ── `scaled` in a mapping ──
+#
+# `scaled(:x)` is the values of `x` after the function of its scale, and stands wherever a column can: `color = scaled(:x)`,
+# `x = binned(scaled(:x), 5)`, `markersize = scaled(:y) => abs`. `with_scaled` computes all of them before anything else reads
+# the layer, and puts each in a column of its own:
+#
+#     x = :length on a log10 axis      length   8.0    0.15    20.0
+#     color = scaled(:x)         ──▶   color    0.9   -0.82     1.3     a new column of the table
+#
+# What goes back to the role that it reads, as in `x = binned(scaled(:x), 5)`, returns to the units of the data. So do the ends of
+# bins, which other roles then show, such as 0.15–0.83 in a legend.
+
+# `scaled(channel)` in a line of a plot that replaces `channel`: `value` is what the header maps to it.
+struct ScaledHeader
+    channel::Symbol
+    value::Any
+end
+Base.show(io::IO, s::ScaledHeader) = show(io, Scaled(s.channel))
+path_mapped(f, s::ScaledHeader) = ScaledHeader(s.channel, path_mapped(f, s.value))
+
+# What `value` reads with `scaled`, or `nothing`.
+scaled_in(value) = nothing
+scaled_in(value::Union{Scaled,ScaledHeader}) = value
+scaled_in(value::Pair) = scaled_in(first(value))
+scaled_in(value::Binned) = scaled_in(value.selector)
+
+# `value` with `new` in place of what it reads with `scaled`.
+with_source(::Union{Scaled,ScaledHeader}, new) = new
+with_source(value::Pair, new) = with_source(first(value), new) => last(value)
+with_source(value::Binned, new) = Binned(with_source(value.selector, new), value.edges, value.by, value.rev)
+
+# The layer with each value of its mapping replaced by `f(role, value)`.
+function map_roles(f, layer::Layer)::Layer
+    positional = Any[f(get((:x, :y, :z), i, nothing), value) for (i, value) in enumerate(layer.positional)]
+    named = NamedArguments(role => f(role, value) for (role, value) in pairs(layer.named))
+    return Layer(layer.steps, layer.data, positional, named, layer.inherited)
+end
+
+# The `line` of a plot, where `scaled(:x)` as a value of `x` is the `x` of the header.
+scaled_from_header(header::Layer, line::Layer)::Layer = map_roles(line) do role, value
+    source = scaled_in(value)
+    source isa Scaled && source.channel === role || return value
+    mapped = axis_value(header, role)
+    return mapped === nothing ? value : with_source(value, ScaledHeader(role, mapped))
+end
+
+# The title of `value` that the user gives after `=>`, or `nothing`.
+given_title(value) = nothing
+given_title(value::Pair) = last(value) isa Union{AbstractString,Makie.RichText} ? last(value) : last(value) isa Pair ? last(last(value)) : nothing
+
+function with_scaled(layer::Layer, axes)::Layer
+    reads(value) = scaled_in(value) !== nothing && !(value isa Scaled && draws_bars(layer))
+    any(reads, layer.positional) || any(reads, values(layer.named)) || return layer
+    layer.data isa Columns || error("`scaled` got no data")
+    table = copy(table_of(layer.data.columns))
+    new = map_roles(layer) do role, value
+        reads(value) || return value
+        name = Symbol("scaled for ", role)
+        table[name], shown = scaled_column(layer, axes, table, role, value)
+        shown = something(given_title(value), shown)
+        return value isa Binned || value isa Pair && first(value) isa Binned ? binned_again(value, name => shown) : name => shown
+    end
+    return Accessors.@set new.data = Columns(table, layer.data.code, layer.data.form)
+end
+binned_again(value::Pair, source) = binned_again(first(value), source)
+binned_again(value::Binned, source) = Binned(source, nothing, value.by, value.rev)
+
+# The values of a role that reads another one with `scaled`, one for each row of `table`, and their title.
+function scaled_column(layer::Layer, axes, table::Table, role, value)
+    source = scaled_in(value)
+    channel = source.channel
+    mapped = source isa ScaledHeader ? source.value : channel === role ? nothing : axis_value(layer, channel)
+    if mapped === nothing
+        channel === role || not_mapped(channel)
+        error("`$role = $value` refers to itself")
+    end
+    mapped isa Binned && (mapped = mapped.selector)
+    scaled_in(mapped) === nothing || error("`$value` refers to $channel, which uses `scaled` itself")
+    settings = computing_settings(channel, axes)
+    scale = _unobserve(get(settings, :scale, identity))
+    back(v) = ismissing(v) ? v : get(() -> unscaled(scale), settings, :inverse)(v)
+    raw = row_values(mapped, table)
+    after(v) = (s = scale_value(scale, v); s isa Real && !isfinite(s) ? NaN : s)
+    label = title(mapped)
+    bins = value isa Pair && first(value) isa Binned ? first(value) : value
+    selector = bins isa Binned ? bins.selector : value
+    is_changed = selector isa Pair && !(last(selector) isa AbstractString)
+    found = [category(with_source(selector, :value), after(v)) for v in raw]
+    if !(bins isa Binned)
+        returns = channel === role
+        is_named = scale isa Function && scale !== identity && !startswith(string(nameof(scale)), '#')
+        return identity.(returns ? back.(found) : found), returns || !is_named ? label : "$(nameof(scale))($label)"
+    end
+    in_data = channel === role || !is_changed
+    place(v) = in_data ? back(v) : v
+    edges = bins.edges isa Integer ? bin_edges(bins.edges, found) : bins.edges
+    binning = Binning(edges)
+    values = map(eachindex(found)) do i
+        ## A value that is a bin of its own keeps its digits.
+        edges === nothing && return is_changed ? binning(place(found[i])) : binning(raw[i])
+        bin = binning(found[i])
+        return ismissing(bin) ? bin : Bin(place(bin.value), minmax(place(bin.low), place(bin.high))...)
+    end
+    return identity.(values), label
+end
+
 # The roles of `named` and the positions that divide the rows of `columns` into groups: `group`,
 # binned ones, such as `x = binned(:diameter, 0:5:50)`, and the roles of categories, such as
 # `wrap = :site`. A role of numbers, such as a continuous color, does not divide the rows.
-grouping(named::Vector, columns, positional::Vector = Any[]) = Pair{Symbol,Any}[Pair{Symbol,Any}(role, value)
+grouping(named::Vector, columns, positional::Vector = Any[]) = Pair{Symbol,Any}[Pair{Symbol,Any}(role, with_edges(value, columns[column(value)]))
     for (role, value) in [named; [Pair{Symbol,Any}(Symbol(:position, i), v) for (i, v) in enumerate(positional) if isbinned(v)]]
     if column(value) isa Symbol && haskey(columns, column(value)) &&
        (role === :group || isbinned(value) || !all(v -> v isa Number || ismissing(v), columns[column(value)]))]
@@ -255,10 +370,91 @@ column varies within the group. Inside [`@plot`](@ref), un-dotted column calls s
 """
 apply(computations...; rows::Bool = false) = Apply(collect(Any, computations), rows)
 
-Base.show(io::IO, a::Apply) = (print(io, "apply("); join(io, (sprint(code_of_computation, c) for c in a.computations), ", "); print(io, ")"))
+Base.show(io::IO, a::Apply) = (print(io, "apply("); join(io, (sprint(code_of_computation, c) for c in a.computations), ", "); print(io, a.rows ? "; rows = true)" : ")"))
 code_of_computation(io, c::Pair) = (code_of_computation(io, first(c)); print(io, " => "); code_of_computation(io, last(c)))
 code_of_computation(io, c::Function) = code(io, c)
 code_of_computation(io, c) = show(io, c)
+
+# ── The formulas of a mapping, such as `mean(:air)` ──
+#
+# `@plot` makes two parts of `mapping(y = mean(:air))`: a step that computes a column with the name of the formula,
+# `apply(:air => mean => Symbol("mean(air)"); rows = true)`, and a mapping that reads this column. The functions below find
+# the formula again, to print it and to edit it.
+
+# The first step of `layer` if it computes the formulas of the mapping, or else `nothing`.
+function formula_step(layer)
+    step = layer isa Layer && !isempty(layer.steps) ? first(layer.steps) : nothing
+    return step isa Apply && step.rows ? step : nothing
+end
+
+# The formula of a computation, such as the expression `mean(:air)` for `:air => mean => Symbol("mean(air)")`, or `nothing` if the
+# column does not have the name of the formula.
+function formula(computation)
+    source, f, name = parts(computation)
+    columns = source isa Symbol ? [source] : source isa AbstractVector ? source : return nothing
+    arguments = QuoteNode.(columns)
+    if f isa Coded
+        Meta.isexpr(f.code, :->) || return nothing
+        given = Meta.isexpr(f.code.args[1], :tuple) ? f.code.args[1].args : [f.code.args[1]]
+        length(given) == length(arguments) || return nothing
+        replaced(e) = e isa Expr ? Expr(e.head, map(replaced, e.args)...) : e in given ? arguments[findfirst(==(e), given)] : e
+        found = replaced(f.code.args[2])
+    else
+        startswith(string(nameof(f)), '#') && return nothing
+        found = Expr(:call, nameof(f), arguments...)
+    end
+    return Symbol(formula_title(found)) === name ? found : nothing
+end
+
+# The columns that a value of `mapping` reads.
+mapped_columns(value) = value isa Pair ? mapped_columns(first(value)) : value isa Binned ? mapped_columns(value.selector) :
+    value isa AbstractVector ? reduce(vcat, map(mapped_columns, value); init = Symbol[]) :
+    value isa Path && length(value.names) == 1 ? value.names : value isa Symbol ? [value] : Symbol[]
+mapped_columns(layer::Layer) = mapped_columns(Any[layer.positional; collect(values(layer.named))])
+
+# The formula of each row, such as `log10.(:air)`, that `@plot` made a pair `:air => log10 => "log10(air)"`, or `nothing`.
+row_formula(value) = nothing
+function row_formula(value::Pair)
+    source, rest = value
+    rest isa Pair && first(rest) isa Function && last(rest) isa AbstractString || return nothing
+    names = source isa AbstractVector ? mapped_columns(source) : mapped_columns(Any[source])
+    length(names) == (source isa AbstractVector ? length(source) : 1) || return nothing
+    found = formula((source isa AbstractVector ? names : only(names)) => first(rest) => Symbol(last(rest)))
+    return found === nothing ? nothing : dotted(found)
+end
+with_row_formulas(value) = (found = row_formula(value); found === nothing ? value : Written(found))
+with_row_formulas(values::AbstractVector) = map(with_row_formulas, values)
+# The formula with a dot in each of its calls, as in `:count ./ :total`.
+dotted(e) = !Meta.isexpr(e, :call) ? e : (f = e.args[1]; arguments = map(dotted, e.args[2:end]);
+    f isa Symbol && Base.isoperator(f) ? Expr(:call, Symbol(".", f), arguments...) : Expr(:., f, Expr(:tuple, arguments...)))
+
+# The layer as its code shows it: with the formulas in its mapping, and without the step that computes them.
+function with_formulas(layer::Layer)::Layer
+    layer = map_roles((_, value) -> with_row_formulas(value), layer)
+    step = formula_step(layer)
+    step === nothing && return layer
+    formulas = Dict(last(parts(c)) => formula(c) for c in step.computations)
+    (any(isnothing, values(formulas)) || !issubset(keys(formulas), mapped_columns(layer))) && return layer
+    shown(value) = value isa Pair ? shown(first(value)) => last(value) : value isa AbstractVector ? map(shown, value) :
+        (found = mapped_columns(value); value isa Union{Path,Symbol} && haskey(formulas, only(found)) ? Written(formulas[only(found)]) : value)
+    return Layer(layer.steps[2:end], layer.data, Any[shown(v) for v in layer.positional],
+        NamedArguments(role => shown(v) for (role, v) in layer.named), layer.inherited)
+end
+struct Written
+    code::Any
+end
+
+# `layer`, whose mapping changed from that of `before`, with the computations `added` for its new formulas, and without those
+# of the formulas that it lost.
+function with_computations(layer::Layer, before::Layer, added::Vector)::Layer
+    step = formula_step(before)
+    old = step === nothing ? Any[] : step.computations
+    column(c) = last(parts(c))
+    lost = setdiff(mapped_columns(before), mapped_columns(layer))
+    kept = unique(column, [added; filter(c -> !(column(c) in lost), old)])
+    others = layer.steps[(step === nothing ? 1 : 2):end]
+    return Layer(isempty(kept) ? others : Any[Apply(kept, true); others], layer.data, layer.positional, layer.named, layer.inherited)
+end
 
 # An `apply` is a step of a layer, as `mapping(:x) * apply(:x => mean) * visual(VLines)` writes it.
 Base.:*(layer::AbstractAlgebraic, step::Apply) = layer * transformation(step)
@@ -285,7 +481,7 @@ function channel_value(channel::Symbol, columns, rows, positional::Vector, named
     scale = _unobserve(get(settings, :scale, identity))
     return scale_value.(Ref(scale), raw), get(() -> unscaled(scale), settings, :inverse), source isa Symbol ? source : nothing
 end
-not_mapped(channel) = error("scaled(:$channel) reads the role $channel, which the `mapping` of the layer does not give")
+not_mapped(channel) = error("`$channel` of `scaled(:$channel)` not found in the mapping")
 
 # The roles that the computations of `step` read with `scaled`.
 scaled_roles(step::Apply)::Vector{Symbol} = [first(parts(c)).channel for c in step.computations if first(parts(c)) isa Scaled]
@@ -308,14 +504,14 @@ end
 function arguments(source, columns, rows, positional, named, axes, form = Tables.columntable)
     ## The whole group, as the kind of table that was given.
     source === nothing && return (form(Table(name => columns[name][rows] for name in keys(columns))),), identity, nothing
-    source isa Symbol && return (columns[source][rows],), identity, source
-    source isa AbstractVector && return Tuple(columns[s][rows] for s in source), identity, nothing
-    source isa Tuple && return Tuple(columns[s][rows] for s in source), identity, nothing
+    values_of(name) = haskey(columns, name) ? columns[name][rows] : no_column(name)
+    source isa Symbol && return (values_of(source),), identity, source
+    source isa Union{AbstractVector,Tuple} && return Tuple(values_of(s) for s in source), identity, nothing
     if source isa Scaled
         values, back, name = channel_value(source.channel, columns, rows, positional, named, axes)
         return (values,), back, name
     end
-    error("apply takes a column, such as :x, several columns, such as [:x, :y], or scaled(:y); not $source")
+    error("`$(code(source))` of `apply` is not a column")
 end
 
 # The columns of a value of `f` that is a table of its own: a named tuple of columns, a single row,
@@ -344,7 +540,7 @@ function group_table(step::Apply, columns::Table, rows::Vector{Int}, key::Vector
             "`$(something(name, sprint(code_of_computation, computation)))` gives a $(join(size(value), "×")) $(value isa AbstractMatrix ? "matrix" : "array") instead of a column."))
         per_row |= value isa AbstractVector
         target = something(name, default, Some(nothing))
-        target === nothing && error("Name the value of $(sprint(code_of_computation, computation)), as `=> :name`: its source has several columns")
+        target === nothing && error("The value of `$(sprint(code_of_computation, computation))` has no name")
         merged[target] = value isa AbstractVector ? back.(value) : back(value)
     end
     lengths = [v isa AbstractVector ? length(v) : 1 for v in values(merged)]
@@ -381,10 +577,13 @@ function Result(step::Apply, columns::Table, positional::Vector, named::Vector; 
     ## A single value repeats on each row when the layer maps a column that varies within a group.
     varies(value) = column(value) isa Symbol && haskey(columns, column(value)) && !(column(value) in keyed)
     repeat = step.rows && (any(varies, filter(!isnothing, positional)) || any(((r, v),) -> r !== :group && varies(v), named))
-    tables = [group_table(step, columns, rows, row_keys[first(rows)], positional, named, axes, form, repeat)
-              for rows in group_rows(row_keys)]
+    ## The groups follow their bins of numbers, so a line through the values of the bins goes from left to right.
+    groups = group_rows(row_keys)
+    in_bins = [i for (i, k) in enumerate(keyed) if isbinned(readers[i]) && all(v -> v isa Union{Missing,Real,Bin{<:Real}}, columns[k])]
+    isempty(in_bins) || sort!(groups; by = rows -> [last(row_keys[first(rows)][i]) for i in in_bins])
+    tables = [group_table(step, columns, rows, row_keys[first(rows)], positional, named, axes, form, repeat) for rows in groups]
     names = unique(reduce(vcat, [collect(keys(t)) for t in tables]; init = Symbol[]))
-    all(t -> Set(keys(t)) == Set(names), tables) || error("apply: each group gives the same columns")
+    all(t -> Set(keys(t)) == Set(names), tables) || error("The function of `apply` gave different columns for different groups")
     table = Table(name => identity.(reduce(vcat, [t[name] for t in tables]; init = Any[])) for name in names)
     ## The result keeps the roles of the columns it has. A role of a column that the rows lack, such
     ## as `:share` in `apply(:count => share => :share) * mapping(:share)`, waits for a later
