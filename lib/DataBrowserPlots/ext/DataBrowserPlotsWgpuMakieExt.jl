@@ -444,6 +444,9 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     ## zooms and the plot editor changes. So the window calls `output` of the view itself, with
     ## the current states, and leaves alone the output that the workspace keeps for scripts at
     ## `view/<id>/output`: that output is one figure for every reader, and kept unchanged.
+    ## Meanwhile, the client shows that the window loads. A figure that is there stays until the next one is ready,
+    ## and a message about the items before goes away: it says nothing about these.
+    status!(windows, window, "loading")
     local viewed
     found = try
         viewed = current_view(workspace, view)
@@ -462,7 +465,8 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     shows!(workspace, place(window), [found.drawn; found.waiting])
     offer!(workspace, window, viewed, found.labels)
     clear!(windows, window.figure)
-    found.figure === nothing && return status!(windows, window, isempty(found.waiting) ? "no plot" : "loading"; found.message, found.failed)
+    found.figure === nothing && return status!(windows, window, isempty(found.waiting) ? "no plot" : "loading";
+        message=isempty(found.waiting) ? found.message : "Waiting for $(length(found.waiting)) of $(length(found.waiting) + length(found.drawn)) items", found.failed)
     source = graphic(found.figure)
     ## A plot without lines is there for the user to build.
     if source !== nothing && isempty(source[].lines) && found.plot !== window.opened_for
