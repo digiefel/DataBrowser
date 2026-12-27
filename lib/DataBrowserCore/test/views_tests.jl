@@ -343,6 +343,7 @@ end
         [("(\"#f80\", 0.5)", :color, "color", "#ff880080"), ("RGBf(1, 0, 0)", :color, "fill", "#ff0000ff"), (":gold", :color, "strokecolor", "#ffd700ff"), (":dash", :choice, "", "dashes")]
     @test constants("Date(2026, 12, 20), DateTime(\"2026-12-20T14:30:00\"), Date(2026, 2, 31)")[1:2] ==
         [("Date(2026, 12, 20)", :date, "", "2026-12-20"), ("DateTime(\"2026-12-20T14:30:00\")", :date, "", "2026-12-20T14:30:00")]
+    @test constants("inside = -1 .. 2.5; low .. 3") == [("-1 .. 2.5", :interval, "inside", ""), ("3", :number, "", "")]
     # A date that is known only when the code runs is no constant, so its numbers are.
     @test constants("Date(year, 12, 20)") == [("12", :number, "", ""), ("20", :number, "", "")]
     # The text of a string is no constant, and neither is what stands inside it.

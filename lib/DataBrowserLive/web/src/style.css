@@ -826,8 +826,8 @@ button.choose::after {
   border-color: var(--error);
 }
 
-/* The control of a number is one low row, since it is the one that opens most. */
-.control.number {
+/* The control of a number is one low row, since it is the one that opens most. An interval has two of them. */
+.control:is(.number, .interval) {
   gap: 8px;
   padding: 4px 8px;
 }
@@ -894,7 +894,7 @@ button.choose::after {
 }
 
 /* The button to go back stands at the top right of a high control, and in the middle of the row of a number. */
-.control:not(.number) {
+.control:not(.number, .interval) {
   align-items: start;
 }
 

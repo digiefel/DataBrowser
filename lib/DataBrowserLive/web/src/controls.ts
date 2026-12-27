@@ -1,6 +1,7 @@
 // The controls that change a constant in the code, one for each kind of constant (see `code_constants` in Julia):
 //
 //     number   width = 9                  0 ────●──── 18  [− 9 +]     a slider, and a field with buttons for one step
+//     interval inside = 0.5 .. 3          the slider and the field of a number, for each end
 //     color    color = :crimson ■         a square, a strip for the hue and one for the opacity, and the colors with a name
 //     date     DateTime(2026, 12, 20)     a calendar of the month, and fields for the time
 //     choice   linestyle = :dash ┄        the values of the list, each with a sample
@@ -16,7 +17,7 @@ import { fuzzy } from './picker'
 
 // The characters `first` to `last` of the text of its piece, counted from 1, the name that gets the constant, or '', and
 // its value in a form that is the same for each way to write it.
-export type Constant = { first: number; last: number; kind: 'number' | 'switch' | 'color' | 'choice' | 'date'; name: string; value: string }
+export type Constant = { first: number; last: number; kind: 'number' | 'switch' | 'color' | 'choice' | 'date' | 'interval'; name: string; value: string }
 // `sample` is what the line shows beside the new value: a color as `#dc143c`, or the sample of a choice.
 export type Edit = { try(text: string, sample?: string): void; save(text: string, sample?: string): void }
 // A value to choose, as it is written in the code, with a sample of it.
@@ -41,6 +42,7 @@ export function control(constant: Constant, text: string, edit: Edit, choices: (
   const parts = () => {
     if (constant.kind === 'number') return numberParts(constant, text, watched)
     if (constant.kind === 'color') return colorParts(constant, text, watched, choices)
+    if (constant.kind === 'interval') return intervalParts(constant, text, watched)
     if (constant.kind === 'date') return dateParts(constant, text, watched)
     return choiceParts(constant, text, watched, choices)
   }
@@ -117,6 +119,23 @@ function numberParts({ name }: Constant, text: string, edit: Edit): HTMLElement[
   }
   place()
   return [low, range, high, steps]
+}
+
+// ---- Intervals
+
+// A slider for each end. The code around the end that moves stays as it is.
+function intervalParts(constant: Constant, text: string, edit: Edit): HTMLElement[] {
+  const ends = text.split('..').map(end => end.trim())
+  return ends.flatMap((end, i) => {
+    const whole = (end: string) => ends.map((other, j) => (i === j ? end : other)).join(' .. ')
+    return numberParts(constant, end, {
+      try: end => edit.try(whole(end)),
+      save: end => {
+        ends[i] = end
+        edit.save(whole(end))
+      },
+    })
+  })
 }
 
 // ---- Colors

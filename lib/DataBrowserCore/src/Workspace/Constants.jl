@@ -36,6 +36,7 @@ character, the kind, the name that gets the constant, or `""`, and for some kind
     color = (:gray, 0.5)         the pair    :color     "color"        "#80808080", with the opacity at the end
     linestyle = :dash            :dash       :choice    "linestyle"    "linestyle", the list that has it
     Date(2026, 12, 20)           the call    :date      ""             "2026-12-20"
+    inside = 0.5 .. 3            0.5 .. 3    :interval  "inside"
 ```
 
 The search starts at the outermost expression and stops at the first constant that it finds, so `Date(2026, 12, 20)` is one date,
@@ -92,6 +93,7 @@ function constant_of(node)
     color === nothing || return (; kind=:color, value=color)
     list = kind == "quote" ? list_of(symbol_of(node)) : nothing
     list === nothing || return (; kind=:choice, value=list)
+    is_interval(node, kind) && return (; kind=:interval, value="")
     date = written_date(node, kind)
     return date === nothing ? nothing : (; kind=:date, value=date)
 end
@@ -131,6 +133,13 @@ function color_named(name::AbstractString; names=true)::Union{Nothing,String}
     end
     names && list_of(name) == "color" || return nothing
     return choice_of("color", name).sample * "ff"
+end
+
+# Whether `node` is an interval between two numbers, such as `0.5 .. 3`.
+function is_interval(node, kind::String)::Bool
+    kind == "call" && JuliaSyntax.is_infix_op_call(node) && length(JuliaSyntax.children(node)) == 3 || return false
+    low, operator, high = JuliaSyntax.children(node)
+    return JuliaSyntax.sourcetext(operator) == ".." && number_of(low) !== nothing && number_of(high) !== nothing
 end
 
 # The date or time that `node` writes, as ISO 8601 has it, or `nothing`: `Date(2026, 12, 20)`, `DateTime("2026-12-20T14:30:00")`
