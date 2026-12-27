@@ -589,6 +589,8 @@ const CODE_LOADS = Threads.Atomic{Int}(0)
 # How many times Revise looked at saved files, also when they defined nothing new: a new comment above a method
 # moves it to another line, which a view of its code shows.
 const FILE_LOADS = Threads.Atomic{Int}(0)
+# Whether Revise is loading saved files. It deletes the old method before it defines the new one, so a view has no code for a moment.
+const LOADING = Threads.Atomic{Bool}(false)
 
 """
     CODE_CHANGED
@@ -614,19 +616,25 @@ function watch_code(workspace::Workspace)::Task
     ## One timer for every look: an idle workspace then allocates nothing between two checks.
     ticks = Timer(0; interval=0.02)
     return Threads.@spawn try
-        loads, files, checked, world = -1, FILE_LOADS[], -Inf, Base.get_world_counter()
+        loads, files, checked, age = -1, FILE_LOADS[], -Inf, code_age()
         while !is_cancellation_requested(token)
             try
                 ## Revise's file watchers add each saved file to this queue. The task reads the
                 ## queue because `Revise.revision_event` wakes only one of the tasks that wait for
                 ## it, and other tools wait for it too.
-                if !isempty(Revise.revision_queue)
+                ## A file whose only change is a constant that the user tunes has nothing new for Julia.
+                if !loads_can_wait() && !isempty(Revise.revision_queue)
                     before = Base.get_world_counter()
                     ## Load the edits even when the REPL is idle. Revise serializes concurrent
                     ## callers, including other workspaces and the REPL. A file saved in several
                     ## steps is loaded at each step, so a call that needs a method of the missing
                     ## part fails until the last step.
-                    Base.invokelatest(Revise.revise)
+                    LOADING[] = true
+                    try
+                        Base.invokelatest(Revise.revise)
+                    finally
+                        LOADING[] = false
+                    end
                     ## A load that defines nothing keeps the world counter.
                     before == Base.get_world_counter() || Threads.atomic_add!(CODE_LOADS, 1)
                     Threads.atomic_add!(FILE_LOADS, 1)
@@ -639,9 +647,9 @@ function watch_code(workspace::Workspace)::Task
                     loads, checked = CODE_LOADS[], time()
                     ## The latest world, so the check sees methods defined after the workspace opened.
                     Base.invokelatest(check_code!, workspace)
-                    ## A method was defined since the last look.
-                    if world != Base.get_world_counter()
-                        world = Base.get_world_counter()
+                    ## A method was defined, or a constant tuned, since the last look.
+                    if age != code_age()
+                        age = code_age()
                         @lock CODE_CHANGED notify(CODE_CHANGED)
                         ## The view types and the commands of the project can be others now.
                         notify(workspace.views.event)
@@ -654,6 +662,7 @@ function watch_code(workspace::Workspace)::Task
         end
     finally
         close(ticks)
+        stop_tuning!()
     end
 end
 

@@ -151,10 +151,7 @@ struct ValueShown
     id::String
     input::FollowedValue
     view::AbstractDataView
-    ## Whether a read also gives the value as one line of text, for a client that shows it beside other text.
-    line::Bool
 end
-ValueShown(id, input, view) = ValueShown(id, input, view, false)
 
 # What a read of the whole output gives for an entry: its id and its label.
 brief(x::ItemShown) = (; x.id, x.label)
@@ -194,16 +191,13 @@ end
 # The value that the input of `x` follows, as its data view shows it. A read of it computes the value,
 # such as the output of the view that it follows, and waits for it.
 function reached(walk::Walk, x::ValueShown)
-    value = try
-        walk.workspace[x.input]
-    catch error
-        Failure(sprint(showerror, error))
-    end
-    view = Base.invokelatest(routed, x.view, value)
-    found = shown(value, view, x.view)
-    ## The line is for a value that the user has not given a data view.
-    fits = x.line && x.view isa SmartView && isempty(filter(in((found.type, "Any")), keys(x.view.views))) && !(view isa Union{ImageView,PageView})
-    return Some(fits ? DataShown(found; line=Base.invokelatest(one_line, value)) : found)
+    value = followed(walk.workspace, x.input)
+    return Some(shown(value, Base.invokelatest(routed, x.view, value), x.view))
+end
+followed(workspace::Workspace, input::FollowedValue) = try
+    workspace[input]
+catch error
+    Failure(sprint(showerror, error))
 end
 
 # The data view that `views`, the state of a `SmartView`, holds for `value`, or else the one that
@@ -223,8 +217,7 @@ came to be, which a read of it gives under `shown`, beside the part of the outpu
 - `views`, the names of the data views that a `SmartView` can choose for the value;
 - `itself`, whether the output is the value itself, so that a position in the output, such as a
   selected row, is a position in the value;
-- `state`, the data view as saved in `databrowser.toml`, with the value of each of its states;
-- `line`, the value as one line of text, where the view asks for it and the value is short enough (see `one_line`).
+- `state`, the data view as saved in `databrowser.toml`, with the value of each of its states.
 
 An error of `output` gives a [`Failure`](@ref) in place of the output, and so does an item that
 failed. The address of a `DataShown` continues into its output.
@@ -236,11 +229,9 @@ struct DataShown
     views::Vector{String}
     itself::Bool
     state::Dict{String,Any}
-    line::Union{Nothing,String}
 end
-DataShown(x::DataShown; line) = DataShown(x.output, x.view, x.type, x.views, x.itself, x.state, line)
 kindof(x::DataShown) = kindof(x.output)
-part(x::DataShown; asked...) = merge(part(x.output; asked...), (; shown=(; x.view, x.type, x.views, x.itself, x.state, x.line)))
+part(x::DataShown; asked...) = merge(part(x.output; asked...), (; shown=(; x.view, x.type, x.views, x.itself, x.state)))
 field(x::DataShown, name::AbstractString) = field(x.output, name)
 
 # `value` as the data view `view` shows it, in the view `whole`, which is `view` or a `SmartView`
@@ -253,7 +244,7 @@ function shown(value, view::AbstractDataView, whole::AbstractDataView=view)
     end
     names = value isa Failure || !(whole isa SmartView) ? String[] :
         [qualified(T) for T in concrete_types(AbstractDataView) if T !== SmartView && Base.invokelatest(applicable, output, value, T())]
-    return DataShown(found, qualified(typeof(view)), printed(typeof(value)), names, found === value, stored(view), nothing)
+    return DataShown(found, qualified(typeof(view)), printed(typeof(value)), names, found === value, stored(view))
 end
 
 """

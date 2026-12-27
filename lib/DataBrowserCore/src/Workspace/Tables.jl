@@ -465,13 +465,13 @@ const INTERACTIVE = 0x03
 
 """
 The code that the computations of one signature run: the function and its name, the roots that
-[`code_roots`](@ref) gives, the world they were read in, and their code revision.
+[`code_roots`](@ref) gives, the age of the code when they were read (see [`code_age`](@ref)), and their code revision.
 """
 mutable struct Code
     const f::Any
     const name::String
     const roots::Vector
-    const world::UInt
+    const age::UInt
     const revision::CodeRevision
 end
 

@@ -21,7 +21,8 @@ using CancellationTokens:
     is_cancellation_requested
 
 using Base.ScopedValues: ScopedValue, with
-using ..CodeRevisions: CodeRevision, code_revision
+using ..CodeRevisions: CodeRevision, Tuned, code_age, code_revision, tune!
+import ..CodeRevisions
 using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy, sql_text
@@ -841,7 +842,7 @@ Base.propertynames(::Workspace, private::Bool=false) = private ?
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
 public project, saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
-    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, item_address
+    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, item_address, CHOICES
 
 """
     project(workspace) -> AbstractProject
@@ -1055,6 +1056,8 @@ include("Workspace/Lists.jl")
 include("Workspace/Orders.jl")
 include("Workspace/Tree.jl")
 include("Workspace/Code.jl")
+include("Workspace/Previews.jl")
+include("Workspace/Constants.jl")
 include("Workspace/Commands.jl")
 
 end

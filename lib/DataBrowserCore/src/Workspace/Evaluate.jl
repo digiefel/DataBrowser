@@ -173,7 +173,7 @@ again after a code change.
 """
 code!(workspace::Workspace, signature::Type, f)::Code = get!(workspace.catalog.code, signature) do
     roots = code_roots(workspace.project, signature, f)
-    code = Code(f, Base.invokelatest(function_name, f), roots, Base.get_world_counter(), code_revision(roots))
+    code = Code(f, Base.invokelatest(function_name, f), roots, code_age(), code_revision(roots))
     warn_untracked(code, values(workspace.catalog.code))
     code
 end
@@ -720,16 +720,16 @@ end
 Make the computations whose code changed stale, so that they are computed again, and add or release
 the calls of the pipeline whose methods apply now, or no longer apply. A tree view whose groups
 [`DataBrowserAPI.groupby`](@ref) now chooses otherwise groups its items again.
-The code revision of a signature is computed again only when a method was defined since the last
+The code revision of a signature is computed again only when a method was defined or a constant tuned since the last
 check, or when [`code_roots`](@ref) gives other roots.
 """
 function check_code!(workspace::Workspace)::Nothing
-    world = Base.get_world_counter()
+    age = code_age()
     ## The roots and the methods that apply change only with a method definition, which changes the
-    ## world counter.
+    ## age of the code.
     ## Most checks find no new method, and copy nothing.
     found = onbookkeeper(workspace) do
-        all(code -> code.world == world, values(workspace.catalog.code)) ? nothing :
+        all(code -> code.age == age, values(workspace.catalog.code)) ? nothing :
             (copy(workspace.catalog.code), copy(workspace.catalog.process_methods))
     end
     found === nothing && return nothing
@@ -737,7 +737,7 @@ function check_code!(workspace::Workspace)::Nothing
     current = IdDict{Type,Code}()
     for (signature, code) in known
         roots = code_roots(workspace.project, signature, code.f)
-        checked = Code(code.f, code.name, roots, world, code_revision(roots, code.revision))
+        checked = Code(code.f, code.name, roots, age, code_revision(roots, code.revision))
         warn_untracked(checked, Iterators.flatten((values(known), values(current))))
         current[signature] = checked
     end
@@ -751,6 +751,8 @@ function check_code!(workspace::Workspace)::Nothing
             parts = [first(part) for signature in changed if current[signature].name == name
                      for part in symdiff(catalog.code[signature].revision.parts, current[signature].revision.parts)]
             filter!(!startswith("package "), parts)
+            ## A drag of a slider gives a constant many values, and the user sees them.
+            !isempty(parts) && all(startswith("constant "), parts) && continue
             changes = sort!(unique!([startswith(part, r"type |captured by ") ? part : String(first(split(part, ' '))) for part in parts]))
             @info("The code that `$name` runs changed, so DataBrowser computes its results again", changes)
         end

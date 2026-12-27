@@ -166,6 +166,70 @@ end
     end
 end
 
+@testitem "a constant in the code: the user tries values, saves one, and edits the file elsewhere" setup=[SavedCodeTests] begin
+    import DataBrowserCore: Workspace as W
+    root = mktempdir()
+    path = joinpath(root, "scaled.jl")
+    code = """
+        # µ takes two bytes.
+        API.output(workspace::W.Workspace, view::Scaled) = shifted(view.x) * 2
+        function shifted(x; offset=10)
+            return x + offset
+        end
+        """
+    write(path, code)
+    mod = Module(:Constants)
+    Core.eval(mod, :(import DataBrowserAPI as API; import DataBrowserCore.Workspace as W; struct Scaled <: API.AbstractView; x::Int; end; API.kind(::Type{Scaled}) = :scaled))
+    Revise.includet(mod, path)
+    ## The files of a project are in its folder.
+    struct Constants <: API.AbstractProject end
+    API.sources(::Constants) = []
+    API.project_folder(::Constants) = root
+    workspace = open_workspace(Constants())
+    try
+        view = W.visualize!(workspace, Base.invokelatest(getglobal(mod, :Scaled), 1); id="scaled")
+        code_view = W.visualize!(workspace, W.CodeView(; code="file/scaled.jl"); id="code")
+        ## Between the end of an old method and the new one, the output is an error.
+        shown() = try API.output(view) catch error; error end
+        shows(x) = timedwait(() -> isequal(shown(), x), 20; pollint=0.02) === :ok
+        # The place of the constant that `name` gets, in the file, from what the code view shows.
+        function change(name, new; trial=false)
+            piece = only(API.output(code_view).pieces)
+            constant = only(constant for constant in piece.constants if constant.name == name)
+            first, last = (constant.first, constant.last) .+ (piece.start - 1)
+            return (; first, last, old=join(collect(piece.text)[constant.first:constant.last]), new, trial)
+        end
+        @test shows(22)
+
+        # While the user tries values, the view follows and the file stays. Only the first value defines a method.
+        W.write!(workspace, "file/scaled.jl", change("offset", "11"; trial=true))
+        @test shows(24)
+        world = Base.get_world_counter()
+        W.write!(workspace, "file/scaled.jl", change("offset", "12"; trial=true))
+        @test shows(26) && Base.get_world_counter() == world && read(path, String) == code
+        # A number of another type.
+        W.write!(workspace, "file/scaled.jl", change("offset", "0.5"; trial=true))
+        @test shows(3.0)
+
+        # The last value goes to the file.
+        W.write!(workspace, "file/scaled.jl", change("offset", "20"))
+        saved = replace(code, "offset=10" => "offset=20")
+        @test shows(42) && read(path, String) == saved
+        # The place in the text is another one now, or the text is.
+        @test_throws "has another text" W.write!(workspace, "file/scaled.jl", (; change("offset", "7")..., old="10"))
+        @test_throws "is no value" W.write!(workspace, "file/scaled.jl", change("offset", "7)"))
+
+        # An edit elsewhere in the file counts at once, and Julia then runs the code of the file.
+        write(path, replace(saved, "* 2" => "* 3"))
+        @test shows(63)
+        @test timedwait(() -> (@lock W.TUNING W.TUNING[][]) === nothing, 20) === :ok
+        write(path, replace(saved, "offset=20" => "offset=30"))
+        @test shows(62)
+    finally
+        close_workspace!(workspace)
+    end
+end
+
 @testitem "the code of a data view shows the values of its variables, for the first item" setup=[SavedCodeTests] begin
     import DataBrowserCore: Workspace as W
     path = joinpath(mktempdir(), "doubled.jl")
@@ -252,6 +316,9 @@ end
         @test line("count", 1) == "2" && line("count", 2) == "1"
         @test line("steps") == "0.0:0.5:2.0"
         @test line("many") === nothing
+        # A long list has a small drawing instead, from its least to its greatest value.
+        many = read(workspace, "view/code/output/shown/1%2Fmany").shown.sketch
+        @test (many.curve, many.low, many.high) == (true, 1, 1000)
         @test line("limits") == "(x = (0.0, 8.0), y = [9, 2])"
         # Small values inside another one show in the same way.
         @test [field.summary for field in read(workspace, "view/code/output/variables/1/limits").fields] == ["(0.0, 8.0)", "[9, 2]"]

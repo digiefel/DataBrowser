@@ -2315,6 +2315,13 @@ For example, DataBrowserLive keeps its layout, which windows it shows and where,
 write!(workspace, "client/DataBrowserLive/layout", (; id="w-<view id>", view="<view id>"))
 ```
 
+    write!(workspace, "file/<path>", text)
+    write!(workspace, "file/<path>", (; first, last, old, new, trial=false))
+
+Replace the text of a file of the project, or only its characters from `first` to `last`, which are `old` now, with `new`. With `trial=true`, the
+functions of the project run with the new value of a constant for now, and the file stays as it is (see [`Constants.jl`](Constants.md)). The output of a
+[`CodeView`](@ref) gives the constants of the code and their places.
+
     write!(workspace, "config", settings)
 
 Change the `settings` of the project, a dictionary such as `Dict("cache_memory_limit" => "2 GB")`, as
