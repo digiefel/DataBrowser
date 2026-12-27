@@ -13,7 +13,7 @@ DataBrowser and all its parts, for a project described with the functions of Dat
   `"SELECT id FROM items WHERE temperature > 300"`;
 - the other functions of a [`Workspace`](@ref DataBrowserCore.Workspace.Workspace) of
   DataBrowserCore: `workspace_status` and `wait_workspace_idle!` for its background work, `views`,
-  `visualize!`, `unvisualize!` and `selection` for its views, with the types of the views, such as
+  `visualize!`, `unvisualize!`, `selection`, `run!` and `stop!` for its views, with the types of the views, such as
   `TreeView`, and `tags`, `tag!` and `untag!` for the tags of items;
 - `data` of DataBrowserAPI, the data of an item, as in `data(workspace["data/a.csv"])`.
 
@@ -78,7 +78,7 @@ export items, query
 # The type of a workspace, its background work, its views and its tags
 const Workspace = DataBrowserCore.Workspace.Workspace
 export Workspace, workspace_status, wait_workspace_idle!
-export views, visualize!, unvisualize!, selection
+export views, visualize!, unvisualize!, selection, run!, stop!
 export TreeView, MetadataTable, SmartView, TableView, ImageView, TextView, PageView, StructureView, CodeView, MakieView
 export Tag, tags, tag!, untag!
 # The data of items

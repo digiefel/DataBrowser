@@ -469,6 +469,7 @@ end
 # adds it, with `type`, its name, `kind`, which is the name when not given, `state`, the starting
 # value of each state by its name, and `file`, the path of the file that draws the views.
 # `part.change` at `file/<path>` changes the part of a code that a view in the code stands for, as `change_part!` does.
+# `view.run` at `view/<id>` runs the code of the view `id` once, as `run!` does, and answers when the run has started. `view.stop` ends that run, as `stop!` does.
 # `command.run` at `commands` runs the command `name` of the project on the view with the id `view`, or
 # on no view. It gives nothing back, since a command can return any Julia value.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
@@ -486,6 +487,10 @@ function request(workspace, address::AbstractString, name::AbstractString, argum
         return (; type=arguments["type"])
     elseif name == "part.change" && startswith(address, "file/")
         return DataBrowserCore.Workspace.change_part!(workspace, address, arguments)
+    elseif name in ("view.run", "view.stop") && startswith(address, "view/") && count('/', address) == 1
+        view = views(workspace)[chopprefix(address, "view/")]
+        name == "view.stop" ? stop!(view) : errormonitor(Threads.@spawn run!(view))
+        return nothing
     elseif name == "command.run" && address == "commands"
         view = get(arguments, "view", nothing)
         try

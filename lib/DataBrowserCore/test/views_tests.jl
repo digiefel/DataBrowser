@@ -517,6 +517,59 @@ end
     end
 end
 
+@testitem "views: a view in the mode single keeps its result until run!" setup=[ViewTests] begin
+    mode(workspace) = read(workspace, "view/lots/run").mode
+    state(workspace) = read(workspace, "view/lots/run").state
+    is(workspace, expected) = timedwait(() -> state(workspace) == expected, 30) === :ok
+    shown(view) = W.output(view).lot
+    ## Another test may have defined the code of the view.
+    @eval ViewTests lots(wafers, picked) = (; lot=["L" * id(w) for w in wafers if id(w) in picked])
+    workspace = W.open_workspace(WafersProject())
+    try
+        W.wait_workspace_idle!(workspace)
+        table = W.visualize!(workspace, W.MetadataTable(); id="table")
+        view = W.visualize!(workspace, Lots(); id="lots")
+        @test mode(workspace) == "continuous"
+        W.select!(table, ["w1"])
+        @test shown(view) == ["Lw1"]
+
+        W.write!(workspace, "view/lots/run", "single")
+        @test timedwait(() -> shown(view) == ["Lw1"] && state(workspace) == "current", 30) === :ok
+        W.select!(table, ["w1", "w2"])
+        @test is(workspace, "behind")
+        @test shown(view) == ["Lw1"]
+        ## The earlier items again: the result is that of the present items.
+        W.select!(table, ["w1"])
+        @test is(workspace, "current")
+        ## New code.
+        @eval ViewTests lots(wafers, picked) = (; lot=["new"])
+        @test is(workspace, "behind")
+        @test shown(view) == ["Lw1"]
+        W.run!(view)
+        @test shown(view) == ["new"]
+        @test is(workspace, "current")
+        @test_throws ErrorException W.run!(table)
+        @test_throws ErrorException W.write!(workspace, "view/table/run", "single")
+    finally
+        W.close_workspace!(workspace)
+    end
+    ## The next session has the mode, and a first result.
+    workspace = W.open_workspace(WafersProject())
+    try
+        W.wait_workspace_idle!(workspace)
+        view = W.views(workspace)["lots"]
+        @test mode(workspace) == "single"
+        @test shown(view) == ["new"]
+        W.write!(workspace, "view/lots/run", "continuous")
+        W.select!(W.views(workspace)["table"], ["w1", "w2"])
+        @eval ViewTests lots(wafers, picked) = (; lot=[picked...])
+        @test timedwait(() -> shown(view) == ["w1", "w2"], 30) === :ok
+    finally
+        W.close_workspace!(workspace)
+        rm(joinpath(FOLDER, "databrowser.toml"))
+    end
+end
+
 @testitem "views: a view that leaves during reads of its output" setup=[ViewTests] begin
     workspace = W.open_workspace(WafersProject())
     try

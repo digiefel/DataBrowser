@@ -411,6 +411,15 @@ visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "
 The workspace saves its views in the file `databrowser.toml`, but not a plot made by `@plot`. The
 view shows that plot again once the script has added it.
 
+A view that runs code of the project, such as a plot, runs it again at each change of the code, of the items and of its states. To keep a result while
+you change these, let the view run only when you say so. In DataBrowserLive, the same is the button with two arrows in the title bar, which shows the button Run:
+
+```julia
+write!(workspace, "view/<view id>/run", "single")       # the view keeps its result from now on
+run!(views(workspace)["<view id>"])                     # one run, with the present code, items and states
+write!(workspace, "view/<view id>/run", "continuous")   # run at each change again
+```
+
 `unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as it
 was saved in `databrowser.toml`. The selection of the view also leaves the workspace, unless another
 view shares or follows it.
@@ -602,6 +611,7 @@ For the view `metadata` of the example:
 | `modules` | which modules are on | a client or a script switches one |
 | `view/metadata/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/metadata/output` | what the view shows | an input of the view gets a new revision, or one of its states is written, except its `client_states`; for a view without inputs, any item of the workspace changes |
+| `view/<id>/run`, for a view that runs code of the project | when the code runs, and whether the view is behind | a client or a script chooses when, a run starts or ends, or something changes after the last run |
 | `view/metadata/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
 | `view/metadata/state/range` | the value that the view wrote last, `1:100` at first | the view writes it |
 | `view/metadata/output/total` | one field of the output, and likewise any piece of a value | it has the revision of the output, and a subscriber is called only when the piece changed |

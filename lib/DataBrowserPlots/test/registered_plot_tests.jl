@@ -217,6 +217,54 @@ end
     end
 end
 
+@testitem "a plot in the mode single keeps its figure until it runs, and when the user stops the run" setup=[RegisteredPlotTests] begin
+    using WgpuMakie
+    using DataBrowserCore.Workspace: Selection, run!, stop!, subscribe, visualize!, write!
+    reset(GATE)
+    traces = [PlotTestTrace(name, device, [1.0, 2.0]) for (name, device) in ("a" => "D1", "b" => "D2", "slow" => "slow")]
+    workspace = open_workspace(PlotTestProject(PlotTestSource(traces)))
+    windows = DataBrowserPlots.plot_windows(workspace)
+    window = DataBrowserPlots.client_window(windows, "w")
+    show!(name) = workspace["shown"] = Selection([name])
+    run_is(state) = read(workspace, "view/plot/run").state == state
+    ## Each figure starts with a message of its own, so the same `start` means the same figure.
+    figure() = (now = read(window, "view/plot/output"); now.state == "drawn" ? now.start : -1)
+    waits(f) = timedwait(f, 60; pollint=0.01) === :ok
+    try
+        wait_workspace_idle!(workspace)
+        show!("a")
+        view = visualize!(workspace, MakieView(; items="item/shown"); id="plot")
+        subscribe(_ -> nothing, window, "view/plot/output"; width=400, height=300)
+        @test waits(() -> figure() >= 0)
+        first = figure()
+        ## The first run of the mode draws once.
+        write!(workspace, "view/plot/run", "single")
+        @test waits(() -> figure() > first && run_is("current"))
+        kept = figure()
+
+        show!("b")
+        @test waits(() -> run_is("behind"))
+        sleep(0.5)
+        @test figure() == kept
+        run!(view)
+        @test waits(() -> figure() > kept && run_is("current"))
+        kept = figure()
+
+        show!("slow")
+        run!(view)
+        @test waits(() -> run_is("running"))
+        stop!(view)
+        notify(GATE)
+        @test waits(() -> figure() == kept && run_is("behind"))
+        run!(view)
+        @test waits(() -> figure() > kept && run_is("current"))
+    finally
+        notify(GATE)
+        close(windows)
+        close_workspace!(workspace)
+    end
+end
+
 @testitem "an open figure is no part of the code of a plot, wherever the code reaches it" begin
     using DataBrowserCore, DataBrowserPlots, Makie, WgpuMakie
     revision(held) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> held]).hash
