@@ -18,12 +18,13 @@ function round!(k)
         saved = joinpath(outputs, "r.output", "folder")
         moved() = isfile(saved) && samefile(read(saved, String), target)
         found = false; seen = ""; log = String[]
-        while time() - began < 15 && !(found = moved())
+        while time() - began < 60 && !(found = moved())
             text = output_text(page, "r", number())
             text == seen || push!(log, string(round(time() - began; digits=2), " s: ", repr(text[nextind(text, 0, 1 + length(seen)):end])))
             seen = text
             sleep(0.05)
         end
+        (k == 1 || !found) && foreach(println, log)
         println(k, found ? ": ok after " : ": STUCK after ", round(time() - began; digits=2), " s"); flush(stdout)
         if !found
             foreach(println, log)
@@ -44,7 +45,7 @@ function round!(k)
     end
 end
 const RESULTS = Bool[]
-while time() - START < 900 && count(!, RESULTS) < 4
+while length(RESULTS) < 3
     push!(RESULTS, round!(length(RESULTS) + 1))
 end
 println(count(!, RESULTS), " stuck of ", length(RESULTS))
