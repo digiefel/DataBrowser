@@ -244,15 +244,16 @@ export function connect(url: string, answers?: (now: boolean) => void): Runtime 
       })
     })
 
+  const again = () => {
+    tell(false)
+    setTimeout(join, 200)
+  }
   // Use the connection `next`, which is open, from now on.
   const use = (next: WebSocket) => {
     socket = next
     socket.binaryType = 'arraybuffer'
     socket.onmessage = receive
-    socket.onclose = () => {
-      tell(false)
-      setTimeout(join, 200)
-    }
+    socket.onclose = again
     heard = performance.now()
     tell(true)
     parts.clear()
@@ -263,10 +264,7 @@ export function connect(url: string, answers?: (now: boolean) => void): Runtime 
   const join = () => {
     const next = (socket = new WebSocket(url))
     next.onopen = () => use(next)
-    next.onclose = () => {
-      tell(false)
-      setTimeout(join, 200)
-    }
+    next.onclose = again
   }
   const receive = ({ data }: MessageEvent) => {
     heard = performance.now()

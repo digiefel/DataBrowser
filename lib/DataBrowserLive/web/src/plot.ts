@@ -210,9 +210,8 @@ function follow(el: HTMLElement, rt: Runtime, address: string, window: string, s
     start = reply.start
     received = reply.range[1]
     if (same && viewer) return viewer.receive(reply.messages)
-    if (viewer?.restart(reply.messages)) return
-    // A viewer whose graphics device was lost gives its place to a new one.
-    viewer?.close()
+    // Does nothing when the browser has lost the graphics card, because `lost` then opens the window again.
+    if (viewer) return viewer.restart(reply.messages)
     // The first viewer of the web client can take seconds to open, after the host has drawn the figure.
     viewer = await openViewer(el, reply.messages, input => rt.write(address, { input, opened }, window), {
       applied: count => rt.write(address, { confirmed: start + count, opened }, window),
