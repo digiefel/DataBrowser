@@ -117,16 +117,21 @@ LastRun(workspace::Workspace, view::AbstractView, taken::AbstractView) = LastRun
 """
     shown!(workspace, x)
 
-The result of the view `x` already has what changed just now, as after an edit in the plot editor, which draws the edited plot itself. The view then is not behind.
+The result of the view `x` already has the present states of the view, as after an edit in the plot editor, which draws the edited plot itself. So these states do not
+make the view behind. Its items stay those of the last run.
 """
 function shown!(workspace::Workspace, x::AbstractString)::Nothing
     views = workspace.views
     @lock views.lock begin
         held = holding(views, x)
         held === nothing || held.waiting || held.last === nothing || change_run!(views, x) do
-            view = plain_view(views, x)
-            held.last = LastRun(workspace, view, frozen(workspace, view))
-            held.other = held.behind = false
+            taken, view = held.last.taken, plain_view(views, x)
+            ## The data of the items can be another one since the run.
+            held.other |= run_stamp(workspace, taken) != held.last.stamp
+            inputs = Dict(field.name => field.value for field in view_fields(taken) if field.role === :input)
+            taken = with_fields(view, [get(inputs, field.name, field.value) for field in view_fields(view)])
+            held.last = LastRun(workspace, view, taken)
+            compare!(workspace, x, held)
         end
     end
     return nothing
