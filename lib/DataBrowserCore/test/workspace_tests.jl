@@ -756,6 +756,11 @@ end
     end
 end
 
+@testitem "what a cache behind a lock holds is no part of the code revision" setup=[WorkspaceTests] begin
+    revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
+    @test revision(Base.Lockable(Dict{Any,Any}())) == revision(Base.Lockable(Dict{Any,Any}(sum => W)))
+end
+
 @testitem "a function in a constant that several functions read stays part of the code of each" setup=[WorkspaceTests] begin
     revision(f) = DataBrowserCore.CodeRevisions.code_revision(Any[f]).hash
     before = revision(calls_table), revision(calls_table_twice)

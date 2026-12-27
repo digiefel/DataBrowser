@@ -709,8 +709,9 @@ hash never enters it. The type decides, because looking at the contents to find 
 function plain(@nospecialize(T), inside::Vector{Any}=[])::Bool
     T isa Union && return plain(T.a, inside) && plain(T.b, inside)
     T isa DataType || return false
-    ## A table with weak keys says something about objects that exist now, whatever its values are.
-    T <: Union{Ptr,IO,Base.AbstractLock,WeakKeyDict} && return false
+    ## A value behind a lock changes while the program runs, as a cache does. A table with weak keys says something about
+    ## objects that exist now.
+    T <: Union{Ptr,IO,Base.AbstractLock,Base.Lockable,WeakKeyDict} && return false
     T <: Union{ATOM,Function,Type,Module,CODE} && return true
     T <: COLLECTION && return plain(eltype(T), inside)
     ## A tuple type of any length, such as `Tuple{Vararg{Int}}`, has no list of fields.
@@ -765,7 +766,7 @@ function value_hash!(walk::Walk, context::SHA1_CTX, @nospecialize(x), seen::IdDi
         method = x isa Method ? x : x isa Core.MethodInstance ? x.def : x.def.def
         put(method isa Method ? normal(method.sig) : string(method))
         method isa Method && follow!(walk, method)
-    elseif x isa Ptr || ismutable(x) && !opens(typeof(x))
+    elseif x isa Union{Ptr,Base.Lockable} || ismutable(x) && !opens(typeof(x))
         put(string("<live ", normal(typeof(x)), ">"))
         follow!(walk, typeof(x))
         ## A lock has no contents that an edit could change.
