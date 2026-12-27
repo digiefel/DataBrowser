@@ -343,7 +343,11 @@ function show!(row::Row, line)
     return row
 end
 
-same_values(a::T, b::T) where {T} = all(f -> isequal(getfield(a, f), getfield(b, f)), fieldnames(T))
+## A row shows a line again only if it differs, so that a field keeps the text that the figure did not take. The functions of a
+## line show nothing.
+same_values(a::T, b::T) where {T} = all(f -> alike(getfield(a, f), getfield(b, f)), fieldnames(T))
+alike(a, b) = isequal(a, b)
+alike(::Function, ::Function) = true
 
 # End what the user was doing in a block that now belongs to another line.
 leave!(field::Field) = set!(field.focused, false)

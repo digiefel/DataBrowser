@@ -12,6 +12,7 @@ struct Choice
     notes::Vector{String}
 end
 Choice(options) = Choice(options, String[])
+alike(a::Choice, b::Choice) = same_values(a, b)
 "A button for each option: the text of the button, and the code of the option."
 struct Segments
     options::Vector{Pair{String, String}}

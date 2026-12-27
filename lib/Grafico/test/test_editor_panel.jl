@@ -198,7 +198,7 @@ end
     click(user, button_of(line(user, "color"), "ƒ"))
     @test waits_for(() -> any(b -> b isa EditorPanel.Field, line(user, "color")))
     type_code(user, line(user, "color"), "log10.(:a)")
-    @test occursin("color = :a => log10", code(user)) && !occursin("color = :red", code(user))
+    @test occursin("color = log10.(:a)", code(user)) && !occursin("color = :red", code(user))
 
     user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) begin visual(Scatter); visual(Lines) end))
     click_word(user, "+ color"; among = first)
@@ -209,7 +209,10 @@ end
     @test type_code(user, line(user, "color"), "log10(:a)")["error"] !== nothing
     @test only_a(EditorPanel.Field, line(user, "color")).text[] == "log10(:a)"
     @test type_code(user, line(user, "color"), "log10.(:a)")["error"] === nothing
-    @test occursin("color = :a => log10", code(user))
+    ## Also in a line that has a value.
+    @test type_code(user, line(user, "color"), "log10(:b)")["error"] !== nothing
+    @test only_a(EditorPanel.Field, line(user, "color")).text[] == "log10(:b)"
+    @test occursin("color = log10.(:a)", code(user))
 end
 
 @testset "The user edits the axes, the theme and the layout of a plot" begin

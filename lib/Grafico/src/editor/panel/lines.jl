@@ -85,6 +85,7 @@ struct Seat
     places::UnitRange{Int}
     move::Any
 end
+alike(a::Seat, b::Seat) = same_values(a, b)
 is_movable(seat::Seat) = length(seat.places) > 1
 
 # While the user drags the grip of `handle`, the line follows the pointer, and its neighbors make room.

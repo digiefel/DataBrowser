@@ -412,8 +412,25 @@ mapped_columns(value) = value isa Pair ? mapped_columns(first(value)) : value is
     value isa Path && length(value.names) == 1 ? value.names : value isa Symbol ? [value] : Symbol[]
 mapped_columns(layer::Layer) = mapped_columns(Any[layer.positional; collect(values(layer.named))])
 
+# The formula of each row, such as `log10.(:air)`, that `@plot` made a pair `:air => log10 => "log10(air)"`, or `nothing`.
+row_formula(value) = nothing
+function row_formula(value::Pair)
+    source, rest = value
+    rest isa Pair && first(rest) isa Function && last(rest) isa AbstractString || return nothing
+    names = source isa AbstractVector ? mapped_columns(source) : mapped_columns(Any[source])
+    length(names) == (source isa AbstractVector ? length(source) : 1) || return nothing
+    found = formula((source isa AbstractVector ? names : only(names)) => first(rest) => Symbol(last(rest)))
+    return found === nothing ? nothing : dotted(found)
+end
+with_row_formulas(value) = (found = row_formula(value); found === nothing ? value : Written(found))
+with_row_formulas(values::AbstractVector) = map(with_row_formulas, values)
+# The formula with a dot in each of its calls, as in `:count ./ :total`.
+dotted(e) = !Meta.isexpr(e, :call) ? e : (f = e.args[1]; arguments = map(dotted, e.args[2:end]);
+    f isa Symbol && Base.isoperator(f) ? Expr(:call, Symbol(".", f), arguments...) : Expr(:., f, Expr(:tuple, arguments...)))
+
 # The layer as its code shows it: with the formulas in its mapping, and without the step that computes them.
 function with_formulas(layer::Layer)::Layer
+    layer = map_roles((_, value) -> with_row_formulas(value), layer)
     step = formula_step(layer)
     step === nothing && return layer
     formulas = Dict(last(parts(c)) => formula(c) for c in step.computations)
