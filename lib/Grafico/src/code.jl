@@ -40,11 +40,6 @@ function _call(io::IO, name, args, kwargs=())
     print(io, ")")
 end
 
-# The keywords of `value` whose fields differ from those of `default`, as the function that makes it
-# takes them, such as `Grafico.histogram(; bins = 10)`.
-_changed(value, default) = [name => getfield(value, name) for name in fieldnames(typeof(value))
-    if !isequal(getfield(value, name), getfield(default, name))]
-
 Base.show(io::IO, d::DirectData) = _call(io, "direct", (d.data,))
 Base.show(io::IO, v::Verbatim) = _call(io, "verbatim", (v.x,))
 

@@ -98,8 +98,36 @@ function evaluate_code(code::AbstractString)
     return value
 end
 
-# The roles of the positions of a mapping: `mapping(x, y, z)`.
-const POSITIONAL_ROLES = (:x, :y, :z)
+# The forms of the arguments that `layer` takes, as `signatures` gives them for its plot type. A layer that
+# computes first, such as `apply(...) * visual(Lines)`, computes on x, y and z.
+argument_forms(_) = [[:x, :y, :z]]
+function argument_forms(layer::Layer)
+    all(step -> step isa Visual, layer.steps) || return [[:x, :y, :z]]
+    plottype = drawn_plottype(layer)
+    return something(plottype === nothing ? nothing : signatures(plottype)::Forms, POINT_SIGNATURES)
+end
+# The header has no plot type of its own, so its arguments are those of the first layer.
+function argument_forms(plot::Graphic)
+    i = findfirst(line -> line.layers.layer isa Layer, plot.lines)
+    return i === nothing ? POINT_SIGNATURES : argument_forms(plot.lines[i].layers.layer)
+end
+
+# The names of the first `count` arguments by place: x and y for two in `Scatter`, and y for one.
+place_names(forms, count::Int) = first(forms[something(findfirst(form -> length(form) >= count, forms), end)], count)
+
+# The arguments that the layer of `line` still needs. A line of points also draws y alone, as in
+# `lines(ys)`, but still needs x here, so that the user can choose it.
+function missing_arguments(plot::Graphic, line::InputLine)
+    (line.layer isa Layer && line.result === nothing) || return Symbol[]
+    layer = plot.header === nothing ? line.layer : plot.header * line.layer
+    all(step -> step isa Visual && isempty(step.arguments), layer.steps) || return Symbol[]
+    forms = argument_forms(layer)
+    given = [place_names(forms, length(layer.positional)); named_roles(layer); [name for step in layer.steps for name in keys(step.fixed)]]
+    given = intersect([something(numbered(name), name => name)[2] for name in given], _names(forms))
+    forms === POINT_SIGNATURES && (forms = forms[2:end])
+    i = findfirst(form -> issubset(given, form), forms)
+    return i === nothing ? Symbol[] : setdiff(forms[i], given)
+end
 
 # The layer of `line` in `plot`, what it adds to the header: `nothing` is the header.
 _own(plot::Graphic, ::Nothing) = something(plot.header, Layer())
@@ -229,10 +257,10 @@ of `nothing` removes the role, and the other positions keep theirs.
 function set_mapping(plot::Graphic, line::Union{Nothing,Int,Symbol}, role::Symbol, value)
     function changed(layer::Layer)
         positional, named = copy(layer.positional), copy(layer.named)
-        ## A position is set by name, so the positions by place become x, y and z by name first.
-        if role in POSITIONAL_ROLES
-            places = length(positional) == 1 ? (:y,) : POSITIONAL_ROLES
-            for (name, place) in zip(places, positional)
+        ## An argument is set by name, so the arguments by place, such as x and y, get their names first.
+        forms = line === nothing ? argument_forms(plot) : argument_forms(layer)
+        if role in _names(forms)
+            for (name, place) in zip(place_names(forms, length(positional)), positional)
                 named[name] = place
             end
             empty!(positional)
@@ -241,18 +269,6 @@ function set_mapping(plot::Graphic, line::Union{Nothing,Int,Symbol}, role::Symbo
         return Layer(layer.steps, layer.data, positional, named)
     end
     return _with_own(changed, plot, line)
-end
-
-"""
-    set_analysis(plot::Graphic, line, analysis) -> Graphic
-
-The plot with the steps of `line` before its visual replaced by `analysis`, such as
-`apply(:y => mean)`, or `nothing` for none. A named line, such as `f = apply(...)`, is given by its
-name, `:f`.
-"""
-function set_analysis(plot::Graphic, line::Union{Int,Symbol}, analysis)
-    added = analysis === nothing ? Any[] : analysis isa Layer ? analysis.steps : Any[analysis]
-    return _with_own(layer -> _with_steps(found -> [added; filter(step -> step isa Visual, found)], layer), plot, line)
 end
 
 # The named tuple with `key` set to `value`, or without `key` when `value` is `nothing`.

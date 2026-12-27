@@ -49,7 +49,6 @@ end
 const _NONE = Measure(0.0, 0.0, 0.0, :none)
 _measure(x::Real) = Measure(Float64(x), 0.0, 0.0, :data)
 _measure(m::Measure) = m
-const _Number = Union{Real,Measure}
 
 _origin(a::Symbol, b::Symbol) = a === :none ? b : b === :none ? a : a === b ? a :
     :scaled in (a, b) && :data in (a, b) ? :scaled : :edge
