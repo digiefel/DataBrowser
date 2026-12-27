@@ -172,8 +172,7 @@ When the status bar shows `Errors`, a click opens the window at its errors. Esca
 
 When Julia does not answer, for example because the phone changed to another network, the status bar shows
 `No answer from Julia` and the windows fade until the web client has connected again. The title bar of a
-window says `Waiting for Julia` while it waits for an answer, or shows the error when the
-view failed to draw. A plot shows a spinner while Julia makes its next figure.
+window shows the error when its view failed to draw. A plot shows a spinner while Julia makes its next figure.
 
 In a tree, the button Group by opens a menu with a line for each kind of the groups of the
 workspace, and a click on a line checks or unchecks it. A group of a checked kind holds its members

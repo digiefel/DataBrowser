@@ -413,7 +413,10 @@ end
 drawing_code(plot::ItemPlot) = @lock DRAWING_CODE begin
     codes, world = DRAWING_CODE[], Base.get_world_counter()
     codes.world == world || (empty!(codes.hashes); codes.world = world)
-    get!(() -> code_revision(Any[plot.setup, plot.draw]).hash, codes.hashes, (plot.setup, plot.draw))
+    get!(codes.hashes, (plot.setup, plot.draw)) do
+        (; hash, objects) = code_revision(Any[plot.setup, plot.draw])
+        string(hash, objects)
+    end
 end
 drawing_code(plot) = ""
 
