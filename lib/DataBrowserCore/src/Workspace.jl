@@ -481,6 +481,24 @@ struct WatchedRuns
     working::Dict{String,Int}
     forced::Set{String}
 end
+# The script that a code view shows (see `Scripts.jl`): its file, the module where it runs, and what its last run gave. The lock of the views protects the fields.
+mutable struct Script
+    const path::String
+    const mod::Module
+    ## One run at a time.
+    const turn::ReentrantLock
+    ## The text of the last run, or `nothing` before the first.
+    text::Union{Nothing,String}
+    values::Dict{String,Any}
+    failure::Union{Nothing,@NamedTuple{message::String, line::Int}}
+    ## Another run, or `stop!`, increases the number, and the run with the number before ends.
+    number::Int
+    running::Bool
+    behind::Bool
+    stopped::Bool
+end
+Script(path::String, mod::Module) = Script(path, mod, ReentrantLock(), nothing, Dict{String,Any}(), nothing, 0, false, true, false)
+
 WatchedRuns() = WatchedRuns(Dict(), Set(), Dict(), Dict(), Dict(), Set(), Dict(), Set())
 
 """
@@ -538,6 +556,8 @@ mutable struct Views
     ## Under `lock`: the views in the mode `single`; see `Runs.jl`.
     const held::Dict{String,Held}
     const watched::WatchedRuns
+    ## The scripts that code views show, by the id of the view.
+    const scripts::Dict{String,Script}
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int
@@ -1119,6 +1139,7 @@ include("Workspace/Code.jl")
 include("Workspace/Runs.jl")
 include("Workspace/Recorders.jl")
 include("Workspace/Variables.jl")
+include("Workspace/Scripts.jl")
 include("Workspace/Previews.jl")
 include("Workspace/Constants.jl")
 include("Workspace/Modules.jl")

@@ -201,6 +201,31 @@ output(view).variables["process"]["total"]      # `total` in the call of `proces
 If the item was processed before you ask for a value, its `process` runs once more, and the workspace leaves out the result of that call. When an item fails,
 the variables show the values from before the error.
 
+### Run a script
+
+A *script* is a Julia file of the project that no other code loads, for example one that exports a figure. A code view can run it as a whole. When you open a script,
+it waits for a click on Run, or for `run!`. The button with two arrows, or the mode `continuous`, runs it at once and again after each save, while a window shows it:
+
+```julia
+view = visualize!(workspace, CodeView(; code="file/export.jl"); id="script")
+run!(view)                                                # run the whole file
+output(view).variables["script"]["total"]                 # the value of a variable outside its functions
+output(view).script.error                                 # the error that ended it, with its line, or `nothing`
+write!(workspace, "view/script/run", "continuous")        # run it again after each save
+```
+
+The script can use the variable `workspace`. It has its own variables, so it does not see or change those of `Main`:
+
+```julia
+using DataBrowser
+
+total = 0.0
+for item in workspace[["<item id>", "<item id>"]]
+    global total += maximum(data(item).signal)    # a click on `total` or `item` shows the last value
+end
+write(joinpath(@__DIR__, "total.txt"), string(total))
+```
+
 ### Change a value in the code
 
 A *constant* is a value that is written out in the code, such as `9` or `:crimson`. In DataBrowserLive, a click on a constant with a gray

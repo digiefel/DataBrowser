@@ -688,6 +688,7 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         delete!(views.values, string(ViewAddress(id, :label)))
         delete!(views.values, string(ViewAddress(id, :run)))
         delete!(views.held, id)
+        haskey(views.scripts, id) && (pop!(views.scripts, id).number += 1)
         ## The revisions stay, so that a view added later under the same id counts on from them.
         foreach(field -> delete!(views.values, field_address(id, field)), view_fields(view))
         raise!(views, "views")
@@ -1707,6 +1708,7 @@ function read_whole(workspace::Workspace, base::AbstractString, at::ViewAddress;
     if x !== nothing
         state = (; (found for found in pairs((; columns)) if found.second !== nothing)..., asked...)
         at.part === :code && return nothing
+        at.part === :run && script(workspace, x)
         at.part === :run && return (; kind=:run, @lock(views.lock, run_part(views, x))...), false
         at.part === :output && return (; kind=:output, output=compute_output(workspace, x, state)), false
         return read_view(workspace, x, Val(at.part); asked...), false
@@ -1756,7 +1758,7 @@ function base_value(workspace::Workspace, base::AbstractString)
     if at.name === Symbol("")
         x = @lock views.lock viewed(views, base, at.part)
         x !== nothing && at.part === :code && return view_code(workspace, x), false
-        x !== nothing && at.part === :run && return @lock(views.lock, run_part(views, x)), false
+        x !== nothing && at.part === :run && (script(workspace, x); true) && return @lock(views.lock, run_part(views, x)), false
         x !== nothing && at.part === :output || error("The value at the address '$base' has no parts")
         return compute_output(workspace, x, (;)), false
     end
@@ -2711,7 +2713,7 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
         end
     end
     haskey(entry, "label") && (values[(:label, Symbol(""))] = entry["label"])
-    get(entry, "run", "") == "single" && runs_code(view) && (values[(:run, Symbol(""))] = "single")
+    get(entry, "run", "") in MODES && runs_code(view) && (values[(:run, Symbol(""))] = entry["run"])
     return view, values
 end
 
@@ -2738,7 +2740,7 @@ end
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Bool}(), Dict{String,Held}(), WatchedRuns(), 0)
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Bool}(), Dict{String,Held}(), WatchedRuns(), Dict{String,Script}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing || merge!(views.modules, get(table, "modules", Dict()))
@@ -2788,7 +2790,7 @@ function stored(workspace::Workspace, x::AbstractString; selections::Bool=true):
     entry = Dict{String,Any}("view" => filter(((name, value),) -> name == "type" || nullable(name) || get(defaults, name, nothing) != value, declared))
     label = string(ViewAddress(x, :label))
     haskey(views.values, label) && (entry["label"] = views.values[label])
-    run_part(views, x).mode == "single" && (entry["run"] = "single")
+    haskey(views.values, string(ViewAddress(x, :run))) && (entry["run"] = views.values[string(ViewAddress(x, :run))])
     for field in view_fields(view)
         part, address = String(field.role), field_address(x, field)
         field.type <: SelectionOutput && !selections && continue

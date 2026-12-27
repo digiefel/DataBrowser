@@ -129,16 +129,12 @@ its passes, would show those of any other pass from the same run:
     end
 ```
 
-### Scripts
-
-A code view that shows a file which no view calls could run that file as a script: once at a click on Run, or again after each save, for example to export a figure.
-
 ## Open questions
 
 - Should the tolerant in-browser parser adapt tylr's method to Julia or wrap an existing Julia
   grammar, staying responsive on files of thousands of lines?
 - Can the widget of a loop also choose among the calls of a function that runs several times or calls itself? How many passes does a run keep?
-- Does a script run as a whole, or in parts?
+- Should a script also run in parts, as from the line that changed?
 - How does the user look at a value that the code changes in place, such as a vector before and after `push!`? A copy
   after each assignment would cost much memory for large data.
 - How does a view in the code stay with its line when the user edits the text around it?

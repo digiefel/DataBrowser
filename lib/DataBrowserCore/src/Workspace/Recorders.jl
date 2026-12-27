@@ -29,7 +29,8 @@ Internal. What the compiled function keeps of the function of `method`: `names` 
 as `["total", "total:2"]` for the second place where `total` gets one (see [`variable_places`](@ref)).
 """
 struct Recorder
-    method::Method
+    ## A statement of a script has none.
+    method::Union{Nothing,Method}
     names::Vector{Vector{String}}
     ## Every name of a value, also of those that the lowered code gives nowhere.
     every::Vector{String}
@@ -129,11 +130,17 @@ function values_in(recording::Recording, recorder::Recorder)::Dict{String,Any}
         call === nothing ? "No value: this function did not run for these items" : "No value: this run of the function did not get to it"
     values = Dict{String,Any}(name => Failure(reason) for name in recorder.every)
     if call !== nothing
-        for n in sort!(filter(n -> call.order[n] > 0, eachindex(call.values)); by=n -> call.order[n]), name in recorder.names[n]
-            values[name] = call.values[n]
-        end
+        fill_values!(values, recorder, call)
     end
     return @lock recording.lock get!(recording.given, recorder, values)
+end
+
+# Put the values of `call` into `values`, by their names, in the order in which the code gave them.
+function fill_values!(values::Dict{String,Any}, recorder::Recorder, call::RecordedCall)::Nothing
+    for n in sort!(filter(n -> call.order[n] > 0, eachindex(call.values)); by=n -> call.order[n]), name in recorder.names[n]
+        values[name] = call.values[n]
+    end
+    return nothing
 end
 
 # ## Putting a recorder into a function
@@ -234,7 +241,7 @@ function make_recorder(method::Method, whole::Method)::Union{Nothing,Recorder}
     for (at, statement) in enumerate(code.code)
         slot, value = assignment(statement, code.code)
         slot === nothing && continue
-        place = place_at(places, String(code.slotnames[slot]), statement_line(code, method, at) - Int(method.line))
+        place = place_at(places, String(code.slotnames[slot]), statement_line(code, Int(method.line), at) - Int(method.line))
         place === nothing || add!(at, place, value)
     end
     recorder = Recorder(method, names, value_names(places), method.source, method.debuginfo)
@@ -259,10 +266,10 @@ slot_number(slot::Core.SlotNumber, _) = slot.id
 ## The result of an earlier statement, which can be a slot itself.
 slot_number(result::Core.SSAValue, code) = code[result.id] isa Core.SlotNumber ? code[result.id].id : nothing
 
-# The line of the file from which Julia made the statement `at`.
-function statement_line(code::Core.CodeInfo, method::Method, at::Int)::Int
+# The line of the file from which Julia made the statement `at`, or else `line`.
+function statement_line(code::Core.CodeInfo, line::Int, at::Int)::Int
     found = Base.IRShow.buildLineInfoNode(code.debuginfo, nothing, at)
-    return isempty(found) ? Int(method.line) : Int(first(found).line)
+    return isempty(found) ? line : Int(first(found).line)
 end
 
 # The place in the text where the variable `name` gets its value `line` lines below the start of the function. Among several places of one variable, it is the

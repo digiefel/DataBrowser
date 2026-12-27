@@ -771,6 +771,7 @@ source(file::String)::String = @lock LOCK get!(() -> read(file, String), SOURCES
 
 # The scripts that this session loaded into `Main`: the program that Julia runs, and each file that it includes.
 const LOADED = Set{String}()
+loaded_files()::Vector{String} = @lock LOCK collect(LOADED)
 loaded!(mod::Module, file::String)::Nothing =
     (Base.moduleroot(mod) === Main && isfile(file) && @lock LOCK (source(file); push!(LOADED, file)); nothing)
 

@@ -45,7 +45,7 @@ const MODES = ("continuous", "single")
 
 Internal. Whether `view` runs code of the project or of a package on its items, and so has a mode and the address `view/<view id>/run`.
 A tree or a table that comes with DataBrowser always shows the latest items. A [`CodeView`](@ref) always shows the latest code, and its mode covers the values of its
-variables (see [`Variables.jl`](Variables.md)).
+variables (see [`Variables.jl`](Variables.md)), or the script that it shows (see [`Scripts.jl`](Scripts.md)).
 """
 runs_code(::AbstractView) = true
 runs_code(::Union{TreeView,MetadataTable,ClientView}) = false
@@ -56,12 +56,20 @@ runs_code(::Union{SmartView,TableView,ImageView,TextView,PageView,StructureView}
 # What the view `x` keeps of its last run, or `nothing` in the mode `continuous`, and for a code view, whose code stays the latest. The caller holds the lock of the views.
 holding(views::Views, x::AbstractString)::Union{Nothing,Held} =
     is_single(views, x) && !(views.views[x] isa CodeView) ? get!(Held, views.held, String(x)) : nothing
-is_single(views::Views, x::AbstractString)::Bool = get(views.values, string(ViewAddress(x, :run)), "") == "single" && haskey(views.views, x)
+function is_single(views::Views, x::AbstractString)::Bool
+    mode = get(views.values, string(ViewAddress(x, :run)), "")
+    ## A script runs at each save only when someone chose so.
+    return haskey(views.views, x) && (mode == "single" || mode != "continuous" && haskey(views.scripts, x))
+end
 
 run_state(::Nothing) = "current"
 run_state(held::Held) = held.waiting || held.working > 0 ? "running" : held.behind ? "behind" : "current"
-run_part(views::Views, x::AbstractString) = (; mode=is_single(views, x) ? "single" : "continuous", state=get(views.views, x, nothing) isa CodeView ? values_state(views.watched, x) : run_state(holding(views, x)))
-values_state(watched::WatchedRuns, x::AbstractString) = get(watched.working, x, 0) > 0 ? "running" : x in watched.waiting ? "behind" : "current"
+run_part(views::Views, x::AbstractString) = (; mode=is_single(views, x) ? "single" : "continuous", state=get(views.views, x, nothing) isa CodeView ? values_state(views, x) : run_state(holding(views, x)))
+function values_state(views::Views, x::AbstractString)::String
+    watched, script = views.watched, get(views.scripts, x, nothing)
+    (script !== nothing && script.running || get(watched.working, x, 0) > 0) && return "running"
+    return script !== nothing && script.behind || x in watched.waiting ? "behind" : "current"
+end
 
 # Change what the view `x` keeps, and give `view/<x>/run` a new revision if it reads otherwise then. The caller holds the lock of the views.
 function change_run!(change, views::Views, x::AbstractString)
@@ -145,11 +153,12 @@ function write_mode!(workspace::Workspace, x::String, mode)::Nothing
     mode in MODES || throw(ArgumentError("The mode of a view is one of $(join(MODES, " and ")), not $(repr(mode))"))
     views, address = workspace.views, string(ViewAddress(x, :run))
     values_alone = @lock views.lock views.views[x] isa CodeView
+    shown = script(workspace, x)
     @lock views.lock begin
         run_part(views, x).mode == mode && return nothing
         change_run!(views, x) do
             if mode == "continuous"
-                delete!(views.values, address)
+                shown !== nothing ? (views.values[address] = mode; shown.stopped = false) : delete!(views.values, address)
                 delete!(views.held, x)
                 raise_output!(workspace, x)
             else
@@ -188,7 +197,8 @@ run!(view)                                              # show the items selecte
 write!(workspace, "view/<view id>/run", "continuous")   # follow each change again
 ```
 
-For a [`CodeView`](@ref), `run!` runs the functions once more whose variables it shows, and returns when it has their values.
+For a [`CodeView`](@ref), `run!` runs the functions once more whose variables it shows, and returns when it has their values. When the code view shows a script, `run!` runs the
+whole script (see [`Scripts.jl`](Scripts.md)).
 
 [`stop!`](@ref) ends a run. In the mode `continuous`, the code runs at each change, and `run!` runs it once more.
 """
@@ -196,6 +206,8 @@ function run!(view::ViewHandle)::Nothing
     workspace, x = view.workspace, view.id
     views = workspace.views
     check_mode(views, x)
+    shown = script(workspace, x)
+    shown === nothing || return run_script!(workspace, x, shown)
     @lock(views.lock, views.views[x] isa CodeView) && return run_values!(workspace, x)
     started = @lock views.lock begin
         held = holding(views, x)
@@ -259,6 +271,13 @@ function stop!(view::ViewHandle)::Nothing
     workspace, x = view.workspace, view.id
     views = workspace.views
     check_mode(views, x)
+    shown = script(workspace, x)
+    if shown !== nothing
+        @lock views.lock change_run!(() -> shown.running && (shown.number += 1; shown.running = false; shown.stopped = shown.behind = true), views, x)
+        @lock views.lock raise!(views, string(ViewAddress(x, :output)))
+        notify(views.event)
+        return nothing
+    end
     held = @lock views.lock views.views[x] isa CodeView ? held_view(views, x) : nothing
     held === nothing || return stop!(ViewHandle(workspace, held))
     @lock views.lock begin

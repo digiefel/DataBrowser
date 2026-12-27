@@ -38,12 +38,13 @@ A view of kind `:code`, which shows code. Its input `code` follows the address o
 The values of the variables come from the last run of the code (see [`Variables.jl`](Variables.md)). For a view, that is the run that made what
 the view shows. With the input `items`, the code runs for this code view alone, on these items. For a file, `items` holds one item, and
 the functions in the file show the values from the calls of `read` and `process` that made it.
+When no Julia code has loaded the file, it is a *script*, which [`run!`](@ref) runs as a whole (see [`Scripts.jl`](Scripts.md)).
 
 The state `views` says which variables show their value in the code. It holds a data view for each of
 them, by the path of the variable, such as `"1/total"` for the variable `total` of the first
 function (see [`variable_places`](@ref)). A click on a variable adds a `SmartView` or removes it again.
 
-The output is `(; pieces, variables, shown)`:
+The output is `(; pieces, variables, shown, script)`:
 
 - `pieces` is a list of pieces of code, each a named tuple `(; file, version, line, start, text, variables, colors, parts)`: the path of the
   file, from the folder of `databrowser.toml` when the file is in there; the version of the file, which is another one after each edit; the line of that file where the text
@@ -56,6 +57,8 @@ The output is `(; pieces, variables, shown)`:
   a value at several places, this is the last one, and `total:1` is the value from the first place. When something first reads a value,
   the code runs once more, unless the mode of the view or of the code view is `single` (see [`run!`](@ref)).
 - `shown` leads to what the data view of each variable in `views` shows.
+- `script` is `nothing` for other code than a script. For a script it is `(; error)`: the error that ended its last run, as
+  `(; message, line)`, or `nothing`. The variables outside its functions are in `variables["script"]`.
 
 The output gets a new revision when the code or the items change, also when a text editor saves the file of the code.
 
@@ -84,8 +87,12 @@ function DataBrowserAPI.output(workspace::Workspace, view::CodeView)
     pieces = [(; piece..., colors=code_colors(piece.file, piece.text), parts=parts_of(workspace, piece))
               for piece in code_pieces(workspace, view.code)]
     x = READ_VIEW[]
+    running = script(workspace, x)
+    running === nothing || follow_script!(workspace, x, running)
+    running === nothing || foreach(piece -> sort!(prepend!(piece.variables, script_variables(piece.text))), pieces)
     functions = unique!(String[first(eachsplit(path, '/')) for piece in pieces for (_, _, path) in piece.variables])
-    return CodeOutput(pieces, Variables(key -> function_values(workspace, x, view, key), functions), ShownVariables(x, view.views), CodeParts(pieces))
+    return CodeOutput(pieces, Variables(key -> function_values(workspace, x, view, key), functions), ShownVariables(x, view.views), CodeParts(pieces),
+        running === nothing ? nothing : @lock(workspace.views.lock, (; error=running.behind ? nothing : running.failure)))
 end
 
 const CodePiece = @NamedTuple{file::String, version::String, line::Int, start::Int, text::String, variables::Vector{Tuple{Int,Int,String}}}
@@ -295,14 +302,14 @@ end
 # The number of the character at each byte of `text`.
 characters(text::AbstractString)::Vector{Int} = cumsum(isvalid(text, byte) for byte in 1:ncodeunits(text))
 places_in(source, character, ::Nothing, line, number) = VariablePlace[]
-function places_in(source, character::Vector{Int}, (signature, body)::Tuple, line::Integer, number)::Vector{VariablePlace}
+function places_in(source, character::Vector{Int}, (signature, body)::Tuple, line::Integer, number; globals::Bool=false)::Vector{VariablePlace}
     places = VariablePlace[]
     add(node, lines; argument=false, written=false) = for name in names_in(node)
         span = JuliaSyntax.byte_range(name)
         push!(places, (; name=string(name.val), path="", first=character[first(span)], last=character[last(span)], lines, argument, written))
     end
     foreach(node -> add(node, 0:0; argument=true), signature)
-    assigned(add, body, node -> node_lines(source, node) .- line)
+    assigned(add, body, node -> node_lines(source, node) .- line; globals)
     sort!(places; by=place -> place.first)
     several = Dict{String,Int}()
     return map(places) do place
@@ -381,10 +388,11 @@ function names_in(node)::Vector{Any}
     return kind in ("tuple", "parameters", "cartesian_iterator") ? reduce(vcat, map(names_in, children); init=[]) : []
 end
 
-# Call `add(names, lines; written)` for each assignment in the code of `node`, outside the functions in it. `lines` gives the lines of a node.
-function assigned(add, node, lines)::Nothing
+# Call `add(names, lines; written)` for each assignment in the code of `node`, outside the functions in it. `lines` gives the lines of a node. An assignment such as
+# `global n = 1` counts with `globals`: a function gives no variable of its own a value there, and a script does.
+function assigned(add, node, lines; globals::Bool=false)::Nothing
     kind = kind_of(node)
-    (JuliaSyntax.is_leaf(node) || makes_function(node) || kind in ("quote", "global")) && return nothing
+    (JuliaSyntax.is_leaf(node) || makes_function(node) || kind == "quote" || kind == "global" && !globals) && return nothing
     children = JuliaSyntax.children(node)
     kind in ("=", "op=", "in") && add(children[1], lines(node); written=kind == "=" && is_written(children[2]))
     kind == "catch" && add(children[1], lines(children[1]))
@@ -392,9 +400,9 @@ function assigned(add, node, lines)::Nothing
     names_values = kind in ("call", "dotcall", "tuple", "parameters", "ref", "curly", "vect") && !JuliaSyntax.is_infix_op_call(node)
     for child in (kind in ("=", "op=", "in") ? children[2:end] : children)
         if names_values && kind_of(child) == "=" && !JuliaSyntax.is_leaf(child)
-            foreach(inner -> assigned(add, inner, lines), JuliaSyntax.children(child)[2:end])
+            foreach(inner -> assigned(add, inner, lines; globals), JuliaSyntax.children(child)[2:end])
         else
-            assigned(add, child, lines)
+            assigned(add, child, lines; globals)
         end
     end
     return nothing
@@ -469,6 +477,8 @@ struct CodeOutput{P}
     variables::Variables
     shown::ShownVariables
     parts::CodeParts
+    ## For a script, `(; error)`, with the message and the line of the error that ended its last run.
+    script::Union{Nothing,NamedTuple}
 end
-brief(x::CodeOutput) = (; pieces=[(; piece..., parts=map(described_part, piece.parts)) for piece in x.pieces])
+brief(x::CodeOutput) = (; pieces=[(; piece..., parts=map(described_part, piece.parts)) for piece in x.pieces], x.script)
 part(x::CodeOutput, kind::Val{:structure}; asked...) = part(brief(x), kind; asked...)

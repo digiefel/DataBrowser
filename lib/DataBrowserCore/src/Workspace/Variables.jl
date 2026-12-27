@@ -21,7 +21,8 @@
 # | the code of a view, such as a plot | the last run of that view |
 # | the same, with an input `items` of its own | a run for this code view, on those items |
 # | the code of a data view | a run for this code view, on the first item that did not fail |
-# | a file | the last call of `read` or `process` behind the item in `items` that ran the function, or else the last run of an open view that did |
+# | a script, a file that no other code loads | the last run of that script (see [`Scripts.jl`](Scripts.md)) |
+# | another file | the last call of `read` or `process` behind the item in `items` that ran the function, or else the last run of an open view that did |
 #
 # For example, when `process` of a project makes the item `Star 04.csv`, and the user opens the file with `process` in a code view whose input `items` follows the
 # selection, a click on a variable shows its value for `Star 04.csv`, and another one after the user selects another item. `helper` below has the values of its call
@@ -57,8 +58,12 @@ struct OwnRun
     code_view::String
     view::String
 end
-# What a run made: an output of a view, by its id, the result of a computation, or the values of a code view alone.
-const RunKey = Union{String,ComputationKey,OwnRun}
+# The run of the script that the code view `code_view` shows (see `Scripts.jl`).
+struct ScriptRun
+    code_view::String
+end
+# What a run made: an output of a view, by its id, the result of a computation, the values of a code view alone, or what a script gave.
+const RunKey = Union{String,ComputationKey,OwnRun,ScriptRun}
 
 """
     recorded(f, workspace, run)
@@ -120,6 +125,7 @@ function runs_of(workspace::Workspace, x::String, view::CodeView, methods::Vecto
         alone = view.items !== nothing || @lock(workspace.views.lock, workspace.views.views[shown]) isa OnItems
         return RunKey[alone ? OwnRun(x, shown) : shown]
     end
+    @lock(workspace.views.lock, haskey(workspace.views.scripts, x)) && return RunKey[ScriptRun(x)]
     ids = view.items === nothing ? String[] : items(workspace, view.items)
     return RunKey[behind(workspace, ids, first(methods)); views_that_run(workspace, x, first(methods))]
 end
@@ -242,6 +248,7 @@ Internal. The values of the variables of the function `key` in the code that the
 the function has none, it runs once more, unless a view is in the mode `single`.
 """
 function function_values(workspace::Workspace, x::String, view::CodeView, key::String)::Dict{String,Any}
+    key == SCRIPT && shown_view(view) === nothing && return script_values(workspace, x)
     methods = Base.invokelatest(functions_with, workspace, view, key)
     haskey(methods, key) || error("The code has no function '$key'")
     ## One run gives the values of all functions of a view.
@@ -350,7 +357,7 @@ function last_recording(workspace::Workspace, x::String, run::RunKey)::Union{Not
     end
     return recording_of()
 end
-read_run(::Workspace, _, ::ComputationKey) = nothing
+read_run(::Workspace, _, ::Union{ComputationKey,ScriptRun}) = nothing
 read_run(workspace::Workspace, _, run::String) = draws_itself(workspace, run) || compute(workspace, run, @lock workspace.views.lock plain_view(workspace.views, run))
 function read_run(workspace::Workspace, x::String, run::OwnRun)
     view = @lock workspace.views.lock workspace.views.views[x]
@@ -388,6 +395,7 @@ end
 start_run!(workspace::Workspace, _, run::String) = (@lock workspace.views.lock raise_output!(workspace, run); notify(workspace.views.event); nothing)
 # The computation of an own run without values gets another revision at each read (see `argument_revision`).
 start_run!(workspace::Workspace, _, run::OwnRun) = @lock workspace.views.lock (@atomic pop!(workspace.views.watched.asked, run).done = true; nothing)
+start_run!(workspace::Workspace, x::String, ::ScriptRun) = (errormonitor(Threads.@spawn run_script!(workspace, x, script(workspace, x))); nothing)
 # The call of an item runs again, and its result is left out: the workspace has it already.
 function start_run!(workspace::Workspace, _, run::ComputationKey)
     asked = @lock workspace.views.lock get(workspace.views.watched.asked, run, nothing)
