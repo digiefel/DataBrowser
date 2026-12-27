@@ -614,13 +614,14 @@ function watch_code(workspace::Workspace)::Task
     ## One timer for every look: an idle workspace then allocates nothing between two checks.
     ticks = Timer(0; interval=0.02)
     return Threads.@spawn try
-        loads, files, checked, world = -1, FILE_LOADS[], -Inf, Base.get_world_counter()
+        loads, files, checked, age = -1, FILE_LOADS[], -Inf, code_age()
         while !is_cancellation_requested(token)
             try
                 ## Revise's file watchers add each saved file to this queue. The task reads the
                 ## queue because `Revise.revision_event` wakes only one of the tasks that wait for
                 ## it, and other tools wait for it too.
-                if !isempty(Revise.revision_queue)
+                ## A file whose only change is a constant that the user tunes has nothing new for Julia.
+                if !loads_can_wait() && !isempty(Revise.revision_queue)
                     before = Base.get_world_counter()
                     ## Load the edits even when the REPL is idle. Revise serializes concurrent
                     ## callers, including other workspaces and the REPL. A file saved in several
@@ -639,9 +640,9 @@ function watch_code(workspace::Workspace)::Task
                     loads, checked = CODE_LOADS[], time()
                     ## The latest world, so the check sees methods defined after the workspace opened.
                     Base.invokelatest(check_code!, workspace)
-                    ## A method was defined since the last look.
-                    if world != Base.get_world_counter()
-                        world = Base.get_world_counter()
+                    ## A method was defined, or a constant tuned, since the last look.
+                    if age != code_age()
+                        age = code_age()
                         @lock CODE_CHANGED notify(CODE_CHANGED)
                         ## The view types and the commands of the project can be others now.
                         notify(workspace.views.event)
@@ -654,6 +655,7 @@ function watch_code(workspace::Workspace)::Task
         end
     finally
         close(ticks)
+        stop_tuning!()
     end
 end
 

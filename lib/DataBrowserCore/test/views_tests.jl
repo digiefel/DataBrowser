@@ -334,6 +334,19 @@ end
     @test isempty(W.code_colors("empty.jl", ""))
 end
 
+@testitem "views: the constants of code" setup=[ViewTests] begin
+    @lock W.CHOICES W.CHOICES[]["dashstyle"] = [(text=":dash", sample="3 3")]
+    # The text of each constant, with its kind, its name and its value.
+    constants(text) = [(join(collect(text)[first:last]), kind, name, value) for (; first, last, kind, name, value) in W.code_constants(text)]
+    @test constants("σ = -1.5e-3; f(x; n=2) = x[1]; on = true; m = :column") == [("-1.5e-3", :number, "σ", ""), ("2", :number, "n", ""), ("true", :switch, "on", "")]
+    @test constants("plot(x; color=(\"#f80\", 0.5), fill=RGBf(1, 0, 0), gridstyle=:dash, mydashstyle=:dash)") ==
+        [("(\"#f80\", 0.5)", :color, "color", "#ff880080"), ("RGBf(1, 0, 0)", :color, "fill", "#ff0000ff"), (":dash", :choice, "mydashstyle", "")]
+    @test constants("Date(2026, 12, 20), DateTime(\"2026-12-20T14:30:00\"), Date(2026, 2, 31)")[1:2] ==
+        [("Date(2026, 12, 20)", :date, "", "2026-12-20"), ("DateTime(\"2026-12-20T14:30:00\")", :date, "", "2026-12-20T14:30:00")]
+    @test constants("\"A docstring 5\"\nf() = (label=\"A \\\"b\\\"\", other=\"n = \$(3)\")") == [("\"A \\\"b\\\"\"", :text, "label", "A \"b\"")]
+    @test isempty(constants("")) && constants("f(3") == [("3", :number, "", "")]
+end
+
 @testitem "views: a chain of views, each with its own code" setup=[ViewTests] begin
     workspace = W.open_workspace(WafersProject())
     try

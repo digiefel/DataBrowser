@@ -44,10 +44,10 @@ function (see [`variable_places`](@ref)). A click on a variable adds a `SmartVie
 
 The output is `(; pieces, variables, shown)`:
 
-- `pieces` is a list of pieces of code, each a named tuple `(; file, line, text, variables, colors)`: the path of the
+- `pieces` is a list of pieces of code, each a named tuple `(; file, line, start, text, variables, colors, constants)`: the path of the
   file, from the folder of `databrowser.toml` when the file is in there; the line of that file where the text
-  starts; the text; the variables in it; and which characters of the text are a keyword, a string and so on (see
-  [`code_colors`](@ref)). A file is one piece. The list is empty when `code` is `nothing`, or when the
+  starts, and the character; the text; the variables in it; which characters of the text are a keyword, a string and so on (see
+  [`code_colors`](@ref)); and the constants that a client can change (see [`code_constants`](@ref)), none for a file outside the project. A file is one piece. The list is empty when `code` is `nothing`, or when the
   view that it follows shows no code of the project, such as a tree, or a plot view without items.
 - `variables` leads to the value of each variable: `view/<view id>/output/variables/1/total` is
   an address that any view can follow, and `variables[1]["total"]` is that value in Julia. If the function gives `total`
@@ -77,13 +77,16 @@ DataBrowserAPI.label(view::CodeView) = code_label(view.code)
 code_label(_) = "Code"
 code_label(input::FollowedValue) = file_address(input.address) === nothing ? "Code" : basename(input.address)
 function DataBrowserAPI.output(workspace::Workspace, view::CodeView)
-    pieces = [(; piece..., colors=code_colors(piece.file, piece.text)) for piece in code_pieces(workspace, view.code)]
+    pieces = [(; piece..., colors=code_colors(piece.file, piece.text), constants=is_editable(workspace, piece) ? code_constants(piece.text) : Constant[])
+              for piece in code_pieces(workspace, view.code)]
     x = READ_VIEW[]
-    return CodeOutput(pieces, Variables(() -> run_code(workspace, x, view)), ShownVariables(x, view.views))
+    return CodeOutput(pieces, Variables(() -> run_code(workspace, x, view)), ShownVariables(x, view.views), Choices())
 end
 
-const CodePiece = @NamedTuple{file::String, line::Int, text::String, variables::Vector{Tuple{Int,Int,String}}}
-CodePiece(file, line, text) = CodePiece((file, line, text, []))
+const CodePiece = @NamedTuple{file::String, line::Int, start::Int, text::String, variables::Vector{Tuple{Int,Int,String}}}
+CodePiece(file, line, text) = CodePiece((file, line, 1, text, []))
+# Whether a client can change the code of `piece`: only a Julia file of the project, and not one of a package elsewhere.
+is_editable(workspace::Workspace, piece) = endswith(piece.file, ".jl") && (path = file_path(workspace, "file/" * piece.file); path !== nothing && isfile(path))
 code_pieces(::Workspace, ::Nothing) = CodePiece[]
 code_pieces(workspace::Workspace, input::FollowedAddress) =
     code_pieces(workspace, @lock workspace.views.lock taken_input(workspace.views, input.address))
@@ -173,12 +176,12 @@ whole_file(place::NamedTuple{(:file,)}) = file_address("file/" * place.file)
 code_piece(::Workspace, place::NamedTuple{(:text,)}, _) = CodePiece("", 1, place.text)
 code_piece(workspace::Workspace, place::NamedTuple{(:file,)}, _) = CodePiece(place.file, 1, read_file(workspace, "file/" * place.file, 0).text)
 function code_piece(workspace::Workspace, method::Method, number)
-    (; file, first_line, text, line) = method_source(method)
+    (; file, first_line, start, text, line) = method_source(method)
     inside = relpath(file, workspace.folder)
-    return CodePiece((isabspath(file) && !startswith(inside, "..") ? replace(inside, '\\' => '/') : file, first_line, text,
+    return CodePiece((isabspath(file) && !startswith(inside, "..") ? replace(inside, '\\' => '/') : file, first_line, start, text,
         code_variables(text, line, number)))
 end
-# The statement that defines `method`: its file, its first line, its text, and the line of the text where the function starts.
+# The statement that defines `method`: its file, its first line and first character there, its text, and the line of the text where the function starts.
 # Revise tells CodeTracking where a method is after edits above it moved it. A method of a file that Revise
 # does not track is at the line where Julia read it, so after such an edit the text can be another one.
 # The text of a method defined in the REPL comes from the history of the REPL. If its text is
@@ -190,16 +193,16 @@ function method_source(method::Method)
     catch
         nothing
     end
-    source === nothing && return (; file, first_line=line, text="", line=1)
-    first_line, text = statement_at(source, line)
-    return (; file, first_line, text, line=line - first_line + 1)
+    source === nothing && return (; file, first_line=line, start=1, text="", line=1)
+    first_line, start, text = statement_at(source, line)
+    return (; file, first_line, start, text, line=line - first_line + 1)
 end
 
 """
-    statement_at(source, line) -> (first_line, text)
+    statement_at(source, line) -> (first_line, start, text)
 
 Internal. The statement of the Julia code `source` that defines the function at `line`, with its
-docstring. For a function that is part of a call, such as the function `draw` below, the statement
+docstring, and the line and the character of `source` where it starts. For a function that is part of a call, such as the function `draw` below, the statement
 is the whole call, which says what the function is for:
 
 ```text
@@ -210,7 +213,7 @@ is the whole call, which says what the function is for:
     line 14        end)                                  ◀─ and ends here
 ```
 """
-function statement_at(source::AbstractString, line::Integer)::Tuple{Int,String}
+function statement_at(source::AbstractString, line::Integer)::Tuple{Int,Int,String}
     parsed = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; ignore_errors=true, ignore_warnings=true)
     lines(node) = node_lines(parsed.source, node)
     ## From the whole file inwards: the last statement on the way to the node that starts at `line`.
@@ -223,22 +226,22 @@ function statement_at(source::AbstractString, line::Integer)::Tuple{Int,String}
         in_block && (found = node)
         first(lines(node)) == line && break
     end
-    found === nothing && return Int(line), ""
-    return first(lines(found)), String(JuliaSyntax.sourcetext(found))
+    found === nothing && return Int(line), 1, ""
+    return first(lines(found)), length(source, 1, JuliaSyntax.first_byte(found)), String(JuliaSyntax.sourcetext(found))
 end
 
 node_lines(source, node) = first(JuliaSyntax.source_location(source, JuliaSyntax.first_byte(node))):first(JuliaSyntax.source_location(source, JuliaSyntax.last_byte(node)))
 
 # Give the address of the code of each view a new revision when that code may be other than at the last pass of
 # `tell!`: when the output of the view changed, since other items can have another plot, when a
-# method was defined, or when Revise loaded a file, which can move a method. A change of a file that is
+# method was defined, when the user tunes a constant, or when Revise loaded a file, which can move a method. A change of a file that is
 # itself the code of a view comes from `follow_file`. Return whether an input follows one of them.
 # The caller holds the lock of the views.
 function raise_code!(views::Views, told::Told, inputs)::Bool
     followed = false
     for x in keys(views.views)
         address = string(ViewAddress(x, :code))
-        stamp = (get(views.revisions, string(ViewAddress(x, :output)), 0), Base.get_world_counter(), FILE_LOADS[])
+        stamp = (get(views.revisions, string(ViewAddress(x, :output)), 0), code_age(), FILE_LOADS[])
         before = get(told.codes, x, nothing)
         told.codes[x] = stamp
         (before === nothing || before == stamp) && continue
@@ -452,17 +455,9 @@ end
     code_version(methods) -> String
 
 Internal. A text that changes when Julia evaluates one of `methods` again, or when a function that they can call changes (see
-[`CodeRevisions.jl`](../CodeRevisions.md)). The versions stay until the next new method in Julia, since every read of a variable asks for one.
+[`CodeRevisions.jl`](../CodeRevisions.md)).
 """
-function code_version(methods::Vector)::String
-    world = Base.get_world_counter()
-    return @lock CODE_VERSIONS begin
-        kept = CODE_VERSIONS[]
-        first(kept[]) == world || (kept[] = world => Dict{Any,String}())
-        get!(() -> join((code_revision(methods).hash, (method.primary_world for method in methods)...), ' '), last(kept[]), methods)
-    end
-end
-const CODE_VERSIONS = Base.Lockable(Ref(UInt(0) => Dict{Any,String}()))
+code_version(methods::Vector)::String = join((code_revision(methods).hash, (method.primary_world for method in methods)...), ' ')
 
 """
     Variables(values)
@@ -483,8 +478,12 @@ kindof(::Variables) = :structure
 part(x::Variables, ::Val{:structure}; asked...) = part(Tuple(x.values()), Val(:structure); asked...)
 Base.show(io::IO, x::Variables) = print(io, "the values of the variables, such as `variables[1][\"<name>\"]`")
 
+# The lists of values that a constant can have, by the name that gets it, as at `view/<view id>/output/choices/linestyle` (see [`choices`](@ref)).
+struct Choices end
+field(::Choices, name::AbstractString) = choices(name)
+
 """
-    CodeOutput(pieces, variables, shown)
+    CodeOutput(pieces, variables, shown, choices)
 
 Internal. The output of a [`CodeView`](@ref). A read of it gives the pieces alone. Its address continues into the
 values of the variables, as `view/<view id>/output/variables/2/peak`, and into what the data view of a
@@ -494,7 +493,10 @@ struct CodeOutput{P}
     pieces::P
     variables::Variables
     shown::ShownVariables
+    choices::Choices
 end
+# The lists of values that a constant can have, by the name that gets it, as at `view/<view id>/output/choices/linestyle` (see [`choices`](@ref)).
+
 brief(x::CodeOutput) = (; x.pieces)
 part(x::CodeOutput, kind::Val{:structure}; asked...) = part(brief(x), kind; asked...)
 

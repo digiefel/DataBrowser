@@ -21,7 +21,7 @@ using CancellationTokens:
     is_cancellation_requested
 
 using Base.ScopedValues: ScopedValue, with
-using ..CodeRevisions: CodeRevision, code_revision
+using ..CodeRevisions: CodeRevision, Tuned, code_age, code_revision, tune!
 import ..CodeRevisions
 using DataBrowserAPI: metadata_dict
 
@@ -1061,6 +1061,7 @@ include("Workspace/Lists.jl")
 include("Workspace/Orders.jl")
 include("Workspace/Tree.jl")
 include("Workspace/Code.jl")
+include("Workspace/Constants.jl")
 include("Workspace/Commands.jl")
 
 end
