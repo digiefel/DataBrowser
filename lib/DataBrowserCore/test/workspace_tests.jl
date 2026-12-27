@@ -727,6 +727,11 @@ end
     @test revision(one) == revision(two)
 end
 
+@testitem "a cache behind a lock is no part of the code" setup=[WorkspaceTests] begin
+    revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
+    @test revision(Base.Lockable(Dict{Any,Any}())) == revision(Base.Lockable(Dict{Any,Any}(sum => W)))
+end
+
 @testitem "a function that captures a workspace has the same code revision for any workspace" setup=[WorkspaceTests] begin
     revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
     one = W.open_workspace(EngineProject("captured one", 1))
