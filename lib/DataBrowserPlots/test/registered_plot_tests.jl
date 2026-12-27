@@ -188,3 +188,19 @@ end
         close_workspace!(workspace)
     end
 end
+
+@testitem "an open figure is no part of the code of a plot, wherever the code reaches it" begin
+    using DataBrowserCore, DataBrowserPlots, Makie, WgpuMakie
+    revision(held) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> held]).hash
+    function open_figure(numbers)
+        screen = WgpuMakie.Screen(; visible=false)
+        figure = lines(numbers).figure
+        display(screen, figure)
+        return screen, figure
+    end
+    (one, first_figure), (two, second_figure) = open_figure(1:3), open_figure(4:9)
+    @test revision(first_figure) == revision(second_figure)
+    for hold in (identity, x -> [x], x -> Any[x], x -> Dict("shown" => x), x -> Ref{Any}(x), x -> (; x), x -> () -> x)
+        @test revision(hold(one)) == revision(hold(two))
+    end
+end

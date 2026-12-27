@@ -105,3 +105,6 @@ end
 
 # The workload logs nothing, so that its lines do not show among the output of precompilation.
 @compile_workload Base.CoreLogging.with_logger(precompile_engine, Base.CoreLogging.NullLogger())
+# The compiled package keeps the contents of its constants. What these tables say holds only for the environment and the
+# session that compiled it: another environment can develop other packages.
+CodeRevisions.forget!()

@@ -737,7 +737,7 @@ function check_code!(workspace::Workspace)::Nothing
     current = IdDict{Type,Code}()
     for (signature, code) in known
         roots = code_roots(workspace.project, signature, code.f)
-        checked = Code(code.f, code.name, roots, world, code_revision(roots))
+        checked = Code(code.f, code.name, roots, world, code_revision(roots, code.revision))
         warn_untracked(checked, Iterators.flatten((values(known), values(current))))
         current[signature] = checked
     end
