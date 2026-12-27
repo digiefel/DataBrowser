@@ -19,14 +19,18 @@
 //                                             and what the user did
 //
 // In a GraficoView, the button Edit shows the plot editor beside the figure. It is a figure too, with a viewer of its own at
-// the address `view/<id>/output/editor`.
+// the address `view/<id>/output/editor`. The user drags the line between the two to change the size of the editor, which every
+// plot editor of this client then has: its width in pixels beside the figure, and its share of the height below it.
 
 import { device } from '../../../WgpuMakie/web/host.js'
 import { openViewer } from '../../../WgpuMakie/web/page.js'
 import { commands } from './commands'
 import { pick } from './picker'
 import { renderer, type View } from './renderer'
-import type { Reply, Runtime } from './runtime'
+import { whole, type Reply, type Runtime } from './runtime'
+
+const SIZE = 'client/DataBrowserLive/editor'
+const MIN_WIDTH = 200
 
 // For each plot on screen, the function that opens the picker of its plots.
 const choosers = new WeakMap<Element, () => void>()
@@ -105,7 +109,10 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
     if ((event.ctrlKey || event.metaKey) && event.key === 'a') event.preventDefault()
   })
   const figures = document.createElement('div')
-  figures.append(figure, editor)
+  const divider = document.createElement('div')
+  divider.className = 'divider'
+  figures.append(figure, divider, editor)
+  if (editable) resize(figures, divider, editor, rt)
   // A spinner in the middle of the figure while the host draws it and its viewer opens.
   const loading = document.createElement('i')
   loading.className = 'loading'
@@ -172,6 +179,44 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
     } else if (figure.clientWidth && figure.clientHeight) stop ??= follow(figure, rt, output, window, show, fail, lost)
   })
   observer.observe(figure)
+}
+
+// Let the user drag `divider` to resize `editor`, which is at the right of the figure or, in a narrow window, below it.
+function resize(figures: HTMLElement, divider: HTMLElement, editor: HTMLElement, rt: Runtime) {
+  type Size = { width?: number; height?: number }
+  let size: Size = {}
+  let dragged: Size | undefined
+  const show = ({ width, height }: Size) => {
+    editor.style.setProperty('--width', width ? `${width}px` : '')
+    editor.style.setProperty('--height', height ? `${height * 100}%` : '')
+  }
+  divider.onpointerdown = event => {
+    if (event.button !== 0) return
+    divider.setPointerCapture(event.pointerId)
+    dragged = size
+  }
+  divider.onpointermove = event => {
+    if (!dragged) return
+    const box = figures.getBoundingClientRect()
+    const below = getComputedStyle(figures).flexDirection === 'column'
+    dragged = below
+      ? { ...size, height: Math.min(0.8, Math.max(0.2, (box.bottom - event.clientY) / box.height)) }
+      : { ...size, width: Math.max(MIN_WIDTH, Math.round(box.right - event.clientX)) }
+    show(dragged)
+  }
+  // The workspace gets the size once, at the end.
+  divider.onpointerup = () => {
+    if (dragged && dragged !== size) rt.write(SIZE, (size = dragged))
+    dragged = undefined
+  }
+  divider.onpointercancel = () => {
+    dragged = undefined
+    show(size)
+  }
+  rt.subscribe(SIZE, async () => {
+    size = JSON.parse(whole(await rt.read(SIZE)) ?? '{}')
+    if (!dragged) show(size)
+  })
 }
 
 // Draw in `el` the figure that the host keeps at `address` for the window `window`, until the caller
