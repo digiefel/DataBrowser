@@ -9,6 +9,7 @@ Base.Experimental.@max_methods 1
 using Makie: Makie, Lines, Scatter, boundingbox
 using OrderedCollections: OrderedDict
 using PrecompileTools: @compile_workload, @setup_workload
+using Statistics: Statistics
 
 export Smooth
 export @plot, @invisible, @manipulate, manipulate, spec, ydims, apply, scaled, pixels, results

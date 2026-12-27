@@ -8,7 +8,7 @@ using Grafico
 using Test
 using CairoMakie
 using Grafico: EditorPanel
-using Grafico.EditorPanel: AxesTab, CodeTab, ColorButton, InspectorTab, LayersTab, MarksTab, Plate, StyleTab, show_tab!, update!
+using Grafico.EditorPanel: AnnotationsTab, CodeTab, ColorButton, Dropdown, Plate, PlotTab, show_tab!
 
 "A figure with its panel, and the states of the editor that the panel gets after each edit."
 struct PanelUser
@@ -28,239 +28,297 @@ function new_state(user)
     return take!(user.states)
 end
 
-lines(user) = [row.line for card in user.panel.page.cards for row in card.rows]
-rows(user) = [row for card in user.panel.page.cards for row in card.rows]
+rows(user) = user.panel.page.rows
 controls(user) = EditorPanel.blocks(user.panel)
-"The blocks of the setting with the given name in the panel, such as `X Label`."
-setting(user, name) = only(row for row in rows(user) if any(b -> b isa Makie.Label && b.text[] == name, row.blocks)).blocks
-control(user, label) = first(b for b in controls(user) if b isa Union{Plate, EditorPanel.Dropdown} && b.label[] == label)
-shows(user, label) = any(b -> b isa Union{Plate, EditorPanel.Dropdown} && b.label[] == label, controls(user))
+"The name that a line of the panel shows: the role of an argument, or the name of a setting, a layer or a section."
+name(line::EditorPanel.Argument) = line.name
+name(line::EditorPanel.Property) = EditorPanel.title(line.setting)
+name(line::Union{EditorPanel.ItemTitle, EditorPanel.SectionTitle, EditorPanel.Title}) = line.text
+name(line::EditorPanel.Fact) = "$(line.name): $(line.value)"
+name(_) = ""
+names(user) = filter(!isempty, [name(row.line) for row in rows(user)])
+"The controls of the first line with the given name."
+line(user, text) = rows(user)[findfirst(row -> name(row.line) == text, rows(user))].blocks
+"The controls of the last such line, for example an argument of a layer that has the name of one of the plot."
+last_line(user, text) = rows(user)[findlast(row -> name(row.line) == text, rows(user))].blocks
+only_a(type, blocks) = only(b for b in blocks if b isa type)
+"The button of a line with the given text, such as `×`."
+button_of(blocks, label) = only(b for b in blocks if b isa Plate && b.label[] == label)
 
-events(user) = Makie.events(user.panel.page.area.scene)
+events(user) = Makie.events(user.panel.figure.scene)
 "The box of a block in the scene that holds it."
 box(block) = block.layoutobservables.computedbbox[]
 "The box of a block in the window, where the pointer finds it."
 window_box(block) = box(block) + minimum(block.blockscene.viewport[])
+point_at(user, position) = events(user).mouseposition[] = Tuple(Float64.(position))
 button(user, action) = events(user).mousebutton[] = Makie.MouseButtonEvent(Mouse.left, action)
-function click_at(user, position)
-    events(user).mouseposition[] = Tuple(Float64.(position))
+"Press at `from`, move to the other positions, and let go."
+function drag(user, from, positions...)
+    point_at(user, from)
     button(user, Mouse.press)
+    foreach(position -> point_at(user, position), positions)
     button(user, Mouse.release)
 end
-function click(user, block; below = nothing)
-    (x, y), (width, height) = minimum(window_box(block)), widths(window_box(block))
-    return click_at(user, (x + min(20, width / 2), below === nothing ? y + height / 2 : y - below))
-end
-"Open the list of a control, and choose its `i`th option."
-function choose(user, dropdown, i)
+center(block) = minimum(window_box(block)) .+ widths(window_box(block)) ./ 2
+click(user, block) = drag(user, center(block))
+"Open the list of a control, and choose the option with the given name."
+function choose(user, dropdown, option)
     click(user, dropdown)
-    click(user, dropdown; below = 5 + 23 * (i - 0.5))
+    i = findfirst(==(option), dropdown.options[])
+    drag(user, minimum(window_box(dropdown)) .+ (20, -5 - 25 * (i - 0.5)))
 end
-function type_code(user, field, text)
+"Wait until the code of the plot contains `text`."
+has_code(user, text) = waits_for(() -> occursin(text, code(user)))
+"Click a word such as `+ color`, in the first or in the last line that has it."
+function click_word(user, word; among = last)
+    links = among([b for b in controls(user) if b isa EditorPanel.Links && word in b.names[]])
+    i = findfirst(==(word), links.names[])
+    place = EditorPanel.flow(links.names[], links.fontsize[], widths(box(links))[1])[i]
+    corner = minimum(window_box(links)) .+ (0, widths(window_box(links))[2])
+    drag(user, corner .+ (place.x + 5, -EditorPanel.ROW_HEIGHT * (place.line + 0.5)))
+end
+function type_code(user, blocks, text)
+    field = only_a(EditorPanel.Field, blocks)
     click(user, field)
     field.text[] = text
     events(user).keyboardbutton[] = Makie.KeyEvent(Keyboard.enter, Keyboard.press)
     return new_state(user)
 end
-field(blocks) = only(b for b in blocks if b isa EditorPanel.Field)
+waits_for(condition) = timedwait(condition, 20) === :ok
+code(user) = repr(Grafico.graphic(user.figure)[])
+"The axis that the figure has now. An edit can draw a new one."
+axis(user) = only(b for b in user.figure.content if b isa Makie.Axis)
 
-# `lines(ys)` takes its only column as y, so the panel shows the column as y and offers to add x.
-@testset "The panel adds x to a mapping of one column" begin
-    user = PanelUser(Figure(@plot data((; a = 1:5, b = 5:-1:1)) * mapping(:b) * visual(Lines)))
-    source = Grafico.graphic(user.figure)
-    @test any(b -> b isa Makie.Label && b.text[] == "y", controls(user))
-    new = first(row for row in rows(user) if row.line isa EditorPanel.NewMapping)
-    @test new.line.role == "x"
-    choose(user, only(b for b in new.blocks if b isa EditorPanel.Dropdown), 1)
-    new_state(user)
-    @test occursin("x = :a", repr(source[]))
-    axis = only(b for b in user.figure.content if b isa Makie.Axis)
-    line = only(p for p in Makie.collect_atomic_plots(axis.scene) if p isa Lines)
-    @test line[1][] == Point2f.(1:5, 5:-1:1)
-end
+const TABLE = (; a = [1.0, 2, 3, 4, 5], b = [5.0, 4, 3, 2, 1], group = ["u", "v", "u", "v", "u"])
 
-@testset "The panel maps a column to the role that the user chooses" begin
-    user = PanelUser(Figure(@plot data((; a = 1:5, b = 5:-1:1)) * mapping(:a, :b) * visual(Scatter)))
-    new = last([row for row in rows(user) if row.line isa EditorPanel.NewMapping])
-    roles, columns = filter(b -> b isa EditorPanel.Dropdown, new.blocks)
-    choose(user, roles, findfirst(==("color"), roles.options[]))
-    choose(user, columns, 1)
-    new_state(user)
-    @test occursin("color = :a", repr(Grafico.graphic(user.figure)[]))
-end
-
-@testset "The panel asks for the arguments that the plot type needs, and no others" begin
-    table = (; a = 1:5, b = 5:-1:1)
-    asked(plot) = [(line.layer === nothing ? "header" : "layer", line.role) for line in lines(PanelUser(Figure(plot)))
-        if line isa EditorPanel.NewMapping && line.role !== nothing]
-    @test asked(@plot(data(table) * mapping())) == [("header", "x"), ("header", "y")]
-    @test isempty(asked(@plot data(table) * mapping(:a, :b) begin visual(Scatter) end))
-    @test isempty(asked(@plot data(table) * mapping(:a) begin visual(Hist) end))
-    ## A line that needs more than the others asks for it in its own card, here the open card of the heatmap.
-    @test asked(@plot data(table) * mapping(x = :a, y = :b) begin
+@testset "The panel shows the arguments that are active and those that the plot type needs" begin
+    arguments(plot) = [(line.name, line.code) for line in (row.line for row in rows(PanelUser(Figure(plot)))) if line isa EditorPanel.Argument]
+    @test arguments(@plot(data(TABLE) * mapping())) == [("x", nothing), ("y", nothing)]
+    @test arguments(@plot data(TABLE) * mapping(:a, :b) * visual(Scatter)) == [("x", ":a"), ("y", ":b")]
+    @test arguments(@plot data(TABLE) * mapping(:a) * visual(Hist)) == [("x", ":a")]
+    ## A layer that needs more than the others asks for it below its own title.
+    @test last(arguments(@plot data(TABLE) * mapping(x = :a, y = :b) begin
         visual(Heatmap)
         visual(Scatter)
-    end) == [("layer", "values")]
+    end)) == ("values", nothing)
+end
+
+@testset "The user adds, moves and names arguments" begin
+    user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) begin visual(Scatter) end))
+    ## A click on the word shows the argument with its list open. It goes again if the user chooses no column.
+    click_word(user, "+ marker"; among = first)
+    @test waits_for(() -> "marker" in names(user))
+    drag(user, (1, 1))
+    click(user, button_of(line(user, "marker"), "×"))
+    @test waits_for(() -> !("marker" in names(user)))
+    click_word(user, "+ color"; among = first)
+    @test waits_for(() -> "color" in names(user) && any(b -> b isa Dropdown && b.is_open[], line(user, "color")))
+    list = last(b for b in line(user, "color") if b isa Dropdown)
+    drag(user, minimum(window_box(list)) .+ (20, -5 - 25 * 2.5))
+    @test has_code(user, "mapping(:a, :b; color = binned(:group))")
+
+    ## A drag of the second handle above the first one swaps the two positions. An argument with a role stays below them.
+    step(n) = (0, n * (EditorPanel.ROW_HEIGHT + EditorPanel.ROW_GAP))
+    start = center(first(line(user, "y")))
+    swap() = drag(user, start, start .+ step(0.5), start .+ step(1))
+    swap()
+    @test has_code(user, "mapping(:b, :a; color = binned(:group))")
+    swap()
+    @test has_code(user, "mapping(:a, :b; color = binned(:group))")
+    swap()
+    @test has_code(user, "mapping(:b, :a; color = binned(:group))")
+    start = center(first(line(user, "color")))
+    drag(user, start, start .+ step(1), start .+ step(2))
+    waits_for(() -> user.panel.moving === nothing)
+    @test has_code(user, "mapping(:b, :a; color = binned(:group))")
+
+    ## The handle is also the button that gives an argument a role, or takes it away.
+    choose(user, first(line(user, "y")), "markersize")
+    @test has_code(user, "mapping(:b; ") && has_code(user, "markersize = :a")
+    choose(user, first(line(user, "markersize")), "by position")
+    @test has_code(user, "mapping(:b, :a; color = binned(:group))")
+    click(user, button_of(line(user, "color"), "×"))
+    @test waits_for(() -> !occursin("color", code(user)))
 end
 
 @testset "A list with more options than fit in the window scrolls to its last one" begin
-    user = PanelUser(Figure(@plot data((; a = 1:5, b = 5:-1:1)) * mapping(:a, :b) * visual(Scatter)))
-    resize!(user.panel.figure, 300, 237)
-    new = first(row for row in rows(user) if row.line isa EditorPanel.NewMapping)
-    roles = first(b for b in new.blocks if b isa EditorPanel.Dropdown)
+    user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) * visual(Scatter)))
+    resize!(user.panel.figure, 300, 322)
+    roles = first(line(user, "x"))
     click(user, roles)
-    ## Five options fit below the control. A drag up scrolls the list to its end.
-    fifth = minimum(window_box(roles)) + Vec2f(20, -5 - 4.5 * 23)
-    events(user).mouseposition[] = Tuple(Float64.(fifth))
-    button(user, Mouse.press)
-    events(user).mouseposition[] = Tuple(Float64.(fifth + Vec2f(0, 300)))
-    button(user, Mouse.release)
+    ## A drag up scrolls the list to its end, and leaves it open.
+    lowest = minimum(window_box(roles)) .+ (20, -5 - 25 * 5.5)
+    drag(user, lowest, lowest .+ (0, 600))
     @test roles.is_open[]
-    click_at(user, fifth)
-    @test roles.label[] == "group"
+    drag(user, lowest)
+    new_state(user)
+    @test occursin("mapping(:b; group = :a)", code(user))
 end
 
-@testset "The panel edits the layers of a Grafico plot and shows its changes" begin
-    table = [(x = Float64(i), y = Float64(i)^2) for i in 1:5]
-    user = PanelUser(Figure(@plot data(table) * mapping(:x, :y) begin
+@testset "The user edits the layers of a plot" begin
+    user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) begin
         visual(Scatter; marker = :circle, markersize = 9, rotation = 0.1)
         visual(Lines)
     end))
     (; panel) = user
     source = Grafico.graphic(user.figure)
-    code() = repr(source[])
 
-    ## The second option of the open list is `:rect`.
-    click(user, control(user, ":circle"))
-    click(user, control(user, ":circle"); below = 40)
+    choose(user, only_a(Dropdown, [b for b in line(user, "marker") if b isa Dropdown && b.label[] == ":circle"]), ":rect")
     new_state(user)
-    @test occursin("marker = :rect", code())
+    @test occursin("marker = :rect", code(user))
 
-    type_code(user, field(setting(user, "rotation")), "1 / 4")
-    @test occursin("rotation = 0.25", code())
-
+    type_code(user, line(user, "rotation"), "1 / 4")
+    @test occursin("rotation = 0.25", code(user))
     ## Code that fails leaves the plot as it is.
-    @test type_code(user, field(setting(user, "rotation")), "no_such_name")["error"] !== nothing
-    @test occursin("rotation = 0.25", code())
+    @test type_code(user, line(user, "rotation"), "no_such_name")["error"] !== nothing
+    @test occursin("rotation = 0.25", code(user))
+
+    ## `ƒ` turns the slider into a field for code.
+    click(user, button_of(line(user, "markersize"), "ƒ"))
+    @test waits_for(() -> any(b -> b isa EditorPanel.Field, line(user, "markersize")))
+    type_code(user, line(user, "markersize"), "3 * 7")
+    @test occursin("markersize = 21", code(user))
 
     ## A change from the code shows in the panel.
-    source[] = Grafico.set_visual(source[], 1, :markersize, 21)
+    source[] = Grafico.set_visual(source[], 1, :markersize, 22)
     new_state(user)
-    @test shows(user, "21")
+    @test only_a(EditorPanel.Field, line(user, "markersize")).text[] == "22"
 
-    ## The controls of the first layer move to the second one when it opens, and edit that layer.
-    ## `update!` stands for the task that opens a layer after a click on its title.
-    source[] = Grafico.set_visual(source[], 2, :overdraw, false)
-    new_state(user)
-    before = controls(user)
-    panel.open_item = EditorPanel.LayerItem(panel.state["layers"][2]["id"])
-    update!(panel)
-    @test issubset(controls(user), before)
-    type_code(user, field(setting(user, "overdraw")), "1 > 0")
-    @test occursin("rotation = 0.25", code())
-    @test occursin("overdraw = true", code())
-
-    click(user, control(user, "+ Add Layer"))
+    click_word(user, "+ visual")
     new_state(user)
     @test length(source[].lines) == 3
-    @test count(card -> card.key isa EditorPanel.LayerItem, panel.page.cards) == 3
+    @test count(row -> row.line isa EditorPanel.ItemTitle, rows(user)) == 3
+
+    ## A drag of the title moves a layer, and a click on it opens it.
+    start = center(first(line(user, "Lines")))
+    drag(user, start, start .+ (0, 20), start .+ (0, 60))
+    new_state(user)
+    @test findfirst("Lines", code(user)) < findfirst("Scatter", code(user))
+    click(user, line(user, "Scatter")[2])
+    @test waits_for(() -> "rotation" in names(user))
+    only_a(Dropdown, line(user, "type")).picked[] = "ScatterLines"
+    @test has_code(user, "visual(ScatterLines")
+    click(user, button_of(line(user, "ScatterLines"), "ƒ"))
+    @test waits_for(() -> any(b -> b isa EditorPanel.Field, line(user, "ScatterLines")))
+    type_code(user, line(user, "ScatterLines"), "visual(Stem; marker = :rect)")
+    @test has_code(user, "visual(Stem; marker = :rect)")
 end
 
-@testset "The other tabs edit a Grafico plot" begin
-    user = PanelUser(Figure(@plot data((; x = 1:5, y = 1:5, c = ["a", "b", "a", "b", "a"])) * mapping(:x, :y; color = binned(:c)) * visual(Scatter)))
-    (; panel) = user
-    source = Grafico.graphic(user.figure)
-    code() = repr(source[])
-    axis = only(b for b in user.figure.content if b isa Makie.Axis)
+@testset "Code that reads a column goes to the mapping, and stays in its line until it is right" begin
+    user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) * visual(Scatter; color = :red)))
+    click(user, button_of(line(user, "color"), "ƒ"))
+    @test waits_for(() -> any(b -> b isa EditorPanel.Field, line(user, "color")))
+    type_code(user, line(user, "color"), "log10.(:a)")
+    @test occursin("color = log10.(:a)", code(user)) && !occursin("color = :red", code(user))
 
-    show_tab!(panel, AxesTab())
-    type_code(user, field(setting(user, "Title")), "Rain")
-    type_code(user, field(setting(user, "X Label")), "Day")
-    type_code(user, field(setting(user, "Y Limits")), "(0, 8)")
-    ## The second scale is `log10`.
-    dropdown = only(b for b in setting(user, "X Scale") if b isa EditorPanel.Dropdown)
-    click(user, dropdown)
-    click(user, dropdown; below = 40)
-    new_state(user)
-    click(user, control(user, "Reverse Y"))
-    new_state(user)
-    axis = only(b for b in user.figure.content if b isa Makie.Axis)
-    @test (axis.title[], axis.xlabel[], axis.xscale[], axis.yreversed[]) == ("Rain", "Day", log10, true)
-    @test extrema(axis.finallimits[])[2][2] == 8
+    user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) begin visual(Scatter); visual(Lines) end))
+    click_word(user, "+ color"; among = first)
+    @test waits_for(() -> "color" in names(user))
+    drag(user, (1, 1))
+    click(user, button_of(line(user, "color"), "ƒ"))
+    @test waits_for(() -> any(b -> b isa EditorPanel.Field, line(user, "color")))
+    @test type_code(user, line(user, "color"), "log10(:a)")["error"] !== nothing
+    @test only_a(EditorPanel.Field, line(user, "color")).text[] == "log10(:a)"
+    @test type_code(user, line(user, "color"), "log10.(:a)")["error"] === nothing
+    ## Also in a line that has a value.
+    @test type_code(user, line(user, "color"), "log10(:b)")["error"] !== nothing
+    @test only_a(EditorPanel.Field, line(user, "color")).text[] == "log10(:b)"
+    @test occursin("color = log10.(:a)", code(user))
+end
+
+@testset "The user edits the axes, the theme and the layout of a plot" begin
+    user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) begin visual(Scatter) end))
+    (; panel) = user
+    open_section(name) = (click(user, first(line(user, name))); waits_for(() -> panel.open_item == name && any(row -> name == EditorPanel.subject(row.line) && row.line.open, rows(user))))
+    resize!(panel.figure, 340, 1000)
+
+    open_section("Axes")
+    click_word(user, "+ scale")
+    @test waits_for(() -> axis(user).xscale[] === log10)
+    click_word(user, "+ label")
+    @test has_code(user, "label = \"\"")
+    type_code(user, line(user, "label"), "Day")
+    @test waits_for(() -> axis(user).xlabel[] == "Day")
+    click(user, button_of(line(user, "scale"), "×"))
+    @test waits_for(() -> axis(user).xscale[] === identity)
+
+    ## `Scales` can add the first argument that has a scale.
+    color = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) begin
+        visual(Scatter)
+    end))
+    click(color, first(line(color, "Scales")))
+    @test waits_for(() -> color.panel.open_item == "Scales")
+    click_word(color, "+ color")
+    @test waits_for(() -> "color" in names(color))
+    drag(color, minimum(window_box(last(b for b in line(color, "color") if b isa Dropdown))) .+ (20, -5 - 25 * 0.5))
+    @test waits_for(() -> occursin("color = :a", code(color)))
+    click_word(color, "+ scale")
+    @test has_code(color, "Scales(color = (; scale = log10))")
 
     ## Each edit is a step on the timeline of the figure, and the buttons move along it.
-    before = code()
-    click_at_bar(name) = (panel.bar[name].clicks[] += 1; new_state(user))
-    click_at_bar(:undo)
-    @test !only(b for b in user.figure.content if b isa Makie.Axis).yreversed[]
-    click_at_bar(:redo)
-    @test code() == before
+    before = code(user)
+    click(user, panel.bar[:undo])
+    @test waits_for(() -> axis(user).xscale[] === log10)
+    click(user, panel.bar[:redo])
+    @test waits_for(() -> code(user) == before)
 
-    show_tab!(panel, MarksTab())
-    click(user, control(user, "+"))
-    new_state(user)
-    @test occursin("Makie.Text", code())
-    click(user, control(user, "×"))
-    new_state(user)
-    @test !occursin("Makie.Text", code())
-    ## The second kind of mark is a horizontal line, here in the middle of the limits from 0 to 8.
-    kinds = control(user, "Text")
-    click(user, kinds)
-    click(user, kinds; below = 40)
-    click(user, control(user, "+"))
-    new_state(user)
-    @test occursin("visual(HLines, 4)", code())
-    type_code(user, field(only(row for row in rows(user) if row.line isa EditorPanel.Mark).blocks), "visual(HLines, 5)")
-    @test occursin("visual(HLines, 5)", code())
+    ## The panel offers `Layout` once the plot has several panels.
+    @test !("Layout" in names(user))
+    click_word(user, "+ col")
+    waits_for(() -> "col" in names(user))
+    drag(user, minimum(window_box(last(b for b in line(user, "col") if b isa Dropdown))) .+ (20, -5 - 25 * 2.5))
+    @test waits_for(() -> "Layout" in names(user))
 
-    show_tab!(panel, StyleTab())
-    click(user, control(user, "dark"))
-    new_state(user)
-    @test source[].theme.base === :dark
-    click(user, control(user, "T"))
-    new_state(user)
-    @test occursin("position = :top", code())
-    ## The chosen side has a button that removes the setting.
-    click(user, only(b for b in setting(user, "Position") if b isa Plate && b.label[] == "×"))
-    new_state(user)
-    @test !occursin("position", code())
-
+    open_section("Theme")
+    click_word(user, "+ colgap")
+    @test has_code(user, "Theme(colgap = 32)")
     ## The first color gives the setting a value that the user can remove. The picker stays open, so
     ## the user can go on.
-    swatch = only(b for b in setting(user, "Fill") if b isa ColorButton)
+    click_word(user, "+ backgroundcolor")
+    @test waits_for(() -> "backgroundcolor" in names(user))
+    swatch = only_a(ColorButton, line(user, "backgroundcolor"))
     click(user, swatch)
+    before = code(user)
     for x in (0.2, 0.8)
-        click_at(user, minimum(window_box(swatch)) .+ (8 + 180x, 150 - EditorPanel.PICKER_SIZE[2] - 3))
-        new_state(user)
+        drag(user, minimum(window_box(swatch)) .+ (8 + 180x, 150 - EditorPanel.PICKER_SIZE[2] - 3))
+        @test waits_for(() -> code(user) != before)
         @test swatch.is_open[]
+        before = code(user)
     end
-    @test occursin("backgroundcolor", code())
     events(user).keyboardbutton[] = Makie.KeyEvent(Keyboard.escape, Keyboard.press)
     @test !swatch.is_open[]
+end
 
-    show_tab!(panel, InspectorTab())
-    type_code(user, field(setting(user, "Columns")), "x, c")
-    @test source[].inspector.fields == [:x, :c]
+@testset "The user adds annotations, and reads the code" begin
+    user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) * visual(Scatter); axis = (; limits = (0, 8, 0, 8))))
+    (; panel) = user
+    show_tab!(panel, AnnotationsTab())
+    click_word(user, "+ HLines")
+    new_state(user)
+    @test occursin("visual(HLines, 4)", code(user))
+    click(user, line(user, "HLines")[2])
+    waits_for(() -> "y" in names(user))
+    type_code(user, line(user, "y"), "5")
+    @test occursin("visual(HLines, 5)", code(user))
+    click(user, button_of(line(user, "HLines"), "×"))
+    new_state(user)
+    @test !occursin("HLines", code(user))
 
     show_tab!(panel, CodeTab())
-    click(user, control(user, "Imports"))
+    click(user, button_of(line(user, "using"), "yes"))
     @test occursin("using", new_state(user)["code"])
-    @test any(line -> line isa EditorPanel.CodeText && occursin("using", line.text), lines(user))
+    @test any(row -> row.line isa EditorPanel.CodeText && occursin("using", row.line.text), rows(user))
 
-    ## The user comes back to a tab, and finds its controls.
-    show_tab!(panel, AxesTab())
-    @test field(setting(user, "Title")).text[] == "Rain"
-    @test all(block -> minimum(box(block))[1] >= 0, controls(user))
-    @test all(row -> all(block -> maximum(box(block))[1] < 0, row.blocks), panel.page.spare)
-    ## They are the same ones, and the user finds the tab scrolled as before. The controls of the other
-    ## tab do not react meanwhile.
-    before = controls(user)
+    ## The user comes back to a tab, and finds it scrolled as before. The controls of the other tab do not
+    ## react meanwhile.
     resize!(panel.figure, 300, 200)
+    show_tab!(panel, PlotTab())
+    before = controls(user)
     EditorPanel.scroll!(panel.page.area, 20)
-    show_tab!(panel, StyleTab())
+    show_tab!(panel, AnnotationsTab())
     @test panel.page.area.scrolled == 0
     @test !any(block -> events(user).mouseposition[] in window_box(block), before)
-    show_tab!(panel, AxesTab())
+    show_tab!(panel, PlotTab())
     @test controls(user) == before
     @test panel.page.area.scrolled == 20
 
@@ -268,44 +326,74 @@ end
     other = Grafico.plot_editor(user.figure)
     EditorPanel.make_pages!(() -> true, other)
     @test length(other.pages) == length(EditorPanel.available_tabs(other.state))
-    @test all(page -> !isempty(EditorPanel.rows(page)), values(other.pages))
+    @test all(page -> !isempty(page.rows), values(other.pages))
+end
+
+@testset "One finger scrolls the panel, also when it starts on a button" begin
+    user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) * visual(Scatter; markersize = 9)))
+    (; panel) = user
+    resize!(panel.figure, 340, 300)
+    before = code(user)
+    for blocks in (line(user, "Scatter")[2:2], [b for b in line(user, "markersize") if b isa EditorPanel.NumberSlider])
+        EditorPanel.scroll!(panel.page.area, 0)
+        start = center(only(blocks))
+        drag(user, start, start .+ (0, 20), start .+ (0, 40))
+        @test panel.page.area.scrolled >= 40
+    end
+    @test code(user) == before && "markersize" in names(user)
 end
 
 @testset "The panel edits a plain Makie figure" begin
     figure = Figure(size = (300, 300))
     axis = Axis(figure[1, 1]; title = "Wind")
-    line = lines!(axis, 1:5; color = :red, linewidth = 2, label = "north")
+    line_plot = lines!(axis, 1:5; color = :red, linewidth = 2, label = "north")
     dots = scatter!(axis, 1:5; color = 1:5)
     user = PanelUser(figure)
     (; panel) = user
-    @test shows(user, "Axis 1: Wind") && shows(user, "Lines: north") && shows(user, "Scatter")
-    @test !any(tab -> tab isa StyleTab, keys(panel.bar))
+    @test ["Axis 1: Wind", "Lines", "Scatter"] ⊆ names(user)
+    @test !any(tab -> tab isa CodeTab, keys(panel.bar))
 
     ## The user picks a color: the middle of the square, then the start of the strip of the opacity.
-    swatch = only(b for b in setting(user, "color") if b isa ColorButton)
+    click(user, line(user, "Lines")[2])
+    waits_for(() -> "color" in names(user))
+    swatch = only_a(ColorButton, line(user, "color"))
     click(user, swatch)
     @test swatch.is_open[]
     corner = minimum(window_box(swatch)) .- (0, EditorPanel.PICKER_SIZE[2] + 3)
-    click_at(user, corner .+ (98, 112))
+    drag(user, corner .+ (98, 112))
     new_state(user)
-    @test line.color[] ≈ RGBAf(0.5, 0.25, 0.25, 1) atol = 0.01
-    click_at(user, corner .+ (98, 15))
+    @test line_plot.color[] ≈ RGBAf(0.5, 0.25, 0.25, 1) atol = 0.01
+    drag(user, corner .+ (98, 15))
     new_state(user)
-    @test Makie.to_color(line.color[]).alpha ≈ 0.5 atol = 0.01
+    @test Makie.to_color(line_plot.color[]).alpha ≈ 0.5 atol = 0.01
     ## A click beside the picker closes it.
-    click_at(user, (1, 1))
+    drag(user, (1, 1))
     @test !swatch.is_open[]
 
-    show_tab!(panel, AxesTab())
-    type_code(user, field(setting(user, "Title")), "Rain")
-    type_code(user, field(setting(user, "X Limits")), "(-1, 9)")
+    click(user, first(line(user, "Axis")))
+    waits_for(() -> "title" in names(user))
+    type_code(user, line(user, "title"), "Rain")
     @test axis.title[] == "Rain"
-    @test axis.limits[] == ((-1, 9), nothing)
 
-    show_tab!(panel, InspectorTab())
+    ## A click on a point in the figure shows its values at the top.
     panel.editor.selection[] = (dots, 3)
-    timedwait(() -> shows(user, "Copy Point"), 5)
-    @test shows(user, "3")
+    @test waits_for(() -> "x: 3" in names(user))
+end
+
+@testset "A window learns how far a finger can scroll the panel, and which controls the finger drags instead" begin
+    user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) begin visual(Scatter) end))
+    (; panel) = user
+    resize!(panel.figure, 340, 200)
+    limits() = panel.page.area.camera.scroll_limits()
+    room = limits().up
+    EditorPanel.scroll!(panel.page.area, 20)
+    @test room > 20 && (limits().up, limits().down) == (room - 20, 20)
+    drags(block) = any(place -> center(block) in place, limits().drags)
+    role, column = [b for b in line(user, "x") if b isa Dropdown]
+    @test drags(role) && !drags(column)
+    ## A drag scrolls an open list, not the panel.
+    column.is_open[] = true
+    @test drags(column)
 end
 
 @testset "Two fingers scroll an area, with inertia and elastic ends" begin
@@ -377,7 +465,7 @@ end
 end
 
 @testset "The letters saved when Grafico was compiled are right" begin
-    drawn = EditorPanel.draw_letters((EditorPanel.TEXT_FONT, EditorPanel.CODE_FONT), [' ':'~'; '…'; '×'; 'ƒ'])
+    drawn = EditorPanel.draw_letters((EditorPanel.TEXT_FONT, EditorPanel.TITLE_FONT, EditorPanel.CODE_FONT), [' ':'~'; '…'; '×'; 'ƒ'])
     @test drawn == EditorPanel.DRAWN_LETTERS
 end
 

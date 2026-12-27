@@ -4,7 +4,7 @@ struct Path
     names::Vector{Symbol}
 end
 (path::Path)(items) = foldl(getproperty, path.names; init=items)
-Base.show(io::IO, path::Path) = print(io, ":", join(path.names, "."))
+Base.show(io::IO, path::Path) = length(path.names) == 1 ? show(io, only(path.names)) : print(io, ":", join(path.names, "."))
 
 # A value computed from paths, such as `resistance(:data.V, :data.I)`: `f` takes the value of each
 # path, in order, and runs once for each item. `code` is the expression in the `@plot` block.
@@ -226,11 +226,12 @@ end
 # of the rows whose roles have the entry's values. A value of a role shows as its scale names it.
 function entry_text(entry::LegendEntry, rows::LegendRows, index::Int)::String
     table, name = rows.table, rows.reads[index]
-    shown = [role => value for (role, value) in rows.roles if column(value) === name]
+    roles = [role => with_edges(value, table[column(value)]) for (role, value) in rows.roles]
+    shown = [role => value for (role, value) in roles if column(value) === name]
     value_in(row) = isempty(shown) ? table[name][row] : category(last(first(shown)), table[name][row])
     entry_rows = filter(eachindex(table[name])) do row
         all(((role, value),) -> !haskey(entry.values, role) || unwrap_isequal(category(value, table[column(value)][row]), entry.values[role]),
-            rows.roles)
+            roles)
     end
     found = unique(value_in.(entry_rows))
     length(found) == 1 || error("The legend entry $(describe(entry)) has $(length(found)) values of $name; " *
@@ -246,7 +247,7 @@ function entry_values(result::Result, entry::LegendEntry)::NamedTuple
     table = getfield(result, :table)
     rows = filter(1:length(result)) do row
         all(getfield(result, :named)) do (role, value)
-            !haskey(entry.values, role) || unwrap_isequal(category(value, table[column(value)][row]), entry.values[role])
+            !haskey(entry.values, role) || unwrap_isequal(category(with_edges(value, table[column(value)]), table[column(value)][row]), entry.values[role])
         end
     end
     isempty(rows) && error("The legend entry $(describe(entry)) matches no row of a result")
@@ -357,12 +358,15 @@ function undotted(value)
     return any(isnothing, plain) ? nothing : Expr(:call, f, plain...)
 end
 
+# The title of a formula: `mean(air)` for `mean(:air)`.
+formula_title(value) = replace(string(value), r":(?=[[:alpha:]_])" => "")
+
 # A formula as a source, a function of its columns and its title: `:count / :total` is `[:count, :total]`,
 # `(count, total) -> count / total` and `"count / total"`. A function stays itself, as `mean` does in `mean(:air)`.
 function formula_parts(value)
     found = columns_in(value)
     source = length(found) == 1 ? QuoteNode(only(found)) : Expr(:vect, QuoteNode.(found)...)
-    title = replace(string(value), r":(?=[[:alpha:]_])" => "")
+    title = formula_title(value)
     Meta.isexpr(value, :call) && all(a -> a isa QuoteNode, value.args[2:end]) && allunique(value.args[2:end]) && return source, value.args[1], title
     ## A variable of the user with the name of a column stays that variable.
     is_used(name, e) = e === name || e isa Expr && any(a -> is_used(name, a), e.args)
@@ -416,7 +420,7 @@ Keeps a line of a [`@plot`](@ref) block in the plot without drawing it. Remove `
 the line again.
 """
 macro invisible(line)
-    error("@invisible marks a line of a @plot block, such as `@invisible visual(Scatter)`")
+    error("@invisible outside a @plot block")
 end
 
 macro plot(declaration)

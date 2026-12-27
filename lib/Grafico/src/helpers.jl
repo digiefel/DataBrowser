@@ -128,7 +128,12 @@ struct Bin{T}
     high::T
 end
 Bin(value) = Bin(value, value, value)
-Base.print(io::IO, b::Bin) = isequal(b.low, b.high) ? print(io, b.value) : print(io, b.low, "–", b.high)
+function Base.print(io::IO, b::Bin)
+    isequal(b.low, b.high) && return print(io, b.value)
+    ## Three digits of the width tell the ends of a bin apart.
+    shown(v) = v isa AbstractFloat && isfinite(b.high - b.low) ? round(v; digits = 2 - floor(Int, log10(b.high - b.low))) : v
+    print(io, shown(b.low), "–", shown(b.high))
+end
 Base.show(io::IO, b::Bin) = print(io, "Bin(", repr(b.value), ")")
 Base.isless(a::Bin, b::Bin) = natural_lt(a.value, b.value)
 # Two bins are the same when their values are equal. Without these methods Julia compares the bins with
@@ -138,6 +143,20 @@ Base.hash(b::Bin, h::UInt) = hash(b.value, hash(b.low, hash(b.high, hash(:Bin, h
 
 # Whether a bin holds a range of values, rather than one value.
 isrange(b::Bin) = !isequal(b.low, b.high)
+
+# The edges of `count` bins of equal width for a column with the values `values`, or `nothing` if each value is its own bin.
+function bin_edges(count::Integer, values)
+    ## A column that an `apply` computed already holds bins.
+    all(v -> v isa Union{Missing,Bin}, values) && return nothing
+    i = findfirst(v -> !(v isa Union{Missing,Real,Dates.TimeType}), values)
+    i === nothing || error("`binned` with a number of bins takes numbers, not $(repr(values[i]))")
+    numbers = filter(v -> !ismissing(v) && isfinite(v), values)
+    isempty(numbers) && return nothing
+    low, high = extrema(numbers)
+    ## Equal values lie in the middle of one bin.
+    low == high && return [low - 0.5, high + 0.5]
+    return collect(range(low, high; length = count + 1))
+end
 
 # Puts a value in its bin: its own, or the range of `edges` it falls in. A value outside the edges
 # has no bin, and is `missing`.
@@ -170,11 +189,17 @@ Binned(selector, edges) = Binned(selector, edges, nothing, false)
 
 """
     binned(column; by = nothing, rev = false)
+    binned(column, count::Integer; by = nothing, rev = false)
     binned(column, edges; by = nothing, rev = false)
 
-Treat `column` as discrete categories rather than a continuous variable. Without `edges`, each
-unique value becomes its own category; with `edges` (e.g. `binned(:diameter, 0:5:50)`), numeric
+Treat `column` as discrete categories rather than a continuous variable. With the column alone, each
+unique value becomes its own category. With a `count`, such as `binned(:diameter, 5)`, the range of the
+column is divided into that many bins of equal width, in the units of the data on every scale. With `edges` (e.g. `binned(:diameter, 0:5:50)`), numeric
 values are grouped into half-open intervals `[low, high)` represented by their midpoints.
+
+With [`scaled`](@ref) and the name of a role, the bins are made after the function of its scale. On a `log10` axis,
+`x = binned(scaled(:x), 5)` makes five bins that look equally wide, and `edges` are values of `log10(x)`. In a line of a
+`@plot` block that replaces `x`, `scaled(:x)` is the `x` of the header.
 
 Category order can be controlled directly via `by` and `rev`:
 - `by = :height => median` orders categories by an aggregation of another column (e.g. median height).
@@ -189,6 +214,8 @@ Binned roles split rows into groups for [`apply`](@ref) and map to categorical p
 mapping to a visual scale (e.g. `color = binned(:species)`).
 """
 binned(selector; by = nothing, rev::Bool = false) = Binned(selector, nothing, by, rev)
+binned(selector, count::Integer; by = nothing, rev::Bool = false) =
+    count > 0 ? Binned(selector, count, by, rev) : throw(ArgumentError("The number of bins must be positive, not $count"))
 binned(selector, edges; by = nothing, rev::Bool = false) = Binned(selector, collect(edges), by, rev)
 function Base.show(io::IO, b::Binned)
     args = b.edges === nothing ? (b.selector,) : (b.selector, b.edges)
@@ -237,6 +264,8 @@ pregrouped(args...; kwargs...) = data(Pregrouped()) * mapping(args...; kwargs...
 # A table that Grafico computes, such as the result of `apply`: its columns by name, in order. Its type is the
 # same for any columns, so the code that computes on tables compiles once. It is a Tables.jl table.
 const Table = OrderedDict{Symbol,AbstractVector}
+
+no_column(name) = error("`$name` not found in the data")
 
 # The columns of `table`, any table that Tables.jl reads.
 table_of(table::Table) = table

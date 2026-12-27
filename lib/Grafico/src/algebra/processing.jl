@@ -279,7 +279,7 @@ function binned_positions(p::ProcessedLayer)
         end
         all_placeable && continue
         name = role(key)
-        error("`$name` maps values with no place on a line, such as strings. Put them into bins to map them: `$name = binned(:column)`.")
+        error("`$name` takes numbers, not categories")
     end
     ## Bins of numbers on a continuous axis stand at their values.
     positional = Any[]
@@ -304,8 +304,7 @@ oriented(::Type, p::ProcessedLayer) = p
 function oriented(plottype::Type{<:Union{BarPlot, Violin, BoxPlot, RainClouds}}, p::ProcessedLayer)
     length(p.positional) == 2 || return p
     binned = map(isbinnedarray, p.positional)
-    count(binned) == 1 || error("`$(Makie.plotsym(plottype))` needs exactly one binned argument, which it stands on: ",
-        "`x = binned(:column)` for upright ones, `y = binned(:column)` for ones lying along y.")
+    count(binned) == 1 || error("`$(Makie.plotsym(plottype))` got $(count(binned)) binned arguments, not one")
     upright = binned[1]
     setting = plottype <: BarPlot ? :direction => (upright ? :y : :x) : :orientation => (upright ? :vertical : :horizontal)
     attributes = set(p.attributes, setting)
