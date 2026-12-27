@@ -3,7 +3,8 @@
 # A window reads, follows and writes the address of the output of its view, `view/<id>/output`,
 # and names itself with an id of its own choice, such as `w`:
 #
-#     subscribe view/<id>/output as w, with its size  ──▶ opens the window, with a figure of its own
+#     subscribe view/<id>/output as w, with its size  ──▶ opens the window, with a figure of its own, and then
+#                                                          gives the status and the new messages at each change
 #     read view/<id>/output as w, from N               ──▶ the status, and the messages from the Nth
 #     write view/<id>/output as w: confirmed, input
 #       or the size                                    ◀── what the viewer has drawn, a message of
@@ -72,12 +73,15 @@ mutable struct Drawing
     screen::Union{Nothing,WgpuMakie.Screen}
     # The input for the current figure that came before `screen` was set; see `accept_input!`.
     const early_input::Vector{Vector{UInt8}}
-    # Increases at each new message and each new status; the function `tell` gets it, as the
-    # subscription that opened the drawing asks.
+    # Increases at each new message and each new status. The function `tell` of the subscription that opened the drawing then gets
+    # the status and the messages after the first `told`, which it already has. So a client needs no read, and shows a change
+    # after one trip of the connection instead of two. `telling` keeps the messages in their order.
     revision::Int
     const tell::Any
+    told::Int
+    const telling::ReentrantLock
 end
-Drawing(size::Tuple{Int,Int}, tell) = Drawing(size, Vector{UInt8}[], 0, 0, nothing, Vector{UInt8}[], 0, tell)
+Drawing(size::Tuple{Int,Int}, tell) = Drawing(size, Vector{UInt8}[], 0, 0, nothing, Vector{UInt8}[], 0, tell, 0, ReentrantLock())
 total(drawing::Drawing) = drawing.dropped + length(drawing.messages)
 
 # The plot that a window drew, or tried to draw, the world counter of Julia at that time, which a new method increases, and the
@@ -189,8 +193,18 @@ end
 
 # Give the drawing a new revision, and tell it to the subscription that opened it.
 function changed(windows::PlotWindows, window::PlotWindow, drawing::Drawing)
-    revision = @lock windows.lock drawing.revision += 1
-    (@atomic window.closed) || drawing.tell(revision)
+    @lock windows.lock drawing.revision += 1
+    (@atomic window.closed) || tell(windows, window, drawing)
+end
+function tell(windows::PlotWindows, window::PlotWindow, drawing::Drawing)
+    @lock drawing.telling begin
+        reply = @lock windows.lock begin
+            from, drawing.told = drawing.told, total(drawing)
+            shown(window, drawing, from)
+        end
+        drawing.tell(reply)
+    end
+    return nothing
 end
 
 # The subscription that closes the window `window`, or only its plot editor `editor`, when it ends.
@@ -216,12 +230,12 @@ function DataBrowserCore.subscribe(f, target::ClientWindow, address::AbstractStr
         has_editor(current_view(windows.workspace, view), view)
         editor = Drawing(size, f)
         @lock windows.lock window.editor = editor
-        f(editor.revision)
+        tell(windows, window, editor)
         notify(window.wake)
         return PlotWatch(windows, window, editor)
     end
     window = open!(windows, id, view, size, f)
-    f(window.figure.revision)
+    tell(windows, window, window.figure)
     return PlotWatch(windows, window, nothing)
 end
 
@@ -230,16 +244,17 @@ end
 # messages of another opening, as after a restart of the host, gets them from `start`, for a new viewer.
 function Base.read(target::ClientWindow, address::AbstractString; from::Integer=0, opened::Integer=-1, _...)
     window, drawing = opened_drawing(target, address)
-    @lock target.windows.lock begin
-        count, status = total(drawing), window.status
-        first = opened != window.opened || from > count ? drawing.dropped : clamp(from, drawing.dropped, count)
-        messages = drawing.messages[first-drawing.dropped+1:end]
-        ## A later revision is on its way while the task draws the figure, or while the figure takes a new size.
-        working = status.state == "loading" ||
-            (status.state == "drawn" && drawing.screen !== nothing && size(drawing.screen.scene) != drawing.size)
-        return (; kind="messages", revision=drawing.revision, working, window.opened, start=drawing.start,
-            range=first+1:count, total=count, messages, status..., window.editing)
-    end
+    return @lock target.windows.lock shown(window, drawing, opened == window.opened ? from : 0)
+end
+function shown(window::PlotWindow, drawing::Drawing, from::Integer)
+    count, status = total(drawing), window.status
+    first = from > count ? drawing.dropped : max(from, drawing.dropped)
+    messages = drawing.messages[first-drawing.dropped+1:end]
+    ## A later revision is on its way while the task draws the figure, or while the figure takes a new size.
+    working = status.state == "loading" ||
+        (status.state == "drawn" && drawing.screen !== nothing && size(drawing.screen.scene) != drawing.size)
+    return (; kind="messages", revision=drawing.revision, working, window.opened, start=drawing.start,
+        range=first+1:count, total=count, messages, status..., window.editing)
 end
 
 # A write of the client: `confirmed`, the number of messages that its viewer has drawn; `input`,

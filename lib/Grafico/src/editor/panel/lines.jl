@@ -102,10 +102,10 @@ function follow_drag!(place::LinePlace, handle)
             from[] = nothing
             after_event(panel) do
                 panel.moving === nothing && return
-                (; from, to) = panel.moving
+                (; to) = panel.moving
                 lift!(held(), 0)
                 ## The panel keeps the line at its new place until the figure has changed.
-                from == to ? (panel.moving = nothing) : send!(panel, seat.move(from, to))
+                seat.at == to ? (panel.moving = nothing) : send!(panel, seat.move(seat.at, to))
             end
             return
         end
