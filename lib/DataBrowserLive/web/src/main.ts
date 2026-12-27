@@ -594,17 +594,19 @@ class DBTiling extends HTMLElement {
     })
 
     // A renderer opens a new view beside its window, of the view type of the kind `kind`, whose inputs
-    // follow the addresses `inputs`: a plot window opens the code of its plot.
+    // follow the addresses `inputs`: a plot window opens the code of its plot, and a code view the value of a variable. Of
+    // several view types of one kind, `type` gives the name.
     this.addEventListener('db-open', event => {
       const id = (event.target as HTMLElement).closest<DBWindow>('db-window')?.dataset.id
-      const { kind, inputs } = (event as CustomEvent<{ kind: string; inputs: Record<string, string> }>).detail
+      const { kind, type: name, label, inputs } = (event as CustomEvent<{ kind: string; type?: string; label?: string; inputs: Record<string, string> }>).detail
       focus(id)
       change(async (root, leaf) => {
         const types = await rt.read('viewtypes').then(reply => (reply.kind === 'table' ? reply.table.toArray() : []))
-        const type = types.find(found => found.kind === kind)?.type
+        const type = types.find(found => found.kind === kind && (!name || found.type.split('.').at(-1) === name))?.type
         if (!type) return root
         const { id: view } = await rt.request('views', 'view.add', { view: { view: { type } }, id: this.newViewId(kind) })
         for (const [name, address] of Object.entries(inputs)) await rt.write(`view/${view}/input/${name}`, address)
+        if (label) await rt.write(`view/${view}/label`, label)
         await this.list()
         const second = { id: fresh(), view }
         this.focused = second.id
@@ -819,7 +821,17 @@ class DBTiling extends HTMLElement {
           .filter(view => this.offered(id, view.id))
           .map(view => ({ label: `${code ? 'Code of' : 'Follow'} ${this.labels.get(view.id) ?? view.id}`, detail: view.kind, hint: this.source(id) === (this.labels.get(view.id) ?? view.id) ? '✓' : '', value: this.offered(id, view.id) })),
       ]
-      pick(code ? 'Show the code of a view' : 'Take items from', choices, source => this.wire(id, source))
+      if (!code) return pick('Take items from', choices, source => this.wire(id, source))
+      // A code view also has the items that its code runs on, for the values of the variables.
+      const items = this.views.get(id)!.follows.items
+      const show = choices.map(choice => ({ ...choice, group: 'Show', value: () => this.wire(id, choice.value) }))
+      const run = [...this.views.values()].filter(view => this.selectionOf(view.id)).map(view => ({
+        group: 'Run it on', label: `Selection of ${this.labels.get(view.id) ?? view.id}`, detail: view.kind,
+        hint: items && Object.values(view.selects).some(found => found.id === items) ? '✓' : '',
+        value: () => rt.write(`view/${id}/input/items`, this.selectionOf(view.id)),
+      }))
+      const own = { group: 'Run it on', label: 'The items of its view', detail: '', hint: items ? '' : '✓', value: () => rt.write(`view/${id}/input/items`, null) }
+      pick<() => unknown>('Code', [...show, own, ...run], choose => choose())
     })
     this.addEventListener('pointercancel', unwire)
     document.addEventListener(
@@ -986,8 +998,9 @@ class DBTiling extends HTMLElement {
   // What the view `id` follows: the label of the view whose selection, output or code it follows, the
   // address of a file, or `fixed` when it keeps its items.
   source(id: string): string {
-    const followed = Object.values(this.views.get(id)?.follows ?? {})[0]
-    if (followed === undefined) return this.views.get(id)?.kind === 'code' ? '' : 'fixed'
+    const { kind, follows = {} } = this.views.get(id) ?? {}
+    const followed = kind === 'code' ? follows.code : Object.values(follows)[0]
+    if (followed === undefined) return kind === 'code' ? '' : 'fixed'
     const views = [...this.views.values()].filter(view => Object.values(view.selects).some(found => found.id === followed && found.of === 'items'))
     const owner = views.find(view => view.id === followed) ?? views[0] ?? this.views.get(/^view\/([^/]+)\//.exec(followed)?.[1] ?? '')
     return owner ? (this.labels.get(owner.id) ?? owner.id) : followed

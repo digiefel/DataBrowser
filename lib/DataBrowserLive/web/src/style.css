@@ -9,6 +9,13 @@
   --hover: light-dark(#e6e8ed, #282b33);
   --accent: light-dark(#2563eb, #6aa5ff);
   --selected: light-dark(#dce8ff, #1d3252);
+  /* The colors of code. */
+  --keyword: light-dark(#a626a4, #d08be0);
+  --function: light-dark(#2156c9, #7fb2ff);
+  --type: light-dark(#0b7285, #67c7d4);
+  --string: light-dark(#2f7d32, #98c379);
+  --number: light-dark(#b0500a, #e0a067);
+  --error: light-dark(#c62828, #f2777a);
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   font: 12px/1.4 system-ui, sans-serif;
 }
@@ -26,7 +33,7 @@ body {
 
 input,
 textarea,
-.code pre:not(.numbers),
+.code section > pre:not(.numbers),
 .value-text,
 .value-scalar,
 .value-body.failed,
@@ -686,12 +693,13 @@ button.choose::after {
 }
 
 .code > div {
+  container-type: inline-size;
   flex: 1;
   min-height: 0;
   overflow: auto;
 }
 
-.code section {
+.code > div > section {
   display: grid;
   grid-template-columns: max-content 1fr;
   width: max-content;
@@ -710,17 +718,93 @@ button.choose::after {
   position: sticky;
   left: 0;
   justify-self: start;
-  padding: 6px 8px 0;
+  padding: 6px 8px 4px;
   color: var(--dim);
 }
 
-.code pre {
+.code section > pre {
   margin: 0;
-  padding: 4px 8px;
+  padding: 0 8px;
   font: 12px/1.5 var(--mono);
 }
 
-.code pre.numbers {
+/* A variable whose value a click shows below its line. */
+.code .variable {
+  cursor: pointer;
+  text-decoration: underline dotted var(--dim);
+  text-underline-offset: 3px;
+}
+
+.code .variable:hover,
+.code .variable.open {
+  text-decoration: underline solid var(--accent);
+}
+
+/* The value of a variable, with the button that opens it in a window at the right of its title. */
+.code .inside {
+  grid-column: 2;
+  position: relative;
+  width: min(480px, 100cqw - 72px);
+  margin: 4px 8px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.code .inside .value.alone .value-body {
+  max-height: 220px;
+}
+
+.code .inside .value-title {
+  padding-right: 28px;
+}
+
+.code .inside > .to-window {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  color: var(--dim);
+}
+
+.code .inside > .to-window:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+/* The kinds of a part of the code, which the host gives (see `code_colors` in Julia). Other kinds, such as operators,
+   have the color of the text. */
+.code pre :is(.keyword, .builtin) {
+  color: var(--keyword);
+}
+
+.code pre :is(.funcall, .funcdef, .macro) {
+  color: var(--function);
+}
+
+.code pre .type {
+  color: var(--type);
+}
+
+.code pre :is(.string, .string_delim, .char, .char_delim, .regex, .cmd, .cmd_delim) {
+  color: var(--string);
+}
+
+.code pre :is(.number, .bool, .symbol, .singleton_identifier, .backslash_literal) {
+  color: var(--number);
+}
+
+.code pre .comment {
+  color: var(--dim);
+}
+
+.code pre :is(.error, .unpaired_parentheses) {
+  color: var(--error);
+}
+
+.code section > pre.numbers {
   position: sticky;
   left: 0;
   color: var(--dim);

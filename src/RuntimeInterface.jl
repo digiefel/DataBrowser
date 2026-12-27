@@ -196,7 +196,7 @@ wire(x::Vector{UInt8}, ::Wiring) = Binary(x)
 wire(x::Union{Tuple,AbstractVector}, wiring::Wiring) = Any[wire_at(entry, n - 1, wiring) for (n, entry) in enumerate(x)]
 wire(x::NamedTuple, wiring::Wiring) = Dict{String,Any}(String(name) => wire_at(value, String(name), wiring) for (name, value) in pairs(x))
 wire(x::AbstractDict, wiring::Wiring) = Dict{String,Any}(string(key) => wire_at(value, string(key), wiring) for (key, value) in x)
-wire(x::DataBrowserCore.Workspace.ShownItems, wiring::Wiring) = wire(DataBrowserCore.Workspace.brief(x), wiring)
+wire(x::Union{DataBrowserCore.Workspace.ShownItems,DataBrowserCore.Workspace.CodeOutput}, wiring::Wiring) = wire(DataBrowserCore.Workspace.brief(x), wiring)
 function wire(x::TablePart, wiring::Wiring)
     push!(wiring.tables, copy(wiring.path))
     ## The first table takes the buffer of the connection, which holds one stream at a time.

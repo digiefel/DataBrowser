@@ -68,7 +68,7 @@ end
         W.visualize!(workspace, W.TreeView(); id="tree")
         W.visualize!(workspace, W.CodeView(; code="view/halves/code"); id="code")
         shown = Channel{Any}(Inf)
-        W.subscribe(_ -> put!(shown, read(workspace, "view/code/output").output), workspace, "view/code/output")
+        W.subscribe(_ -> put!(shown, read(workspace, "view/code/output").output.pieces), workspace, "view/code/output")
         # The next output that `is_new` accepts.
         next(is_new) = timedwait(() -> isready(shown) && is_new(take!(shown)), 20; pollint=0.02)
         method = code[findfirst("function", code)[1]:end]
@@ -87,7 +87,71 @@ end
         W.describe_view!(workspace, "Clock", :Clock, Pair{Symbol,Any}[]; file="mods/clock.js")
         W.visualize!(workspace, W.default_view(workspace, "Clock"); id="clock")
         W.write!(workspace, "view/code/input/code", "view/clock/code")
-        @test next(==([(file="mods/clock.js", line=1, text=mod)])) === :ok
+        @test next(pieces -> [(piece.file, piece.text) for piece in pieces] == [("mods/clock.js", mod)]) === :ok
+    finally
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "the code view gives the value of each variable, for the items that it runs on" setup=[SavedCodeTests] begin
+    import DataBrowserCore: Workspace as W
+    path = joinpath(mktempdir(), "lengths.jl")
+    write(path, """
+        struct Lengths <: API.AbstractView
+            items::API.ViewInput
+        end
+        API.kind(::Type{Lengths}) = :lengths
+        double(x) = 2x
+
+        function API.output(workspace::W.Workspace, view::Lengths; unit=1)
+            lengths = [length(id) for id in W.items(workspace, view.items)]
+            for (place, σ) in enumerate(lengths)
+                last = σ * unit
+            end
+            (; total) = (total=double(sum(lengths)),)
+            total > 100 && error("too long")
+            half = total / 2
+            add(x) = total += x
+            return (; total, half)
+        end""")
+    Revise.includet(@__MODULE__, path)
+    workspace = open_workspace(define_project("variables"; sources=[], config=API.ProjectConfig(save=false)))
+    try
+        W.visualize!(workspace, Lengths(["item/abc", "item/abcde"]); id="lengths")
+        view = W.visualize!(workspace, W.CodeView(; code="view/lengths/code"); id="code")
+        piece = only(read(workspace, "view/code/output").output.pieces)
+        # Each variable of the function once, where it first gets a value. `x` and `id` are of other functions.
+        letters = collect(piece.text)
+        @test [join(letters[first:last]) for (first, last, _) in piece.variables] ==
+            ["workspace", "view", "unit", "lengths", "place", "σ", "last", "total", "half"]
+        paths = Dict(join(letters[first:last]) => path for (first, last, path) in piece.variables)
+        value(name) = API.output(view).variables[1][name]
+        @test value("lengths") == [3, 5] && value("unit") == 1 && value("total") == 16 && value("half") == 8.0
+        # A loop leaves the values of its last pass.
+        @test value("last") == value("σ") == 5
+
+        # A variable shows in the code as in any other view.
+        W.visualize!(workspace, W.SmartView(); items="view/code/output/variables/" * paths["lengths"], id="data")
+        W.write!(workspace, "view/code/state/views/" * API.escape_word(paths["lengths"]), W.SmartView())
+        inside = "view/code/output/shown/" * API.escape_word(paths["lengths"])
+        @test read(workspace, inside).values == read(workspace, "view/data/output/value").values == [3, 5]
+        W.write!(workspace, "view/code/state/views/" * API.escape_word(paths["lengths"]) * "/views/Vector{Int64}", W.TextView())
+        @test endswith(read(workspace, inside).shown.view, "TextView")
+        W.write!(workspace, "view/code/state/views/" * API.escape_word(paths["lengths"]), nothing)
+        @test isempty(W.current_view(workspace, "code").views)
+
+        # The code runs again for other items, and after an edit of a function that it calls.
+        seen(name, expected) = timedwait(() -> isequal(try value(name) catch end, expected), 20; pollint=0.02)
+        W.write!(workspace, "view/code/input/items", ["item/abcd"])
+        @test seen("lengths", [4]) === :ok && seen("total", 8) === :ok
+        @test API.output(W.views(workspace)["lengths"]).total == 16
+        write(path, replace(read(path, String), "double(x) = 2x" => "double(x) = 3x"))
+        @test seen("total", 12) === :ok
+
+        # When the function fails, the variables before the failure have their values, and the others say why.
+        W.write!(workspace, "view/code/input/items", ["item/" * "a"^50])
+        @test seen("total", 150) === :ok
+        @test occursin("too long", read(workspace, "view/code/output/variables/" * paths["half"]).message)
     finally
         close_workspace!(workspace)
     end
