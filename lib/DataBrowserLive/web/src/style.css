@@ -604,11 +604,40 @@ db-picker b {
 }
 
 .plot .editor {
-  flex: 0 1 300px;
+  flex: 0 1 var(--width, 300px);
+  max-width: calc(100% - 100px);
 }
 
-.plot .editor[hidden] {
+.plot .editor[hidden],
+.plot .divider:has(+ .editor[hidden]) {
   display: none;
+}
+
+/* The line between the figure and the editor. The pointer can grab it from a few pixels away, and a finger from further. */
+.plot .divider {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 1px;
+  background: var(--line);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.plot .divider::after {
+  content: '';
+  position: absolute;
+  inset: 0 -4px;
+}
+
+.plot .divider:hover::after,
+.plot .divider:active::after {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+@media (pointer: coarse) {
+  .plot .divider::after {
+    inset: 0 -10px;
+  }
 }
 
 /* In a narrow window, the editor comes below the figure. */
@@ -622,7 +651,22 @@ db-picker b {
   }
 
   .plot .editor {
-    flex-basis: 50%;
+    flex-basis: var(--height, 50%);
+    max-width: none;
+  }
+
+  .plot .divider {
+    cursor: row-resize;
+  }
+
+  .plot .divider::after {
+    inset: -4px 0;
+  }
+
+  @media (pointer: coarse) {
+    .plot .divider::after {
+      inset: -10px 0;
+    }
   }
 }
 
