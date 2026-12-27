@@ -8,8 +8,11 @@ import { whole, type Runtime } from './runtime'
 /** How a click or a key changes the selection: one line alone, one line added or removed, or every line from the anchor. */
 export type How = 'one' | 'toggle' | 'range'
 
+/** Whether each tap adds or removes one line, as a click with Cmd or Ctrl does. A phone has no such keys, so a button of its windows sets it. */
+export const several = { on: false }
+
 /** The change of selection that a click with the keys of `event` makes: Shift for a range, Cmd or Ctrl to add or remove one line. */
-export const howOf = (event: MouseEvent | KeyboardEvent): How => (event.shiftKey ? 'range' : event.metaKey || event.ctrlKey ? 'toggle' : 'one')
+export const howOf = (event: MouseEvent | KeyboardEvent): How => (event.shiftKey ? 'range' : event.metaKey || event.ctrlKey || several.on ? 'toggle' : 'one')
 
 export type ListOptions = {
   /** The element that the renderer draws into. Its parent, the window, has the keyboard focus. */

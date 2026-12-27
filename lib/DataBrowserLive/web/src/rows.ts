@@ -135,7 +135,6 @@ export function rowSelection(el: HTMLElement, rt: Runtime, view: View) {
       const grid = grids.get(body)
       if (!grid?.selectable) return
       const { id } = grid
-      body.classList.add('selectable')
       rows.onpointerdown = event => {
         if (event.button !== 0 || !rows.children.length) return
         const row = rowAt(event.clientY)
