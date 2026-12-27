@@ -1,0 +1,32 @@
+name: trial of the Windows terminal
+on:
+  push:
+    branches: ["claude/trial-windows-terminal"]
+permissions:
+  contents: read
+jobs:
+  loop:
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4]
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: "1.13"
+      - name: Compile
+        run: |
+          julia --startup-file=no --project=lib/DataBrowserLive -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
+          julia --startup-file=no --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- \
+            --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle bundle lib/DataBrowserLive
+      - name: Loop
+        run: |
+          julia --startup-file=no --project=lib/DataBrowserLive/TerminalServer/test -e 'using Pkg; Pkg.instantiate()'
+          DATABROWSER_LIVE_PROGRAM="$(cygpath -w "$PWD/bundle/bin/databrowser-live.exe")" julia --startup-file=no --project=lib/DataBrowserLive/TerminalServer/test trial/loop.jl
