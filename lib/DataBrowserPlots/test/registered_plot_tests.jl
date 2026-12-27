@@ -58,7 +58,7 @@ DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestOther}) =
 DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestThird}) =
     [ItemPlot("Both", shared_setup, shared_draw), ItemPlot("Traces", shared_setup, (data, metadata, figure) -> 1)]
 
-export @plot, Axis, DataBrowserCore, Figure, FixedItems, GATE, Grafico, Graphic, Lines, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
+export @plot, Axis, DataBrowserCore, Figure, FixedItems, GATE, Grafico, Graphic, Lines, NOTES, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
 
 end
 
@@ -187,15 +187,30 @@ end
         @test waits(() -> status().state == "drawn")
 
         ## A function defined elsewhere, such as in the REPL, delays no plot. The workspace looks at the code of the plots
-        ## again then, which takes seconds here, and the plot takes about 0.1 s.
+        ## again then, which takes much longer than the plot, because their code reads the long list `NOTES`.
         show!("broken")
         @test waits(() -> status().state == "no plot")
         Core.eval(@__MODULE__, :(defined_later(x) = x))
-        show!("b")
-        @test waits(() -> status().state == "drawn", 1.5)
+        plotting = @elapsed begin
+            show!("b")
+            @test waits(() -> status().state == "drawn")
+        end
+        @test plotting < 0.5 * @elapsed DataBrowserCore.CodeRevisions.code_revision(Any[() -> NOTES])
     finally
         notify(GATE)
         close(windows)
         close_workspace!(workspace)
     end
+end
+
+@testitem "open figures are no part of the code of a plot" begin
+    using DataBrowserCore, DataBrowserPlots, Makie, WgpuMakie
+    ## A plot whose code reads a list of open figures, as the code of WgpuMakie does.
+    revision(figures) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> figures]).hash
+    function open_figure(numbers)
+        screen = WgpuMakie.Screen(; visible=false)
+        display(screen, lines(numbers).figure)
+        return screen
+    end
+    @test revision([open_figure(1:3)]) == revision([open_figure(4:9)])
 end

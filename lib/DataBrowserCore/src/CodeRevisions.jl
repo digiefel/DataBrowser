@@ -705,7 +705,9 @@ function contents!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Nothi
     put(text) = context === nothing || update!(context, codeunits(string(text, '\x1f')))
     ## The methods of its type may run on it.
     follow!(walk, typeof(x))
-    if x isa Array && isbitstype(eltype(x))
+    ## Elements with unused bytes between their fields, such as those of a `Tuple{Float64,Bool}`, are hashed one by one
+    ## below, because these bytes can hold anything.
+    if x isa Array && isbitstype(eltype(x)) && Base.packedsize(eltype(x)) == sizeof(eltype(x))
         put(string(typeof(x), size(x)))
         ## A dynamic call: hashing the bytes of an array whose type is known only at run time is code that a
         ## package loaded later can invalidate.
