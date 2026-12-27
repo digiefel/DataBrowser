@@ -444,7 +444,7 @@ mutable struct Views
     const values::Dict{String,Any}
     const revisions::Dict{String,Int}
     const subscriptions::Dict{String,Vector{Subscription}}
-    ## The items that the reads of their data loaded last, the latest first; see `loaded`.
+    ## The items whose data a read loaded and a function follows; see `loaded`.
     const loaded::Vector{Any}
     ## The items whose data each place shows, such as a window or an input of a view; see `shows!`.
     const shown::Dict{String,Set{IdKey}}
