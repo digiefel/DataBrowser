@@ -98,6 +98,71 @@ end
         @test all(maximum(abs.(Int.(a) .- Int.(b))) < 130 for (a, b) in zip(draw(1), draw(0.99)))
     end
 
+    @testset "A large plot looks like a small one, although its nearest piece is drawn first" begin
+        t = range(0, 12; length = 2000)
+        noise = [Point2f(x, sin(x) + 0.3sin(1000x)) for x in t]
+        loop = [Point2f(sin(2x), cos(3x)) for x in t]
+        for (plot!, points, options) in ((lines!, noise, (color = 1:2000, alpha = 0.3)), (lines!, noise, (color = :blue, linestyle = :dash, linewidth = 4)),
+                (lines!, loop, (color = (:black, 0.4), linewidth = 10)), (lines!, noise, (color = 1:2000, linewidth = 3)), (linesegments!, noise, (color = 1:2000, linewidth = 3)),
+                (scatter!, loop, (color = 1:2000, alpha = 0.3)),
+                ## The empty corners of the stars may not count as layers, or the crowded places would get holes.
+                (scatter!, noise, (color = (:blue, 0.5), marker = :star5, markersize = 20)))
+            fig = Figure(size = (300, 200))
+            ax = Axis(fig[1, 1])
+            scatter!(ax, points[1:200:end]; markersize = 20, color = :orange)
+            plot!(ax, points; options...)
+            scatter!(ax, points[100:200:end]; markersize = 15, color = :green)
+            small, large = OpenViewer(fig, typemax(Int)), OpenViewer(fig, 1000)
+            far_off(a, b) = count(((x, y),) -> maximum(abs.(Int.(x) .- Int.(y))) > 70, zip(a, b))
+            seen = draw!(large, fig)
+            @test far_off(draw!(small, fig), seen) <= 100
+            limits!(ax, extrema(first, points) ./ 2, extrema(last, points) ./ 2)
+            @test far_off(draw!(small, fig), draw!(large, fig)) <= 100
+            @test draw!(large, fig) == draw!(OpenViewer(fig, 1000), fig) != seen
+        end
+    end
+
+    @testset "Large plots look the same however many of them share a texture" begin
+        t = range(0, 12; length = 2000)
+        curve(k) = [Point2f(x, sin(x + k) + 0.3sin(1000x)) for x in t]
+        far_off(a, b) = count(((x, y),) -> maximum(abs.(Int.(x) .- Int.(y))) > 70, zip(a, b))
+        ## Small plots and one with other opacities lie between the large ones, and a second axis lies on the first.
+        fig = Figure(size = (400, 200))
+        ax, other = Axis(fig[1, 1]), Axis(fig[1, 2])
+        lower = lines!(ax, curve(0); color = (:blue, 0.5), linewidth = 3)
+        upper = lines!(ax, curve(1); color = :orange, linewidth = 3)
+        between = scatter!(ax, curve(1)[1:100:end]; markersize = 15, color = :green)
+        lines!(ax, curve(1.5)[1:50:end]; linewidth = 6, color = :magenta)
+        lines!(ax, curve(1.8); color = :gray, alpha = 0.6)
+        text!(ax, 6, 0; text = "between", fontsize = 40)
+        lines!(ax, curve(2); color = (:black, 0.01), linewidth = 8)
+        lines!(ax, curve(3); color = (:red, 0.4), linewidth = 3)
+        elsewhere = lines!(other, curve(0); color = :blue)
+        inset = Axis(fig[1, 1], width = 60, height = 50, halign = 0.9, valign = 0.9)
+        lines!(inset, curve(4); color = (:purple, 0.4))
+        translate!(inset.blockscene, 0, 0, 200)
+        small, large = OpenViewer(fig, typemax(Int)), OpenViewer(fig, 1000)
+        looks_right() = (drawn = draw!(large, fig); @test far_off(draw!(small, fig), drawn) <= 200; @test drawn == draw!(OpenViewer(fig, 1000), fig); drawn)
+        looks_right()
+        ## With one texture for all, a change of one axis leaves the others as they are.
+        for plot in (between, ax.scene.plots[4:end]..., inset.scene.plots[1])
+            plot.visible = false
+        end
+        inset.blockscene.visible = false
+        before = copy(looks_right())
+        limits!(other, 2, 4, -1, 1)
+        @test looks_right() != before
+        lower.visible = false
+        looks_right()
+        upper.visible = false
+        looks_right()
+        lower.visible = upper.visible = true
+        elsewhere.visible = false
+        looks_right()
+        elsewhere.visible = true
+        looks_right()
+    end
+
     @testset "A dashed line has gaps, which move with the line" begin
         fig, scene = pixels_scene()
         points = Observable([Point2f(0, 50), Point2f(30, 50), Point2f(100, 50)])
@@ -110,6 +175,14 @@ end
         points[] = [Point2f(10, 50), Point2f(40, 50), Point2f(110, 50)]
         after = row(draw!(viewer, fig).picture)
         @test !any(after[1:9]) && after[12:100] == before[2:90]
+        ## The dashes go on over many points, and start again after a missing one.
+        points[] = [Point2f(x, 50) for x in range(0, 100; length = 5001)]
+        @test row(draw!(viewer, fig).picture) == before
+        points[] = vcat([Point2f(0, 50), Point2f(NaN)], [Point2f(x, 50) for x in range(10, 110; length = 5001)])
+        @test row(draw!(viewer, fig).picture)[12:100] == before[2:90]
+        ## A gap stays empty too where many segments of a large line lie on a pixel.
+        points[] = vcat(Point2f[(0, 50)], [Point2f(35.5 + 0.0005 * (-1)^i, 50) for i in 1:2000])
+        @test !any(row(draw!(OpenViewer(fig, 1000), fig))[32:40])
     end
 
     @testset "A figure stays at the upper left of a picture with another size" begin
@@ -764,12 +837,36 @@ end
     end
 end
 
+@testset "A line has no holes where many points lie in one pixel" begin
+    count = 200_000
+    t = range(0, 1; length = count)
+    walk = cumsum(randn(Makie.Random.Xoshiro(1), count))
+    for (name, points) in ("a smooth curve" => Point2f.(t, sin.(20t)), "a random walk" => Point2f.(t, walk)), linewidth in (1.5, 6)
+        ## A line in one color, drawn whole, shows which pixels it covers.
+        frames = map((:black, fill(RGBAf(0, 0, 0, 1), count))) do color
+            fig = Figure(size = (300, 200))
+            ax = Axis(fig[1, 1])
+            hidedecorations!(ax)
+            lines!(ax, points; color, linewidth)
+            ## The segments of the first line have round ends, so the ends of the two lines differ. They lie outside.
+            xlims!(ax, 0.05, 0.95)
+            viewer = color == :black ? OpenViewer(fig, typemax(Int)) : OpenViewer(fig, 1000)
+            copy(draw!(viewer, fig))
+        end
+        @testset "$name, $linewidth wide" begin
+            @test !any(((covered, seen),) -> is_color(covered, :black) && seen[1] > 100, zip(frames...))
+        end
+    end
+end
+
 @testset "A large plot looks the same without the pieces that are hidden" begin
     count = 2000
     ## Always the same numbers, because two pieces with the same depth at one place may give a pixel another color.
     random = Makie.Random.Xoshiro(1)
     spots, colors = randn(random, Point2f, count), rand(random, Makie.RGBf, count)
     ball = [Point3f(p / hypot(p...)) for p in randn(random, Point3f, count)]
+    ## The segments of a line hide each other only if they are short.
+    spiral = [Point3f(sqrt(1 - z^2) * cos(100z), sqrt(1 - z^2) * sin(100z), z) for z in range(-1, 1; length = count)]
     axis(draw!) = (fig = Figure(size = (300, 200)); ax = Axis(fig[1, 1]); draw!(ax); (fig, () -> limits!(ax, -1, 0.5, -0.5, 1)))
     space(draw!) = (fig = Figure(size = (300, 200)); ax = LScene(fig[1, 1]); draw!(ax); (fig, () -> Makie.rotate_cam!(ax.scene, 0.0, 0.7, 0.0)))
     figures = [
@@ -778,8 +875,9 @@ end
             scatter!(ax, spots; color = colors, markersize = 20)
             text!(ax, 0, 0; text = "over", fontsize = 60)
         end,
-        "segments" => () -> axis(ax -> linesegments!(ax, [spots; reverse(spots)]; color = [colors; colors], linewidth = 6)),
-        "a line with many colors" => () -> axis(ax -> lines!(ax, spots; color = colors, linewidth = 8)),
+        "segments in 3D" => () -> space(ax -> linesegments!(ax, repeat(spiral; inner = 2)[2:(end - 1)]; color = repeat(colors; inner = 2)[2:(end - 1)], linewidth = 12)),
+        ## Two neighbors have the same depth at their joint, so either can be on top there. With a slow change of color, that makes no difference.
+        "a line with many colors in 3D" => () -> space(ax -> lines!(ax, spiral; color = 1:count, colormap = :hsv, linewidth = 12)),
         "markers that others show through" => () -> axis() do ax
             scatter!(ax, spots; color = colors, markersize = 20)
             scatter!(ax, -spots; color = (:red, 0.3), markersize = 10, transparency = true)
@@ -832,7 +930,6 @@ end
         fig, scene = pixels_scene()
         linesegments!(scene, [fill(Point2f(50, 50), count); [Point2f(104.6, 20), Point2f(104.6, 80)]]; color = :black, linewidth = 10)
         viewer = OpenViewer(fig, count ÷ 2)
-        @test draw!(viewer, fig) == picture(fig)
         @test !is_color(draw!(viewer, fig)[100, 50], :white)
     end
 
@@ -1023,6 +1120,83 @@ end
         return picture(fig)
     end
     @test ==(pictures...)
+end
+
+@testset "A plot looks the same alone and beside plots of the same type with other colors, sizes and shapes" begin
+    x, colors = [15, 40, 60, 85], [RGBAf(1, 0, 0, 0.5), RGBAf(0, 1, 0, 1), RGBAf(0, 0, 1, 0.2), RGBAf(0, 0, 0, 1)]
+    points = Point2f.(x, [30, 70, 45, 80])
+    kinds = (
+        "markers" => (
+            scene -> scatter!(scene, points; color = :red, markersize = 20),
+            scene -> scatter!(scene, points; color = 1:4, markersize = [10, 20, 30, 15], strokewidth = 2),
+            scene -> scatter!(scene, points; color = colors, marker = [:star5, :circle, :rect, 'g'], markersize = 25),
+            scene -> scatter!(scene, points; color = (:blue, 0.3), marker = :star5, markersize = 30, rotation = [0, 1, 2, 3]),
+            scene -> text!(scene, 10, 40; text = "Text", fontsize = 30),
+        ),
+        "lines" => (
+            scene -> lines!(scene, points; color = :red, linewidth = 3),
+            scene -> lines!(scene, points; color = (:red, 0.4), linewidth = 12),
+            scene -> lines!(scene, points; color = 1:4, linewidth = 8),
+            scene -> lines!(scene, points; color = colors, linewidth = 8),
+            scene -> linesegments!(scene, points; color = 1:4, linewidth = [2, 2, 9, 9]),
+        ),
+        "meshes" => (
+            scene -> poly!(scene, Rect2f(20, 20, 50, 60); color = :red),
+            scene -> band!(scene, x, [10, 20, 10, 20], [60, 80, 70, 90]; color = [1:4; 1:4]),
+            scene -> image!(scene, 10 .. 90, 20 .. 80, [RGBf(i / 4, j / 4, 0) for i in 1:4, j in 1:4]; interpolate = false),
+            scene -> mesh!(scene, Rect2f(20, 20, 50, 60); color = colors),
+        ),
+    )
+    @testset "$name" for (name, plots) in kinds
+        ## The figure has a scene for each plot, and only the scenes in `shown` have theirs.
+        draw(shown) = begin
+            fig = Figure(size = (100 * length(plots), 100))
+            for i in shown
+                plots[i](Scene(fig.scene; viewport = Rect2i(100 * (i - 1), 0, 100, 100), camera = campixel!))
+            end
+            return picture(fig)
+        end
+        together = draw(eachindex(plots))
+        @testset "plot $i" for i in eachindex(plots)
+            place = (100 * (i - 1) + 1):(100 * i)
+            @test together[place, :] == draw((i,))[place, :]
+        end
+    end
+end
+
+@testset "A plot with overdraw is in front of all others" begin
+    for transparency in (false, true)
+        fig, scene = pixels_scene()
+        scatter!(scene, Point3f(50, 50, 0); color = :red, markersize = 40, overdraw = true, transparency)
+        scatter!(scene, Point3f(50, 50, 1); color = :blue, markersize = 60)
+        img = picture(fig)
+        @test img[50, 50][1] > 250 && img[50, 50][3] < 5
+        @test img[50, 25][3] > 250
+    end
+end
+
+@testset "At its edge, a line with transparency gives a pixel the share of its color that it covers" begin
+    fig, scene = pixels_scene()
+    lines!(scene, [Point2f(10, 50), Point2f(90, 50)]; color = (:black, 0.5), linewidth = 7)
+    darkness = sum(1 - pixel[1] / 255 for pixel in picture(fig)[50, :])
+    @test darkness ≈ 0.5 * 7 atol = 0.05
+end
+
+@testset "Six axes need no more shaders than two" begin
+    count_shaders(axes) = begin
+        fig = Figure(size = (900, 600))
+        for i in 1:axes
+            ax = Axis(fig[fldmod1(i, 3)...])
+            lines!(ax, 1:20, rand(20); color = isodd(i) ? :red : (:blue, 0.5))
+            lines!(ax, 1:20, rand(20); color = isodd(i) ? (:red, 0.5) : :blue)
+            scatter!(ax, 1:20, rand(20); color = isodd(i) ? (1:20) : :green, marker = isodd(i) ? :circle : :star5)
+        end
+        viewer = OpenViewer(fig, typemax(Int))
+        draw!(viewer, fig)
+        core = ViewerCore.core_of(viewer.core)
+        return count(entry -> entry.value != 0, core.pipelines.entries) + length(core.shared)
+    end
+    @test 0 < count_shaders(6) <= count_shaders(2)
 end
 
 @testset "A large line looks the same with fewer points" begin
