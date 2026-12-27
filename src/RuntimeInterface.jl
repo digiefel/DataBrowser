@@ -432,8 +432,9 @@ function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
                     ## A second subscription with a number replaces the first.
                     haskey(subscriptions, id) && close(pop!(subscriptions, id))
                     given = something(get(message, "part", nothing), Dict{String,Any}())
-                    subscriptions[id] = subscribe(target, address; (Symbol(name) => value for (name, value) in given)...) do revision
-                        send(id, (; revision))
+                    subscriptions[id] = subscribe(target, address; (Symbol(name) => value for (name, value) in given)...) do change
+                        ## A plot window gives its new messages with the revision.
+                        send(id, change isa NamedTuple ? wire_reply(change, IOBuffer()) : (; revision=change))
                     end
                     nothing
                 elseif op == "unsubscribe"

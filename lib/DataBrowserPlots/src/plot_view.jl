@@ -276,7 +276,7 @@ the view, `view/<id>/output`, and its plot editor at `view/<id>/output/editor`.
 ```julia
 windows = plot_windows(workspace)
 window = client_window(windows, "w")
-watch = DataBrowserCore.subscribe(revision -> nothing, window, "view/makie1/output"; width=800, height=600)
+watch = DataBrowserCore.subscribe(reply -> nothing, window, "view/makie1/output"; width=800, height=600)
 read(window, "view/makie1/output").messages
 close(watch)
 ```
@@ -292,7 +292,8 @@ of a [`MakieView`](@ref) or a [`GraficoView`](@ref), such as `view/plot/output`,
 plot editor, `view/plot/output/editor`. The client chooses the id. The guide to the runtime interface describes the messages:
 
 - `subscribe(f, window, address; width, height)` opens the window with that size, in logical
-  pixels, and a figure of its own. `f` gets each new revision of the window, and `close` on the
+  pixels, and a figure of its own. At each new revision of the window, `f` gets what `read` gives, with
+  only the messages that `f` has not had yet. `close` on the
   result closes the window and deletes its figure. At the address of the plot editor, it opens and closes
   only the plot editor of an open window.
 - `read(window, address; from=0)` gives the status of the window, and the messages that draw its
