@@ -423,9 +423,9 @@ end
         # later value is on its way.
         W.write!(workspace, "view/tree/selection", wafers)
         changed, shown = Channel{String}(Inf), Set{String}()
-        for x in wafers
-            W.subscribe(_ -> put!(changed, x), workspace, "view/data/output/$x")
+        subscriptions = map(wafers) do x
             put!(changed, x)
+            W.subscribe(_ -> put!(changed, x), workspace, "view/data/output/$x")
         end
         client = Threads.@spawn while length(shown) < length(wafers)
             sleep(0.05)
@@ -434,8 +434,10 @@ end
             end
         end
         @test timedwait(() -> istaskdone(client), 20) === :ok
-        # All the items stay there to read, more than the 16 that the workspace keeps for reads without a subscription.
+        # The data stays there to read for as long as the client follows it, and leaves the memory afterwards.
         @test !any(read(workspace, "view/data/output/$x").working for x in wafers)
+        foreach(close, subscriptions)
+        @test timedwait(() -> isempty(workspace.views.loaded), 20) === :ok
     finally
         W.close_workspace!(workspace)
         rm(joinpath(FOLDER, "databrowser.toml"))
