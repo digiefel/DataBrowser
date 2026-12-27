@@ -589,6 +589,8 @@ const CODE_LOADS = Threads.Atomic{Int}(0)
 # How many times Revise looked at saved files, also when they defined nothing new: a new comment above a method
 # moves it to another line, which a view of its code shows.
 const FILE_LOADS = Threads.Atomic{Int}(0)
+# Whether Revise is loading saved files. It deletes the old method before it defines the new one, so a view has no code for a moment.
+const LOADING = Threads.Atomic{Bool}(false)
 
 """
     CODE_CHANGED
@@ -627,7 +629,12 @@ function watch_code(workspace::Workspace)::Task
                     ## callers, including other workspaces and the REPL. A file saved in several
                     ## steps is loaded at each step, so a call that needs a method of the missing
                     ## part fails until the last step.
-                    Base.invokelatest(Revise.revise)
+                    LOADING[] = true
+                    try
+                        Base.invokelatest(Revise.revise)
+                    finally
+                        LOADING[] = false
+                    end
                     ## A load that defines nothing keeps the world counter.
                     before == Base.get_world_counter() || Threads.atomic_add!(CODE_LOADS, 1)
                     Threads.atomic_add!(FILE_LOADS, 1)

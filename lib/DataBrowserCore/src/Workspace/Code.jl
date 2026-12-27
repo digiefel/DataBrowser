@@ -238,6 +238,8 @@ node_lines(source, node) = first(JuliaSyntax.source_location(source, JuliaSyntax
 # itself the code of a view comes from `follow_file`. Return whether an input follows one of them.
 # The caller holds the lock of the views.
 function raise_code!(views::Views, told::Told, inputs)::Bool
+    ## The task that loads the files wakes `tell!` again at the end.
+    LOADING[] && return false
     followed = false
     for x in keys(views.views)
         address = string(ViewAddress(x, :code))

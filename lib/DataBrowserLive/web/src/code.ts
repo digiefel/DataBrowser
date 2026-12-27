@@ -20,12 +20,22 @@
 //
 // A click on a value at the end of a line chooses a data view for it, which then shows it below.
 //
+// A constant, such as the `9` in `width = 9`, gets a line under it when the pointer is over its line of code. A click on it opens
+// the control for its kind below the line (see controls.ts), which changes it in the file. Each window of the view opens its own controls:
+//
+//     14   width = 12              the slider moves ──▶ write `file/<path>` {first, last, old: '9', new: '12', trial: true}
+//                  ──                                   the plot draws with 12, and the file still has 9
+//        0 ─────●────── 18
+//                                  the user lets go ──▶ the same write without `trial`: the file has 12
+//
 // The wire in the title bar chooses the view whose code to show, and the button above the code chooses a file of
 // the project.
 //
-// TODO: editing the code, with completions from the host. The host
+// TODO: typing in the code, with completions from the host. The host
 // already saves a text that a client writes to the address of the file, `file/<path>`.
 
+import { control } from './controls'
+import type { Choice, Constant } from './controls'
 import { dataView, element, pickView } from './data'
 import { pick } from './picker'
 import { renderer } from './renderer'
@@ -48,18 +58,25 @@ async function choose(rt: Runtime, folder: string, chosen: (file: string) => voi
 }
 
 // `colors` holds, for each colored part of `text`, its first and last character, counted from 1, and its kind. `variables`
-// holds the place of each variable in the same way, and its path, such as `2/total`.
-type Piece = { file: string; line: number; text: string; variables: [number, number, string][]; colors: [number, number, string][] }
+// holds the place of each variable in the same way, and its path, such as `2/total`. `start` is the place of the text in the file.
+type Piece = { file: string; line: number; start: number; text: string; variables: [number, number, string][]; colors: [number, number, string][]; constants: Constant[] }
 
-// The lines of `piece`, as groups that each end after a line with an open variable, or at the last line: the
-// number of the first line, counted from 0, the code, and the open variables of the last line. The code has a `span` for each
-// colored part, whose class is the kind, and for each variable, with its path.
-function groups({ text, colors, variables }: Piece, open: (path: string) => boolean) {
+// A constant has a path too, so that it can be open as a variable is: `=0.3` is the fourth constant of the first piece.
+const constantPath = (piece: number, constant: number) => `=${piece}.${constant}`
+
+// The lines of `piece`, the `number`th, as groups that each end after a line with an open variable or constant, or at the last line: the
+// number of the first line, counted from 0, the code, and the open paths of the last line. The code has a `span` for each
+// colored part, whose class is the kind, and for each variable and constant, with its path.
+function groups({ text, colors, variables, constants }: Piece, number: number, open: (path: string) => boolean) {
   // The host counts characters as Julia does. A character such as 𝑥 takes two places in a JavaScript string.
   const characters = [...text]
   if (characters.at(-1) === '\n') characters.pop()
-  // Characters of a name have no color of their own, so the marks do not overlap.
-  const marks = [...colors.map(mark => ({ mark, path: '' })), ...variables.map(mark => ({ mark, path: mark[2] }))].sort((a, b) => a.mark[0] - b.mark[0])
+  // Characters of a name have no color of their own. A constant such as `(:gray, 0.5)` has colored parts, which it replaces.
+  const marks = [
+    ...constants.map(({ first, last, kind }, i) => ({ first, last, className: `constant ${kind}`, path: constantPath(number, i) })),
+    ...variables.map(([first, last, path]) => ({ first, last, className: 'variable', path })),
+    ...colors.map(([first, last, className]) => ({ first, last, className, path: '' })),
+  ].sort((a, b) => a.first - b.first)
   const found: { first: number; code: HTMLElement; open: string[] }[] = []
   let group = { first: 0, code: document.createElement('pre'), open: [] as string[] }
   let line = 0
@@ -86,11 +103,12 @@ function groups({ text, colors, variables }: Piece, open: (path: string) => bool
     }
   }
   let end = 0
-  for (const { mark: [first, last, kind], path } of marks) {
+  for (const { first, last, className, path } of marks) {
     if (first <= end) continue
     add(end, first - 1)
-    if (path && open(path)) group.open.push(path)
-    add(first - 1, last, path ? `variable${open(path) ? ' open' : ''}` : kind, path)
+    const isOpen = path !== '' && open(path)
+    if (isOpen) group.open.push(path)
+    add(first - 1, last, className + (isOpen ? ' open' : ''), path)
     end = last
   }
   add(end, characters.length)
@@ -101,15 +119,15 @@ function groups({ text, colors, variables }: Piece, open: (path: string) => bool
 const lineOf = ({ text }: Piece, [first]: Piece['variables'][number]) => [...text].slice(0, first).filter(character => character === '\n').length
 
 // Show `pieces` in `el`, each below its place, with the number of each line in its file beside it, and with the two
-// elements that `inside` gives for each open variable: one at the end of its line and one below it. `several` tells whether the
+// elements that `inside` gives for each open variable or constant: one at the end of its line and one below it. `several` tells whether the
 // line has more variables.
 function show(el: HTMLElement, pieces: Piece[], open: (path: string) => boolean, inside: (path: string, several: boolean) => { line: HTMLElement; box: HTMLElement }) {
   el.replaceChildren(
-    ...pieces.map(piece => {
+    ...pieces.map((piece, number) => {
       const { file, line } = piece
       const section = document.createElement('section')
       section.append(element('div', 'place', file ? (line > 1 ? `${file}:${line}` : file) : 'In no file yet'))
-      const { groups: found, lines } = groups(piece, open)
+      const { groups: found, lines } = groups(piece, number, open)
       found.forEach(({ first, code, open }, i) => {
         const count = (found[i + 1]?.first ?? lines) - first
         // A line with several variables says which one each value belongs to.
@@ -143,9 +161,64 @@ export default renderer('code', (el, rt, view) => {
   const opened = new Map<string, { line: HTMLElement; box: HTMLElement; stops: (() => void)[] }>()
   let views: Record<string, unknown> = {}
   let pieces: Piece[] = []
+  // Each constant with an open control, by its path: the constant as it was when the user opened it.
+  const constants = new Map<string, Constant>()
+  const place = (path: string) => {
+    const [piece, constant] = path.slice(1).split('.').map(Number)
+    const found = pieces[piece]?.constants[constant]
+    return found && { piece: pieces[piece], constant: found, text: [...pieces[piece].text].slice(found.first - 1, found.last).join('') }
+  }
+  // The lists of values, each read once.
+  const lists = new Map<string, Promise<Choice[]>>()
+  const choices = (name: string) => {
+    if (!lists.has(name)) lists.set(name, rt.read(`${view.output}/choices/${name}`).then(reply => (reply.kind === 'table' ? reply.table.toArray().map(row => ({ text: String(row.text), sample: String(row.sample) })) : [])))
+    return lists.get(name)!
+  }
+  // The values that wait for the host, by the path of the constant. While the host handles one, a newer one replaces the one that waits,
+  // so a fast drag skips values and never falls behind.
+  const waiting = new Map<string, { text: string; saves: boolean }>()
+  let sending = false
+  // Called when the code of the view arrives again, as after a save.
+  let arrived = () => {}
+  const send = async (path: string, text: string, saves: boolean) => {
+    // A value to save keeps its mark when the user moves on before it was sent.
+    waiting.set(path, { text, saves: saves || !!waiting.get(path)?.saves })
+    if (sending) return
+    sending = true
+    for (const [path, { text, saves }] of waiting) {
+      waiting.delete(path)
+      const at = place(path)
+      if (!at) continue
+      const { piece, constant } = at
+      // The places in the text are other ones after a save, so the next write waits for the new code.
+      const next = saves && text !== at.text && new Promise<void>(done => ((arrived = done), setTimeout(done, 5000)))
+      const refused = await rt.write(`file/${piece.file}`, { first: piece.start + constant.first - 1, last: piece.start + constant.last - 1, old: at.text, new: text, trial: !saves })
+      const box = opened.get(path)?.box
+      box?.querySelector('.refused')?.remove()
+      if (refused) box?.append(element('p', 'refused', refused))
+      else if (next) await next
+    }
+    sending = false
+  }
+  // Show `text` as the constant in the code now, before the host has it.
+  const change = (path: string, text: string, saves: boolean) => {
+    const [first, ...others] = body.querySelectorAll<HTMLElement>(`.constant[data-path="${path}"]`)
+    if (first) first.textContent = text
+    for (const other of others) other.textContent = ''
+    send(path, text, saves)
+  }
+  const insideConstant = (path: string) => {
+    const { constant, text } = place(path)!
+    const box = element('div', 'inside')
+    box.append(control(constant, text, { try: text => change(path, text, false), save: text => change(path, text, true) }, choices))
+    const added = { line: element('span', ''), box, stops: [] }
+    opened.set(path, added)
+    return added
+  }
   const inside = (path: string, several: boolean) => {
     const before = opened.get(path)
     if (before) return before
+    if (path.startsWith('=')) return insideConstant(path)
     const line = element('span', 'line-value')
     const box = element('div', 'inside')
     box.hidden = line.hidden = true
@@ -175,17 +248,39 @@ export default renderer('code', (el, rt, view) => {
     return added
   }
   const draw = () => {
+    // After another edit of the code, the constant at this place can be another one.
+    for (const [path, { kind, name }] of constants) {
+      const now = place(path)?.constant
+      if (now?.kind !== kind || now.name !== name) constants.delete(path)
+    }
+    const open = (path: string) => path in views || constants.has(path)
     for (const [path, { stops }] of opened) {
-      if (path in views) continue
+      if (open(path)) continue
       for (const stop of stops) stop()
       opened.delete(path)
     }
-    show(body, pieces, path => path in views, inside)
+    // The controls keep the keyboard, and the code its place, while their elements move.
+    const [focused, top, left] = [document.activeElement as HTMLElement | null, body.scrollTop, body.scrollLeft]
+    show(body, pieces, open, inside)
+    body.scrollTo(left, top)
+    if (focused && focused !== document.activeElement && body.contains(focused)) focused.focus({ preventScroll: true })
+    // A small sample of each color stands before it.
+    for (const mark of body.querySelectorAll<HTMLElement>('.constant.color')) mark.style.setProperty('--color', place(mark.dataset.path!)!.constant.value)
   }
   body.onclick = event => {
-    const path = (event.target as HTMLElement).closest<HTMLElement>('.variable')?.dataset.path
+    const path = (event.target as HTMLElement).closest<HTMLElement>('.variable, .constant')?.dataset.path
     // The end of a drag that selects text is no click on the variable.
     if (!path || !getSelection()?.isCollapsed) return
+    if (path.startsWith('=')) {
+      const { constant, text } = place(path)!
+      if (constant.kind === 'switch') return change(path, text === 'true' ? 'false' : 'true', true)
+      if (!constants.delete(path)) {
+        constants.set(path, constant)
+        // The host prepares the function for other values while the user reaches for the control.
+        send(path, text, false)
+      }
+      return draw()
+    }
     rt.write(at(view.addresses.views, path), path in views ? null : { type: 'DataBrowserCore.Workspace.SmartView', views: {} })
   }
   // The output gets a new revision after each change that could change the code, and mostly the code stays the same.
@@ -198,6 +293,7 @@ export default renderer('code', (el, rt, view) => {
       if (next === drawn) return
       drawn = next
       pieces = found.pieces
+      arrived()
       views = stored
       if (pieces.length) draw()
       else
