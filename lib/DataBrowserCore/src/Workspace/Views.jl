@@ -421,7 +421,7 @@ is_item_address(base::AbstractString)::Bool = startswith(base, "item/") && base 
 
 Internal. A read on its way from the value at the address `base` into it: [`walked`](@ref) goes from
 name to name. `pinned` holds, for each item whose data the walk reached, its id, the revision of the
-item that it read, the load that gave its data, and the data view that shows it. The value that the walk reaches after these
+item that it read, and the data view that shows it. The value that the walk reaches after these
 follows from them and the names alone, so a subscriber of the address compares them to see whether
 the value changed (see [`subscribe`](@ref)).
 """
@@ -465,8 +465,8 @@ end
 function reached(walk::Walk, x::ItemOf)
     found = loaded(walk.workspace, walk.base, x.id)
     found === nothing && return nothing
-    (item, at, load) = something(found)
-    push!(walk.pinned, (x.id, at, load))
+    (item, at) = something(found)
+    push!(walk.pinned, (x.id, at))
     return Some(item)
 end
 
@@ -1190,7 +1190,7 @@ field(failure::Failure, ::AbstractString) = failure
     loaded(workspace, address, id) -> Union{Nothing,Some}
 
 Internal. The latest version of the item `id`, with the revision of the item that it is, as
-`Some((item, revision, load))`, for a read of its data at `address`, or `nothing` while the item is
+`Some((item, revision))`, for a read of its data at `address`, or `nothing` while the item is
 computed or read from its store. The call never waits:
 it asks for the item ahead of background work, as `processed` does, a task then reads it with
 `materialize_items`, and `address` gets a new revision when the item is there, so that its
@@ -1199,8 +1199,6 @@ subscribers read again. An item that failed gives its [`Failure`](@ref) in place
 The workspace keeps the items that a function follows with [`subscribe`](@ref), as a client does for
 each item that a data view shows, and beside them the 16 items that the reads loaded last, while a view
 or the address of the item shows them. So the reads that follow take the time of the part that they read.
-`load` is another value after the item left and was loaded again. A read in between was told to wait for
-a later revision, so its subscriber has to hear of it, although the item is the same.
 
 TODO: bound the kept items by their size in bytes.
 """
@@ -1216,7 +1214,7 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
     processed(workspace, [id]) || return nothing
     c = cell(workspace, id, :version, NO_COMPUTATION)
     at = revision(workspace, [id])
-    readiness(workspace.catalog, c) == FAILED && return Some((Failure(last(get(workspace.catalog.errors, c, "" => ""))), at, nothing))
+    readiness(workspace.catalog, c) == FAILED && return Some((Failure(last(get(workspace.catalog.errors, c, "" => ""))), at))
     @lock views.lock begin
         found = findfirst(kept -> kept.id == id && kept.at == at, views.loaded)
         if found === nothing
@@ -1244,7 +1242,7 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
         end
         kept = views.loaded[found]
         kept.result[] === nothing && (push!(kept.waiting, address); return nothing)
-        return Some((something(kept.result[]), at, kept.result))
+        return Some((something(kept.result[]), at))
     end
 end
 
