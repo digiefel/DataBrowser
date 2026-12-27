@@ -918,6 +918,10 @@ button.choose::after {
   color: var(--error);
   cursor: default;
 }
+/* A value that waits for Run is no error. */
+db-window:has(header .run.behind) .code .line-value.failed {
+  color: var(--dim);
+}
 
 .code .line-name {
   color: var(--dim);
