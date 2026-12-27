@@ -28,6 +28,10 @@ import Tables
 include("plots.jl")
 include("plot_view.jl")
 
+# An open figure is no part of the code of a plot. The functions of a plot can reach the list of open figures that
+# WgpuMakie keeps, and hashing these figures, with all their data, took from seconds to minutes after each edit.
+DataBrowserCore.CodeRevisions.holds_state(::Makie.MakieScreen)::Bool = true
+
 # A plot reads items, such as those of `workspace[ids]`, by paths: `:data.V` is the column or field
 # `V` of the data of each item, and `:Chip` its metadata `Chip`. A path that starts with `id`,
 # `label` or `groups` reads these properties of the item. An item without the metadata key gives
