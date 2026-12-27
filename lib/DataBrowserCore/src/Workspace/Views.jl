@@ -1135,9 +1135,18 @@ function unshow!(views::Views, workspace::Workspace, version::Version, told::Tol
         input === nothing || input in moved || continue
         shows!(workspace, address, input === nothing ? Set{IdKey}() : filter(n -> version.columns.id[n] in told.followed[input].ids, shown))
     end
-    filter!(kept -> any(((address, shown),) -> showing(address) && kept.key in shown, views.shown), views.loaded)
-    forget_loaded!(views)
+    ## A read that nothing follows, as in a script, still has to take the item that it asked for.
+    filter!(kept -> followed(views, kept) ||
+        !kept.taken[] && any(((address, shown),) -> showing(address) && kept.key in shown, views.shown), views.loaded)
     return nothing
+end
+# Whether a function subscribes to the data of the loaded item `kept`: at the address of the item, at what a view shows of it, such as
+# `view/table/output/a.csv`, or at the whole output of a view that shows it.
+followed(views::Views, kept)::Bool = any(values(views.subscriptions)) do list
+    (; address, base) = first(list)
+    kept.key in get(Set{IdKey}, views.shown, base) || return false
+    _, rest = split_address(address)
+    return is_item_address(base) || isempty(rest) || first(rest) == kept.id
 end
 # Whether `address` shows the data of items: an address of a view or of an item.
 showing(address::AbstractString)::Bool = view_address(address) !== nothing || is_item_address(address)
@@ -1157,8 +1166,8 @@ showing(address::AbstractString)::Bool = view_address(address) !== nothing || is
 #
 # The workspace keeps the data that a read loaded while a client follows it: while the output of a
 # data view, such as a [`TableView`](@ref), holds the item, or while a function
-# subscribes to the address of the item. If nothing follows the item, the data stays until a read took it. The address that the read named gets a
-# new revision when the data is there.
+# subscribes to the address of the item. If nothing follows the item, the data stays until a read
+# took it. The address that the read named gets a new revision when the data is there.
 #
 # The item is the latest version of the value with that id: the result of the project's `read`, or of the last
 # `process` method that gave a value with its id. A read does not wait for it:
@@ -1196,8 +1205,8 @@ it asks for the item ahead of background work, as `processed` does, a task then 
 `materialize_items`, and `address` gets a new revision when the item is there, so that its
 subscribers read again. An item that failed gives its [`Failure`](@ref) in place of the item.
 
-An item stays loaded while a function follows it with [`subscribe`](@ref), as a client does for each item on screen, so the
-reads that follow take the time of the part that they read. Without a function that follows it, the item leaves after a read took it.
+The item stays loaded while a function subscribes to it, as a client does for each item on screen,
+so the reads that follow take the time of the part that they read.
 """
 function loaded(workspace::Workspace, address::AbstractString, id::AbstractString)
     views = workspace.views
@@ -1217,9 +1226,8 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
         if found === nothing
             ## An earlier version of the item leaves.
             filter!(kept -> kept.id != id, views.loaded)
-            forget_loaded!(views)
-            kept = (; id=String(id), key=n, at, result=Ref{Any}(nothing), addresses=Set([String(address)]), taken=Ref(false))
-            pushfirst!(views.loaded, kept)
+            kept = (; id=String(id), key=n, at, result=Ref{Any}(nothing), waiting=Set([String(address)]), taken=Ref(false))
+            push!(views.loaded, kept)
             ## Closing waits for the task, which reads the stores.
             @atomic views.tasks += 1
             track_task!(workspace, Threads.@spawn try
@@ -1230,7 +1238,7 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
                 end
                 @lock views.lock begin
                     kept.result[] = result
-                    foreach(x -> views.revisions[x] = get(views.revisions, x, 0) + 1, kept.addresses)
+                    foreach(x -> views.revisions[x] = get(views.revisions, x, 0) + 1, kept.waiting)
                 end
             finally
                 done_task!(views)
@@ -1238,23 +1246,10 @@ function loaded(workspace::Workspace, address::AbstractString, id::AbstractStrin
             return nothing
         end
         kept = views.loaded[found]
-        push!(kept.addresses, address)
-        kept.result[] === nothing && return nothing
+        kept.result[] === nothing && (push!(kept.waiting, address); return nothing)
         kept.taken[] = true
         return Some((something(kept.result[]), at))
     end
-end
-
-# Forget each loaded item that a read took and that no function follows any more. The caller holds the lock of the views.
-forget_loaded!(views::Views)::Nothing =
-    (filter!(kept -> !kept.taken[] || any(list -> follows(first(list), kept), values(views.subscriptions)), views.loaded); nothing)
-
-# Whether the function of `subscription` hears of the data of the item `kept`, at one of the addresses that a read reached it by: the
-# address of the item, one that continues into the item, such as `view/table/output/a.csv`, or one that holds all items.
-function follows(subscription::Subscription, kept)::Bool
-    subscription.base in kept.addresses || return false
-    _, rest = split_address(subscription.address)
-    return is_item_address(subscription.base) || isempty(rest) || first(rest) == kept.id
 end
 
 # ## The subitems of an item
@@ -1440,8 +1435,8 @@ version of the item, which is the result of the project's `read` or of the last
 `read` never waits for the data. While the item is computed, or read from its store, the reply
 holds `missing` as a scalar with `working=true`, and the address that the read went through, of the
 item, of an input or of an output, gets a new revision when the data is there. The workspace
-computes the item ahead of background work, and keeps its data while a function
-follows it; see [`loaded`](@ref).
+computes the item ahead of background work, and keeps its data while a function subscribes to it;
+see [`loaded`](@ref).
 
 **The subitems of an item.** The address `item/{item}/subitems` gives the subitems of the item,
 whose parts of its data a window highlights: a reply of the kind `:subitems`, which holds
