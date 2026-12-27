@@ -586,6 +586,9 @@ end
 ## The number of times that a workspace of this process loaded saved edits of code. After each
 ## load, every open workspace checks its code at once.
 const CODE_LOADS = Threads.Atomic{Int}(0)
+# How many times Revise looked at saved files, also when they defined nothing new: a new comment above a method
+# moves it to another line, which a view of its code shows.
+const FILE_LOADS = Threads.Atomic{Int}(0)
 
 """
     CODE_CHANGED
@@ -611,7 +614,7 @@ function watch_code(workspace::Workspace)::Task
     ## One timer for every look: an idle workspace then allocates nothing between two checks.
     ticks = Timer(0; interval=0.02)
     return Threads.@spawn try
-        loads, checked, world = -1, -Inf, Base.get_world_counter()
+        loads, files, checked, world = -1, FILE_LOADS[], -Inf, Base.get_world_counter()
         while !is_cancellation_requested(token)
             try
                 ## Revise's file watchers add each saved file to this queue. The task reads the
@@ -626,6 +629,11 @@ function watch_code(workspace::Workspace)::Task
                     Base.invokelatest(Revise.revise)
                     ## A load that defines nothing keeps the world counter.
                     before == Base.get_world_counter() || Threads.atomic_add!(CODE_LOADS, 1)
+                    Threads.atomic_add!(FILE_LOADS, 1)
+                end
+                if FILE_LOADS[] != files
+                    files = FILE_LOADS[]
+                    notify(workspace.views.event)
                 end
                 if CODE_LOADS[] != loads || time() - checked >= 0.5
                     loads, checked = CODE_LOADS[], time()

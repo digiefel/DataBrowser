@@ -49,3 +49,46 @@ end
         end
     end
 end
+
+@testitem "a code view shows the code of the view that it follows, also after an edit of the file" setup=[SavedCodeTests] begin
+    import DataBrowserCore: Workspace as W
+    root = mktempdir()
+    path = joinpath(root, "halves.jl")
+    code = """
+        # What a `Halves` shows.
+        function API.output(workspace::W.Workspace, view::Halves)
+            half = view.x / 2
+            return (; half)
+        end"""
+    write(path, "struct Halves <: API.AbstractView\n    x::Int\nend\nAPI.kind(::Type{Halves}) = :halves\n\n$code\n")
+    Revise.includet(@__MODULE__, path)
+    workspace = open_workspace(define_project("code of a view"; sources=[], config=API.ProjectConfig(save=false)))
+    try
+        W.visualize!(workspace, Halves(4); id="halves")
+        W.visualize!(workspace, W.TreeView(); id="tree")
+        W.visualize!(workspace, W.CodeView(; code="view/halves/code"); id="code")
+        shown = Channel{Any}(Inf)
+        W.subscribe(_ -> put!(shown, read(workspace, "view/code/output").output), workspace, "view/code/output")
+        # The next output that `is_new` accepts.
+        next(is_new) = timedwait(() -> isready(shown) && is_new(take!(shown)), 20; pollint=0.02)
+        method = code[findfirst("function", code)[1]:end]
+        @test next(pieces -> only(pieces).text == method && only(pieces).line == 7) === :ok
+        # An edit that changes the method, and a comment that only moves it.
+        write(path, replace(read(path, String), "/ 2" => "/ 2.0"))
+        @test next(pieces -> occursin("view.x / 2.0", only(pieces).text)) === :ok
+        write(path, "# A comment.\n" * read(path, String))
+        @test next(pieces -> only(pieces).line == 8 && startswith(only(pieces).text, "function")) === :ok
+        # A tree comes with DataBrowser, so it shows no code of the project.
+        W.write!(workspace, "view/code/input/code", "view/tree/code")
+        @test next(isempty) === :ok
+        # A view of a mod without Julia code shows the file of the mod.
+        mod = "export default { view: 'Clock', state: {}, render() {} }"
+        W.write!(workspace, "file/mods/clock.js", mod)
+        W.describe_view!(workspace, "Clock", :Clock, Pair{Symbol,Any}[]; file="mods/clock.js")
+        W.visualize!(workspace, W.default_view(workspace, "Clock"); id="clock")
+        W.write!(workspace, "view/code/input/code", "view/clock/code")
+        @test next(==([(file="mods/clock.js", line=1, text=mod)])) === :ok
+    finally
+        close_workspace!(workspace)
+    end
+end

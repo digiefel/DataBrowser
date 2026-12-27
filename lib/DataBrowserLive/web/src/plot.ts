@@ -7,7 +7,7 @@
 //
 // A GraficoView shows a plot made by `@plot`, which the user builds in the plot editor. Its state
 // `file` holds the path of the file whose code makes the plot, such as
-// `plots/grafico1.jl`, and the button with the name of the file opens a code view of that file
+// `plots/grafico1.jl`, and the button with the name of the file opens a code view of the plot
 // beside the window.
 //
 // Each window that shows the view is a plot window of the host, with a figure of its own. The
@@ -76,7 +76,7 @@ function grafico(el: HTMLElement, view: View): HTMLElement {
   })
   code.onclick = event => {
     event.stopPropagation()
-    el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', settings: { file: view.state.file } } }))
+    el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', inputs: { code: `view/${view.id}/code` } } }))
   }
   return code
 }

@@ -1081,6 +1081,7 @@ editor of Grafico is a figure too, so the client draws it in the same way, besid
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `visualize!`, `tell!`, addresses, `read`, `write!`, and `databrowser.toml` |
 | [`DataViews.jl`](code/lib/DataBrowserCore/src/Workspace/DataViews.md) | the data views, which follow a selection, and `SmartView`, which routes each value to one of them |
 | [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
+| [`Code.jl`](code/lib/DataBrowserCore/src/Workspace/Code.md) | the code of a view, and `CodeView`, which shows it |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and the answers to each WebSocket client |
 
 ## Subpackages

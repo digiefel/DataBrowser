@@ -297,22 +297,21 @@ end
         @test_throws Exception W.write!(workspace, "file/plots/outside/a.jl", "")
         @test_throws Exception read(workspace, "file/plots/outside/a.jl")
         @test isempty(readdir(outside))
-        W.visualize!(workspace, W.CodeView(; file="plots/a.jl"); id="code")
-        @test read(workspace, "view/code/state/file").text == "plots/a.jl"
+        W.visualize!(workspace, W.CodeView(; code="file/plots/a.jl"); id="code")
         # The output of the code view is the text of its file, and follows the changes of the file.
-        @test read(workspace, "view/code/output").output == "3 + 3\n"
+        @test read(workspace, "view/code/output").output == [(file="plots/a.jl", line=1, text="3 + 3\n")]
         shown = Channel{String}(Inf)
-        W.subscribe(_ -> put!(shown, read(workspace, "view/code/output").output), workspace, "view/code/output")
+        W.subscribe(_ -> put!(shown, only(read(workspace, "view/code/output").output).text), workspace, "view/code/output")
         @test take!(shown) == "3 + 3\n"
         W.write!(workspace, "file/plots/a.jl", "4 + 4\n")
         @test timedwait(() -> isready(shown) && take!(shown) == "4 + 4\n", 10) === :ok
 
-        # A view without a label shows the name that its type gives, which follows its states; a
+        # A view without a label shows the name that its type gives, which follows its states and inputs; a
         # written label replaces it, and an empty label brings it back.
         W.visualize!(workspace, W.TreeView(); id="tree")
         labels() = Dict(zip(read(workspace, "views").table.id, read(workspace, "views").table.label))
         @test labels()["tree"] == "Tree" && labels()["code"] == "a.jl"
-        W.write!(workspace, "view/code/state/file", "plots/b.jl")
+        W.write!(workspace, "view/code/input/code", "file/plots/b.jl")
         @test labels()["code"] == "b.jl"
         W.write!(workspace, "view/code/label", "Fit code")
         @test read(workspace, "view/code/label").text == "Fit code" == labels()["code"]

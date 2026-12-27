@@ -465,8 +465,8 @@ end
 # or the view `view` as saved in `databrowser.toml`, under the id `id`, which the client chooses;
 # with `replace` true, it replaces the view with that id. It gives the id of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as it was saved in `databrowser.toml`.
 # `viewtype.describe` at `viewtypes` adds the view type that a client describes, as `describe_view!`
-# adds it, with `type`, its name, `kind`, which is the name when not given, and `state`, the starting
-# value of each state by its name.
+# adds it, with `type`, its name, `kind`, which is the name when not given, `state`, the starting
+# value of each state by its name, and `file`, the path of the file that draws the views.
 # `command.run` at `commands` runs the command `name` of the project on the view with the id `view`, or
 # on no view. It gives nothing back, since a command can return any Julia value.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
@@ -480,7 +480,7 @@ function request(workspace, address::AbstractString, name::AbstractString, argum
     elseif name == "viewtype.describe" && address == "viewtypes"
         states = get(arguments, "state", Dict{String,Any}())
         describe_view!(workspace, arguments["type"], Symbol(get(arguments, "kind", arguments["type"])),
-                       Pair{Symbol,Any}[Symbol(name) => states[name] for name in sort!(collect(keys(states)))])
+                       Pair{Symbol,Any}[Symbol(name) => states[name] for name in sort!(collect(keys(states)))]; file=get(arguments, "file", ""))
         return (; type=arguments["type"])
     elseif name == "command.run" && address == "commands"
         view = get(arguments, "view", nothing)

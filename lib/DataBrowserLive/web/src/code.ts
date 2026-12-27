@@ -1,10 +1,11 @@
-// The declaration is in Julia: kind :code, state file. The state `file` holds the path of a file
-// from the folder of `databrowser.toml`, such as `plots/plot.jl`, and the output of the view is the
-// text of that file, which gets a new revision each time the file changes:
+// The declaration is in Julia: kind :code, input code. The input follows the address of the code: that
+// of another view, `view/<view id>/code`, or a file of the project, such as `file/plots/plot.jl`. The output of
+// the view is a list of pieces of code, each with its file, the line where it starts and its text:
 //
-//     view/<view id>/output ──▶ show ──▶ line numbers and code
+//     view/<view id>/output ──▶ show ──▶ the place of each piece, then line numbers and code
 //
-// The button above the code shows the path of the file, and lists the files of the project to choose another one.
+// The wire in the title bar chooses the view whose code to show, and the button above the code chooses a file of
+// the project.
 //
 // TODO: editing the code, with highlighting and the completions of the language server. The host
 // already saves a text that a client writes to the address of the file, `file/<path>`.
@@ -29,34 +30,64 @@ async function choose(rt: Runtime, folder: string, chosen: (file: string) => voi
   })
 }
 
-// Show `text` in `el`, with the number of each line beside it.
-function show(el: HTMLElement, text: string) {
-  const lines = text.split('\n')
-  if (lines.length > 1 && lines.at(-1) === '') lines.pop()
-  const numbers = document.createElement('pre')
-  numbers.className = 'numbers'
-  numbers.textContent = lines.map((_, i) => i + 1).join('\n')
-  const code = document.createElement('pre')
-  code.textContent = lines.join('\n')
-  el.replaceChildren(numbers, code)
+type Piece = { file: string; line: number; text: string }
+
+// Show `pieces` in `el`, each below its place, with the number of each line in its file beside it.
+function show(el: HTMLElement, pieces: Piece[]) {
+  el.replaceChildren(
+    ...pieces.map(({ file, line, text }) => {
+      const place = document.createElement('div')
+      place.className = 'place'
+      place.textContent = file ? (line > 1 ? `${file}:${line}` : file) : 'In no file yet'
+      const lines = text.split('\n')
+      if (lines.length > 1 && lines.at(-1) === '') lines.pop()
+      const numbers = document.createElement('pre')
+      numbers.className = 'numbers'
+      numbers.textContent = lines.map((_, i) => i + Number(line)).join('\n')
+      const code = document.createElement('pre')
+      code.textContent = lines.join('\n')
+      const piece = document.createElement('section')
+      piece.append(place, numbers, code)
+      return piece
+    }),
+  )
 }
 
 export default renderer('code', (el, rt, view) => {
   el.classList.add('code')
+  const followed = view.follows.code ?? ''
   const file = document.createElement('button')
   const body = document.createElement('div')
   file.className = 'choose'
   file.title = 'Choose the file'
-  file.textContent = 'Choose a file'
+  file.textContent = followed.startsWith('file/') ? followed.slice('file/'.length) : 'Choose a file'
   el.append(file, body)
-  view.follow(['file'], () => (file.textContent = view.state.file || 'Choose a file'))
-  file.onclick = () => choose(rt, '', path => view.write({ file: path })).catch(error => (body.textContent = error.message))
+  const say = (text: string) => {
+    const note = document.createElement('p')
+    note.textContent = text
+    body.replaceChildren(note)
+  }
+  file.onclick = () =>
+    choose(rt, '', path => rt.write(`view/${view.id}/input/code`, `file/${path}`)).catch(error => say(error.message))
+  // The output gets a new revision after each change that could change the code, and mostly the code stays the same.
+  // Drawing it again would lose what the user selected in it.
+  let drawn = ''
   rt.subscribe(view.output, async () => {
     try {
-      const text = await output(rt, view.output, {})
-      show(body, typeof text === 'string' ? text : '')
+      const pieces: Piece[] = await output(rt, view.output, {})
+      const found = JSON.stringify(pieces)
+      if (found === drawn) return
+      drawn = found
+      if (pieces.length) show(body, pieces)
+      else
+        say(
+          followed
+            ? 'No code of the project makes what this view shows now. A plot of the project shows its code once you select an item that it draws.'
+            : 'Drag the wire in the title bar to a window to show the code of its view, or choose a file.',
+        )
     } catch (error: any) {
-      body.textContent = String(error.message ?? error)
+      drawn = ''
+      say(String(error.message ?? error))
     }
   })
 })

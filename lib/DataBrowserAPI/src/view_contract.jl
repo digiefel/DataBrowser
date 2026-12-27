@@ -72,6 +72,27 @@ named tuple.
 function output end
 
 """
+    code(workspace, view::AbstractView) -> Vector
+
+Where the code of the project is that makes what `view` shows, so that a client can show it: a `CodeView` of
+DataBrowserCore follows it at the address `view/<view id>/code`. Each entry is one of:
+
+- a `Method`, whose text the workspace finds in its file
+- `(; file)`, a whole file, by its path from the folder of `databrowser.toml`
+- `(; text)`, code that is in no file
+
+The default gives the method of [`output`](@ref) for `view`. A view type whose `output` calls
+functions that the user chooses, such as the plots of a project, defines a method that gives these:
+
+```julia
+DataBrowserAPI.code(workspace, view::<type of the view>) = collect(methods(view.<field with a function>))
+```
+
+As for `output`, the fields of `view` hold the values of its states.
+"""
+function code end
+
+"""
     client_states(view::AbstractView) -> Tuple
 
 The names of the states of `view` that only its clients use, and `output` does not. For example, a

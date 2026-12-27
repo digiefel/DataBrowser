@@ -18,6 +18,7 @@
 #     status                          how far the workspace has got           a read, a process, a batch
 #     view/metadata1/output          what the view shows                     its items, tags, its states
 #     view/metadata1/selection what is selected in the view            select!, write!
+#     view/metadata1/code      the code that makes the output          the plot chosen, an edit
 #     view/metadata1/state/range      what the view wrote last                write!
 # ```
 #
@@ -127,35 +128,6 @@ function DataBrowserAPI.output(workspace::Workspace, table::MetadataTable)
     return (; found.total, names=String.(names), cells=TablePart(workspace, version, found.id, isempty(table.columns) ? names : Symbol.(table.columns)))
 end
 
-"""
-    CodeView(; file="")
-
-A view of kind `:code`: the code of a file of the project. The state `file` holds its path from the
-folder of `databrowser.toml`, such as `plots/plot.jl`, and the output of the view is the text of
-that file, or `""` without a file. The output gets a new revision each time the file changes, also
-when a text editor saves it (see [`Files.jl`](Files.md)), and no other change of the workspace
-gives it one. A client that edits the code writes it to the address of the file, `file/plots/plot.jl`. A plot window of
-DataBrowserLive opens a code view of the file of its plot.
-
-```julia
-visualize!(workspace, CodeView(; file="plots/plot.jl"); id="code")
-read(workspace, "view/code/output").output    # the code
-```
-"""
-struct CodeView <: AbstractView
-    file::String
-end
-CodeView(; file::AbstractString="") = CodeView(String(file))
-DataBrowserAPI.kind(::Type{CodeView}) = :code
-DataBrowserAPI.label(view::CodeView) = isempty(view.file) ? "Code" : basename(view.file)
-DataBrowserAPI.output(workspace::Workspace, view::CodeView) =
-    isempty(view.file) ? "" : read_file(workspace, "file/" * view.file, 0).text
-followed_files(view::CodeView) = isempty(view.file) ? String[] : String[found for found in (file_address("file/" * view.file),) if found !== nothing]
-follows_workspace(::CodeView) = false
-stated!(workspace::Workspace, ::AbstractString, view::CodeView) = foreach(file -> follow_file(workspace, file), followed_files(view))
-
-# The addresses of the files of the project whose changes give the output of `view` a new revision.
-followed_files(::AbstractView) = String[]
 # Whether a change of an item gives the output of `view`, a view without inputs, a new revision.
 follows_workspace(::AbstractView) = true
 
@@ -190,12 +162,13 @@ function TablePart(workspace::Workspace, version::Version, ids::Vector{String}, 
 end
 
 """
-    ClientView(type, kind, states)
+    ClientView(type, kind, states, file="")
 
 A view of a view type that a client describes, with no Julia type behind it, such as a mod of
 DataBrowserLive that keeps a file name: `ClientView("Typst", :Typst, [:file => ""])`. `type` is the
-name that the client gives the type, `kind` the kind of its views, and `states` the name and the
-starting value of each state. The workspace keeps such a view as it keeps a view of a Julia type:
+name that the client gives the type, `kind` the kind of its views, `states` the name and the
+starting value of each state, and `file` the path of the file that draws the view, such as
+`mods/typst.js`, from the folder of `databrowser.toml`. The workspace keeps such a view as it keeps a view of a Julia type:
 each state has its address `view/<id>/state/<name>`, the windows of the view share it, and
 `databrowser.toml` saves it. A client describes the type with [`describe_view!`](@ref). The view has
 no output of its own: its client draws it from its states.
@@ -204,7 +177,9 @@ struct ClientView <: AbstractView
     type::String
     kind::Symbol
     states::Vector{Pair{Symbol,Any}}
+    file::String
 end
+ClientView(type, kind, states) = ClientView(type, kind, states, "")
 DataBrowserAPI.kind(view::ClientView) = view.kind
 DataBrowserAPI.label(view::ClientView) = view.type
 
@@ -239,7 +214,7 @@ view_fields(view::ClientView) = ViewField[ViewField(name, Any, value) for (name,
 
 # `view` with `values` in place of the values of its fields, in the order of `view_fields`.
 with_fields(view::AbstractView, values) = typeof(view)(values...)
-with_fields(view::ClientView, values) = ClientView(view.type, view.kind, [name => value for ((name, _), value) in zip(view.states, values)])
+with_fields(view::ClientView, values) = ClientView(view.type, view.kind, [name => value for ((name, _), value) in zip(view.states, values)], view.file)
 
 # `view` with `f(field)` in place of the value of each of its states.
 with_states(f, view::AbstractView) = with_fields(view, [field.role === :state ? f(field) : field.value for field in view_fields(view)])
@@ -259,6 +234,7 @@ Internal. An address of a value of the view with the id `view`. `string` writes 
 | `:view` | none | `view/tree` | the view as saved in `databrowser.toml` |
 | `:label` | none | `view/tree/label` | its label |
 | `:output` | none | `view/tree/output` | what `output(workspace, view)` gives |
+| `:code` | none | `view/tree/code` | the code of the project that makes the output (see [`Code.jl`](Code.md)) |
 | `:output` | a field | `view/tree/selection` | an output field, such as the selection |
 | `:input` | a field | `view/plot/input/items` | an input |
 | `:state` | a field | `view/tree/state/sort` | a state |
@@ -272,7 +248,7 @@ ViewAddress(view::AbstractString, part::Symbol) = ViewAddress(String(view), part
 ViewAddress(view::AbstractString, field::ViewField) = ViewAddress(String(view), field.role, field.name)
 Base.string(a::ViewAddress) =
     a.part === :view ? "view/$(a.view)" :
-    a.part === :label ? "view/$(a.view)/label" :
+    a.part in (:label, :code) ? "view/$(a.view)/$(a.part)" :
     a.part === :output ? (a.name === Symbol("") ? "view/$(a.view)/output" : "view/$(a.view)/$(a.name)") :
     "view/$(a.view)/$(a.part)/$(a.name)"
 Base.print(io::IO, a::ViewAddress) = print(io, string(a))
@@ -294,6 +270,7 @@ function view_address(address::AbstractString)::Union{Nothing,ViewAddress}
     if length(words) == 3
         words[3] == "label" && return ViewAddress(x, :label)
         words[3] == "output" && return ViewAddress(x, :output)
+        words[3] == "code" && return ViewAddress(x, :code)
         return ViewAddress(x, :output, Symbol(words[3]))
     end
     return words[3] in ("input", "state") ? ViewAddress(x, Symbol(words[3]), Symbol(words[4])) : nothing
@@ -714,10 +691,11 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
 end
 
 """
-    describe_view!(workspace, type, kind, states) -> Nothing
+    describe_view!(workspace, type, kind, states; file="") -> Nothing
 
 Add the view type that a client describes, such as a mod of DataBrowserLive: its name `type`, the
-kind of its views, and the name and starting value of each state, as in
+kind of its views, the name and starting value of each state, and the path of the `file` that draws
+the views, whose code a [`CodeView`](@ref) can show, as in
 `describe_view!(workspace, "Typst", :Typst, [:file => ""])`. From then on its views are
 [`ClientView`](@ref)s, which the workspace keeps, shares between windows and saves as it does the
 views of a Julia type: `viewtypes` lists the type, and the request `view.add` adds a view of it.
@@ -727,8 +705,8 @@ takes the new states, and keeps the value of each state that the description bef
 starting value, as when a script calls `visualize!` again with a changed view. A view that
 is saved in `databrowser.toml` comes back when the description of its type arrives.
 """
-function describe_view!(workspace::Workspace, type::AbstractString, kind::Symbol, states::AbstractVector{<:Pair{Symbol}})::Nothing
-    views, described = workspace.views, ClientView(String(type), kind, Pair{Symbol,Any}[states...])
+function describe_view!(workspace::Workspace, type::AbstractString, kind::Symbol, states::AbstractVector{<:Pair{Symbol}}; file::AbstractString="")::Nothing
+    views, described = workspace.views, ClientView(String(type), kind, Pair{Symbol,Any}[states...], String(file))
     existing, kept = @lock views.lock begin
         views.described[described.type] = described
         views.descriptions += 1
@@ -780,9 +758,10 @@ function Base.getindex(workspace::Workspace, input::FollowedValue)
 end
 Base.getindex(workspace::Workspace, input::FollowedAddress) =
     workspace[@lock workspace.views.lock taken_input(workspace.views, input.address)]
-# The value at `base`, which an input follows: the item, or a value of a view, such as its output.
+# The value at `base`, which an input follows: the item, the text of a file, or a value of a view, such as its output.
 followed_base(workspace::Workspace, base::AbstractString) =
-    is_item_address(base) ? workspace[item_id(base)] : first(base_value(workspace, base))
+    is_item_address(base) ? workspace[item_id(base)] :
+    file_address(base) !== nothing ? read_file(workspace, base, 0).text : first(base_value(workspace, base))
 
 """
     revision(workspace, address) -> Int
@@ -811,7 +790,7 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     is_item_address(base) && !haskey(workspace, item_id(base)) && error("The workspace has no item with the id '$(item_id(base))'")
     @lock views.lock begin
         is_item_address(base) || base in FIXED_ADDRESSES || client_setting(base) !== nothing ||
-            file_address(base) !== nothing || folder_address(base) !== nothing || viewed(views, base, :label) !== nothing || viewed(views, base, :output) !== nothing || viewed(views, base, :view) !== nothing || located(views, base)
+            file_address(base) !== nothing || folder_address(base) !== nothing || viewed(views, base, :label) !== nothing || viewed(views, base, :output) !== nothing || viewed(views, base, :code) !== nothing || viewed(views, base, :view) !== nothing || located(views, base)
         return get(views.revisions, base, 0)
     end
 end
@@ -900,9 +879,11 @@ function request end
 # the inputs that changed while a computation that takes them ran.
 mutable struct Told
     const followed::Dict{ViewInput,@NamedTuple{from::Any, ids::Set{String}}}
+    ## What the code of each view was found from, by the id of the view: see `raise_code!`.
+    const codes::Dict{String,Tuple{Int,UInt,Int}}
     tagged::Any
 end
-Told() = Told(Dict{ViewInput,@NamedTuple{from::Any, ids::Set{String}}}(), nothing)
+Told() = Told(Dict{ViewInput,@NamedTuple{from::Any, ids::Set{String}}}(), Dict{String,Tuple{Int,UInt,Int}}(), nothing)
 
 # What the ids of `input` are read from: another value there means other ids, or another value of the
 # input. For an item that is a selection, its members, which stay the same vector while they are the
@@ -961,7 +942,8 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         moved = moved_inputs!(told, workspace, inputs, changed)
         @lock views.lock begin
             ## The next pass gives the inputs that follow a raised value their new revisions.
-            raise_revisions!(views, workspace, inputs, moved, changed) && notify(views.event)
+            outputs, codes = raise_revisions!(views, workspace, inputs, moved, changed), raise_code!(views, told, inputs)
+            (outputs || codes) && notify(views.event)
             closed = call_subscribers!(views)
             unshow!(views, workspace, version, told, inputs, moved, closed)
         end
@@ -1707,12 +1689,13 @@ function read_value(workspace::Workspace, address::AbstractString; asked...)
 end
 
 # The reply to a read of the address `base` of a view, `at`, when the address has a reply of its
-# own: the view itself, its label, its output, or the items of an input; else `nothing`.
+# own: the view itself, its label, its output, or the items of an input; else `nothing`, as for its code.
 function read_whole(workspace::Workspace, base::AbstractString, at::ViewAddress; columns=nothing, asked...)
     views = workspace.views
     x = at.name !== Symbol("") ? nothing : @lock views.lock viewed(views, base, at.part)
     if x !== nothing
         state = (; (found for found in pairs((; columns)) if found.second !== nothing)..., asked...)
+        at.part === :code && return nothing
         at.part === :output && return (; kind=:output, output=compute_output(workspace, x, state)), false
         return read_view(workspace, x, Val(at.part); asked...), false
     end
@@ -1760,6 +1743,7 @@ function base_value(workspace::Workspace, base::AbstractString)
     at === nothing && error("The workspace has no value at the address '$base'")
     if at.name === Symbol("")
         x = @lock views.lock viewed(views, base, at.part)
+        x !== nothing && at.part === :code && return view_code(workspace, x), false
         x !== nothing && at.part === :output || error("The value at the address '$base' has no parts")
         return compute_output(workspace, x, (;)), false
     end
@@ -2013,19 +1997,20 @@ function input_at(views::Views, address::AbstractString, value)
 end
 # The input that follows the value at `address`: an item, such as "item/picked", and the selection of
 # a view, which is an item too, give their items; any other value of a view, such as its output or a
-# piece of it, gives that value.
+# piece of it, and a file of the project give that value.
 function taken_input(views::Views, address::AbstractString)::ViewInput
     base, rest = split_address(address)
     is_item_address(base) && isempty(rest) && return FollowedItem(item_id(base))
+    file_address(base) === nothing || return FollowedValue(base)
     found = isempty(rest) ? selection_at(views, base) : nothing
     found === nothing || return FollowedItem(found.id)
     ## An input holds an address or items, which a view follows itself, so no input follows another one.
     at = view_address(base)
-    whole = viewed(views, base, :output) !== nothing
+    whole = viewed(views, base, :output) !== nothing || viewed(views, base, :code) !== nothing
     view = at === nothing || at.part === :input ? nothing : get(views.views, at.view, nothing)
     field = view === nothing ? nothing : view_field(view, at.name)
     is_item_address(base) || whole || field !== nothing && field.role === at.part ||
-        throw(ArgumentError("A view follows an item or a value of a view, such as 'view/tree/selection' or 'view/merged/output', and '$address' is none"))
+        throw(ArgumentError("A view follows an item or a value of a view, such as 'view/tree/selection' or 'view/merged/output', or a file, such as 'file/plots/plot.jl', and '$address' is none"))
     return FollowedValue(String(address))
 end
 taken_input(::Views, addresses::AbstractVector)::ViewInput = convert(ViewInput, addresses)
@@ -2046,12 +2031,12 @@ function refuse_cycle(views::Views, x::String, view::AbstractView)::Nothing
     end
     return nothing
 end
-# The ids of the views whose outputs the inputs of `view` follow.
+# The ids of the views whose outputs the inputs of `view` follow, or whose code, which changes with the output.
 followed_outputs(view::AbstractView)::Vector{String} =
     String[x for x in (output_of(field.value) for field in view_fields(view)) if x !== nothing]
 function output_of(input::FollowedValue)
     at = view_address(first(split_address(input.address)))
-    return at !== nothing && at.part === :output && at.name === Symbol("") ? at.view : nothing
+    return at !== nothing && at.part in (:output, :code) && at.name === Symbol("") ? at.view : nothing
 end
 output_of(_) = nothing
 
@@ -2482,9 +2467,13 @@ taken_state(T::Type, value) = value isa T ? value : StructUtils.make(T, value, V
 Internal. Let the view `view`, which `workspace` holds under `id`, follow its states:
 [`visualize!`](@ref) calls it when it adds the view, and [`write!`](@ref) after each write to one of
 its states. A view type defines a method when its states start work in the workspace, as a
-[`TreeView`](@ref) does; the default does nothing.
+[`TreeView`](@ref) does; the default follows the files of the inputs (see [`Files.jl`](Files.md)).
 """
-stated!(::Workspace, ::AbstractString, ::AbstractView)::Nothing = nothing
+stated!(workspace::Workspace, ::AbstractString, view::AbstractView)::Nothing = foreach(file -> follow_file(workspace, file), followed_files(view))
+# The addresses of the files of the project that the inputs of `view` follow.
+followed_files(view::AbstractView) = String[file for file in (input_file(field.value) for field in view_fields(view)) if file !== nothing]
+input_file(input::FollowedValue) = file_address(input.address)
+input_file(_) = nothing
 
 # ## Keeping the views in a file
 #
@@ -2687,7 +2676,7 @@ end
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), 0)
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing && return views

@@ -679,18 +679,39 @@ button.choose::after {
   display: none;
 }
 
-/* The code of a file: the button that chooses the file, above the number of each line, beside the line. */
+/* A code view: the button that chooses a file, above the pieces of code, each with the number of each line beside it. */
 .code {
   display: flex;
   flex-direction: column;
 }
 
 .code > div {
-  display: flex;
   flex: 1;
   min-height: 0;
   overflow: auto;
-  align-items: flex-start;
+}
+
+.code section {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  width: max-content;
+  min-width: 100%;
+}
+
+.code p {
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--dim);
+}
+
+/* The file and the line of a piece of code. It stays in place while the code scrolls sideways. */
+.code .place {
+  grid-column: 1 / -1;
+  position: sticky;
+  left: 0;
+  justify-self: start;
+  padding: 6px 8px 0;
+  color: var(--dim);
 }
 
 .code pre {

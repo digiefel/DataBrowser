@@ -123,7 +123,7 @@ DataBrowser provides these view types:
 | `TableView`, `ImageView`, `TextView`, `PageView` | `:data` | `items` | `selection` | `range` |
 | `StructureView` | `:data` | `items` | `selection` | `range`, `expanded` |
 | `SmartView` | `:data` | `items` | `selection` | `range`, `views` |
-| `CodeView` | `:code` | | | `file` |
+| `CodeView` | `:code` | `code` | | |
 
 A `MetadataTable` shows one row for each item of the workspace, groups included, with the metadata
 of the item in the columns. With other `items`, it shows these. A `TreeView` shows items as a tree in which a group holds its members, for the kinds of
@@ -141,9 +141,33 @@ a plot made by `@plot` of Grafico, which the user builds in the plot editor. The
 of both keeps the zoom of each axis, so a new figure of other items, or of the same items after
 the workspace opens again, shows the same part of each axis. The state `file` of a `GraficoView`
 names a file of the project, such as `plots/grafico1.jl`, whose code makes the plot; the plot editor
-writes the code of the plot there after each edit. A `CodeView` shows the code of such a file, and
-its output is the text of the file. As for every view, `output(workspace, view)` gives what a plot
+writes the code of the plot there after each edit. As for every view, `output(workspace, view)` gives what a plot
 view shows: its Makie figure, as `output(workspace, view).figure`.
+
+A `CodeView` shows the code of the project that makes what another view shows. Its input `code` follows the code
+of that view, at the address `view/<view id>/code`, so it shows other code when the user chooses another
+plot or edits the file:
+
+| The view that it follows | The code that it shows |
+| --- | --- |
+| a view of a type that the project defines | its method of `output` |
+| a view of a mod without Julia code | the file of the mod |
+| a `MakieView` | the functions that draw its plot, such as the call of `register_plot!` |
+| a `GraficoView` | the file of its plot, or the plot printed as code until it has a file |
+| a view that comes with DataBrowser, such as a `TreeView` | none |
+
+The file of a `GraficoView` is both its code and what the view keeps of its plot, so an edit in the
+plot editor shows in the code view, and an edit of the file shows in the plot. The input
+can also follow a file of the project, such as `file/plots/grafico1.jl`:
+
+```julia
+visualize!(workspace, CodeView(; code="view/<view id>/code"); id="code")
+read(workspace, "view/<view id>/code")                     # the same code, without a code view
+write!(workspace, "view/code/input/code", "file/<path>")   # show a file instead
+```
+
+A view type whose `output` calls functions that the user chooses says where their code is with a method of
+`DataBrowserAPI.code`.
 
 A *data view* shows the data of each of its items, which is a value of any type, through a method
 `output(value, view)` that turns one value into what a client draws. DataBrowser provides five data
