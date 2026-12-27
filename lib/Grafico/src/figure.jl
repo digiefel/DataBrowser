@@ -168,7 +168,7 @@ spec(plot::Union{Layer,Layers}, args...; options...) = spec(Graphic(plot), args.
 function spec(plot::Graphic, args...; options...)
     is_grid(plot) && return spec_of_grid(plot, args...; options...)
     if takes_input(plot)
-        isempty(args) && throw(ArgumentError("The plot reads paths of its input, such as `:data.V`; draw it with `Figure(plot, input)`"))
+        isempty(args) && throw(ArgumentError("The plot got no input"))
         ## The latest world: code that the browser runs defines the plot after the caller started.
         return spec(Base.invokelatest(resolve, plot, first(args)), Base.tail(args)...; options...)
     end
@@ -1474,8 +1474,8 @@ function _resolve(names, layer::Layer, items, axes, points, others=Pair{Symbol,A
     ## The layers of a shape with units have nothing to compute.
     layer isa Layers && return on_axes(names, layer)
     computes(first(found)) ||
-        error("Write `apply` before `visual`, as in `apply(:x => mean) * visual(VLines)`.")
-    layer.data isa Columns || error("An `apply` needs a table: `data(table) * mapping(:x, :y)`.")
+        error("`apply` comes after `visual`")
+    layer.data isa Columns || error("`apply` got no data")
     named = Pair{Symbol,Any}[collect(layer.named); others]
     step = on_axes(names, first(found))
     settings = (; x=computing_settings(names[1], axes), y=computing_settings(names[2], axes), z=axes(:z),

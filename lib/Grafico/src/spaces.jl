@@ -101,9 +101,8 @@ function elements(::Type{<:Makie.Hist}, values::AbstractVector, attributes::Dict
     bins = Bin.(centers, starts, ends)
     return (; x = bins, y = last.(points), width = p.widths[]), Makie.BarPlot
 end
-elements(P, _, _) = no_bars("this layer draws `$(Makie.plotsym(P))`")
-no_bars(found) = error("`scaled(...)` as the value of a role, such as `color = scaled(:y)`, takes the count or the bin of each bar of a `Hist`, but $found. " *
-    "Write the name of a column, or make bins with `binned(scaled(:y), 5)`.")
+elements(P, _, _) = no_bars("`$(Makie.plotsym(P))`")
+no_bars(found) = error("`scaled` got $found, not the bars of a `Hist`")
 
 # Settings of a plot type that only shape its elements, such as the bins of `Hist`.
 element_settings(::Type{<:Makie.Hist}) = (:bins, :normalization, :weights, :scale_to)
@@ -115,8 +114,8 @@ element_settings(_) = ()
 # the counts.
 function elements_layer(layer::Layer)::Layer
     P = plottype_of(layer)
-    P === nothing && no_bars("this layer has no `visual`")
-    layer.data isa Columns || no_bars("this layer has no table")
+    P === nothing && no_bars("a layer without `visual`")
+    layer.data isa Columns || no_bars("a layer without data")
     visuals = [step for step in layer.steps if step isa Visual]
     attributes = Dict{Symbol,Any}(k => v for v in visuals for (k, v) in pairs(v.attributes))
     ## The bars of `mapping(y = :height)` lie along x.
@@ -129,7 +128,7 @@ function elements_layer(layer::Layer)::Layer
         k in shapes ? (shaping[k] = v) : (drawing[k] = v)
     end
     columns = Tables.columntable(layer.data.columns)
-    length(layer.positional) == 1 || no_bars("this layer maps $(length(layer.positional)) columns, and a `Hist` takes one")
+    length(layer.positional) == 1 || error("`Hist` got $(length(layer.positional)) arguments, not one")
     value = only(layer.positional)
     named = Pair{Symbol,Any}[Pair{Symbol,Any}(role, v) for (role, v) in pairs(layer.named)]
     roles = grouping([r => v for (r, v) in named if !(v isa Scaled)], columns)
@@ -139,7 +138,7 @@ function elements_layer(layer::Layer)::Layer
     names = lying ? reverse(axes_of(layer)) : axes_of(layer)
     function element(role)
         index = findfirst(==(role), names)
-        index === nothing && role !== :width && no_bars("`scaled(:$role)` is neither: the bars have only $(listed(sort!(collect(names))))")
+        index === nothing && role !== :width && error("The bars of `Hist` have no $role")
         return index === nothing ? role : (:x, :y)[index]
     end
     parts = map(group_rows(row_keys)) do rows

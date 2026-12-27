@@ -208,12 +208,10 @@ function Scales(; kwargs...)
     dict = OrderedDict{Symbol, OrderedDict{Symbol, Any}}()
     for (kw, value) in pairs(kwargs)
         if haskey(_DISALLOWED_SCALE_ROLES, kw)
-            owner = _DISALLOWED_SCALE_ROLES[kw]
-            throw(ArgumentError("Set `$kw` on $owner(...), not Scales(...)."))
+            throw(ArgumentError("`$kw` is not a setting of Scales"))
         end
         haskey(_USER_SCALE_ROLES, kw) || throw(ArgumentError(
-            "Scales does not recognize `$kw`; it takes $(join(sort(collect(keys(_USER_SCALE_ROLES))), ", ")). " *
-            "To give a layer a scale of its own, multiply it by its own Scales and add it to the others."))
+            "`$kw` is not a setting of Scales"))
         dict[kw] = _normalize_scale_value(kw, value)
     end
     return Scales(dict)
@@ -445,7 +443,7 @@ function scale_settings(categorical::Bool, role::Symbol, given::AbstractDict)::D
     haskey(rest, :title) && (rest[:label] = something(get(rest, :label, nothing), pop!(rest, :title)))
     if categorical
         if role in (:row, :col, :wrap) && haskey(rest, :show_labels)
-            haskey(rest, :legend) && throw(ArgumentError("Found `show_labels` and `legend` keyword for the $role scale, these are aliases and may not be set at the same time. Use of `legend` is suggested for consistency with other scales."))
+            haskey(rest, :legend) && throw(ArgumentError("`$role` got both `show_labels` and `legend`"))
             rest[:legend] = pop!(rest, :show_labels)
         end
         role === :color && haskey(rest, :colormap) && (cmap = pop!(rest, :colormap); get(rest, :palette, nothing) === nothing && (rest[:palette] = cmap))
@@ -466,8 +464,7 @@ function scale_settings(categorical::Bool, role::Symbol, given::AbstractDict)::D
         end
     end
     isempty(unknown) || throw(ArgumentError("Unknown scale attribute$(length(unknown) == 1 ? "" : "s") " *
-        "$(join(repr.(sort(unknown)), ", ", " and ")) for the $(categorical ? "categorical" : "continuous") scale of `$role`. " *
-        "It takes $(join(repr.(sort(collect(keys(settings)))), ", ", " and "))."))
+        "$(join(repr.(sort(unknown)), ", ", " and ")) for the $(categorical ? "categorical" : "continuous") scale of `$role`"))
     ## Numbers that the code reads with a known type.
     haskey(settings, :sizerange) && (settings[:sizerange] = Tuple{Float64,Float64}(settings[:sizerange]))
     width = get(settings, :width, nothing)

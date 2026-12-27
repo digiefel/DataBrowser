@@ -213,12 +213,12 @@ function place_arguments(layer::Layer)::Layer
         store!(k in names ? named : rest, k, v)
     end
     for (k, v) in pairs(fixed)
-        haskey(named, k) && error("The argument $k of `$(plottype)` is both mapped and fixed in `visual`. Give it in one of them.")
+        haskey(named, k) && error("`$(plottype)` got $k from both `mapping` and `visual`")
         named[k] = fixed_value(layer.data, v)
     end
     places, inherited = layer.positional, layer.inherited
     if !isempty(fixed_places)
-        isempty(places) || inherited || error("`$(plottype)` takes its arguments by place both from `mapping` and from `visual`. Give them in one of them.")
+        isempty(places) || inherited || error("`$(plottype)` got arguments by position from both `mapping` and `visual`")
         places, inherited = Any[fixed_value(layer.data, v) for v in fixed_places], false
     end
     given = keys(named)
@@ -246,9 +246,8 @@ function place_arguments(layer::Layer)::Layer
         inherited || break
     end
     if form_chosen === nothing
-        written = [isempty(places) ? String[] : ["$(length(places)) by place"]; ["$k by name" for k in given]]
-        error("`$(something(plottype, Scatter))` takes the arguments ", join(("(" * join(f, ", ") * ")" for f in forms), ", ", " or "),
-            ", but the layer gives ", isempty(written) ? "none" : join(written, " and "), ".")
+        given_names = isempty(given) ? "" : " and " * join(given, ", ")
+        error("`$(something(plottype, Scatter))` does not take $(length(places)) arguments by position$given_names")
     end
     positional = Any[haskey(best, name) ? best[name] : named[name] for name in form_chosen]
     return _placed(layer, plottype, positional, rest, plottype === nothing ? (;) : form_attributes(plottype, form_chosen))
@@ -264,7 +263,7 @@ function _positions_placed(layer::Layer)::Layer
     for (place, name) in enumerate((:x, :y, :z))
         haskey(layer.named, name) || continue
         if place <= length(positional) && positional[place] !== nothing
-            layer.inherited || error("`mapping` gives $name both by place and by name. Give it in one of them.")
+            layer.inherited || error("`mapping` gives $name twice")
         end
         append!(positional, fill(nothing, max(0, place - length(positional))))
         positional[place] = layer.named[name]
@@ -438,7 +437,7 @@ function _default_categorical_palette(role::Symbol)
     role === :wrap && return wrapped()
     role === :side && return [:left, :right]
     role in (:x, :y, :row, :col, :group, :dodge_x, :dodge_y, :stack, :linewidth) && return Makie.automatic
-    throw(ArgumentError("The categories of `$role` need a palette: `Scales($role = (; palette = [...]))`."))
+    throw(ArgumentError("`$role` has no palette for categories"))
 end
 
 # Bins of ranges of numbers take colours from the colormap, in order; other categories take the
@@ -554,7 +553,7 @@ function continuousscales(processedlayer::ProcessedLayer, scale_props)
     continuousscales = OrderedDict{KeyType, ContinuousScale}()
     for (key, val) in pairs(continuous)
         if hardcoded_mapping(key) !== nothing
-            error("`$key` takes categories, but its column holds numbers. Put them into bins: `$key = binned(:column)`.")
+            error("`$key` takes categories, not numbers")
         end
         channel = mapped_channels[key]
         scale_id = get(processedlayer.scale_mapping, key, nothing)

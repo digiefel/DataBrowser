@@ -203,7 +203,7 @@ given_title(value::Pair) = last(value) isa Union{AbstractString,Makie.RichText} 
 function with_scaled(layer::Layer, axes)::Layer
     reads(value) = scaled_in(value) !== nothing && !(value isa Scaled && draws_bars(layer))
     any(reads, layer.positional) || any(reads, values(layer.named)) || return layer
-    layer.data isa Columns || error("`scaled(...)` in a mapping needs a table: `data(table) * mapping(...)`.")
+    layer.data isa Columns || error("`scaled` got no data")
     table = copy(table_of(layer.data.columns))
     new = map_roles(layer) do role, value
         reads(value) || return value
@@ -224,10 +224,10 @@ function scaled_column(layer::Layer, axes, table::Table, role, value)
     mapped = source isa ScaledHeader ? source.value : channel === role ? nothing : axis_value(layer, channel)
     if mapped === nothing
         channel === role || not_mapped(channel)
-        error("`$role = $value` reads the $role of the plot, but the plot has no other $role. Write the name of a column in place of `scaled(:$role)`.")
+        error("`$role = $value` refers to itself")
     end
     mapped isa Binned && (mapped = mapped.selector)
-    scaled_in(mapped) === nothing || error("`$value` reads the $channel, which itself reads another role with `scaled`. Read that role here too.")
+    scaled_in(mapped) === nothing || error("`$value` refers to $channel, which uses `scaled` itself")
     settings = computing_settings(channel, axes)
     scale = _unobserve(get(settings, :scale, identity))
     back(v) = ismissing(v) ? v : get(() -> unscaled(scale), settings, :inverse)(v)
@@ -464,7 +464,7 @@ function channel_value(channel::Symbol, columns, rows, positional::Vector, named
     scale = _unobserve(get(settings, :scale, identity))
     return scale_value.(Ref(scale), raw), get(() -> unscaled(scale), settings, :inverse), source isa Symbol ? source : nothing
 end
-not_mapped(channel) = error("`scaled(:$channel)` reads the $channel of this layer, but its `mapping` has no $channel.")
+not_mapped(channel) = error("`$channel` of `scaled(:$channel)` not found in the mapping")
 
 # The roles that the computations of `step` read with `scaled`.
 scaled_roles(step::Apply)::Vector{Symbol} = [first(parts(c)).channel for c in step.computations if first(parts(c)) isa Scaled]
@@ -487,14 +487,14 @@ end
 function arguments(source, columns, rows, positional, named, axes, form = Tables.columntable)
     ## The whole group, as the kind of table that was given.
     source === nothing && return (form(Table(name => columns[name][rows] for name in keys(columns))),), identity, nothing
-    values_of(name) = haskey(columns, name) ? columns[name][rows] : no_column(name, keys(columns))
+    values_of(name) = haskey(columns, name) ? columns[name][rows] : no_column(name)
     source isa Symbol && return (values_of(source),), identity, source
     source isa Union{AbstractVector,Tuple} && return Tuple(values_of(s) for s in source), identity, nothing
     if source isa Scaled
         values, back, name = channel_value(source.channel, columns, rows, positional, named, axes)
         return (values,), back, name
     end
-    error("apply takes a column, such as :x, several columns, such as [:x, :y], or scaled(:y); not $source")
+    error("`$(code(source))` of `apply` is not a column")
 end
 
 # The columns of a value of `f` that is a table of its own: a named tuple of columns, a single row,
@@ -523,7 +523,7 @@ function group_table(step::Apply, columns::Table, rows::Vector{Int}, key::Vector
             "`$(something(name, sprint(code_of_computation, computation)))` gives a $(join(size(value), "×")) $(value isa AbstractMatrix ? "matrix" : "array") instead of a column."))
         per_row |= value isa AbstractVector
         target = something(name, default, Some(nothing))
-        target === nothing && error("Name the value of $(sprint(code_of_computation, computation)), as `=> :name`: its source has several columns")
+        target === nothing && error("The value of `$(sprint(code_of_computation, computation))` has no name")
         merged[target] = value isa AbstractVector ? back.(value) : back(value)
     end
     lengths = [v isa AbstractVector ? length(v) : 1 for v in values(merged)]
@@ -566,8 +566,7 @@ function Result(step::Apply, columns::Table, positional::Vector, named::Vector; 
     isempty(in_bins) || sort!(groups; by = rows -> [last(row_keys[first(rows)][i]) for i in in_bins])
     tables = [group_table(step, columns, rows, row_keys[first(rows)], positional, named, axes, form, repeat) for rows in groups]
     names = unique(reduce(vcat, [collect(keys(t)) for t in tables]; init = Symbol[]))
-    all(t -> Set(keys(t)) == Set(names), tables) || error("The function of an `apply` must give the same columns for each group, but the groups gave: ",
-        join(unique(listed(sort!(collect(keys(t)))) for t in tables), "; "), ".")
+    all(t -> Set(keys(t)) == Set(names), tables) || error("The function of `apply` gave different columns for different groups")
     table = Table(name => identity.(reduce(vcat, [t[name] for t in tables]; init = Any[])) for name in names)
     ## The result keeps the roles of the columns it has. A role of a column that the rows lack, such
     ## as `:share` in `apply(:count => share => :share) * mapping(:share)`, waits for a later

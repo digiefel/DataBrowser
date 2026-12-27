@@ -420,7 +420,7 @@ Keeps a line of a [`@plot`](@ref) block in the plot without drawing it. Remove `
 the line again.
 """
 macro invisible(line)
-    error("@invisible marks a line of a @plot block, such as `@invisible visual(Scatter)`")
+    error("@invisible outside a @plot block")
 end
 
 macro plot(declaration)

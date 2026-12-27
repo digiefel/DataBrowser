@@ -149,7 +149,7 @@ function bin_edges(count::Integer, values)
     ## A column that an `apply` computed already holds bins.
     all(v -> v isa Union{Missing,Bin}, values) && return nothing
     i = findfirst(v -> !(v isa Union{Missing,Real,Dates.TimeType}), values)
-    i === nothing || error("`binned(..., $count)` divides a range of numbers, but the column holds $(repr(values[i])). Without a number, `binned` makes a category of each value.")
+    i === nothing || error("`binned` with a number of bins takes numbers, not $(repr(values[i]))")
     numbers = filter(v -> !ismissing(v) && isfinite(v), values)
     isempty(numbers) && return nothing
     low, high = extrema(numbers)
@@ -265,11 +265,7 @@ pregrouped(args...; kwargs...) = data(Pregrouped()) * mapping(args...; kwargs...
 # same for any columns, so the code that computes on tables compiles once. It is a Tables.jl table.
 const Table = OrderedDict{Symbol,AbstractVector}
 
-# Names in a sentence: `a`, `b` and `c`.
-listed(names) = join(("`$name`" for name in names), ", ", " and ")
-
-no_column(name, names) = error("The table has no column `$name`. ", isempty(names) ? "It has no columns." :
-    length(names) == 1 ? "Its only column is `$(only(names))`." : "Its columns are $(listed(names)).")
+no_column(name) = error("`$name` not found in the data")
 
 # The columns of `table`, any table that Tables.jl reads.
 table_of(table::Table) = table

@@ -149,7 +149,7 @@ _mark_attributes(M::Type, fields::NamedTuple, value) =
 # arguments.
 _as_shape(m::AbstractMark) = m
 _as_shape(layer::Layer) = _as_shape(fixed_shape(layer))
-_as_shape(::Nothing) = throw(ArgumentError("A mark draws visuals with all their arguments fixed, such as `visual(Lines, xs, ys)`."))
+_as_shape(::Nothing) = throw(ArgumentError("An argument of a visual in a mark is not fixed"))
 _as_shape(layers::Layers) = CompositeMark(AbstractMark[_as_shape(layer) for layer in layers.layers])
 
 # The shapes of the marks of the rows `rows`: one for each row, or one for the group when the first
