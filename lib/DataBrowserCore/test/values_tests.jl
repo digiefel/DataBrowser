@@ -138,17 +138,15 @@ end
 
         # A subscriber of the entry of an item wakes when its data is there, and not at a change of another item.
         W.visualize!(workspace, W.SmartView(); items=["item/settings", "item/note"], id="late")
+        # The item is loaded already, as in a window that shows it.
+        W.subscribe(_ -> nothing, workspace, "item/settings/data")
+        ready("item/settings/data")
         kinds = Channel{Symbol}(Inf)
         W.subscribe(workspace, "view/late/output/settings") do _
             found = read(workspace, "view/late/output/settings")
             found.working || put!(kinds, found.kind)
         end
         @test take!(kinds) == :structure
-        # The subscriber wakes twice when the data came just before its first read.
-        W.wait_workspace_idle!(workspace; timeout=30)
-        while isready(kinds)
-            @test take!(kinds) == :structure
-        end
         @test timedwait(() -> !read(workspace, "view/late/output/note").working, 30) === :ok
         sleep(0.5)
         @test !isready(kinds)
