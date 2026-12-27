@@ -175,8 +175,9 @@ class DBWindow extends HTMLElement {
       notice.after(once, repeat)
       const address = `view/${view.id}/run`
       this.stops.push(this.rt.subscribe(address, async () => {
-        const reply = await this.rt.read(address)
-        if (reply.kind !== 'run') return
+        // The view can be gone before its answer comes, as when an undo removes it.
+        const reply = await this.rt.read(address).catch(() => undefined)
+        if (reply?.kind !== 'run') return
         this.run = reply
         repeat.ariaPressed = String(reply.mode === 'continuous')
         // A code view at each change still waits while its plot does.
