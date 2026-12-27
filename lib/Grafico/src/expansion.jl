@@ -350,17 +350,28 @@ reads_input(_) = false
 # `name => value`; or `nothing` if the mapping reads no paths.
 function tabulate(layer::Union{Layer,Layers}, items)
     found, order = Dict{String,Any}(), String[]
+    ## The formulas of the mapping, such as `mean(:air)`: their results are no paths, but the columns that they read are.
+    formulas = [parts(computation) for l in (layer isa Layers ? layer.layers : [layer]) for step in l.steps
+        if step isa Apply && step.rows for computation in step.computations]
+    computed = Set(name for (_, _, name) in formulas)
+    is_computed(value) = value isa Path && length(value.names) == 1 && only(value.names) in computed
     map_paths(layer) do value
+        is_computed(value) && return value
         text = string(value)
         haskey(found, text) || (found[text] = value; push!(order, text))
         return value
+    end
+    for (source, _, _) in formulas, name in (source isa AbstractVector ? source : (source,))
+        any(value -> value isa Path && last(value.names) === name, values(found)) && continue
+        found[string(Path([name]))] = Path([name])
+        push!(order, string(Path([name])))
     end
     isempty(order) && return nothing
     ## A path's column is named after its last part, unless another column has that name too.
     short(t) = found[t] isa Path ? String(last(found[t].names)) : t
     names = Dict(t => Symbol(count(==(short(t)), map(short, order)) == 1 ? short(t) : lstrip(t, ':')) for t in order)
     columns = Pair{Symbol,Any}[Pair{Symbol,Any}(names[t], found[t]) for t in order]
-    rewritten = map_paths(value -> names[string(value)], layer)
+    rewritten = map_paths(value -> is_computed(value) ? only(value.names) : names[string(value)], layer)
     without_data(l) = Layer(l.steps, nothing, l.positional, l.named, l.inherited)
     rewritten = rewritten isa Layers ? Layers(map(without_data, rewritten.layers)) : without_data(rewritten)
     return Points(columns)(items), rewritten, columns

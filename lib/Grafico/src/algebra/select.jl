@@ -83,12 +83,8 @@ function select(data::Columns, name::Union{Symbol, AbstractString})
     return (v,) => identity => label
 end
 
-select(_, value) = error(value isa Function ? "Function" : "Value", " `$(code(value))` not found in the data")
-
 function select(data::Columns, idx::Integer)
-    names = columnnames(data.columns)
-    idx in eachindex(names) || error("Column $idx not found in the data")
-    name = names[idx]
+    name = columnnames(data.columns)[idx]
     return select(data, name)
 end
 
@@ -214,7 +210,6 @@ function select(data, x::Pair{<:Any, <:Any})
     else
         # It's a transformation function or functor
         transformation = value
-        value isa Union{Number,Makie.Colorant} && error("`$(code(value))` is not a function or a title")
         if name isa Union{Tuple, AbstractVector}
             vs = map(Tuple(name)) do n
                 only(first(select(data, n)))
