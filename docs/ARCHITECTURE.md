@@ -633,10 +633,15 @@ as `ERRORED` pipeline computations, which may have failed inside those methods â
 
 `warn_untracked` logs a warning when reachable code uses constructs the static walk cannot track:
 `eval`, `invokelatest`, `include`, dynamic `getglobal`, generated functions, or non-`const`
-globals. Also, `value_hash!` records the hash of a mutable constant when first seen so internal
-caches or counters do not trigger endless reruns, which means mutating a global container in place
-goes unseen until a method changes or the workspace reopens; macro edits likewise take effect only
-once caller functions are redefined.
+globals.
+
+A constant that the code reads belongs to the code too. If it holds plain data, such as a table of settings, its
+contents count. Any other object that can change, such as a figure on screen or a trained model, may hold the state of
+the running program and lead to all of its data, so the hash never looks inside. An edit that defines such an object
+again still gives a new code revision, because it makes another object, or, after a restart, because the source files
+of its package changed. Only for an object that a script defines does an edit made while Julia is closed go
+unseen, and `warn_untracked` says so. A change in place also goes unseen, so that a counter or a cache does not make the
+results out of date each time it changes. Macro edits likewise take effect only once caller functions are redefined.
 
 If `mark_stale!` hits a computation whose worker job is currently running (`catalog.running[c] ==
 true`), it sets `catalog.again[c] = true` while letting the running job finish. When `apply_done!`

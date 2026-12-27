@@ -126,6 +126,14 @@ DataBrowserAPI.read(::ReplayProject, ::ScannedFolder, file::SourceFile) =
 DataBrowserAPI.process(::ReplayProject, value::VectorValueItem{:read}) = VectorValueItem{:processed}(2 .* value.data, value.calibration)
 
 const code_calls = Ref(0)
+
+# A model whose field can hold anything, as a figure or a trained network does.
+mutable struct TestModel
+    gain::Any
+end
+const MODEL = TestModel(2)
+const model_calls = Ref(0)
+predict(x) = (model_calls[] += 1; MODEL.gain * x)
 code_increment(value) = (code_calls[] += 1; value + 1)
 
 # A chain A → B → C: `made_b` takes A and returns B, which `used_b` takes. Each function changes
@@ -234,7 +242,7 @@ DataBrowserAPI.config(::Union{
         ReplayProject, KeptProject, SharingProject, RefusingProject, SlowStoreProject}) =
     ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 
-export ENVIRONMENT, CW, ComputationItem, ComputationProject, DataBrowserAPI, EQUAL_INPUTS, EQUAL_READERS, KEPT_CALLS, KeptProject, MemoryCache, PolicyProject, PolicySource, RETURNED_B, RefusingProject, RefusingStore, ReplayProject, SharingProject, SlowStore, SlowStoreProject, UncachedComputationProject, scan!, VectorValueItem, VectorValueProject, code_calls, code_increment, data, equal_input, equal_reader, failing_fit, id, kept_total, made_a, made_b, metadata, process, used_b
+export model_calls, predict, ENVIRONMENT, CW, ComputationItem, ComputationProject, DataBrowserAPI, EQUAL_INPUTS, EQUAL_READERS, KEPT_CALLS, KeptProject, MemoryCache, PolicyProject, PolicySource, RETURNED_B, RefusingProject, RefusingStore, ReplayProject, SharingProject, SlowStore, SlowStoreProject, UncachedComputationProject, scan!, VectorValueItem, VectorValueProject, code_calls, code_increment, data, equal_input, equal_reader, failing_fit, id, kept_total, made_a, made_b, metadata, process, used_b
 
 end
 
@@ -521,6 +529,26 @@ end
         @test code_calls[] == 1
         @eval ComputationTests code_increment(value) = (code_calls[] += 1; value + 2)
         @test evaluate(workspace, value) == 6
+    finally
+        CW.close_workspace!(workspace)
+    end
+end
+
+@testitem "a computation is computed again when a global model that it reads is defined again" setup=[ComputationTests] begin
+    workspace = CW.open_workspace(ComputationProject())
+    try
+        CW.wait_workspace_idle!(workspace)
+        value = Computation(predict, 5)
+        @test evaluate(workspace, value) == 10
+        ## An edit of the model while the workspace is closed would go unnoticed, so the user gets a warning.
+        @test any(contains("MODEL"), DataBrowserCore.CodeRevisions.code_revision(Any[predict]).untracked)
+        @eval ComputationTests another_definition() = 1
+        @test evaluate(workspace, value) == 10
+        @test model_calls[] == 1
+        @eval ComputationTests const MODEL = TestModel(3)
+        @test evaluate(workspace, value) == 15
+        @eval ComputationTests const MODEL = TestModel(4)
+        @test evaluate(workspace, value) == 20
     finally
         CW.close_workspace!(workspace)
     end

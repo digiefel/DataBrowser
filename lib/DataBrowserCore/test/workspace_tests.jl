@@ -224,6 +224,17 @@ keyword_caller(x) = keyword_helper(x; k=2)
 
 compiled_helper(x) = x + 1
 
+mutable struct PlainSettings
+    gain::Float64
+    names::Vector{String}
+    limits::Tuple{Vararg{Float64}}
+end
+
+in_table(x) = x + 1
+const FUNCTIONS = Dict{Symbol,Any}(:shift => in_table)
+calls_table(x) = FUNCTIONS[:shift](x)
+calls_table_twice(x) = FUNCTIONS[:shift](FUNCTIONS[:shift](x))
+
 import DataBrowserCore.CodeRevisions: EXTENSIONS
 reads_cache() = EXTENSIONS[]
 
@@ -439,7 +450,7 @@ DataBrowserAPI.config(::Union{
     ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 DataBrowserAPI.config(project::EngineProject) = ProjectConfig(save=project.save && Base.active_project() != ENVIRONMENT)
 
-export ENVIRONMENT, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LongCallsProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, DescribedStreamProject, ObservedProject, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, W, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled, check_code, session, FixedSource, watched_pair, watched_stream
+export ENVIRONMENT, PlainSettings, calls_table, calls_table_twice, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LongCallsProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, DescribedStreamProject, ObservedProject, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, W, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled, check_code, session, FixedSource, watched_pair, watched_stream
 
 end
 
@@ -727,6 +738,32 @@ end
     @test revision(one) == revision(two)
 end
 
+@testitem "a changed value in a captured array changes the code revision" setup=[WorkspaceTests] begin
+    revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
+    ## The elements of the second array have unused bytes between their fields.
+    for (one, two) in ([1.0, 2.0] => [1.0, 3.0], [(1.0, true)] => [(1.0, false)])
+        @test revision(one) == revision(copy(one))
+        @test revision(one) != revision(two)
+    end
+end
+
+@testitem "a changed setting in a mutable struct changes the code revision" setup=[WorkspaceTests] begin
+    revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
+    settings = PlainSettings(1.0, ["a"], (0.0, 1.0))
+    @test revision(settings) == revision(deepcopy(settings))
+    for changed in (PlainSettings(2.0, ["a"], (0.0, 1.0)), PlainSettings(1.0, ["b"], (0.0, 1.0)), PlainSettings(1.0, ["a"], (0.0, 2.0)))
+        @test revision(settings) != revision(changed)
+    end
+end
+
+@testitem "a function in a constant that several functions read stays part of the code of each" setup=[WorkspaceTests] begin
+    revision(f) = DataBrowserCore.CodeRevisions.code_revision(Any[f]).hash
+    before = revision(calls_table), revision(calls_table_twice)
+    @eval WorkspaceTests in_table(x) = x + 2
+    @test revision(calls_table) != before[1]
+    @test revision(calls_table_twice) != before[2]
+end
+
 @testitem "a function that captures a workspace has the same code revision for any workspace" setup=[WorkspaceTests] begin
     revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
     one = W.open_workspace(EngineProject("captured one", 1))
@@ -785,6 +822,27 @@ end
     @test first(session()) == before
     @test off_path == before
     @test on_path != before
+end
+
+@testitem "a model in a package under development, edited while Julia is closed, changes the code revision" setup=[WorkspaceTests] begin
+    mktempdir() do folder
+        write(joinpath(folder, "Project.toml"), "name = \"MyLab\"\nuuid = \"0ec0b0a3-5d0b-4f0e-9a51-2f7d3c6f3a11\"\n")
+        define(gain) = write(joinpath(mkpath(joinpath(folder, "src")), "MyLab.jl"), """
+            module MyLab
+            mutable struct Model; gain; end
+            const MODEL = Model($gain)
+            predict(x) = MODEL.gain * x
+            end
+            """)
+        environments = join((folder, Base.active_project(), "@stdlib"), Sys.iswindows() ? ';' : ':')
+        code = "using DataBrowserCore, MyLab; print(DataBrowserCore.CodeRevisions.code_revision(Any[MyLab.predict]).hash)"
+        session() = readchomp(addenv(`$(Base.julia_cmd()) --startup-file=no -e $code`, "JULIA_LOAD_PATH" => environments))
+        define(2)
+        before = session()
+        @test session() == before
+        define(3)
+        @test session() != before
+    end
 end
 
 @testitem "a read may return the item itself" setup=[WorkspaceTests] begin
