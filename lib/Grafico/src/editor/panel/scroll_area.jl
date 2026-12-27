@@ -14,8 +14,11 @@
 # In every backend, a scroll moves the viewport of this scene, and with it those of all the scenes inside.
 # A window that `moves_scenes` leaves the viewports as they are and reads `scroll_offset`, how far to move
 # the scene to the right and up. For a panel of 90 scenes, this takes 0.03 ms instead of 4 ms.
+# In a browser, such a window also scrolls the contents under a finger at once, before Julia does. For this, it calls
+# `scroll_limits`: see `scroll_limits(area)`.
 struct ScrollCamera <: Makie.AbstractCamera
     scroll_offset::Observable{Vec2f}
+    scroll_limits::Any
 end
 Makie.get_space(::ScrollCamera) = :pixel
 
@@ -110,6 +113,8 @@ mutable struct ScrollArea
     animated::Bool
     # Whether the system sends the movement after the fingers lift.
     system_coasts::Bool
+    # The places among the contents where a control takes the drag of a finger, such as a handle.
+    drags::Any
 end
 
 function ScrollArea(parent::Scene; step = 30)
@@ -121,10 +126,10 @@ function ScrollArea(parent::Scene; step = 30)
     ## inside the one that moves.
     moved = Scene(parent; events, viewport = Observable(parent.viewport[]; ignore_equal_values = true), camera = Makie.campixel!)
     offset = Observable(Vec2f(0); ignore_equal_values = true)
-    camera = ScrollCamera(offset)
+    camera = ScrollCamera(offset, () -> scroll_limits(area))
     Makie.cameracontrols!(moved, camera)
     scene = Scene(moved; camera = Makie.campixel!)
-    area = ScrollArea(parent, moved, scene, camera, step, 0, 0, true, Resting(false), 0, 0, false, Sys.isapple())
+    area = ScrollArea(parent, moved, scene, camera, step, 0, 0, true, Resting(false), 0, 0, false, Sys.isapple(), () -> Rect2f[])
     ## Outside the area, the contents see the pointer just beside them, unless the user drags it there.
     function follow()
         position, window = Vec2(from.mouseposition[]), parent.viewport[]
@@ -200,6 +205,15 @@ visible_area(area::ScrollArea) = (window = area.parent.viewport[]; Rect2f(minimu
 
 # How far the user can scroll down, in points.
 scroll_length(area) = Float64(max(area.height - widths(area.parent.viewport[])[2], 0))
+
+# What a window needs to scroll the contents by itself: how far they can still move up and down, how long they coast, and the
+# places in the window where a control takes a drag.
+function scroll_limits(area::ScrollArea)
+    area.visible || return nothing
+    up = clamp(scroll_length(area) - area.scrolled, 0, scroll_length(area))
+    to_window = Vec2f(minimum(area.moved.viewport[])) + area.camera.scroll_offset[]
+    return (; up, down = max(area.scrolled, 0), coast_time = COAST_TIME, drags = [place + to_window for place in area.drags()])
+end
 
 # The scene of the contents grows in steps of this many points in both directions. When it grows, Makie
 # computes all the contents again, so most changes of the window or of the contents must

@@ -138,9 +138,17 @@ function Page(below::Scene)
     bbox = Observable(Rect2f(0, 0, 1, 1); ignore_equal_values = true)
     grid = GridLayout(; bbox, valign = :top, tellheight = false, parent = nothing, default_rowgap = ROW_GAP)
     page = Page(area, grid, bbox, Row[], Row[])
+    area.drags = () -> drags(page)
     fit!(page)
     on(_ -> page.area.visible && fit!(page), area.scene, area.scene.viewport)
     return page
+end
+
+# The places where a finger drags a control instead of scrolling: the handles, or everything while a list or a color picker is open.
+function drags(page::Page)
+    controls = [block for row in page.rows for block in row.blocks if block isa Union{Dropdown, ColorButton}]
+    any(control -> control.is_open[], controls) && return [visible_area(page.area)]
+    return Rect2f[control.layoutobservables.computedbbox[] for control in controls if control isa Dropdown && control.grip[]]
 end
 
 # Give the rows the width of the window.
