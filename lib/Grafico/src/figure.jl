@@ -1363,6 +1363,7 @@ inherit(::Layer, ::Union{Nothing,Bool}) = nothing
 function inherit(header::Layer, line::Layer)
     line.data === nothing || return line
     fixes_all(line) && return line
+    line = scaled_from_header(header, line)
     own = isempty(line.positional)
     dropped_pos = Set{Symbol}()
     set_named = NamedArguments()
@@ -1435,6 +1436,9 @@ evaluate_analysis(analysis, columns, _) = analysis(columns)
 # Other layers stay as they are.
 resolve(::Union{Nothing,Bool}, _, _, _=nothing) = nothing
 function resolve(layer::Layer, items, axes, points=nothing)::Union{Layer,Layers,Result}
+    given, layer = layer, with_scaled(layer, axes)
+    ## Code that computes the points again would not have the columns of `scaled`.
+    layer === given || (points = nothing)
     layer, items, points = formulas_first(layer, items, axes, points)
     shown = lined_up(layer, axes)
     analyses = filter(step -> step isa Apply, layer.steps)
@@ -1470,8 +1474,8 @@ function _resolve(names, layer::Layer, items, axes, points, others=Pair{Symbol,A
     ## The layers of a shape with units have nothing to compute.
     layer isa Layers && return on_axes(names, layer)
     computes(first(found)) ||
-        error("An apply takes the rows of its line before any visual, as in `apply(:x => mean) * visual(VLines)`")
-    layer.data isa Columns || error("An apply needs rows: data and a mapping, such as data(rows) * mapping(:x, :y)")
+        error("Write `apply` before `visual`, as in `apply(:x => mean) * visual(VLines)`.")
+    layer.data isa Columns || error("An `apply` needs a table: `data(table) * mapping(:x, :y)`.")
     named = Pair{Symbol,Any}[collect(layer.named); others]
     step = on_axes(names, first(found))
     settings = (; x=computing_settings(names[1], axes), y=computing_settings(names[2], axes), z=axes(:z),

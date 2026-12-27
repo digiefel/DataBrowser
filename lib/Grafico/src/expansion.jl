@@ -47,6 +47,9 @@ function map_mapped(f, expression; chosen=value -> !isempty(paths(value)))
                 arg_b(a) = Meta.isexpr(a, :parameters) ? Expr(:parameters, map(kw_by, a.args)...) :
                     Meta.isexpr(a, :kw) ? kw_by(a) : mapped(a)
                 return Expr(:call, :binned, map(arg_b, value.args[2:end])...)
+            elseif Meta.isexpr(value, :call) && value.args[1] in (:scaled, :pixels)
+                ## These take the name of a role, such as `:x`, which is no column.
+                return value
             else
                 return chosen(value) ? f(value) : value
             end
@@ -197,7 +200,7 @@ function declare_settings(settings, header, header_value::Symbol, names::Vector{
         replace_reads(template, names; onpath=p -> (any(r -> isequal(r, p), reads) || push!(reads, p)), onname=identity)
     end
     has_data(header) && any(p -> length(path(p)) > 1, reads) &&
-        error("A legend label template of a plot of data(...) reads its columns by name, such as :Wafer")
+        error("The text of a legend label can only read columns of the table, such as `:chip`. A name with a dot is not a column.")
     ## The texts share the header with the paths they read, which the plot reads once when drawn.
     rows_of = isempty(reads) ? nothing : :($inherit($header_value, mapping($(map(path_value, reads)...))))
     shared = gensym("rows")
@@ -366,8 +369,9 @@ end
 
 # The column of a table that a path names, such as `:Wafer`.
 column_name(path::Path) = length(path.names) == 1 ? only(path.names) :
-    error("A plot of data(...) reads its columns by name, such as :Wafer, not $path")
-column_name(formula::Formula) = error("A plot of data(...) reads its columns by name, such as :Wafer, not $formula")
+    error("`$path` is not the name of a column. Write the name without a dot, such as `$(Path(path.names[end:end]))`.")
+column_name(formula::Formula) = error("Grafico cannot compute `$formula` here. A formula of columns has to be the whole value of an argument, as in `y = :air / 2`. " *
+    "Inside another function, such as `binned`, use a column that already holds the result.")
 
 function _push_faceted_mark!(out::Vector{Layer}, val, ftable::NamedTuple, facet_named::Vector{Pair{Symbol,Any}})
     shape_obj = val isa AbstractMark ? val : (val isa Layer ? fixed_shape(val) : nothing)
@@ -475,7 +479,7 @@ function joined(header::Layer, line::Layer, result::Result, input)::Layer
     map_paths(value -> (value isa Path && push!(reads, column_name(value)); value), line)
     count = isempty(base) ? 0 : length(first(base))
     added = map(unique(reads)) do name
-        haskey(table, name) || error("The result has no column $name; its columns are $(join(keys(table), ", "))")
+        haskey(table, name) || no_column(name, keys(table))
         values = map(1:count) do row
             found = unique([table[name][r] for r in 1:length(result) if all(k -> isequal(table[k][r], base[k][row]), keyed)])
             length(found) == 1 || error("A row of the header takes one value of $name from the result, the value of its " *

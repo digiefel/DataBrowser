@@ -252,7 +252,9 @@ function hardcoded_or_mapped_channel(processedlayer, key::Union{Int, Symbol}, ma
     hardcoded !== nothing && return hardcoded
     if !haskey(mapped_channels, key)
         sym = Makie.plotsym(processedlayer.plottype)
-        throw(ArgumentError("ProcessedLayer with plot type `$sym` contains mapped attribute `$key` which is not part of the channel mapping for `$sym`. Run `show_channels($sym)` to check which channel mappings it supports.\n\nNote: If a plot attribute is not part of the channel mapping for a given plot type, Grafico does not know how to handle this attribute in its scale system, therefore that attribute cannot be used in `mapping`, only in `visual`. The exception is if you bypass the scale system using the `=> verbatim` helper. `verbatim` allows you to use array-valued attributes in `mapping` which are also sliced according to each layer's grouping structure (unlike `visual` which passes attributes to each group unmodified)."))
+        roles = [sort!(Symbol[role for role in keys(mapped_channels) if role isa Symbol]); [:row, :col, :wrap, :group]]
+        error("The mapping of `$sym` has no role `$key`. Its roles are $(listed(roles)). An attribute without a scale takes a column as `$key = :column => verbatim`, " *
+            "or one value in `visual`.")
     end
     return mapped_channels[key]
 end

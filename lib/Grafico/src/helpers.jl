@@ -128,7 +128,12 @@ struct Bin{T}
     high::T
 end
 Bin(value) = Bin(value, value, value)
-Base.print(io::IO, b::Bin) = isequal(b.low, b.high) ? print(io, b.value) : print(io, b.low, "–", b.high)
+function Base.print(io::IO, b::Bin)
+    isequal(b.low, b.high) && return print(io, b.value)
+    ## Three digits of the width tell the ends of a bin apart.
+    shown(v) = v isa AbstractFloat && isfinite(b.high - b.low) ? round(v; digits = 2 - floor(Int, log10(b.high - b.low))) : v
+    print(io, shown(b.low), "–", shown(b.high))
+end
 Base.show(io::IO, b::Bin) = print(io, "Bin(", repr(b.value), ")")
 Base.isless(a::Bin, b::Bin) = natural_lt(a.value, b.value)
 # Two bins are the same when their values are equal. Without these methods Julia compares the bins with
@@ -143,6 +148,8 @@ isrange(b::Bin) = !isequal(b.low, b.high)
 function bin_edges(count::Integer, values)
     ## A column that an `apply` computed already holds bins.
     all(v -> v isa Union{Missing,Bin}, values) && return nothing
+    i = findfirst(v -> !(v isa Union{Missing,Real,Dates.TimeType}), values)
+    i === nothing || error("`binned(..., $count)` divides a range of numbers, but the column holds $(repr(values[i])). Without a number, `binned` makes a category of each value.")
     numbers = filter(v -> !ismissing(v) && isfinite(v), values)
     isempty(numbers) && return nothing
     low, high = extrema(numbers)
@@ -189,6 +196,10 @@ Treat `column` as discrete categories rather than a continuous variable. With th
 unique value becomes its own category. With a `count`, such as `binned(:diameter, 5)`, the range of the
 column is divided into that many bins of equal width, in the units of the data on every scale. With `edges` (e.g. `binned(:diameter, 0:5:50)`), numeric
 values are grouped into half-open intervals `[low, high)` represented by their midpoints.
+
+With [`scaled`](@ref) and the name of a role, the bins are made after the function of its scale. On a `log10` axis,
+`x = binned(scaled(:x), 5)` makes five bins that look equally wide, and `edges` are values of `log10(x)`. In a line of a
+`@plot` block that replaces `x`, `scaled(:x)` is the `x` of the header.
 
 Category order can be controlled directly via `by` and `rev`:
 - `by = :height => median` orders categories by an aggregation of another column (e.g. median height).
@@ -253,6 +264,12 @@ pregrouped(args...; kwargs...) = data(Pregrouped()) * mapping(args...; kwargs...
 # A table that Grafico computes, such as the result of `apply`: its columns by name, in order. Its type is the
 # same for any columns, so the code that computes on tables compiles once. It is a Tables.jl table.
 const Table = OrderedDict{Symbol,AbstractVector}
+
+# Names in a sentence: `a`, `b` and `c`.
+listed(names) = join(("`$name`" for name in names), ", ", " and ")
+
+no_column(name, names) = error("The table has no column `$name`. ", isempty(names) ? "It has no columns." :
+    length(names) == 1 ? "Its only column is `$(only(names))`." : "Its columns are $(listed(names)).")
 
 # The columns of `table`, any table that Tables.jl reads.
 table_of(table::Table) = table

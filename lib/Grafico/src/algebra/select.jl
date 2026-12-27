@@ -72,6 +72,7 @@ end
 select(data, d::DimsSelector) = (d,) => identity => ""
 
 function select(data::Columns, name::Union{Symbol, AbstractString})
+    Symbol(name) in columnnames(data.columns) || no_column(name, columnnames(data.columns))
     v = getcolumn(data.columns, Symbol(name))
     supports_colmetadata = DataAPI.colmetadatasupport(typeof(data.columns)).read
     label = if supports_colmetadata && "label" in DataAPI.colmetadatakeys(data.columns, name)
@@ -82,8 +83,13 @@ function select(data::Columns, name::Union{Symbol, AbstractString})
     return (v,) => identity => label
 end
 
+select(_, value) = error("`$(code(value))` is not the name of a column. ",
+    value isa Function ? "Write a colon before a name, such as `:$(nameof(value))`." : "A column is written with a colon, such as `:height`.")
+
 function select(data::Columns, idx::Integer)
-    name = columnnames(data.columns)[idx]
+    names = columnnames(data.columns)
+    idx in eachindex(names) || error("`$idx` is a column by its place in the table, but the table has $(length(names)) columns: $(listed(names)).")
+    name = names[idx]
     return select(data, name)
 end
 
@@ -209,6 +215,7 @@ function select(data, x::Pair{<:Any, <:Any})
     else
         # It's a transformation function or functor
         transformation = value
+        value isa Union{Number,Makie.Colorant} && error("`$(code(x))`: what follows `=>` is a title in quotes, or a function of the value.")
         if name isa Union{Tuple, AbstractVector}
             vs = map(Tuple(name)) do n
                 only(first(select(data, n)))

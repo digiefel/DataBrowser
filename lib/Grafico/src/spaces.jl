@@ -86,6 +86,9 @@ function drawn_values(channel::Symbol, value, named)
     return Makie.to_color(value)
 end
 
+# Whether `scaled` in a role of `layer`, such as `color = scaled(:y)`, takes the count or the bin of each bar.
+draws_bars(layer::Layer) = (P = plottype_of(layer); P !== nothing && P <: Makie.Hist)
+
 # The elements that a plot type makes from its rows, as a table, and the plot type that draws them:
 # for `Hist`, its bars, with `x` the bin of each bar, `y` its count and `width` its width.
 function elements(::Type{<:Makie.Hist}, values::AbstractVector, attributes::Dict{Symbol,Any})
@@ -98,7 +101,9 @@ function elements(::Type{<:Makie.Hist}, values::AbstractVector, attributes::Dict
     bins = Bin.(centers, starts, ends)
     return (; x = bins, y = last.(points), width = p.widths[]), Makie.BarPlot
 end
-elements(P, _, _) = error("scaled(...) in a named role reads the elements of the plot type, and Grafico does not know those of $P")
+elements(P, _, _) = no_bars("this layer draws `$(Makie.plotsym(P))`")
+no_bars(found) = error("`scaled(...)` as the value of a role, such as `color = scaled(:y)`, takes the count or the bin of each bar of a `Hist`, but $found. " *
+    "Write the name of a column, or make bins with `binned(scaled(:y), 5)`.")
 
 # Settings of a plot type that only shape its elements, such as the bins of `Hist`.
 element_settings(::Type{<:Makie.Hist}) = (:bins, :normalization, :weights, :scale_to)
@@ -110,8 +115,8 @@ element_settings(_) = ()
 # the counts.
 function elements_layer(layer::Layer)::Layer
     P = plottype_of(layer)
-    P === nothing && error("scaled(...) in a named role reads the elements of the plot type, so it needs a visual")
-    layer.data isa Columns || error("scaled(...) in a named role needs rows: data and a mapping")
+    P === nothing && no_bars("this layer has no `visual`")
+    layer.data isa Columns || no_bars("this layer has no table")
     visuals = [step for step in layer.steps if step isa Visual]
     attributes = Dict{Symbol,Any}(k => v for v in visuals for (k, v) in pairs(v.attributes))
     ## The bars of `mapping(y = :height)` lie along x.
@@ -124,7 +129,7 @@ function elements_layer(layer::Layer)::Layer
         k in shapes ? (shaping[k] = v) : (drawing[k] = v)
     end
     columns = Tables.columntable(layer.data.columns)
-    length(layer.positional) == 1 || error("scaled(...) reads the elements of $P, which takes one column of values")
+    length(layer.positional) == 1 || no_bars("this layer maps $(length(layer.positional)) columns, and a `Hist` takes one")
     value = only(layer.positional)
     named = Pair{Symbol,Any}[Pair{Symbol,Any}(role, v) for (role, v) in pairs(layer.named)]
     roles = grouping([r => v for (r, v) in named if !(v isa Scaled)], columns)
@@ -134,7 +139,7 @@ function elements_layer(layer::Layer)::Layer
     names = lying ? reverse(axes_of(layer)) : axes_of(layer)
     function element(role)
         index = findfirst(==(role), names)
-        index === nothing && role !== :width && error("scaled(:$role) reads the elements of $P, which are on $(join(sort(collect(names)), " and "))")
+        index === nothing && role !== :width && no_bars("`scaled(:$role)` is neither: the bars have only $(listed(sort!(collect(names))))")
         return index === nothing ? role : (:x, :y)[index]
     end
     parts = map(group_rows(row_keys)) do rows

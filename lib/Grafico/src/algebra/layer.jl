@@ -554,7 +554,7 @@ function continuousscales(processedlayer::ProcessedLayer, scale_props)
     continuousscales = OrderedDict{KeyType, ContinuousScale}()
     for (key, val) in pairs(continuous)
         if hardcoded_mapping(key) !== nothing
-            error("The `$key` mapping was used with continuous data but can only be used with categorical data. Put the values into bins with `binned(:column)`.")
+            error("`$key` takes categories, but its column holds numbers. Put them into bins: `$key = binned(:column)`.")
         end
         channel = mapped_channels[key]
         scale_id = get(processedlayer.scale_mapping, key, nothing)

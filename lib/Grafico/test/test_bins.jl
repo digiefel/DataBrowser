@@ -36,6 +36,34 @@ end
     @test repr(binned(:length, 5)) == "binned(:length, 5)"
 end
 
+@testset "Bins of a scale are equally wide on the axis" begin
+    rows = (length = [1.0, 10000.0, 20.0, 2.0, 500.0], height = [1.0, 5.0, 3.0, 3.0, 4.0])
+    edges, own = Figure(@plot data(rows) * mapping(:length, :height) begin
+        mapping(x = binned(scaled(:x), 0:2:4)) * visual(Scatter)
+        mapping(x = binned(scaled(:x))) * visual(Scatter)
+        Axes(x = (; scale = log10))
+    end) |> fig -> [first.(p[1][]) for p in plots_of(fig, Scatter)]
+    @test edges ≈ [10, 1000, 10, 10, 1000]
+    @test own == rows.length
+    ## In a line of the block, `scaled(:x)` is the x of the header.
+    fig = Figure(@plot data(rows) * mapping(:length, :height) begin
+        mapping(x = binned(scaled(:x), 4), y = maximum(:height)) * visual(Lines)
+        Axes(x = (; scale = log10))
+    end)
+    @test only(plots_of(fig, Lines))[1][] ≈ [Point2(sqrt(10), 3), Point2(10^1.5, 3), Point2(10^2.5, 4), Point2(10^3.5, 5)]
+    ## Another role reads the x that is drawn.
+    colored = Figure(@plot data(rows) * mapping(:length, :height; color = binned(scaled(:x), 2)) begin
+        visual(Scatter)
+        Axes(x = (; scale = log10))
+    end)
+    @test sort([length(p[1][]) for p in plots_of(colored, Scatter)]) == [2, 3]
+    ## Without bins, it is the logarithm itself.
+    colors(color) = only(plots_of(Figure(data((; rows..., logarithm = log10.(rows.length))) * mapping(:length, :height; color) *
+        visual(Scatter) * Axes(x = (; scale = log10))), Scatter)).color[]
+    @test colors(scaled(:x)) == colors(:logarithm)
+    @test_throws "the plot has no other x" Figure(@plot data(rows) * mapping(binned(scaled(:x), 5), :height) * visual(Scatter))
+end
+
 @testset "Bars stand on the binned argument" begin
     rows = (name = ["a", "b"], v = [1.0, 2.0])
     upright = only(plots_of(Figure(data(rows) * mapping(binned(:name), :v) * visual(BarPlot)), BarPlot))
@@ -95,4 +123,12 @@ end
     bars = only(plots_of(fig, Errorbars))
     @test sort(first.(bars[1][])) == [2.5, 7.5]
     @test length(axes_of(fig)) == 1
+end
+
+@testset "An error of a mapping names what is wrong with it" begin
+    rows = (length = [1.0, 2.0], height = [3.0, 4.0])
+    draw(mapped) = Figure(data(rows) * mapped * visual(Scatter))
+    @test_throws "no column `lenght`. Its columns are `length` and `height`" draw(mapping(:lenght, :height))
+    @test_throws "Write a colon before a name, such as `:length`" draw(mapping(length, :height))
+    @test_throws "no role `colour`" draw(mapping(:length, :height; colour = :height))
 end
