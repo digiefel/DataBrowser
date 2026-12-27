@@ -25,14 +25,16 @@ export type Choice = { text: string; sample: string }
 /** The control of `constant`, whose text in the code is `text`. `choices` gives the values of a list. */
 export function control(constant: Constant, text: string, edit: Edit, choices: (name: string) => Promise<Choice[]>): HTMLElement {
   const box = element('div', `control ${constant.kind}`)
-  const back = element('button', 'back', '↺')
+  const back = Object.assign(document.createElement('button'), { className: 'back' })
+  // A drawing stands in the middle of its button in every font, which the character ↺ does not.
+  back.innerHTML = '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 2v3.2h3.2M2.7 5.2A4.8 4.8 0 1 1 2.2 7.6"/></svg>'
   back.title = `Back to ${text}`
-  back.hidden = true
+  back.disabled = true
   // The button brings the first value back, also into the parts of the control, which are made again.
   const watched: Edit = {
     try: (next, sample) => edit.try(next, sample),
     save: (next, sample) => {
-      back.hidden = next === text
+      back.disabled = next === text
       edit.save(next, sample)
     },
   }
@@ -79,7 +81,7 @@ function numberParts({ name }: Constant, text: string, edit: Edit): HTMLElement[
     range.min = String(Math.round(ends.low / step))
     range.max = String(Math.round(ends.high / step))
     range.value = String(Math.round(value / step))
-low.textContent = end(ends.low)
+    low.textContent = end(ends.low)
     high.textContent = end(ends.high)
   }
   const move = (next: number, by: number) => {
@@ -319,13 +321,15 @@ export function sampleOf(sample: string): HTMLElement {
 }
 
 function choiceParts(constant: Constant, text: string, edit: Edit, choices: (name: string) => Promise<Choice[]>): HTMLElement[] {
+  const panel = element('div', 'panel')
   const filter = input('text', 'field filter')
   const list = element('div', 'choices')
-  filter.placeholder = 'Filter'
   filter.hidden = true
   let kept: Choice = { text, sample: '' }
   choices(constant.value).then(all => {
     filter.hidden = all.length <= 20
+    // The list shows a few of its rows at a time, so the field says how many values there are.
+    filter.placeholder = `Filter ${all.length} ${constant.value}s`
     // A line without dashes is a sample too.
     const sampled = all.some(choice => choice.sample)
     list.classList.toggle('sampled', sampled)
@@ -348,7 +352,9 @@ function choiceParts(constant: Constant, text: string, edit: Edit, choices: (nam
     filter.oninput = () => all.forEach((choice, i) => (buttons[i].hidden = !fuzzy(filter.value, choice.text)))
     // `block: 'nearest'` would scroll the code too.
     const chosen = buttons.find(button => button.classList.contains('chosen'))
-    if (chosen) list.scrollTop = chosen.offsetTop - list.offsetTop - 40
+    const below = chosen ? chosen.offsetTop + chosen.offsetHeight - list.offsetTop - list.clientHeight : 0
+    if (below > 0) list.scrollTop = below + 40
   })
-  return [filter, list]
+  panel.append(filter, list)
+  return [panel]
 }

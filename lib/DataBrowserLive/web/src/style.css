@@ -887,7 +887,19 @@ button.choose::after {
 }
 
 .control > .back {
-  align-self: start;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.control > .back:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+/* The button to go back stands at the top right of a high control, and in the middle of the row of a number. */
+.control:not(.number) {
+  align-items: start;
 }
 
 .code .refused {
@@ -1016,17 +1028,24 @@ button.choose::after {
   gap: 14px;
 }
 
-.control.choice {
-  flex-wrap: wrap;
-  align-items: start;
+/* The middle of the button is at the height of the hue strip. */
+.control.color > .back {
+  margin-top: -5px;
 }
 
+.control .panel {
+  display: grid;
+  gap: 6px;
+}
+
+/* The values stand in columns of one width, as many as fit. */
 .control .choices {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-auto-rows: max-content;
   gap: 2px;
-  max-width: min(420px, 70cqw);
-  max-height: 180px;
+  width: min(500px, 100cqw - 124px);
+  max-height: 220px;
   overflow: auto;
 }
 
@@ -1038,8 +1057,15 @@ button.choose::after {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   padding: 3px 8px;
   border-radius: 4px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.control .sample {
+  flex: none;
 }
 
 .control .sample.gradient {
