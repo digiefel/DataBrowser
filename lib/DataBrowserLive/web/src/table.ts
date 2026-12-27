@@ -1,8 +1,9 @@
 // What every table draws with: its cells, its header and its rows.
 
 import './table.css'
+import { ROW_HEIGHT } from './phone'
 
-export const ROW_HEIGHT = 24
+export { ROW_HEIGHT }
 export const WIDTH = 140 // the width of a column that nobody resized
 
 // A number with at most 6 significant digits.
@@ -13,7 +14,7 @@ const digits = (x: number): string => {
 }
 
 // A value as a cell shows it: nothing for a missing value, and the elements of a list.
-const shown = (value: unknown, format = digits): string =>
+export const shown = (value: unknown, format = digits): string =>
   value == null ? ''
   : typeof value === 'number' ? format(value)
   : typeof value !== 'object' ? String(value)

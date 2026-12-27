@@ -28,9 +28,13 @@ the whole address, and `open_browser` hands it to the page of its window.
 
 `open_browser` asks the desktop app DataBrowserLive for a window, and gives its page the address of the
 WebSocket in the variable `window.databrowser`. Besides the token, the host also checks where a
-connection comes from: it accepts one only from the window, from a page
+connection comes from: it accepts one only from the window, from the web client that the host itself gave, from a webpage
 of a server on the same computer, such as the development server of DataBrowserLive, and from a
 program that is no page.
+
+The host gives the web client of DataBrowserLive too, over HTTP at `http://127.0.0.1:40123/3f9c…/web/`, which
+`DataBrowser.web_address(server)` returns. The web client opened there takes the address of the WebSocket from its own
+address, and has no terminals, which need the desktop app. [Paired devices](#Paired-devices) says how a phone opens it.
 
 Every value has an *address*, a string such as `views` or `view/metadata/output`, and a
 *revision*, a number that increases each time the value changes;
@@ -81,6 +85,8 @@ diagram writes each map as JSON.
                                                       ◀─ 3: {"result":...}
                                                       ◀─ 3: {"op":"error","message":"..."}
                                                          in place of an answer, when a message fails
+    {"op":"ping","id":5}                              ─▶
+                                                      ◀─ 5: {}
 ```
 
 Each answer is a MessagePack map too, and travels in *parts* of at most 1 MB, each a WebSocket
@@ -118,6 +124,7 @@ in either order:
 | `read` | reads the part `part` of the value at `address` | the kind of the value and the part |
 | `write` | gives the output, the state, the selection or the setting of a client at `address` the value `value` | `{}` once the host has the value, when the write has an `id`; none without one |
 | `request` | does what `name` names to what `address` names, with `arguments` | `{result}` |
+| `ping` | nothing | `{}`, which shows that the host answers and the connection works |
 
 A `subscribe`, `read` or `write` can also have a field `window`, the id of a window of the client
 that has a value of its own in the host, such as a figure: [Plot windows](#Plot-windows) describes
@@ -151,7 +158,7 @@ wrote. The reply names the *kind* of the value in `kind`, and the kind says what
 | `text` | a string | `range`, a range of bytes | `text`, the characters that start in the range; `range`, the bytes that they take; `total`, the number of bytes |
 | `bytes` | a vector of bytes | `range` | `bytes`; `range`; `total` |
 | `scalar` | a number, a symbol, a character, `nothing` or `missing` | nothing | `value` |
-| `structure` | anything else, such as a struct or a dictionary | `fields`, a range | `fields`, a list with the `name`, the `kind`, the `summary` (the name of the type, after the size for an array) and, for a scalar or a short text, the `value` of each field; `total`, the number of fields |
+| `structure` | anything else, such as a struct or a dictionary | `fields`, a range | `fields`, a list with the `name`, the `kind`, the `summary` (the text of a small value, such as `(0.0, 8.0)`, or else the name of the type, after the size for an array) and, for a scalar or a short text, the `value` of each field; `total`, the number of fields |
 | `items` | the items of an input | `range`, the positions of the items, and `columns` | `table`, with one entry for each item; `total`, the number of items |
 | `views` | the views of the workspace | `range` and `columns` | `table`, with one entry for each view; `total` |
 | `representation` | any value, in a request with `mime` | `mime`, a MIME type | `mime`; `bytes`, what `show` writes for that MIME type |
@@ -265,6 +272,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | a view, such as `view/metadata` | `view` | `view`, the view as saved in `databrowser.toml`: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
 | an input, such as `view/metadata/input/items` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the output of a view, such as `view/tree/output` | `output` | `output`, what the view shows, whose tables `tables` lists as for any reply. See [The output of a view](#The-output-of-a-view) |
+| the code of a view, such as `view/plot/code` | `table` | one row for each piece of the code of the project that makes what the view shows: `file`, the path of its file, from the folder of `databrowser.toml` when it is in there, or an empty text; `line`, the line where it starts; and `text`. A view that comes with DataBrowser has no rows |
 | an item, such as `item/a.csv` | `structure` | `data` and `metadata` of the latest version of the item |
 | the data of an item, such as `item/a.csv/data`, or a piece of it | the kind of the data | a part of the data; for an item that failed, the kind `failure`, with `message`, the text of the error |
 | the subitems of an item, such as `item/a.csv/subitems` | `subitems` | one entry for each subitem |
@@ -303,6 +311,7 @@ the part on screen, for this read alone. Each other state, such as the sort, has
 | --- | --- |
 | `tree` | `total`, the number of items that the tree shows, and the table `items`, one row for each item in `range`, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`. With `group`, the id of a group, the items are its members |
 | `metadata` | `total`, the number of items; `names`, the names of all the columns; and the table `cells`, one row for each item in `range`, with the columns asked for in `columns` |
+| `code` | `pieces`, a list of pieces of code, each with its `file`, `line`, `text` and `variables`, as at the address `view/<view id>/code`, and with `colors`, which characters are a keyword, a string and so on |
 
 The read fails when the view has no state of a name in the request. The address gets a new revision when the items of
 an input of the view change, or any item for a view without inputs, and when a state of the view is written.
@@ -316,7 +325,8 @@ value. A state takes it made into the type of its field in Julia, such as a rang
 `"pulse >= 2 AND contains(wafer, 'w1')"`. A
 list of pairs in Julia is a list of lists of two values in JSON, and a struct is an object with a member for each
 field.
-A write to an input fails, because an input takes its value from its declaration.
+A write to an input chooses what the view follows: `value` is the address of a selection, an output, an item, the
+code of a view or a file, or a list of the addresses of items, which the input keeps.
 
 A write to an output that holds a selection changes the selection, and with it every view that
 shares or follows it (see [Selecting items](views.md#Selecting-items)). The column `selects` of
@@ -466,7 +476,7 @@ A client adds a view to the workspace, as `visualize!` does in Julia, and remove
 | `view.add` | `views` | adds a view of the type `type`, one of those that `viewtypes` lists, made by its keyword constructor with no arguments. With `selection`, the id of a selection, each input that has no items by default follows it, and a view that selects items shares it, unless it is a selection of parts. The view gets the id `id`, which the client chooses; if a view has that id already, the request fails, unless `replace` is true | `{"id": ID}` |
 | `view.add` | `views` | adds the view `view`, in the form that a read of `view/<id>` gives, with its label and values, under the id `id`, with `replace` as above | `{"id": ID}` |
 | `view.remove` | `view/<id>` | removes the view `id`, with its values | the view as a read of `view/<id>` gave it |
-| `viewtype.describe` | `viewtypes` | adds the view type `type`, which has no Julia code, as `describe_view!` does: `state` gives the starting value of each state by its name, and `kind` the kind of its views, which is `type` when not given. `viewtypes` lists it from then on, and `view.add` adds views of it | `{"type": TYPE}` |
+| `viewtype.describe` | `viewtypes` | adds the view type `type`, which has no Julia code, as `describe_view!` does: `state` gives the starting value of each state by its name, `kind` the kind of its views, which is `type` when not given, and `file` the path of the file of the project that draws them, whose code a code view can show. `viewtypes` lists it from then on, and `view.add` adds views of it | `{"type": TYPE}` |
 
 ```text
     {"op":"request","id":5,"address":"views",
@@ -509,6 +519,21 @@ gets a picture of a view.
 
 The key Ctrl+C stops the evaluation when it next waits, as in `sleep`, or prints. The REPL of the
 terminal where Julia started is the terminal `terminal/main` of [Terminals](#Terminals).
+
+### Paired devices
+
+The button "Pair device" of DataBrowserLive, or `DataBrowser.pair_device(workspace)`, lets a phone open the
+workspace through Tailscale, a private network between the devices of the user. A client shows the pairing from the text at the
+address `pairing`, a JSON object. Its field `step` says what comes next: `install`, `start` and `https` are for the user to
+do in Tailscale, `ready` means that the pairing can start, and `paired` comes with the `address` that the
+phone opens and the number of `devices` that are connected.
+
+| `name` | `address` | What the host does |
+| --- | --- | --- |
+| `pairing.start` | `pairing` | starts the pairing, or shows the step that is missing |
+| `pairing.stop` | `pairing` | stops the pairing, and every paired device loses the workspace |
+| `pairing.check` | `pairing` | looks at Tailscale again |
+| `pairing.open` | `pairing` | opens the webpage where the user does the present step |
 
 ### Pictures of the views
 

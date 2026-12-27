@@ -248,9 +248,10 @@ window.databrowser = (() => {
 })()
 `.replace(/<\/script/gi, '<\\/script')
 
-// `loaded`, after the host has the view type that it describes, when it gives the states of its views.
-async function described(rt: Runtime, loaded: Loaded): Promise<Loaded> {
-  if (loaded.state) await rt.request('viewtypes', 'viewtype.describe', { type: loaded.type, state: loaded.state })
+// `loaded`, after the host has the view type that it describes, when it gives the states of its views. `file` is
+// the path of the mod, whose code a code view shows.
+async function described(rt: Runtime, loaded: Loaded, file: string): Promise<Loaded> {
+  if (loaded.state) await rt.request('viewtypes', 'viewtype.describe', { type: loaded.type, state: loaded.state, file })
   return loaded
 }
 
@@ -306,7 +307,7 @@ export function loadMods(rt: Runtime) {
           const reply = await rt.read(`file/mods/${name}index.html`).catch(() => undefined)
           if (reply?.kind !== 'text' || !reply.text) return console.error(`The mod mods/${name} has no index.html`)
           try {
-            Object.assign(mod, await described(rt, pageMod(reply.text, new URL(`mods/${name}`, document.baseURI).href)))
+            Object.assign(mod, await described(rt, pageMod(reply.text, new URL(`mods/${name}`, document.baseURI).href), `mods/${name}index.html`))
           } catch (error) {
             return console.error(`The mod mods/${name} failed to load:`, error)
           }
@@ -319,7 +320,7 @@ export function loadMods(rt: Runtime) {
         const reply = await rt.read(`file/mods/${name}`)
         if (reply.kind !== 'text' || !reply.text) return
         try {
-          Object.assign(mod, await described(rt, name.endsWith('.js') ? await moduleMod(reply.text, `mods/${name}`) : pageMod(reply.text)))
+          Object.assign(mod, await described(rt, name.endsWith('.js') ? await moduleMod(reply.text, `mods/${name}`) : pageMod(reply.text), `mods/${name}`))
         } catch (error) {
           console.error(`The mod mods/${name} failed to load:`, error)
           return

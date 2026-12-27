@@ -1,17 +1,17 @@
 # Code editor
 
 The [vision](../vision.md) sets the goals for the web client's structural code editor (modeled on
-Hazel) and splits its work between an in-browser parser, a Julia language server in the host, and
+Hazel) and splits its work between an in-browser parser, the Julia host, which answers questions about the code, and
 the client API; [Runtime and clients](runtime-and-clients.md) follows a file save to redrawing, and
-[tabs](tabs.md) covers analysis files and debug windows. Nothing here is built yet: the parser,
-language-server extensions, legal code drags, and runtime value capture remain open.
+[tabs](tabs.md) covers analysis files and debug windows. The parser, the answers of the host,
+legal code drags, and most views in the code remain open.
 
 ## Structure while typing
 
 Hazel's parser produces a complete syntax tree for any text by inserting a *hole* — a placeholder
 treated as an expression by the rest of the editor — wherever code is incomplete, so typing never
 leaves the editor without syntax structure. Our editor needs a similar parser for Julia that reacts
-to every keystroke without a round-trip to another process, while the language server still parses
+to every keystroke without a round-trip to another process, while the host still parses
 saved files with Julia's own parser.
 
 Four parser candidates have these properties:
@@ -35,29 +35,34 @@ How well tylr's approach fits Julia is untested, because Julia relies on newline
 statements, significant whitespace inside brackets (`[a -b]`), juxtaposition (`2x`), macros, and
 nested string interpolation — none of which reduces cleanly to operator precedence.
 
-## Meaning: the Julia language server
+## Meaning: answers from the Julia host
 
-Writing and refactoring code goes through LSP, so one server can serve both our code editor and VS
-Code; hard-forking JETLS is one option. The editor needs three capabilities missing from today's
-Julia language servers:
+The Julia host has the project loaded, so it answers the editor's questions about the code itself: what can follow
+here, where a name is defined, and what type an expression has. A separate language server would load the project and
+its packages a second time, and would not know which values the functions of the project have received. The
+questions and answers go through the [client API](client-api.md), and an adapter can offer the same answers to VS
+Code over the Language Server Protocol (LSP).
 
-- **Types from executed calls.** Because the workspace records the argument types of every call that
-  ran, the server can infer each method with those observed types so a generic signature like
-  `process(item)` displays the actual types it runs on.
-- **Proofs for drags:** lexical scope of every name and side effects of every expression.
-- **Actual call sites** for each method, combined from observed runs and type inference.
+Julia already has most of what the host needs:
 
-Existing servers and LSP offer this baseline:
+| The editor asks | The host uses |
+| --- | --- |
+| What can follow here? | `REPLCompletions`, the completion of Julia's REPL, for names, fields and methods |
+| What type does this local variable have? | type inference on the text up to the cursor, with the argument types of the calls that ran |
+| Where is this defined? | `CodeTracking` and Revise for functions and types, and the scope analysis of the package JuliaLowering for local variables |
+| What does this function do? | the docstring that is already loaded |
 
-- **JETLS** describes itself as experimental. Its full analysis runs on open or save and infers each
-  method from its declared signature, while during typing it only parses and lowers code; it has no
-  documented hook for runtime argument types, offers only name-and-module rename and find-references,
-  and has no "extract" refactoring.
-- **LanguageServer.jl** analyzes code statically via StaticLint over CSTParser trees, offering small
-  code actions without an "extract" refactoring.
-- **LSP 3.17** provides `textDocument/inlayHint` for inline annotations and
-  `textDocument/publishDiagnostics` at any time (while `textDocument/inlineValue` assumes a paused
-  debugger), and servers can add custom requests as `rust-analyzer` does.
+The argument types matter most. In `process(data, metadata)`, the text says nothing about `data`, while Julia
+keeps the types of the calls that it compiled, such as `process(::Trace, ::Dict{Symbol,Any})`. With them, the host can
+complete the fields of `data`, and of every variable computed from it. This also works on text that is not saved,
+because inference reads the code without defining it.
+
+Two parts remain to be solved. Inference that starts from a list of statements gives no type for a function inside them,
+such as `x -> x.gain`. Also, a function that never ran has no argument types, so its author has to select an item first
+or write the types.
+
+The editor also needs proofs for drags, that is the scope of every name and the side effects of every expression, and
+the call sites of each method, combined from the calls that ran and from inference.
 
 ## Dragging code
 
@@ -88,32 +93,42 @@ since the editor owns its text layout. Mainstream editors like CodeMirror 6 and 
 structural dragging, whereas structural editors like Droplet, `codemirror-blocks`, Strype, and
 MakeCode replace plain text with visual blocks or frames.
 
-## Values in the code
+## Views in the code
 
-Opening the code behind a displayed figure or value shows, beside each local variable, the value
-it held during the computation that produced it. Three constraints govern how the Julia host
-captures those values:
+The code view shows the value of a variable beside or below its line after a click on the variable, through a data view, and a click on a
+constant opens a control that changes it. The rest of this
+section adds the other views: a plot of a variable, or a view that the project or a mod
+adds. These are the same views that windows show, with the same inputs, states and outputs:
 
-- Values inside a completed computation exist only if the host recorded them while running; a
-  repeatable computation can rerun to produce them, whereas an acquisition or instrument command
-  never repeats.
-- Capturing locals inside a single call stays cheap when only that top function runs interpreted and
-  everything it calls runs compiled: with `JuliaInterpreter` on `sum(abs2, sort(x))`, that takes a
-  few milliseconds (comparable to a compiled run), whereas interpreting callees takes roughly 65,000
-  times longer.
-- Hazel never hangs because evaluation runs in a web worker killed and restarted after 20 s; the
-  Julia host plays that same role under DBCore.
+```text
+ function draw_resonance(data, metadata, figure)
+     smooth = DataFrame(…)          ──▶ a plot of the columns
+     mask = [(0.2, 0.5), (3, 4)]    ◀── ranges that the user drags over the signal, which writes the list in the file
+```
 
-Captured values reach the editor through the client API as data, allowing other editors such as VS
-Code to display them as inlay hints via the language server.
+There are two kinds of view in the code:
+
+- A view that *shows* a value follows the address of a variable. A data view does so now. A view of any other type, such as a plot
+  view, needs a place in the code instead of a window of its own, which the layout of each client has to know.
+- A view that *edits* stands for an expression that is written out in the code, such as a list of
+  points or a struct of the project. It reads its state from that text and writes the text again after each change. This is what Hazel calls
+  a *livelit*. The client has the controls for numbers, colors, dates, texts and a few lists of choices. A project or a mod
+  has no way yet to add one for a type of its own, or to give a number its limits and its unit.
+
+Several values that belong together need a control of their own too: the two ends of a range on one slider, a point that the user
+moves in the plot itself, the breakpoints of a curve, and a small matrix. Besides, a user who does not know which value to
+look for could see the plot for several of them side by side, and click the best one.
+
+A function that does more than compute, such as one that sends a command to an instrument, must not run again to show its variables.
+The host can only show values that it recorded the first time.
 
 ## Open questions
 
-- Does LSP fit every query the editor needs from the language server, given that LSP currently lacks
-  requests for candidate refactorings along a drag path?
-- Should the Julia language server start as a hard fork of JETLS or from scratch?
 - Should the tolerant in-browser parser adapt tylr's method to Julia or wrap an existing Julia
   grammar, staying responsive on files of thousands of lines?
-- How should the editor display local values for lines executed repeatedly inside a loop?
+- Which pass of a loop, and which of several calls, do the views in the code show?
+- How does the user look at a value that the code changes in place, such as a vector before and after `push!`? A copy
+  after each assignment would cost much memory for large data.
+- How does a view in the code stay with its line when the user edits the text around it?
 - Should the editor evaluate unsaved text before a file is saved, or only on save?
 - How should macros declare how they inspect and transform their arguments?

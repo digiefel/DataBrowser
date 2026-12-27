@@ -135,3 +135,21 @@ You can't use the mouse in the window, so ask the user to try what needs it, and
 
 More is in the folder that `pkgdir(DataBrowser)` gives: `docs/views.md` describes inputs, such as the items selected in a tree, and
 "Mods" in `lib/DataBrowserLive/README.md` describes mods that are a whole web page.
+
+## Pair a device
+
+The user can open the workspace on a phone. The button "Pair device" at the bottom of the DataBrowser window starts this, and you can
+start and stop the same pairing in a REPL:
+
+```julia
+DataBrowser.pair_device(workspace)      # gives the address to open on the phone
+DataBrowser.unpair_devices(workspace)   # ends it for every device
+```
+
+A paired device can run any code on this computer. So before you start a pairing, tell the user this, ask whether to go on, and wait
+for a yes in your conversation. Then give the user the address, in this conversation only. A click on "Pair device" shows
+the same address as a QR code.
+
+The devices connect through Tailscale, a private network between the devices of the user. If something is missing, such as
+Tailscale on this computer, the error says what the user has to do. Never change the settings of Tailscale yourself, and never run
+`tailscale serve` or `tailscale funnel`.
