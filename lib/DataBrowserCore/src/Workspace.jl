@@ -22,7 +22,6 @@ using CancellationTokens:
 
 using Base.ScopedValues: ScopedValue, with
 using ..CodeRevisions: CodeRevision, code_revision
-import ..CodeRevisions
 using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy, sql_text
@@ -851,11 +850,6 @@ The project of `workspace`, as `open_workspace` got it. Its folder is
 `DataBrowserAPI.project_folder(project(workspace))`.
 """
 project(workspace::Workspace)::AbstractProject = workspace.project
-
-# A function of a project may capture its workspace, as one that calls `evaluate` does. The code
-# revision of the function then counts the workspace by its type: its contents change at each step of
-# the engine, and hashing them would read every table of the catalog.
-CodeRevisions.holds_state(::Workspace) = true
 
 # Create the state of `project` in `folder` with its sources `opened` and its `config`, with the
 # computations that its catalog in `saved` has. The lock of the project, `locked`, is held already.

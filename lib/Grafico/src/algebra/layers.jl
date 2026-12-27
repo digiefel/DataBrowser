@@ -52,29 +52,8 @@ struct ProcessedLayers <: AbstractDrawable
     layers::Vector{ProcessedLayer}
 end
 
-function ProcessedLayers(a::AbstractAlgebraic, axis_transforms = OrderedDict{Symbol, Base.Callable}())
-    layers::Layers = a
-    processedlayers_array = map(layer -> process(layer, axis_transforms), layers)
-    return ProcessedLayers(reduce(vcat, [processedlayer.layers for processedlayer in processedlayers_array]))
-end
-
-"""
-    ProcessedLayers(layer::Layer)
-
-Output of processing a `layer`. Each `ProcessedLayer` encodes
-- plot type,
-- grouping arguments,
-- positional and named arguments for the plot,
-- labeling information,
-- visual attributes.
-"""
-ProcessedLayers(layer::Layer) = process(layer)
-
 ProcessedLayers(p::ProcessedLayer) = ProcessedLayers([p])
 ProcessedLayers(p::ProcessedLayers) = p
-
-ProcessedLayers(p::ProcessedLayer, ::Any) = ProcessedLayers([p])
-ProcessedLayers(p::ProcessedLayers, ::Any) = p
 
 function compute_processedlayers_grid(processedlayers, categoricalscales)
     gridpositions = compute_grid_positions(categoricalscales)
@@ -105,7 +84,6 @@ function compute_entries_continuousscales(pls_grid, categoricalscales, scale_pro
     end
 
     for idx in eachindex(pls_grid), pl in pls_grid[idx]
-        check_scale_channels(pl)
         # Apply continuous transformations
         positional = Any[contextfree_rescale(value) for value in pl.positional]
         named = NamedArguments()
@@ -158,27 +136,9 @@ function compute_entries_continuousscales(pls_grid, categoricalscales, scale_pro
     return entries_grid, continuousscales_grid, merged_continuousscales
 end
 
-# The function of each axis that is not `identity`, for the analyses that fit on the axis, given `scale_of`,
-# which gives the function of an axis by its name, and the names of the x and y axis.
-function axis_transforms(scale_of, (x, y)::Tuple{Symbol, Symbol} = (:x, :y))
-    transforms = OrderedDict{Symbol, Base.Callable}()
-    for (name, channel) in ((x, :x), (y, :y), (:z, :z))
-        forward = scale_of(name)
-        forward === identity && continue
-        Makie.inverse_transform(forward) === nothing && error("Scale function `$forward` of the axis `$name` has no inverse registered with `Makie.inverse_transform`, so analyses cannot back-transform their fit into data space. Use a scale with a known inverse (e.g. `log10`, `log2`, `log`, `sqrt`).")
-        transforms[channel] = forward
-    end
-    return transforms
-end
-axis_transforms(scales::Scales) = axis_transforms(name -> get(get(scales.dict, name, (;)), :scale, identity))
-
-positional_transform(transforms, ::Nothing) = nothing
-positional_transform(transforms, channel::DataType) = haskey(transforms, channel) ? (channel => transforms[channel]) : nothing
-
 # The positional-index => channel mapping a layer resolves to, via the same `channel_mapping` the final
 # scale resolution uses. Computed with continuous scitypes of the given arity, which is what determines the
-# position channels; empty if the plot type has no mapping for that arity. This is the single source for
-# both picking a scale space and checking that the resolved layer still agrees with it.
+# position channels; empty if the plot type has no mapping for that arity.
 function position_channels(plottype, attributes, arity::Int)
     scitypes = ScientificType[Continuous() for _ in 1:arity]
     am = channel_mapping(plottype, merge(mandatory_attributes(plottype), attributes), scitypes)
@@ -191,37 +151,6 @@ end
 
 # Whether the layer has a position on z, so that its axis is an `Axis3`.
 is3d(pl::ProcessedLayer) = any(==(:z), values(position_channels(pl.plottype, pl.attributes, length(pl.positional))))
-
-output_channel(plottype, attributes, arity::Int, idx::Int) =
-    get(position_channels(plottype, attributes, arity), idx, nothing)
-
-position_transform(transforms, plottype, attributes, arity::Int, idx::Int) =
-    isempty(transforms) ? nothing : positional_transform(transforms, output_channel(plottype, attributes, arity, idx))
-
-tag_scale_channels(pl::ProcessedLayer, fit::Bool) =
-    fit ? ProcessedLayer(pl; scale_assumed_channel = position_channels(pl.plottype, pl.attributes, length(pl.positional))) : pl
-tag_scale_channels(pls::ProcessedLayers, fit::Bool) =
-    fit ? ProcessedLayers(map(pl -> tag_scale_channels(pl, true), pls.layers)) : pls
-
-# A downstream transformation (a `visual` switching plot type or orientation) can resolve a positional to a
-# different channel than the analysis assumed when it chose its scale space. Compare the assumed mapping to
-# the resolved one and error if a positional moved on or off a scaled channel, since the fit and the display
-# would then disagree. Changes that keep the roles of the positions (color, marker, a plot type with the same position mapping)
-# don't trip it.
-function check_scale_channels(pl::ProcessedLayer)
-    isempty(pl.scale_assumed_channel) && return
-    resolved = position_channels(pl.plottype, pl.attributes, length(pl.positional))
-    scaled = keys(pl.axis_transforms)
-    for (idx, assumed) in pairs(pl.scale_assumed_channel)
-        actual = get(resolved, idx, nothing)
-        if actual !== assumed && (assumed in scaled || (actual !== nothing && actual in scaled))
-            error(
-                "A downstream transformation (e.g. a `visual` changing plot type or orientation) altered the channel mapping of an analysis layer that was fit in a transformed scale space: positional $idx was fit assuming the role `$assumed` but the layer resolves it to `$(something(actual, "none"))`, so the fit no longer matches the display. Set the plot type and orientation on the analysis itself instead of via a downstream `visual`."
-            )
-        end
-    end
-    return
-end
 
 # The role that the settings `Scales` gives under the name `s` belong to, or `nothing` if `s` names a scale
 # of a sum of plots, such as `Symbol("color 2")`.
@@ -412,16 +341,15 @@ function label_axes!(ae::AxisSpecEntries, run::Tuple{Symbol,Symbol}, merged_cont
     end
 end
 
-# The Makie axes of the panels of the processed layers `d`: element `[i, j, k]` is the `k`-th Makie axis of the
+# The Makie axes of the panels of `processedlayers`: element `[i, j, k]` is the `k`-th Makie axis of the
 # panel in row `i` and column `j`, which draws on the pair of axes `runs[k]` and has the attributes `axes[k]`.
-function compute_axes_grid(d::ProcessedLayers, scales::Scales, axes::Vector{Dict{Symbol,Any}}, runs::Vector{Tuple{Symbol,Symbol}},
+function compute_axes_grid(processedlayers::Vector{ProcessedLayer}, scales::Scales, axes::Vector{Dict{Symbol,Any}}, runs::Vector{Tuple{Symbol,Symbol}},
         facet::AbstractDict, header_labels::Dict{Symbol,Any})::Array{AxisSpecEntries,3}
     ## The attributes of each Makie axis of a panel. All of them have the same size.
     axis_dict = first(axes)
     ## The size of each panel, if `facet` gives one. Sizes given in the attributes of the axis come first.
     facet_size = get(facet, :size, nothing)
 
-    processedlayers = ProcessedLayers(d, axis_transforms(scales)).layers
     ## A layer with a position on z, such as three columns for `Scatter` or `Surface`, draws in 3D.
     if any(is3d, processedlayers) && !haskey(axis_dict, :type)
         axis_dict[:type] = Axis3
