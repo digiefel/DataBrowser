@@ -379,7 +379,7 @@ data of the item `run 12`.
    that names the field and its type. The copy and the value are the arguments of the computation of
    the output (section 3.2). If Core keeps its result, and its revision matches `known`, Core
    replies `unchanged` and calls nothing.
-5. A worker calls the author's method, with the priority `IMMEDIATE`, and Core keeps the result.
+5. A worker calls the author's method, with the priority `INTERACTIVE`, and Core keeps the result.
 6. The host sends the output, the name of the view type, the saved state and the key. Section 7.2
    says how each Julia type reaches JavaScript.
 7. DBLive keeps the output and calls the renderer's drawing function at the next frame.
