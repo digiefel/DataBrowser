@@ -423,9 +423,10 @@ function stamp(workspace, window::PlotWindow)::Tuple{Int,UInt,Any,Vector{String}
 end
 
 # The hash of the code of the functions that draw a plot, and the world counter that it holds for. The hash covers all code that
-# the functions can reach, among it Makie, and takes seconds. A new method anywhere in Julia can change it, as each edit in the plot editor, each function
-# defined in a REPL and each file that Revise loads makes one. So a window shows its plot first, and
-# `follow_code!` computes the hash afterwards, on a task of its own.
+# the functions can reach, also in packages that the user develops, and all constants that this code reads, so it can take
+# seconds. A new method anywhere in Julia can change it, as each edit in the plot editor, each function defined in a REPL
+# and each file that Revise loads makes one. So a window shows its plot first, and `follow_code!` computes the hash
+# afterwards, on a task of its own.
 # TODO: a plot made by `@plot` can hold functions too, such as one in its mapping; follow them without
 # hashing the data that the plot holds, and without delaying each edit.
 drawing_code(plot::ItemPlot)::Tuple{String,UInt} = @lock DRAWING_CODE begin

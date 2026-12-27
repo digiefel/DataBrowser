@@ -727,6 +727,15 @@ end
     @test revision(one) == revision(two)
 end
 
+@testitem "a changed value in a captured array changes the code revision" setup=[WorkspaceTests] begin
+    revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
+    ## The elements of the second array have unused bytes between their fields.
+    for (one, two) in ([1.0, 2.0] => [1.0, 3.0], [(1.0, true)] => [(1.0, false)])
+        @test revision(one) == revision(copy(one))
+        @test revision(one) != revision(two)
+    end
+end
+
 @testitem "a function that captures a workspace has the same code revision for any workspace" setup=[WorkspaceTests] begin
     revision(captured) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> captured]).hash
     one = W.open_workspace(EngineProject("captured one", 1))
