@@ -61,6 +61,3 @@ export function writeDate(text: string, time: number): string {
   while (wanted.length > least && !wanted.at(-1)) wanted.pop()
   return `${start}${wanted.join(', ')})`
 }
-
-/** Write `value` as a text in Julia, where `$` starts a value inside the text. */
-export const writeText = (value: string) => `"${value.replace(/[\\"$]/g, '\\$&')}"`

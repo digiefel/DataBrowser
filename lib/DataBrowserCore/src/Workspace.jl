@@ -1061,6 +1061,7 @@ include("Workspace/Lists.jl")
 include("Workspace/Orders.jl")
 include("Workspace/Tree.jl")
 include("Workspace/Code.jl")
+include("Workspace/Previews.jl")
 include("Workspace/Constants.jl")
 include("Workspace/Commands.jl")
 

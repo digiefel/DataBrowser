@@ -151,10 +151,7 @@ struct ValueShown
     id::String
     input::FollowedValue
     view::AbstractDataView
-    ## Whether a read also gives the value as one line of text, for a client that shows it beside other text.
-    line::Bool
 end
-ValueShown(id, input, view) = ValueShown(id, input, view, false)
 
 # What a read of the whole output gives for an entry: its id and its label.
 brief(x::ItemShown) = (; x.id, x.label)
@@ -194,27 +191,19 @@ end
 # The value that the input of `x` follows, as its data view shows it. A read of it computes the value,
 # such as the output of the view that it follows, and waits for it.
 function reached(walk::Walk, x::ValueShown)
-    value = try
-        walk.workspace[x.input]
-    catch error
-        Failure(sprint(showerror, error))
-    end
-    view = Base.invokelatest(routed, x.view, value)
-    found = shown(value, view, x.view)
-    ## The line is for a value that the user has not given a data view.
-    fits = x.line && x.view isa SmartView && isempty(filter(in((found.type, "Any")), keys(x.view.views))) && !(view isa Union{ImageView,PageView})
-    fits || return Some(found)
-    line = Base.invokelatest(one_line, value)
-    return Some(DataShown(found; line, sketch=line === nothing ? Base.invokelatest(sketch, value) : nothing))
+    value = followed(walk.workspace, x.input)
+    return Some(shown(value, Base.invokelatest(routed, x.view, value), x.view))
+end
+followed(workspace::Workspace, input::FollowedValue) = try
+    workspace[input]
+catch error
+    Failure(sprint(showerror, error))
 end
 
 # The data view that `views`, the state of a `SmartView`, holds for `value`, or else the one that
 # `AbstractDataView` gives.
 chosen(views::Dict{String,AbstractDataView}, value) =
     get(() -> get(() -> Base.invokelatest(AbstractDataView, value), views, "Any"), views, printed(typeof(value)))
-
-# What `sketch` gives: a curve or an image. `values` counts through one column after the other, as Julia does.
-const Sketch = @NamedTuple{curve::Bool, size::Vector{Int}, low::Float64, high::Float64, values::Vector{Union{Nothing,Float64}}}
 
 """
     DataShown
@@ -228,9 +217,7 @@ came to be, which a read of it gives under `shown`, beside the part of the outpu
 - `views`, the names of the data views that a `SmartView` can choose for the value;
 - `itself`, whether the output is the value itself, so that a position in the output, such as a
   selected row, is a position in the value;
-- `state`, the data view as saved in `databrowser.toml`, with the value of each of its states;
-- `line`, the value as one line of text, where the view asks for it and the value is short enough (see `one_line`);
-- `sketch`, a small drawing of a value too long for that line, such as a list of numbers (see `sketch`).
+- `state`, the data view as saved in `databrowser.toml`, with the value of each of its states.
 
 An error of `output` gives a [`Failure`](@ref) in place of the output, and so does an item that
 failed. The address of a `DataShown` continues into its output.
@@ -242,12 +229,9 @@ struct DataShown
     views::Vector{String}
     itself::Bool
     state::Dict{String,Any}
-    line::Union{Nothing,String}
-    sketch::Union{Nothing,Sketch}
 end
-DataShown(x::DataShown; line, sketch) = DataShown(x.output, x.view, x.type, x.views, x.itself, x.state, line, sketch)
 kindof(x::DataShown) = kindof(x.output)
-part(x::DataShown; asked...) = merge(part(x.output; asked...), (; shown=(; x.view, x.type, x.views, x.itself, x.state, x.line, x.sketch)))
+part(x::DataShown; asked...) = merge(part(x.output; asked...), (; shown=(; x.view, x.type, x.views, x.itself, x.state)))
 field(x::DataShown, name::AbstractString) = field(x.output, name)
 
 # `value` as the data view `view` shows it, in the view `whole`, which is `view` or a `SmartView`
@@ -260,7 +244,7 @@ function shown(value, view::AbstractDataView, whole::AbstractDataView=view)
     end
     names = value isa Failure || !(whole isa SmartView) ? String[] :
         [qualified(T) for T in concrete_types(AbstractDataView) if T !== SmartView && Base.invokelatest(applicable, output, value, T())]
-    return DataShown(found, qualified(typeof(view)), printed(typeof(value)), names, found === value, stored(view), nothing, nothing)
+    return DataShown(found, qualified(typeof(view)), printed(typeof(value)), names, found === value, stored(view))
 end
 
 """
@@ -282,41 +266,6 @@ function one_line(value)
 end
 one_line(value::Failure) = length(value.message) <= LINE && !contains(value.message, '\n') ? value.message : nothing
 const LINE = 60
-
-const PART = 1000
-
-"""
-    sketch(value) -> Union{Nothing,Sketch}
-
-Internal. A small drawing of a list or a matrix of real numbers for the end of a line of code, or `nothing` for another value:
-
-```text
-    signal = read(…)      ╭╮  ╭─╮            size = [2, 60]: the least and the greatest value in each of 60 parts of the
-                        ──╯╰──╯ ╰──          list, so that a narrow peak stays visible
-    parts = spectrum(…)   ▒▓█▓▒░             size = [12, 40]: at most 16 rows and 48 columns of the matrix, evenly spaced
-```
-
-`low` and `high` are the least and the greatest of `values`. A missing or infinite number is `nothing`. The cost has a limit: from a long list,
-each part gives at most $PART evenly spaced values, so a peak narrower than that spacing can be missing.
-"""
-sketch(_) = nothing
-sketch(values::AbstractVector{<:Union{Missing,Real}}) = isempty(values) ? nothing : drawn(true, 2, map(part -> finite_extrema(@view values[part]), evenly(eachindex(values), 60)))
-sketch(values::AbstractMatrix{<:Union{Missing,Real}}) = isempty(values) ? nothing :
-    (rows = thinned(axes(values, 1), 16); drawn(false, length(rows), [finite(values[i, j]) for i in rows, j in thinned(axes(values, 2), 48)]))
-
-function drawn(curve::Bool, rows::Int, parts)::Union{Nothing,Sketch}
-    values = collect(Union{Nothing,Float64}, Iterators.flatten(parts))
-    known = filter(!isnothing, values)
-    return isempty(known) ? nothing : (; curve, size=[rows, length(values) ÷ rows], low=minimum(known), high=maximum(known), values)
-end
-finite(x) = ismissing(x) || !isfinite(x) ? nothing : Float64(x)
-function finite_extrema(values)
-    known = filter(!isnothing, [finite(values[i]) for i in thinned(eachindex(values), PART)])
-    return isempty(known) ? (nothing, nothing) : extrema(known)
-end
-# `range` in at most `count` parts of about the same length, and at most `count` evenly spaced places of it.
-evenly(range, count) = (n = length(range); count = min(n, count); [range[(k-1)*n÷count+1:k*n÷count] for k in 1:count])
-thinned(range, count) = length(range) <= count ? range : [range[round(Int, i)] for i in Base.range(1, length(range), count)]
 
 # A stream that takes one line of text and throws an error at anything more.
 struct Line <: IO

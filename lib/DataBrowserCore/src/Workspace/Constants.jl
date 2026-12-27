@@ -34,13 +34,13 @@ character, the kind, the name that gets the constant, or `""`, and for some kind
     width = 9                    9           :number    "width"
     lines!(axis; visible=true)   true        :switch    "visible"
     color = (:gray, 0.5)         the pair    :color     "color"        "#80808080", with the opacity at the end
-    linestyle = :dash            :dash       :choice    "linestyle"
+    linestyle = :dash            :dash       :choice    "linestyle"    "linestyle", the list that has it
     Date(2026, 12, 20)           the call    :date      ""             "2026-12-20"
-    label = "Signal (V)"         the text    :text      "label"        "Signal (V)"
 ```
 
-The value of a `:choice` is one of those that [`choices`](@ref) lists for its name. A symbol that is neither a color nor a choice,
-such as the name of a column, has no control, and neither has an index, such as the `1` in `figure[1, 1]`.
+A symbol is a color or a choice when one of the lists of the loaded packages has it (see [`choices`](@ref)), wherever it stands. So a
+column with such a name, such as `:gold`, gets a control too. Another symbol has none, and neither has an index, such as the `1`
+in `figure[1, 1]`, or a text, which is edited as the rest of the code is.
 """
 function code_constants(text::AbstractString)::Vector{Constant}
     parsed = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, text; ignore_errors=true, ignore_warnings=true)
@@ -52,7 +52,7 @@ end
 
 # Add the constants in `node` to `found`. `name` is the name that gets the value of `node`.
 function constants_in!(found, node, name::String)::Nothing
-    constant = constant_of(node, name)
+    constant = constant_of(node)
     if constant !== nothing
         push!(found, (UnitRange{Int}(JuliaSyntax.byte_range(node)), constant.kind, name, constant.value))
         return nothing
@@ -78,18 +78,17 @@ end
 given_name(node) = kind_of(node) == "Identifier" ? string(node.val) : startswith(kind_of(node), "::") && !JuliaSyntax.is_leaf(node) ? given_name(JuliaSyntax.children(node)[1]) : ""
 
 # The kind and the value of the constant that `node` is as a whole, or `nothing`.
-function constant_of(node, name::String)
+function constant_of(node)
     kind = kind_of(node)
     kind == "Bool" && return (; kind=:switch, value="")
     ## A number with a base of its own, such as `0x1f`, is mostly a code, and not a quantity.
     kind in ("Integer", "Float", "Float32") && return (; kind=:number, value="")
     color = written_color(node, kind)
     color === nothing || return (; kind=:color, value=color)
-    kind == "quote" && is_choice(name, ":" * something(symbol_of(node), "")) && return (; kind=:choice, value="")
+    list = kind == "quote" ? list_of(symbol_of(node)) : nothing
+    list === nothing || return (; kind=:choice, value=list)
     date = written_date(node, kind)
-    date === nothing || return (; kind=:date, value=date)
-    text = text_of(node)
-    return text === nothing ? nothing : (; kind=:text, value=text)
+    return date === nothing ? nothing : (; kind=:date, value=date)
 end
 
 # The name in `:name`, or `nothing` for another node.
@@ -125,8 +124,8 @@ function color_named(name::AbstractString; names=true)::Union{Nothing,String}
         digits = length(name) < 7 ? join(digit^2 for digit in name[2:end]) : name[2:end]
         return "#" * lowercase(rpad(digits, 8, 'f'))
     end
-    color = names ? get(colors_by_name(), ":" * name, nothing) : nothing
-    return color === nothing ? nothing : color * "ff"
+    names && list_of(name) == "color" || return nothing
+    return choice_of("color", name).sample * "ff"
 end
 
 # The date or time that `node` writes, as ISO 8601 has it, or `nothing`: `Date(2026, 12, 20)`, `DateTime("2026-12-20T14:30:00")`
@@ -147,42 +146,44 @@ function written_date(node, kind::String)::Union{Nothing,String}
 end
 const DATE_TYPES = Dict{String,Type}("Date" => Dates.Date, "DateTime" => Dates.DateTime, "Time" => Dates.Time)
 
-# ## Values to choose from
+# ## Symbols to choose from
 #
-# Some names take one of a few values, such as the line style of a plot. DataBrowserPlots adds the lists that
-# Makie has when it loads.
+# Some packages give a meaning to a few symbols, such as the line styles of Makie. The package that DataBrowser has for them adds
+# their lists when it loads, as DataBrowserPlots does for Makie.
 
 const Choice = @NamedTuple{text::String, sample::String}
 
-# The functions that give the list of each name. The lists are behind a lock, so that a code revision does not follow them into Makie.
-const CHOICES = Base.Lockable(Dict{String,Any}())
+# The lists by their name, in the order in which a symbol is looked up: `:gold` is a color and a colormap, and the first list counts. A list
+# is a function until its first use, since the samples of all colormaps take a moment. The lists are behind a lock, so that a code revision
+# does not follow them into Makie.
+const CHOICES = Base.Lockable(Pair{String,Any}[])
 
 """
-    choices(name) -> Vector{Choice}
+    choices(list) -> Vector{Choice}
 
-Internal. The values that a constant for `name` can have, each as it is written in the code, with a sample for a client to draw:
-`(text=":crimson", sample="#dc143c")` for the name `"color"`, several colors for a colormap, and the length of each dash and
-gap for a line style. It is empty for a name without a list. A client reads it at the address `view/<view id>/output/choices/<name>`.
+Internal. The symbols in the list with the name `list`, each as it is written in the code, with a sample for a client to draw:
+`(text=":crimson", sample="#dc143c")` in the list `"color"`, several colors for a colormap, and the length of each dash and
+gap for a line style. A client reads it at the address `view/<view id>/output/choices/<list>`.
 """
-function choices(name::AbstractString)::Vector{Choice}
-    key = list_of(name)
-    return key === nothing ? Choice[] : @lock CHOICES begin
-        list = CHOICES[][key]
-        list isa Function ? CHOICES[][key] = Base.invokelatest(list) : list
+function choices(list::AbstractString)::Vector{Choice}
+    return @lock CHOICES begin
+        i = findfirst(entry -> first(entry) == list, CHOICES[])
+        i === nothing && return Choice[]
+        found = last(CHOICES[][i])
+        found isa Function || return found
+        found = Base.invokelatest(found)
+        CHOICES[][i] = list => found
+        found
     end
 end
-# The list for `name`, which can have more words before, as `strokecolor` has, or `nothing`.
+choice_of(list::AbstractString, name::AbstractString) = (text = repr(Symbol(name)); i = findfirst(choice -> choice.text == text, choices(list)); i === nothing ? nothing : choices(list)[i])
+# The first list with the symbol `name`, or `nothing`.
+list_of(::Nothing) = nothing
 function list_of(name::AbstractString)::Union{Nothing,String}
-    keys = @lock CHOICES filter(key -> endswith(name, key), collect(Base.keys(CHOICES[])))
-    return isempty(keys) ? nothing : argmax(length, keys)
+    lists = @lock CHOICES map(first, CHOICES[])
+    i = findfirst(list -> choice_of(list, name) !== nothing, lists)
+    return i === nothing ? nothing : lists[i]
 end
-is_choice(name, text) = list_of(name) !== nothing && any(choice -> choice.text == text, choices(name))
-# The colors with a name, such as `":crimson" => "#dc143c"`.
-colors_by_name() = @lock COLORS begin
-    isempty(COLORS[]) && merge!(COLORS[], Dict(choice.text => choice.sample for choice in choices("color")))
-    COLORS[]
-end
-const COLORS = Base.Lockable(Dict{String,String}())
 
 # ## Changing a constant
 

@@ -421,7 +421,7 @@ struct ShownVariables
 end
 function field(x::ShownVariables, path::AbstractString)
     view = get(() -> error("The code view shows no variable '$path'"), x.views, path)
-    return ValueShown(path, FollowedValue("view/$(x.view_id)/output/variables/$path"), view, true)
+    return VariableShown(ValueShown(path, FollowedValue("view/$(x.view_id)/output/variables/$path"), view))
 end
 
 """
@@ -480,7 +480,7 @@ kindof(::Variables) = :structure
 part(x::Variables, ::Val{:structure}; asked...) = part(Tuple(x.values()), Val(:structure); asked...)
 Base.show(io::IO, x::Variables) = print(io, "the values of the variables, such as `variables[1][\"<name>\"]`")
 
-# The lists of values that a constant can have, by the name that gets it, as at `view/<view id>/output/choices/linestyle` (see [`choices`](@ref)).
+# The lists of symbols that a constant can be, as at `view/<view id>/output/choices/linestyle` (see [`choices`](@ref)).
 struct Choices end
 field(::Choices, name::AbstractString) = choices(name)
 
@@ -497,8 +497,6 @@ struct CodeOutput{P}
     shown::ShownVariables
     choices::Choices
 end
-# The lists of values that a constant can have, by the name that gets it, as at `view/<view id>/output/choices/linestyle` (see [`choices`](@ref)).
-
 brief(x::CodeOutput) = (; x.pieces)
 part(x::CodeOutput, kind::Val{:structure}; asked...) = part(brief(x), kind; asked...)
 

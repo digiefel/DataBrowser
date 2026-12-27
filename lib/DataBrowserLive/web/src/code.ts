@@ -14,20 +14,20 @@
 //          ─────                                                │
 //     13   smooth = DataFrame(…)                                ▼
 //          ──────                                view/<view id>/output/shown/2%2Ftotal, whose reply has the
-//        ┌─────────────────────────────┐         text of the line under `shown.line` and the drawing
+//        ┌─────────────────────────────┐         text of the line under `shown.line`, or null
 //        │ smooth   DataFrame  900 × 2 │
 //        │ …                           │
 //        └─────────────────────────────┘
 //
 // A click on a value at the end of a line chooses a data view for it, which then shows it below.
 //
-// A constant, such as the `9` in `width = 9`, gets a line under it when the pointer is over its line of code. A click on it opens
-// the control for its kind (see controls.ts), which changes it in the file. The control of a number or a text takes the place of the
-// constant in the line, and any other floats below it, over the code. One is open at a time, until a click elsewhere in the code or Escape:
+// A constant that a click can change, such as the `9` in `width = 9`, is underlined too. A color and a choice, such as `:dash`, have a sample after
+// them, on one background with them. A click on a constant opens
+// the control for its kind below the line (see controls.ts), which changes it in the file. Each window of the view opens its own controls:
 //
-//     14   width = [12]▴▾ ───●──   the slider moves ──▶ write `file/<path>` {first, last, old: '9', new: '12', trial: true}
-//                                                       the plot draws with 12, and the file still has 9
-//
+//     14   width = 12              the slider moves ──▶ write `file/<path>` {first, last, old: '9', new: '12', trial: true}
+//                  ──                                   the plot draws with 12, and the file still has 9
+//        0 ─────●────── 18
 //                                  the user lets go ──▶ the same write without `trial`: the file has 12
 //
 // The wire in the title bar chooses the view whose code to show, and the button above the code chooses a file of
@@ -36,7 +36,7 @@
 // TODO: typing in the code, with completions from the host. The host
 // already saves a text that a client writes to the address of the file, `file/<path>`.
 
-import { control, inLine, sampleOf } from './controls'
+import { control, sampleOf } from './controls'
 import type { Choice, Constant } from './controls'
 import { dataView, element, pickView } from './data'
 import { sketch } from './sketch'
@@ -67,7 +67,7 @@ type Piece = { file: string; line: number; start: number; text: string; variable
 // A constant has a path too, so that it can be open as a variable is: `=0.3` is the fourth constant of the first piece.
 const constantPath = (piece: number, constant: number) => `=${piece}.${constant}`
 
-// The lines of `piece`, the `number`th, as groups that each end after a line with an open variable, or at the last line: the
+// The lines of `piece`, the `number`th, as groups that each end after a line with an open variable or constant, or at the last line: the
 // number of the first line, counted from 0, the code, and the open paths of the last line. The code has a `span` for each
 // colored part, whose class is the kind, and for each variable and constant, with its path.
 function groups({ text, colors, variables, constants }: Piece, number: number, open: (path: string) => boolean) {
@@ -122,7 +122,7 @@ function groups({ text, colors, variables, constants }: Piece, number: number, o
 const lineOf = ({ text }: Piece, [first]: Piece['variables'][number]) => [...text].slice(0, first).filter(character => character === '\n').length
 
 // Show `pieces` in `el`, each below its place, with the number of each line in its file beside it, and with the two
-// elements that `inside` gives for each open variable: one at the end of its line and one below it. `several` tells whether the
+// elements that `inside` gives for each open variable or constant: one at the end of its line and one below it. `several` tells whether the
 // line has more variables.
 function show(el: HTMLElement, pieces: Piece[], open: (path: string) => boolean, inside: (path: string, several: boolean) => { line: HTMLElement; box: HTMLElement }) {
   el.replaceChildren(
@@ -164,15 +164,14 @@ export default renderer('code', (el, rt, view) => {
   const opened = new Map<string, { line: HTMLElement; box: HTMLElement; stops: (() => void)[] }>()
   let views: Record<string, unknown> = {}
   let pieces: Piece[] = []
-  // The constant whose control is open: its path, the constant as it was when the user opened it, the control, and where a refusal
-  // of the host shows.
-  let tuned: { path: string; constant: Constant; control: HTMLElement; box: HTMLElement } | undefined
+  // Each constant with an open control, by its path: the constant as it was when the user opened it.
+  const constants = new Map<string, Constant>()
   const place = (path: string) => {
     const [piece, constant] = path.slice(1).split('.').map(Number)
     const found = pieces[piece]?.constants[constant]
     return found && { piece: pieces[piece], constant: found, text: [...pieces[piece].text].slice(found.first - 1, found.last).join('') }
   }
-  // The lists of values, each read once.
+  // The lists of symbols, each read once.
   const lists = new Map<string, Promise<Choice[]>>()
   const choices = (name: string) => {
     if (!lists.has(name)) lists.set(name, rt.read(`${view.output}/choices/${name}`).then(reply => (reply.kind === 'table' ? reply.table.toArray().map(row => ({ text: String(row.text), sample: String(row.sample) })) : [])))
@@ -197,98 +196,43 @@ export default renderer('code', (el, rt, view) => {
       // The places in the text are other ones after a save, so the next write waits for the new code.
       const next = saves && text !== at.text && new Promise<void>(done => ((arrived = done), setTimeout(done, 5000)))
       const refused = await rt.write(`file/${piece.file}`, { first: piece.start + constant.first - 1, last: piece.start + constant.last - 1, old: at.text, new: text, trial: !saves })
-      const box = tuned?.path === path ? tuned.box : undefined
+      const box = opened.get(path)?.box
       box?.querySelector('.refused')?.remove()
-      if (refused) box?.append(element('span', 'refused', refused))
+      if (refused) box?.append(element('p', 'refused', refused))
       else if (next) await next
     }
     sending = false
   }
-  const marksOf = (path: string) => body.querySelectorAll<HTMLElement>(`.constant[data-path="${path}"]`)
-  // Show `sample` before the constant `mark`: a color as a small square, and a choice as in its list.
-  const showSample = (mark: HTMLElement, kind: string, sample: string) => {
-    if (mark.previousElementSibling?.matches('.sample')) mark.previousElementSibling.remove()
+  // Show `sample` after the text of the constant `mark`: a color as a small square, and a choice as in its list.
+  const showSample = (mark: HTMLElement, sample: string) => {
+    mark.querySelector('.sample')?.remove()
     if (!sample) return
-    const shown = kind === 'color' ? element('span', 'sample square') : sampleOf(sample)
-    if (kind === 'color') shown.style.background = sample
-    mark.before(shown)
+    const shown = mark.matches('.color') ? element('span', 'sample square') : sampleOf(sample)
+    if (mark.matches('.color')) shown.style.background = sample
+    mark.append(shown)
   }
-  // Show `text` as the constant in the code now, before the host has it.
-  const change = (path: string, text: string, saves: boolean, sample?: string) => {
-    const [first, ...others] = marksOf(path)
-    if (first) first.textContent = text
-    for (const other of others) other.textContent = ''
-    if (first && sample !== undefined) showSample(first, place(path)!.constant.kind, sample)
+  // Show `text` as the constant in the code now, before the host has it, with its sample if it has one.
+  const change = (path: string, text: string, saves: boolean, sample = '') => {
+    const [first, ...others] = body.querySelectorAll<HTMLElement>(`.constant[data-path="${path}"]`)
+    if (first) {
+      first.textContent = text
+      showSample(first, sample)
+    }
+    for (const other of others) other.replaceChildren()
     send(path, text, saves)
   }
-  // Put the open control where its constant is now: in the line, or below it. A control over the code is a popover, which the
-  // browser draws above every window, so the edge of this one does not cut it.
-  const attach = () => {
-    if (!tuned || !el.isConnected) return
-    const { path, constant, box } = tuned
-    const mark = marksOf(path)[0]
-    if (!mark) return
-    mark.classList.add('open')
-    if (inLine(constant)) {
-      mark.hidden = true
-      mark.after(box)
-      return
-    }
-    if (!box.isConnected) el.append(box)
-    if (!box.matches(':popover-open')) box.showPopover()
-    const { left, top, bottom } = mark.getBoundingClientRect()
-    const [width, height] = [box.offsetWidth, box.offsetHeight]
-    const below = bottom + 4 + height <= innerHeight || top < height + 4
-    Object.assign(box.style, { left: `${Math.max(4, Math.min(left, innerWidth - width - 4))}px`, top: `${below ? bottom + 4 : top - 4 - height}px` })
-  }
-  body.addEventListener('scroll', attach)
-  const close = () => {
-    if (!tuned) return
-    const { path, box } = tuned
-    // A field saves what the user typed when it loses the keyboard.
-    if (box.contains(document.activeElement)) (document.activeElement as HTMLElement).blur()
-    tuned = undefined
-    box.remove()
-    for (const mark of marksOf(path)) {
-      mark.classList.remove('open')
-      mark.hidden = false
-    }
-  }
-  const openControl = (path: string, byTouch: boolean) => {
+  const insideConstant = (path: string) => {
     const { constant, text } = place(path)!
-    const box = element(inLine(constant) ? 'span' : 'div', inLine(constant) ? 'in-line' : 'over')
-    if (!inLine(constant)) box.popover = 'manual'
-    const found = control(constant, text, { try: (text, sample) => change(path, text, false, sample), save: (text, sample) => change(path, text, true, sample) }, choices)
-    box.append(found)
-    tuned = { path, constant, control: found, box }
-    attach()
-    // The values of a choice and the names of the colors arrive later, and change the size of the control.
-    if (!inLine(constant)) choices(constant.kind === 'color' ? 'color' : constant.name).then(attach)
-    // On a phone the focus would open the keyboard over the slider.
-    const field = found.querySelector<HTMLInputElement>('.field')
-    if (field && inLine(constant) && !byTouch) {
-      field.focus({ preventScroll: true })
-      field.select()
-    }
-    // The host prepares the function for other values while the user reaches for the control.
-    send(path, text, false)
+    const box = element('div', 'inside')
+    box.append(control(constant, text, { try: (text, sample) => change(path, text, false, sample), save: (text, sample) => change(path, text, true, sample) }, choices))
+    const added = { line: element('span', ''), box, stops: [] }
+    opened.set(path, added)
+    return added
   }
-  // The constant whose control the press of this click closed, so that a click on an open constant closes it.
-  let closed = ''
-  el.addEventListener('pointerdown', event => {
-    if (tuned && !tuned.box.contains(event.target as Node)) {
-      closed = tuned.path
-      close()
-    } else closed = ''
-  })
-  el.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !tuned) return
-    event.stopPropagation()
-    close()
-  })
   const inside = (path: string, several: boolean) => {
     const before = opened.get(path)
     if (before) return before
+    if (path.startsWith('=')) return insideConstant(path)
     const line = element('span', 'line-value')
     const box = element('div', 'inside')
     box.hidden = line.hidden = true
@@ -321,9 +265,11 @@ export default renderer('code', (el, rt, view) => {
   }
   const draw = () => {
     // After another edit of the code, the constant at this place can be another one.
-    const now = tuned && place(tuned.path)?.constant
-    if (tuned && (now?.kind !== tuned.constant.kind || now.name !== tuned.constant.name)) close()
-    const open = (path: string) => path in views
+    for (const [path, { kind, name }] of constants) {
+      const now = place(path)?.constant
+      if (now?.kind !== kind || now.name !== name) constants.delete(path)
+    }
+    const open = (path: string) => path in views || constants.has(path)
     for (const [path, { stops }] of opened) {
       if (open(path)) continue
       for (const stop of stops) stop()
@@ -332,27 +278,30 @@ export default renderer('code', (el, rt, view) => {
     // The controls keep the keyboard, and the code its place, while their elements move.
     const [focused, top, left] = [document.activeElement as HTMLElement | null, body.scrollTop, body.scrollLeft]
     show(body, pieces, open, inside)
-    attach()
     body.scrollTo(left, top)
     if (focused && focused !== document.activeElement && body.contains(focused)) focused.focus({ preventScroll: true })
-    for (const mark of body.querySelectorAll<HTMLElement>('.constant:is(.color, .choice)')) {
-      const { constant, text } = place(mark.dataset.path!)!
-      // The value of a color is the color as `#dc143c`.
-      if (constant.kind === 'color') showSample(mark, 'color', constant.value)
-      else choices(constant.name).then(all => mark.textContent === text && showSample(mark, 'choice', all.find(choice => choice.text === text)?.sample ?? ''))
+    // A constant on several lines has a mark on each, and its sample after the last one.
+    const last = new Map([...body.querySelectorAll<HTMLElement>('.constant:is(.color, .choice)')].map(mark => [mark.dataset.path!, mark]))
+    for (const [path, mark] of last) {
+      const { constant, text } = place(path)!
+      // The value of a color is the color as `#dc143c`, and that of a choice the name of its list.
+      if (constant.kind === 'color') showSample(mark, constant.value)
+      else choices(constant.value).then(all => mark.textContent === text && showSample(mark, all.find(choice => choice.text === text)?.sample ?? ''))
     }
   }
   body.onclick = event => {
-    const target = event.target as HTMLElement
-    const mark = target.closest('.sample')?.nextElementSibling ?? target.closest('.variable, .constant')
-    const path = (mark as HTMLElement | null)?.dataset.path
+    const path = (event.target as HTMLElement).closest<HTMLElement>('.variable, .constant')?.dataset.path
     // The end of a drag that selects text is no click on the variable.
     if (!path || !getSelection()?.isCollapsed) return
     if (path.startsWith('=')) {
       const { constant, text } = place(path)!
       if (constant.kind === 'switch') return change(path, text === 'true' ? 'false' : 'true', true)
-      if (closed !== path) openControl(path, (event as PointerEvent).pointerType === 'touch')
-      return
+      if (!constants.delete(path)) {
+        constants.set(path, constant)
+        // The host prepares the function for other values while the user reaches for the control.
+        send(path, text, false)
+      }
+      return draw()
     }
     rt.write(at(view.addresses.views, path), path in views ? null : { type: 'DataBrowserCore.Workspace.SmartView', views: {} })
   }

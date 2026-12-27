@@ -178,18 +178,17 @@ function Base.which(value::Computation{<:GroupAnalysis})
     return length(found) == 1 ? only(found) : nothing
 end
 
-# The values that some attributes of Makie take, for the controls of a code view: each as it is written in the code, with a sample to
-# draw (see `choices` in DataBrowserCore).
-code_choices() = Dict{String,Any}(
+# The symbols of Makie that a code view gives a control: each as it is written in the code, with a sample to draw (see `choices` in
+# DataBrowserCore). A symbol in two lists, such as `:gold`, belongs to the first. The words for alignment are left out, since `:left` and
+# `:center` mean much else.
+code_choices() = Pair{String,Any}[
     "color" => () -> [(; text=symbol_code(name), sample="#" * lowercase(string(Makie.Colors.hex(Makie.Colors.RGB(rgb ./ 255...))))) for (name, rgb) in sort!(collect(Makie.Colors.color_names))],
+    ## The length of each dash and of each gap, in widths of the line.
+    "linestyle" => [(text=":solid", sample=""), (text=":dash", sample="3 3"), (text=":dot", sample="1 2"), (text=":dashdot", sample="3 3 1 3"), (text=":dashdotdot", sample="3 3 1 3 1 3")],
+    "marker" => [(; text=symbol_code(name), sample) for (name, sample) in MARKERS],
     "colormap" => () -> [(; text=symbol_code(name), sample=colormap_sample(Makie.to_colormap(name)))
                          for name in sort!(filter!(!is_shorter_colormap, Symbol.(collect(Makie.all_gradient_names))); by=name -> (!(name in COMMON_COLORMAPS), lowercase(String(name))))],
-    ## The length of each dash and of each gap, in widths of the line.
-    ("$(prefix)style" => [(text=":solid", sample=""), (text=":dash", sample="3 3"), (text=":dot", sample="1 2"), (text=":dashdot", sample="3 3 1 3"), (text=":dashdotdot", sample="3 3 1 3 1 3")]
-     for prefix in ("line", "grid"))...,
-    "marker" => [(; text=symbol_code(name), sample) for (name, sample) in MARKERS],
-    "halign" => PLACES.halign, "valign" => PLACES.valign, "align" => PLACES.halign, "titlealign" => PLACES.halign,
-)
+]
 symbol_code(name) = repr(Symbol(name))
 colormap_sample(colors) = join(("#" * lowercase(Makie.Colors.hex(Makie.Colors.RGB(color))) for color in colors[round.(Int, range(1, length(colors), min(12, length(colors))))]), ' ')
 # Makie lists some colormaps again with fewer colors, such as `:acton10` and `:Accent_3`. They are left out, as they would fill the list.
@@ -197,10 +196,9 @@ is_shorter_colormap(name) = (whole = match(r"^(.*?)_?\d+$", String(name)); whole
 const COMMON_COLORMAPS = (:viridis, :magma, :inferno, :plasma, :cividis, :turbo, :batlow, :balance, :grays)
 const MARKERS = [:circle => "●", :rect => "■", :diamond => "◆", :utriangle => "▲", :dtriangle => "▼", :ltriangle => "◀", :rtriangle => "▶", :cross => "✚", :xcross => "✖",
     :pentagon => "⬟", :hexagon => "⬢", :star4 => "✦", :star5 => "★", :star6 => "✶", :star8 => "✸", :vline => "|", :hline => "―"]
-const PLACES = (halign=[(; text=":$place", sample="") for place in (:left, :center, :right)], valign=[(; text=":$place", sample="") for place in (:top, :center, :bottom)])
 
 function __init__()
-    @lock Workspace.CHOICES merge!(Workspace.CHOICES[], code_choices())
+    @lock Workspace.CHOICES append!(Workspace.CHOICES[], code_choices())
     return nothing
 end
 
