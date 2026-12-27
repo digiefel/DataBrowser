@@ -34,7 +34,6 @@ Grafico.add_line
 Grafico.remove_line
 Grafico.move_line
 Grafico.set_mapping
-Grafico.set_analysis
 Grafico.set_scale
 Grafico.set_axes
 Grafico.set_theme

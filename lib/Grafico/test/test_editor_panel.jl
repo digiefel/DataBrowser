@@ -51,6 +51,11 @@ function click(user, block; below = nothing)
     (x, y), (width, height) = minimum(window_box(block)), widths(window_box(block))
     return click_at(user, (x + min(20, width / 2), below === nothing ? y + height / 2 : y - below))
 end
+"Open the list of a control, and choose its `i`th option."
+function choose(user, dropdown, i)
+    click(user, dropdown)
+    click(user, dropdown; below = 5 + 23 * (i - 0.5))
+end
 function type_code(user, field, text)
     click(user, field)
     field.text[] = text
@@ -65,12 +70,54 @@ field(blocks) = only(b for b in blocks if b isa EditorPanel.Field)
     source = Grafico.graphic(user.figure)
     @test any(b -> b isa Makie.Label && b.text[] == "y", controls(user))
     new = first(row for row in rows(user) if row.line isa EditorPanel.NewMapping)
-    click(user, only(b for b in new.blocks if b isa Plate && b.label[] == "+"))
+    @test new.line.role == "x"
+    choose(user, only(b for b in new.blocks if b isa EditorPanel.Dropdown), 1)
     new_state(user)
     @test occursin("x = :a", repr(source[]))
     axis = only(b for b in user.figure.content if b isa Makie.Axis)
     line = only(p for p in Makie.collect_atomic_plots(axis.scene) if p isa Lines)
     @test line[1][] == Point2f.(1:5, 5:-1:1)
+end
+
+@testset "The panel maps a column to the role that the user chooses" begin
+    user = PanelUser(Figure(@plot data((; a = 1:5, b = 5:-1:1)) * mapping(:a, :b) * visual(Scatter)))
+    new = last([row for row in rows(user) if row.line isa EditorPanel.NewMapping])
+    roles, columns = filter(b -> b isa EditorPanel.Dropdown, new.blocks)
+    choose(user, roles, findfirst(==("color"), roles.options[]))
+    choose(user, columns, 1)
+    new_state(user)
+    @test occursin("color = :a", repr(Grafico.graphic(user.figure)[]))
+end
+
+@testset "The panel asks for the arguments that the plot type needs, and no others" begin
+    table = (; a = 1:5, b = 5:-1:1)
+    asked(plot) = [(line.layer === nothing ? "header" : "layer", line.role) for line in lines(PanelUser(Figure(plot)))
+        if line isa EditorPanel.NewMapping && line.role !== nothing]
+    @test asked(@plot(data(table) * mapping())) == [("header", "x"), ("header", "y")]
+    @test isempty(asked(@plot data(table) * mapping(:a, :b) begin visual(Scatter) end))
+    @test isempty(asked(@plot data(table) * mapping(:a) begin visual(Hist) end))
+    ## A line that needs more than the others asks for it in its own card, here the open card of the heatmap.
+    @test asked(@plot data(table) * mapping(x = :a, y = :b) begin
+        visual(Heatmap)
+        visual(Scatter)
+    end) == [("layer", "values")]
+end
+
+@testset "A list with more options than fit in the window scrolls to its last one" begin
+    user = PanelUser(Figure(@plot data((; a = 1:5, b = 5:-1:1)) * mapping(:a, :b) * visual(Scatter)))
+    resize!(user.panel.figure, 300, 237)
+    new = first(row for row in rows(user) if row.line isa EditorPanel.NewMapping)
+    roles = first(b for b in new.blocks if b isa EditorPanel.Dropdown)
+    click(user, roles)
+    ## Five options fit below the control. A drag up scrolls the list to its end.
+    fifth = minimum(window_box(roles)) + Vec2f(20, -5 - 4.5 * 23)
+    events(user).mouseposition[] = Tuple(Float64.(fifth))
+    button(user, Mouse.press)
+    events(user).mouseposition[] = Tuple(Float64.(fifth + Vec2f(0, 300)))
+    button(user, Mouse.release)
+    @test roles.is_open[]
+    click_at(user, fifth)
+    @test roles.label[] == "group"
 end
 
 @testset "The panel edits the layers of a Grafico plot and shows its changes" begin

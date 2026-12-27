@@ -10,7 +10,6 @@ const PLOTTYPES = ["Scatter", "Lines", "BarPlot", "LineSegments", "Heatmap", "Su
     "MeshScatter", "Hist", "Density", "Violin", "BoxPlot", "Band", "Stairs", "Stem", "Errorbars", "Rangebars",
     ## `Text` alone means Base's `Text` wherever Makie is loaded, so the code needs the module.
     "Contour", "Makie.Text"]
-const ANALYSES = ["none", "smooth()", "linear()", "density()", "histogram()", "frequency()", "expectation()"]
 const NAMED_ROLES = ["y2", "color", "marker", "markersize", "linestyle", "linewidth", "row", "col", "wrap", "group"]
 
 cards(panel, ::LayersTab) = panel.state["has_grafico"] ? layer_cards(panel) : plot_cards(panel)
@@ -27,7 +26,10 @@ end
 
 ## The layers of a Grafico plot.
 
-"The row that maps another column: to `role`, or to a role of `roles` that the user chooses."
+"""
+The row for a mapping that the layer doesn't have yet: of the argument `role` that its plot type needs, or of
+a role that the user chooses among `roles`. Once the user has chosen its column, the layer has the mapping.
+"""
 struct NewMapping
     layer::Union{Nothing, UInt32}
     role::Union{Nothing, String}
@@ -36,7 +38,7 @@ struct NewMapping
 end
 same_blocks(a::NewMapping, b::NewMapping) =
     (a.role === nothing, isempty(a.columns.options)) == (b.role === nothing, isempty(b.columns.options))
-subject(line::NewMapping) = (line.layer, line.role === nothing)
+subject(line::NewMapping) = (line.layer, line.role)
 
 "The row that adds a setting to the visual of a layer."
 struct NewVisual
@@ -49,7 +51,8 @@ function layer_cards(panel)
     (; state) = panel
     columns = Choice([":" * column["name"] for column in state["columns"]], [join(column["samples"], ", ") for column in state["columns"]])
     header = Any[heading(panel, :header, "Header Mappings", INDIGO)]
-    header[1].open && append!(header, mapping_lines(panel, nothing, state["header_mapping"], columns))
+    header[1].open && append!(header, mapping_lines(panel, nothing, state["header_mapping"],
+        state["header_arguments"], state["header_missing_arguments"], columns))
     layers = heading(panel, :layers, "Layers", TEAL)
     shown = [CardLines(:header, header)]
     layers.open || return [shown; CardLines(:layers, [layers])]
@@ -70,9 +73,8 @@ function layer_lines(panel, layer, columns, removable)
     lines = Any[ItemTitle(LayerItem(id), text, layer["visible"], open, drawn, drawn && removable, drawn)]
     open || return lines
     drawn && push!(lines, property_line(panel, PlotType(id), Choice(PLOTTYPES), plottype))
-    push!(lines, property_line(panel, Analysis(id), Choice(ANALYSES), something(layer["analysis_expr"], "none")))
     push!(lines, Rule("mapping"))
-    append!(lines, mapping_lines(panel, id, layer["mapping"], columns))
+    append!(lines, mapping_lines(panel, id, layer["mapping"], layer["arguments"], layer["missing_arguments"], columns))
     drawn || return lines
     push!(lines, Rule("visual"))
     append!(lines, [property_line(panel, Visual(id, key), attribute_control(key), entry["expr"]) for (key, entry) in layer["visual_kwargs"]])
@@ -80,65 +82,64 @@ function layer_lines(panel, layer, columns, removable)
     return lines
 end
 
-function mapping_lines(panel, layer, entries, columns)
+# The arguments of the plot type come first, such as x and y: those that have a column, and those that
+# still need one. The last row adds any other role.
+function mapping_lines(panel, layer, entries, arguments, missing_arguments, columns)
     lines = Any[]
     roles = [entry["role"] for entry in entries]
     line(entry) = property_line(panel, Mapped(layer, entry["role"], entry["label"], entry["transform_expr"]),
         isempty(columns.options) ? CodeField() : columns, entry["value_expr"])
-    for role in POSITIONAL_ROLES, entry in entries
-        entry["role"] == role && push!(lines, line(entry))
+    for argument in arguments
+        append!(lines, [line(entry) for entry in entries if entry["role"] == argument])
+        argument in missing_arguments && push!(lines, NewMapping(layer, argument, String[], columns))
     end
-    ## The first position without a column. The only argument of `mapping(:V)` is y, so that is x.
-    next = findfirst(!in(roles), POSITIONAL_ROLES)
-    next === nothing || push!(lines, NewMapping(layer, POSITIONAL_ROLES[next], String[], columns))
-    append!(lines, [line(entry) for entry in entries if !(entry["role"] in POSITIONAL_ROLES)])
-    push!(lines, NewMapping(layer, nothing, setdiff(NAMED_ROLES, roles), columns))
+    append!(lines, [line(entry) for entry in entries if !(entry["role"] in arguments)])
+    push!(lines, NewMapping(layer, nothing, setdiff([arguments; NAMED_ROLES], roles, missing_arguments), columns))
     return lines
 end
 
 function draw!(place::LinePlace, line::NewMapping)
     (; panel, grid) = place
     align_columns!(grid)
-    role, column = Ref(line.role), Ref("")
-    show_roles! = if line.role === nothing
-        roles = dropdown!(place, 1, Choice(line.roles), "role"; labelcolor = HINT_TEXT) do picked
-            role[] = picked
-            roles.label[] = picked
-            roles.labelcolor[] = VALUE_TEXT
-        end
-        function (line)
-            show_options!(roles, Choice(line.roles))
-            set!(roles.label, "role")
-            set!(roles.labelcolor, HINT_TEXT)
-        end
-    else
-        label = name!(place, line.role)
-        line -> set!(label.text, line.role)
-    end
-    show_columns! = if isempty(line.columns.options)
-        field, show_code! = field!(identity, place, 2:3, ""; hint = ":column")
-        on(text -> column[] = strip(text), field.blockscene, field.text)
-        _ -> show_code!("")
-    else
-        column[] = first(line.columns.options)
-        columns = dropdown!(place, 2:3, line.columns, column[]) do picked
-            column[] = picked
-            columns.label[] = picked
-        end
-        function (line)
-            column[] = first(line.columns.options)
-            show_options!(columns, line.columns)
-            set!(columns.label, column[])
-        end
-    end
-    on_click(plus!(place, 4)) do
+    role, column = Ref{Union{Nothing, String}}(line.role), Ref("")
+    function add_mapping()
         (role[] === nothing || isempty(column[])) && return
         send!(panel, change(Mapped(place.row.line.layer, role[], nothing, nothing), column[]))
     end
+    ## A list shows `hint` in a dim color until the user chooses an option.
+    function chooser!(chosen, columns, options, hint)
+        list = dropdown!(place, columns, options, hint; labelcolor = HINT_TEXT) do picked
+            chosen[] = picked
+            list.label[] = picked
+            list.labelcolor[] = VALUE_TEXT
+            add_mapping()
+        end
+        return function (options)
+            show_options!(list, options)
+            set!(list.label, hint)
+            set!(list.labelcolor, HINT_TEXT)
+        end
+    end
+    show_role! = if line.role === nothing
+        show_roles! = chooser!(role, 1, Choice(line.roles), "role")
+        line -> show_roles!(Choice(line.roles))
+    else
+        label = name!(place, line.role)
+        line -> set!(label.text, fit_name(line.role))
+    end
+    show_columns! = if isempty(line.columns.options)
+        _, show_code! = field!(place, 2:4, ""; hint = ":column") do code
+            column[] = code
+            add_mapping()
+        end
+        _ -> show_code!("")
+    else
+        chooser!(column, 2:4, line.columns, "choose a column")
+    end
     return function (line)
-        role[] = line.role
-        show_roles!(line)
-        show_columns!(line)
+        role[], column[] = line.role, ""
+        show_role!(line)
+        show_columns!(line.columns)
     end
 end
 

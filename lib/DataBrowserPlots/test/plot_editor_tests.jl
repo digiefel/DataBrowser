@@ -73,7 +73,7 @@ function plot_of_closed_workspace(folder::AbstractString)::Grafico.Graphic
     return plot
 end
 
-export @plot, DataBrowserCore, EditorTestProject, EditorTestSource, EditorTestSweep, Grafico, Graphic, Lines, MOVE, OUTPUT, SCROLL, Selection, close_workspace!, confirm, data, editor_command, height, id, items, mapping, open_workspace, page_input, plot_of_closed_workspace, subscribe, text, views, visual, visualize!, wait_workspace_idle!, width
+export @plot, DataBrowserCore, EditorTestProject, EditorTestSource, EditorTestSweep, Grafico, Graphic, Lines, MOVE, OUTPUT, SCROLL, Scatter, Selection, close_workspace!, confirm, data, editor_command, height, id, items, mapping, open_workspace, page_input, plot_of_closed_workspace, subscribe, text, views, visual, visualize!, wait_workspace_idle!, width
 
 end
 
@@ -257,6 +257,32 @@ end
         @lock WgpuMakie.FIGURE_LOCK reset_limits!(axis("phone"))
         wait_for(() -> limits("computer") ≈ automatic)
         @test read(computer, OUTPUT).start == start
+    finally
+        close(windows)
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "an edit that adds a colorbar beside the axis draws, and later zooms are saved" setup=[PlotEditorTests] begin
+    using WgpuMakie
+    using Makie: Axis, Colorbar, Rect2d
+    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir(), false))
+    windows = DataBrowserPlots.plot_windows(workspace)
+    window = DataBrowserPlots.client_window(windows, "w")
+    try
+        plot = @plot mapping([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) begin visual(Scatter) end
+        visualize!(workspace, GraficoView(; plot); id="plot")
+        DataBrowserCore.subscribe(_ -> nothing, window, OUTPUT; width=400, height=300)
+        @test timedwait(() -> read(window, OUTPUT).state == "drawn", 60) === :ok
+        editor_command(windows, Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "color", "value_expr" => "[1.0, 2.0, 3.0]"))
+        @test editor_command(windows, Dict("cmd" => "read_state"))["error"] === nothing
+        content = windows.windows["w"].figure.screen.figure.content
+        @test any(block -> block isa Colorbar, content)
+        limits() = DataBrowserCore.Workspace.current_view(workspace, "plot").limits
+        @test isempty(limits())
+        axis = only(block for block in content if block isa Axis)
+        @lock WgpuMakie.FIGURE_LOCK axis.targetlimits[] = Rect2d(1, 2, 1, 3)
+        @test only(values(limits())) == [1, 2, 2, 5]
     finally
         close(windows)
         close_workspace!(workspace)

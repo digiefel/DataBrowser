@@ -386,6 +386,9 @@ end
     overridden = log_plot * Axes(y = (; scale = identity))
     @test results(overridden).g.y[1] ≈ 505.0
 
+    ## Makie can draw an axis only with a function whose inverse it knows.
+    @test_throws ArgumentError Figure(data((x = [1, 2], y = [1, 2])) * mapping(:x, :y) * visual(Scatter) * Axes(y = (; scale = y -> y^3)))
+
     ## Layout handles facet wrap options cleanly.
     faceted = data(rows) * mapping(:month, :temp; wrap = :city) * visual(Lines) * Layout(cols = 3)
     @test length(axes_of(Figure(faceted))) == 3
