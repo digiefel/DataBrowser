@@ -182,10 +182,10 @@ end
 function reached(walk::Walk, x::ItemShown)
     found = loaded(walk.workspace, walk.base, x.id)
     found === nothing && return nothing
-    (item, at, load) = something(found)
+    (item, at) = something(found)
     value = item isa Failure ? item : Base.invokelatest(data, item)
     view = Base.invokelatest(routed, x.view, value)
-    push!(walk.pinned, (x.id, at, load, repr(view)))
+    push!(walk.pinned, (x.id, at, repr(view)))
     return Some(shown(value, view, x.view))
 end
 # The value that the input of `x` follows, as its data view shows it. A read of it computes the value,

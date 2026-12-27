@@ -261,7 +261,7 @@ function Catalog()
         code=IdDict{Type,Code}(),
         signatures=Dict{Tuple{UInt8,Int32,Int32},Type}(),
         codes=Dict{Tuple{UInt8,Int32,Int32},Code}(),
-        queue=PriorityQueue(IMMEDIATE),
+        queue=PriorityQueue(INTERACTIVE),
         marks=ComputationKey[],
         settles=Tuple{ComputationKey,Bool}[],
         lost=Dict{ComputationKey,String}(),

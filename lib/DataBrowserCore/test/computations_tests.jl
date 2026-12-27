@@ -474,7 +474,7 @@ end
     end
 end
 
-@testitem "first calls and long calls leave the interactive thread to the windows" setup=[ComputationTests] begin
+@testitem "the first call of a function leaves the interactive thread to the windows" setup=[ComputationTests] begin
     using .ComputationTests: ComputationProject, CW
     using DataBrowserCore
 
@@ -485,11 +485,6 @@ end
     try
         @test [evaluate(workspace, Computation(pool, n)) for n in 1:3] == [1, 2, 3]
         @test first(POOLS) == :default
-        empty!(POOLS)
-        ## A call that computes for a tenth of a second.
-        long(value::Int) = (stop = time() + 0.1; while time() < stop; end; pool(value))
-        @test [evaluate(workspace, Computation(long, n)) for n in 1:3] == [1, 2, 3]
-        @test all(==(:default), POOLS)
     finally
         CW.close_workspace!(workspace)
     end

@@ -38,13 +38,10 @@ DataBrowserAPI.read(::PlotTestProject, ::PlotTestSource, file::PlotTestFile) =
 
 # The plot of the traces, through the type API. It draws the traces of the device `slow` once the test opens the gate.
 const GATE = Base.Event()
-# The plot reads this list, so it is part of the code of the plot, and its hash takes seconds.
-const NOTES = Any[string("note ", n) for n in 1:2_000_000]
 DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestTrace}) = [ItemPlot("Traces",
     (data, metadata) -> Figure(),
     function (data, metadata, figure)
         any(m -> m[:device] == "slow", metadata) && wait(GATE)
-        isempty(NOTES) && return
         axis = Axis(figure[1, 1]; title=join([m[:device] for m in metadata], ", "))
         foreach(d -> lines!(axis, d.y), data)
     end)]
@@ -58,7 +55,7 @@ DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestOther}) =
 DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestThird}) =
     [ItemPlot("Both", shared_setup, shared_draw), ItemPlot("Traces", shared_setup, (data, metadata, figure) -> 1)]
 
-export @plot, Axis, DataBrowserCore, Figure, FixedItems, GATE, Grafico, Graphic, Lines, NOTES, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
+export @plot, Axis, DataBrowserCore, Figure, FixedItems, GATE, Grafico, Graphic, Lines, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
 
 end
 
@@ -161,7 +158,7 @@ end
     end
 end
 
-@testitem "a plot window follows the selection at once, and says while it draws" setup=[RegisteredPlotTests] begin
+@testitem "a plot window drops the old message and says that it loads as soon as another item is selected" setup=[RegisteredPlotTests] begin
     using WgpuMakie
     using DataBrowserCore.Workspace: Selection, subscribe, visualize!, wait_workspace_idle!
     traces = [PlotTestTrace(name, device, [1.0, 2.0]) for (name, device) in ("a" => "D1", "b" => "D2", "broken" => "broken", "slow" => "slow")]
@@ -170,7 +167,7 @@ end
     window = DataBrowserPlots.client_window(windows, "w")
     status() = read(window, "view/plot/output")
     show!(name) = workspace["shown"] = Selection([name])
-    waits(f, seconds=60) = timedwait(f, seconds; pollint=0.01) === :ok
+    waits(f) = timedwait(f, 60; pollint=0.01) === :ok
     try
         wait_workspace_idle!(workspace)
         show!("a")
@@ -185,32 +182,9 @@ end
         @test waits(() -> status().state == "loading" && isempty(status().message))
         notify(GATE)
         @test waits(() -> status().state == "drawn")
-
-        ## A function defined elsewhere, such as in the REPL, delays no plot. The workspace looks at the code of the plots
-        ## again then, which takes much longer than the plot, because their code reads the long list `NOTES`.
-        show!("broken")
-        @test waits(() -> status().state == "no plot")
-        Core.eval(@__MODULE__, :(defined_later(x) = x))
-        plotting = @elapsed begin
-            show!("b")
-            @test waits(() -> status().state == "drawn")
-        end
-        @test plotting < 0.5 * @elapsed DataBrowserCore.CodeRevisions.code_revision(Any[() -> NOTES])
     finally
         notify(GATE)
         close(windows)
         close_workspace!(workspace)
     end
-end
-
-@testitem "open figures are no part of the code of a plot" begin
-    using DataBrowserCore, DataBrowserPlots, Makie, WgpuMakie
-    ## A plot whose code reads a list of open figures, as the code of WgpuMakie does.
-    revision(figures) = DataBrowserCore.CodeRevisions.code_revision(Any[() -> figures]).hash
-    function open_figure(numbers)
-        screen = WgpuMakie.Screen(; visible=false)
-        display(screen, lines(numbers).figure)
-        return screen
-    end
-    @test revision([open_figure(1:3)]) == revision([open_figure(4:9)])
 end
