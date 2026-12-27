@@ -144,6 +144,11 @@ end
             found.working || put!(kinds, found.kind)
         end
         @test take!(kinds) == :structure
+        # The subscriber wakes twice when the data came just before its first read.
+        W.wait_workspace_idle!(workspace; timeout=30)
+        while isready(kinds)
+            @test take!(kinds) == :structure
+        end
         @test timedwait(() -> !read(workspace, "view/late/output/note").working, 30) === :ok
         sleep(0.5)
         @test !isready(kinds)
