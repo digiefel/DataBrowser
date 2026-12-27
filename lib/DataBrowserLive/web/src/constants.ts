@@ -1,5 +1,5 @@
-// How a control writes a value into the code: in the form that the code has. `1.5e-9` stays in this notation, and `RGBf(1, 0, 0)`
-// stays a call. The controls are in controls.ts.
+// How a widget writes a value into the code: in the form that the code has. `1.5e-9` stays in this notation, and `RGBf(1, 0, 0)`
+// stays a call. The widgets are in widgets.ts.
 
 // How a number is written: the digits after the point, what follows them, such as `e-9` or `f0`, and whether `_` separates thousands.
 type Written = { digits: number; power: string; whole: boolean; grouped: boolean }

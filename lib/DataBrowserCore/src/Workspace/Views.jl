@@ -882,7 +882,7 @@ function request end
 mutable struct Told
     const followed::Dict{ViewInput,@NamedTuple{from::Any, ids::Set{String}}}
     ## What the code of each view was found from, by the id of the view: see `raise_code!`.
-    const codes::Dict{String,Tuple{Int,UInt,Int}}
+    const codes::Dict{String,Tuple{Int,UInt,Int,UInt}}
     tagged::Any
 end
 Told() = Told(Dict{ViewInput,@NamedTuple{from::Any, ids::Set{String}}}(), Dict{String,Tuple{Int,UInt,Int}}(), nothing)

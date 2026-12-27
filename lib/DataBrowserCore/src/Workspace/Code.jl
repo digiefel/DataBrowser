@@ -77,7 +77,7 @@ DataBrowserAPI.label(view::CodeView) = code_label(view.code)
 code_label(_) = "Code"
 code_label(input::FollowedValue) = file_address(input.address) === nothing ? "Code" : basename(input.address)
 function DataBrowserAPI.output(workspace::Workspace, view::CodeView)
-    pieces = [(; piece..., colors=code_colors(piece.file, piece.text), constants=is_editable(workspace, piece) ? code_constants(piece.text) : Constant[])
+    pieces = [(; piece..., colors=code_colors(piece.file, piece.text), constants=piece_constants(workspace, piece))
               for piece in code_pieces(workspace, view.code)]
     x = READ_VIEW[]
     return CodeOutput(pieces, Variables(() -> run_code(workspace, x, view)), ShownVariables(x, view.views), Choices())
@@ -85,8 +85,11 @@ end
 
 const CodePiece = @NamedTuple{file::String, line::Int, start::Int, text::String, variables::Vector{Tuple{Int,Int,String}}}
 CodePiece(file, line, text) = CodePiece((file, line, 1, text, []))
-# Whether a client can change the code of `piece`: only a Julia file of the project, and not one of a package elsewhere.
-is_editable(workspace::Workspace, piece) = endswith(piece.file, ".jl") && (path = file_path(workspace, "file/" * piece.file); path !== nothing && isfile(path))
+# The constants of `piece` that a client can change: only in a Julia file of the project, and not in one of a package elsewhere.
+function piece_constants(workspace::Workspace, piece)::Vector{Constant}
+    path = endswith(piece.file, ".jl") ? file_path(workspace, "file/" * piece.file) : nothing
+    path === nothing || !isfile(path) ? Constant[] : code_constants(piece.text, module_of(path, piece.line, piece.text))
+end
 code_pieces(::Workspace, ::Nothing) = CodePiece[]
 code_pieces(workspace::Workspace, input::FollowedAddress) =
     code_pieces(workspace, @lock workspace.views.lock taken_input(workspace.views, input.address))
@@ -241,13 +244,18 @@ function raise_code!(views::Views, told::Told, inputs)::Bool
     ## The task that loads the files wakes `tell!` again at the end.
     LOADING[] && return false
     followed = false
-    for x in keys(views.views)
+    for (x, view) in views.views
         address = string(ViewAddress(x, :code))
-        stamp = (get(views.revisions, string(ViewAddress(x, :output)), 0), code_age(), FILE_LOADS[])
+        stamp = (get(views.revisions, string(ViewAddress(x, :output)), 0), code_age(), FILE_LOADS[], Base.get_world_counter())
         before = get(told.codes, x, nothing)
         told.codes[x] = stamp
         (before === nothing || before == stamp) && continue
         raise!(views, address)
+        ## The new method can be one of `widget`, which gives the constants in a code view another widget.
+        if view isa CodeView && last(before) != last(stamp)
+            raise!(views, string(ViewAddress(x, :output)))
+            followed = true
+        end
         followed |= any(((_, input, _),) -> value_base(input) == address, inputs.declared)
     end
     filter!(found -> haskey(views.views, found.first), told.codes)
@@ -480,9 +488,9 @@ kindof(::Variables) = :structure
 part(x::Variables, ::Val{:structure}; asked...) = part(Tuple(x.values()), Val(:structure); asked...)
 Base.show(io::IO, x::Variables) = print(io, "the values of the variables, such as `variables[1][\"<name>\"]`")
 
-# The lists of symbols that a constant can be, as at `view/<view id>/output/choices/linestyle` (see [`choices`](@ref)).
+# The lists of symbols, as at `view/<view id>/output/choices/linestyle` (see [`DataBrowserAPI.choices`](@ref)).
 struct Choices end
-field(::Choices, name::AbstractString) = choices(name)
+field(::Choices, name::AbstractString) = [(; text=repr(symbol), sample) for (symbol, sample) in Base.invokelatest(DataBrowserAPI.choices, Val(Symbol(name)))]
 
 """
     CodeOutput(pieces, variables, shown, choices)

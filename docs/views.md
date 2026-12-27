@@ -195,11 +195,11 @@ The number is that of the function: the code of a plot has two, `setup` and `dra
 
 ### Change a value in the code
 
-A *constant* is a value that is written out in the code, such as `9` or `:crimson`. In DataBrowserLive, a constant that
-has a control stands on a gray background. A click opens the control below the line. While the user moves it, the plot follows,
+A *constant* is a value that is written out in the code, such as `9` or `:crimson`. In DataBrowserLive, a click on a constant with a gray
+background opens its *widget*, a control below the line, such as a slider. While the user moves the slider, the plot follows,
 and once the user lets go, the new value is in the file.
 
-| Written in the code | Control |
+| Written in the code | Widget |
 | --- | --- |
 | `width = 9`, `1.5e-9` | a slider, and a field with buttons for one step |
 | `0.5 .. 3` | a slider and a field for each end |
@@ -209,40 +209,76 @@ and once the user lets go, the new value is in the file.
 | `:dash`, `:star5`, `:viridis` | the line styles, markers or colormaps of Makie, each with a sample |
 | `"a text"`, `:other_symbol`, `x[1]`, `0x1f` | none |
 
-**A constant can contain others.** Then the outermost one gets the control, and its parts get none:
+**A constant can contain others.** Then the outermost one has the widget, and its parts have none:
 
 ```julia
 start = DateTime(2026, 12, 20)       # one date, with a calendar
 start = DateTime(year, 12, 20)       # two numbers, 12 and 20: the date is known only when the code runs
 color = (:gray, 0.5)                 # one color with its opacity
 color = (:gray, alpha)               # one color, :gray
-limits = (0, 8)                      # two numbers, since a tuple is no constant of its own
+limits = (0, 8)                      # two numbers, since this tuple has no widget of its own
 ```
 
-**Symbols of a package or a project.** A symbol gets a control when it is in one of the lists in `CHOICES`, where DataBrowserPlots
-puts those of Makie. This example adds a list for the waveforms of a signal generator. After that, a click on `:sine` in the code shows the three
-of them:
+**A widget for a type of your own.** Take a project with pulses, written as `Pulse(2, 0.8)` in its code. The widget has two parts. In Julia, a
+method of `DataBrowserAPI.widget` says that this code has a widget with the name `pulse`. In JavaScript, a mod of the project draws it:
+
+```text
+ code        pulse = Pulse(2, 0.8)
+                        │
+ Julia       DataBrowserAPI.widget(Pulse, 2, 0.8)  ──▶  :pulse
+                                                          │
+ mod         mods/pulse.js                         ◀──────┘     a drawing of the pulse, whose corner the user drags
+                        │
+ code        pulse = Pulse(3.1, 1.2)
+```
 
 ```julia
-import DataBrowserCore: Workspace
-
-waveforms = [
-    (text=":sine", sample="∿"),          # `text` is what the code says
-    (text=":square", sample="⊓"),        # `sample` is what the list shows beside it
-    (text=":triangle", sample="△"),
-]
-@lock Workspace.CHOICES push!(Workspace.CHOICES[], "waveform" => waveforms)
+struct Pulse
+    width::Float64
+    height::Float64
+end
+DataBrowserAPI.widget(::Type{Pulse}, width::Real, height::Real) = :pulse
 ```
 
-A script does this once, and a package in its `__init__`. A sample is one of three things: a character, as here; the lengths of the dashes and gaps of a line, such as `"3 3"`; or colors, such as
-`"#440154 #21918c #fde725"`. The match goes by the symbol alone, so `:sine` gets the list wherever it stands in the code. If two lists have a symbol, the
-first one counts.
+```js
+// mods/pulse.js
+export default {
+  widget: 'pulse',
+  render(el, constant) {
+    const [width, height] = constant.parts      // the 2 and the 0.8, each a constant with a slider of its own
+    for (const part of [width, height]) part.render(el.appendChild(document.createElement('div')))
+  },
+}
+```
 
-**Another type.** A type that is written in a way of its own, such as the interval `0.5 .. 3`, needs two functions in DataBrowser: one in Julia that
-recognizes it in the code, and one in TypeScript that draws its control. For an interval these are `is_interval` in
-[`Constants.jl`](code/lib/DataBrowserCore/src/Workspace/Constants.md) and `intervalParts` in `controls.ts` of DataBrowserLive.
+This widget shows two sliders. The example `examples/widgets` of the repository adds the drawing, and the
+[README of DataBrowserLive](https://github.com/digiefel/DataBrowser/blob/main/lib/DataBrowserLive/README.md#widgets) lists what a mod can do with a `constant`. Without the mod, the two numbers have a slider each.
 
-**From Julia.** A script or an agent changes a part of a file with the same call as the controls:
+A method of `widget` gets the function that the code calls, and then the arguments, for every way to write a value:
+
+```julia
+DataBrowserAPI.widget(::typeof(..), low::Real, high::Real) = :interval                       # 0.5 .. 3
+DataBrowserAPI.widget(::typeof(tuple), low::Real, high::Real) = :interval                    # (0.5, 3)
+DataBrowserAPI.widget(::typeof(Base.vect), pulses::Pulse...) = :train                        # [Pulse(2, 0.8), Pulse(1, 0.4)]
+DataBrowserAPI.widget(::Type{Pulse}; width::Real, height::Real) = :pulse                     # Pulse(; width=2, height=0.8)
+DataBrowserAPI.widget(::Type{Pulse}, width::Real, height::Real) = :pulse => (; unit="ms")    # `constant.value.unit` in the mod
+```
+
+**A list of symbols.** A method of `DataBrowserAPI.choices` gives the symbols that can stand in place of each other. After this one, a click on
+`:sine` in the code shows all three:
+
+```julia
+DataBrowserAPI.choices(::Val{:waveform}) = [:sine => "∿", :square => "⊓", :triangle => "△"]
+```
+
+The text after each symbol is a sample that the list shows beside it. It is one of three things: a character, as here; the lengths of the dashes and
+gaps of a line, such as `"3 3"`; or colors, such as `"#440154 #21918c #fde725"`. The match goes by the symbol alone, so `:sine` has the
+list wherever it stands in the code.
+
+`methods(DataBrowserAPI.widget)` and `methods(DataBrowserAPI.choices)` show all widgets and lists in the REPL. Those of DataBrowser are methods
+of the same two functions: numbers, switches and dates in DataBrowserAPI, and colors, intervals and Makie's symbols in DataBrowserPlots.
+
+**From Julia.** A script or an agent changes a part of a file with the same call as the widgets:
 
 ```julia
 code = read(workspace, "file/<path>").text

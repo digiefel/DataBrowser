@@ -774,8 +774,8 @@ button.choose::after {
   vertical-align: middle;
 }
 
-/* The control of a constant below its line. */
-.code .inside:has(> .control) {
+/* The widget of a constant below its line. */
+.code .inside:has(> .with-back) {
   width: max-content;
   max-width: calc(100cqw - 72px);
 }
@@ -799,14 +799,14 @@ button.choose::after {
   image-rendering: pixelated;
 }
 
-.control {
+.widget {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 8px;
 }
 
-.control .field {
+.widget .field {
   box-sizing: border-box;
   width: 84px;
   padding: 3px 6px;
@@ -817,34 +817,54 @@ button.choose::after {
   background: var(--background);
 }
 
-.control .field:focus {
+.widget .field:focus {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
 }
 
-.control .field.failed {
+.widget .field.failed {
   border-color: var(--error);
 }
 
-/* The control of a number is one low row, since it is the one that opens most. An interval has two of them. */
-.control:is(.number, .interval) {
+/* The widget of a number is one low row, since it is the one that opens most. An interval has two of them, also in the row. */
+.widget.number {
   gap: 8px;
   padding: 4px 8px;
 }
 
-.control .slider {
+.widget.interval {
+  gap: 8px;
+  padding: 0;
+}
+
+/* The widgets of the parts of a constant take the space of the widget around them. */
+.widget .widget {
+  padding: 0;
+}
+
+.widget.interval > .widget {
+  padding: 4px 0 4px 8px;
+}
+
+.widget .slider {
   width: min(180px, 30cqw);
   margin: 0;
   accent-color: var(--accent);
 }
 
-.control .end {
+.widget .end {
+  min-width: 28px;
   font: 11px var(--mono);
   color: var(--dim);
 }
 
+.widget .end:first-child {
+  min-width: 12px;
+  text-align: right;
+}
+
 /* The field of a number and its two buttons, in one frame. */
-.control .steps {
+.widget .steps {
   display: flex;
   margin-left: 4px;
   border: 1px solid var(--line);
@@ -852,11 +872,11 @@ button.choose::after {
   overflow: hidden;
 }
 
-.control .steps:focus-within {
+.widget .steps:focus-within {
   border-color: var(--accent);
 }
 
-.control .steps .field {
+.widget .steps .field {
   width: 64px;
   padding: 2px 4px;
   border: 0;
@@ -865,11 +885,11 @@ button.choose::after {
   text-align: center;
 }
 
-.control .steps .step {
+.widget .steps .step {
   border-radius: 0;
 }
 
-.control :is(.step, .back, .turn) {
+:is(.widget :is(.step, .turn), .with-back > .back) {
   width: 22px;
   height: 22px;
   border-radius: 4px;
@@ -877,24 +897,38 @@ button.choose::after {
   color: var(--dim);
 }
 
-.control :is(.step, .back, .turn, .day, .choice):hover {
+:is(.widget :is(.step, .turn, .day, .choice), .with-back > .back):hover {
   color: var(--text);
   background: var(--hover);
 }
 
-.control > .back {
+.with-back {
+  display: flex;
+  align-items: center;
+}
+
+.with-back > .back {
   display: flex;
   align-items: center;
   justify-content: center;
+  margin-right: 8px;
 }
 
-.control > .back:disabled {
+.with-back > .back:disabled {
   opacity: 0.35;
   pointer-events: none;
 }
 
-/* The button to go back stands at the top right of a high control, and in the middle of the row of a number. */
-.control:not(.number, .interval) {
+/* The button to go back stands at the top right of a high widget, and in the middle of the row of a number. */
+.with-back:not(:has(> :is(.number, .interval))) {
+  align-items: start;
+}
+
+.with-back:not(:has(> :is(.number, .interval))) > .back {
+  margin-top: 8px;
+}
+
+.widget:not(.number, .interval) {
   align-items: start;
 }
 
@@ -903,7 +937,7 @@ button.choose::after {
   color: var(--error);
 }
 
-.control .square {
+.widget .square {
   position: relative;
   width: 150px;
   height: 118px;
@@ -912,25 +946,25 @@ button.choose::after {
   background: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(var(--hue) 100% 50%));
 }
 
-.control .strip {
+.widget .strip {
   position: relative;
   height: 12px;
   border-radius: 6px;
   touch-action: none;
 }
 
-.control .hue {
+.widget .hue {
   background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
 }
 
 /* The squares behind a color that light goes through. */
-.control .opacity {
+.widget .opacity {
   background:
     linear-gradient(to right, transparent, var(--color)),
     repeating-conic-gradient(#bbb 0 25%, #fff 0 50%) 0 0 / 8px 8px;
 }
 
-.control .handle {
+.widget .handle {
   position: absolute;
   width: 10px;
   height: 10px;
@@ -941,101 +975,101 @@ button.choose::after {
   pointer-events: none;
 }
 
-.control .strip .handle {
+.widget .strip .handle {
   top: 6px;
 }
 
-.control .colors {
+.widget .colors {
   display: flex;
   flex-direction: column;
   gap: 8px;
   width: 172px;
 }
 
-.control .swatches {
+.widget .swatches {
   display: grid;
   grid-template-columns: repeat(11, 1fr);
   gap: 4px;
 }
 
-.control .swatch {
+.widget .swatch {
   height: 12px;
   border-radius: 3px;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 25%, transparent);
 }
 
-.control .swatch:hover {
+.widget .swatch:hover {
   outline: 2px solid var(--accent);
 }
 
-.control .calendar {
+.widget .calendar {
   display: grid;
   grid-template-columns: repeat(7, 26px);
   text-align: center;
 }
 
-.control .month {
+.widget .month {
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
   margin-bottom: 4px;
 }
 
-.control .month > span {
+.widget .month > span {
   flex: 1;
 }
 
-.control .weekday {
+.widget .weekday {
   font-size: 11px;
   color: var(--dim);
 }
 
-.control .day {
+.widget .day {
   height: 22px;
   line-height: 22px;
   border-radius: 4px;
 }
 
-.control .day.other {
+.widget .day.other {
   color: var(--dim);
 }
 
-.control :is(.day, .choice).chosen {
+.widget :is(.day, .choice).chosen {
   background: var(--selected);
 }
 
-.control .clock {
+.widget .clock {
   align-self: start;
   padding: 30px 0 0 8px;
   font: 12px var(--mono);
 }
 
-.control .clock:first-child {
+.widget .clock:first-child {
   padding: 0;
 }
 
-.control .clock .field {
+.widget .clock .field {
   width: 32px;
   margin: 0 2px;
   text-align: center;
 }
 
-.control.color {
+.widget.color {
   gap: 14px;
 }
 
 /* The middle of the button is at the height of the hue strip. */
-.control.color > .back {
-  margin-top: -5px;
+.with-back:has(> .color) > .back {
+  margin-top: 3px;
 }
 
-.control .panel {
+.widget .panel {
   display: grid;
   gap: 6px;
 }
 
 /* The values stand in columns of one width, as many as fit. */
-.control .choices {
+.widget .choices {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   grid-auto-rows: max-content;
@@ -1045,11 +1079,11 @@ button.choose::after {
   overflow: auto;
 }
 
-.control .filter {
+.widget .filter {
   width: 100%;
 }
 
-.control button.choice {
+.widget button.choice {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1060,22 +1094,22 @@ button.choose::after {
   white-space: nowrap;
 }
 
-.control .sample {
+.widget .sample {
   flex: none;
 }
 
-.control .sample.gradient {
+.widget .sample.gradient {
   width: 64px;
   height: 12px;
   border-radius: 2px;
 }
 
-.phone .control :is(.step, .back, .turn, .day) {
+.phone :is(.widget :is(.step, .turn, .day), .with-back > .back) {
   min-height: 44px;
   line-height: 44px;
 }
 
-.phone .control .calendar {
+.phone .widget .calendar {
   grid-template-columns: repeat(7, 40px);
 }
 

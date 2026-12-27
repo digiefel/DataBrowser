@@ -96,7 +96,7 @@ MakeCode replace plain text with visual blocks or frames.
 ## Views in the code
 
 The code view shows the value of a variable beside or below its line after a click on the variable, through a data view, and a click on a
-constant opens a control that changes it. The rest of this
+constant opens a widget that changes it. The rest of this
 section adds the other views: a plot of a variable, or a view that the project or a mod
 adds. These are the same views that windows show, with the same inputs, states and outputs:
 
@@ -112,10 +112,10 @@ There are two kinds of view in the code:
   view, needs a place in the code instead of a window of its own, which the layout of each client has to know.
 - A view that *edits* stands for an expression that is written out in the code, such as a list of
   points or a struct of the project. It reads its state from that text and writes the text again after each change. This is what Hazel calls
-  a *livelit*. The client has the controls for numbers, colors, dates, texts and a few lists of choices. A project or a mod
-  has no way yet to add one for a type of its own, or to give a number its limits and its unit.
+  a *livelit*. A project cannot give a number its limits and its unit yet, a widget cannot read the data that the code computes, and a mod
+  that is an HTML page cannot draw a widget.
 
-Several values that belong together need a control of their own too: the two ends of a range on one slider, a point that the user
+Several values that belong together need a widget of their own too: the two ends of a range on one slider, a point that the user
 moves in the plot itself, the breakpoints of a curve, and a small matrix. Besides, a user who does not know which value to
 look for could see the plot for several of them side by side, and click the best one.
 

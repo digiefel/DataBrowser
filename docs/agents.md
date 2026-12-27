@@ -136,6 +136,37 @@ You can't use the mouse in the window, so ask the user to try what needs it, and
 More is in the folder that `pkgdir(DataBrowser)` gives: `docs/views.md` describes inputs, such as the items selected in a tree, and
 "Mods" in `lib/DataBrowserLive/README.md` describes mods that are a whole web page.
 
+## Make a widget for a value in the code
+
+If the user wants to change a value in the code by hand, such as the shape of a pulse, make a widget: a control that opens below the line after a
+click on the value in a code view. While the user moves it, the plot follows. A method of `DataBrowserAPI.widget` in the code of the project says which
+code has the widget. This one is for `Pulse(2, 0.8)`:
+
+```julia
+DataBrowserAPI.widget(::Type{Pulse}, width::Real, height::Real) = :pulse
+```
+
+A mod draws it. `constant.parts` are the two arguments, and `render` draws the slider of each:
+
+```js
+// mods/pulse.js
+export default {
+  widget: 'pulse',
+  render(el, constant) {
+    for (const part of constant.parts) part.render(el.appendChild(document.createElement('div')))
+  },
+}
+```
+
+For a drawing in place of the sliders, call `part.try('3')` for each value of a drag, and `part.save('3')` for the last one, which goes into the file.
+`part.text` is the code now, and `constant.follow(f)` calls `f` after each change. The docstring of `DataBrowserAPI.widget` shows the methods for
+other code, such as a tuple. This opens the code of a plot, where the user finds the value:
+
+```julia
+using DataBrowser: CodeView
+visualize!(workspace, CodeView(; code="view/<view id>/code"); id="code")
+```
+
 ## Pair a device
 
 The user can open the workspace on a phone. The button "Pair device" at the bottom of the DataBrowser window starts this, and you can

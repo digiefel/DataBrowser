@@ -23,7 +23,7 @@
 //
 // A constant that a click can change, such as the `9` in `width = 9`, has a gray background. A color and a choice, such as `:dash`,
 // have a sample after them, on the same background. A click on a constant opens
-// the control for its kind below the line (see controls.ts), which changes it in the file. Each window of the view opens its own controls:
+// its widget below the line (see widgets.ts), which changes it in the file. Each window of the view opens its own widgets:
 //
 //     14   width = 12              the slider moves ──▶ write `file/<path>` {first, last, old: '9', new: '12', trial: true}
 //                                                       the plot draws with 12, and the file still has 9
@@ -36,8 +36,8 @@
 // TODO: typing in the code, with completions from the host. The host
 // already saves a text that a client writes to the address of the file, `file/<path>`.
 
-import { control, sampleOf } from './controls'
-import type { Choice, Constant } from './controls'
+import { sampleFor, sampleOf, widget, widgets, WIDGETS_CHANGED } from './widgets'
+import type { Choice, Place } from './widgets'
 import { dataView, element, pickView } from './data'
 import { sketch } from './sketch'
 import { pick } from './picker'
@@ -62,7 +62,11 @@ async function choose(rt: Runtime, folder: string, chosen: (file: string) => voi
 
 // `colors` holds, for each colored part of `text`, its first and last character, counted from 1, and its kind. `variables`
 // holds the place of each variable in the same way, and its path, such as `2/total`. `start` is the place of the text in the file.
-type Piece = { file: string; line: number; start: number; text: string; variables: [number, number, string][]; colors: [number, number, string][]; constants: Constant[] }
+type Piece = { file: string; line: number; start: number; text: string; variables: [number, number, string][]; colors: [number, number, string][]; constants: Place[] }
+
+// The constants of `places` that this client can draw. In place of one whose widget it does not have, as before the mod of the widget has loaded,
+// it takes the parts.
+const drawable = (places: Place[]): Place[] => places.flatMap(place => (widgets.has(place.widget) ? [place] : drawable(place.parts)))
 
 // A constant has a path too, so that it can be open as a variable is: `=0.3` is the fourth constant of the first piece.
 const constantPath = (piece: number, constant: number) => `=${piece}.${constant}`
@@ -76,7 +80,7 @@ function groups({ text, colors, variables, constants }: Piece, number: number, o
   if (characters.at(-1) === '\n') characters.pop()
   // Characters of a name have no color of their own. A constant such as `(:gray, 0.5)` has colored parts, which it replaces.
   const marks = [
-    ...constants.map(({ first, last, kind }, i) => ({ first, last, className: `constant ${kind}`, path: constantPath(number, i) })),
+    ...constants.map(({ first, last, widget }, i) => ({ first, last, className: `constant ${widget}`, path: constantPath(number, i) })),
     ...variables.map(([first, last, path]) => ({ first, last, className: 'variable', path })),
     ...colors.map(([first, last, className]) => ({ first, last, className, path: '' })),
   ].sort((a, b) => a.first - b.first)
@@ -163,9 +167,11 @@ export default renderer('code', (el, rt, view) => {
   // Each open variable, by its path: its value at the end of the line and below it, one of them hidden, and the end of the subscriptions of that value.
   const opened = new Map<string, { line: HTMLElement; box: HTMLElement; stops: (() => void)[] }>()
   let views: Record<string, unknown> = {}
+  // The pieces as the host gives them, and with only the constants that this client can draw.
+  let given: Piece[] = []
   let pieces: Piece[] = []
-  // Each constant with an open control, by its path: the constant as it was when the user opened it.
-  const constants = new Map<string, Constant>()
+  // Each constant with an open widget, by its path: the constant as it was when the user opened it.
+  const constants = new Map<string, Place>()
   const place = (path: string) => {
     const [piece, constant] = path.slice(1).split('.').map(Number)
     const found = pieces[piece]?.constants[constant]
@@ -224,7 +230,7 @@ export default renderer('code', (el, rt, view) => {
   const insideConstant = (path: string) => {
     const { constant, text } = place(path)!
     const box = element('div', 'inside')
-    box.append(control(constant, text, { try: (text, sample) => change(path, text, false, sample), save: (text, sample) => change(path, text, true, sample) }, choices))
+    box.append(widget(constant, text, choices, (text, saves, sample) => change(path, text, saves, sample)))
     const added = { line: element('span', ''), box, stops: [] }
     opened.set(path, added)
     return added
@@ -265,9 +271,9 @@ export default renderer('code', (el, rt, view) => {
   }
   const draw = () => {
     // After another edit of the code, the constant at this place can be another one.
-    for (const [path, { kind, name }] of constants) {
+    for (const [path, { widget, name }] of constants) {
       const now = place(path)?.constant
-      if (now?.kind !== kind || now.name !== name) constants.delete(path)
+      if (now?.widget !== widget || now.name !== name) constants.delete(path)
     }
     const open = (path: string) => path in views || constants.has(path)
     for (const [path, { stops }] of opened) {
@@ -275,19 +281,14 @@ export default renderer('code', (el, rt, view) => {
       for (const stop of stops) stop()
       opened.delete(path)
     }
-    // The controls keep the keyboard, and the code its place, while their elements move.
+    // The widgets keep the keyboard, and the code its place, while their elements move.
     const [focused, top, left] = [document.activeElement as HTMLElement | null, body.scrollTop, body.scrollLeft]
     show(body, pieces, open, inside)
     body.scrollTo(left, top)
     if (focused && focused !== document.activeElement && body.contains(focused)) focused.focus({ preventScroll: true })
     // A constant on several lines has a mark on each, and its sample after the last one.
     const last = new Map([...body.querySelectorAll<HTMLElement>('.constant:is(.color, .choice)')].map(mark => [mark.dataset.path!, mark]))
-    for (const [path, mark] of last) {
-      const { constant, text } = place(path)!
-      // The value of a color is the color as `#dc143c`, and that of a choice the name of its list.
-      if (constant.kind === 'color') showSample(mark, constant.value)
-      else choices(constant.value).then(all => mark.textContent === text && showSample(mark, all.find(choice => choice.text === text)?.sample ?? ''))
-    }
+    for (const [path, mark] of last) showSample(mark, sampleFor(place(path)!.constant))
   }
   body.onclick = event => {
     const path = (event.target as HTMLElement).closest<HTMLElement>('.variable, .constant')?.dataset.path
@@ -295,16 +296,23 @@ export default renderer('code', (el, rt, view) => {
     if (!path || !getSelection()?.isCollapsed) return
     if (path.startsWith('=')) {
       const { constant, text } = place(path)!
-      if (constant.kind === 'switch') return change(path, text === 'true' ? 'false' : 'true', true)
+      if (constant.widget === 'switch') return change(path, text === 'true' ? 'false' : 'true', true)
       if (!constants.delete(path)) {
         constants.set(path, constant)
-        // The host prepares the function for other values while the user reaches for the control.
+        // The host prepares the function for other values while the user reaches for the widget.
         send(path, text, false)
       }
       return draw()
     }
     rt.write(at(view.addresses.views, path), path in views ? null : { type: 'DataBrowserCore.Workspace.SmartView', views: {} })
   }
+  // A mod with a widget loaded or went away: draw its constants again.
+  const redraw = () => {
+    pieces = given.map(piece => ({ ...piece, constants: drawable(piece.constants) }))
+    for (const path of constants.keys()) opened.delete(path)
+    if (pieces.length) draw()
+  }
+  window.addEventListener(WIDGETS_CHANGED, redraw)
   // The output gets a new revision after each change that could change the code, and mostly the code stays the same.
   // Drawing it again would lose what the user selected in it.
   let drawn = ''
@@ -314,7 +322,8 @@ export default renderer('code', (el, rt, view) => {
       const next = JSON.stringify([found.pieces, Object.keys(stored)])
       if (next === drawn) return
       drawn = next
-      pieces = found.pieces
+      given = found.pieces
+      pieces = given.map(piece => ({ ...piece, constants: drawable(piece.constants) }))
       arrived()
       views = stored
       if (pieces.length) draw()
@@ -329,4 +338,5 @@ export default renderer('code', (el, rt, view) => {
       say(String(error.message ?? error))
     }
   })
+  return () => window.removeEventListener(WIDGETS_CHANGED, redraw)
 })

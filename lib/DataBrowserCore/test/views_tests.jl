@@ -335,20 +335,55 @@ end
 end
 
 @testitem "views: the constants of code" setup=[ViewTests] begin
-    @lock W.CHOICES append!(W.CHOICES[], ["color" => [(text=":gold", sample="#ffd700")], "dashes" => () -> [(text=":dash", sample="3 3"), (text=":gold", sample="")]])
-    # The text of each constant, with its kind, its name and its value.
-    constants(text) = [(join(collect(text)[first:last]), kind, name, value) for (; first, last, kind, name, value) in W.code_constants(text)]
-    @test constants("σ = -1.5e-3; f(x; n=2) = x[1]; on = true; m = :column") == [("-1.5e-3", :number, "σ", ""), ("2", :number, "n", ""), ("true", :switch, "on", "")]
-    @test constants("plot(x; color=(\"#f80\", 0.5), fill=RGBf(1, 0, 0), strokecolor=:gold, :dash, :column)") ==
-        [("(\"#f80\", 0.5)", :color, "color", "#ff880080"), ("RGBf(1, 0, 0)", :color, "fill", "#ff0000ff"), (":gold", :color, "strokecolor", "#ffd700ff"), (":dash", :choice, "", "dashes")]
-    @test constants("Date(2026, 12, 20), DateTime(\"2026-12-20T14:30:00\"), Date(2026, 2, 31)")[1:2] ==
-        [("Date(2026, 12, 20)", :date, "", "2026-12-20"), ("DateTime(\"2026-12-20T14:30:00\")", :date, "", "2026-12-20T14:30:00")]
-    @test constants("inside = -1 .. 2.5; low .. 3") == [("-1 .. 2.5", :interval, "inside", ""), ("3", :number, "", "")]
+    using Dates
+    # The text of each constant, with its widget, its name and its value.
+    written(text, constant) = join(collect(text)[constant.first:constant.last])
+    constants(text) = [(written(text, x), x.widget, x.name, x.value) for x in W.code_constants(text, @__MODULE__)]
+    @test constants("σ = -1.5e-3; f(x; n=2) = x[1]; on = true; m = :column; id = 0x1f") ==
+        [("-1.5e-3", :number, "σ", nothing), ("2", :number, "n", nothing), ("true", :switch, "on", nothing)]
+    @test constants("Date(2026, 12, 20), Dates.DateTime(\"2026-12-20T14:30:00\")") ==
+        [("Date(2026, 12, 20)", :date, "", "2026-12-20"), ("Dates.DateTime(\"2026-12-20T14:30:00\")", :date, "", "2026-12-20T14:30:00")]
     # A date that is known only when the code runs is no constant, so its numbers are.
-    @test constants("Date(year, 12, 20)") == [("12", :number, "", ""), ("20", :number, "", "")]
+    @test constants("Date(year, 12, 20)") == [("12", :number, "", nothing), ("20", :number, "", nothing)]
     # The text of a string is no constant, and neither is what stands inside it.
     @test isempty(constants("\"A docstring 5\"\nf() = (label=\"A \\\"b\\\"\", other=\"n = \$(3)\")"))
-    @test isempty(constants("")) && constants("f(3") == [("3", :number, "", "")]
+    @test isempty(constants("")) && constants("f(3") == [("3", :number, "", nothing)]
+end
+
+@testitem "views: a project adds widgets for the constants of code" setup=[ViewTests] begin
+    using Dates
+    struct Pulse
+        width::Float64
+        height::Float64
+    end
+    Pulse(; width, height) = Pulse(width, height)
+    struct Between end
+    const .. = Between()
+    fire() = error("The code view ran a function without a widget")
+    DataBrowserAPI.widget(::Type{Pulse}, width::Real, height::Real) = :pulse
+    DataBrowserAPI.widget(::Type{Pulse}; width::Real, height::Real) = :pulse => (; unit="ms")
+    DataBrowserAPI.widget(::Between, first::Date, last::Date) = :period
+    DataBrowserAPI.widget(::typeof(Base.vect), pulses::Pulse...) = :train
+    DataBrowserAPI.choices(::Val{:waveform}) = [:sine => "∿", :square => "⊓"]
+    constants(text) = W.code_constants(text, @__MODULE__)
+    widgets(text) = [x.widget for x in constants(text)]
+
+    pulse = only(constants("pulse = Pulse(2, 0.8)"))
+    @test (pulse.widget, pulse.name, pulse.value) == (:pulse, "pulse", nothing)
+    @test [(part.first, part.last, part.widget) for part in pulse.parts] == [(15, 15, :number), (18, 20, :number)]
+    named = only(constants("Pulse(; width=2, height=0.8)"))
+    @test named.value == (; unit="ms") && [part.name for part in named.parts] == ["width", "height"]
+    # Without a method for these arguments, the parts have the widgets.
+    @test widgets("Pulse(2; height=0.8)") == widgets("Pulse(width, 2) + Pulse(3, height)") == [:number, :number]
+    # An argument can be a call that has a widget itself, and no other call runs.
+    @test widgets("Date(2026, 1, 1) .. Date(2026, 2, 1)") == [:period]
+    @test [part.widget for part in only(constants("[Pulse(2, 0.8), Pulse(3, 0.5)]")).parts] == [:pulse, :pulse]
+    @test isempty(constants("[fire()]; Pulse(fire(), fire())"))
+    # A symbol of a list has the widget that chooses another one.
+    @test [(x.widget, x.value) for x in constants("shape = :sine; other = :cosine")] == [(:choice, (; list=:waveform, sample="∿"))]
+    # The error of a method shows at the constant.
+    DataBrowserAPI.widget(::Type{Pulse}, width::Integer, height::Integer) = error("too high")
+    @test [(x.widget, x.value) for x in constants("Pulse(2, 8), Date(2026, 2, 31)")] == [(:failed, "too high"), (:failed, "ArgumentError: Day: 31 out of range (1:28)")]
 end
 
 @testitem "views: a chain of views, each with its own code" setup=[ViewTests] begin

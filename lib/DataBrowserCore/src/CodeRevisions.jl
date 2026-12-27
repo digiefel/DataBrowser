@@ -27,6 +27,7 @@ module CodeRevisions
 
 using SHA: sha1, SHA1_CTX, update!, digest!
 import TOML
+import DataBrowserAPI
 
 export CodeRevision, code_revision, code_age, Tuned, tune!
 
@@ -304,6 +305,10 @@ literal(@nospecialize(x))::Bool = x isa QuoteNode || x isa Symbol
 # world age.
 const EXTENSIONS = Ref{Pair{UInt,Vector{Tuple{Module,Method}}}}(UInt(0) => [])
 
+# The functions that only a code view calls. Many of their methods take values of a library, such as `widget(::typeof(tuple), low::Real, high::Real)`, so
+# each new one would make every computation run again.
+const WIDGETS = (typeof(DataBrowserAPI.widget), typeof(DataBrowserAPI.choices))
+
 """
 The methods that changeable modules add to functions of libraries, such as `Base.show` for a
 project type, each with its library. The code of the library, and of the packages that depend on
@@ -316,7 +321,8 @@ function extensions(world::UInt)::Vector{Tuple{Module,Method}}
     Base.visit(Core.methodtable) do method
         changeable(method.module) || return
         owner = library(method)
-        owner === nothing && return
+        ## A keyword method has the function as its third parameter.
+        (owner === nothing || any(in(WIDGETS), first(Base.unwrap_unionall(method.sig).parameters, 3))) && return
         ## A replaced method stays in the table; keep only the methods of this world.
         live = Base._methods_by_ftype(method.sig, -1, world)
         live !== nothing && any(match -> match.method === method, live) && push!(found, (owner, method))

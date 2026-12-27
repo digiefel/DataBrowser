@@ -17,7 +17,8 @@
 // yet waits for it: the host lists its view types again when Revise loads a new one.
 //
 // A JavaScript mod exports one object, `{ view, render }`, where `render(el, rt, view)` draws as a
-// renderer does. An HTML mod is a whole page, which names its view type in
+// renderer does. A mod that exports `{ widget, render }` draws a widget for constants in the code instead, with `render(el, constant)`:
+// `widget` is the name that a method of `widget` in Julia gives (see widgets.ts). An HTML mod is a whole page, which names its view type in
 // `<meta name="databrowser-view" content="Note">`. It runs in a frame, and reaches the workspace
 // through the object `databrowser`, which the bridge below gives it: `databrowser.view`, with the same `state`,
 // `write` and `follow` as the `view` of a renderer, and
@@ -26,6 +27,7 @@
 
 import { renderers, type Renderer, type View } from './renderer'
 import type { Reply, Runtime } from './runtime'
+import { widgets, WIDGETS_CHANGED, type Constant, type Widget } from './widgets'
 
 /** The event that DataBrowserLive fires on `window` when the renderer of a kind changes, with the kind as its detail. */
 export const RENDERER_CHANGED = 'db-renderer-changed'
@@ -45,7 +47,10 @@ function use(kind: string, draw: Renderer | undefined) {
 
 // What a mod gives: the name of its view type, its renderer, and, for a mod that describes its view
 // type itself, the starting value of each state of its views, by name.
-type Loaded = { type: string; draw: Renderer; state?: Record<string, unknown> }
+type Loaded = { type: string; draw: Renderer; state?: Record<string, unknown> } | { widget: string; draw: Widget }
+
+// The widgets that come with DataBrowserLive, which a mod replaces while it exists.
+const ownWidgets = new Map(widgets)
 
 /** The path of each JavaScript mod, by the address that it was imported from, which its errors name. */
 export const sources = new Map<string, string>()
@@ -56,7 +61,8 @@ async function moduleMod(source: string, path: string): Promise<Loaded> {
   sources.set(url, path)
   try {
     const { default: mod } = await import(/* @vite-ignore */ url)
-    if (typeof mod?.view !== 'string' || typeof mod?.render !== 'function') throw new Error('a mod exports { view, render }')
+    if (typeof mod?.widget === 'string' && typeof mod.render === 'function') return { widget: mod.widget, draw: (el: HTMLElement, constant: Constant) => mod.render(el, constant) }
+    if (typeof mod?.view !== 'string' || typeof mod?.render !== 'function') throw new Error('a mod exports { view, render } or { widget, render }')
     if (mod.state !== undefined && (typeof mod.state !== 'object' || mod.state === null)) throw new Error('the state of a mod is an object')
     return { type: mod.view, state: mod.state, draw: (el, rt, view) => mod.render(el, rt, view) }
   } finally {
@@ -251,7 +257,7 @@ window.databrowser = (() => {
 // `loaded`, after the host has the view type that it describes, when it gives the states of its views. `file` is
 // the path of the mod, whose code a code view shows.
 async function described(rt: Runtime, loaded: Loaded, file: string): Promise<Loaded> {
-  if (loaded.state) await rt.request('viewtypes', 'viewtype.describe', { type: loaded.type, state: loaded.state, file })
+  if ('state' in loaded && loaded.state) await rt.request('viewtypes', 'viewtype.describe', { type: loaded.type, state: loaded.state, file })
   return loaded
 }
 
@@ -262,8 +268,8 @@ async function described(rt: Runtime, loaded: Loaded, file: string): Promise<Loa
 export function loadMods(rt: Runtime) {
   // The kind of each view type of the host, by the name of the type.
   let kinds = new Map<string, string>()
-  // Each mod, by its file name: what stops following its file, its view type, and its renderer.
-  const mods = new Map<string, { stop: () => void; type?: string; draw?: Renderer }>()
+  // Each mod, by its file name: what stops following its file, and what it gives.
+  const mods = new Map<string, { stop: () => void; loaded?: Loaded }>()
   // The kinds that a mod draws now.
   let applied = new Set<string>()
 
@@ -271,9 +277,16 @@ export function loadMods(rt: Runtime) {
   // A mod loaded again is a new renderer, so its windows draw again.
   const apply = () => {
     const wanted = new Map<string, Renderer>()
-    for (const { type, draw } of mods.values()) {
-      const kind = type && kinds.get(type)
-      if (kind && draw) wanted.set(kind, draw)
+    const drawn = new Map(ownWidgets)
+    for (const { loaded } of mods.values()) {
+      if (!loaded) continue
+      if ('widget' in loaded) drawn.set(loaded.widget, loaded.draw)
+      else if (kinds.has(loaded.type)) wanted.set(kinds.get(loaded.type)!, loaded.draw)
+    }
+    if (drawn.size !== widgets.size || [...drawn].some(([name, draw]) => widgets.get(name) !== draw)) {
+      widgets.clear()
+      for (const [name, draw] of drawn) widgets.set(name, draw)
+      window.dispatchEvent(new Event(WIDGETS_CHANGED))
     }
     for (const kind of new Set([...applied, ...wanted.keys()])) {
       if (renderers.get(kind) !== (wanted.get(kind) ?? builtin.get(kind))) use(kind, wanted.get(kind))
@@ -298,7 +311,7 @@ export function loadMods(rt: Runtime) {
     for (const [name, mod] of mods) if (!present.has(name)) mod.stop(), mods.delete(name)
     for (const name of present) {
       if (mods.has(name)) continue
-      const mod: { stop: () => void; type?: string; draw?: Renderer } = { stop: () => {} }
+      const mod: { stop: () => void; loaded?: Loaded } = { stop: () => {} }
       mods.set(name, mod)
       // A mod that is a folder is the page `index.html` in it, which loads the other files of the
       // folder by their paths. It loads again when any file in the folder changes.
@@ -307,7 +320,7 @@ export function loadMods(rt: Runtime) {
           const reply = await rt.read(`file/mods/${name}index.html`).catch(() => undefined)
           if (reply?.kind !== 'text' || !reply.text) return console.error(`The mod mods/${name} has no index.html`)
           try {
-            Object.assign(mod, await described(rt, pageMod(reply.text, new URL(`mods/${name}`, document.baseURI).href), `mods/${name}index.html`))
+            mod.loaded = await described(rt, pageMod(reply.text, new URL(`mods/${name}`, document.baseURI).href), `mods/${name}index.html`)
           } catch (error) {
             return console.error(`The mod mods/${name} failed to load:`, error)
           }
@@ -320,7 +333,7 @@ export function loadMods(rt: Runtime) {
         const reply = await rt.read(`file/mods/${name}`)
         if (reply.kind !== 'text' || !reply.text) return
         try {
-          Object.assign(mod, await described(rt, name.endsWith('.js') ? await moduleMod(reply.text, `mods/${name}`) : pageMod(reply.text), `mods/${name}`))
+          mod.loaded = await described(rt, name.endsWith('.js') ? await moduleMod(reply.text, `mods/${name}`) : pageMod(reply.text), `mods/${name}`)
         } catch (error) {
           console.error(`The mod mods/${name} failed to load:`, error)
           return
