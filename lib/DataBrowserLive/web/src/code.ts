@@ -1,7 +1,7 @@
 // The declaration is in Julia: kind :code, input code. The input follows the address of the code: that
 // of another view, `view/<view id>/code`, or a file of the project, such as `file/plots/plot.jl`. The output of
-// the view is a list of pieces of code, each with its file, the line where it starts, its text, and what each part of the text
-// is, such as a keyword or a string, which the host reads with Julia's own parser:
+// the view has the field `pieces`, a list of pieces of code, each with its file, the line where it starts, its text, its
+// variables, and what each part of the text is, such as a keyword or a string, which the host reads with Julia's own parser:
 //
 //     view/<view id>/output ──▶ show ──▶ the place of each piece, then line numbers and code
 //

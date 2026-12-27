@@ -308,7 +308,7 @@ the part on screen, for this read alone. Each other state, such as the sort, has
 | --- | --- |
 | `tree` | `total`, the number of items that the tree shows, and the table `items`, one row for each item in `range`, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`. With `group`, the id of a group, the items are its members |
 | `metadata` | `total`, the number of items; `names`, the names of all the columns; and the table `cells`, one row for each item in `range`, with the columns asked for in `columns` |
-| `code` | a list of pieces of code, each with its `file`, `line` and `text`, as at the address `view/<view id>/code` |
+| `code` | `pieces`, a list of pieces of code, each with its `file`, `line`, `text` and `variables`, as at the address `view/<view id>/code`, and with `colors`, which characters are a keyword, a string and so on |
 
 The read fails when the view has no state of a name in the request. The address gets a new revision when the items of
 an input of the view change, or any item for a view without inputs, and when a state of the view is written.

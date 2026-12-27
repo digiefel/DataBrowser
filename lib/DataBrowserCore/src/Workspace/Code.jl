@@ -79,7 +79,7 @@ code_label(input::FollowedValue) = file_address(input.address) === nothing ? "Co
 function DataBrowserAPI.output(workspace::Workspace, view::CodeView)
     pieces = [(; piece..., colors=code_colors(piece.file, piece.text)) for piece in code_pieces(workspace, view.code)]
     x = READ_VIEW[]
-    return CodeOutput(pieces, Variables(workspace, CodeRun(x, view.code, view.items)), ShownVariables(x, view.views))
+    return CodeOutput(pieces, Variables(() -> run_code(workspace, x, view)), ShownVariables(x, view.views))
 end
 
 const CodePiece = @NamedTuple{file::String, line::Int, text::String, variables::Vector{Tuple{Int,Int,String}}}
@@ -135,6 +135,17 @@ DataBrowserAPI.code(::Workspace, ::Union{TreeView,MetadataTable,CodeView}) = Met
 DataBrowserAPI.code(::Workspace, x::OnItems) = data_view_code(x.view)
 data_view_code(view::AbstractDataView) = collect(methods(output, Tuple{Any,typeof(view)}))
 data_view_code(::Union{SmartView,TableView,ImageView,TextView,PageView,StructureView}) = Method[]
+# A data view shows each of its items with a call of its own. The code runs on the first item that did not fail,
+# once its data is computed.
+function DataBrowserAPI.calls(workspace::Workspace, x::OnItems)
+    x.items isa FollowedValue && return [(output, workspace[x.items], x.view)]
+    ids = items(workspace, x.items)
+    for id in ids[within(x.range, length(ids))]
+        processed(workspace, [id]) || return []
+        readiness(workspace, id) == FAILED || return [(output, data(only(workspace[[id]])), x.view)]
+    end
+    return []
+end
 # A view with no Julia code, such as that of a mod, has the file that its client gave.
 DataBrowserAPI.code(::Workspace, view::ClientView) = isempty(view.file) ? Method[] : [(; view.file)]
 
@@ -256,7 +267,8 @@ end
 #
 # The function `DataBrowserAPI.calls` of the view gives the calls to run. One run serves every variable,
 # and runs only when something reads a variable. It has the priority of what a window shows, and the
-# workspace keeps its result as it keeps the output of a view.
+# workspace keeps its result as it keeps the output of a view. The next read runs the code again if the
+# items, the states of the view, the code itself or a function that it calls changed since.
 #
 # TODO: the values of a run stay in memory after the user hides the last variable, until the code view leaves.
 
@@ -408,31 +420,61 @@ function field(x::ShownVariables, path::AbstractString)
 end
 
 """
-    CodeRun(view_id, code, items)
+    CodeRun(view_id, shown, items, code)
 
-Internal. A run of the code that the code view `view_id` shows, whose inputs are `code` and `items`. The workspace
-computes its [`output`](@ref DataBrowserAPI.output) as it computes that of a view: a [`RunValues`](@ref) with a dictionary for each
-function of the code, in the order of `DataBrowserAPI.code`.
+Internal. A run of the code of the view `shown` for the code view `view_id`, whose input `items` is `items`. `code` is the
+[`code_version`](@ref) of the functions. The workspace computes its [`output`](@ref DataBrowserAPI.output) as it computes that of
+a view: a [`RunValues`](@ref) with a dictionary for each function of the code, in the order of `DataBrowserAPI.code`.
 """
 struct CodeRun <: AbstractView
     view_id::String
-    code::Union{Nothing,ViewInput}
+    shown::String
     items::Union{Nothing,ViewInput}
+    code::String
+end
+
+# The values of a run are current while the version of the code, the output of the view and the items of the code view
+# stay the same. The output of the code view itself gets a new revision after every new method in Julia, so it does not count here.
+function argument_revision(workspace::Workspace, x::OutputOf{CodeRun})::UInt64
+    addresses = ("view/$(x.view.shown)/output", "view/$(x.view_id)/input/items")
+    return hash(argument_id(x), hash(@lock workspace.views.lock map(address -> get(workspace.views.revisions, address, 0), addresses)))
+end
+
+# The values of the variables of the code that the code view `view`, with the id `x`, shows.
+function run_code(workspace::Workspace, x::AbstractString, view::CodeView)::Vector{Dict{String,Any}}
+    address = view.code isa FollowedValue ? view_address(view.code.address) : nothing
+    address !== nothing && address.part === :code || return []
+    places = Base.invokelatest(DataBrowserAPI.code, workspace, run_on(current_view(workspace, address.view), view.items))
+    return compute(workspace, x, CodeRun(x, address.view, view.items, code_version(filter(place -> place isa Method, places)))).values
 end
 
 """
-    Variables(workspace, run::CodeRun)
+    code_version(methods) -> String
 
-Internal. The values that `run` gives. The code runs when something first reads a value: at the address of a variable, or
+Internal. A text that changes when Julia evaluates one of `methods` again, or when a function that they can call changes (see
+[`CodeRevisions.jl`](../CodeRevisions.md)). The versions stay until the next new method in Julia, since every read of a variable asks for one.
+"""
+function code_version(methods::Vector)::String
+    world = Base.get_world_counter()
+    return @lock CODE_VERSIONS begin
+        kept = CODE_VERSIONS[]
+        first(kept[]) == world || (kept[] = world => Dict{Any,String}())
+        get!(() -> join((code_revision(methods).hash, (method.primary_world for method in methods)...), ' '), last(kept[]), methods)
+    end
+end
+const CODE_VERSIONS = Base.Lockable(Ref(UInt(0) => Dict{Any,String}()))
+
+"""
+    Variables(values)
+
+Internal. The values that a run of the code gives. The code runs when something first reads a value: at the address of a variable, or
 in Julia as `output(view).variables[2]["peak"]`.
 """
 struct Variables
-    run::CodeRun
     ## The function that runs the code. With a `Workspace` here instead, the code revision of the output would follow
     ## the code of the whole workspace.
     values::Function
 end
-Variables(workspace::Workspace, run::CodeRun) = Variables(run, () -> compute(workspace, run.view_id, run).values)
 # A copy of the function would copy the workspace that it holds.
 DataBrowserCache.safe_copy(x::Variables, ::Ref{Int}) = x
 Base.getindex(x::Variables, number::Integer) = x.values()[number]
@@ -471,9 +513,7 @@ end
 DataBrowserCache.safe_copy(x::RunValues, ::Ref{Int}) = x
 
 function DataBrowserAPI.output(workspace::Workspace, x::CodeRun)
-    address = x.code isa FollowedValue ? view_address(x.code.address) : nothing
-    address !== nothing && address.part === :code || return RunValues([])
-    view = run_on(current_view(workspace, address.view), x.items)
+    view = run_on(current_view(workspace, x.shown), x.items)
     places = Base.invokelatest(DataBrowserAPI.code, workspace, view)
     values = Dict{String,Any}[Dict() for _ in places]
     variables = [place isa Method ? variable_places((source = method_source(place); source.text), source.line, number) : VariablePlace[] for (number, place) in enumerate(places)]

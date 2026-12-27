@@ -148,10 +148,43 @@ end
         write(path, replace(read(path, String), "double(x) = 2x" => "double(x) = 3x"))
         @test seen("total", 12) === :ok
 
+        # A new function that the code does not call starts no run.
+        runs() = objectid(API.output(view).variables[1])
+        before = runs()
+        Core.eval(@__MODULE__, :(unrelated(x) = x))
+        W.wait_workspace_idle!(workspace)
+        @test runs() == before
+
         # When the function fails, the variables before the failure have their values, and the others say why.
         W.write!(workspace, "view/code/input/items", ["item/" * "a"^50])
         @test seen("total", 150) === :ok
         @test occursin("too long", read(workspace, "view/code/output/variables/" * paths["half"]).message)
+    finally
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "the code of a data view shows the values of its variables, for the first item" setup=[SavedCodeTests] begin
+    import DataBrowserCore: Workspace as W
+    path = joinpath(mktempdir(), "doubled.jl")
+    write(path, """
+        struct Doubled <: API.AbstractDataView end
+        function API.output(value, view::Doubled)
+            twice = 2 .* value.x
+            return twice
+        end""")
+    Revise.includet(@__MODULE__, path)
+    project = define_project("data view"; sources=[Source()], config=API.ProjectConfig(save=false))
+    register_item!(project, :sample; detect=_ -> true, read=_ -> (x=[1, 2],))
+    workspace = open_workspace(project)
+    try
+        W.wait_workspace_idle!(workspace; timeout=20)
+        item = only(setdiff(W.items(workspace), ["saved code"]))
+        for (id, input) in ("items" => ["item/$item"], "value" => "item/$item")
+            W.visualize!(workspace, Doubled(); items=input, id)
+            view = W.visualize!(workspace, W.CodeView(; code="view/$id/code"); id="code of $id")
+            @test timedwait(() -> isequal(API.output(view).variables[1]["twice"], [2, 4]), 20; pollint=0.02) === :ok
+        end
     finally
         close_workspace!(workspace)
     end

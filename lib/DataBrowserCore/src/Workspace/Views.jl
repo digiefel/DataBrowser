@@ -675,6 +675,8 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         view === nothing && error("The workspace has no view with the id '$id'")
         removed = stored(workspace, id)
         delete!(views.views, id)
+        delete!(views.code_files, id)
+        delete!(views.thrown, id)
         filter!(!=(id), views.order)
         delete!(views.values, string(ViewAddress(id, :label)))
         ## The revisions stay, so that a view added later under the same id counts on from them.

@@ -177,6 +177,11 @@ function content(method::Method)::MethodContent
             print(io, '\n')
         end
     end
+    ## The code of a function `f` with keywords is in a second method, of a function named like `#f#12`, which gets the keywords and
+    ## then the same arguments. So it counts whenever this one does, also if the walk reached no value for an argument, as for a root
+    ## whose caller gives them.
+    bodies = filter(name -> name isa GlobalRef && startswith(String(name.name), "#$(method.name)#") && isdefined(name.mod, name.name), names)
+    foreach(body -> append!(names, methods(getglobal(body.mod, body.name))), bodies)
     name = string(method.module, '.', normal(method.name), ' ', normal(method.sig))
     found = MethodContent(name, bytes2hex(sha1(take!(io))), names, declared, untracked)
     @lock LOCK CONTENTS[method] = found
