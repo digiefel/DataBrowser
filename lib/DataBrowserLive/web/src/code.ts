@@ -21,12 +21,12 @@
 //
 // A click on a value at the end of a line chooses a data view for it, which then shows it below.
 //
-// A constant that a click can change, such as the `9` in `width = 9`, is underlined too. A color and a choice, such as `:dash`, have a sample after
-// them, on one background with them. A click on a constant opens
+// A constant that a click can change, such as the `9` in `width = 9`, has a gray background. A color and a choice, such as `:dash`,
+// have a sample after them, on the same background. A click on a constant opens
 // the control for its kind below the line (see controls.ts), which changes it in the file. Each window of the view opens its own controls:
 //
 //     14   width = 12              the slider moves ──▶ write `file/<path>` {first, last, old: '9', new: '12', trial: true}
-//                  ──                                   the plot draws with 12, and the file still has 9
+//                                                       the plot draws with 12, and the file still has 9
 //        0 ─────●────── 18
 //                                  the user lets go ──▶ the same write without `trial`: the file has 12
 //

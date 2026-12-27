@@ -733,23 +733,19 @@ button.choose::after {
   text-decoration: underline solid var(--accent);
 }
 
-/* A constant that a click changes. */
+/* A constant that a click changes, with its sample if it has one. The shadow widens the background without moving the code, so columns
+   of numbers stay aligned. */
 .code .constant {
+  --back: var(--hover);
   cursor: pointer;
-  text-decoration: underline dotted var(--dim);
-  text-underline-offset: 3px;
+  border-radius: 2px;
+  background: var(--back);
+  box-shadow: 0 0 0 2px var(--back);
 }
 
 .code .constant:hover,
 .code .constant.open {
-  text-decoration: underline solid var(--accent);
-}
-
-/* A color or a choice and the sample after it, on one background, as the value at the end of a line has. */
-.code .constant:is(.color, .choice):has(> .sample) {
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: var(--hover);
+  --back: color-mix(in srgb, var(--accent) 22%, var(--background));
 }
 
 /* A copy of the code leaves the sample out. */

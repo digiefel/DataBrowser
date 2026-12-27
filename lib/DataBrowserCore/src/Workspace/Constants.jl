@@ -38,6 +38,10 @@ character, the kind, the name that gets the constant, or `""`, and for some kind
     Date(2026, 12, 20)           the call    :date      ""             "2026-12-20"
 ```
 
+The search starts at the outermost expression and stops at the first constant that it finds, so `Date(2026, 12, 20)` is one date,
+and its numbers get no control of their own. In `Date(year, 12, 20)`, where the date is known only when the code runs, the
+`12` and the `20` are two numbers.
+
 A symbol is a color or a choice when one of the lists of the loaded packages has it (see [`choices`](@ref)), wherever it stands. So a
 column with such a name, such as `:gold`, gets a control too. Another symbol has none, and neither has an index, such as the `1`
 in `figure[1, 1]`, or a text, which is edited as the rest of the code is.
@@ -77,7 +81,8 @@ end
 # The name on the left side of `=`, also with a type, or `""` for another left side, such as `x[1]`.
 given_name(node) = kind_of(node) == "Identifier" ? string(node.val) : startswith(kind_of(node), "::") && !JuliaSyntax.is_leaf(node) ? given_name(JuliaSyntax.children(node)[1]) : ""
 
-# The kind and the value of the constant that `node` is as a whole, or `nothing`.
+# The kind and the value of the constant that `node` is as a whole, or `nothing`. To add a kind, add a function such as `written_date`
+# here, and the control in controls.ts of DataBrowserLive. The rest handles a constant as Julia code, whatever its kind.
 function constant_of(node)
     kind = kind_of(node)
     kind == "Bool" && return (; kind=:switch, value="")
