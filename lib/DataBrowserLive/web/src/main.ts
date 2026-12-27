@@ -60,8 +60,10 @@ declare global {
   }
 }
 // While the Julia host does not answer, `style.css` says so in the status bar and fades the windows.
-const host = connect(window.databrowser ?? new URL('..', location.href).href.replace(/^http/, 'ws').replace(/\/$/, ''),
-  now => document.body.classList.toggle('no-answer', !now))
+const host = connect(
+  window.databrowser ?? new URL('..', location.href).href.replace(/^http/, 'ws').replace(/\/$/, ''),
+  now => document.body.classList.toggle('no-answer', !now),
+)
 const rt = window.databrowserTerminals ? route(host, connect(window.databrowserTerminals)) : host
 // A window whose kind has a new renderer, such as a mod saved again, draws its view again.
 window.addEventListener(RENDERER_CHANGED, event => {
@@ -84,6 +86,10 @@ const buttons = Object.entries<string>(phone ? {
   'window.zoom': icon('<path d="M7 1.5h3.5V5M5 10.5H1.5V7M10.5 1.5 7 5M1.5 10.5 5 7"/>'),
   'window.close': icon('<path d="M3 3l6 6M9 3l-6 6"/>'),
 })
+
+// The address of the input that the wire of the view `view` changes. A new code view follows nothing
+// yet, so the list of the views leaves out its input.
+const inputOf = (view: DeclaredView): string | undefined => (view.kind === 'code' ? `view/${view.id}/input/code` : Object.values(view.inputs)[0])
 
 /** A window: one view on screen, under a thin title bar with the view's label and kind. */
 class DBWindow extends HTMLElement {
@@ -142,8 +148,8 @@ class DBWindow extends HTMLElement {
 
     const title = document.createElement('header')
     const body = document.createElement('div')
-    // A view with an input shows where it takes its items from, in the button that changes it.
-    const wired = view && Object.keys(view.inputs).length ? `<button class="wire" title="Drag to a window to follow its selection; click for more">${plug}<span></span></button>` : ''
+    // A view with an input shows what the input follows, in the button that changes it.
+    const wired = view && inputOf(view) ? `<button class="wire" title="Drag to a window to ${view.kind === 'code' ? 'show its code' : 'follow its selection'}; click for more">${plug}<span></span></button>` : ''
     title.innerHTML =
       `<button class="view" data-command="window.${phone ? 'menu' : 'open-view'}"></button>${wired}<span class="kind"></span>` +
       buttons.map(([name, drawing]) => `<button data-command="${name}">${drawing}</button>`).join('')
@@ -587,17 +593,20 @@ class DBTiling extends HTMLElement {
       this.render()
     })
 
-    // A renderer opens a new view beside its window, of the view type of the kind `kind`, with the
-    // settings `settings`: a plot window opens the code of its plot.
+    // A renderer opens a new view beside its window, of the view type of the kind `kind`, whose inputs
+    // follow the addresses `inputs`: a plot window opens the code of its plot, and a code view the value of a variable. Of
+    // several view types of one kind, `type` gives the name.
     this.addEventListener('db-open', event => {
       const id = (event.target as HTMLElement).closest<DBWindow>('db-window')?.dataset.id
-      const { kind, settings } = (event as CustomEvent<{ kind: string; settings: Record<string, unknown> }>).detail
+      const { kind, type: name, label, inputs } = (event as CustomEvent<{ kind: string; type?: string; label?: string; inputs: Record<string, string> }>).detail
       focus(id)
       change(async (root, leaf) => {
         const types = await rt.read('viewtypes').then(reply => (reply.kind === 'table' ? reply.table.toArray() : []))
-        const type = types.find(found => found.kind === kind)?.type
+        const type = types.find(found => found.kind === kind && (!name || found.type.split('.').at(-1) === name))?.type
         if (!type) return root
-        const { id: view } = await rt.request('views', 'view.add', { view: { view: { type, ...settings } }, id: this.newViewId(kind) })
+        const { id: view } = await rt.request('views', 'view.add', { view: { view: { type } }, id: this.newViewId(kind) })
+        for (const [name, address] of Object.entries(inputs)) await rt.write(`view/${view}/input/${name}`, address)
+        if (label) await rt.write(`view/${view}/label`, label)
         await this.list()
         const second = { id: fresh(), view }
         this.focused = second.id
@@ -758,7 +767,8 @@ class DBTiling extends HTMLElement {
       for (const window of this.windows.values()) window.classList.remove('carried')
     }
     // Dragging the button of an input draws a wire from it. Dropped on a window whose view selects
-    // items, the input follows that selection; a click without a drag opens the same choices as a list.
+    // items, the input follows that selection, and the input of a code view follows the code of the view in
+    // that window. A click without a drag opens the same choices as a list.
     const wire = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
     wire.classList.add('wire')
     wire.innerHTML = '<line/>'
@@ -789,7 +799,7 @@ class DBTiling extends HTMLElement {
       wire.firstElementChild!.setAttribute('x2', String(event.clientX - own.left))
       wire.firstElementChild!.setAttribute('y2', String(event.clientY - own.top))
       const under = document.elementsFromPoint(event.clientX, event.clientY).find(el => el instanceof DBWindow) as DBWindow | undefined
-      wiring.target = under && under.id !== wiring.id && this.selectionOf(under.id) ? under.id : undefined
+      wiring.target = under && this.offered(wiring.id, under.id) ? under.id : undefined
       for (const window of this.windows.values()) {
         window.classList.toggle('wire-source', window.id === wiring.id)
         window.classList.toggle('wire-target', window.id === wiring.target)
@@ -801,16 +811,27 @@ class DBTiling extends HTMLElement {
       const dragged = wire.style.display !== 'none'
       unwire()
       if (dragged) {
-        if (target) this.wire(id, this.selectionOf(target))
+        if (target) this.wire(id, this.offered(id, target))
         return
       }
+      const code = this.views.get(id)?.kind === 'code'
       const choices = [
-        { label: 'Keep the items shown now', hint: this.source(id) === 'fixed' ? '✓' : '', value: undefined as string | undefined },
+        ...(code ? [] : [{ label: 'Keep the items shown now', hint: this.source(id) === 'fixed' ? '✓' : '', value: undefined as string | undefined }]),
         ...[...this.views.values()]
-          .filter(view => view.id !== id && this.selectionOf(view.id))
-          .map(view => ({ label: `Follow ${this.labels.get(view.id) ?? view.id}`, detail: view.kind, hint: this.source(id) === (this.labels.get(view.id) ?? view.id) ? '✓' : '', value: this.selectionOf(view.id) })),
+          .filter(view => this.offered(id, view.id))
+          .map(view => ({ label: `${code ? 'Code of' : 'Follow'} ${this.labels.get(view.id) ?? view.id}`, detail: view.kind, hint: this.source(id) === (this.labels.get(view.id) ?? view.id) ? '✓' : '', value: this.offered(id, view.id) })),
       ]
-      pick('Take items from', choices, source => this.wire(id, source))
+      if (!code) return pick('Take items from', choices, source => this.wire(id, source))
+      // A code view also has the items that its code runs on, for the values of the variables.
+      const items = this.views.get(id)!.follows.items
+      const show = choices.map(choice => ({ ...choice, group: 'Show', value: () => this.wire(id, choice.value) }))
+      const run = [...this.views.values()].filter(view => this.selectionOf(view.id)).map(view => ({
+        group: 'Run it on', label: `Selection of ${this.labels.get(view.id) ?? view.id}`, detail: view.kind,
+        hint: items && Object.values(view.selects).some(found => found.id === items) ? '✓' : '',
+        value: () => rt.write(`view/${id}/input/items`, this.selectionOf(view.id)),
+      }))
+      const own = { group: 'Run it on', label: 'The items of its view', detail: '', hint: items ? '' : '✓', value: () => rt.write(`view/${id}/input/items`, null) }
+      pick<() => unknown>('Code', [...show, own, ...run], choose => choose())
     })
     this.addEventListener('pointercancel', unwire)
     document.addEventListener(
@@ -974,11 +995,12 @@ class DBTiling extends HTMLElement {
     return [...this.views.values()].some(view => Object.values(view.selects).some(found => found.id === id && found.of === 'items'))
   }
 
-  // Where the view `id` takes its items from: the label of the view whose selection or output it
-  // follows, or `fixed` when it keeps its items.
+  // What the view `id` follows: the label of the view whose selection, output or code it follows, the
+  // address of a file, or `fixed` when it keeps its items.
   source(id: string): string {
-    const followed = Object.values(this.views.get(id)?.follows ?? {})[0]
-    if (followed === undefined) return 'fixed'
+    const { kind, follows = {} } = this.views.get(id) ?? {}
+    const followed = kind === 'code' ? follows.code : Object.values(follows)[0]
+    if (followed === undefined) return kind === 'code' ? '' : 'fixed'
     const views = [...this.views.values()].filter(view => Object.values(view.selects).some(found => found.id === followed && found.of === 'items'))
     const owner = views.find(view => view.id === followed) ?? views[0] ?? this.views.get(/^view\/([^/]+)\//.exec(followed)?.[1] ?? '')
     return owner ? (this.labels.get(owner.id) ?? owner.id) : followed
@@ -991,11 +1013,18 @@ class DBTiling extends HTMLElement {
     return name === undefined ? undefined : view!.outputs[name]
   }
 
-  // Make the input of the view `id` follow `source`, the address of a selection, or keep the items
-  // that it shows now, when `source` is undefined.
+  // The address in the view `target` that the wire of the view `id` can follow: its code for a code view, and
+  // else its selection of items. Nothing when it has none, or when both are one view.
+  offered(id: string, target: string): string | undefined {
+    if (id === target || !this.views.has(target)) return
+    return this.views.get(id)?.kind === 'code' ? `view/${target}/code` : this.selectionOf(target)
+  }
+
+  // Make the input of the view `id` follow the address `source`, or keep the items that it shows now,
+  // when `source` is undefined.
   async wire(id: string, source: string | undefined) {
     const view = this.views.get(id)
-    const input = view && Object.values(view.inputs)[0]
+    const input = view && inputOf(view)
     if (!input) return
     if (source === undefined) {
       const reply = await rt.read(input, { columns: ['id'] })

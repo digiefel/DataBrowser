@@ -9,6 +9,13 @@
   --hover: light-dark(#e6e8ed, #282b33);
   --accent: light-dark(#2563eb, #6aa5ff);
   --selected: light-dark(#dce8ff, #1d3252);
+  /* The colors of code. */
+  --keyword: light-dark(#a626a4, #d08be0);
+  --function: light-dark(#2156c9, #7fb2ff);
+  --type: light-dark(#0b7285, #67c7d4);
+  --string: light-dark(#2f7d32, #98c379);
+  --number: light-dark(#b0500a, #e0a067);
+  --error: light-dark(#c62828, #f2777a);
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   font: 12px/1.4 system-ui, sans-serif;
 }
@@ -26,7 +33,7 @@ body {
 
 input,
 textarea,
-.code pre:not(.numbers),
+.code section > pre:not(.numbers),
 .value-text,
 .value-scalar,
 .value-body.failed,
@@ -723,27 +730,491 @@ button.choose::after {
   display: none;
 }
 
-/* The code of a file: the button that chooses the file, above the number of each line, beside the line. */
+/* A code view: the button that chooses a file, above the pieces of code, each with the number of each line beside it. */
 .code {
   display: flex;
   flex-direction: column;
 }
 
 .code > div {
-  display: flex;
+  container-type: inline-size;
   flex: 1;
   min-height: 0;
   overflow: auto;
-  align-items: flex-start;
 }
 
-.code pre {
+.code > div > section {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  width: max-content;
+  min-width: 100%;
+}
+
+.code p {
   margin: 0;
-  padding: 4px 8px;
+  padding: 6px 10px;
+  color: var(--dim);
+}
+
+/* The file and the line of a piece of code. It stays in place while the code scrolls sideways. */
+.code .place {
+  grid-column: 1 / -1;
+  position: sticky;
+  left: 0;
+  justify-self: start;
+  padding: 6px 8px 4px;
+  color: var(--dim);
+}
+
+.code section > pre {
+  margin: 0;
+  padding: 0 8px;
   font: 12px/1.5 var(--mono);
 }
 
-.code pre.numbers {
+/* A variable whose value a click shows. */
+.code .variable {
+  cursor: pointer;
+  text-decoration: underline dotted var(--dim);
+  text-underline-offset: 3px;
+}
+
+.code .variable:hover,
+.code .variable.open {
+  text-decoration: underline solid var(--accent);
+}
+
+/* A constant that a click changes, with its sample if it has one. The shadow widens the background without moving the code, so columns
+   of numbers stay aligned. */
+.code .constant {
+  --back: var(--hover);
+  cursor: pointer;
+  border-radius: 2px;
+  background: var(--back);
+  box-shadow: 0 0 0 2px var(--back);
+}
+
+.code .constant:hover,
+.code .constant.open {
+  --back: color-mix(in srgb, var(--accent) 22%, var(--background));
+}
+
+/* A copy of the code leaves the sample out. */
+.code .constant > .sample {
+  display: inline-block;
+  margin-left: 6px;
+  color: var(--text);
+  user-select: none;
+}
+
+.code .constant > .sample.square {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  vertical-align: -1px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 25%, transparent);
+}
+
+.code .constant > .sample.gradient {
+  width: 40px;
+  height: 9px;
+}
+
+.code .constant > .sample svg {
+  width: 32px;
+  vertical-align: middle;
+}
+
+/* The control of a constant below its line. */
+.code .inside:has(> .control) {
+  width: max-content;
+  max-width: calc(100cqw - 72px);
+}
+
+.code .sketch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 16px;
+  vertical-align: top;
+}
+
+.code .sketch canvas {
+  color: var(--accent);
+}
+
+.code .sketch canvas.cells {
+  height: 14px;
+  min-width: 14px;
+  max-width: 96px;
+  image-rendering: pixelated;
+}
+
+.control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+}
+
+.control .field {
+  box-sizing: border-box;
+  width: 84px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: 12px var(--mono);
+  color: var(--text);
+  background: var(--background);
+}
+
+.control .field:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.control .field.failed {
+  border-color: var(--error);
+}
+
+/* The control of a number is one low row, since it is the one that opens most. An interval has two of them. */
+.control:is(.number, .interval) {
+  gap: 8px;
+  padding: 4px 8px;
+}
+
+.control .slider {
+  width: min(180px, 30cqw);
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.control .end {
+  font: 11px var(--mono);
+  color: var(--dim);
+}
+
+/* The field of a number and its two buttons, in one frame. */
+.control .steps {
+  display: flex;
+  margin-left: 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.control .steps:focus-within {
+  border-color: var(--accent);
+}
+
+.control .steps .field {
+  width: 64px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  text-align: center;
+}
+
+.control .steps .step {
+  border-radius: 0;
+}
+
+.control :is(.step, .back, .turn) {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  text-align: center;
+  color: var(--dim);
+}
+
+.control :is(.step, .back, .turn, .day, .choice):hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.control > .back {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.control > .back:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+/* The button to go back stands at the top right of a high control, and in the middle of the row of a number. */
+.control:not(.number, .interval) {
+  align-items: start;
+}
+
+.code .refused {
+  padding: 0 8px 8px;
+  color: var(--error);
+}
+
+.control .square {
+  position: relative;
+  width: 150px;
+  height: 118px;
+  border-radius: 4px;
+  touch-action: none;
+  background: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(var(--hue) 100% 50%));
+}
+
+.control .strip {
+  position: relative;
+  height: 12px;
+  border-radius: 6px;
+  touch-action: none;
+}
+
+.control .hue {
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+}
+
+/* The squares behind a color that light goes through. */
+.control .opacity {
+  background:
+    linear-gradient(to right, transparent, var(--color)),
+    repeating-conic-gradient(#bbb 0 25%, #fff 0 50%) 0 0 / 8px 8px;
+}
+
+.control .handle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -7px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 2px #000;
+  pointer-events: none;
+}
+
+.control .strip .handle {
+  top: 6px;
+}
+
+.control .colors {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 172px;
+}
+
+.control .swatches {
+  display: grid;
+  grid-template-columns: repeat(11, 1fr);
+  gap: 4px;
+}
+
+.control .swatch {
+  height: 12px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 25%, transparent);
+}
+
+.control .swatch:hover {
+  outline: 2px solid var(--accent);
+}
+
+.control .calendar {
+  display: grid;
+  grid-template-columns: repeat(7, 26px);
+  text-align: center;
+}
+
+.control .month {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.control .month > span {
+  flex: 1;
+}
+
+.control .weekday {
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.control .day {
+  height: 22px;
+  line-height: 22px;
+  border-radius: 4px;
+}
+
+.control .day.other {
+  color: var(--dim);
+}
+
+.control :is(.day, .choice).chosen {
+  background: var(--selected);
+}
+
+.control .clock {
+  align-self: start;
+  padding: 30px 0 0 8px;
+  font: 12px var(--mono);
+}
+
+.control .clock:first-child {
+  padding: 0;
+}
+
+.control .clock .field {
+  width: 32px;
+  margin: 0 2px;
+  text-align: center;
+}
+
+.control.color {
+  gap: 14px;
+}
+
+/* The middle of the button is at the height of the hue strip. */
+.control.color > .back {
+  margin-top: -5px;
+}
+
+.control .panel {
+  display: grid;
+  gap: 6px;
+}
+
+/* The values stand in columns of one width, as many as fit. */
+.control .choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-auto-rows: max-content;
+  gap: 2px;
+  width: min(500px, 100cqw - 124px);
+  max-height: 220px;
+  overflow: auto;
+}
+
+.control .filter {
+  width: 100%;
+}
+
+.control button.choice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.control .sample {
+  flex: none;
+}
+
+.control .sample.gradient {
+  width: 64px;
+  height: 12px;
+  border-radius: 2px;
+}
+
+.phone .control :is(.step, .back, .turn, .day) {
+  min-height: 44px;
+  line-height: 44px;
+}
+
+.phone .control .calendar {
+  grid-template-columns: repeat(7, 40px);
+}
+
+/* The value of a variable at the end of its line, which a copy of the code leaves out. */
+.code .line-value {
+  margin-left: 16px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--text);
+  background: var(--hover);
+  cursor: pointer;
+  user-select: none;
+}
+
+.code .line-value.failed {
+  color: var(--error);
+  cursor: default;
+}
+
+.code .line-name {
+  color: var(--dim);
+}
+
+/* The value of a variable below its line, with the button that opens it in a window at the right of its title. */
+.code .inside {
+  grid-column: 2;
+  position: relative;
+  width: min(480px, 100cqw - 72px);
+  margin: 4px 8px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.code .inside .value.alone .value-body {
+  max-height: 220px;
+}
+
+.code .inside .value-title {
+  padding-right: 28px;
+}
+
+.code .inside > .to-window {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  color: var(--dim);
+}
+
+.code .inside > .to-window:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+/* The kinds of a part of the code, which the host gives (see `code_colors` in Julia). Other kinds, such as operators,
+   have the color of the text. */
+.code pre :is(.keyword, .builtin) {
+  color: var(--keyword);
+}
+
+.code pre :is(.funcall, .funcdef, .macro) {
+  color: var(--function);
+}
+
+.code pre .type {
+  color: var(--type);
+}
+
+.code pre :is(.string, .constant.text, .string_delim, .char, .char_delim, .regex, .cmd, .cmd_delim) {
+  color: var(--string);
+}
+
+.code pre :is(.number, .constant:is(.switch, .choice, .color), .bool, .symbol, .singleton_identifier, .backslash_literal) {
+  color: var(--number);
+}
+
+.code pre .comment {
+  color: var(--dim);
+}
+
+.code pre :is(.error, .unpaired_parentheses) {
+  color: var(--error);
+}
+
+.code section > pre.numbers {
   position: sticky;
   left: 0;
   color: var(--dim);

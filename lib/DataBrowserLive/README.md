@@ -358,8 +358,7 @@ tree, the table, the plot and the value. Five checks press the keys and the mous
 host `web/test/features.jl`: `web/test/check-windows.mjs` for the commands of the windows,
 `web/test/check-tree.mjs` for the tree, the metadata table and the status, `web/test/check-phone.mjs` for the web client on a phone,
 `web/test/check-pair.mjs` for the button that pairs a device, and `web/test/check-data.mjs` for the
-data views, the plots, the plot editor and the REPL.
-On the same host, `web/test/check-connection.mjs` silences the
+data views, the plots, the plot editor and the REPL. On the same host, `web/test/check-connection.mjs` silences the
 connection to Julia and takes the graphics card away, and checks that the windows recover. A step that fails there does not stop the later ones.
 `web/test/check-mods.mjs` checks a mod of each form and how
 it loads again when its file changes, and `web/test/check-terminal.mjs` checks the terminal against

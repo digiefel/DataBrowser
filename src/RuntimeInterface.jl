@@ -196,7 +196,7 @@ wire(x::Vector{UInt8}, ::Wiring) = Binary(x)
 wire(x::Union{Tuple,AbstractVector}, wiring::Wiring) = Any[wire_at(entry, n - 1, wiring) for (n, entry) in enumerate(x)]
 wire(x::NamedTuple, wiring::Wiring) = Dict{String,Any}(String(name) => wire_at(value, String(name), wiring) for (name, value) in pairs(x))
 wire(x::AbstractDict, wiring::Wiring) = Dict{String,Any}(string(key) => wire_at(value, string(key), wiring) for (key, value) in x)
-wire(x::DataBrowserCore.Workspace.ShownItems, wiring::Wiring) = wire(DataBrowserCore.Workspace.brief(x), wiring)
+wire(x::Union{DataBrowserCore.Workspace.ShownItems,DataBrowserCore.Workspace.CodeOutput}, wiring::Wiring) = wire(DataBrowserCore.Workspace.brief(x), wiring)
 function wire(x::TablePart, wiring::Wiring)
     push!(wiring.tables, copy(wiring.path))
     ## The first table takes the buffer of the connection, which holds one stream at a time.
@@ -466,8 +466,8 @@ end
 # or the view `view` as saved in `databrowser.toml`, under the id `id`, which the client chooses;
 # with `replace` true, it replaces the view with that id. It gives the id of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as it was saved in `databrowser.toml`.
 # `viewtype.describe` at `viewtypes` adds the view type that a client describes, as `describe_view!`
-# adds it, with `type`, its name, `kind`, which is the name when not given, and `state`, the starting
-# value of each state by its name.
+# adds it, with `type`, its name, `kind`, which is the name when not given, `state`, the starting
+# value of each state by its name, and `file`, the path of the file that draws the views.
 # `command.run` at `commands` runs the command `name` of the project on the view with the id `view`, or
 # on no view. It gives nothing back, since a command can return any Julia value.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
@@ -481,7 +481,7 @@ function request(workspace, address::AbstractString, name::AbstractString, argum
     elseif name == "viewtype.describe" && address == "viewtypes"
         states = get(arguments, "state", Dict{String,Any}())
         describe_view!(workspace, arguments["type"], Symbol(get(arguments, "kind", arguments["type"])),
-                       Pair{Symbol,Any}[Symbol(name) => states[name] for name in sort!(collect(keys(states)))])
+                       Pair{Symbol,Any}[Symbol(name) => states[name] for name in sort!(collect(keys(states)))]; file=get(arguments, "file", ""))
         return (; type=arguments["type"])
     elseif name == "command.run" && address == "commands"
         view = get(arguments, "view", nothing)

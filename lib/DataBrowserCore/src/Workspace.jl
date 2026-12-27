@@ -5,6 +5,9 @@ using Dates: now
 import Dates
 using SHA: sha1
 import Revise
+import CodeTracking, JuliaInterpreter
+using Base: JuliaSyntax
+import JuliaSyntaxHighlighting
 import InteractiveUtils
 import Tables
 import FileWatching, JSON, LMDB, StructUtils, TOML
@@ -18,7 +21,8 @@ using CancellationTokens:
     is_cancellation_requested
 
 using Base.ScopedValues: ScopedValue, with
-using ..CodeRevisions: CodeRevision, code_revision
+using ..CodeRevisions: CodeRevision, Tuned, code_age, code_revision, tune!
+import ..CodeRevisions
 using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy, sql_text
@@ -66,7 +70,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, FollowedAddress, FollowedItem, FollowedValue, FixedItems, kind, client_states, output,
+import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, FollowedAddress, FollowedItem, FollowedValue, FixedItems, kind, client_states, output, code,
     escape_word, unescape_word
 
 
@@ -475,6 +479,8 @@ mutable struct Views
     ## Under `lock`: for each view, the error that its `output` threw last, with the values that it
     ## read with, as `OutputOf` writes them; see `view_output`.
     const thrown::Dict{String,Pair{String,Any}}
+    ## Under `lock`: for each view whose code was read, the addresses of the files that are that code; see `view_code`.
+    const code_files::Dict{String,Vector{String}}
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int
@@ -836,7 +842,7 @@ Base.propertynames(::Workspace, private::Bool=false) = private ?
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
 public project, saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
-    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, item_address
+    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, item_address, CHOICES
 
 """
     project(workspace) -> AbstractProject
@@ -1049,6 +1055,9 @@ include("Workspace/Files.jl")
 include("Workspace/Lists.jl")
 include("Workspace/Orders.jl")
 include("Workspace/Tree.jl")
+include("Workspace/Code.jl")
+include("Workspace/Previews.jl")
+include("Workspace/Constants.jl")
 include("Workspace/Commands.jl")
 
 end
