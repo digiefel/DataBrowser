@@ -12,7 +12,7 @@ Base.cumulative_compile_timing(true)
 using Revise
 using DataBrowser
 # The environment of a person's project has DataBrowser only, so its packages are reached through it.
-using DataBrowser: JSON, visualize!, selection, TreeView, MetadataTable, SmartView, MakieView
+using DataBrowser: JSON
 import Profile
 const Workspace = DataBrowser.DataBrowserCore.Workspace
 say("loaded")
@@ -37,12 +37,7 @@ if haskey(ENV, "SESSION_TREE_MIB")
     @lock table.reading parentmodule(typeof(table))._run(table.reader, "SET memory_limit = '$(ENV["SESSION_TREE_MIB"]) MiB'")
 end
 say("opened", JSON.json((; compile=compiled())))
-if isempty(read(workspace, "views").table.id)
-    tree = visualize!(workspace, TreeView(); id="tree")
-    visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-    visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
-    visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
-end
+DataBrowser.add_first_views!(workspace)
 say("views")
 const server = DataBrowser.serve(workspace)
 say("served", JSON.json((; address=DataBrowser.address(server), compile=compiled())))

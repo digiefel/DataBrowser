@@ -39,12 +39,7 @@ const PRECOMPILE_FIXTURES = joinpath(@__DIR__, "..", "test", "fixtures", "measur
 function _precompile_browser(workspace, ids)::Nothing
     ## The views of `open_browser`, whose code `precompile` compiles without starting the application.
     ## A workspace that opens again already has them.
-    if isempty(read(workspace, "views").table.id)
-        tree = visualize!(workspace, TreeView(); id="tree")
-        visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-        visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
-        visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
-    end
+    add_first_views!(workspace)
     precompile(open_browser, (typeof(workspace),))
     ## The first REPL in a window, and its relay.
     precompile(start!, (REPLs, String, Int, Int))

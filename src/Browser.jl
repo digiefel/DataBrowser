@@ -281,12 +281,7 @@ A checkout of DataBrowser uses its own build first (`lib/DataBrowserLive/README.
 one).
 """
 function open_browser(workspace)::Browser
-    if isempty(read(workspace, "views").table.id)
-        tree = visualize!(workspace, TreeView(); id="tree")
-        visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-        visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
-        visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
-    end
+    add_first_views!(workspace)
     server = serve(workspace)
     app = desktop_app()
     share_repl!(app)
@@ -305,6 +300,16 @@ function open_browser(workspace)::Browser
     ## A closed window leaves no server behind, so the workspace can be shown again.
     errormonitor(Threads.@spawn close_with_window(browser))
     return browser
+end
+
+# Give `workspace` the views that a new window shows, unless it has views already.
+function add_first_views!(workspace)::Nothing
+    isempty(read(workspace, "views").table.id) || return nothing
+    tree = visualize!(workspace, TreeView(); id="tree")
+    visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
+    visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
+    visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
+    return nothing
 end
 
 # Close every browser and server that is open, when Julia ends.

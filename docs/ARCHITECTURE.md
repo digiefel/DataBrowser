@@ -23,7 +23,7 @@ defines. A double arrow joins two programs communicating over a WebSocket. Edge 
 and functions, `@timed_dbg` marks instrumentation hooks for `DataBrowserProfiling`, and 🦆 marks
 DuckDB. Grafico and WgpuMakie are packages that people can also install without DataBrowser: this repository
 holds a full copy of each in `lib`, so one change can span all three. DataBrowserLive and the viewers of WgpuMakie, programs
-written in Julia, Rust and TypeScript, come prebuilt: GitHub Actions builds them for each version of
+written in Julia and TypeScript, come prebuilt: GitHub Actions builds them for each version of
 their package, and Pkg installs them as artifacts, files that a package lists in its
 `Artifacts.toml`.
 

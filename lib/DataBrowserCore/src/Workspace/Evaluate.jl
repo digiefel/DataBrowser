@@ -1219,6 +1219,9 @@ revision(workspace::Workspace, value::Computation)::UInt = revision(workspace.ca
 # stops being so.
 revision(catalog::Catalog, c::ComputationKey)::UInt = c == NO_COMPUTATION ? UInt(0) : hash(c, hash(catalog.state[c] == COMPUTED, hash(catalog.changes[c])))
 
+# TODO: an anonymous function gets its generated name, such as `#3`, which changes from session to
+# session; make its name from the content of its code (docs/plans/processing.md, "Functions
+# identified by their code").
 """
     function_name(f) -> String
 
@@ -1229,9 +1232,6 @@ A package whose computations call values of its own type gives them a name:
 DataBrowserCore.Workspace.function_name(f::MyAnalysis) = "analysis"
 ```
 """
-# TODO: an anonymous function gets its generated name, such as `#3`, which changes from session to
-# session; make its name from the content of its code (docs/plans/processing.md, "Functions
-# identified by their code").
 function_name(f) = string(nameof(f))
 
 """
