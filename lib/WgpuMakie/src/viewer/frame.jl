@@ -323,19 +323,25 @@ function features_of(core::At{Core}, plot::At{Plot})
     if value_of(plot, kind, roles.written) > 0
         features = features & ~(PRESENCE | RIM) | WRITTEN
     end
-    is_flat = kind.pieces in (EACH_POINT, EACH_SEGMENT)
     ## A painter can make a pixel see-through.
-    is_flat && plot.opaque && features & PAINTED == 0 && !plot.overdraw && !is_picture && !plot.see_through && (features |= HARD)
-    kind.pieces == EACH_POINT && features & (HARD | RIM | CURVES | CUT) == HARD && value_of(plot, kind, roles.shape) in (1, FAST_PIXEL) && (features |= SQUARE)
-    kind.pieces == EACH_POINT && features & (HARD | RIM | CURVES | WRITTEN) == HARD && is_round(core, plot) && (features |= ROUND)
+    if kind.pieces in (EACH_POINT, EACH_SEGMENT) && plot.opaque && features & PAINTED == 0 && !plot.overdraw && !is_picture && !plot.see_through
+        if features & (RIM | PRESENCE | WRITTEN) == 0 && has_plain_shape(plot, kind)
+            features = features & ~CURVES | SOLID
+        elseif kind.pieces == EACH_POINT
+            features |= HARD
+            features & (RIM | CURVES | WRITTEN) == 0 && is_round(core, plot) && (features |= ROUND)
+        end
+    end
+    ## Separate segments have no joints, so all of them are drawn whole, also with transparency.
+    kind.pieces == EACH_SEGMENT && value_of(plot, kind, roles.segments) > 0 && features & (PAINTED | PRESENCE) == 0 && (features |= SOLID)
+    ## The shader has to find out what of a pixel lies between two dashes or belongs to the next segment.
+    kind.pieces == EACH_SEGMENT && (features & DASHES != 0 || features & SOLID == 0) && (features |= HARD)
     ## Through a sphere that is see-through or cut, its far side shows.
     plot.are_small_balls && plot.opaque && !plot.overdraw && !plot.see_through && features & (CUT | PICTURE | PRESENCE | PAINTED) == 0 && (features |= BALL | DEPTH | HARD)
     plot.see_through && (features |= SEE_THROUGH)
     if value_of(plot, kind, roles.shading) > 0 && (kind.pieces == ONE_BOX || has_array(plot, roles.normal))
         features |= LIT
     end
-    plot.has_layers && (features |= LAYERS)
-    plot.has_layers && plot.way == ALL_PIECES && kind.pieces == EACH_POINT && features & HARD != 0 && has_array(plot, roles.position) && (features |= REVERSED)
     plot.way == IN_PARTS && (features |= LISTED)
     plot.way == WITH_FEWER_POINTS && (features |= THINNED)
     features & (LIT | CUT) != 0 && (features |= WORLD)
@@ -344,8 +350,42 @@ function features_of(core::At{Core}, plot::At{Plot})
     return features
 end
 
+# Whether the graphics card can draw the pieces of a plot as plain triangles. A browser allows 8 arrays for the corners of a plot, and one of
+# them can be the list of the pieces to draw.
+function has_plain_shape(plot::At{Plot}, kind::At{<:Kind})
+    kind.pieces == EACH_SEGMENT && return true
+    value_of(plot, kind, kind.roles.shape) in (1, FAST_PIXEL) || has_array(plot, kind.roles.triangles) || return false
+    arrays = 1
+    for i in 1:length(kind.attributes)
+        arrays += has_array(plot, i) && is_read(kind.attributes[i], SOLID) && stages_of(kind.attributes[i], SOLID) & UInt8(VERTEX) != 0
+    end
+    return arrays <= 8
+end
+
 # Whether each piece of a plot is a mesh, whose triangles are in the array `faces`.
 has_triangles(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}) = kind.pieces == EACH_PLACE && features_of(core, plot) & BALL == 0
+
+# How many corners the graphics card draws for each piece of a plot.
+function corners_of(core::At{Core}, plot::At{Plot}, kind::At{<:Kind})
+    roles = kind.roles
+    kind.pieces == ONE_BOX && return 14
+    has_triangles(core, plot, kind) && return 3 * length(array_of(core, plot, roles.faces))
+    if kind.pieces == EACH_SEGMENT
+        value_of(plot, kind, roles.segments) > 0 && value_of(plot, kind, roles.cap) != 2 && return 4
+        ## The strip has the two corners at the sides of the segment twice.
+        return round_corners(core.px * value_of(plot, kind, roles.share_of_width) * value_of(plot, kind, roles.largest) / 2) + 2
+    end
+    is_filled = kind.pieces == EACH_POINT && features_of(core, plot) & SOLID != 0 && value_of(plot, kind, roles.shape) == 3
+    return is_filled ? length(array_of(core, plot, roles.triangles)) : 4
+end
+# The fewest corners with which a circle of this radius in pixels looks round. The sides of a polygon with n corners lie up to (π / n)² / 2 of the
+# radius inside of the circle, which has to be less than `ROUGHNESS` pixels. The ends of a line need two corners that lie opposite to each other,
+# above and below the center, and with corners in pairs only the polygons with 6, 10, 14, … have them.
+function round_corners(radius::Float32)
+    fewest = 3.1415927f0 * Base.Math.sqrt_llvm(radius / (2 * ROUGHNESS))
+    return fewest < MOST_CORNERS ? max(6, 4 * cld(unsafe_trunc(Int, fewest) - 1, 4) + 2) : MOST_CORNERS
+end
+const ROUGHNESS, MOST_CORNERS = 0.25f0, 62
 
 # ## The values of a volume
 #
@@ -416,16 +456,23 @@ end
 function update!(core::At{Core}, plot::At{Plot})
     has_painter(plot) && send_painter!(core, plot)
     fill_texture!(core, plot)
-    made = 0
+    made = given = 0
     for number in plot.arrays
-        number == 0 || (made += core.figure.arrays[number].made)
+        number == 0 && continue
+        made += core.figure.arrays[number].made
+        given += core.figure.arrays[number].given
     end
     ## An animation can have moved the pieces.
-    plot.changed |= made != plot.drawn_with
-    plot.changed || return nothing
+    plot.changed |= made != plot.drawn_with || given != plot.given
+    plot.given = given
     count_pieces(core, plot) == 0 && return nothing
     kind = KINDS[plot.kind]
+    kind.pieces == EACH_SEGMENT && set_value!(plot, kind.roles.corners, 1, Float32(corners_of(core, plot, kind)))
+    plot.changed || return nothing
     features = features_of(core, plot)
+    if has_array(plot, kind.roles.position)
+        plot.values[4 * place(kind, kind.roles.position) + 1] = Float32(array_of(core, plot, kind.roles.position).source.width)
+    end
     if features & PICTURE != 0
         color = array_of(core, plot, kind.roles.color)
         first = 4 * place(kind, kind.roles.color)
@@ -438,17 +485,23 @@ function update!(core::At{Core}, plot::At{Plot})
     plot.way == ALL_PIECES || (is_new |= make_room!(core, plot, plot.selection))
     if pipeline != plot.pipeline || made != plot.drawn_with || is_new
         plot.pipeline, plot.drawn_with = pipeline, made
-        resources = resources!(core, plot, kind, features)
-        if features & FROM_TEXTURE != 0
-            group!(core.commands, plot.group, pipeline, resources, Level(array_of(core, plot, kind.roles.color).texture, 0), Mixer())
-        else
-            group!(core.commands, plot.group, pipeline, resources)
-        end
+        group!(core, plot, kind, plot.group, pipeline, features)
     end
     if plot.way == ALL_PIECES
         plot.selection.count > 0 && drop_selection!(core.commands, plot.selection)
     else
         update_selection!(core, plot, kind, features)
+    end
+    return nothing
+end
+
+# Give a shader that draws the plot what it reads.
+function group!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, id::UInt32, pipeline::UInt32, features::Features)
+    resources = resources!(core, plot, kind, features)
+    if features & FROM_TEXTURE != 0
+        group!(core.commands, id, pipeline, resources, Level(array_of(core, plot, kind.roles.color).texture, 0), Mixer())
+    else
+        group!(core.commands, id, pipeline, resources)
     end
     return nothing
 end
@@ -477,13 +530,18 @@ function buffer_of(core::At{Core}, plot::At{Plot}, name::BufferName, which::Int)
     return plot.selection.blocks
 end
 
+# The fewest pieces of an opaque plot that has a shader of its own, so that the graphics card can skip its hidden layers. The other plots share theirs with
+# transparent ones, which a webpage then compiles once for both. With an M1 Pro, 9,000 segments of a wide line across each other take 3 ms with a shader of
+# their own and 16 ms without.
+const MANY_LAYERS = 1000
+
 # The pipeline for a plot with these features and arrays. The first plot that needs it makes it.
 function pipeline_for!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, body::Constants{UInt8}, features::Features)
     computes = features & COMPUTES != 0
     ## A computation needs only the places of the pieces, and not their colors.
     computes && (features &= ~PAINTED)
     ## A graphics card draws every hidden layer of a plot whose colors join those behind them. If they replace those, it can skip them.
-    covers = !computes && hides(core, plot)
+    covers = !computes && count_pieces(core, plot) >= MANY_LAYERS && hides(core, plot)
     key = mixed(mixed(plot.kind % UInt64, UInt64(features)), UInt64(plot.overdraw) | UInt64(covers) << 1)
     features & PAINTED != 0 && (key = mixed(key, plot.painter.key))
     sources = empty!(core.sources)
@@ -491,10 +549,11 @@ function pipeline_for!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, body::C
     push!(bindings, Binding(READS_UNIFORM, computes ? COMPUTING : VERTEX | FRAGMENT))
     push!(bindings, Binding(READS_UNIFORM, computes ? COMPUTING : VERTEX | FRAGMENT))
     for i in 1:length(kind.attributes)
-        source = has_array(plot, i) ? array_of(core, plot, i).source : ONE_VALUE
+        source = has_array(plot, i) && is_read(kind.attributes[i], features) ? array_of(core, plot, i).source : ONE_VALUE
+        i == kind.roles.position && is_many(source) && (source = Source(source.element, 3))
         push!(sources, source)
         key = mixed(key, (source.width % UInt64) << 4 | UInt64(UInt8(source.element)))
-        is_many(source) && is_read(kind.attributes[i], features) && push!(bindings, Binding(READS_BUFFER, stages_of(kind.attributes[i], features)))
+        is_many(source) && push!(bindings, Binding(READS_BUFFER, stages_of(kind.attributes[i], features)))
     end
     for added in added_buffers(features)
         added.access == NO_ACCESS || push!(bindings, Binding(added.access, added.stages))
@@ -513,7 +572,7 @@ function pipeline_for!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, body::C
         compute_pipeline!(core.commands, id, core.shader, bindings)
     else
         depth = plot.overdraw ? Depth(DEPTH32, ALWAYS, false) : Depth(DEPTH32, AS_NEAR, features & SEE_THROUGH == 0)
-        topology = kind.pieces in (EACH_FACE, EACH_PLACE) && features & BALL == 0 ? TRIANGLES : STRIP
+        topology = kind.pieces in (EACH_FACE, EACH_PLACE) && features & BALL == 0 || features & SOLID != 0 && has_array(plot, kind.roles.triangles) ? TRIANGLES : STRIP
         if features & SEE_THROUGH != 0
             pipeline!(core.commands, id, core.shader, bindings; targets = (Target(RGBA16, ADD), Target(R8, LET_THROUGH)), topology, samples = 4, depth)
         elseif features & NUMBERS != 0
@@ -616,7 +675,12 @@ function draw_groups!(core::At{Core})
             draw!(core, group, MIXING_PASS)
         else
             render!(list, Attachment(PICTURE_COLORS, resolved, drawn == 1, clear); depth = PICTURE_DEPTHS, far = 1.0f0)
-            draw!(core, group)
+            if has_layers(core, group)
+                draw!(core, group, HIDING_PASS)
+                draw!(core, group, MIXING_PASS)
+            else
+                draw!(core, group)
+            end
         end
         see_through && draw_transparent!(core, group, shown_in)
     end
@@ -633,6 +697,20 @@ function has_plots(core::At{Core}, group::Group, see_through::Bool = false)
         for k in scene.plots
             plot = figure.plots[k]
             is_in(group, scene, plot) && is_drawn(core, scene, plot) && (plot.see_through || !see_through) && return true
+        end
+    end
+    return false
+end
+
+# Whether the plots of the group have layers: see `large.jl`.
+function has_layers(core::At{Core}, group::Group)
+    figure = core.figure
+    for i in figure.order
+        scene = figure.scenes[i]
+        scene.group == group.scene || continue
+        for k in scene.plots
+            plot = figure.plots[k]
+            is_in(group, scene, plot) && is_drawn(core, scene, plot) && return plot.has_layers
         end
     end
     return false
@@ -676,8 +754,11 @@ function draw!(core::At{Core}, group::Group, scene::At{Scene}, area::Rectangle, 
     shown = overlap(on_screen(core, place(core, scene.shown)), area)
     is_empty(shown) && return nothing
     viewport!(core.commands, x, y, width, height, shown)
-    for k in scene.plots
-        plot = core.figure.plots[k]
+    ## With layers, the last plot comes first, so that the graphics card skips what it hides.
+    count = length(scene.plots)
+    backwards = pass == HIDING_PASS && has_layers(core, group)
+    for n in 1:count
+        plot = core.figure.plots[scene.plots[backwards ? count + 1 - n : n]]
         is_in(group, scene, plot) && is_in(pass, core, plot) && is_drawn(core, scene, plot) || continue
         kind = KINDS[plot.kind]
         pieces = count_pieces(core, plot)
@@ -690,22 +771,18 @@ function draw!(core::At{Core}, group::Group, scene::At{Scene}, area::Rectangle, 
         end
         pipeline, own_group = plot.pipeline, plot.group
         if pass == NUMBERS_PASS
-            features = features_of(core, plot) & ~(HARD | ROUND | SEE_THROUGH | LISTED | THINNED | PAINTED) | NUMBERS
+            features = features_of(core, plot) & ~(HARD | SOLID | ROUND | SEE_THROUGH | LISTED | THINNED | PAINTED | DASHES) | NUMBERS
             pipeline = pipeline_for!(core, plot, kind, kind.shader, features)
-            if plot.way != ALL_PIECES
-                own_group = plot.selection.rest[2]
-                group!(core.commands, own_group, pipeline, resources!(core, plot, kind, features))
-            end
+            own_group = plot.numbers_group
+            group!(core, plot, kind, own_group, pipeline, features)
         end
         if kind.pieces == EACH_FACE
             draw_indexed!(core.commands, pipeline, own_group, array_of(core, plot, kind.roles.faces).buffer, 3pieces)
         elseif has_triangles(core, plot, kind)
             faces = array_of(core, plot, kind.roles.faces)
             draw_indexed!(core.commands, pipeline, own_group, faces.buffer, 3 * length(faces), pieces)
-        elseif kind.pieces == ONE_BOX
-            draw!(core.commands, pipeline, own_group, 14)
         else
-            draw!(core.commands, pipeline, own_group, 4, pieces)
+            draw!(core.commands, pipeline, own_group, pass == NUMBERS_PASS && kind.pieces == EACH_POINT ? 4 : corners_of(core, plot, kind), pieces)
         end
     end
     return nothing
@@ -714,7 +791,7 @@ end
 function draw_pixels!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, what::Features)
     list, selection = core.commands, plot.selection
     draw!(list, pipeline_for!(core, plot, kind, PIXELS_SHADER, pixel_features(core, plot) | DEPTH | what), plot.group, 4)
-    plot.way == SMALL_AS_PIXELS && draw_indirect!(list, pipeline_for!(core, plot, kind, kind.shader, features_of(core, plot) | LISTED | what), selection.rest[1], selection.draws, 0)
+    plot.way == SMALL_AS_PIXELS && draw_indirect!(list, pipeline_for!(core, plot, kind, kind.shader, features_of(core, plot) | LISTED | what), selection.rest, selection.draws, 0)
     return nothing
 end
 
@@ -722,7 +799,7 @@ end
 function draw_selected!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, pass::Pass)
     selection = plot.selection
     is_first = plot.way == WITH_FEWER_POINTS || pass == HIDING_PASS
-    group, offset = is_first ? plot.group : selection.rest[1], is_first ? 0 : 20
+    group, offset = is_first ? plot.group : selection.rest, is_first ? 0 : 20
     if has_triangles(core, plot, kind)
         draw_indexed_indirect!(core.commands, plot.pipeline, group, array_of(core, plot, kind.roles.faces).buffer, selection.draws, offset)
     else
