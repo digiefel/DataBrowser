@@ -231,6 +231,12 @@ end
     click(user, button_of(line(user, "scale"), "×"))
     @test waits_for(() -> axis(user).xscale[] === identity)
 
+    color = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b; color = :a) * visual(Scatter)))
+    click(color, first(line(color, "Scales")))
+    @test waits_for(() -> color.panel.open_item == "Scales")
+    click_word(color, "+ scale")
+    @test has_code(color, "Scales(color = (; scale = log10))")
+
     ## Each edit is a step on the timeline of the figure, and the buttons move along it.
     before = code(user)
     click(user, panel.bar[:undo])

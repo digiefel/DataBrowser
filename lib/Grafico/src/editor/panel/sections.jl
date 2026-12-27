@@ -12,12 +12,13 @@ struct Offer
     first::String
 end
 
-const AXIS_SCALES = Segments(["linear" => "identity", "log10" => "log10", "log2" => "log2", "ln" => "log"])
+## Of an axis, or of a color.
+const SCALE_FUNCTIONS = Segments(["linear" => "identity", "log10" => "log10", "log2" => "log2", "ln" => "log"])
 const SIDES = Segments(["left" => ":left", "right" => ":right", "top" => ":top", "bottom" => ":bottom"])
 
 # The settings of one axis. `limits` is the code of its present limits.
 axis_offers(limits) = [
-    Offer("label", TextField(), "\"\""), Offer("scale", AXIS_SCALES, "log10"), Offer("limits", CodeField(), limits),
+    Offer("label", TextField(), "\"\""), Offer("scale", SCALE_FUNCTIONS, "log10"), Offer("limits", CodeField(), limits),
     Offer("reversed", YES_NO, "true"), Offer("gridvisible", YES_NO, "false"), Offer("minorgridvisible", YES_NO, "true"),
     Offer("ticksvisible", YES_NO, "false"), Offer("minorticksvisible", YES_NO, "true"), Offer("ticklabelrotation", Range(0, 1.6, 0.1), "0.8"),
 ]
@@ -28,7 +29,7 @@ const PANEL_OFFERS = [
     Offer("bottomspinevisible", YES_NO, "false"), Offer("leftspinevisible", YES_NO, "false"),
 ]
 const SCALE_OFFERS = [
-    Offer("label", TextField(), "\"\""), Offer("colormap", ColormapChoice(), ":plasma"), Offer("colorrange", CodeField(), "(0, 1)"),
+    Offer("label", TextField(), "\"\""), Offer("scale", SCALE_FUNCTIONS, "log10"), Offer("colormap", ColormapChoice(), ":plasma"), Offer("colorrange", CodeField(), "(0, 1)"),
     Offer("palette", CodeField(), "[:seagreen, :orange]"), Offer("categories", CodeField(), "sorter([])"), Offer("legend", YES_NO, "false"),
 ]
 const THEME_OFFERS = [
@@ -124,7 +125,7 @@ function scales_lines(panel)
     mapped = [entry["key"] for entry in all_arguments(panel)]
     roles = [role for role in ATTRIBUTE_ROLES if role in mapped || haskey(given, role)]
     isempty(roles) && return Any[]
-    of_color = ("colormap", "colorrange")
+    of_color = ("scale", "colormap", "colorrange")
     return section_lines(panel, "Scales", [Part(role, role == "color" ? SCALE_OFFERS : filter(offer -> !(offer.key in of_color), SCALE_OFFERS),
         get(given, role, Pair{String, String}[]), key -> ScaleSetting(role, key)) for role in roles])
 end
