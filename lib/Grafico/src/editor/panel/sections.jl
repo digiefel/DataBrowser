@@ -74,7 +74,8 @@ function section_lines(panel, key, parts)
     open || return shown
     part = parts[something(findfirst(part -> part.name == get(panel.parts, key, ""), parts), 1)]
     length(parts) > 1 && push!(shown, Parts(key, [part.name for part in parts], part.name))
-    return append!(shown, part_lines(panel, key, part))
+    append!(shown, part_lines(panel, key, part))
+    return with_edge(shown, panel.palette.edge)
 end
 
 function part_lines(panel, key, part)
@@ -138,7 +139,7 @@ function first_scale_lines(panel)
     panel.open_item == "Scales" || return shown
     ## The line of the new argument stands in its layer, so that layer opens.
     ask(role) = panel -> (layer === nothing || (panel.open_item = LayerItem(layer)); ask!(panel, layer, role))
-    return push!(shown, Actions(:scales, ["+ $role" => ask(role) for role in ATTRIBUTE_ROLES]))
+    return push!(shown, Inside(Actions(:scales, ["+ $role" => ask(role) for role in ATTRIBUTE_ROLES]), panel.palette.edge))
 end
 
 # Which panels share their axes and labels, for a plot that has several.

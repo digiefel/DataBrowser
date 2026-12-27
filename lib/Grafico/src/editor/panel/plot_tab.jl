@@ -27,7 +27,7 @@ function plot_lines(panel)
     for (at, layer) in enumerate(layers[order])
         append!(shown, layer_lines(panel, layer, at, layers))
     end
-    push!(shown, Actions(:layers, ["+ layer" => add_layer]), Rule())
+    push!(shown, Actions(:layers, ["+ visual" => add_layer]), Rule())
     append!(shown, axes_lines(panel))
     append!(shown, scales_lines(panel))
     append!(shown, layout_lines(panel))
@@ -146,14 +146,14 @@ function layer_lines(panel, layer, at, layers)
     text = something(layer["name"], isempty(plottype) ? "Layer" : plottype)
     seat = Seat(at, 1:length(ids), (from, to) -> command("move_layer"; layer_id = id, delta = Int(ids[to]) - Int(ids[from])))
     own = [something(entry["argument"], string(entry["key"])) => entry["value_expr"] for entry in layer["mapping"]]
-    title = ItemTitle(item, text, open ? "" : summary([own; settings]), layer["visible"], open, is_drawn ? PlotType(id) : nothing, plottype,
-        item in panel.typed, is_drawn && length(ids) > 1, is_drawn ? seat : nothing)
+    title = ItemTitle(item, text, open ? "" : summary([own; settings]), layer["visible"], open, is_drawn ? LineCode(id) : nothing, layer["code"], item in panel.typed, is_drawn && length(ids) > 1, is_drawn ? seat : nothing)
     open || return Any[title]
     columns = columns_of(panel)
     roles = [layer["arguments"]; ATTRIBUTE_ROLES; has_one_mapping(layers, panel.state) ? PANEL_ROLES : []; "group"]
-    shown = Any[title; argument_lines(panel, id, layer["mapping"], layer["missing_arguments"], roles)]
+    type = is_drawn ? [property_line(panel, PlotType(id), PlotTypeChoice(), plottype)] : []
+    shown = Any[title; type; argument_lines(panel, id, layer["mapping"], layer["missing_arguments"], roles)]
     append!(shown, [property_line(panel, Computation(id, step), CodeField(), code) for (step, code) in layer["computations"]])
-    is_drawn || return shown
+    is_drawn || return with_edge(shown, LAYER_COLOR)
     append!(shown, [property_line(panel, Visual(id, key), attribute_control(key), code; columns = key in ATTRIBUTE_ROLES ? columns : NO_COLUMNS) for (key, code) in settings])
     panel.asked == (id, "other") && push!(shown, NewAttribute(id))
     given = [first.(settings); [entry["key"] for entry in layer["mapping"]]]
@@ -165,7 +165,8 @@ function layer_lines(panel, layer, at, layers)
     more = setdiff(layer["arguments"], given, layer["missing_arguments"], has_z ? [] : ["z"])
     has_one_mapping(layers, panel.state) && append!(more, setdiff([PANEL_ROLES; "group"], given))
     append!(items, ask_items(panel, id, more))
-    return push!(shown, Actions(id, push!(items, "+ other" => (panel -> (panel.asked = (id, "other"); panel.focus = (:new, id))))))
+    push!(shown, Actions(id, push!(items, "+ other" => (panel -> (panel.asked = (id, "other"); panel.focus = (:new, id))))))
+    return with_edge(shown, LAYER_COLOR)
 end
 
 # ## Any other figure
@@ -217,7 +218,7 @@ function makie_plot_lines(panel, plot)
         many = value isa AbstractArray || value isa Makie.AbstractPattern
         push!(shown, property_line(panel, PlotSetting(item.id, key), many ? ReadOnly() : attribute_control(key), setting_code(value)))
     end
-    return shown
+    return with_edge(shown, LAYER_COLOR)
 end
 
 uses_colormap(plot) = !haskey(plot, :color) || (color = written_value(plot, :color); color === nothing || color isa Union{Number, AbstractArray{<:Union{Missing, Number}}})

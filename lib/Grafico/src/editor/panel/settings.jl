@@ -42,7 +42,7 @@ struct PlotType <: Setting
     layer::UInt32
 end
 change(s::PlotType, code) = command("set_layer_plottype"; layer_id = s.layer, plottype_expr = code)
-title(::PlotType) = "Plot Type"
+title(::PlotType) = "type"
 
 "A step of a layer that computes, such as `apply(:y => mean)`. `step` is its place among the steps."
 struct Computation <: Setting
@@ -168,11 +168,11 @@ removal(s::AnnotationSetting) = s.key isa Int ? nothing : command("set_mark"; id
 name(s::AnnotationSetting) = (:annotation, s.id, s.key)
 title(s::AnnotationSetting) = s.title
 
-"The code of a whole annotation."
-struct AnnotationCode <: Setting
+"The code of a whole layer or annotation, such as `visual(Scatter; markersize = 9)`."
+struct LineCode <: Setting
     id::UInt32
 end
-change(s::AnnotationCode, code) = command("set_mark"; id = s.id, code)
+change(s::LineCode, code) = command("set_mark"; id = s.id, code)
 
 "The setting `setting` with another title in the panel, such as `X Label`."
 struct Titled <: Setting

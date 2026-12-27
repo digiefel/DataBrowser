@@ -138,7 +138,7 @@ end
 
 @testset "A list with more options than fit in the window scrolls to its last one" begin
     user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) * visual(Scatter)))
-    resize!(user.panel.figure, 300, 290)
+    resize!(user.panel.figure, 300, 322)
     roles = first(line(user, "x"))
     click(user, roles)
     ## A drag up scrolls the list to its end, and leaves it open.
@@ -179,18 +179,24 @@ end
     new_state(user)
     @test only_a(EditorPanel.Field, line(user, "markersize")).text[] == "22"
 
-    click_word(user, "+ layer")
+    click_word(user, "+ visual")
     new_state(user)
     @test length(source[].lines) == 3
     @test count(row -> row.line isa EditorPanel.ItemTitle, rows(user)) == 3
 
-    ## A drag of the title moves a layer, and a click on the summary opens it.
+    ## A drag of the title moves a layer, and a click on it opens it.
     start = center(first(line(user, "Lines")))
     drag(user, start, start .+ (0, 20), start .+ (0, 60))
     new_state(user)
     @test findfirst("Lines", code(user)) < findfirst("Scatter", code(user))
     click(user, line(user, "Scatter")[2])
     @test waits_for(() -> "rotation" in names(user))
+    only_a(Dropdown, line(user, "type")).picked[] = "ScatterLines"
+    @test has_code(user, "visual(ScatterLines")
+    click(user, button_of(line(user, "ScatterLines"), "ƒ"))
+    @test waits_for(() -> any(b -> b isa EditorPanel.Field, line(user, "ScatterLines")))
+    type_code(user, line(user, "ScatterLines"), "visual(Stem; marker = :rect)")
+    @test has_code(user, "visual(Stem; marker = :rect)")
 end
 
 @testset "Code that reads a column goes to the mapping, and stays in its line until it is right" begin

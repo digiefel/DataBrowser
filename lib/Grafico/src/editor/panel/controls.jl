@@ -21,6 +21,8 @@ end
 struct ColormapChoice end
 "The themes, each with a small picture."
 struct ThemeChoice end
+"The types of plots, each with a small picture."
+struct PlotTypeChoice end
 "A number from `low` to `high`, a multiple of `step`, that the user drags along a line."
 struct Range
     low::Float64
@@ -29,7 +31,7 @@ struct Range
 end
 "A box that shows the color, and opens a color picker."
 struct Swatch end
-const Control = Union{CodeField, ReadOnly, TextField, Choice, Segments, ColormapChoice, ThemeChoice, Range, Swatch}
+const Control = Union{CodeField, ReadOnly, TextField, Choice, Segments, ColormapChoice, ThemeChoice, PlotTypeChoice, Range, Swatch}
 
 ## Without these methods, two lists with the same options would differ.
 Base.:(==)(a::Choice, b::Choice) = a.options == b.options && a.notes == b.notes
@@ -52,7 +54,7 @@ end
 text_of(code) = (value = Meta.parse(code; raise = false); value isa String ? value : nothing)
 
 "Whether the control can show the value `code`. If it cannot, the panel shows a `CodeField`."
-shows(::Union{CodeField, ReadOnly, ThemeChoice}, code) = true
+shows(::Union{CodeField, ReadOnly, ThemeChoice, PlotTypeChoice}, code) = true
 shows(::TextField, code) = text_of(code) !== nothing
 shows(control::Choice, code) = code in control.options
 shows(control::Segments, code) = any(option -> last(option) == code, control.options)
@@ -114,15 +116,18 @@ end
 
 const NAME_WIDTH = 98        # of the role of an argument, or the name of a setting, in points
 const CODE_WIDTH = 28        # of the button `ƒ`
-const REMOVE_WIDTH = 24      # of the button at the end of a line
+const REMOVE_WIDTH = 28      # of the button at the end of a line
 
 # The place for a name, a control, its list of columns, its `ƒ` button and the button at the end of the
 # line, which have the same width in every line.
 function aligned(place::LinePlace; name = NAME_WIDTH, columns = 0)
     inner = inside(place, 1, 5)
+    ## The controls of a line inside an open item stand below those of the other lines.
+    place.row.edge === nothing || (name -= INDENT)
     for (i, width) in (1 => name, 3 => columns, 4 => CODE_WIDTH, 5 => REMOVE_WIDTH)
         colsize!(inner.grid, i, Fixed(width))
     end
+    colgap!(inner.grid, 4, 2)
     return inner
 end
 
@@ -133,11 +138,11 @@ plate!(place, columns; settings...) = add!(place, Plate, columns; labelcolor = p
 # The name of a setting. It shows as much of a long name as fits.
 name!(place, label) = plate!(place, 1; label, labelcolor = palette(place).dim, fontsize = 12, align = :left)
 
-# A button that shows only while `show!(true)`.
-function hiding_button!(place, columns, label)
-    (; dim) = palette(place)
-    button = plate!(place, columns; label, labelcolor = dim, fontsize = 15, padding = 0)
-    return button, on -> set!(button.labelcolor, on ? dim : CLEAR)
+# The button that removes something, which shows only while `show!(true)`.
+function remove_button!(place, columns)
+    (; error) = palette(place)
+    button = plate!(place, columns; label = "×", labelcolor = error, fontsize = 17, padding = 0)
+    return button, on -> set!(button.labelcolor, on ? error : CLEAR)
 end
 
 # The button `ƒ`, which changes between the control of the line and a field for its code.
@@ -260,6 +265,12 @@ function control!(edit, type_code, place, ::ColormapChoice, code)
         set!(preview.drawingcolor, colors(code))
         set!(dropdown.label, code)
     end
+end
+
+function control!(edit, type_code, place, ::PlotTypeChoice, code)
+    drawings = [[polygon => palette(place).text for polygon in drawing] for (_, drawing) in PLOT_DRAWINGS]
+    dropdown = dropdown!(edit, place, 2, Choice(first.(PLOT_DRAWINGS)), code; drawings)
+    return (_, code) -> set!(dropdown.label, code)
 end
 
 function control!(edit, type_code, place, ::ThemeChoice, code)

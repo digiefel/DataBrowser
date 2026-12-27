@@ -115,6 +115,9 @@ Makie.@Block Plate begin
         drawingcolor = RGBAf[]
         "The color of a thick line at the bottom."
         underline = CLEAR
+        "Whether the user can drag the block, as a `Dropdown` with a grip. It then shows dots at its left."
+        grip = false
+        dragged = nothing
         "How many times the user has clicked the block."
         clicks = 0
     end
@@ -155,6 +158,10 @@ function Makie.initialize_block!(plate::Plate)
 
     poly!(scene, lift(b -> Rect2f(minimum(b), widths(b)[1], 2), scene, bbox); color = plate.underline, strokewidth = 0, inspectable = false)
 
+    if plate.grip[]
+        listen_to_press!(() -> plate.clicks[] += 1, plate, hovered)
+        return plate
+    end
     mouse = Makie.addmouseevents!(scene, bbox)
     Makie.onmouseover(mouse) do _
         hovered[] = true

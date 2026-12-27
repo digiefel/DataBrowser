@@ -15,7 +15,7 @@ end
 box(x, y, width, height) = Drawing([[(x, y), (x + width, y), (x + width, y + height), (x, y + height)]])
 circle(x, y, radius) = Drawing([[Point2f(x + radius * cos(t), y + radius * sin(t)) for t in range(0, 2pi; length = 17)[1:16]]])
 
-const UP_ARROW = strokes((-3.5, -1.7), (0, 1.8), (3.5, -1.7))
+const RIGHT_ARROW = strokes((-1.8, 3.5), (1.7, 0), (-1.8, -3.5))
 const DOWN_ARROW = strokes((-3.5, 1.8), (0, -1.7), (3.5, 1.8))
 const GRIP_DOTS = reduce(vcat, [box(x - 1, y - 1, 2, 2) for x in (-2, 2) for y in (-4, 0, 4)])
 const EYE = [strokes((-7, 0), (-4, 3.4), (0, 4.6), (4, 3.4), (7, 0), (4, -3.4), (0, -4.6), (-4, -3.4), (-7, 0); width = 1.2); circle(0, 0, 1.9)]

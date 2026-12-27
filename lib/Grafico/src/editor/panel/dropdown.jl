@@ -233,8 +233,22 @@ function Makie.initialize_block!(dropdown::Dropdown)
         return Consume(true)
     end
 
-    ## The closed control. The list opens when the button goes up, unless the press became a drag. A
-    ## control without a grip leaves the drag to the panel, which scrolls.
+    listen_to_press!(dropdown, hovered) do
+        search!("")
+        pointed[] = 0
+        pressed[] = nothing
+        is_open[] = true
+    end
+    return dropdown
+end
+
+# Call `click()` when the user presses the block and lets go, unless the press became a drag. A block without a grip leaves
+# the drag to the panel, which scrolls.
+function listen_to_press!(click, block, hovered)
+    scene = block.blockscene
+    bbox = block.layoutobservables.computedbbox
+    (; grip, dragged) = block
+    ev = Makie.events(scene)
     start = Ref{Union{Nothing, Point2f}}(nothing)
     on(scene, ev.mouseposition; priority = 60) do _
         position = pointer(scene)
@@ -242,7 +256,7 @@ function Makie.initialize_block!(dropdown::Dropdown)
         start[] === nothing && return Consume(false)
         moved = position - start[]
         if grip[]
-            (dropdown.dragged[] === nothing && abs(moved[2]) < DRAG_START) || (dropdown.dragged[] = moved[2])
+            (dragged[] === nothing && abs(moved[2]) < DRAG_START) || (dragged[] = moved[2])
             return Consume(true)
         end
         maximum(abs, moved) < DRAG_START || (start[] = nothing)
@@ -256,12 +270,9 @@ function Makie.initialize_block!(dropdown::Dropdown)
         end
         start[] === nothing && return Consume(false)
         start[] = nothing
-        dropdown.dragged[] === nothing || (dropdown.dragged[] = nothing; return Consume(true))
-        search!("")
-        pointed[] = 0
-        pressed[] = nothing
-        is_open[] = true
+        dragged[] === nothing || (dragged[] = nothing; return Consume(true))
+        click()
         return Consume(true)
     end
-    return dropdown
+    return
 end

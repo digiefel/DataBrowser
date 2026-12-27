@@ -14,7 +14,7 @@ function click_through!(panel::PlotEditor)
     end
     click_all!()
     (; open_item) = panel
-    push!(panel.typed, open_item, Visual(open_item.id, "markersize"), Visual(open_item.id, "color"))
+    push!(panel.typed, PlotType(open_item.id), open_item, Visual(open_item.id, "markersize"), Visual(open_item.id, "color"))
     show!()
     empty!(panel.typed)
     show!()

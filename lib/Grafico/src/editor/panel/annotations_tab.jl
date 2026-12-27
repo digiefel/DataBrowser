@@ -66,7 +66,7 @@ function annotation_lines(panel, annotation)
     open = panel.open_item == item
     code = Meta.parse(text; raise = false)
     kind = annotation_kind(code)
-    setting = AnnotationCode(id)
+    setting = LineCode(id)
     title = ItemTitle(item, something(kind, "Shape"), "", annotation["visible"], open, setting, text, item in panel.typed, true, nothing)
     kind === nothing && return Any[title]
     names, offered = last(ANNOTATIONS[findfirst(pair -> first(pair) == kind, ANNOTATIONS)])
@@ -82,7 +82,7 @@ function annotation_lines(panel, annotation)
     first_value(key) = last(FIRST_VALUES[findfirst(pair -> first(pair) == key, FIRST_VALUES)])
     adds = ["+ $key" => change(AnnotationSetting(id, text, key, key), first_value(key)) for key in setdiff(offered, first.(given))]
     isempty(adds) || push!(shown, Actions((:annotation, id), adds))
-    return shown
+    return with_edge(shown, LAYER_COLOR)
 end
 
 # ## The code of an annotation

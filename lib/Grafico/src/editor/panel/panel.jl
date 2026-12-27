@@ -3,9 +3,10 @@
 #
 #     @plot mapping(:month, color = :city) begin   Argument      ⠿ x        month            ▾ ƒ ×
 #                                                  Argument      ⠿ color    city             ▾ ƒ ×
-#         visual(Lines; linewidth = 2)             ItemTitle     ⠿ Lines ▾               eye   ƒ ×
-#                                                  Property        linewidth  ───▮─────── 2    ƒ ×
-#         Axes(x = (; scale = log10))              SectionTitle  Axes         x scale log10       ×
+#         visual(Lines; linewidth = 2)             ItemTitle     ▾ Lines                 ƒ eye ×
+#                                                  Property      │ type       Lines           ▾ ƒ ×
+#                                                  Property      │ linewidth  ───▮─────── 2    ƒ ×
+#         Axes(x = (; scale = log10))              SectionTitle  ▸ Axes       x scale log10       ×
 #     end
 #
 # After each change of the figure, the panel compares the new lines with the ones that it shows. Making
@@ -24,6 +25,8 @@ mutable struct Row
     show!::Any
     # How far above its place the user holds the row while dragging it, in points.
     lifted::Float32
+    # The color of the vertical line at its left, for a line inside an open item.
+    edge::Union{Nothing, RGBAf}
 end
 
 # What the panel shows for one tab. Making the controls of a tab takes far longer than showing them
@@ -36,6 +39,8 @@ mutable struct Page
     rows::Vector{Row}
     # The rows that no line needs now. They wait outside the window for the next line that they fit.
     spare::Vector{Row}
+    # The vertical lines beside the rows of the open items: their places and colors.
+    const edges::Observable{Tuple{Vector{Rect2f}, Vector{RGBAf}}}
 end
 
 "A tab of the panel. `lines(panel, tab)` returns the lines that it shows."
@@ -137,7 +142,10 @@ function Page(below::Scene)
     area = ScrollArea(below)
     bbox = Observable(Rect2f(0, 0, 1, 1); ignore_equal_values = true)
     grid = GridLayout(; bbox, valign = :top, tellheight = false, parent = nothing, default_rowgap = ROW_GAP)
-    page = Page(area, grid, bbox, Row[], Row[])
+    edges = Observable((Rect2f[], RGBAf[]))
+    poly!(area.scene, lift(edges -> isempty(edges[1]) ? [Rect2f(0, 0, 0, 0)] : edges[1], area.scene, edges);
+        color = lift(edges -> isempty(edges[2]) ? [CLEAR] : edges[2], area.scene, edges), strokewidth = 0, inspectable = false)
+    page = Page(area, grid, bbox, Row[], Row[], edges)
     area.drags = () -> drags(page)
     fit!(page)
     on(_ -> page.area.visible && fit!(page), area.scene, area.scene.viewport)
@@ -146,9 +154,9 @@ end
 
 # The places where a finger drags a control instead of scrolling: the handles, or everything while a list or a color picker is open.
 function drags(page::Page)
-    controls = [block for row in page.rows for block in row.blocks if block isa Union{Dropdown, ColorButton}]
-    any(control -> control.is_open[], controls) && return [visible_area(page.area)]
-    return Rect2f[control.layoutobservables.computedbbox[] for control in controls if control isa Dropdown && control.grip[]]
+    controls = [block for row in page.rows for block in row.blocks if block isa Union{Dropdown, ColorButton, Plate}]
+    any(control -> !(control isa Plate) && control.is_open[], controls) && return [visible_area(page.area)]
+    return Rect2f[control.layoutobservables.computedbbox[] for control in controls if control isa Union{Dropdown, Plate} && control.grip[]]
 end
 
 # Give the rows the width of the window.
@@ -157,6 +165,23 @@ function fit!(page::Page)
     page.bbox[] = Rect2f(SIDE, 0, widths(window)[1] - 2SIDE, widths(room)[2] - 14)
     ## Texts and words break into as many lines as they need.
     foreach(row -> row.line isa Union{Actions, Note, CodeText} && row.show!(row.line), page.rows)
+    show_edges!(page)
+    return
+end
+
+# Draw a vertical line along the rows of each open item.
+function show_edges!(page::Page)
+    boxes, colors = Rect2f[], RGBAf[]
+    for (i, row) in enumerate(page.rows)
+        row.edge === nothing && continue
+        box = row.grid.layoutobservables.suggestedbbox[]
+        (x, y), (_, height) = minimum(box), widths(box)
+        ## A line also covers the gap above it.
+        above = i == 1 ? ROW_GAP : line_gap(page.rows[i - 1].line, row.line)
+        push!(boxes, Rect2f(x, y - row.lifted, 3, height + above))
+        push!(colors, row.edge)
+    end
+    set!(page.edges, (boxes, colors))
     return
 end
 
@@ -292,12 +317,13 @@ function fill_page!(panel::PlotEditor, page::Page, tab::Tab)
     failure = panel.state["error"] === nothing ? [] : [Failure(panel.state["error"])]
     before, spare = page.rows, copy(page.spare)
     take_rows!(panel, page, [failure; lines(panel, tab)::Vector{Any}])
-    page.rows == before && return
+    page.rows == before && return show_edges!(page)
     suspend!(page.grid)
     empty_grid!(page.grid)
     foreach(put_aside!, setdiff(page.spare, spare))
     place_rows!(page)
     arrange!(page.grid)
+    show_edges!(page)
     height = something(Makie.GridLayoutBase.determinedirsize(page.grid, Makie.GridLayoutBase.Row()), 0.0f0)
     content_height!(page.area, height + 40)
     return
@@ -310,15 +336,19 @@ focus!(dropdown::Dropdown) = set!(dropdown.is_open, true)
 # any more, and only the lines that find none get new blocks.
 function take_rows!(panel::PlotEditor, page::Page, lines)
     unused = [page.rows; page.spare]
-    function take!(fits, line)
-        i = findfirst(row -> same_blocks(row.line, line) && fits(row.line), unused)
-        return i === nothing ? nothing : popat!(unused, i)
+    edges = [line isa Inside ? line.color : nothing for line in lines]
+    lines = [line isa Inside ? line.line : line for line in lines]
+    function take!(fits, line, edge)
+        i = findfirst(row -> same_blocks(row.line, line) && (row.edge === nothing) == (edge === nothing) && fits(row.line), unused)
+        i === nothing && return nothing
+        unused[i].edge = edge
+        return popat!(unused, i)
     end
-    kept = [take!(old -> isequal(subject(old), subject(line)), line) for line in lines]
-    page.rows = map(lines, kept) do line, row
+    kept = [take!(old -> isequal(subject(old), subject(line)), line, edge) for (line, edge) in zip(lines, edges)]
+    page.rows = map(lines, edges, kept) do line, edge, row
         row === nothing || return show!(row, line)
-        row = take!(Returns(true), line)
-        row === nothing && return Row(panel, page, line)
+        row = take!(Returns(true), line, edge)
+        row === nothing && return Row(panel, page, line, edge)
         show!(row, line)
         foreach(leave!, row.blocks)
         return row
@@ -362,7 +392,10 @@ function place_rows!(page::Page)
         row.lifted = 0
     end
     for i in 1:(length(page.rows) - 1)
-        rowgap!(page.grid, i, line_gap(page.rows[i].line, page.rows[i + 1].line))
+        row, next = page.rows[i], page.rows[i + 1]
+        ## An open item ends with some space.
+        least = row.edge !== nothing && next.edge === nothing ? 12 : 0
+        rowgap!(page.grid, i, max(line_gap(row.line, next.line), least))
     end
     return
 end
@@ -377,8 +410,12 @@ function lift!(row::Row, points)
     return
 end
 
-function Row(panel::PlotEditor, page::Page, line)
-    row = Row(line, quiet_grid(1, 1), [], identity, 0)
+const INDENT = 12     # of a line inside an open item, in points
+
+Row(panel::PlotEditor, page::Page, line::Inside) = Row(panel, page, line.line, line.color)
+function Row(panel::PlotEditor, page::Page, line, edge = nothing)
+    grid = quiet_grid(1, 1; alignmode = Outside(edge === nothing ? 0 : INDENT, 0, 0, 0))
+    row = Row(line, grid, [], identity, 0, edge)
     row.show! = draw!(LinePlace(panel, page, row, row.grid), line)
     return row
 end

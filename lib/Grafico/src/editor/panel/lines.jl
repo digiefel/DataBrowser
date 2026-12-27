@@ -14,7 +14,18 @@ line_gap(line, next) = ROW_GAP
 act!(panel, command::AbstractDict) = send!(panel, command)
 act!(panel, action) = after_event(() -> action(panel), panel)
 
-content_width(place) = widths(place.page.area.parent.viewport[])[1] - 2SIDE
+content_width(place) = widths(place.page.area.parent.viewport[])[1] - 2SIDE - (place.row.edge === nothing ? 0 : INDENT)
+
+"""
+A line that belongs to an open item, such as a setting of a layer. It is indented, and a vertical line in the given color
+joins it to the title of the item.
+"""
+struct Inside
+    line::Any
+    color::RGBAf
+end
+# The lines of an open item, the first of which is its title.
+with_edge(lines, color) = Any[first(lines); [Inside(line, color) for line in lines[2:end]]]
 
 "A sentence for the user, such as the message of an edit that failed."
 struct Note
@@ -197,7 +208,7 @@ function draw!(place::LinePlace, line::Argument)
         end
     end
     show_code_button! = code_button!(place, 4)
-    remove, show_remove! = hiding_button!(place, 5, "×")
+    remove, show_remove! = remove_button!(place, 5)
     ## An argument that the plot type needs stays when it has no column.
     can_go(line) = line.code !== nothing || line.has_role
     show_remove!(can_go(line))
@@ -266,7 +277,7 @@ function draw!(place::LinePlace, line::Property)
         show_columns! = line -> show_options!(list, line.columns)
     end
     show_code_button! = takes_code(line.control) ? code_button!(place, 4) : identity
-    remove, show_remove! = hiding_button!(place, 5, "×")
+    remove, show_remove! = remove_button!(place, 5)
     show_remove!(line.removable)
     on_click(() -> row.line.removable && send!(panel, removal(row.line.setting)), remove)
     return function (line)
@@ -281,8 +292,9 @@ end
 # ## Titles
 
 """
-The title of a layer, a plot or an annotation: its plot type, a summary of its settings, the button that hides it,
-`ƒ`, and the button that removes it. A click on the summary shows the settings.
+The title of a layer, a plot or an annotation: its name, a summary of its settings, `ƒ` for its whole code, the button that
+hides it, and the button that removes it. A click on the name or the summary opens it, so that its settings show below, or
+closes it.
 """
 struct ItemTitle
     item::Union{LayerItem, PlotItem, AnnotationItem}
@@ -290,55 +302,65 @@ struct ItemTitle
     summary::String
     visible::Bool
     open::Bool
-    ## The setting that holds the plot type, or the code of the whole annotation. `nothing` for a plot that has neither.
+    ## The setting that holds the whole code, or `nothing` for a plot that has none.
     setting::Union{Nothing, Setting}
     code::String
     typed::Bool
     removable::Bool
     seat::Union{Nothing, Seat}
 end
-same_blocks(a::ItemTitle, b::ItemTitle) = (typeof(a.setting), a.typed, a.seat === nothing) == (typeof(b.setting), b.typed, b.seat === nothing)
+can_move(line::ItemTitle) = line.seat !== nothing && is_movable(line.seat)
+same_blocks(a::ItemTitle, b::ItemTitle) = (typeof(a.setting), a.typed, can_move(a)) == (typeof(b.setting), b.typed, can_move(b))
 subject(line::ItemTitle) = line.item
 line_gap(line, ::ItemTitle) = 14
 line_gap(::ItemTitle, ::ItemTitle) = ROW_GAP
 line_gap(::Rule, ::ItemTitle) = 14
 
+moved(drawing, x) = Drawing([[p + Point2f(x, 0) for p in polygon] for polygon in drawing])
+# The arrow of a title that opens: it points right while the title is closed, and down while it is open.
+arrow_colors(open, color) = [fill(open ? CLEAR : color, length(RIGHT_ARROW)); fill(open ? color : CLEAR, length(DOWN_ARROW))]
+
 function draw!(place::LinePlace, line::ItemTitle)
     (; panel, row) = place
     p = palette(place)
-    place = aligned(place; name = line.typed ? 200 : NAME_WIDTH + 14, columns = CODE_WIDTH)
-    edit(code) = code == row.line.code || send!(panel, change(row.line.setting, code))
+    place = aligned(place; columns = line.setting === nothing ? 0 : CODE_WIDTH)
+    colgap!(place.grid, 3, 2)
     show_title! = if line.typed
-        _, show_code! = field!(edit, place, 1, line.code)
+        edit(code) = code == row.line.code || send!(panel, change(row.line.setting, code))
+        _, show_code! = field!(edit, place, 1:2, line.code)
         line -> show_code!(line.code)
-    elseif line.setting isa PlotType
-        names = first.(PLOT_DRAWINGS)
-        types = dropdown!(edit, place, 1, Choice(names), line.text; color = LAYER_COLOR, labelcolor = INK, font = TITLE_FONT, grip = true,
-            drawings = [[polygon => p.text for polygon in drawing] for (_, drawing) in PLOT_DRAWINGS])
-        follow_drag!(place, types)
-        line -> set!(types.label, line.text)
     else
-        chip = plate!(place, 1; label = line.text, color = LAYER_COLOR, labelcolor = INK, font = TITLE_FONT, align = :left)
-        on_click(() -> fold!(panel, row.line.item), chip)
-        line -> set!(chip.label, line.text)
+        fold() = fold!(panel, row.line.item)
+        grip = can_move(line)
+        start = grip ? 32 : 13      # the middle of the arrow
+        dots = grip ? moved(GRIP_DOTS, 11) : Drawing()
+        name = plate!(place, 1; label = line.text, font = TITLE_FONT, align = :left, padding = start + 11, grip,
+            drawing = [dots; moved(RIGHT_ARROW, start); moved(DOWN_ARROW, start)], drawing_at = 0, drawingcolor = fill(CLEAR, length(dots) + length(RIGHT_ARROW) + length(DOWN_ARROW)))
+        summary = plate!(place, 2; label = line.summary * " ", fontsize = 12, align = :left)
+        foreach(plate -> on_click(fold, plate), (name, summary))
+        grip && follow_drag!(place, name)
+        function (line)
+            ground, text = line.open ? (LAYER_COLOR, INK) : (mix(p.ground, LAYER_COLOR, 0.25), p.text)
+            foreach(plate -> (set!(plate.color, ground); set!(plate.labelcolor, text)), (name, summary))
+            set!(name.label, line.text)
+            set!(name.drawingcolor, [fill(with_alpha(text, 0.55), length(dots)); arrow_colors(line.open, text)])
+            set!(summary.label, line.summary * " ")
+            colsize!(place.grid, 1, Fixed(min(ceil(start + 15 + text_width(line.text, TITLE_FONT, 13)), 170)))
+        end
     end
-    summary = plate!(place, 2; label = line.summary * " ", labelcolor = p.dim, fontsize = 12, align = :left)
-    on_click(() -> fold!(panel, row.line.item), summary)
-    eye = plate!(place, 3; drawing = [EYE; CLOSED_EYE])
-    eye_colors(visible) = [fill(visible ? p.dim : CLEAR, length(EYE)); fill(visible ? CLEAR : p.dim, length(CLOSED_EYE))]
-    eye.drawingcolor[] = eye_colors(line.visible)
+    eye = plate!(place, 4; color = p.field, color_hover = p.edge, drawing = [EYE; CLOSED_EYE])
     on_click(() -> send!(panel, visibility(row.line.item, !row.line.visible)), eye)
-    show_code_button! = line.setting === nothing ? identity : code_button!(place, 4)
-    remove, show_remove! = hiding_button!(place, 5, "×")
-    show_remove!(line.removable)
+    show_code_button! = line.setting === nothing ? identity : code_button!(place, 3)
+    remove, show_remove! = remove_button!(place, 5)
     on_click(() -> row.line.removable && send!(panel, removal(row.line.item)), remove)
-    return function (line)
+    function show!(line)
         show_title!(line)
-        set!(summary.label, line.summary * " ")
-        set!(eye.drawingcolor, eye_colors(line.visible))
+        set!(eye.drawingcolor, [fill(line.visible ? p.text : CLEAR, length(EYE)); fill(line.visible ? CLEAR : p.dim, length(CLOSED_EYE))])
         show_code_button!(line)
         show_remove!(line.removable)
     end
+    show!(line)
+    return show!
 end
 
 ## The code of a title belongs to its setting, so `ƒ` gives the item to `panel.typed`.
@@ -361,16 +383,16 @@ function draw!(place::LinePlace, line::SectionTitle)
     p = palette(place)
     place = aligned(place)
     is_set(line) = line.open || !isempty(line.summary)
-    name = plate!(place, 1; label = line.text, font = TITLE_FONT, align = :left, drawing = [UP_ARROW; DOWN_ARROW], drawing_at = NAME_WIDTH - 13)
+    name = plate!(place, 1; label = line.text, font = TITLE_FONT, align = :left, padding = 24, drawing = [RIGHT_ARROW; DOWN_ARROW], drawing_at = 13)
     summary = plate!(place, 2:4; label = line.summary * " ", labelcolor = p.dim, fontsize = 12, align = :left)
     foreach(plate -> on_click(() -> fold!(panel, row.line.key), plate), (name, summary))
-    remove, show_remove! = hiding_button!(place, 5, "×")
+    remove, show_remove! = remove_button!(place, 5)
     on_click(() -> row.line.remove === nothing || send!(panel, row.line.remove), remove)
     function show!(line)
         color = is_set(line) ? p.text : p.dim
         set!(name.color, is_set(line) ? p.block : CLEAR)
         set!(name.labelcolor, color)
-        set!(name.drawingcolor, [fill(line.open ? color : CLEAR, length(UP_ARROW)); fill(line.open ? CLEAR : color, length(DOWN_ARROW))])
+        set!(name.drawingcolor, arrow_colors(line.open, color))
         set!(name.label, line.text)
         set!(summary.label, line.summary * " ")
         show_remove!(line.remove !== nothing)
@@ -429,7 +451,7 @@ function draw!(place::LinePlace, line::NewAttribute)
         panel.asked = nothing
         send!(panel, change(setting_of(panel, Visual(row.line.layer, String(key)), code), code))
     end
-    on_click(() -> after_event(() -> panel.asked = nothing, panel), first(hiding_button!(place, 5, "×")))
+    on_click(() -> after_event(() -> panel.asked = nothing, panel), first(remove_button!(place, 5)))
     return _ -> (show_name!(""); show_value!(""))
 end
 
