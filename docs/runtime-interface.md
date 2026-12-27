@@ -85,6 +85,8 @@ diagram writes each map as JSON.
                                                       ◀─ 3: {"result":...}
                                                       ◀─ 3: {"op":"error","message":"..."}
                                                          in place of an answer, when a message fails
+    {"op":"ping","id":5}                              ─▶
+                                                      ◀─ 5: {}
 ```
 
 Each answer is a MessagePack map too, and travels in *parts* of at most 1 MB, each a WebSocket
@@ -122,6 +124,7 @@ in either order:
 | `read` | reads the part `part` of the value at `address` | the kind of the value and the part |
 | `write` | gives the output, the state, the selection or the setting of a client at `address` the value `value` | `{}` once the host has the value, when the write has an `id`; none without one |
 | `request` | does what `name` names to what `address` names, with `arguments` | `{result}` |
+| `ping` | nothing | `{}`, which shows that the host answers and the connection works |
 
 A `subscribe`, `read` or `write` can also have a field `window`, the id of a window of the client
 that has a value of its own in the host, such as a figure: [Plot windows](#Plot-windows) describes

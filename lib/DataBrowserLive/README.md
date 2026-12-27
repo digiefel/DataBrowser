@@ -172,6 +172,10 @@ or `Ready`. A click there opens the status window, which shows:
 
 When the status bar shows `Errors`, a click opens the window at its errors. Escape closes it.
 
+When Julia does not answer, for example because the phone changed to another network, the status bar shows
+`No answer from Julia` and the windows fade until the web client has connected again. The title bar of a
+window shows the error when its view failed to draw. A plot shows a spinner while Julia makes its next figure.
+
 In a tree, the button Group by opens a menu with a line for each kind of the groups of the
 workspace, and a click on a line checks or unchecks it. A group of a checked kind holds its members
 under it, and the items in no such group show at the first level. A group of an unchecked kind
@@ -354,7 +358,8 @@ tree, the table, the plot and the value. Five checks press the keys and the mous
 host `web/test/features.jl`: `web/test/check-windows.mjs` for the commands of the windows,
 `web/test/check-tree.mjs` for the tree, the metadata table and the status, `web/test/check-phone.mjs` for the web client on a phone,
 `web/test/check-pair.mjs` for the button that pairs a device, and `web/test/check-data.mjs` for the
-data views, the plots, the plot editor and the REPL. A step that fails there does not stop the later ones.
+data views, the plots, the plot editor and the REPL. On the same host, `web/test/check-connection.mjs` silences the
+connection to Julia and takes the graphics card away, and checks that the windows recover. A step that fails there does not stop the later ones.
 `web/test/check-mods.mjs` checks a mod of each form and how
 it loads again when its file changes, and `web/test/check-terminal.mjs` checks the terminal against
 the desktop app DataBrowserLive, which `web/test/desktop.mjs` starts without a window: typing, a new size,
