@@ -74,7 +74,7 @@ used_names!(used::Set{Symbol}, _) = used
 The value of `code`, such as the text of `repr(plot)`, which gives the plot again:
 `@plot mapping(:data.V, :data.I) begin visual(Lines) end`. The code runs in a new module that has
 the names of Makie and Grafico. A name that neither defines, and that the code itself does not give
-a value, such as a function of the project, comes from `Main`; a name that the code defines, such as
+a value, such as a function of the project, comes from `Main`, or else from Statistics, as `mean` does; a name that the code defines, such as
 `scale` in `scale(x) = 2x`, stays its own, also when `Main` has one. Code of several expressions,
 such as a file with comments and a plot, gives the value of the last one.
 """
@@ -88,8 +88,9 @@ function evaluate_code(code::AbstractString)
     ## the latest.
     defined(m::Module, name::Symbol) = Base.invokelatest(isdefined, m, name)
     for name in setdiff(used_names!(Set{Symbol}(), parsed), bound_names!(Set{Symbol}(), parsed))
-        (defined(m, name) || !defined(Main, name)) && continue
-        Core.eval(m, :(const $name = $(Base.invokelatest(getglobal, Main, name))))
+        defined(m, name) && continue
+        from = defined(Main, name) ? Main : Base.isexported(Statistics, name) ? Statistics : continue
+        Core.eval(m, :(const $name = $(Base.invokelatest(getglobal, from, name))))
     end
     value = nothing
     for e in parsed.args
@@ -102,7 +103,7 @@ end
 # computes first, such as `apply(...) * visual(Lines)`, computes on x, y and z.
 argument_forms(_) = [[:x, :y, :z]]
 function argument_forms(layer::Layer)
-    all(step -> step isa Visual, layer.steps) || return [[:x, :y, :z]]
+    all(step -> step isa Visual || step === formula_step(layer), layer.steps) || return [[:x, :y, :z]]
     plottype = drawn_plottype(layer)
     return something(plottype === nothing ? nothing : signatures(plottype)::Forms, POINT_SIGNATURES)
 end
@@ -120,9 +121,9 @@ place_names(forms, count::Int) = first(forms[something(findfirst(form -> length(
 function missing_arguments(plot::Graphic, line::InputLine)
     (line.layer isa Layer && line.result === nothing) || return Symbol[]
     layer = plot.header === nothing ? line.layer : plot.header * line.layer
-    all(step -> step isa Visual && isempty(step.arguments), layer.steps) || return Symbol[]
+    all(step -> step === formula_step(layer) || step isa Visual && isempty(step.arguments), layer.steps) || return Symbol[]
     forms = argument_forms(layer)
-    given = [place_names(forms, length(layer.positional)); named_roles(layer); [name for step in layer.steps for name in keys(step.fixed)]]
+    given = [place_names(forms, length(layer.positional)); named_roles(layer); [name for step in layer.steps if step isa Visual for name in keys(step.fixed)]]
     given = intersect([something(numbered(name), name => name)[2] for name in given], _names(forms))
     forms === POINT_SIGNATURES && (forms = forms[2:end])
     i = findfirst(form -> issubset(given, form), forms)
@@ -254,9 +255,13 @@ The plot with the mapping of `role` in `line`, or in the header when `line` is `
 `value`, such as `set_mapping(plot, nothing, :color, :Chip)`. A named line, such as `f = apply(...)`,
 is given by its name, `:f`. A `value` of `nothing` removes the role, and the other arguments keep theirs.
 
+For a formula, such as `mean(:height)`, `value` is the layer that `@plot` makes of `mapping(mean(:height))`, with the
+step that computes it.
+
 With a `position`, change the argument at that place of the mapping, and close the gap if `value` is `nothing`.
 """
 function set_mapping(plot::Graphic, line::Union{Nothing,Int,Symbol}, role::Symbol, value)
+    value, added = _value_and_computations(value)
     function changed(layer::Layer)
         positional, named = copy(layer.positional), copy(layer.named)
         ## An argument is set by name, so the arguments by place, such as x and y, get their names first.
@@ -268,22 +273,30 @@ function set_mapping(plot::Graphic, line::Union{Nothing,Int,Symbol}, role::Symbo
                 all = merge(given, Dict{Symbol,Any}(name => named[name] for name in _names(forms) if haskey(named, name)), Dict{Symbol,Any}(role => value))
                 form = findfirst(form -> issetequal(form, keys(all)), forms)
                 others = NamedArguments(name => argument for (name, argument) in named if !haskey(all, name))
-                form === nothing || return Layer(layer.steps, layer.data, Any[all[name] for name in forms[form]], others)
+                form === nothing || return with_computations(Layer(layer.steps, layer.data, Any[all[name] for name in forms[form]], others), layer, added)
             end
             merge!(named, NamedArguments(name => given[name] for name in _names(reverse(forms)) if haskey(given, name)))
             empty!(positional)
         end
         value === nothing ? (haskey(named, role) && delete!(named, role)) : (named[role] = value)
-        return Layer(layer.steps, layer.data, positional, named)
+        return with_computations(Layer(layer.steps, layer.data, positional, named), layer, added)
     end
     return _with_own(changed, plot, line)
 end
 function set_mapping(plot::Graphic, line::Union{Nothing,Int,Symbol}, position::Int, value)
+    value, added = _value_and_computations(value)
     return _with_own(plot, line) do layer
         positional = copy(layer.positional)
         value === nothing ? deleteat!(positional, position) : (positional[position] = value)
-        Layer(layer.steps, layer.data, positional, layer.named)
+        with_computations(Layer(layer.steps, layer.data, positional, layer.named), layer, added)
     end
+end
+
+# The value of a mapping of one argument, such as `mapping(mean(:height))`, and what it computes.
+_value_and_computations(value) = (value, Any[])
+function _value_and_computations(layer::Layer)
+    step = formula_step(layer)
+    return only(layer.positional), step === nothing ? Any[] : step.computations
 end
 
 # The named tuple with `key` set to `value`, or without `key` when `value` is `nothing`.

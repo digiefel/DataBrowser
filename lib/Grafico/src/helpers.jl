@@ -139,6 +139,18 @@ Base.hash(b::Bin, h::UInt) = hash(b.value, hash(b.low, hash(b.high, hash(:Bin, h
 # Whether a bin holds a range of values, rather than one value.
 isrange(b::Bin) = !isequal(b.low, b.high)
 
+# The edges of `count` bins of equal width for a column with the values `values`, or `nothing` if each value is its own bin.
+function bin_edges(count::Integer, values)
+    ## A column that an `apply` computed already holds bins.
+    all(v -> v isa Union{Missing,Bin}, values) && return nothing
+    numbers = filter(v -> !ismissing(v) && isfinite(v), values)
+    isempty(numbers) && return nothing
+    low, high = extrema(numbers)
+    ## Equal values lie in the middle of one bin.
+    low == high && return [low - 0.5, high + 0.5]
+    return collect(range(low, high; length = count + 1))
+end
+
 # Puts a value in its bin: its own, or the range of `edges` it falls in. A value outside the edges
 # has no bin, and is `missing`.
 struct Binning{E}
@@ -170,10 +182,12 @@ Binned(selector, edges) = Binned(selector, edges, nothing, false)
 
 """
     binned(column; by = nothing, rev = false)
+    binned(column, count::Integer; by = nothing, rev = false)
     binned(column, edges; by = nothing, rev = false)
 
-Treat `column` as discrete categories rather than a continuous variable. Without `edges`, each
-unique value becomes its own category; with `edges` (e.g. `binned(:diameter, 0:5:50)`), numeric
+Treat `column` as discrete categories rather than a continuous variable. With the column alone, each
+unique value becomes its own category. With a `count`, such as `binned(:diameter, 5)`, the range of the
+column is divided into that many bins of equal width, in the units of the data on every scale. With `edges` (e.g. `binned(:diameter, 0:5:50)`), numeric
 values are grouped into half-open intervals `[low, high)` represented by their midpoints.
 
 Category order can be controlled directly via `by` and `rev`:
@@ -189,6 +203,8 @@ Binned roles split rows into groups for [`apply`](@ref) and map to categorical p
 mapping to a visual scale (e.g. `color = binned(:species)`).
 """
 binned(selector; by = nothing, rev::Bool = false) = Binned(selector, nothing, by, rev)
+binned(selector, count::Integer; by = nothing, rev::Bool = false) =
+    count > 0 ? Binned(selector, count, by, rev) : throw(ArgumentError("The number of bins must be positive, not $count"))
 binned(selector, edges; by = nothing, rev::Bool = false) = Binned(selector, collect(edges), by, rev)
 function Base.show(io::IO, b::Binned)
     args = b.edges === nothing ? (b.selector,) : (b.selector, b.edges)

@@ -141,10 +141,16 @@ category(value, raw) = !(value isa Pair) ? raw : first(value) isa Union{Pair,Bin
     last(value) isa Function ? last(value)(raw) :
     last(value) isa Pair && first(last(value)) isa Function ? first(last(value))(raw) : raw
 
+# `value` with the edges of its bins, where `binned(:diameter, 5)` gives only their number, for the rows of `column`.
+with_edges(value, column) = value
+with_edges(value::Pair, column) = with_edges(first(value), column) => last(value)
+with_edges(value::Binned{<:Any,<:Integer}, column) =
+    Binned(value.selector, bin_edges(value.edges, map(raw -> category(value.selector, raw), column)), value.by, value.rev)
+
 # The roles of `named` and the positions that divide the rows of `columns` into groups: `group`,
 # binned ones, such as `x = binned(:diameter, 0:5:50)`, and the roles of categories, such as
 # `wrap = :site`. A role of numbers, such as a continuous color, does not divide the rows.
-grouping(named::Vector, columns, positional::Vector = Any[]) = Pair{Symbol,Any}[Pair{Symbol,Any}(role, value)
+grouping(named::Vector, columns, positional::Vector = Any[]) = Pair{Symbol,Any}[Pair{Symbol,Any}(role, with_edges(value, columns[column(value)]))
     for (role, value) in [named; [Pair{Symbol,Any}(Symbol(:position, i), v) for (i, v) in enumerate(positional) if isbinned(v)]]
     if column(value) isa Symbol && haskey(columns, column(value)) &&
        (role === :group || isbinned(value) || !all(v -> v isa Number || ismissing(v), columns[column(value)]))]
@@ -255,10 +261,74 @@ column varies within the group. Inside [`@plot`](@ref), un-dotted column calls s
 """
 apply(computations...; rows::Bool = false) = Apply(collect(Any, computations), rows)
 
-Base.show(io::IO, a::Apply) = (print(io, "apply("); join(io, (sprint(code_of_computation, c) for c in a.computations), ", "); print(io, ")"))
+Base.show(io::IO, a::Apply) = (print(io, "apply("); join(io, (sprint(code_of_computation, c) for c in a.computations), ", "); print(io, a.rows ? "; rows = true)" : ")"))
 code_of_computation(io, c::Pair) = (code_of_computation(io, first(c)); print(io, " => "); code_of_computation(io, last(c)))
 code_of_computation(io, c::Function) = code(io, c)
 code_of_computation(io, c) = show(io, c)
+
+# ── The formulas of a mapping, such as `mean(:air)` ──
+#
+# `@plot` makes two parts of `mapping(y = mean(:air))`: a step that computes a column with the name of the formula,
+# `apply(:air => mean => Symbol("mean(air)"); rows = true)`, and a mapping that reads this column. The functions below find
+# the formula again, to print it and to edit it.
+
+# The first step of `layer` if it computes the formulas of the mapping, or else `nothing`.
+function formula_step(layer)
+    step = layer isa Layer && !isempty(layer.steps) ? first(layer.steps) : nothing
+    return step isa Apply && step.rows ? step : nothing
+end
+
+# The formula of a computation, such as the expression `mean(:air)` for `:air => mean => Symbol("mean(air)")`, or `nothing` if the
+# column does not have the name of the formula.
+function formula(computation)
+    source, f, name = parts(computation)
+    columns = source isa Symbol ? [source] : source isa AbstractVector ? source : return nothing
+    arguments = QuoteNode.(columns)
+    if f isa Coded
+        Meta.isexpr(f.code, :->) || return nothing
+        given = Meta.isexpr(f.code.args[1], :tuple) ? f.code.args[1].args : [f.code.args[1]]
+        length(given) == length(arguments) || return nothing
+        replaced(e) = e isa Expr ? Expr(e.head, map(replaced, e.args)...) : e in given ? arguments[findfirst(==(e), given)] : e
+        found = replaced(f.code.args[2])
+    else
+        startswith(string(nameof(f)), '#') && return nothing
+        found = Expr(:call, nameof(f), arguments...)
+    end
+    return Symbol(formula_title(found)) === name ? found : nothing
+end
+
+# The columns that a value of `mapping` reads.
+mapped_columns(value) = value isa Pair ? mapped_columns(first(value)) : value isa Binned ? mapped_columns(value.selector) :
+    value isa AbstractVector ? reduce(vcat, map(mapped_columns, value); init = Symbol[]) :
+    value isa Path && length(value.names) == 1 ? value.names : value isa Symbol ? [value] : Symbol[]
+mapped_columns(layer::Layer) = mapped_columns(Any[layer.positional; collect(values(layer.named))])
+
+# The layer as its code shows it: with the formulas in its mapping, and without the step that computes them.
+function with_formulas(layer::Layer)::Layer
+    step = formula_step(layer)
+    step === nothing && return layer
+    formulas = Dict(last(parts(c)) => formula(c) for c in step.computations)
+    (any(isnothing, values(formulas)) || !issubset(keys(formulas), mapped_columns(layer))) && return layer
+    shown(value) = value isa Pair ? shown(first(value)) => last(value) : value isa AbstractVector ? map(shown, value) :
+        (found = mapped_columns(value); value isa Union{Path,Symbol} && haskey(formulas, only(found)) ? Written(formulas[only(found)]) : value)
+    return Layer(layer.steps[2:end], layer.data, Any[shown(v) for v in layer.positional],
+        NamedArguments(role => shown(v) for (role, v) in layer.named), layer.inherited)
+end
+struct Written
+    code::Any
+end
+
+# `layer`, whose mapping changed from that of `before`, with the computations `added` for its new formulas, and without those
+# of the formulas that it lost.
+function with_computations(layer::Layer, before::Layer, added::Vector)::Layer
+    step = formula_step(before)
+    old = step === nothing ? Any[] : step.computations
+    column(c) = last(parts(c))
+    lost = setdiff(mapped_columns(before), mapped_columns(layer))
+    kept = unique(column, [added; filter(c -> !(column(c) in lost), old)])
+    others = layer.steps[(step === nothing ? 1 : 2):end]
+    return Layer(isempty(kept) ? others : Any[Apply(kept, true); others], layer.data, layer.positional, layer.named, layer.inherited)
+end
 
 # An `apply` is a step of a layer, as `mapping(:x) * apply(:x => mean) * visual(VLines)` writes it.
 Base.:*(layer::AbstractAlgebraic, step::Apply) = layer * transformation(step)
@@ -381,8 +451,11 @@ function Result(step::Apply, columns::Table, positional::Vector, named::Vector; 
     ## A single value repeats on each row when the layer maps a column that varies within a group.
     varies(value) = column(value) isa Symbol && haskey(columns, column(value)) && !(column(value) in keyed)
     repeat = step.rows && (any(varies, filter(!isnothing, positional)) || any(((r, v),) -> r !== :group && varies(v), named))
-    tables = [group_table(step, columns, rows, row_keys[first(rows)], positional, named, axes, form, repeat)
-              for rows in group_rows(row_keys)]
+    ## The groups follow their bins of numbers, so a line through the values of the bins goes from left to right.
+    groups = group_rows(row_keys)
+    in_bins = [i for (i, k) in enumerate(keyed) if isbinned(readers[i]) && all(v -> v isa Union{Missing,Real}, columns[k])]
+    isempty(in_bins) || sort!(groups; by = rows -> [last(row_keys[first(rows)][i]) for i in in_bins])
+    tables = [group_table(step, columns, rows, row_keys[first(rows)], positional, named, axes, form, repeat) for rows in groups]
     names = unique(reduce(vcat, [collect(keys(t)) for t in tables]; init = Symbol[]))
     all(t -> Set(keys(t)) == Set(names), tables) || error("apply: each group gives the same columns")
     table = Table(name => identity.(reduce(vcat, [t[name] for t in tables]; init = Any[])) for name in names)

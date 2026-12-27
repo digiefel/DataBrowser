@@ -14,8 +14,8 @@ function layer_of(editor::FigureEditor, plot)
     return findfirst(i -> something(lines[i].layers.result, Symbol("line ", i)) === Grafico.DRAWN_LINES[plot], eachindex(lines))
 end
 
-# The value of a mapping typed in the GUI, such as `:data.V => log10 => "V (log)"`.
-_eval_mapped(text::AbstractString) = only(Grafico.evaluate_code("@plot mapping($text)").lines).layers.layer.positional[1]
+# The layer that maps the argument typed in the GUI, such as `:data.V => log10 => "V (log)"` or `mean(:height)`.
+_eval_mapped(text::AbstractString) = only(Grafico.evaluate_code("@plot mapping($text)").lines).layers.layer
 
 # The code of a value and whether it is a literal, such as a number or a symbol.
 function _entry(value)
@@ -31,6 +31,7 @@ _entries(settings) = Any[Any[string(k), _entry(v)] for (k, v) in pairs(settings)
 # A value has its label and its function after `=>`.
 function _mapping_entries(layer, forms)
     layer isa Grafico.Layer || return Any[]
+    layer = Grafico.with_formulas(layer)
     places = Grafico.place_names(forms, length(layer.positional))
     arguments = Any[(i, get(places, i, nothing), value) for (i, value) in enumerate(layer.positional) if value !== nothing]
     append!(arguments, [(string(role), string(role), value) for (role, value) in pairs(layer.named)])
@@ -53,6 +54,8 @@ function _layer_entry(id::Int, name, line, visible::Bool, header, missing_argume
     layer = line.layer
     forms = Grafico.argument_forms(layer)
     found = layer isa Grafico.Layer ? layer.steps : Any[]
+    ## The mapping shows the formulas, so the step that computes them is not one of the computations.
+    hidden = layer isa Grafico.Layer && length(Grafico.with_formulas(layer).steps) < length(found) ? 1 : 0
     visual = findlast(step -> step isa Grafico.Visual, found)
     data = layer isa Grafico.Layer && layer.data !== nothing && (header === nothing || layer.data !== header.data) ?
         Grafico.code(Grafico.Layer(; data = layer.data)) : nothing
@@ -68,7 +71,7 @@ function _layer_entry(id::Int, name, line, visible::Bool, header, missing_argume
         ## An annotation, such as `visual(HLines, 4)`, takes its numbers from `visual` instead of a mapping.
         "is_annotation" => visual !== nothing && !isempty(found[visual].arguments),
         ## The code of the steps that compute, such as `apply(:y => mean)`, by their place among the steps.
-        "computations" => Any[Any[i, Grafico.code(step)] for (i, step) in enumerate(found) if !(step isa Grafico.Visual)],
+        "computations" => Any[Any[i, Grafico.code(step)] for (i, step) in enumerate(found) if i > hidden && !(step isa Grafico.Visual)],
         "visual_kwargs" => visual === nothing ? Any[] : _entries(found[visual].attributes),
         "is_statement_only" => name !== nothing,
         "code" => Grafico.code(line),
@@ -152,9 +155,12 @@ end
 function _editor_code(editor::FigureEditor, plot)
     code = repr(plot)
     editor.include_figure && (code = "plot = $code\nfig = Figure(plot)")
-    editor.include_imports && (code = "using Makie, Grafico\n\n$code")
+    editor.include_imports && (code = "using Makie, Grafico$(needs_statistics(code) ? ", Statistics" : "")\n\n$code")
     return code
 end
+
+# Whether `code` uses a function of Statistics, such as `mean`.
+needs_statistics(code) = !isdisjoint(Grafico.used_names!(Set{Symbol}(), Meta.parseall(code)), names(Grafico.Statistics))
 
 # The settings of the block `block`, `:Legend` or `:Colorbar`, in the theme of a plot.
 _theme_settings(plot, block::Symbol) = plot.theme === nothing ? (;) : get(plot.theme.settings, block, (;))

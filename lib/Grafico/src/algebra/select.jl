@@ -178,6 +178,7 @@ end
 # A binned selector: the values of its selector, put into bins (optionally ordered via `by` and `rev`).
 function select(data, b::Binned)
     vs, (f, label) = select(data, b.selector)
+    b.edges isa Integer && (b = Binned(b.selector, bin_edges(b.edges, map(f, vs...)), b.by, b.rev))
     if b.by === nothing && !b.rev
         return vs => (Binning(b.edges) ∘ f) => label
     end

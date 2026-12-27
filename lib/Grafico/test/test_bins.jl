@@ -25,6 +25,17 @@ end
     @test hash(Grafico.Bin(rows.name[1])) == hash(Grafico.Bin(rows.name[2]))
 end
 
+@testset "A number of bins divides the range of the column" begin
+    rows = (length = [10.0, 0.0, 4.0, 1.0, 2.0], height = [5.0, 1.0, 4.0, 3.0, 2.0])
+    plot = @plot data(rows) * mapping(binned(:length, 5), mean(:height)) * visual(Lines)
+    line = only(plots_of(Figure(plot), Lines))
+    @test line[1][] == [Point2(1.0, 2.0), Point2(3.0, 2.0), Point2(5.0, 4.0), Point2(9.0, 5.0)]
+    ## Points without a mean lie in the same bins.
+    scatter = only(plots_of(Figure(data(rows) * mapping(binned(:length, 5), :height) * visual(Scatter)), Scatter))
+    @test first.(scatter[1][]) == [9.0, 1.0, 5.0, 1.0, 3.0]
+    @test repr(binned(:length, 5)) == "binned(:length, 5)"
+end
+
 @testset "Bars stand on the binned argument" begin
     rows = (name = ["a", "b"], v = [1.0, 2.0])
     upright = only(plots_of(Figure(data(rows) * mapping(binned(:name), :v) * visual(BarPlot)), BarPlot))

@@ -106,11 +106,13 @@ end
 
 "The attributes that each plot type offers first, with the code of the value that they start from."
 const FIRST_VALUES = ["color" => ":steelblue", "colormap" => ":plasma", "markersize" => "12", "marker" => ":rect", "linewidth" => "2", "linestyle" => ":dash",
-    "alpha" => "0.6", "strokewidth" => "1", "strokecolor" => ":black", "bins" => "20", "text" => "\"Text\"", "fontsize" => "14"]
+    "alpha" => "0.6", "strokewidth" => "1", "strokecolor" => ":black", "bins" => "20", "text" => "\"Text\"", "fontsize" => "14",
+    "span" => "1", "degree" => "1"]
 const ATTRIBUTES = Dict(
     "Scatter" => ["color", "markersize", "marker", "alpha", "strokewidth"],
     "Lines" => ["color", "linewidth", "linestyle", "alpha"],
     "ScatterLines" => ["color", "markersize", "marker", "linewidth", "linestyle", "alpha"],
+    "Smooth" => ["color", "span", "degree", "linewidth", "linestyle", "alpha"],
     "Stairs" => ["color", "linewidth", "linestyle", "alpha"],
     "Stem" => ["color", "markersize", "marker"],
     "LineSegments" => ["color", "linewidth", "linestyle", "alpha"],
