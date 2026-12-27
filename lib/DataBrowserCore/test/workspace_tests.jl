@@ -850,6 +850,32 @@ end
     end
 end
 
+@testitem "a model in a script, edited while Julia is closed, changes the code revision" setup=[WorkspaceTests] begin
+    mktempdir() do folder
+        ## The script includes the file with the model, which defines no function.
+        define(gain) = write(joinpath(folder, "models.jl"), "const MODEL = Model($gain)\n")
+        write(joinpath(folder, "script.jl"), """
+            using DataBrowserCore
+            mutable struct Model; gain; end
+            include("models.jl")
+            predict(x) = MODEL.gain * x
+            revision(f) = DataBrowserCore.CodeRevisions.code_revision(Any[f])
+            print(revision(predict).hash, ' ', length(revision(predict).untracked))
+            """)
+        session() = split(readchomp(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $(joinpath(folder, "script.jl"))`))
+        define(2)
+        before, warnings = session()
+        @test warnings == "0"
+        @test first(session()) == before
+        define(3)
+        @test first(session()) != before
+        ## Nothing on disk tells a change of a model that the user types, so there is a warning.
+        typed = "using DataBrowserCore; mutable struct Model; gain; end; const MODEL = Model(2); predict(x) = MODEL.gain * x; " *
+            "print(length(DataBrowserCore.CodeRevisions.code_revision(Any[predict]).untracked))"
+        @test readchomp(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $typed`) == "1"
+    end
+end
+
 @testitem "a read may return the item itself" setup=[WorkspaceTests] begin
     ws = W.open_workspace(TypedProject())
     try

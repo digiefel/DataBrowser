@@ -33,7 +33,7 @@ export CodeRevision, code_revision
 """
 The hash of the code a computation can reach, and the reasons some of that code may change unseen.
 `parts` gives the hash of each method, type and value, to tell what changed. `objects` tells the live objects that the
-code reads from others (see [`note_live!`](@ref)), and `redefined` counts how often this session replaced one.
+code reads from others (see [`add_definition!`](@ref)), and `redefined` counts how often this session replaced one.
 """
 struct CodeRevision
     hash::String
@@ -348,13 +348,15 @@ mutable struct Walk
     waiting::Vector{Tuple{Union{Nothing,Module},Method,Int}}
     ## The modules of the libraries whose functions, types or values the walk reached.
     libraries::Set{Module}
-    ## Whether the value that the walk is in holds a live object, which it did not enter, and the identities of the
-    ## globals and closures that do.
+    ## Whether the value that the walk is in holds a live object, which it did not enter, and the globals and closures that
+    ## do, each with its name and the module that defines it.
     live::Bool
-    objects::UInt
+    objects::Vector{Tuple{String,Any,Module}}
+    ## The files of the methods in `Main` that the walk followed.
+    scripts::Set{String}
 end
 Walk(world::UInt) = Walk(world, IdDict{Any,Nothing}(), Pair{String,String}[], String[], [], [], 0,
-    Dict{Core.TypeName,Vector{Any}}(), [], Set{Module}(), false, 0)
+    Dict{Core.TypeName,Vector{Any}}(), [], Set{Module}(), false, [], Set{String}())
 
 """The methods of a callable type, to follow."""
 struct MethodsOf
@@ -472,11 +474,13 @@ function code_revision(roots::AbstractVector, last::Union{Nothing,CodeRevision}=
         return CodeRevision("not tracked", [], ["the code could not be followed: $(sprint(showerror, error))"], 0, 0)
     end
     append!(walk.parts, library_parts(walk.libraries))
+    foreach(((name, x, owner),) -> add_definition!(walk, name, x, owner), walk.objects)
+    objects = sum((hash(objectid(x), hash(name)) for (name, x, _) in walk.objects); init=UInt(0))
     ## Closures, among others, share one name, so the same part can appear more than once.
     unique!(sort!(walk.parts))
-    redefined = last === nothing ? 0 : last.redefined + (last.objects != walk.objects)
+    redefined = last === nothing ? 0 : last.redefined + (last.objects != objects)
     redefined == 0 || push!(walk.parts, "redefined objects" => string(redefined))
-    return CodeRevision(bytes2hex(sha1(join((hash for (_, hash) in walk.parts), '\n'))), walk.parts, sort!(unique!(walk.untracked)), walk.objects, redefined)
+    return CodeRevision(bytes2hex(sha1(join((hash for (_, hash) in walk.parts), '\n'))), walk.parts, sort!(unique!(walk.untracked)), objects, redefined)
 end
 
 function enter!(walk::Walk, method::Method)::Nothing
@@ -484,6 +488,7 @@ function enter!(walk::Walk, method::Method)::Nothing
     walk.seen[method] = nothing
     found = content(method)
     push!(walk.parts, found.name => found.hash)
+    Base.moduleroot(method.module) === Main && push!(walk.scripts, String(method.file))
     append!(walk.untracked, found.untracked)
     foreach(name -> follow!(walk, name), found.names)
     foreach(type -> follow!(walk, Declared(type)), found.declared)
@@ -637,38 +642,67 @@ end
 function add_value!(walk::Walk, name::String, @nospecialize(x), owner::Module)::Nothing
     walk.live = false
     push!(walk.parts, name => value_hash(walk, x))
-    walk.live && note_live!(walk, name, x, owner)
+    walk.live && push!(walk.objects, (name, x, owner))
     return nothing
 end
 
 """
-Note that `x` holds a live object, whose contents are no part of the hash, so that no edit of its definition gets lost:
+Add what tells an edit of the definition of `x`, which holds a live object, whose contents are no part of the hash:
 
-    edit while Julia runs            makes another object          `objects` changes
-    edit of a package, Julia closed  changes a file of it          the hash of its source files changes
-    edit of a script, Julia closed   leaves nothing to compare     `untracked` warns the user
+    edit while Julia runs       makes another object      `objects` changes
+    edit while Julia is closed  changes a source file     the hash of the source files changes
+
+Julia keeps no source of a value, so any edit of these files counts: those of the package that defines `x`, or the
+scripts that this session loaded. If no script defines `x`, as when the user typed it in the REPL, there is nothing to
+compare after a restart, and `untracked` warns the user.
 """
-function note_live!(walk::Walk, name::String, @nospecialize(x), owner::Module)::Nothing
-    walk.objects += hash(objectid(x), hash(name))
+function add_definition!(walk::Walk, name::String, @nospecialize(x), owner::Module)::Nothing
     root = Base.moduleroot(owner)
-    source = root === Main ? nothing : source_hash(root)
-    source === nothing ? push!(walk.untracked, "`$name` holds a live object, whose contents are not compared") :
-        push!(walk.parts, "source files of $(nameof(root))" => source)
+    files, hash = source_files(root === Main ? walk.scripts : root)
+    push!(walk.parts, "source files of $(root === Main ? name : nameof(root))" => hash)
+    root === Main || return nothing
+    ## The name with an assignment, such as `const MODEL = `. A closure has no name, but its method has a file.
+    assigned = Regex("\\b\\Q$(last(split(name, '.')))\\E\\b[^=\\n]*=(?!=)")
+    x isa Function || any(file -> contains(source(file), assigned), files) ||
+        push!(walk.untracked, "no script defines `$name`, so a change of it made while Julia is closed goes unseen")
     return nothing
 end
 
-# The hash of the source files of each package, read once per session: the session runs the code that it loaded.
-const SOURCES = IdDict{Module,Union{Nothing,String}}()
+# The text of each source file when this session first saw it. For a script, that is when Julia loads it, so an edit that Julia
+# has not loaded is not taken for the code that runs.
+const SOURCES = Dict{String,String}()
+source(file::String)::String = @lock LOCK get!(() -> read(file, String), SOURCES, file)
 
-"""The hash of the Julia files in the folder of the package `root`, or `nothing` if it has no folder."""
-source_hash(root::Module)::Union{Nothing,String} = @lock LOCK get!(SOURCES, root) do
-    folder = pkgdir(root)
-    folder === nothing && return nothing
-    context = SHA1_CTX()
-    for part in filter(isdir, joinpath.(folder, ["src", "ext"])), (path, _, files) in walkdir(part), file in files
-        endswith(file, ".jl") && update!(context, read(joinpath(path, file)))
-    end
-    return bytes2hex(digest!(context))
+# The scripts that this session loaded into `Main`: the program that Julia runs, and each file that it includes.
+const LOADED = Set{String}()
+loaded!(mod::Module, file::String)::Nothing =
+    (Base.moduleroot(mod) === Main && isfile(file) && @lock LOCK (source(file); push!(LOADED, file)); nothing)
+
+# The source files of each package, and of each set of scripts that a walk reached, with the hash of their texts. The first answer
+# stays, so that a script loaded later leaves the revisions as they are.
+const SOURCE_FILES = Dict{Any,Pair{Vector{String},String}}()
+
+"""
+The files that can define a global, and the hash of their texts: the Julia files of a package, or, for a global of `Main`, the
+scripts `reached` by the walk and those that Julia loaded.
+"""
+source_files(from)::Pair{Vector{String},String} = @lock LOCK get!(SOURCE_FILES, from) do
+    files = sort!(filter(isfile, candidates(from)))
+    files => bytes2hex(sha1(join((source(file) for file in files), '\0')))
+end
+candidates(reached::Set{String})::Vector{String} = collect(union(reached, LOADED))
+function candidates(package::Module)::Vector{String}
+    folder = pkgdir(package)
+    folder === nothing && return String[]
+    return [joinpath(path, file) for part in ("src", "ext") if isdir(joinpath(folder, part))
+        for (path, _, files) in walkdir(joinpath(folder, part)) for file in files if endswith(file, ".jl")]
+end
+
+function __init__()
+    Base.generating_output() && return nothing
+    isempty(PROGRAM_FILE) || loaded!(Main, abspath(PROGRAM_FILE))
+    push!(Base.include_callbacks, (mod, file) -> loaded!(mod, String(file)))
+    return nothing
 end
 
 """A hash of a value by its structure. The walk follows the functions and types found inside."""
@@ -850,7 +884,7 @@ end
 
 """Empty the tables that keep answers for the session."""
 function forget!()::Nothing
-    foreach(empty!, (CHANGEABLE, CONTENTS, TYPES, SOURCES, FIRST_SEEN))
+    foreach(empty!, (CHANGEABLE, CONTENTS, TYPES, SOURCES, LOADED, SOURCE_FILES, FIRST_SEEN))
     PACKAGES[] = nothing
     EXTENSIONS[] = UInt(0) => []
     METHODS[] = UInt(0) => IdDict{Any,Vector{Method}}()

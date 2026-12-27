@@ -540,8 +540,6 @@ end
         CW.wait_workspace_idle!(workspace)
         value = Computation(predict, 5)
         @test evaluate(workspace, value) == 10
-        ## An edit of the model while the workspace is closed would go unnoticed, so the user gets a warning.
-        @test any(contains("MODEL"), DataBrowserCore.CodeRevisions.code_revision(Any[predict]).untracked)
         @eval ComputationTests another_definition() = 1
         @test evaluate(workspace, value) == 10
         @test model_calls[] == 1

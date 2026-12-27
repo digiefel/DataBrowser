@@ -639,8 +639,8 @@ A constant that the code reads belongs to the code too. If it holds plain data, 
 contents count. Any other object that can change, such as a figure on screen or a trained model, may hold the state of
 the running program and lead to all of its data, so the hash never looks inside. An edit that defines such an object
 again still gives a new code revision, because it makes another object, or, after a restart, because the source files
-of its package changed. Only for an object that a script defines does an edit made while Julia is closed go
-unseen, and `warn_untracked` says so. A change in place also goes unseen, so that a counter or a cache does not make the
+of its package or script changed. Only an object that no script defines, such as one typed in the REPL, can change
+unseen while Julia is closed, and `warn_untracked` says so. A change in place also goes unseen, so that a counter or a cache does not make the
 results out of date each time it changes. Macro edits likewise take effect only once caller functions are redefined.
 
 If `mark_stale!` hits a computation whose worker job is currently running (`catalog.running[c] ==
