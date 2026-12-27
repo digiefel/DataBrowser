@@ -14,6 +14,7 @@ DataBrowserCore = "d1e2f3a4-b5c6-7d8e-9f0a-1b2c3d4e5f6a"
 DataBrowserPlots = "e2f3a4b5-c6d7-8e9f-0a1b-2c3d4e5f6a7b"
 DataBrowserRecipes = "a7c3e5d9-2b4f-4816-9e0d-3f5a7c9b1e24"
 DataBrowserSources = "b4e2f8c1-9a3d-4e5f-8b7c-1d2e3f4a5b6c"
+DataBrowserWidgets = "5f0c9b3e-7a41-4d86-9c2f-8e1b6d3a7f52"
 DataFrames = "a93c6f00-e57d-5684-b7b6-d8193f3e46c0"
 Grafico = "8a9b0c1d-2e3f-4a5b-8c9d-0e1f2a3b4c5d"
 HTTP = "cd3eb016-35fb-5094-929b-558a96fad6f3"
@@ -35,6 +36,7 @@ DataBrowserCore = {path = "lib/DataBrowserCore"}
 DataBrowserPlots = {path = "lib/DataBrowserPlots"}
 DataBrowserRecipes = {path = "lib/DataBrowserRecipes"}
 DataBrowserSources = {path = "lib/DataBrowserSources"}
+DataBrowserWidgets = {path = "lib/DataBrowserWidgets"}
 Grafico = {path = "lib/Grafico"}
 RuntimeTransport = {path = "lib/RuntimeTransport"}
 WgpuMakie = {path = "lib/WgpuMakie"}
@@ -67,6 +69,7 @@ projects = [
     "lib/DataBrowserCache",
     "lib/DataBrowserCore",
     "lib/DataBrowserPlots",
+    "lib/DataBrowserWidgets",
     "lib/DataBrowserProfiling",
     "lib/DataBrowserRecipes",
     "lib/DataBrowserSources",

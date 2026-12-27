@@ -7,13 +7,15 @@
 # code in the REPL.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, Selection, select!, selection, visualize!, TreeView, MetadataTable, MakieView, serve
+using DataBrowser: wait_workspace_idle!, Selection, select!, selection, visualize!, write!, TreeView, MetadataTable, MakieView, serve
 using CSV
 using DataFrames: DataFrame
 using Makie
 
 # The project keeps its views in `databrowser.toml`, in the folder of the active Julia environment.
 folder = only(ARGS)
+# A module in the folder `mods` still finds the packages of the environment that Julia started with.
+push!(LOAD_PATH, Base.active_project())
 Base.set_active_project(joinpath(folder, "Project.toml"))
 
 project = define_project("Live"; sources=[joinpath(@__DIR__, "..", "..", "..", "..", "test", "fixtures", "measurements")])

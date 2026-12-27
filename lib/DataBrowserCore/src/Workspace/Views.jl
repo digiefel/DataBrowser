@@ -1533,7 +1533,7 @@ followed(_) = nothing
 # `read_address(workspace, Val(:status); columns, asked...)` gives the reply to a read of
 # `status`, without `revision` and `working`.
 const FIXED_ADDRESSES = ("views", "viewtypes", "commands", "config", "status", "types", "errors", "timeline", "inbox", "failed",
-    "tags", "grouptypes", "metadata")
+    "tags", "grouptypes", "metadata", "modules", "mods")
 
 function read_address(workspace::Workspace, ::Val{:views}; range=nothing, columns=nothing, _...)
     views = workspace.views
@@ -2320,14 +2320,19 @@ write!(workspace, "client/DataBrowserLive/layout", (; id="w-<view id>", view="<v
 
 Replace the text of a file of the project, or only its characters from `first` to `last`, which are `old` now, with `new`. With `trial=true`, the
 functions of the project run with the new value of a constant for now, and the file stays as it is (see [`Constants.jl`](Constants.md)). The output of a
-[`CodeView`](@ref) gives the constants of the code and their places.
+[`CodeView`](@ref) gives the parts of the code that a view can change, with their places.
 
     write!(workspace, "config", settings)
 
 Change the `settings` of the project, a dictionary such as `Dict("cache_memory_limit" => "2 GB")`, as
 a client does. A script sets them at `workspace.config` (see [`ProjectConfig`](@ref)).
+
+    write!(workspace, "modules", Dict("<name>" => false))
+
+Switch modules off or on (see [`modules`](@ref)).
 """
 function write!(workspace::Workspace, address::AbstractString, value)::Nothing
+    address == "modules" && return write_modules!(workspace, value)
     address == "config" && return foreach(((name, x),) -> setproperty!(workspace.config, Symbol(name), x), pairs(value))
     file = file_address(address)
     file === nothing || return write_file(workspace, file, value)
@@ -2708,9 +2713,12 @@ end
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), 0)
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Bool}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
+    table === nothing || merge!(views.modules, get(table, "modules", Dict()))
+    ## A module can hold the types of the saved views.
+    open_modules!(folder, views.modules)
     table === nothing && return views
     for (client, written) in get(table, "clients", Dict()), (name, value) in written
         views.values[string(ClientSetting(client, name))] = value
@@ -2786,6 +2794,7 @@ function save(views::Views, workspace::Workspace)::Nothing
             get!(Dict{String,Any}, clients, setting.client)[setting.name] = stored(value)
         end
         isempty(clients) || (table["clients"] = clients)
+        isempty(views.modules) || (table["modules"] = copy(views.modules))
         given = settings(project_call(DataBrowserAPI.config, workspace.project))
         changed = filter(((name, value),) -> value != given[name], settings(workspace.config))
         isempty(changed) || (table["config"] = changed)

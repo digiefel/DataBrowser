@@ -37,6 +37,10 @@ using .Workspace:
     PageView,
     StructureView,
     CodeView,
+    CodePart,
+    code_parts,
+    as_code,
+    modules,
     ViewHandle,
     views,
     visualize!,
@@ -80,6 +84,7 @@ export Command,
     PageView,
     StructureView,
     CodeView,
+    modules,
     ViewHandle,
     views,
     visualize!,
@@ -93,6 +98,8 @@ export Command,
 
 # The module of the workspace, whose public names a package of views, such as DataBrowserPlots, calls.
 public Workspace
+# What a package adds methods to, and calls, to put views into the code.
+public CodePart, code_parts, as_code
 
 include("Precompile.jl")
 

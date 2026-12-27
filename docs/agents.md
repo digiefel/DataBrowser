@@ -139,27 +139,41 @@ More is in the folder that `pkgdir(DataBrowser)` gives: `docs/views.md` describe
 ## Make a widget for a value in the code
 
 If the user wants to change a value in the code by hand, such as the shape of a pulse, make a widget: a control that opens below the line after a
-click on the value in a code view. While the user moves it, the plot follows. A method of `DataBrowserAPI.widget` in the code of the project says which
-code has the widget. This one is for `Pulse(2, 0.8)`:
+click on the value in a code view. While the user moves it, the plot follows. The widget is a view, and two
+methods connect it to the code. This one is for `Pulse(2, 0.8)`, in a file of the folder `mods` that holds one module:
 
 ```julia
-DataBrowserAPI.widget(::Type{Pulse}, width::Real, height::Real) = :pulse
+# mods/pulse.jl
+module PulseWidget
+using DataBrowser: AbstractView, DataBrowserCore, DataBrowserWidgets
+using Main: Pulse
+
+struct PulseView <: AbstractView
+    width::Float64
+    height::Float64
+end
+DataBrowserWidgets.widget(::Type{Pulse}, width::Real, height::Real) = PulseView(width, height)
+DataBrowserCore.as_code(view::PulseView) = :(Pulse($(view.width), $(view.height)))
+end
 ```
 
-A mod draws it. `constant.parts` are the two arguments, and `render` draws the slider of each:
+A mod draws it, as it draws any other view:
 
 ```js
 // mods/pulse.js
 export default {
-  widget: 'pulse',
-  render(el, constant) {
-    for (const part of constant.parts) part.render(el.appendChild(document.createElement('div')))
+  view: 'PulseView',
+  render(el, rt, view) {
+    const slider = Object.assign(document.createElement('input'), { type: 'range', max: 8, step: 0.1 })
+    view.follow(['width'], () => (slider.value = view.state.width))
+    slider.oninput = () => view.write({ width: Number(slider.value) })
+    el.append(slider)
   },
 }
 ```
 
-For a drawing in place of the sliders, call `part.try('3')` for each value of a drag, and `part.save('3')` for the last one, which goes into the file.
-`part.text` is the code now, and `constant.follow(f)` calls `f` after each change. The docstring of `DataBrowserAPI.widget` shows the methods for
+During a drag, the plot follows `view.write`, and the file changes when the user lets go. If you add `mods/pulse.jl` while the workspace is open, load it with
+`write!(workspace, "modules", Dict("pulse" => true))`. The docstring of `DataBrowserWidgets.widget` shows the methods for
 other code, such as a tuple. This opens the code of a plot, where the user finds the value:
 
 ```julia

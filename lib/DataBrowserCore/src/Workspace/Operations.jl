@@ -645,6 +645,7 @@ function watch_code(workspace::Workspace)::Task
                 end
                 if CODE_LOADS[] != loads || time() - checked >= 0.5
                     loads, checked = CODE_LOADS[], time()
+                    Base.invokelatest(keep_off!)
                     ## The latest world, so the check sees methods defined after the workspace opened.
                     Base.invokelatest(check_code!, workspace)
                     ## A method was defined, or a constant tuned, since the last look.

@@ -346,56 +346,104 @@ end
     @test isempty(W.code_colors("empty.jl", ""))
 end
 
-@testitem "views: the constants of code" setup=[ViewTests] begin
-    using Dates
-    # The text of each constant, with its widget, its name and its value.
-    written(text, constant) = join(collect(text)[constant.first:constant.last])
-    constants(text) = [(written(text, x), x.widget, x.name, x.value) for x in W.code_constants(text, @__MODULE__)]
-    @test constants("σ = -1.5e-3; f(x; n=2) = x[1]; on = true; m = :column; id = 0x1f") ==
-        [("-1.5e-3", :number, "σ", nothing), ("2", :number, "n", nothing), ("true", :switch, "on", nothing)]
-    @test constants("Date(2026, 12, 20), Dates.DateTime(\"2026-12-20T14:30:00\")") ==
-        [("Date(2026, 12, 20)", :date, "", "2026-12-20"), ("Dates.DateTime(\"2026-12-20T14:30:00\")", :date, "", "2026-12-20T14:30:00")]
-    # A date that is known only when the code runs is no constant, so its numbers are.
-    @test constants("Date(year, 12, 20)") == [("12", :number, "", nothing), ("20", :number, "", nothing)]
-    # The text of a string is no constant, and neither is what stands inside it.
-    @test isempty(constants("\"A docstring 5\"\nf() = (label=\"A \\\"b\\\"\", other=\"n = \$(3)\")"))
-    @test isempty(constants("")) && constants("f(3") == [("3", :number, "", nothing)]
+@testitem "views: an extension puts views into code, which change it" setup=[ViewTests] begin
+    using DataBrowserCore: CodePart
+    struct Point
+        x::Float64
+        y::Float64
+    end
+    struct PointView <: DataBrowserAPI.AbstractView
+        x::Real
+        y::Real
+    end
+    DataBrowserAPI.output(::W.Workspace, view::PointView) = view.x + view.y
+    DataBrowserCore.as_code(view::PointView) = :(Point($(view.x), $(view.y)))
+    # The extension finds each `Point(<number>, <number>)`.
+    function DataBrowserCore.code_parts(::Val{:points}, text, mod)
+        found = eachmatch(r"Point\(([\d.]+), *(?:#=.*?=# *)?([\d.]+)\)", text)
+        return [CodePart(length(text, 1, at.offset), length(text, 1, at.offset) + length(at.match) - 1, PointView(parse.(Float64, at.captures)...); name="point", sample="●") for at in found]
+    end
+    DataBrowserCore.code_parts(::Val{:broken}, text, mod) = error("This extension fails")
+    # The part starts first in the text, so the one of `points` inside it does not count.
+    DataBrowserCore.code_parts(::Val{:whole}, text, mod) = [CodePart(1, length(text), PointView(0, 0)) for _ in eachmatch(r"^whole", text)]
+
+    folder = mktempdir()
+    path = joinpath(folder, "points.jl")
+    code = "µ = 1\npoint = Point(1.5, #= up =# 2)\n"
+    write(path, code)
+    struct Points <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.sources(::Points) = []
+    DataBrowserAPI.project_folder(::Points) = folder
+    workspace = W.open_workspace(Points())
+    try
+        W.visualize!(workspace, W.CodeView(; code="file/points.jl"); id="code")
+        parts() = W.brief(DataBrowserAPI.output(W.views(workspace)["code"])).pieces[1].parts
+        part = only(parts())
+        old = "Point(1.5, #= up =# 2)"
+        @test join(collect(code)[part.first:part.last]) == old
+        @test (part.name, part.sample, part.kind, part.click, part.state) == ("point", "●", "PointView", nothing, Dict("x" => 1.5, "y" => 2.0))
+        # The output of the view, with the states that the code gives and with others.
+        output(; states...) = W.read(workspace, "view/code/output/parts/1/1"; states...).output
+        @test output() == 3.5 && output(; x=5.0) == 7.0
+
+        change() = W.change_part!(workspace, "file/points.jl", Dict("first" => part.first, "last" => part.last, "old" => old, "state" => Dict("x" => 0x04)))
+        # An argument with the same value keeps its text, and the comment stays.
+        @test change() == (; text="Point(4, #= up =# 2)", sample="●") && read(path, String) == replace(code, "1.5" => "4")
+        @test_throws "has another text" change()
+        @test length(DataBrowserCore.Workspace.code_parts("whole Point(1, 2)", @__MODULE__)) == 1
+    finally
+        W.close_workspace!(workspace)
+    end
 end
 
-@testitem "views: a project adds widgets for the constants of code" setup=[ViewTests] begin
-    using Dates
-    struct Pulse
-        width::Float64
-        height::Float64
+@testitem "views: a module of a mod switches off and on, and stays so in the next session" setup=[ViewTests] begin
+    folder = mktempdir()
+    path = joinpath(mkpath(joinpath(folder, "mods")), "loud.jl")
+    write(path, """
+        module Loud
+        import DataBrowserAPI
+        struct LoudView <: DataBrowserAPI.AbstractView end
+        DataBrowserAPI.label(::LoudView) = "LOUD"
+        end
+        """)
+    write(joinpath(folder, "databrowser.toml"), "")
+    struct LoudProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.sources(::LoudProject) = []
+    DataBrowserAPI.project_folder(::LoudProject) = folder
+    # Without the method of the module, a view of this type has no label.
+    label() = try Base.invokelatest(() -> DataBrowserAPI.label(Main.Loud.LoudView())) catch; "" end
+    workspace = W.open_workspace(LoudProject())
+    try
+        # The file loads with the workspace, and `false` takes its methods away.
+        @test W.modules(workspace)["loud"] && label() == "LOUD"
+        for _ in 1:2
+            W.write!(workspace, "modules", Dict("loud" => false))
+            @test !W.modules(workspace)["loud"] && label() == ""
+            W.write!(workspace, "modules", Dict("loud" => true))
+            @test W.modules(workspace)["loud"] && label() == "LOUD"
+        end
+        # An edit of the file counts, whether the module is on or off, and no older version of a method returns.
+        for (on, word) in ((true, "LOUDER"), (false, "LOUDEST"))
+            W.write!(workspace, "modules", Dict("loud" => on))
+            write(path, replace(read(path, String), r"\"LOUD.*\"" => "\"$word\""))
+            ## Revise finds the saved file within this time, or later, when the module is on again.
+            sleep(1)
+            on || @test label() == ""
+            W.write!(workspace, "modules", Dict("loud" => true))
+            @test timedwait(() -> label() == word, 20) === :ok
+            W.write!(workspace, "modules", Dict("loud" => false))
+            @test label() == ""
+        end
+        @test_throws "no module 'quiet'" W.write!(workspace, "modules", Dict("quiet" => false))
+    finally
+        W.close_workspace!(workspace)
     end
-    Pulse(; width, height) = Pulse(width, height)
-    struct Between end
-    const .. = Between()
-    fire() = error("The code view ran a function without a widget")
-    DataBrowserAPI.widget(::Type{Pulse}, width::Real, height::Real) = :pulse
-    DataBrowserAPI.widget(::Type{Pulse}; width::Real, height::Real) = :pulse => (; unit="ms")
-    DataBrowserAPI.widget(::Between, first::Date, last::Date) = :period
-    DataBrowserAPI.widget(::typeof(Base.vect), pulses::Pulse...) = :train
-    DataBrowserAPI.choices(::Val{:waveform}) = [:sine => "∿", :square => "⊓"]
-    constants(text) = W.code_constants(text, @__MODULE__)
-    widgets(text) = [x.widget for x in constants(text)]
-
-    pulse = only(constants("pulse = Pulse(2, 0.8)"))
-    @test (pulse.widget, pulse.name, pulse.value) == (:pulse, "pulse", nothing)
-    @test [(part.first, part.last, part.widget) for part in pulse.parts] == [(15, 15, :number), (18, 20, :number)]
-    named = only(constants("Pulse(; width=2, height=0.8)"))
-    @test named.value == (; unit="ms") && [part.name for part in named.parts] == ["width", "height"]
-    # Without a method for these arguments, the parts have the widgets.
-    @test widgets("Pulse(2; height=0.8)") == widgets("Pulse(width, 2) + Pulse(3, height)") == [:number, :number]
-    # An argument can be a call that has a widget itself, and no other call runs.
-    @test widgets("Date(2026, 1, 1) .. Date(2026, 2, 1)") == [:period]
-    @test [part.widget for part in only(constants("[Pulse(2, 0.8), Pulse(3, 0.5)]")).parts] == [:pulse, :pulse]
-    @test isempty(constants("[fire()]; Pulse(fire(), fire())"))
-    # A symbol of a list has the widget that chooses another one.
-    @test [(x.widget, x.value) for x in constants("shape = :sine; other = :cosine")] == [(:choice, (; list=:waveform, sample="∿"))]
-    # The error of a method shows at the constant.
-    DataBrowserAPI.widget(::Type{Pulse}, width::Integer, height::Integer) = error("too high")
-    @test [(x.widget, x.value) for x in constants("Pulse(2, 8), Date(2026, 2, 31)")] == [(:failed, "too high"), (:failed, "ArgumentError: Day: 31 out of range (1:28)")]
+    workspace = W.open_workspace(LoudProject())
+    try
+        @test !W.modules(workspace)["loud"] && label() == ""
+    finally
+        W.close_workspace!(workspace)
+    end
 end
 
 @testitem "views: a chain of views, each with its own code" setup=[ViewTests] begin

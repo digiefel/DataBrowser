@@ -28,12 +28,11 @@ its own. The design is in
 | `web/src/picker.ts` | The picker: a list that filters as the user types |
 | `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
 | `web/src/renderer.ts` | The renderers of this client, one for each kind of view |
-| `web/src/mods.ts` | The mods of the project: renderers in its folder `mods`, loaded while the app runs, and the bridge of a mod that is an HTML page in a frame |
+| `web/src/mods.ts` | The mods: renderers in the folder `mods` of the project and in Julia packages, loaded while the app runs, and the bridge of a mod that is an HTML page in a frame |
 | `web/src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
 | `web/src/table.ts` | What every table draws with: its cells, its header and its rows |
 | `web/src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws the plot and its plot editor with the web viewer of WgpuMakie, in `lib/WgpuMakie/web` |
 | `web/src/code.ts` | The renderer of the kind `code`: the code of a file of the project, with the number of each line, again each time the file changes, and the button that chooses the file |
-| `web/src/widgets.ts` | The widgets that change a value in the code, such as the slider of a number |
 | `web/src/data.ts` | The renderer of the kind `data`, for every data view: one section for each item, which shows the output of the data view that shows its data, the button of a `SmartView` that chooses another data view for a type of value, and the list of displays, one for each data view |
 | `web/src/rows.ts` | The rows that a person selects in a table of data, and the cells that subitems hold |
 | `web/src/grid.ts`, `web/src/image.ts`, `web/src/text.ts`, `web/src/page.ts`, `web/src/structure.ts` | One display each, for the data views `TableView`, `ImageView`, `TextView`, `PageView` and `StructureView`: a table or a grid, an image, text, an HTML page, and the fields of a structure |
@@ -371,7 +370,7 @@ The workflow `.github/workflows/test.yml` runs `npm test` on GitHub on each push
 
 ## Mods
 
-A *mod* is a file that changes how DataBrowserLive draws one type of view, or one type of value in the code (see [Widgets](#widgets)). For example,
+A *mod* is a file that changes how DataBrowserLive draws one type of view, also of a view that stands in the code (see [Widgets](#widgets)). For example,
 `mods/note.js` draws every view of the type `Note`, and a file `mods/table.js` for `MetadataTable`
 would change how the metadata table looks. You put the file in the folder `mods` of your project,
 next to `databrowser.toml`. DataBrowserLive picks it up while it runs, with no build and no restart.
@@ -471,44 +470,31 @@ Revise loads the type.
 
 ### Widgets
 
-A mod can also draw a *widget*: the control that opens below a line of a code view after a click on a value in the code, such as a
-slider for a number. A method of `DataBrowserAPI.widget` in Julia says which code has the widget, and the
-[page on views](../../docs/views.md#change-a-value-in-the-code) shows how to write one. The mod exports `{ widget, render }`, where `widget` is the name that this
-method gives. This one is for `Pulse(2, 0.8)`, and changes the width with two buttons:
+A *widget* is a view that opens below a line of a code view after a click on a value in the code, such as a slider for a number. A mod draws it as any other
+view, and the [page on views](../../docs/views.md#change-a-value-in-the-code) shows the two methods in Julia that connect it to the code. This one
+changes the width of `Pulse(2, 0.8)` with two buttons:
 
 ```js
 export default {
-  widget: 'pulse',
-  render(el, constant) {
-    const [width] = constant.parts
+  view: 'PulseView',
+  render(el, rt, view) {
     for (const factor of [0.5, 2]) {
       const button = el.appendChild(document.createElement('button'))
       button.textContent = `× ${factor}`
-      button.onclick = () => width.save(String(factor * Number(width.text)))    // the code is Pulse(4, 0.8) after × 2
+      button.onclick = () => view.write({ width: factor * view.state.width })    // the code is Pulse(4.0, 0.8) after × 2
     }
   },
 }
 ```
 
-DataBrowserLive calls `render(el, constant)` each time the user opens the widget. `constant` is the value in the code:
+`view.state` has the values from the code, and `view.write` changes the code. While a mouse button or a finger is down in the widget, a write is only tried: the
+plot follows, and the file changes when the user lets go. For a value that the user only looks at, such as the one under the mouse in a list, use
+`view.write({ … }, { trial: true })`, which never changes the file. `rt.read(view.output)` gives what the method of `output` returns, if the view has one.
 
-| Name | What it is or does |
-| --- | --- |
-| `constant.text` | the code now, such as `'Pulse(2, 0.8)'` |
-| `constant.name` | the name that gets the value, such as `'pulse'` in `pulse = Pulse(2, 0.8)`, or `''` |
-| `constant.value` | the value that the method of `widget` gives after the name, such as `{ unit: 'ms' }`, or `null` |
-| `constant.parts` | the arguments of the call, or the elements of the tuple or vector, each a constant with all of these too |
-| `constant.try(text)` | lets the views run with this code, and leaves the file as it is: for each value of a drag |
-| `constant.save(text)` | writes this code into the file: for the last value |
-| `constant.follow(f)` | calls `f()` after each change of `constant.text`, also one by the widget of a part |
-| `constant.render(el)` | draws the widget of this constant into `el`, such as the slider of a part |
-| `constant.choices(list)` | a promise of the symbols of a list of `DataBrowserAPI.choices`, each `{ text, sample }` |
+The widgets of DataBrowser are mods too, in the file `web/widgets.js` of the package DataBrowserWidgets. The file exports a list of mods, one for each of
+its views: `NumberView`, `IntervalView`, `ColorView`, `DateView`, `ChoiceView` and `FailedView`. A mod of the project for the same view takes its place.
 
-A change of a part changes the code of the whole and leaves everything else in it as it was, also a comment. So write the parts where you
-can. If you write the whole code instead, the parts keep their old text.
-
-A mod with the name of a widget of DataBrowserLive takes its place: `number`, `switch`, `interval`, `color`, `date` or `choice`. The folder
-`examples/widgets` has a whole example, a drawing of a pulse whose corner the user drags:
+The folder `examples/widgets` has a whole example, a drawing of a pulse whose corner the user drags:
 
 ```bash
 julia --project=bench --threads=auto -i examples/widgets/widgets.jl

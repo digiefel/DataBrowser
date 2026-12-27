@@ -112,8 +112,7 @@ There are two kinds of view in the code:
   view, needs a place in the code instead of a window of its own, which the layout of each client has to know.
 - A view that *edits* stands for an expression that is written out in the code, such as a list of
   points or a struct of the project. It reads its state from that text and writes the text again after each change. This is what Hazel calls
-  a *livelit*. A project cannot give a number its limits and its unit yet, a widget cannot read the data that the code computes, and a mod
-  that is an HTML page cannot draw a widget.
+  a *livelit*. A project cannot give a number its limits and its unit yet, and a widget cannot read the data that the code computes.
 
 Several values that belong together need a widget of their own too: the two ends of a range on one slider, a point that the user
 moves in the plot itself, the breakpoints of a curve, and a small matrix. Besides, a user who does not know which value to

@@ -22,12 +22,13 @@ surface is a provider surface or a client surface.
 | [Views](#Views)                   | client   | Functions that add views to a workspace, and read and write their values | DataBrowserCore |
 | [Runtime interface](#Runtime-interface) | client | The function that offers a workspace to clients in other programs    | DataBrowser |
 
-Two packages are built on these surfaces and add functions of their own:
+Three packages are built on these surfaces and add functions of their own:
 
 | Package                           | Built on    | Contents                                                                    |
 |:----------------------------------|:------------|:----------------------------------------------------------------------------|
 | [DataBrowserRecipes](#Recipes)    | Type API    | Functions that describe a project with plain functions of data and metadata, without defining types |
 | [DataBrowserPlots](#Plots)        | Workspace, Views | Functions that define plots in Grafico syntax, drawn with Makie, and the view that shows them |
+| [DataBrowserWidgets](#Widgets)    | Workspace, Views | Functions that give a value in the code a view that changes it, such as a slider |
 
 `using DataBrowser` loads every package of this page. It exports the functions of
 [Recipes](#Recipes), and the functions and types that you use most with a workspace: those that open
@@ -300,4 +301,19 @@ DataBrowserPlots.Makie.Figure(::DataBrowserPlots.ItemPlot, ::DataBrowserCore.Wor
 DataBrowserPlots.MakieView
 DataBrowserPlots.GraficoView
 DataBrowserPlots.plot_windows
+```
+
+### Widgets
+
+A click on a value in the code of a code view opens a widget, such as a slider for a number. DataBrowserWidgets gives these widgets through functions
+of DataBrowserCore that other packages can use too.
+
+```@docs
+DataBrowserWidgets
+DataBrowserWidgets.widget
+DataBrowserWidgets.choices
+DataBrowserCore.CodePart
+DataBrowserCore.code_parts
+DataBrowserCore.as_code
+DataBrowserCore.modules
 ```

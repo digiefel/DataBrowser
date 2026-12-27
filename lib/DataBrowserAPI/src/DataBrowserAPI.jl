@@ -24,7 +24,6 @@ include("computation_contract.jl")
 include("storage_contract.jl")
 include("pipeline_contract.jl")
 include("view_contract.jl")
-include("code_contract.jl")
 include("command_contract.jl")
 include("timing_debug.jl")
 include("errors.jl")
@@ -88,8 +87,6 @@ export AbstractProject,
     client_states,
     calls,
     code,
-    widget,
-    choices,
     output,
     AbstractDataView,
     ViewInput,

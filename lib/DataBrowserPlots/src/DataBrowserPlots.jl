@@ -178,41 +178,6 @@ function Base.which(value::Computation{<:GroupAnalysis})
     return length(found) == 1 ? only(found) : nothing
 end
 
-# ## The widgets for the code of plots
-#
-# A code view gives Makie's symbols a widget that chooses another one, and each way to write a color the color picker.
-
-DataBrowserAPI.choices(::Val{:color}) = COLORS()
-DataBrowserAPI.choices(::Val{:colormap}) = COLORMAPS()
-DataBrowserAPI.choices(::Val{:marker}) = MARKERS
-## The length of each dash and of each gap, in widths of the line.
-DataBrowserAPI.choices(::Val{:linestyle}) = [:solid => "", :dash => "3 3", :dot => "1 2", :dashdot => "3 3 1 3", :dashdotdot => "3 3 1 3 1 3"]
-const COLORS = OncePerProcess{Vector{Pair{Symbol,String}}}() do
-    return [Symbol(name) => hex(Makie.Colors.RGB(rgb ./ 255...)) for (name, rgb) in sort!(collect(Makie.Colors.color_names))]
-end
-const COLORMAPS = OncePerProcess{Vector{Pair{Symbol,String}}}() do
-    names = sort!(filter!(!is_shorter_colormap, Symbol.(collect(Makie.all_gradient_names))); by=name -> (!(name in COMMON_COLORMAPS), lowercase(String(name))))
-    return [name => colormap_sample(Makie.to_colormap(name)) for name in names]
-end
-
-DataBrowserAPI.widget(::typeof(Makie.:(..)), low::Real, high::Real) = :interval
-DataBrowserAPI.widget(text::AbstractString) = occursin(r"^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$", text) ? color_widget(parse(Makie.RGBAf, text)) : nothing
-DataBrowserAPI.widget(::typeof(Makie.Colors.var"@colorant_str"), text::AbstractString) = color_widget(parse(Makie.RGBAf, text))
-DataBrowserAPI.widget(T::Union{Type{<:Makie.Colors.AbstractRGB},Type{<:Makie.Colors.TransparentRGB}}, parts::Real...) = color_widget(T(parts...))
-## `(:gray, 0.5)` is a color with an opacity.
-function DataBrowserAPI.widget(::typeof(tuple), color::Union{Symbol,AbstractString}, opacity::Real)
-    found = DataBrowserAPI.widget(color)
-    return found isa Pair && first(found) === :color ? color_widget(Makie.RGBAf(parse(Makie.RGBf, last(found)[1:7]), opacity)) : nothing
-end
-color_widget(color) = :color => hex(Makie.RGBAf(color), :rrggbbaa)
-hex(color, digits...) = "#" * lowercase(Makie.Colors.hex(color, digits...))
-colormap_sample(colors) = join((hex(Makie.Colors.RGB(color)) for color in colors[round.(Int, range(1, length(colors), min(12, length(colors))))]), ' ')
-# Makie lists some colormaps again with fewer colors, such as `:acton10` and `:Accent_3`. They are left out, as they would fill the list.
-is_shorter_colormap(name) = (whole = match(r"^(.*?)_?\d+$", String(name)); whole !== nothing && String(whole[1]) in Makie.all_gradient_names)
-const COMMON_COLORMAPS = (:viridis, :magma, :inferno, :plasma, :cividis, :turbo, :batlow, :balance, :grays)
-const MARKERS = [:circle => "●", :rect => "■", :diamond => "◆", :utriangle => "▲", :dtriangle => "▼", :ltriangle => "◀", :rtriangle => "▶", :cross => "✚", :xcross => "✖",
-    :pentagon => "⬟", :hexagon => "⬢", :star4 => "✦", :star5 => "★", :star6 => "✶", :star8 => "✸", :vline => "|", :hline => "―"]
-
 export ItemPlot, MakieView, GraficoView
 public item_plots, figure
 public read_plot_file, write_plot_file

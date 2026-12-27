@@ -42,6 +42,8 @@ flowchart TB
 
     plots["<b>DataBrowserPlots</b><br/>Makie figures of items<br/>MakieView, GraficoView"]
 
+    widgets["<b>DataBrowserWidgets</b><br/>extends the code view<br/>views that change a value in the code"]
+
     subgraph host["Julia host"]
         core["<b>DataBrowserCore</b><br/>workspace, engine: bookkeeper and workers,<br/>catalog, views"]
         src["<b>DataBrowserSources</b><br/>DirectorySource, ..."]
@@ -56,12 +58,15 @@ flowchart TB
     live <==>|"subscribe, read, write<br/>on a WebSocket"| db
     db --> recipes
     db --> plots
+    db --> widgets
     db --> host
     db --> contracts
     db --> wgpu
     live -->|"web viewer"| wgpu
     plots -->|"items<br/>Computation<br/>evaluate"| core
     plots --> grafico
+    widgets -->|"code_parts, as_code"| core
+    widgets --> api
     plots --> api
     core --> cache
     core --> ann
@@ -95,6 +100,7 @@ flowchart TB
     class live ghostC
     class db umbrellaC
     class plots plotsC
+    class widgets plotsC
     class grafico plotsC
     class core coreC
     class recipes recipesC
@@ -1078,13 +1084,14 @@ editor of Grafico is a figure too, so the client draws it in the same way, besid
 | [Views](views.md) | Declaring views, inputs, chains of views, addresses, and `subscribe`, `read`, and `write!` |
 | [The runtime interface](runtime-interface.md) | WebSocket messages, MessagePack, Arrow tables, terminals, and writing renderers |
 | [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, `SelectionOutput`, and `ViewOutput` |
-| [`code_contract.jl`](code/lib/DataBrowserAPI/src/code_contract.md) | `widget` and `choices`, which say how a client changes a value in the code |
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `visualize!`, `tell!`, addresses, `read`, `write!`, and `databrowser.toml` |
 | [`DataViews.jl`](code/lib/DataBrowserCore/src/Workspace/DataViews.md) | the data views, which follow a selection, and `SmartView`, which routes each value to one of them |
 | [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
 | [`Code.jl`](code/lib/DataBrowserCore/src/Workspace/Code.md) | the code of a view, and `CodeView`, which shows it |
 | [`Previews.jl`](code/lib/DataBrowserCore/src/Workspace/Previews.md) | the values at the end of a line of code, as text or a small drawing |
-| [`Constants.jl`](code/lib/DataBrowserCore/src/Workspace/Constants.md) | the constants in the code, which a client can change |
+| [`Constants.jl`](code/lib/DataBrowserCore/src/Workspace/Constants.md) | how a client tries many values for a part of the code, and saves the last one |
+| [`Parts.jl`](code/lib/DataBrowserCore/src/Workspace/Parts.md) | `code_parts` and `CodePart`, through which a package puts views into the code |
+| [`Modules.jl`](code/lib/DataBrowserCore/src/Workspace/Modules.md) | the modules that the user switches off and on |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and the answers to each WebSocket client |
 
 ## Subpackages
@@ -1128,3 +1135,13 @@ later, into the items and the collections below. `DataBrowserAPI.groupby` makes 
 collections. `DataBrowserAPI.project_name(project)` defaults to a
 project type's name and returns `project.name` for `DataBrowserRecipes.Project`, naming its
 databases in `catalog.lmdb` and its sections in `tags.txt` and `databrowser.toml`.
+
+### DataBrowserWidgets
+
+`DataBrowserWidgets` shows how a mod can extend a view of DataBrowser. The code view of `DataBrowserCore` shows code and can change a part of it. This package
+finds the values that are written out in the code, and gives each a view that changes it, such as a slider for a number. It uses only what a mod in the
+folder `mods` of a project can use too: methods of the functions of `DataBrowserCore`, view types of its own, and one JavaScript file that draws them. Without the package,
+the code view works and has no widgets.
+
+Each group of widgets, such as the colors, is a module that the user can switch off. `DataBrowserCore` then takes away the methods that the module added to other
+packages, and brings them back later, for the modules of a package and for the Julia files in `mods` alike.

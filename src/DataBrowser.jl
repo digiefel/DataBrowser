@@ -50,6 +50,8 @@ using DataBrowserRecipes
 using DataBrowserSources
 using DataBrowserCore
 using DataBrowserPlots
+# The widgets for the values in the code, for a project that adds one of its own.
+import DataBrowserWidgets
 
 # WgpuMakie draws the figure of each plot window of a client, and gives `plot_windows` its method.
 import WgpuMakie

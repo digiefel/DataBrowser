@@ -44,10 +44,10 @@ function (see [`variable_places`](@ref)). A click on a variable adds a `SmartVie
 
 The output is `(; pieces, variables, shown)`:
 
-- `pieces` is a list of pieces of code, each a named tuple `(; file, line, start, text, variables, colors, constants)`: the path of the
+- `pieces` is a list of pieces of code, each a named tuple `(; file, line, start, text, variables, colors, parts)`: the path of the
   file, from the folder of `databrowser.toml` when the file is in there; the line of that file where the text
   starts, and the character; the text; the variables in it; which characters of the text are a keyword, a string and so on (see
-  [`code_colors`](@ref)); and the constants that a client can change (see [`code_constants`](@ref)), none for a file outside the project. A file is one piece. The list is empty when `code` is `nothing`, or when the
+  [`code_colors`](@ref)); and the parts with a view that changes them (see [`CodePart`](@ref)), none for a file outside the project. A file is one piece. The list is empty when `code` is `nothing`, or when the
   view that it follows shows no code of the project, such as a tree, or a plot view without items.
 - `variables` leads to the value of each variable: `view/<view id>/output/variables/1/total` is
   an address that any view can follow, and `variables[1]["total"]` is that value in Julia. If the function gives `total`
@@ -77,18 +77,18 @@ DataBrowserAPI.label(view::CodeView) = code_label(view.code)
 code_label(_) = "Code"
 code_label(input::FollowedValue) = file_address(input.address) === nothing ? "Code" : basename(input.address)
 function DataBrowserAPI.output(workspace::Workspace, view::CodeView)
-    pieces = [(; piece..., colors=code_colors(piece.file, piece.text), constants=piece_constants(workspace, piece))
+    pieces = [(; piece..., colors=code_colors(piece.file, piece.text), parts=parts_of(workspace, piece))
               for piece in code_pieces(workspace, view.code)]
     x = READ_VIEW[]
-    return CodeOutput(pieces, Variables(() -> run_code(workspace, x, view)), ShownVariables(x, view.views), Choices())
+    return CodeOutput(pieces, Variables(() -> run_code(workspace, x, view)), ShownVariables(x, view.views), CodeParts(pieces))
 end
 
 const CodePiece = @NamedTuple{file::String, line::Int, start::Int, text::String, variables::Vector{Tuple{Int,Int,String}}}
 CodePiece(file, line, text) = CodePiece((file, line, 1, text, []))
-# The constants of `piece` that a client can change: only in a Julia file of the project, and not in one of a package elsewhere.
-function piece_constants(workspace::Workspace, piece)::Vector{Constant}
+# The parts of `piece` with a view: only in a Julia file of the project, since a view changes the file, and not in one of a package elsewhere.
+function parts_of(workspace::Workspace, piece)::Vector{CodePart}
     path = endswith(piece.file, ".jl") ? file_path(workspace, "file/" * piece.file) : nothing
-    path === nothing || !isfile(path) ? Constant[] : code_constants(piece.text, module_of(path, piece.line, piece.text))
+    return path === nothing || !isfile(path) ? CodePart[] : code_parts(piece.text, module_of(path, piece.line, piece.text))
 end
 code_pieces(::Workspace, ::Nothing) = CodePiece[]
 code_pieces(workspace::Workspace, input::FollowedAddress) =
@@ -251,7 +251,7 @@ function raise_code!(views::Views, told::Told, inputs)::Bool
         told.codes[x] = stamp
         (before === nothing || before == stamp) && continue
         raise!(views, address)
-        ## The new method can be one of `widget`, which gives the constants in a code view another widget.
+        ## The new method can be one of `code_parts`, or one that such a method calls.
         if view isa CodeView && last(before) != last(stamp)
             raise!(views, string(ViewAddress(x, :output)))
             followed = true
@@ -488,24 +488,21 @@ kindof(::Variables) = :structure
 part(x::Variables, ::Val{:structure}; asked...) = part(Tuple(x.values()), Val(:structure); asked...)
 Base.show(io::IO, x::Variables) = print(io, "the values of the variables, such as `variables[1][\"<name>\"]`")
 
-# The lists of symbols, as at `view/<view id>/output/choices/linestyle` (see [`DataBrowserAPI.choices`](@ref)).
-struct Choices end
-field(::Choices, name::AbstractString) = [(; text=repr(symbol), sample) for (symbol, sample) in Base.invokelatest(DataBrowserAPI.choices, Val(Symbol(name)))]
-
 """
-    CodeOutput(pieces, variables, shown, choices)
+    CodeOutput(pieces, variables, shown, parts)
 
 Internal. The output of a [`CodeView`](@ref). A read of it gives the pieces alone. Its address continues into the
 values of the variables, as `view/<view id>/output/variables/2/peak`, and into what the data view of a
-variable shows, as `view/<view id>/output/shown/2%2Fpeak`.
+variable shows, as `view/<view id>/output/shown/2%2Fpeak`, and into the output of a view in the code, as
+`view/<view id>/output/parts/1/3` for the third part of the first piece.
 """
 struct CodeOutput{P}
     pieces::P
     variables::Variables
     shown::ShownVariables
-    choices::Choices
+    parts::CodeParts
 end
-brief(x::CodeOutput) = (; x.pieces)
+brief(x::CodeOutput) = (; pieces=[(; piece..., parts=map(described_part, piece.parts)) for piece in x.pieces])
 part(x::CodeOutput, kind::Val{:structure}; asked...) = part(brief(x), kind; asked...)
 
 """

@@ -1,5 +1,4 @@
 # The code of the example that runs while the window is open: a pulse, and how a filter answers to it.
-using DataBrowser: DataBrowserAPI
 using Makie
 
 """A voltage that stays on for `width` ms and rises to `height` volts."""
@@ -7,10 +6,6 @@ struct Pulse
     width::Float64
     height::Float64
 end
-
-# In the code, `Pulse(2, 0.8)` gets the widget `pulse`, which `mods/pulse.js` draws, and `:square` a list with the other shapes.
-DataBrowserAPI.widget(::Type{Pulse}, width::Real, height::Real) = :pulse
-DataBrowserAPI.choices(::Val{:shape}) = [:square => "⊓", :triangle => "∧", :halfsine => "∩"]
 
 # The voltage of `pulse` at each of the times `t`.
 function voltages(pulse, shape, t)

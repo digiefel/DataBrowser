@@ -17,8 +17,8 @@
 // yet waits for it: the host lists its view types again when Revise loads a new one.
 //
 // A JavaScript mod exports one object, `{ view, render }`, where `render(el, rt, view)` draws as a
-// renderer does. A mod that exports `{ widget, render }` draws a widget for constants in the code instead, with `render(el, constant)`:
-// `widget` is the name that a method of `widget` in Julia gives (see widgets.ts). An HTML mod is a whole page, which names its view type in
+// renderer does, or a list of such objects. A Julia package gives its JavaScript as such a mod too, at the address `mods`. A mod of the project
+// takes the place of one of a package. An HTML mod is a whole page, which names its view type in
 // `<meta name="databrowser-view" content="Note">`. It runs in a frame, and reaches the workspace
 // through the object `databrowser`, which the bridge below gives it: `databrowser.view`, with the same `state`,
 // `write` and `follow` as the `view` of a renderer, and
@@ -27,7 +27,6 @@
 
 import { renderers, type Renderer, type View } from './renderer'
 import type { Reply, Runtime } from './runtime'
-import { widgets, WIDGETS_CHANGED, type Constant, type Widget } from './widgets'
 
 /** The event that DataBrowserLive fires on `window` when the renderer of a kind changes, with the kind as its detail. */
 export const RENDERER_CHANGED = 'db-renderer-changed'
@@ -47,24 +46,22 @@ function use(kind: string, draw: Renderer | undefined) {
 
 // What a mod gives: the name of its view type, its renderer, and, for a mod that describes its view
 // type itself, the starting value of each state of its views, by name.
-type Loaded = { type: string; draw: Renderer; state?: Record<string, unknown> } | { widget: string; draw: Widget }
-
-// The widgets that come with DataBrowserLive, which a mod replaces while it exists.
-const ownWidgets = new Map(widgets)
+type Loaded = { type: string; draw: Renderer; state?: Record<string, unknown> }
 
 /** The path of each JavaScript mod, by the address that it was imported from, which its errors name. */
 export const sources = new Map<string, string>()
 
-// The renderer that the JavaScript mod at `path` gives, and the name of its view type.
-async function moduleMod(source: string, path: string): Promise<Loaded> {
+// The renderers that the JavaScript mod at `path` gives, each with the name of its view type.
+async function moduleMod(source: string, path: string): Promise<Loaded[]> {
   const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
   sources.set(url, path)
   try {
     const { default: mod } = await import(/* @vite-ignore */ url)
-    if (typeof mod?.widget === 'string' && typeof mod.render === 'function') return { widget: mod.widget, draw: (el: HTMLElement, constant: Constant) => mod.render(el, constant) }
-    if (typeof mod?.view !== 'string' || typeof mod?.render !== 'function') throw new Error('a mod exports { view, render } or { widget, render }')
-    if (mod.state !== undefined && (typeof mod.state !== 'object' || mod.state === null)) throw new Error('the state of a mod is an object')
-    return { type: mod.view, state: mod.state, draw: (el, rt, view) => mod.render(el, rt, view) }
+    return [mod].flat().map(mod => {
+      if (typeof mod?.view !== 'string' || typeof mod?.render !== 'function') throw new Error('a mod exports { view, render }, or a list of these')
+      if (mod.state !== undefined && (typeof mod.state !== 'object' || mod.state === null)) throw new Error('the state of a mod is an object')
+      return { type: mod.view, state: mod.state, draw: (el, rt, view) => mod.render(el, rt, view) }
+    })
   } finally {
     URL.revokeObjectURL(url)
   }
@@ -72,14 +69,14 @@ async function moduleMod(source: string, path: string): Promise<Loaded> {
 
 // The renderer that an HTML mod gives, and the name of its view type. The page of a mod that is a
 // folder finds its other files at `base`, the address at which the window serves that folder.
-function pageMod(source: string, base?: string): Loaded {
+function pageMod(source: string, base?: string): Loaded[] {
   const head = new DOMParser().parseFromString(source, 'text/html')
   const type = head.querySelector('meta[name="databrowser-view"]')?.getAttribute('content')
   if (!type) throw new Error('an HTML mod names its view type in <meta name="databrowser-view" content="...">')
   const described = head.querySelector('meta[name="databrowser-state"]')?.getAttribute('content')
   const state = described ? JSON.parse(described) : undefined
   const page = base ? `<base href="${base}">` + source : source
-  return { type, state, draw: (el, rt, view) => frame(el, rt, view, page) }
+  return [{ type, state, draw: (el, rt, view) => frame(el, rt, view, page) }]
 }
 
 // Follow each file in the folder at `folder`, such as `file/mods/typst/`, and in its folders, and call
@@ -150,7 +147,7 @@ function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
         view.follow(data.names, tell)
       } else if (op === 'state') {
         written++
-        view.write(data.values)
+        view.write(data.values, data.options)
         for (const tell of follows) tell()
       } else if (op === 'request') answer(id, { result: plain(await rt.request(address, data.name, data.args)) })
       else if (op === 'subscribe') stops.set(id, rt.subscribe(address, revision => answer(id, { revision })))
@@ -215,10 +212,10 @@ window.databrowser = (() => {
   let written = 0
   const view = {
     state,
-    write(values) {
+    write(values, options) {
       written++
       Object.assign(state, values)
-      send({ op: 'state', values })
+      send({ op: 'state', values, options })
       for (const tell of followers) tell()
     },
     follow(names, f) {
@@ -254,10 +251,10 @@ window.databrowser = (() => {
 })()
 `.replace(/<\/script/gi, '<\\/script')
 
-// `loaded`, after the host has the view type that it describes, when it gives the states of its views. `file` is
+// `loaded`, after the host has each view type in it that gives the states of its views. `file` is
 // the path of the mod, whose code a code view shows.
-async function described(rt: Runtime, loaded: Loaded, file: string): Promise<Loaded> {
-  if ('state' in loaded && loaded.state) await rt.request('viewtypes', 'viewtype.describe', { type: loaded.type, state: loaded.state, file })
+async function described(rt: Runtime, loaded: Loaded[], file: string): Promise<Loaded[]> {
+  for (const { type, state } of loaded) if (state) await rt.request('viewtypes', 'viewtype.describe', { type, state, file })
   return loaded
 }
 
@@ -269,7 +266,9 @@ export function loadMods(rt: Runtime) {
   // The kind of each view type of the host, by the name of the type.
   let kinds = new Map<string, string>()
   // Each mod, by its file name: what stops following its file, and what it gives.
-  const mods = new Map<string, { stop: () => void; loaded?: Loaded }>()
+  const mods = new Map<string, { stop: () => void; loaded?: Loaded[] }>()
+  // What the mods of the Julia packages give.
+  let packages: Loaded[] = []
   // The kinds that a mod draws now.
   let applied = new Set<string>()
 
@@ -277,17 +276,8 @@ export function loadMods(rt: Runtime) {
   // A mod loaded again is a new renderer, so its windows draw again.
   const apply = () => {
     const wanted = new Map<string, Renderer>()
-    const drawn = new Map(ownWidgets)
-    for (const { loaded } of mods.values()) {
-      if (!loaded) continue
-      if ('widget' in loaded) drawn.set(loaded.widget, loaded.draw)
-      else if (kinds.has(loaded.type)) wanted.set(kinds.get(loaded.type)!, loaded.draw)
-    }
-    if (drawn.size !== widgets.size || [...drawn].some(([name, draw]) => widgets.get(name) !== draw)) {
-      widgets.clear()
-      for (const [name, draw] of drawn) widgets.set(name, draw)
-      window.dispatchEvent(new Event(WIDGETS_CHANGED))
-    }
+    // A view that only stands in code is not in the list of the host. Its type is its kind.
+    for (const { type, draw } of [...packages, ...[...mods.values()].flatMap(mod => mod.loaded ?? [])]) wanted.set(kinds.get(type) ?? type, draw)
     for (const kind of new Set([...applied, ...wanted.keys()])) {
       if (renderers.get(kind) !== (wanted.get(kind) ?? builtin.get(kind))) use(kind, wanted.get(kind))
     }
@@ -305,13 +295,23 @@ export function loadMods(rt: Runtime) {
     }
     apply()
   })
+  rt.subscribe('mods', async () => {
+    const reply = await rt.read('mods').catch(() => undefined)
+    if (reply?.kind !== 'table') return
+    const loaded = await Promise.all(reply.table.toArray().map(({ name, source }) => moduleMod(String(source), `the package ${name}`).catch(error => {
+      console.error(`The mod of the package ${name} failed to load:`, error)
+      return []
+    })))
+    packages = loaded.flat()
+    apply()
+  })
   rt.subscribe('file/mods/', async () => {
     const names = ((await rt.read('file/mods/').catch(() => undefined)) as (Reply & { kind: 'array' }) | undefined)?.values ?? []
     const present = new Set(Array.from(names, String).filter(name => /\.js$|\.html$|\/$/.test(name)))
     for (const [name, mod] of mods) if (!present.has(name)) mod.stop(), mods.delete(name)
     for (const name of present) {
       if (mods.has(name)) continue
-      const mod: { stop: () => void; loaded?: Loaded } = { stop: () => {} }
+      const mod: { stop: () => void; loaded?: Loaded[] } = { stop: () => {} }
       mods.set(name, mod)
       // A mod that is a folder is the page `index.html` in it, which loads the other files of the
       // folder by their paths. It loads again when any file in the folder changes.

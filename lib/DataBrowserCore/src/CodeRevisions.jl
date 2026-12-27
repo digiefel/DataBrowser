@@ -27,7 +27,6 @@ module CodeRevisions
 
 using SHA: sha1, SHA1_CTX, update!, digest!
 import TOML
-import DataBrowserAPI
 
 export CodeRevision, code_revision, code_age, Tuned, tune!
 
@@ -305,9 +304,16 @@ literal(@nospecialize(x))::Bool = x isa QuoteNode || x isa Symbol
 # world age.
 const EXTENSIONS = Ref{Pair{UInt,Vector{Tuple{Module,Method}}}}(UInt(0) => [])
 
-# The functions that only a code view calls. Many of their methods take values of a library, such as `widget(::typeof(tuple), low::Real, high::Real)`, so
-# each new one would make every computation run again.
-const WIDGETS = (typeof(DataBrowserAPI.widget), typeof(DataBrowserAPI.choices))
+# The types of functions that no computation of the project calls, such as those that choose a view for a part of the code. Many of their methods take
+# values of a library, so each new one would make every computation run again.
+const LEFT_OUT = Base.Lockable(Set{DataType}())
+"""
+    leave_out!(functions...)
+
+Let a new method of one of `functions` leave the results of the project current. A package calls this in its `__init__` for the functions that extend the
+workspace itself, and that the code of a project never calls.
+"""
+leave_out!(functions::Function...) = (@lock LEFT_OUT foreach(f -> push!(LEFT_OUT[], typeof(f)), functions); nothing)
 
 """
 The methods that changeable modules add to functions of libraries, such as `Base.show` for a
@@ -318,11 +324,12 @@ function extensions(world::UInt)::Vector{Tuple{Module,Method}}
     known = @lock LOCK EXTENSIONS[]
     first(known) == world && return last(known)
     found = Tuple{Module,Method}[]
+    left_out = @lock LEFT_OUT copy(LEFT_OUT[])
     Base.visit(Core.methodtable) do method
         changeable(method.module) || return
         owner = library(method)
         ## A keyword method has the function as its third parameter.
-        (owner === nothing || any(in(WIDGETS), first(Base.unwrap_unionall(method.sig).parameters, 3))) && return
+        (owner === nothing || any(in(left_out), first(Base.unwrap_unionall(method.sig).parameters, 3))) && return
         ## A replaced method stays in the table; keep only the methods of this world.
         live = Base._methods_by_ftype(method.sig, -1, world)
         live !== nothing && any(match -> match.method === method, live) && push!(found, (owner, method))

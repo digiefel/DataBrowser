@@ -1,0 +1,201 @@
+# # Modules that switch on and off
+#
+# A mod with Julia code is a module that adds methods to the functions of DataBrowser, such as a view type with its `output`. The user can switch such a
+# module off and on while the workspace is open. Two kinds of module have a switch:
+#
+# ```text
+#     a package gives some of its modules a switch      add_module!("Colors", Colors)          loads with the package
+#     a file of the project in the folder `mods`        mods/pulse.jl, the module "pulse"      loads when it is first on
+# ```
+#
+# `databrowser.toml` keeps which ones are off:
+#
+# ```toml
+# [Filters.modules]
+# Colors = false
+# ```
+#
+# ## What off means
+#
+# Julia can't remove a module, but it can delete methods. So a module that is off keeps its types, functions and data, and none of the methods that it added
+# to functions of other modules: nobody else calls its code.
+#
+# ```text
+#     on      widget(RGBf, 1, 0, 0) ──▶ the method of the module Colors ──▶ a color view
+#     off     widget(RGBf, 1, 0, 0) ──▶ the method for any function     ──▶ nothing
+#     on      the same methods return, and nothing loads again
+# ```
+#
+# A task or a timer that the module started goes on while the module is off, and its data stays in memory.
+#
+# TODO: methods belong to the whole Julia process. If two workspaces of one process want different modules, the last switch counts for both.
+
+# A module with a switch. `mod` is `nothing` for a file that was not loaded yet, `file` is `nothing` for a module of a package, and `deleted` has the methods
+# that return when the user switches the module on.
+mutable struct Switchable
+    mod::Union{Nothing,Module}
+    const file::Union{Nothing,String}
+    deleted::Vector{Method}
+    on::Bool
+end
+# The modules by their names, for all workspaces of this Julia.
+const MODULES = Base.Lockable(Dict{String,Switchable}())
+
+"""
+    add_module!(name, mod)
+
+Give the module `mod` of a package a switch with the name `name`. A package calls this in its `__init__`. The module is on until a workspace has it off.
+"""
+add_module!(name::AbstractString, mod::Module)::Nothing = (@lock MODULES get!(() -> Switchable(mod, nothing, [], true), MODULES[], name); nothing)
+
+"""
+    modules(workspace) -> Dict{String,Bool}
+
+The modules that a user can switch off, each with whether it is on: those of the loaded packages, and each Julia file in the folder `mods` of the project.
+
+```julia
+modules(workspace)                                      # "Colors" => true, "Numbers" => true, ...
+write!(workspace, "modules", Dict("Colors" => false))   # :crimson has no color picker now
+```
+"""
+modules(workspace::Workspace)::Dict{String,Bool} = modules(workspace.folder)
+function modules(folder::String)::Dict{String,Bool}
+    mods = joinpath(folder, "mods")
+    return @lock MODULES begin
+        for name in (isdir(mods) ? readdir(mods) : [])
+            endswith(name, ".jl") && get!(() -> Switchable(nothing, joinpath(mods, name), [], false), MODULES[], chopsuffix(name, ".jl"))
+        end
+        Dict(name => found.on for (name, found) in MODULES[] if found.file === nothing || dirname(found.file) == mods)
+    end
+end
+
+# Switch the modules of a project in `folder` as its `databrowser.toml` has them in `saved`, and load the files in `mods`. A module without an entry is on.
+function open_modules!(folder::String, saved)::Nothing
+    for name in sort!(collect(keys(modules(folder))))
+        try
+            switch!(name, get(saved, name, true))
+        catch error
+            @error "The module $name of $folder failed to load" exception = (error, catch_backtrace())
+        end
+    end
+    return nothing
+end
+
+# Switch modules on or off, as the user or a client asks, and keep it for the next session.
+function write_modules!(workspace::Workspace, wanted)::Nothing
+    known = modules(workspace)
+    for (name, on) in pairs(wanted)
+        haskey(known, String(name)) || error("The workspace has no module '$name'")
+        switch!(String(name), on)
+        @lock workspace.views.lock begin
+            on ? delete!(workspace.views.modules, String(name)) : (workspace.views.modules[String(name)] = false)
+            workspace.views.unsaved = true
+        end
+    end
+    @lock workspace.views.lock raise!(workspace.views, "modules")
+    notify(workspace.views.event)
+    notify(workspace.views.changed)
+    return nothing
+end
+
+# Switch the module `name` on or off.
+function switch!(name::String, on::Bool)::Nothing
+    @lock MODULES begin
+        found = MODULES[][name]
+        found.on == on && return nothing
+        if on && found.mod === nothing
+            found.mod = load_module(found.file)
+        elseif on
+            keep_off!()
+            ## Julia has no public function for this. The method keeps its compiled code.
+            foreach(method -> ccall(:jl_method_table_insert, Cvoid, (Any, Any, Ptr{Cvoid}), Core.methodtable, method, C_NULL), found.deleted)
+            empty!(found.deleted)
+        else
+            found.deleted = take_methods!(found.mod)
+        end
+        found.on = on
+    end
+    ## Each workspace checks its code at once, and draws its views again.
+    Threads.atomic_add!(CODE_LOADS, 1)
+    return nothing
+end
+
+# Delete the methods that a module got while it is off, as after a save of its file. They return with the module, in place of those with the same signature.
+# TODO: a method that the user removes from the file of a module that is off returns with the module, until Julia restarts.
+function keep_off!()::Nothing
+    @lock MODULES begin
+        OFF_CHECKED[] == Base.get_world_counter() && return nothing
+        for found in values(MODULES[])
+            (found.on || found.mod === nothing) && continue
+            new = take_methods!(found.mod)
+            filter!(old -> all(method -> method.sig != old.sig, new), found.deleted)
+            append!(found.deleted, new)
+        end
+        OFF_CHECKED[] = Base.get_world_counter()
+    end
+    return nothing
+end
+# The world age of Julia at the last call of `keep_off!`: a new method raises it.
+const OFF_CHECKED = Ref{UInt}(0)
+
+# Delete the methods that `mod` added to functions of other modules, and return the newest one of each signature. After an
+# edit of a method, the old one stays in Julia's table, and once the new one is deleted, Julia calls the old one again.
+# So this deletes methods until none is left.
+function take_methods!(mod::Module)::Vector{Method}
+    taken = Method[]
+    while true
+        live = added_methods(mod)
+        isempty(live) && return taken
+        foreach(Base.delete_method, live)
+        append!(taken, filter(method -> all(newer -> newer.sig != method.sig, taken), live))
+    end
+end
+
+# The methods that `mod`, or a module in it, added to functions of other modules.
+function added_methods(mod::Module)::Vector{Method}
+    inside(other) = other === mod || (parentmodule(other) !== other && inside(parentmodule(other)))
+    world, found = Base.get_world_counter(), Method[]
+    Base.visit(Core.methodtable) do method
+        inside(method.module) || return
+        ## A type of the module has a function of its own: its constructors stay.
+        T = Base.unwrap_unionall(first(Base.unwrap_unionall(method.sig).parameters))
+        T = T isa DataType && T.name === Base.typename(Type) ? Base.unwrap_unionall(first(T.parameters)) : T
+        T isa DataType && inside(T.name.module) && return
+        live = Base._methods_by_ftype(method.sig, -1, world)
+        live !== nothing && any(match -> match.method === method, live) && push!(found, method)
+    end
+    ## Julia's table holds a method again each time it returns.
+    return unique!(found)
+end
+
+# Load the module in `file`. Revise then follows the file, so a saved edit counts at once.
+function load_module(file::String)::Module
+    before = modules_in(Main)
+    Revise.includet(Main, file)
+    ## A function sees what a file defines only in a new call.
+    found = setdiff(Base.invokelatest(modules_in, Main), before)
+    length(found) == 1 || error("$file has $(length(found)) new modules, and a file in `mods` holds one")
+    return only(found)
+end
+modules_in(mod::Module) = Module[x for name in names(mod; all=true) if isdefined(mod, name) for x in (getglobal(mod, name),) if x isa Module && x !== mod && parentmodule(x) === mod]
+
+read_address(workspace::Workspace, ::Val{:modules}; columns=nothing, asked...) = part(JSON.json(modules(workspace)); asked...)
+
+# ## The JavaScript of a package
+#
+# The views of a package have renderers in JavaScript, as a mod in the folder `mods` has. The package gives its file here, and each client loads it as such a mod.
+
+# The path of the file of each package, by the name of the package.
+const PACKAGE_MODS = Base.Lockable(Dict{String,String}())
+"""
+    add_mod!(name, path)
+
+Let every client load the JavaScript file at `path` as a mod, one that draws the views of the package `name`. A package calls this in its `__init__`. The
+default export of the file is a mod, or a list of mods.
+"""
+add_mod!(name::AbstractString, path::AbstractString)::Nothing = (@lock PACKAGE_MODS PACKAGE_MODS[][name] = path; nothing)
+
+function read_address(::Workspace, ::Val{:mods}; range=nothing, columns=nothing, _...)
+    mods = @lock PACKAGE_MODS sort!(collect(PACKAGE_MODS[]))
+    return part((; name=String[name for (name, _) in mods], source=String[Base.read(path, String) for (_, path) in mods]); rows=range, columns)
+end

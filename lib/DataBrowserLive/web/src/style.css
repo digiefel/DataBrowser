@@ -740,9 +740,9 @@ button.choose::after {
   text-decoration: underline solid var(--accent);
 }
 
-/* A constant that a click changes, with its sample if it has one. The shadow widens the background without moving the code, so columns
+/* A part of the code with a view of its own, and its sample if it has one. The shadow widens the background without moving the code, so columns
    of numbers stay aligned. */
-.code .constant {
+.code .part {
   --back: var(--hover);
   cursor: pointer;
   border-radius: 2px;
@@ -750,20 +750,20 @@ button.choose::after {
   box-shadow: 0 0 0 2px var(--back);
 }
 
-.code .constant:hover,
-.code .constant.open {
+.code .part:hover,
+.code .part.open {
   --back: color-mix(in srgb, var(--accent) 22%, var(--background));
 }
 
 /* A copy of the code leaves the sample out. */
-.code .constant > .sample {
+.code .part > .sample {
   display: inline-block;
   margin-left: 6px;
   color: var(--text);
   user-select: none;
 }
 
-.code .constant > .sample.square {
+.code .part > .sample.square {
   width: 10px;
   height: 10px;
   border-radius: 2px;
@@ -771,18 +771,18 @@ button.choose::after {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 25%, transparent);
 }
 
-.code .constant > .sample.gradient {
+.code .part > .sample.gradient {
   width: 40px;
   height: 9px;
 }
 
-.code .constant > .sample svg {
+.code .part > .sample svg {
   width: 32px;
   vertical-align: middle;
 }
 
-/* The widget of a constant below its line. */
-.code .inside:has(> .with-back) {
+/* The view of a part below its line. */
+.code .inside.with-back {
   width: max-content;
   max-width: calc(100cqw - 72px);
 }
@@ -806,119 +806,26 @@ button.choose::after {
   image-rendering: pixelated;
 }
 
-.widget {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px;
-}
-
-.widget .field {
-  box-sizing: border-box;
-  width: 84px;
-  padding: 3px 6px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  font: 12px var(--mono);
-  color: var(--text);
-  background: var(--background);
-}
-
-.widget .field:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-}
-
-.widget .field.failed {
-  border-color: var(--error);
-}
-
-/* The widget of a number is one low row, since it is the one that opens most. An interval has two of them, also in the row. */
-.widget.number {
-  gap: 8px;
-  padding: 4px 8px;
-}
-
-.widget.interval {
-  gap: 8px;
-  padding: 0;
-}
-
-/* The widgets of the parts of a constant take the space of the widget around them. */
-.widget .widget {
-  padding: 0;
-}
-
-.widget.interval > .widget {
-  padding: 4px 0 4px 8px;
-}
-
-.widget .slider {
-  width: min(180px, 30cqw);
-  margin: 0;
-  accent-color: var(--accent);
-}
-
-.widget .end {
-  min-width: 28px;
-  font: 11px var(--mono);
-  color: var(--dim);
-}
-
-.widget .end:first-child {
-  min-width: 12px;
-  text-align: right;
-}
-
-/* The field of a number and its two buttons, in one frame. */
-.widget .steps {
-  display: flex;
-  margin-left: 4px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  overflow: hidden;
-}
-
-.widget .steps:focus-within {
-  border-color: var(--accent);
-}
-
-.widget .steps .field {
-  width: 64px;
-  padding: 2px 4px;
-  border: 0;
-  border-radius: 0;
-  outline: 0;
-  text-align: center;
-}
-
-.widget .steps .step {
-  border-radius: 0;
-}
-
-:is(.widget :is(.step, .turn), .with-back > .back) {
-  width: 22px;
-  height: 22px;
-  border-radius: 4px;
-  text-align: center;
-  color: var(--dim);
-}
-
-:is(.widget :is(.step, .turn, .day, .choice), .with-back > .back):hover {
-  color: var(--text);
-  background: var(--hover);
-}
-
 .with-back {
   display: flex;
-  align-items: center;
+  align-items: start;
 }
 
+/* The button that brings the first value back. Its middle is at the height of a row of small controls. */
 .with-back > .back {
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-right: 8px;
+  width: 22px;
+  height: 22px;
+  margin: 5px 8px 0 0;
+  border-radius: 4px;
+  color: var(--dim);
+}
+
+.with-back > .back:hover {
+  color: var(--text);
+  background: var(--hover);
 }
 
 .with-back > .back:disabled {
@@ -926,198 +833,13 @@ button.choose::after {
   pointer-events: none;
 }
 
-/* The button to go back stands at the top right of a high widget, and in the middle of the row of a number. */
-.with-back:not(:has(> :is(.number, .interval))) {
-  align-items: start;
-}
-
-.with-back:not(:has(> :is(.number, .interval))) > .back {
-  margin-top: 8px;
-}
-
-.widget:not(.number, .interval) {
-  align-items: start;
+.phone .with-back > .back {
+  min-height: 44px;
 }
 
 .code .refused {
-  padding: 0 8px 8px;
+  padding: 8px;
   color: var(--error);
-}
-
-.widget .square {
-  position: relative;
-  width: 150px;
-  height: 118px;
-  border-radius: 4px;
-  touch-action: none;
-  background: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(var(--hue) 100% 50%));
-}
-
-.widget .strip {
-  position: relative;
-  height: 12px;
-  border-radius: 6px;
-  touch-action: none;
-}
-
-.widget .hue {
-  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
-}
-
-/* The squares behind a color that light goes through. */
-.widget .opacity {
-  background:
-    linear-gradient(to right, transparent, var(--color)),
-    repeating-conic-gradient(#bbb 0 25%, #fff 0 50%) 0 0 / 8px 8px;
-}
-
-.widget .handle {
-  position: absolute;
-  width: 10px;
-  height: 10px;
-  margin: -7px;
-  border: 2px solid #fff;
-  border-radius: 50%;
-  box-shadow: 0 0 2px #000;
-  pointer-events: none;
-}
-
-.widget .strip .handle {
-  top: 6px;
-}
-
-.widget .colors {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 172px;
-}
-
-.widget .swatches {
-  display: grid;
-  grid-template-columns: repeat(11, 1fr);
-  gap: 4px;
-}
-
-.widget .swatch {
-  height: 12px;
-  border-radius: 3px;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 25%, transparent);
-}
-
-.widget .swatch:hover {
-  outline: 2px solid var(--accent);
-}
-
-.widget .calendar {
-  display: grid;
-  grid-template-columns: repeat(7, 26px);
-  text-align: center;
-}
-
-.widget .month {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  margin-bottom: 4px;
-}
-
-.widget .month > span {
-  flex: 1;
-}
-
-.widget .weekday {
-  font-size: 11px;
-  color: var(--dim);
-}
-
-.widget .day {
-  height: 22px;
-  line-height: 22px;
-  border-radius: 4px;
-}
-
-.widget .day.other {
-  color: var(--dim);
-}
-
-.widget :is(.day, .choice).chosen {
-  background: var(--selected);
-}
-
-.widget .clock {
-  align-self: start;
-  padding: 30px 0 0 8px;
-  font: 12px var(--mono);
-}
-
-.widget .clock:first-child {
-  padding: 0;
-}
-
-.widget .clock .field {
-  width: 32px;
-  margin: 0 2px;
-  text-align: center;
-}
-
-.widget.color {
-  gap: 14px;
-}
-
-/* The middle of the button is at the height of the hue strip. */
-.with-back:has(> .color) > .back {
-  margin-top: 3px;
-}
-
-.widget .panel {
-  display: grid;
-  gap: 6px;
-}
-
-/* The values stand in columns of one width, as many as fit. */
-.widget .choices {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  grid-auto-rows: max-content;
-  gap: 2px;
-  width: min(500px, 100cqw - 124px);
-  max-height: 220px;
-  overflow: auto;
-}
-
-.widget .filter {
-  width: 100%;
-}
-
-.widget button.choice {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 3px 8px;
-  border-radius: 4px;
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.widget .sample {
-  flex: none;
-}
-
-.widget .sample.gradient {
-  width: 64px;
-  height: 12px;
-  border-radius: 2px;
-}
-
-.phone :is(.widget :is(.step, .turn, .day), .with-back > .back) {
-  min-height: 44px;
-  line-height: 44px;
-}
-
-.phone .widget .calendar {
-  grid-template-columns: repeat(7, 40px);
 }
 
 /* The value of a variable at the end of its line, which a copy of the code leaves out. */
@@ -1188,11 +910,11 @@ button.choose::after {
   color: var(--type);
 }
 
-.code pre :is(.string, .constant.text, .string_delim, .char, .char_delim, .regex, .cmd, .cmd_delim) {
+.code pre :is(.string, .string_delim, .char, .char_delim, .regex, .cmd, .cmd_delim) {
   color: var(--string);
 }
 
-.code pre :is(.number, .constant:is(.switch, .choice, .color), .bool, .symbol, .singleton_identifier, .backslash_literal) {
+.code pre :is(.number, .bool, .symbol, .singleton_identifier, .backslash_literal) {
   color: var(--number);
 }
 

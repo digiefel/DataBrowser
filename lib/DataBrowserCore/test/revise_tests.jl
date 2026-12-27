@@ -179,6 +179,13 @@ end
     mod = Module(:Constants)
     Core.eval(mod, :(import DataBrowserAPI as API; import DataBrowserCore.Workspace as W; struct Scaled <: API.AbstractView; x::Int; end; API.kind(::Type{Scaled}) = :scaled))
     Revise.includet(mod, path)
+    ## The number after `offset=` has a view.
+    struct OffsetView <: API.AbstractView
+        text::String
+    end
+    DataBrowserCore.as_code(view::OffsetView) = view.text
+    DataBrowserCore.code_parts(::Val{:offsets}, text, mod) = [DataBrowserCore.CodePart(length(text, 1, at.offset) + 7, length(text, 1, at.offset) + length(at.match) - 1,
+        OffsetView(at[1]); name="offset") for at in eachmatch(r"offset=([\d.]+)", text)]
     ## The files of a project are in its folder.
     struct Constants <: API.AbstractProject end
     API.sources(::Constants) = []
@@ -193,7 +200,7 @@ end
         # The place of the constant that `name` gets, in the file, from what the code view shows.
         function change(name, new; trial=false)
             piece = only(API.output(code_view).pieces)
-            constant = only(constant for constant in piece.constants if constant.name == name)
+            constant = only(part for part in piece.parts if part.name == name)
             first, last = (constant.first, constant.last) .+ (piece.start - 1)
             return (; first, last, old=join(collect(piece.text)[constant.first:constant.last]), new, trial)
         end
@@ -205,6 +212,10 @@ end
         world = Base.get_world_counter()
         W.write!(workspace, "file/scaled.jl", change("offset", "12"; trial=true))
         @test shows(26) && Base.get_world_counter() == world && read(path, String) == code
+        # The view of the constant changes it too.
+        (; first, last, old) = change("offset", "")
+        @test W.change_part!(workspace, "file/scaled.jl", (; first, last, old, state=Dict("text" => "15"), trial=true)).text == "15"
+        @test shows(32) && read(path, String) == code
         # A number of another type.
         W.write!(workspace, "file/scaled.jl", change("offset", "0.5"; trial=true))
         @test shows(3.0)
