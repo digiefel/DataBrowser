@@ -388,7 +388,7 @@ end
 
         change() = W.change_part!(workspace, "file/points.jl", Dict("first" => part.first, "last" => part.last, "old" => old, "state" => Dict("x" => 0x04)))
         # An argument with the same value keeps its text, and the comment stays.
-        @test change() == (; text="Point(4, #= up =# 2)", sample="●") && read(path, String) == replace(code, "1.5" => "4")
+        @test change() == (; text="Point(4, #= up =# 2)", sample="●", saved=true) && read(path, String) == replace(code, "1.5" => "4")
         @test_throws "has another text" change()
         @test length(DataBrowserCore.Workspace.code_parts("whole Point(1, 2)", @__MODULE__)) == 1
     finally
