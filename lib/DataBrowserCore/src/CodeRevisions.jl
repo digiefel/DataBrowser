@@ -32,12 +32,15 @@ export CodeRevision, code_revision
 
 """
 The hash of the code a computation can reach, and the reasons some of that code may change unseen.
-`parts` gives the hash of each method, type and value, to tell what changed.
+`parts` gives the hash of each method, type and value, to tell what changed. `objects` tells the live objects that the
+code reads from others (see [`add_definition!`](@ref)), and `redefined` counts how often this session replaced one.
 """
 struct CodeRevision
     hash::String
     parts::Vector{Pair{String,String}}
     untracked::Vector{String}
+    objects::UInt
+    redefined::Int
 end
 
 # ---------------------------------------------------------------------------
@@ -350,9 +353,15 @@ mutable struct Walk
     waiting::Vector{Tuple{Union{Nothing,Module},Method,Int}}
     ## The modules of the libraries whose functions, types or values the walk reached.
     libraries::Set{Module}
+    ## Whether the value that the walk is in holds a live object, which it did not enter, and the globals and closures that
+    ## do, each with its name and the module that defines it.
+    live::Bool
+    objects::Vector{Tuple{String,Any,Module}}
+    ## The files of the methods in `Main` that the walk followed.
+    scripts::Set{String}
 end
 Walk(world::UInt) = Walk(world, IdDict{Any,Nothing}(), Pair{String,String}[], String[], [], [], 0,
-    Dict{Core.TypeName,Vector{Any}}(), [], Set{Module}())
+    Dict{Core.TypeName,Vector{Any}}(), [], Set{Module}(), false, [], Set{String}())
 
 """The methods of a callable type, to follow."""
 struct MethodsOf
@@ -437,15 +446,18 @@ function way(walk::Walk)::String
 end
 
 """
-    code_revision(roots) -> CodeRevision
+    code_revision(roots, last=nothing) -> CodeRevision
 
 The revision of the code reachable from `roots`: methods, functions and closures, and types. A
 root method of a library counts by the entry of its package in the Manifest, as the libraries that
 the walk reaches do.
 
+`last` is the revision that the same roots had before. The hash changes also when a global that holds a live object, such
+as a model that a script builds, was defined again since then.
+
 When the walk itself fails, the hash is `"not tracked"`, and `untracked` gives the reason.
 """
-function code_revision(roots::AbstractVector)::CodeRevision
+function code_revision(roots::AbstractVector, last::Union{Nothing,CodeRevision}=nothing)::CodeRevision
     walk = Walk(Base.get_world_counter())
     try
         for root in roots
@@ -464,12 +476,16 @@ function code_revision(roots::AbstractVector)::CodeRevision
     catch error
         ## Each step catches its own errors: this is an error of the walk itself.
         @error "Could not follow the code of a computation" exception=(error, catch_backtrace()) maxlog=1
-        return CodeRevision("not tracked", [], ["the code could not be followed: $(sprint(showerror, error))"])
+        return CodeRevision("not tracked", [], ["the code could not be followed: $(sprint(showerror, error))"], 0, 0)
     end
     append!(walk.parts, library_parts(walk.libraries))
+    foreach(((name, x, owner),) -> add_definition!(walk, name, x, owner), walk.objects)
+    objects = sum((hash(objectid(x), hash(name)) for (name, x, _) in walk.objects); init=UInt(0))
     ## Closures, among others, share one name, so the same part can appear more than once.
     unique!(sort!(walk.parts))
-    return CodeRevision(bytes2hex(sha1(join(last.(walk.parts), '\n'))), walk.parts, sort!(unique!(walk.untracked)))
+    redefined = last === nothing ? 0 : last.redefined + (last.objects != objects)
+    redefined == 0 || push!(walk.parts, "redefined objects" => string(redefined))
+    return CodeRevision(bytes2hex(sha1(join((hash for (_, hash) in walk.parts), '\n'))), walk.parts, sort!(unique!(walk.untracked)), objects, redefined)
 end
 
 function enter!(walk::Walk, method::Method)::Nothing
@@ -477,6 +493,7 @@ function enter!(walk::Walk, method::Method)::Nothing
     walk.seen[method] = nothing
     found = content(method)
     push!(walk.parts, found.name => found.hash)
+    Base.moduleroot(method.module) === Main && push!(walk.scripts, String(method.file))
     append!(walk.untracked, found.untracked)
     foreach(name -> follow!(walk, name), found.names)
     foreach(type -> follow!(walk, Declared(type)), found.declared)
@@ -488,8 +505,9 @@ function visit!(walk::Walk, @nospecialize(x))::Nothing
     if x isa GlobalRef
         haskey(walk.seen, x) && return nothing
         walk.seen[x] = nothing
-        isdefined(x.mod, x.name) || return nothing
-        value = getglobal(x.mod, x.name)
+        ## A task that runs since before a constant was defined again still sees the old value, so ask in the world of the walk.
+        Base.invoke_in_world(walk.world, isdefined, x.mod, x.name) || return nothing
+        value = Base.invoke_in_world(walk.world, getglobal, x.mod, x.name)
         ## A name that a module imports, such as `stdout`, belongs to the module that defines it. A
         ## name that two modules export with the same value has no single owner.
         owner = try
@@ -505,7 +523,7 @@ function visit!(walk::Walk, @nospecialize(x))::Nothing
             ## TODO: a global that is reassigned, or constant data that is changed in place, changes
             ## no method, so the revision shows it only after the next method definition.
             isconst(owner, x.name) || push!(walk.untracked, "it reads the variable $(owner).$(x.name), which is not `const`")
-            push!(walk.parts, "$(owner).$(x.name)" => value_hash(walk, value))
+            add_value!(walk, "$(owner).$(x.name)", value, owner)
         else
             follow!(walk, value)
         end
@@ -516,7 +534,7 @@ function visit!(walk::Walk, @nospecialize(x))::Nothing
         ## A closure carries the values it captured.
         if !Base.issingletontype(typeof(x)) && !haskey(walk.seen, x)
             walk.seen[x] = nothing
-            push!(walk.parts, "captured by $(normal(typeof(x)))" => value_hash(walk, x))
+            add_value!(walk, "captured by $(normal(typeof(x)))", x, parentmodule(typeof(x)))
         end
     end
     return nothing
@@ -625,11 +643,77 @@ end
 # Values
 # ---------------------------------------------------------------------------
 
-"""A hash of a value by its structure. The walk follows the functions and types found inside."""
+"""Add the value `x` of a global, or of a closure, that `owner` defines, under `name`."""
+function add_value!(walk::Walk, name::String, @nospecialize(x), owner::Module)::Nothing
+    walk.live = false
+    push!(walk.parts, name => value_hash(walk, x))
+    walk.live && push!(walk.objects, (name, x, owner))
+    return nothing
+end
 
+"""
+Add what tells an edit of the definition of `x`, which holds a live object, whose contents are no part of the hash:
+
+    edit while Julia runs       makes another object      `objects` changes
+    edit while Julia is closed  changes a source file     the hash of the source files changes
+
+Julia keeps no source of a value, so any edit of these files counts: those of the package that defines `x`, or the
+scripts that this session loaded. If no script defines `x`, as when the user typed it in the REPL, there is nothing to
+compare after a restart, and `untracked` warns the user.
+"""
+function add_definition!(walk::Walk, name::String, @nospecialize(x), owner::Module)::Nothing
+    root = Base.moduleroot(owner)
+    files, hash = source_files(root === Main ? walk.scripts : root)
+    push!(walk.parts, "source files of $(root === Main ? name : nameof(root))" => hash)
+    root === Main || return nothing
+    ## The name with an assignment, such as `const MODEL = `. A closure has no name, but its method has a file.
+    assigned = Regex("\\b\\Q$(last(split(name, '.')))\\E\\b[^=\\n]*=(?!=)")
+    x isa Function || any(file -> contains(source(file), assigned), files) ||
+        push!(walk.untracked, "no script defines `$name`, so a change of it made while Julia is closed goes unseen")
+    return nothing
+end
+
+# The text of each source file when this session first saw it. For a script, that is when Julia loads it, so an edit that Julia
+# has not loaded is not taken for the code that runs.
+const SOURCES = Dict{String,String}()
+source(file::String)::String = @lock LOCK get!(() -> read(file, String), SOURCES, file)
+
+# The scripts that this session loaded into `Main`: the program that Julia runs, and each file that it includes.
+const LOADED = Set{String}()
+loaded!(mod::Module, file::String)::Nothing =
+    (Base.moduleroot(mod) === Main && isfile(file) && @lock LOCK (source(file); push!(LOADED, file)); nothing)
+
+# The source files of each package, and of each set of scripts that a walk reached, with the hash of their texts. The first answer
+# stays, so that a script loaded later leaves the revisions as they are.
+const SOURCE_FILES = Dict{Any,Pair{Vector{String},String}}()
+
+"""
+The files that can define a global, and the hash of their texts: the Julia files of a package, or, for a global of `Main`, the
+scripts `reached` by the walk and those that Julia loaded.
+"""
+source_files(from)::Pair{Vector{String},String} = @lock LOCK get!(SOURCE_FILES, from) do
+    files = sort!(filter(isfile, candidates(from)))
+    files => bytes2hex(sha1(join((source(file) for file in files), '\0')))
+end
+candidates(reached::Set{String})::Vector{String} = collect(union(reached, LOADED))
+function candidates(package::Module)::Vector{String}
+    folder = pkgdir(package)
+    folder === nothing && return String[]
+    return [joinpath(path, file) for part in ("src", "ext") if isdir(joinpath(folder, part))
+        for (path, _, files) in walkdir(joinpath(folder, part)) for file in files if endswith(file, ".jl")]
+end
+
+function __init__()
+    Base.generating_output() && return nothing
+    isempty(PROGRAM_FILE) || loaded!(Main, abspath(PROGRAM_FILE))
+    push!(Base.include_callbacks, (mod, file) -> loaded!(mod, String(file)))
+    return nothing
+end
+
+"""A hash of a value by its structure. The walk follows the functions and types found inside."""
 function value_hash(walk::Walk, @nospecialize(x))::String
     context = SHA1_CTX()
-    value_hash!(walk, context, x, IdDict{Any,Nothing}(), 0)
+    value_hash!(walk, context, x, IdDict{Any,Nothing}())
     return bytes2hex(digest!(context))
 end
 
@@ -638,17 +722,38 @@ end
 const FIRST_SEEN = Dict{UInt,Tuple{WeakRef,String}}()
 
 """
-    holds_state(x) -> Bool
+    plain(T) -> Bool
 
-Whether `x` holds the state of the running program, such as a task, a stream, a lock, a cache in a
-`Base.Lockable`, or a `WeakKeyDict`, which says something about objects that exist now, such as the figures on screen: its
-contents change as the program runs and are no part of the code, so the hash of a value adds only
-its type.
-A package adds a method for a type of its own, as the workspace does, which a function of a project
-may capture.
+Whether the type `T` says that its values hold only plain data: numbers, text, functions, and collections and
+structs of them. The hash looks inside a mutable value only then.
+
+Any other mutable value may hold the state of the running program, which is no part of the code. A figure on screen is
+one: its fields lead to windows, tasks and all the data that it draws. Such a value counts by its type alone, so the
+hash never enters it. The type decides, because looking at the contents to find out would already be the walk to avoid:
+
+    mutable struct Settings; gain::Float64; names::Vector{String}; end    plain: counts by its contents
+    mutable struct Screen; scene::Scene; config::Any; end                 may hold anything: counts by its type
 """
-holds_state(@nospecialize(x))::Bool = false
-holds_state(::Union{Task,IO,Base.AbstractLock,Base.Lockable,Ptr,Threads.Condition,WeakKeyDict})::Bool = true
+function plain(@nospecialize(T), inside::Vector{Any}=[])::Bool
+    T isa Union && return plain(T.a, inside) && plain(T.b, inside)
+    T isa DataType || return false
+    ## A value behind a lock changes while the program runs, as a cache does.
+    T <: Union{Ptr,Base.Lockable} && return false
+    T <: Union{ATOM,Function,Type,Module,CODE} && return true
+    T <: COLLECTION && return plain(eltype(T), inside)
+    ## A tuple type of any length, such as `Tuple{Vararg{Int}}`, has no list of fields.
+    T <: Tuple && return all(type -> plain(Base.unwrapva(type), inside), T.parameters)
+    (isabstracttype(T) || Base.datatype_fieldcount(T) === nothing) && return false
+    ## A type that holds itself, such as a list of nodes, is plain if its other fields are.
+    any(known -> known === T, inside) && return true
+    push!(inside, T)
+    return all(type -> plain(type, inside), fieldtypes(T))
+end
+
+const ATOM = Union{Number,AbstractString,Symbol,Char,Nothing,Missing,Regex,Enum}
+const CODE = Union{Method,Core.MethodInstance,Core.CodeInstance}
+# The hash always looks inside these, and decides for each element. A box holds a variable that a closure captured and changes.
+const COLLECTION = Union{Array,BitArray,Dict,IdDict,Set,Base.RefValue,Core.Box}
 
 """
 Add `x` to `context`; a `context` of `nothing` only follows the functions and types inside `x`.
@@ -659,30 +764,31 @@ the value of a constant defined again, is hashed again. When the walk meets a mu
 time, it adds the hash of that value again, or `<cycle>` when the value holds itself: the hash does not
 depend on the order in which the walk meets the values.
 """
-function value_hash!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Nothing}, depth::Int)::Nothing
-    put(text) = context === nothing || update!(context, codeunits(string(text, '\x1f')))
-    if depth > 30
-        put("<deep>")
-    elseif x isa Function || x isa Type
-        put(normal(x isa Type ? x : typeof(x)))
+function value_hash!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Nothing})::Nothing
+    put(parts...) = context === nothing || put!(context, parts)
+    if x isa Function || x isa Type
+        put(x isa Type ? x : typeof(x))
         follow!(walk, x isa Type ? x : MethodsOf(typeof(x)))
         if x isa Function && !Base.issingletontype(typeof(x))
             for i in 1:nfields(x)
-                isdefined(x, i) && value_hash!(walk, context, getfield(x, i), seen, depth + 1)
+                isdefined(x, i) && value_hash!(walk, context, getfield(x, i), seen)
             end
         end
     elseif x isa Module
         put(x)
-    elseif x isa Union{Number,AbstractString,Symbol,Char,Nothing,Missing,Regex,Enum}
-        put(string(typeof(x), ':', repr(x)))
-    elseif holds_state(x)
-        put(string("<state ", typeof(x), ">"))
-    elseif x isa Union{Method,Core.MethodInstance,Core.CodeInstance}
+    elseif x isa ATOM
+        put(typeof(x), ':', x)
+    elseif x isa CODE
         ## A method is code: the walk follows it as code. Its fields hold the code compiled for it,
         ## which reaches every type that this code uses and changes as Julia compiles more.
         method = x isa Method ? x : x isa Core.MethodInstance ? x.def : x.def.def
-        put(method isa Method ? normal(method.sig) : string(method))
+        put(method isa Method ? method.sig : method)
         method isa Method && follow!(walk, method)
+    elseif x isa Base.Lockable || ismutable(x) && !(x isa COLLECTION || plain(typeof(x)))
+        put("<live ", typeof(x), ">")
+        follow!(walk, typeof(x))
+        ## A lock has no contents that an edit could change.
+        x isa Base.AbstractLock || (walk.live = true)
     elseif ismutable(x)
         known = @lock LOCK get(FIRST_SEEN, objectid(x), nothing)
         known = known !== nothing && known[1].value === x ? known[2] : nothing
@@ -692,7 +798,7 @@ function value_hash!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Not
         else
             seen[x] = nothing
             inner = known === nothing ? SHA1_CTX() : nothing
-            contents!(walk, inner, x, seen, depth)
+            contents!(walk, inner, x, seen)
             if known === nothing
                 known = bytes2hex(digest!(inner))
                 @lock LOCK FIRST_SEEN[objectid(x)] = (WeakRef(x), known)
@@ -700,47 +806,62 @@ function value_hash!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Not
             put(known)
         end
     else
-        contents!(walk, context, x, seen, depth)
+        contents!(walk, context, x, seen)
     end
     return nothing
 end
 
+"""Add the text of `parts` to `context`. The name of a type leaves out the counters in generated names, see [`normal`](@ref)."""
+put!(context::SHA1_CTX, parts::Tuple)::Nothing =
+    (update!(context, codeunits(string((part isa Type ? normal(part) : repr(part) for part in parts)..., '\x1f'))); nothing)
+
 """Add the elements or fields of `x` to `context`, as [`value_hash!`](@ref) does."""
-function contents!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Nothing}, depth::Int)::Nothing
-    put(text) = context === nothing || update!(context, codeunits(string(text, '\x1f')))
+function contents!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Nothing})::Nothing
+    put(parts...) = context === nothing || put!(context, parts)
     ## The methods of its type may run on it.
     follow!(walk, typeof(x))
-    if x isa Array && isbitstype(eltype(x))
-        put(string(typeof(x), size(x)))
+    ## Elements with unused bytes between their fields, such as those of a `Tuple{Float64,Bool}`, are hashed one by one
+    ## below, because these bytes can hold anything.
+    if x isa Array && isbitstype(eltype(x)) && Base.packedsize(eltype(x)) == sizeof(eltype(x))
+        put(typeof(x), size(x))
         ## A dynamic call: hashing the bytes of an array whose type is known only at run time is code that a
         ## package loaded later can invalidate.
         context === nothing || Base.invokelatest(array -> update!(context, reinterpret(UInt8, vec(array))), x)
     elseif x isa Union{AbstractDict,AbstractSet}
-        put(string(typeof(x), length(x)))
+        put(typeof(x), length(x))
         ## Each element, or each key-value pair of a dictionary, has a hash of its own. Their sum does
         ## not depend on the order of `x`, which depends on its history.
         total = UInt128(0)
         for element in x
             inner = context === nothing ? nothing : SHA1_CTX()
-            value_hash!(walk, inner, element, seen, depth + 1)
+            value_hash!(walk, inner, element, seen)
             inner === nothing || (total += first(reinterpret(UInt128, digest!(inner)[1:16])))
         end
         put(total)
     elseif x isa AbstractArray
-        put(string(typeof(x), size(x)))
+        put(typeof(x), size(x))
         for i in eachindex(x)
-            isassigned(x, i) ? value_hash!(walk, context, x[i], seen, depth + 1) : put("<undef>")
+            isassigned(x, i) ? value_hash!(walk, context, x[i], seen) : put("<undef>")
         end
     elseif x isa Tuple
-        put(string(typeof(x), length(x)))
-        foreach(element -> value_hash!(walk, context, element, seen, depth + 1), x)
+        put(typeof(x), length(x))
+        foreach(element -> value_hash!(walk, context, element, seen), x)
     else
         ## Structs, named tuples, `Ref` and the boxes of captured variables: field by field.
-        put(normal(typeof(x)))
+        put(typeof(x))
         for i in 1:nfields(x)
-            isdefined(x, i) ? value_hash!(walk, context, getfield(x, i), seen, depth + 1) : put("<undef>")
+            isdefined(x, i) ? value_hash!(walk, context, getfield(x, i), seen) : put("<undef>")
         end
     end
+    return nothing
+end
+
+"""Empty the tables that keep answers for the session."""
+function forget!()::Nothing
+    foreach(empty!, (CHANGEABLE, CONTENTS, TYPES, SOURCES, LOADED, SOURCE_FILES, FIRST_SEEN))
+    PACKAGES[] = nothing
+    EXTENSIONS[] = UInt(0) => []
+    METHODS[] = UInt(0) => IdDict{Any,Vector{Method}}()
     return nothing
 end
 
