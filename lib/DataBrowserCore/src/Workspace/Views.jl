@@ -675,6 +675,8 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         view === nothing && error("The workspace has no view with the id '$id'")
         removed = stored(workspace, id)
         delete!(views.views, id)
+        delete!(views.code_files, id)
+        delete!(views.thrown, id)
         filter!(!=(id), views.order)
         delete!(views.values, string(ViewAddress(id, :label)))
         ## The revisions stay, so that a view added later under the same id counts on from them.
@@ -1367,8 +1369,9 @@ the array has elements.
 The fields of a structure are the fields of a struct, the entries of a dictionary by the text of
 their keys, or the elements of a tuple by their positions. Each entry of `fields` holds the `name`
 of the field, its `kind`, its `summary` and its `value` when the field is a scalar or a text of
-at most 200 bytes. The `summary` is the name of the type of the field, after its size for an
-array, such as `"201×11 Matrix{Float64}"`.
+at most 200 bytes. The `summary` of any other value that Julia writes in one short line is that text,
+such as `"(0.0, 8.0)"`; or else it is the name of the type of the field, after its size for an array, such as
+`"201×11 Matrix{Float64}"`.
 
 **Representations.** `read(workspace, address; mime)` gives a reply of the kind
 `:representation`, which holds `mime` and `bytes`: the bytes that `show` writes for the value and
@@ -2611,7 +2614,13 @@ function rebuilt(kept)
     name = get(kept, "type", nothing)
     name isa AbstractString && '.' in name || return Dict{String,Any}(key => rebuilt(field) for (key, field) in kept)
     fields = Dict{String,Any}(key => rebuilt(field) for (key, field) in kept if key != "type")
-    return StructUtils.make(named(name), fields, ViewStyle())
+    T = named(name)
+    ## A client that chooses a data view can give its name alone: each state that it leaves out has its default.
+    if T isa Type && T <: AbstractDataView && Base.invokelatest(hasmethod, T, Tuple{})
+        default = Base.invokelatest(T)
+        foreach(field -> get!(fields, string(field), getfield(default, field)), fieldnames(T))
+    end
+    return StructUtils.make(T, fields, ViewStyle())
 end
 
 # The view that `entry` keeps, in the form that `stored(views, x)` gives, with the value of each of

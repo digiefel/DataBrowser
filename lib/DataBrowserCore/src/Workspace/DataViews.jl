@@ -151,7 +151,10 @@ struct ValueShown
     id::String
     input::FollowedValue
     view::AbstractDataView
+    ## Whether a read also gives the value as one line of text, for a client that shows it beside other text.
+    line::Bool
 end
+ValueShown(id, input, view) = ValueShown(id, input, view, false)
 
 # What a read of the whole output gives for an entry: its id and its label.
 brief(x::ItemShown) = (; x.id, x.label)
@@ -196,7 +199,11 @@ function reached(walk::Walk, x::ValueShown)
     catch error
         Failure(sprint(showerror, error))
     end
-    return Some(shown(value, Base.invokelatest(routed, x.view, value), x.view))
+    view = Base.invokelatest(routed, x.view, value)
+    found = shown(value, view, x.view)
+    ## The line is for a value that the user has not given a data view.
+    fits = x.line && x.view isa SmartView && isempty(filter(in((found.type, "Any")), keys(x.view.views))) && !(view isa Union{ImageView,PageView})
+    return Some(fits ? DataShown(found; line=Base.invokelatest(one_line, value)) : found)
 end
 
 # The data view that `views`, the state of a `SmartView`, holds for `value`, or else the one that
@@ -216,7 +223,8 @@ came to be, which a read of it gives under `shown`, beside the part of the outpu
 - `views`, the names of the data views that a `SmartView` can choose for the value;
 - `itself`, whether the output is the value itself, so that a position in the output, such as a
   selected row, is a position in the value;
-- `state`, the data view as saved in `databrowser.toml`, with the value of each of its states.
+- `state`, the data view as saved in `databrowser.toml`, with the value of each of its states;
+- `line`, the value as one line of text, where the view asks for it and the value is short enough (see `one_line`).
 
 An error of `output` gives a [`Failure`](@ref) in place of the output, and so does an item that
 failed. The address of a `DataShown` continues into its output.
@@ -228,9 +236,11 @@ struct DataShown
     views::Vector{String}
     itself::Bool
     state::Dict{String,Any}
+    line::Union{Nothing,String}
 end
+DataShown(x::DataShown; line) = DataShown(x.output, x.view, x.type, x.views, x.itself, x.state, line)
 kindof(x::DataShown) = kindof(x.output)
-part(x::DataShown; asked...) = merge(part(x.output; asked...), (; shown=(; x.view, x.type, x.views, x.itself, x.state)))
+part(x::DataShown; asked...) = merge(part(x.output; asked...), (; shown=(; x.view, x.type, x.views, x.itself, x.state, x.line)))
 field(x::DataShown, name::AbstractString) = field(x.output, name)
 
 # `value` as the data view `view` shows it, in the view `whole`, which is `view` or a `SmartView`
@@ -243,8 +253,38 @@ function shown(value, view::AbstractDataView, whole::AbstractDataView=view)
     end
     names = value isa Failure || !(whole isa SmartView) ? String[] :
         [qualified(T) for T in concrete_types(AbstractDataView) if T !== SmartView && Base.invokelatest(applicable, output, value, T())]
-    return DataShown(found, qualified(typeof(view)), printed(typeof(value)), names, found === value, stored(view))
+    return DataShown(found, qualified(typeof(view)), printed(typeof(value)), names, found === value, stored(view), nothing)
 end
+
+"""
+    one_line(value) -> Union{Nothing,String}
+
+Internal. The text of `value` as Julia writes it in code, such as `1.41491`, `:red`, `0.0:0.1:8.0` or `(x = 1, y = 2)`, if it fits in one line
+of 60 characters, or else `nothing`. The text comes from the `show` method of the type, so this works for every type, also one of a project. A long value
+costs no more than a short one, since the writing stops at the end of the line.
+"""
+function one_line(value)
+    line = Line(IOBuffer())
+    try
+        show(IOContext(line, :compact => true, :limit => true, :displaysize => (24, LINE)), value)
+    catch
+        return nothing
+    end
+    text = String(take!(line.text))
+    return length(text) <= LINE ? text : nothing
+end
+one_line(value::Failure) = length(value.message) <= LINE && !contains(value.message, '\n') ? value.message : nothing
+const LINE = 60
+
+# A stream that takes one line of text and throws an error at anything more.
+struct Line <: IO
+    text::IOBuffer
+end
+function Base.write(line::Line, byte::UInt8)
+    ## A character has up to four bytes.
+    byte == UInt8('\n') || position(line.text) >= 4LINE ? error("The text is longer than a line") : write(line.text, byte)
+end
+Base.unsafe_write(line::Line, bytes::Ptr{UInt8}, count::UInt) = sum(i -> write(line, unsafe_load(bytes, i)), 1:Int(count); init=0)
 
 # The concrete subtypes of `S`, in every loaded module, that their constructor makes with no arguments, sorted by name. The
 # search takes about 40 ms, so its result stays until Julia defines something new, which changes the world counter.
@@ -280,6 +320,7 @@ StructUtils.make(::ViewStyle, ::Type{AbstractDataView}, x::AbstractDict) = rebui
 #     a structure that Julia shows as an image   ImageView
 #     a structure that Julia shows as HTML       PageView
 #     a structure without fields, as a function  TextView
+#     a date, a type, a regular expression       TextView
 #     any other structure                        StructureView
 # ```
 
@@ -287,6 +328,8 @@ DataBrowserAPI.AbstractDataView(value) = default_view(Val(kindof(value)), value)
 default_view(::Val{:table}, _) = TableView()
 default_view(::Val{:array}, _) = TableView()
 default_view(::Union{Val{:text},Val{:bytes},Val{:scalar},Val{:failure}}, _) = TextView()
+# The fields of these are internal to Julia, and their text says it all.
+default_view(::Val{:structure}, ::Union{Dates.AbstractTime,Type,Regex,VersionNumber,Cmd,CartesianIndex}) = TextView()
 function default_view(::Val{:structure}, value)
     any(mime -> showable(mime, value), ("image/png", "image/svg+xml")) && return ImageView()
     showable("text/html", value) && return PageView()

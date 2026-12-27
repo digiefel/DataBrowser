@@ -158,7 +158,7 @@ wrote. The reply names the *kind* of the value in `kind`, and the kind says what
 | `text` | a string | `range`, a range of bytes | `text`, the characters that start in the range; `range`, the bytes that they take; `total`, the number of bytes |
 | `bytes` | a vector of bytes | `range` | `bytes`; `range`; `total` |
 | `scalar` | a number, a symbol, a character, `nothing` or `missing` | nothing | `value` |
-| `structure` | anything else, such as a struct or a dictionary | `fields`, a range | `fields`, a list with the `name`, the `kind`, the `summary` (the name of the type, after the size for an array) and, for a scalar or a short text, the `value` of each field; `total`, the number of fields |
+| `structure` | anything else, such as a struct or a dictionary | `fields`, a range | `fields`, a list with the `name`, the `kind`, the `summary` (the text of a small value, such as `(0.0, 8.0)`, or else the name of the type, after the size for an array) and, for a scalar or a short text, the `value` of each field; `total`, the number of fields |
 | `items` | the items of an input | `range`, the positions of the items, and `columns` | `table`, with one entry for each item; `total`, the number of items |
 | `views` | the views of the workspace | `range` and `columns` | `table`, with one entry for each view; `total` |
 | `representation` | any value, in a request with `mime` | `mime`, a MIME type | `mime`; `bytes`, what `show` writes for that MIME type |
@@ -311,7 +311,7 @@ the part on screen, for this read alone. Each other state, such as the sort, has
 | --- | --- |
 | `tree` | `total`, the number of items that the tree shows, and the table `items`, one row for each item in `range`, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`. With `group`, the id of a group, the items are its members |
 | `metadata` | `total`, the number of items; `names`, the names of all the columns; and the table `cells`, one row for each item in `range`, with the columns asked for in `columns` |
-| `code` | a list of pieces of code, each with its `file`, `line` and `text`, as at the address `view/<view id>/code` |
+| `code` | `pieces`, a list of pieces of code, each with its `file`, `line`, `text` and `variables`, as at the address `view/<view id>/code`, and with `colors`, which characters are a keyword, a string and so on |
 
 The read fails when the view has no state of a name in the request. The address gets a new revision when the items of
 an input of the view change, or any item for a view without inputs, and when a state of the view is written.

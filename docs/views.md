@@ -170,7 +170,9 @@ The output of a `CodeView` also says which parts of Julia code are a keyword, a 
 each client can color them.
 
 A `CodeView` also shows what the code computes. In DataBrowserLive, each variable whose value it can show is underlined. A click on
-the variable shows its value below the line, and another click hides it. To get the values, the workspace runs
+the variable shows its value, and another click hides it. A short value, such as a number or `(x = 1, y = 2)`, stands at the
+end of the line, and a larger one, such as a table, opens below. If the code gives a variable a value at several places, each place
+shows its own. To get the values, the workspace runs
 the functions again on the items of the view, or on those of the input `items`. The value of each variable
 has an address, so any other view can follow it:
 

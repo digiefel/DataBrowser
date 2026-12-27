@@ -1,21 +1,24 @@
 // The declaration is in Julia: kind :code, input code. The input follows the address of the code: that
 // of another view, `view/<view id>/code`, or a file of the project, such as `file/plots/plot.jl`. The output of
-// the view is a list of pieces of code, each with its file, the line where it starts, its text, and what each part of the text
-// is, such as a keyword or a string, which the host reads with Julia's own parser:
+// the view has the field `pieces`, a list of pieces of code, each with its file, the line where it starts, its text, its
+// variables, and what each part of the text is, such as a keyword or a string, which the host reads with Julia's own parser:
 //
 //     view/<view id>/output ──▶ show ──▶ the place of each piece, then line numbers and code
 //
-// The variables whose value the host can give are underlined. A click on one shows its value below the line, and
+// The variables whose value the host can give are underlined. A click on one shows its value, and
 // another click hides it. The state `views` says which variables are open, so every window of the view opens the
-// same ones:
+// same ones. A value that fits in one line stands at the end of the line of its variable, and any other below it:
 //
-//     12   total = sum(data)          click ──▶ view/<view id>/state/views/2%2Ftotal = a SmartView
-//          ─────                                        │
-//        ┌──────────────────────┐                       ▼
-//        │ total   Float64      │     ◀── view/<view id>/output/shown/2%2Ftotal
-//        │ 48.2                 │
-//        └──────────────────────┘
-//     13   half = total / 2
+//     12   total = sum(data)   48.2           click ──▶ view/<view id>/state/views/2%2Ftotal = a SmartView
+//          ─────                                                │
+//     13   smooth = DataFrame(…)                                ▼
+//          ──────                                view/<view id>/output/shown/2%2Ftotal, whose reply has the
+//        ┌─────────────────────────────┐         text of the line under `shown.line`, or null
+//        │ smooth   DataFrame  900 × 2 │
+//        │ …                           │
+//        └─────────────────────────────┘
+//
+// A click on a value at the end of a line chooses a data view for it, which then shows it below.
 //
 // The wire in the title bar chooses the view whose code to show, and the button above the code chooses a file of
 // the project.
@@ -23,7 +26,7 @@
 // TODO: editing the code, with completions from the host. The host
 // already saves a text that a client writes to the address of the file, `file/<path>`.
 
-import { dataView, element } from './data'
+import { dataView, element, pickView } from './data'
 import { pick } from './picker'
 import { renderer } from './renderer'
 import { at, output, whole } from './runtime'
@@ -94,9 +97,13 @@ function groups({ text, colors, variables }: Piece, open: (path: string) => bool
   return { groups: [...found, group], lines: line + 1 }
 }
 
-// Show `pieces` in `el`, each below its place, with the number of each line in its file beside it, and below a line the
-// element that `inside` gives for each of its open variables.
-function show(el: HTMLElement, pieces: Piece[], open: (path: string) => boolean, inside: (path: string) => HTMLElement) {
+// The line of `variable` in the text of its piece, counted from 0.
+const lineOf = ({ text }: Piece, [first]: Piece['variables'][number]) => [...text].slice(0, first).filter(character => character === '\n').length
+
+// Show `pieces` in `el`, each below its place, with the number of each line in its file beside it, and with the two
+// elements that `inside` gives for each open variable: one at the end of its line and one below it. `several` tells whether the
+// line has more variables.
+function show(el: HTMLElement, pieces: Piece[], open: (path: string) => boolean, inside: (path: string, several: boolean) => { line: HTMLElement; box: HTMLElement }) {
   el.replaceChildren(
     ...pieces.map(piece => {
       const { file, line } = piece
@@ -105,7 +112,11 @@ function show(el: HTMLElement, pieces: Piece[], open: (path: string) => boolean,
       const { groups: found, lines } = groups(piece, open)
       found.forEach(({ first, code, open }, i) => {
         const count = (found[i + 1]?.first ?? lines) - first
-        section.append(element('pre', 'numbers', Array.from({ length: count }, (_, n) => n + first + Number(line)).join('\n')), code, ...open.map(inside))
+        // A line with several variables says which one each value belongs to.
+        const several = piece.variables.filter(variable => lineOf(piece, variable) === first + count - 1).length > 1
+        const values = open.map(path => inside(path, several))
+        code.append(...values.map(value => value.line))
+        section.append(element('pre', 'numbers', Array.from({ length: count }, (_, n) => n + first + Number(line)).join('\n')), code, ...values.map(value => value.box))
       })
       return section
     }),
@@ -128,16 +139,19 @@ export default renderer('code', (el, rt, view) => {
   }
   file.onclick = () =>
     choose(rt, '', path => rt.write(`view/${view.id}/input/code`, `file/${path}`)).catch(error => say(error.message))
-  // Each open variable, by its path: the element with its value, and the end of the subscriptions of that value.
-  const opened = new Map<string, { box: HTMLElement; stops: (() => void)[] }>()
+  // Each open variable, by its path: its value at the end of the line and below it, one of them hidden, and the end of the subscriptions of that value.
+  const opened = new Map<string, { line: HTMLElement; box: HTMLElement; stops: (() => void)[] }>()
   let views: Record<string, unknown> = {}
   let pieces: Piece[] = []
-  const inside = (path: string) => {
+  const inside = (path: string, several: boolean) => {
     const before = opened.get(path)
-    if (before) return before.box
+    if (before) return before
+    const line = element('span', 'line-value')
     const box = element('div', 'inside')
+    box.hidden = line.hidden = true
     const body = document.createElement('div')
-    const name = path.slice(path.indexOf('/') + 1)
+    // The path of the second place where `total` gets a value is `2/total:2`.
+    const name = path.slice(path.indexOf('/') + 1).replace(/:\d+$/, '')
     const window = element('button', 'to-window', '↗')
     window.title = 'Open in a window'
     window.onclick = () =>
@@ -146,9 +160,19 @@ export default renderer('code', (el, rt, view) => {
     const stops: (() => void)[] = []
     // The host gives the value of the variable as it gives an item in the output of a data view.
     const views = at(view.addresses.views, path, 'views')
-    dataView(body, { ...rt, subscribe: (address, f) => (stops.push(rt.subscribe(address, f)), stops.at(-1)!) }, { ...view, output: at(view.output, 'shown'), outputs: {}, addresses: { views } }, [{ id: path, label: name }])
-    opened.set(path, { box, stops })
-    return box
+    dataView(body, { ...rt, subscribe: (address, f) => (stops.push(rt.subscribe(address, f)), stops.at(-1)!) }, { ...view, output: at(view.output, 'shown'), outputs: {}, addresses: { views } }, [{ id: path, label: name }], shown => {
+      const text = shown?.line
+      line.hidden = text == null
+      box.hidden = text != null
+      if (text == null) return
+      line.replaceChildren(...(several ? [element('span', 'line-name', `${name} = `)] : []), text)
+      line.classList.toggle('failed', shown!.failed)
+      line.title = shown!.failed ? '' : `${shown!.type}. Click to choose a data view`
+      line.onclick = shown!.failed ? null : () => pickView(rt, views, shown!)
+    })
+    const added = { line, box, stops }
+    opened.set(path, added)
+    return added
   }
   const draw = () => {
     for (const [path, { stops }] of opened) {

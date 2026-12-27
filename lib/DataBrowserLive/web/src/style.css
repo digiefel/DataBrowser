@@ -728,7 +728,7 @@ button.choose::after {
   font: 12px/1.5 var(--mono);
 }
 
-/* A variable whose value a click shows below its line. */
+/* A variable whose value a click shows. */
 .code .variable {
   cursor: pointer;
   text-decoration: underline dotted var(--dim);
@@ -740,7 +740,27 @@ button.choose::after {
   text-decoration: underline solid var(--accent);
 }
 
-/* The value of a variable, with the button that opens it in a window at the right of its title. */
+/* The value of a variable at the end of its line, which a copy of the code leaves out. */
+.code .line-value {
+  margin-left: 16px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--text);
+  background: var(--hover);
+  cursor: pointer;
+  user-select: none;
+}
+
+.code .line-value.failed {
+  color: var(--error);
+  cursor: default;
+}
+
+.code .line-name {
+  color: var(--dim);
+}
+
+/* The value of a variable below its line, with the button that opens it in a window at the right of its title. */
 .code .inside {
   grid-column: 2;
   position: relative;

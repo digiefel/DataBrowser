@@ -95,7 +95,7 @@ MakeCode replace plain text with visual blocks or frames.
 
 ## Views in the code
 
-The code view shows the value of a variable below its line after a click on the variable, through a data view. The rest of this
+The code view shows the value of a variable beside or below its line after a click on the variable, through a data view. The rest of this
 section adds the other views: a plot of a variable, a slider beside a number, or a view that the project or a mod
 adds. These are the same views that windows show, with the same inputs, states and outputs:
 
@@ -112,7 +112,8 @@ There are two kinds of view in the code:
   view, needs a place in the code instead of a window of its own, which the layout of each client has to know.
 - A view that *edits* stands for an expression that is written out in the code, such as a number, a color or a list of
   points. It reads its state from that text and writes the text again after each change. This is what Hazel calls
-  a *livelit*. A project or a mod adds one for a type of its own.
+  a *livelit*. A project or a mod adds one for a type of its own. A value that is written out, as in `width = 9`, has no
+  underline now, since the code already shows it. This is where such a view goes.
 
 A function that does more than compute, such as one that sends a command to an instrument, must not run again to show its variables.
 The host can only show values that it recorded the first time.
@@ -125,6 +126,8 @@ compile it once with the number as an argument, and save the file when the user 
 - Should the tolerant in-browser parser adapt tylr's method to Julia or wrap an existing Julia
   grammar, staying responsive on files of thousands of lines?
 - Which pass of a loop, and which of several calls, do the views in the code show?
+- How does the user look at a value that the code changes in place, such as a vector before and after `push!`? A copy
+  after each assignment would cost much memory for large data.
 - How does a view in the code stay with its line when the user edits the text around it?
 - Should the editor evaluate unsaved text before a file is saved, or only on save?
 - How should macros declare how they inspect and transform their arguments?
