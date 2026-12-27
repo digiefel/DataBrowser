@@ -711,8 +711,7 @@ function _connect_span_label!(state::_SpanLabelState, expected::Int, var::Symbol
         protrusion = maximum(x -> getproperty(x, at), xs)
         lbl.padding[] = ntuple(i -> i == index ? Float32(protrusion + p) : 0.0f0, 4)
     end
-    obs_fns = Any[Makie.onany(update_padding, pad_obs, prots...)]
-    _SPAN_LABEL_OBSERVERS[lbl.padding] = obs_fns
+    _SPAN_LABEL_OBSERVERS[lbl.padding] = Makie.onany(update_padding, pad_obs, prots...)
     update_padding(pad_obs[], (p[] for p in prots)...)
     return nothing
 end

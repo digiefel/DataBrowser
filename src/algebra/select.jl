@@ -72,6 +72,7 @@ end
 select(data, d::DimsSelector) = (d,) => identity => ""
 
 function select(data::Columns, name::Union{Symbol, AbstractString})
+    Symbol(name) in columnnames(data.columns) || no_column(name)
     v = getcolumn(data.columns, Symbol(name))
     supports_colmetadata = DataAPI.colmetadatasupport(typeof(data.columns)).read
     label = if supports_colmetadata && "label" in DataAPI.colmetadatakeys(data.columns, name)
@@ -170,7 +171,7 @@ function _order_bins(data, raw_bins::AbstractVector, by, rev::Bool)
         place(c) = rev ? length(by) + length(rest) + 1 - pos_map[unwrap(c)] : pos_map[unwrap(c)]
         return Dict{Any,UInt16}(c => UInt16(place(c)) for c in cats)
     else
-        throw(ArgumentError("Unsupported `by` specification in `binned`: $(repr(by)). Use `:col => fn`, `:count`, `:data`, a function, or a list of categories."))
+        throw(ArgumentError("`by = $(repr(by))` of `binned` is not valid"))
     end
     return Dict{Any,UInt16}(c => UInt16(i) for (i, c) in enumerate(ordered))
 end
@@ -178,6 +179,7 @@ end
 # A binned selector: the values of its selector, put into bins (optionally ordered via `by` and `rev`).
 function select(data, b::Binned)
     vs, (f, label) = select(data, b.selector)
+    b.edges isa Integer && (b = Binned(b.selector, bin_edges(b.edges, map(f, vs...)), b.by, b.rev))
     if b.by === nothing && !b.rev
         return vs => (Binning(b.edges) ∘ f) => label
     end

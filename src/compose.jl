@@ -362,8 +362,12 @@ Base.convert(::Type{Makie.LayoutableSpec}, plot::Union{AbstractMark,_SpatialPlot
 
 shares_legend(settings::NamedArguments)::Bool = _unobserve(get(settings, :sharelegend, false))
 
+# The gaps that the theme of a plot sets, by the names that `Layout` gives them.
+theme_gaps(theme) = NamedArguments(gaps => theme.settings[gap] for (gap, gaps) in (:colgap => :colgaps, :rowgap => :rowgaps) if haskey(theme.settings, gap))
+theme_gaps(::Nothing) = NamedArguments()
+
 grid_settings(plot::Graphic, layout)::NamedArguments =
-    merge(plot.layout === nothing ? NamedArguments() : plot.layout.settings, layout isa Layout ? layout.settings : NamedArguments(pairs(layout)))
+    merge(theme_gaps(plot.theme), plot.layout === nothing ? NamedArguments() : plot.layout.settings, layout isa Layout ? layout.settings : NamedArguments(pairs(layout)))
 
 # The grid `plot`, whose plots are drawn as `cells`. Makie's `S.GridLayout` places them, and Grafico adds what its
 # plots share: the legend, and the limits, ticks and labels of the axes.

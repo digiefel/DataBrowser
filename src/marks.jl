@@ -290,7 +290,7 @@ end
 
 function spec(m::AbstractMark, args...; axis=nothing, options...)
     _contains_plot(m) && return _spatial_spec(m, args...; axis=something(axis, (;)), options...)
-    isempty(args) || throw(ArgumentError("A shape draws no data. Map columns to a mark to draw one for each row: `mapping(:x, :y) * visual(CircleMark; r = 1)`."))
+    isempty(args) || throw(ArgumentError("A shape does not take data"))
     settings = something(axis, (; aspect = DataAspect()))
     return S.GridLayout([(1, 1) => S.Axis(; plots=mark_plotspecs(m), pairs(settings)...)])
 end

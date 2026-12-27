@@ -426,7 +426,19 @@ function _update_native_layout!(layout, specification, reusable, current)
             same = [entries for (content, entries) in drawn if isequal(content, hook.content)]
             length(same) == 1 && (child_spec.kwargs[:entrygroups] = only(same))
         end
-        Makie.update_gridlayout!(layout, specification, reusable, current)
+        drawn_before = copy(reusable)
+        try
+            Makie.update_gridlayout!(layout, specification, reusable, current)
+        catch
+            ## Makie forgets the block that it was changing when the error came, which would then stay in the
+            ## figure below the one that the next drawing adds. The blocks that it had changed can be reused.
+            append!(reusable, current)
+            for (_, drawn_block) in drawn_before
+                block = first(drawn_block)
+                block isa Makie.Block && !any(((_, (other, _)),) -> other === block, reusable) && delete!(block)
+            end
+            rethrow()
+        end
         for ((_, _, child_spec), (block, plots)) in current
             child_spec isa Makie.BlockSpec || continue
             (block isa Axis || block isa Axis3) || continue

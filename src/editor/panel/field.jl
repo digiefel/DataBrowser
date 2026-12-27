@@ -1,5 +1,5 @@
 """
-A field for one line of text on a dark background, which shows `hint` while it is empty. The user ends
+A field for one line of text that shows `hint` while it is empty. The user ends
 typing with Enter, Escape or a click beside the field, and `focused` is `true` until then. The text
 moves to the left where the cursor would leave the field.
 
@@ -11,32 +11,32 @@ Makie.@Block Field begin
         halign = :center
         valign = :center
         width = Makie.Auto()
-        height = 20
+        height = ROW_HEIGHT
         tellwidth = false
         tellheight = true
         alignmode = Makie.Inside()
-        "The radii of the corners: top left, top right, bottom right, bottom left."
-        corners = (4, 4, 4, 4)
+        palette = LIGHT
         "The text, also while the user types."
         text = ""
         hint = ""
         "Whether the user types in the field."
         focused = false
         font = CODE_FONT
-        fontsize = 13
+        fontsize = 12
     end
 end
 
-const FIELD_PADDING = 4     # between the text and the sides of the field, in points
+const FIELD_PADDING = 9     # between the text and the sides of the field, in points
 
 function Makie.initialize_block!(field::Field)
     outer = field.blockscene
     bbox = field.layoutobservables.computedbbox
-    border = lift(focused -> focused ? INDIGO : with_alpha(INDIGO, 0), outer, field.focused)
-    outline = lift(outer, bbox, field.corners) do bbox, corners
-        rounded(Rect2f(minimum(bbox) .+ 0.5f0, max.(widths(bbox) .- 1, 0)), corners)
-    end
-    poly!(outer, outline; color = FIELD_COLOR, strokecolor = border, strokewidth = 1, inspectable = false)
+    (; palette) = field
+    color(name) = lift(palette -> getfield(palette, name), outer, palette)
+    ## A line below the text tells that the user types in the field.
+    poly!(outer, bbox; color = color(:field), strokewidth = 0, inspectable = false)
+    poly!(outer, lift(b -> Rect2f(minimum(b), widths(b)[1], 2), outer, bbox); color = color(:text), visible = field.focused,
+        strokewidth = 0, inspectable = false)
 
     ## The text is in a scene of its own, which cuts it off at the sides of the field.
     area = lift(outer, bbox, outer.viewport; ignore_equal_values = true) do bbox, window
@@ -46,11 +46,11 @@ function Makie.initialize_block!(field::Field)
     moved = Observable(0.0f0; ignore_equal_values = true)
     position = lift((area, moved) -> Point2f(FIELD_PADDING - moved, widths(area)[2] / 2), outer, area, moved)
     if !isempty(field.hint[])
-        text!(inner, position; text = field.hint, visible = lift(isempty, outer, field.text), color = HINT_TEXT,
+        text!(inner, position; text = field.hint, visible = lift(isempty, outer, field.text), color = color(:dim),
             font = field.font, fontsize = field.fontsize, align = (:left, :center), inspectable = false)
     end
-    typed = Makie.editabletext!(inner, field.text; position, align = (:left, :center), focused = field.focused, color = VALUE_TEXT,
-        font = field.font, fontsize = field.fontsize, cursor_color = :white, space = :pixel, multiline = false,
+    typed = Makie.editabletext!(inner, field.text; position, align = (:left, :center), focused = field.focused, color = color(:text),
+        font = field.font, fontsize = field.fontsize, cursor_color = color(:text), space = :pixel, multiline = false,
         manage_focus = false, on_submit = _ -> (field.focused[] = false))
     on(text -> set!(field.text, text), outer, typed.text)
 
