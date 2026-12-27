@@ -168,10 +168,10 @@ const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms
 export interface Runtime {
   /**
    * Call `f` when `address` has a new revision. `f` gets the newest revision only, and is not
-   * called again until its previous call returned. The function returned stops the calls. If the host
-   * refuses the address, `refused` gets its message.
+   * called again until its previous call returned. A plot window also gives `f` a reply with its new messages. The
+   * function returned stops the calls. If the host refuses the address, `refused` gets its message.
    */
-  subscribe(address: string, f: (revision: number) => unknown, window?: Window, refused?: (message: string) => void): () => void
+  subscribe(address: string, f: (revision: number, reply?: Reply) => unknown, window?: Window, refused?: (message: string) => void): () => void
   /** Ask for a part of the value at `address`. */
   read(address: string, part?: Part, window?: string): Promise<Reply>
   /**
@@ -328,15 +328,15 @@ export function connect(url: string, answers?: (now: boolean) => void): Runtime 
 
   return {
     subscribe(address, f, window, refused) {
-      // The revision that waits for a call of `f`; revisions that arrive during a call replace each other.
-      let waiting: number | undefined
+      // The answer that waits for a call of `f`; answers that arrive during a call replace each other.
+      let waiting: any
       let running = false
-      const id = start({ op: 'subscribe', address, window: window?.id, part: window?.part }, async ({ revision, message }) => {
-        if (message) {
-          console.error(message)
-          return refused?.(message)
+      const id = start({ op: 'subscribe', address, window: window?.id, part: window?.part }, async answer => {
+        if (answer.op === 'error') {
+          console.error(answer.message)
+          return refused?.(answer.message)
         }
-        waiting = revision
+        waiting = answer
         if (running) return
         running = true
         // A subscriber that stopped is never called again, even with a revision waiting.
@@ -344,7 +344,7 @@ export function connect(url: string, answers?: (now: boolean) => void): Runtime 
           const newest = waiting
           waiting = undefined
           try {
-            await f(newest)
+            await f(newest.revision, newest.kind && decode(newest))
           } catch (error) {
             console.error(error)
           }

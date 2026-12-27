@@ -50,9 +50,9 @@ class Counted implements Runtime {
       this.wait(new Promise<void>(resolve => (first = resolve)))
       let ended = () => {}
       const end = new Promise<void>(resolve => (ended = resolve))
-      const call = (revision: number) => {
+      const call: typeof f = (revision, reply) => {
         // A call from before `again` ends first, so that what it read does not replace a newer value.
-        const called = this.wait(Promise.race([last.then(() => f(revision)), end]))
+        const called = this.wait(Promise.race([last.then(() => f(revision, reply)), end]))
         last = called.catch(() => {})
         first()
         return called

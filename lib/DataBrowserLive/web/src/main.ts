@@ -169,9 +169,9 @@ class DBWindow extends HTMLElement {
     this.stops.push(() => (drawn = false))
     const subscribe: Runtime['subscribe'] = (address, f, window, refused = message => failed(address, message)) => {
       if (!drawn) return () => {}
-      const follow = async (revision: number) => {
+      const follow: typeof f = async (revision, reply) => {
         try {
-          await f(revision)
+          await f(revision, reply)
           failed(address)
         } catch (error) {
           failed(address, String((error as Error)?.message ?? error))

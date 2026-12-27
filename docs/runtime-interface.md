@@ -547,7 +547,7 @@ subscribes to it while the status of the window has `editing`, and shows it besi
 
 | Message | `part` or `value` | What the host does |
 | --- | --- | --- |
-| `subscribe` | `part`: `width` and `height` | opens the window `w` for the view, with a figure of that size; the window gets a new revision at each new message and each new status |
+| `subscribe` | `part`: `width` and `height` | opens the window `w` for the view, with a figure of that size; at each new message and each new status, the answer is the reply to a read, with the messages that came after those of the last answer |
 | `read` | `part`: `from` and `opened` | gives the status of the window, as the kind `messages`, and the messages from the `from`th, counted from 0 |
 | `write` | `value`: `confirmed` and `opened` | deletes the messages that the viewer has drawn, the first `confirmed` ones |
 | `write` | `value`: `input` and `opened` | gives the figure the bytes of a message from the viewer, such as a turn of the mouse wheel |
@@ -558,17 +558,14 @@ subscribes to it while the status of the window has `editing`, and shows it besi
 draws for each one, so the figure stays the same when the window moves to another screen.
 
 Each message builds on those before it, so the viewer needs all of them, in order. The host keeps
-a message until the client confirms it, so a client that lost its connection can read the message
-again:
+a message until the client confirms it, so a client that missed one, for example because its viewer still
+opened, can read it with `from`, the number of messages that it has, and `opened`:
 
 ```text
     client                                                       Julia host
       subscribe view/plot/output, window w,
                 "part":{"width":800,"height":600}       ─▶  opens the window w
-                                                        ◀─  revision 4
-      read view/plot/output, window w,
-           "part":{"from":0,"opened":-1}                ─▶
-                                                        ◀─  "state":"drawn", "messages":[...],
+                                                        ◀─  "revision":4, "state":"drawn", "messages":[...],
                                                             "range":[0,4], "start":0, "opened":7215
       gives the 4 messages to the viewer
       write view/plot/output, window w,
