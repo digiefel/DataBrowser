@@ -141,6 +141,7 @@ DataBrowserAPI.AbstractDataView
 DataBrowserAPI.kind
 DataBrowserAPI.output
 DataBrowserAPI.client_states
+DataBrowserAPI.code
 DataBrowserAPI.ViewInput
 DataBrowserAPI.SelectionOutput
 DataBrowserAPI.ViewOutput
@@ -256,11 +257,14 @@ DataBrowser.open_browser
 
 ### Runtime interface
 
-`serve` offers `subscribe`, `read` and `write!` to clients on a Unix domain socket.
+`serve` offers `subscribe`, `read` and `write!` to clients on a WebSocket, and `pair_device` lets a phone in.
 [The runtime interface](runtime-interface.md) describes the messages.
 
 ```@docs
 DataBrowser.serve
+DataBrowser.web_address
+DataBrowser.pair_device
+DataBrowser.unpair_devices
 ```
 
 ## Built on the surfaces

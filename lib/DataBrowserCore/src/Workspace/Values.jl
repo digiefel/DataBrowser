@@ -185,8 +185,11 @@ function part(x, ::Val{:structure}; fields=nothing, _...)
         ## A field that was never given a value reads as `missing`.
         value = x isa Union{AbstractDict,Tuple} ? x[name] : isdefined(x, name) ? getfield(x, name) : missing
         short = value isa Scalar || value isa AbstractString && ncodeunits(value) <= 200
+        ## The text of a small value, such as `(0.0, 8.0)`, says more than its type.
         ## `Base.summary` prints the type at each call, which takes 0.2 ms for each field.
-        described = value isa AbstractArray ? string(Base.dims2string(size(value)), " ", printed(typeof(value))) : printed(typeof(value))
+        line = short ? nothing : Base.invokelatest(one_line, value)
+        described = line !== nothing ? line :
+            value isa AbstractArray ? string(Base.dims2string(size(value)), " ", printed(typeof(value))) : printed(typeof(value))
         (; name=string(name), kind=kindof(value), summary=described, value=short ? value : nothing)
     end
     return (; kind=:structure, fields=collect(NamedTuple, listed), total=length(names))

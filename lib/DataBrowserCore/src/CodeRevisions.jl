@@ -28,7 +28,7 @@ module CodeRevisions
 using SHA: sha1, SHA1_CTX, update!, digest!
 import TOML
 
-export CodeRevision, code_revision
+export CodeRevision, code_revision, code_age, Tuned, tune!
 
 """
 The hash of the code a computation can reach, and the reasons some of that code may change unseen.
@@ -41,7 +41,52 @@ struct CodeRevision
     untracked::Vector{String}
     objects::UInt
     redefined::Int
+    ## The constants in this code that the user is tuning.
+    tuned::Vector{Any}
 end
+CodeRevision(parts::Vector, untracked::Vector, objects::UInt, redefined::Int, tuned::Vector) =
+    CodeRevision(bytes2hex(sha1(join(last.(parts), '\n'))), parts, untracked, objects, redefined, tuned)
+
+"""
+    Tuned(value)
+
+A constant that the user is tuning, as `9` in `width = 9` while a slider moves. The function that holds it is compiled once
+with this object in place of the constant, and reads the value with `tuned[]`. So [`tune!`](@ref) changes what the function
+does without compiling it again:
+
+```text
+    function draw(data)                       function draw(data)
+        width = 9              ──▶                width = tuned[]       tune!(tuned, 11), then tune!(tuned, 13), ...
+        ...                                       ...
+    end                                       end
+```
+
+The code revision counts its present value, and [`code_age`](@ref) says when to ask for the revision again.
+"""
+mutable struct Tuned{T}
+    @atomic value::T
+end
+Base.getindex(tuned::Tuned) = @atomic tuned.value
+part(tuned::Tuned) = "constant $(objectid(tuned))" => repr(tuned[])
+
+"""
+    tune!(tuned, value)
+
+Give the constant `tuned` another value of its type. The results of the functions that read it are stale after this.
+"""
+function tune!(tuned::Tuned, value)::Nothing
+    @atomic tuned.value = value
+    Threads.atomic_add!(TUNES, 1)
+    return nothing
+end
+const TUNES = Threads.Atomic{Int}(0)
+
+"""
+    code_age() -> UInt
+
+A number that grows with each new method in Julia and each call of [`tune!`](@ref). While it stays the same, so does every code revision.
+"""
+code_age()::UInt = Base.get_world_counter() + TUNES[]
 
 # ---------------------------------------------------------------------------
 # Which modules can change
@@ -180,6 +225,11 @@ function content(method::Method)::MethodContent
             print(io, '\n')
         end
     end
+    ## The code of a function `f` with keywords is in a second method, of a function named like `#f#12`, which gets the keywords and
+    ## then the same arguments. So it counts whenever this one does, also if the walk reached no value for an argument, as for a root
+    ## whose caller gives them.
+    bodies = filter(name -> name isa GlobalRef && startswith(String(name.name), "#$(method.name)#") && isdefined(name.mod, name.name), names)
+    foreach(body -> append!(names, methods(getglobal(body.mod, body.name))), bodies)
     name = string(method.module, '.', normal(method.name), ' ', normal(method.sig))
     found = MethodContent(name, bytes2hex(sha1(take!(io))), names, declared, untracked)
     @lock LOCK CONTENTS[method] = found
@@ -207,6 +257,10 @@ function write_statement!(io::IO, names::Vector{Any}, untracked::Vector{String},
             write_statement!(io, names, untracked, code, arg)
         end
         print(io, ')')
+    elseif x isa Tuned
+        ## Its value can change while the content of the method stays, so it is a part of its own.
+        print(io, "constant")
+        push!(names, x)
     elseif x isa GlobalRef
         print(io, nameof(x.mod), '.', normal(x.name))
         push!(names, x)
@@ -337,6 +391,7 @@ mutable struct Walk
     seen::IdDict{Any,Nothing}
     parts::Vector{Pair{String,String}}
     untracked::Vector{String}
+    tuned::Vector{Any}
     ## Each a thing to follow and the index in `steps` of the step that reached it, 0 for a root.
     pending::Vector{Tuple{Any,Int}}
     steps::Vector{Tuple{Any,Int}}
@@ -355,7 +410,7 @@ mutable struct Walk
     ## The files of the methods in `Main` that the walk followed.
     scripts::Set{String}
 end
-Walk(world::UInt) = Walk(world, IdDict{Any,Nothing}(), Pair{String,String}[], String[], [], [], 0,
+Walk(world::UInt) = Walk(world, IdDict{Any,Nothing}(), Pair{String,String}[], String[], [], [], [], 0,
     Dict{Core.TypeName,Vector{Any}}(), [], Set{Module}(), false, [], Set{String}())
 
 """The methods of a callable type, to follow."""
@@ -451,9 +506,34 @@ the walk reaches do.
 as a model that a script builds, was defined again since then.
 
 When the walk itself fails, the hash is `"not tracked"`, and `untracked` gives the reason.
+
+A walk can take 100 ms, so its result stays until Julia gets a new method. After a [`tune!`](@ref), only the parts of the tuned
+constants are made again.
 """
 function code_revision(roots::AbstractVector, last::Union{Nothing,CodeRevision}=nothing)::CodeRevision
-    walk = Walk(Base.get_world_counter())
+    world = Base.get_world_counter()
+    known = @lock LOCK begin
+        first(REVISIONS[]) == world || (REVISIONS[] = world => Dict{Vector{Any},CodeRevision}())
+        get(Base.last(REVISIONS[]), roots, nothing)
+    end
+    if known === nothing
+        known = walked(roots, world)
+        @lock LOCK first(REVISIONS[]) == world && (Base.last(REVISIONS[])[collect(Any, roots)] = known)
+    end
+    (known.hash == "not tracked" || last === nothing && isempty(known.tuned)) && return known
+    redefined = last === nothing ? 0 : last.redefined + (last.objects != known.objects)
+    redefined == 0 && isempty(known.tuned) && return known
+    current = Dict(map(part, known.tuned))
+    parts = [name => get(current, name, hash) for (name, hash) in known.parts]
+    redefined == 0 || push!(parts, "redefined objects" => string(redefined))
+    return CodeRevision(parts, known.untracked, known.objects, redefined, known.tuned)
+end
+# The revisions of one world age, by their roots.
+const REVISIONS = Ref{Pair{UInt,Dict{Vector{Any},CodeRevision}}}(UInt(0) => Dict{Vector{Any},CodeRevision}())
+
+# The revision of the code reachable from `roots` in the world age `world`, from a walk of that code.
+function walked(roots::AbstractVector, world::UInt)::CodeRevision
+    walk = Walk(world)
     try
         for root in roots
             root isa Method && !changeable(root.module) ? push!(walk.libraries, Base.moduleroot(root.module)) : follow!(walk, root)
@@ -471,16 +551,14 @@ function code_revision(roots::AbstractVector, last::Union{Nothing,CodeRevision}=
     catch error
         ## Each step catches its own errors: this is an error of the walk itself.
         @error "Could not follow the code of a computation" exception=(error, catch_backtrace()) maxlog=1
-        return CodeRevision("not tracked", [], ["the code could not be followed: $(sprint(showerror, error))"], 0, 0)
+        return CodeRevision("not tracked", [], ["the code could not be followed: $(sprint(showerror, error))"], 0, 0, [])
     end
     append!(walk.parts, library_parts(walk.libraries))
     foreach(((name, x, owner),) -> add_definition!(walk, name, x, owner), walk.objects)
     objects = sum((hash(objectid(x), hash(name)) for (name, x, _) in walk.objects); init=UInt(0))
     ## Closures, among others, share one name, so the same part can appear more than once.
     unique!(sort!(walk.parts))
-    redefined = last === nothing ? 0 : last.redefined + (last.objects != objects)
-    redefined == 0 || push!(walk.parts, "redefined objects" => string(redefined))
-    return CodeRevision(bytes2hex(sha1(join((hash for (_, hash) in walk.parts), '\n'))), walk.parts, sort!(unique!(walk.untracked)), objects, redefined)
+    return CodeRevision(walk.parts, sort!(unique!(walk.untracked)), objects, 0, walk.tuned)
 end
 
 function enter!(walk::Walk, method::Method)::Nothing
@@ -497,7 +575,12 @@ end
 
 """Follow one name or value: globals, functions with their methods, types, and constant data."""
 function visit!(walk::Walk, @nospecialize(x))::Nothing
-    if x isa GlobalRef
+    if x isa Tuned
+        haskey(walk.seen, x) && return nothing
+        walk.seen[x] = nothing
+        push!(walk.tuned, x)
+        push!(walk.parts, part(x))
+    elseif x isa GlobalRef
         haskey(walk.seen, x) && return nothing
         walk.seen[x] = nothing
         ## A task that runs since before a constant was defined again still sees the old value, so ask in the world of the walk.

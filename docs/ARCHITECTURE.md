@@ -1067,7 +1067,9 @@ so a REPL window shows its old screen after Julia starts again. Its *shell*
 manages tiling *windows* (screen panes that each display one view), the *layout* (where the windows
 are, which the workspace saves with the settings of this client), commands, and key bindings, while
 each *renderer* draws one view kind (such as `:tree`, `:makie` or `:table`), or a terminal, which
-the client runs itself. The host gives each plot window a figure, and sends it as the messages of
+the client runs itself. The Julia host also gives this web client over HTTP, so a browser shows a workspace
+without the desktop app, and through a private network a phone does too, once the user or an agent pairs it. On a phone, the same windows lie
+on screens that the user swipes through, in a layout of the phone's own. The host gives each plot window a figure, and sends it as the messages of
 WgpuMakie. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
 editor of Grafico is a figure too, so the client draws it in the same way, beside the plot of a `GraficoView`.
 
@@ -1079,6 +1081,9 @@ editor of Grafico is a figure too, so the client draws it in the same way, besid
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `visualize!`, `tell!`, addresses, `read`, `write!`, and `databrowser.toml` |
 | [`DataViews.jl`](code/lib/DataBrowserCore/src/Workspace/DataViews.md) | the data views, which follow a selection, and `SmartView`, which routes each value to one of them |
 | [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
+| [`Code.jl`](code/lib/DataBrowserCore/src/Workspace/Code.md) | the code of a view, and `CodeView`, which shows it |
+| [`Previews.jl`](code/lib/DataBrowserCore/src/Workspace/Previews.md) | the values at the end of a line of code, as text or a small drawing |
+| [`Constants.jl`](code/lib/DataBrowserCore/src/Workspace/Constants.md) | the constants in the code, which a client can change |
 | [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and the answers to each WebSocket client |
 
 ## Subpackages

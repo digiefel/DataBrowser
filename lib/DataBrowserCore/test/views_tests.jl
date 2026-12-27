@@ -297,22 +297,22 @@ end
         @test_throws Exception W.write!(workspace, "file/plots/outside/a.jl", "")
         @test_throws Exception read(workspace, "file/plots/outside/a.jl")
         @test isempty(readdir(outside))
-        W.visualize!(workspace, W.CodeView(; file="plots/a.jl"); id="code")
-        @test read(workspace, "view/code/state/file").text == "plots/a.jl"
+        W.visualize!(workspace, W.CodeView(; code="file/plots/a.jl"); id="code")
         # The output of the code view is the text of its file, and follows the changes of the file.
-        @test read(workspace, "view/code/output").output == "3 + 3\n"
+        piece = only(read(workspace, "view/code/output").output.pieces)
+        @test (piece.file, piece.line, piece.text) == ("plots/a.jl", 1, "3 + 3\n")
         shown = Channel{String}(Inf)
-        W.subscribe(_ -> put!(shown, read(workspace, "view/code/output").output), workspace, "view/code/output")
+        W.subscribe(_ -> put!(shown, only(read(workspace, "view/code/output").output.pieces).text), workspace, "view/code/output")
         @test take!(shown) == "3 + 3\n"
         W.write!(workspace, "file/plots/a.jl", "4 + 4\n")
         @test timedwait(() -> isready(shown) && take!(shown) == "4 + 4\n", 10) === :ok
 
-        # A view without a label shows the name that its type gives, which follows its states; a
+        # A view without a label shows the name that its type gives, which follows its states and inputs; a
         # written label replaces it, and an empty label brings it back.
         W.visualize!(workspace, W.TreeView(); id="tree")
         labels() = Dict(zip(read(workspace, "views").table.id, read(workspace, "views").table.label))
         @test labels()["tree"] == "Tree" && labels()["code"] == "a.jl"
-        W.write!(workspace, "view/code/state/file", "plots/b.jl")
+        W.write!(workspace, "view/code/input/code", "file/plots/b.jl")
         @test labels()["code"] == "b.jl"
         W.write!(workspace, "view/code/label", "Fit code")
         @test read(workspace, "view/code/label").text == "Fit code" == labels()["code"]
@@ -330,6 +330,37 @@ end
         rm(joinpath(FOLDER, "databrowser.toml"))
         rm(joinpath(FOLDER, "plots"); recursive=true)
     end
+end
+
+@testitem "views: the colors of code" setup=[ViewTests] begin
+    # The text of each colored part, with its kind.
+    parts(file, text) = [(join(collect(text)[first:last]), kind) for (first, last, kind) in W.code_colors(file, text)]
+    # The letters before a part can take several bytes, in Julia code often.
+    found = parts("fit.jl", "σ = \"µm\" # é\nfunction f(x::Vector{Int}) end")
+    @test ("\"", :string_delim) in found && ("µm", :string) in found && ("# é", :comment) in found
+    @test ("function", :keyword) in found && ("Vector{Int}", :type) in found
+    # Each character has at most one color, also in code that is not finished.
+    unfinished = W.code_colors("fit.jl", "f(x::Vector{Int}) = \"\$(x[1")
+    @test !isempty(unfinished) && all((((_, last, _), (first, _, _)),) -> last < first, zip(unfinished, unfinished[2:end]))
+    @test isempty(W.code_colors("mod.js", "let x = 1"))
+    @test isempty(W.code_colors("empty.jl", ""))
+end
+
+@testitem "views: the constants of code" setup=[ViewTests] begin
+    @lock W.CHOICES append!(W.CHOICES[], ["color" => [(text=":gold", sample="#ffd700")], "dashes" => () -> [(text=":dash", sample="3 3"), (text=":gold", sample="")]])
+    # The text of each constant, with its kind, its name and its value.
+    constants(text) = [(join(collect(text)[first:last]), kind, name, value) for (; first, last, kind, name, value) in W.code_constants(text)]
+    @test constants("σ = -1.5e-3; f(x; n=2) = x[1]; on = true; m = :column") == [("-1.5e-3", :number, "σ", ""), ("2", :number, "n", ""), ("true", :switch, "on", "")]
+    @test constants("plot(x; color=(\"#f80\", 0.5), fill=RGBf(1, 0, 0), strokecolor=:gold, :dash, :column)") ==
+        [("(\"#f80\", 0.5)", :color, "color", "#ff880080"), ("RGBf(1, 0, 0)", :color, "fill", "#ff0000ff"), (":gold", :color, "strokecolor", "#ffd700ff"), (":dash", :choice, "", "dashes")]
+    @test constants("Date(2026, 12, 20), DateTime(\"2026-12-20T14:30:00\"), Date(2026, 2, 31)")[1:2] ==
+        [("Date(2026, 12, 20)", :date, "", "2026-12-20"), ("DateTime(\"2026-12-20T14:30:00\")", :date, "", "2026-12-20T14:30:00")]
+    @test constants("inside = -1 .. 2.5; low .. 3") == [("-1 .. 2.5", :interval, "inside", ""), ("3", :number, "", "")]
+    # A date that is known only when the code runs is no constant, so its numbers are.
+    @test constants("Date(year, 12, 20)") == [("12", :number, "", ""), ("20", :number, "", "")]
+    # The text of a string is no constant, and neither is what stands inside it.
+    @test isempty(constants("\"A docstring 5\"\nf() = (label=\"A \\\"b\\\"\", other=\"n = \$(3)\")"))
+    @test isempty(constants("")) && constants("f(3") == [("3", :number, "", "")]
 end
 
 @testitem "views: a chain of views, each with its own code" setup=[ViewTests] begin

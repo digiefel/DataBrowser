@@ -22,6 +22,8 @@ its own. The design is in
 | --- | --- |
 | `web/src/main.ts` | The shell: the tiling layout, windows, and the commands that change them |
 | `web/src/layout.ts` | The layout as a value: a tree of splits |
+| `web/src/phone.ts`, `web/src/phone.css` | What the web client does differently on a phone: screens to swipe through, the menu of a window, and sizes for a finger |
+| `web/src/pair.ts` | The button that pairs a device, such as a phone, and its panel with the QR code |
 | `web/src/commands.ts` | Commands, the keys that run them, and the command palette |
 | `web/src/picker.ts` | The picker: a list that filters as the user types |
 | `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
@@ -30,7 +32,7 @@ its own. The design is in
 | `web/src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
 | `web/src/table.ts` | What every table draws with: its cells, its header and its rows |
 | `web/src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws the plot and its plot editor with the web viewer of WgpuMakie, in `lib/WgpuMakie/web` |
-| `web/src/code.ts` | The renderer of the kind `code`: the code of a file of the project, with the number of each line, again each time the file changes |
+| `web/src/code.ts` | The renderer of the kind `code`: the code of a file of the project, with the number of each line, again each time the file changes, and the button that chooses the file |
 | `web/src/data.ts` | The renderer of the kind `data`, for every data view: one section for each item, which shows the output of the data view that shows its data, the button of a `SmartView` that chooses another data view for a type of value, and the list of displays, one for each data view |
 | `web/src/rows.ts` | The rows that a person selects in a table of data, and the cells that subitems hold |
 | `web/src/grid.ts`, `web/src/image.ts`, `web/src/text.ts`, `web/src/page.ts`, `web/src/structure.ts` | One display each, for the data views `TableView`, `ImageView`, `TextView`, `PageView` and `StructureView`: a table or a grid, an image, text, an HTML page, and the fields of a structure |
@@ -352,9 +354,10 @@ julia --project=test test/runtests.jl                     # the desktop app; und
 
 The checks start the Julia host `web/test/host.jl` on a temporary folder. `npm test` checks
 the types, then drives the web client in headless Chromium. `web/test/check-host.mjs` checks the shell, the
-tree, the table, the plot and the value. Three checks press the keys and the mouse of each action, on the
+tree, the table, the plot and the value. Five checks press the keys and the mouse of each action, on the
 host `web/test/features.jl`: `web/test/check-windows.mjs` for the commands of the windows,
-`web/test/check-tree.mjs` for the tree, the metadata table and the status, and `web/test/check-data.mjs` for the
+`web/test/check-tree.mjs` for the tree, the metadata table and the status, `web/test/check-phone.mjs` for the web client on a phone,
+`web/test/check-pair.mjs` for the button that pairs a device, and `web/test/check-data.mjs` for the
 data views, the plots, the plot editor and the REPL. On the same host, `web/test/check-connection.mjs` silences the
 connection to Julia and takes the graphics card away, and checks that the windows recover. A step that fails there does not stop the later ones.
 `web/test/check-mods.mjs` checks a mod of each form and how

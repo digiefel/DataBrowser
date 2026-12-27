@@ -14,8 +14,8 @@
 # A file that does not exist reads as an empty text. An address has one form for each file, with
 # `/` between folders: `file/plots//a.jl` and `file/plots/./a.jl` are `file/plots/a.jl`. A path that
 # leaves the folder, such as `file/../x` or a symbolic link to a folder outside, names no file. A write
-# replaces only a file, never a folder. While a function subscribes to the address of a file, or a
-# `CodeView` shows it, a task follows the changes of the folder of that file.
+# replaces only a file, never a folder. While a function subscribes to the address of a file, or a view
+# follows it, a task follows the changes of the folder of that file.
 #
 # An address that ends in `/` names a folder of the project, such as `file/mods/`. A read gives the
 # names of the files and folders in it, sorted, each folder with a `/` at its end, such as
@@ -112,7 +112,7 @@ end
 
 # Follow the changes of the folder of the file at `address`, or of the folder at `address`, unless a
 # task follows them already. Each change of a file gives its address, and the address of its folder, a
-# new revision, while a function subscribes to them.
+# new revision, while a function subscribes to them or a view follows them.
 function follow_file(workspace::Workspace, address::AbstractString)::Nothing
     path = file_path(workspace, address)
     folder = path === nothing ? folder_path(workspace, address) : dirname(path)
@@ -130,11 +130,11 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
             listed = one_form("file/" * join(splitpath(relpath(folder, workspace.folder)), "/") * "/")
             @lock views.lock begin
                 for address in (changed, listed)
-                    haskey(views.subscriptions, address) && raise!(views, address)
+                    (haskey(views.subscriptions, address) || any(view -> address in followed_files(view), values(views.views))) && raise!(views, address)
                 end
-                ## The output of a view that shows the file, as a `CodeView` does.
-                for (x, view) in views.views
-                    changed in followed_files(view) && raise!(views, string(ViewAddress(x, :output)))
+                ## The file is the code of a view, as for a `GraficoView`.
+                for (x, files) in views.code_files
+                    changed in files && raise!(views, string(ViewAddress(x, :code)))
                 end
             end
             notify(views.event)
