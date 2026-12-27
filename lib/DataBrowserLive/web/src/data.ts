@@ -75,14 +75,30 @@ export function display(name: string, added: Display) {
   displays.set(name, added)
 }
 
+// The size of a value, for its title: the rows and columns of a table, or the size of an array.
+function sizeOf(probe: Reply) {
+  const size = probe.kind === 'table' ? [probe.total, probe.columns?.length ?? 0] : probe.kind === 'array' ? probe.size : []
+  return size.length ? `  ${size.join(' × ')}` : ''
+}
+
 /** An element with a class and a text. */
 export const element = (tag: string, className: string, text = '') => Object.assign(document.createElement(tag), { className, textContent: text })
+
+/** Let the user choose the data view for the type of the value `shown`, in the state of a SmartView at the address `views`. */
+export function pickView(rt: Runtime, views: string, shown: Shown) {
+  const choices = [{ label: 'Automatic', hint: '', value: '' }, ...shown.views.map(name => ({ label: shortName(name), hint: name === shown.view ? '✓' : '', value: name }))]
+  pick('Show as', choices, name => rt.write(at(views, shown.type), name ? { type: name } : null))
+}
+
+/** How a data view shows a value: also the size of the value, for its title, and whether it is a failure. */
+export type Drawn = Shown & { size: string; failed: boolean }
 
 /**
  * Draw the data view `view` in `el`, one section for each of its items. Returns the function that
  * draws the data of every item again. The output of `view` lists the items, unless `known` holds them.
+ * `shows` hears how each item shows, after each read.
  */
-export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id: string; label: string }[]) {
+export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id: string; label: string }[], shows?: (shown: Drawn | undefined) => void) {
   el.classList.add('value')
   // How the data view of each item shows it, after its last read.
   const states = new Map<string, Shown>()
@@ -108,7 +124,7 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
   // only when its data view, kind, type or size changed: a table that scrolls keeps its place when
   // another row arrives.
   const drawn = new WeakMap<HTMLElement, { signature: string; redraw: () => Promise<unknown> }>()
-  const show = async (body: HTMLElement, address: string, key: string[], item?: string): Promise<Shown | undefined> => {
+  const show = async (body: HTMLElement, address: string, key: string[], item?: string): Promise<Drawn | undefined> => {
     try {
       const probe = await rt.read(address, NOTHING)
       const shown = probe.shown
@@ -120,7 +136,7 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
         body.className = `value-body ${name}`
         body.onscroll = null
         window.rows.remove(body)
-        if (probe.kind === 'failure') throw new Error(probe.message)
+        if (probe.kind === 'failure') throw Object.assign(new Error(probe.message), { shown })
         if (probe.working) body.replaceChildren(element('div', 'value-note', 'Loading'))
         else if (!found) throw new Error(`This client has no display for the data view ${shown?.view}`)
         const value = { address, probe, item: shown?.itself ? item : undefined, key, view: window, read: (part: Part) => rt.read(address, part) }
@@ -128,14 +144,15 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
         drawn.set(body, { signature, redraw })
       }
       await drawn.get(body)!.redraw()
-      return probe.working || probe.kind === 'failure' ? undefined : shown
+      return probe.working || !shown ? undefined : { ...shown, size: sizeOf(probe), failed: false }
     } catch (error) {
       drawn.delete(body)
       body.className = 'value-body failed'
       body.onscroll = null
       window.rows.remove(body)
       body.replaceChildren(element('pre', 'value-text', String((error as Error).message)))
-      return undefined
+      const { shown } = error as { shown?: Shown }
+      return shown && { ...shown, size: '', failed: true }
     }
   }
 
@@ -147,10 +164,7 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
     button.hidden = !shown || !shown.views.length
     if (!shown) return
     button.textContent = `${shortName(shown.view)} ▾`
-    button.onclick = () => {
-      const choices = [{ label: 'Automatic', hint: '', value: '' }, ...shown.views.map(name => ({ label: shortName(name), hint: name === shown.view ? '✓' : '', value: name }))]
-      pick('Show as', choices, name => rt.write(at(view.addresses.views, shown.type), name ? { type: name } : null))
-    }
+    button.onclick = () => pickView(rt, view.addresses.views, shown)
   }
 
   // One section for each item: its label and the type of its data, then the data. Each section
@@ -172,9 +186,11 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
       const redraw = async () => {
         // The subitems first, so that the cells on screen show them before the data is read again.
         await window.rows.readSubitems(item.id)
-        const found = await show(body, address, [item.id], item.id)
+        const drawn = await show(body, address, [item.id], item.id)
+        shows?.(drawn)
+        const found = drawn?.failed ? undefined : drawn
         if (found) states.set(item.id, found)
-        type.textContent = found?.type ?? ''
+        type.textContent = found ? `${found.type}${found.size}` : ''
         picker(title, found)
       }
       return { id: item.id, section, redraw, stop: rt.subscribe(address, redraw) }

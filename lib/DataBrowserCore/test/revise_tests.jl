@@ -156,3 +156,78 @@ end
         close_workspace!(workspace)
     end
 end
+
+@testitem "each assignment in the code shows the value that it gave" setup=[SavedCodeTests] begin
+    import DataBrowserCore: Workspace as W
+    path = joinpath(mktempdir(), "steps.jl")
+    write(path, """
+        struct Steps <: API.AbstractView
+            items::API.ViewInput
+        end
+        API.kind(::Type{Steps}) = :steps
+
+        function API.output(workspace::W.Workspace, view::Steps)
+            width = 9
+            color = (:gray, 0.5)
+            scale = x -> 2x
+            view = string("items")
+            total = 0
+            for x in [2, 3]
+                total += scale(x)
+            end
+            first = last = total + 1
+            count = if total > 5
+                count = 1
+                count + 1
+            else
+                7
+            end
+            if (found = findfirst(==(3), [1, 3])) !== nothing
+                total = nothing
+            else
+                total = -1
+            end
+            steps = 0.0:0.5:2.0
+            limits = (; x=(0.0, 8.0), y=[width, count])
+            many = collect(1:1000)
+            return plot(; color=:red)
+        end
+        plot(; color) = color""")
+    Revise.includet(@__MODULE__, path)
+    workspace = open_workspace(define_project("steps"; sources=[], config=API.ProjectConfig(save=false)))
+    try
+        W.visualize!(workspace, Steps(["item/abc"]); id="steps")
+        view = W.visualize!(workspace, W.CodeView(; code="view/steps/code"); id="code")
+        piece = only(API.output(view).pieces)
+        letters = collect(piece.text)
+        names = [join(letters[first:last]) for (first, last, _) in piece.variables]
+        # A value that the code already shows has no mark, unless the variable also gets another one.
+        @test isdisjoint(names, ["width", "color", "scale"])
+        @test Base.count(==("total"), names) == 4
+        # What a click on the `n`th mark of a variable shows on its line.
+        function line(name, n=1)
+            path = API.escape_word(piece.variables[findall(==(name), names)[n]][3])
+            W.write!(workspace, "view/code/state/views/$path", W.SmartView())
+            return read(workspace, "view/code/output/shown/$path").shown.line
+        end
+        @test line("view", 2) == "\"items\""
+        @test [line("total", 1), line("total", 2), line("total", 3)] == ["0", "10", "nothing"]
+        @test startswith(line("total", 4), "No value")
+        @test line("first") == line("last") == "11" && line("found") == "2"
+        @test line("count", 1) == "2" && line("count", 2) == "1"
+        @test line("steps") == "0.0:0.5:2.0"
+        @test line("many") === nothing
+        @test line("limits") == "(x = (0.0, 8.0), y = [9, 2])"
+        # Small values inside another one show in the same way.
+        @test [field.summary for field in read(workspace, "view/code/output/variables/1/limits").fields] == ["(0.0, 8.0)", "[9, 2]"]
+        # The name alone stands for the last value.
+        @test API.output(view).variables[1]["total"] === nothing
+        # A value that the user gave a data view shows in that one.
+        steps = API.escape_word(only(path for (name, (_, _, path)) in zip(names, piece.variables) if name == "steps"))
+        type = API.escape_word(read(workspace, "view/code/output/shown/$steps").shown.type)
+        W.write!(workspace, "view/code/state/views/$steps/views/$type", Dict("type" => "DataBrowserCore.Workspace.StructureView"))
+        @test (shown = read(workspace, "view/code/output/shown/$steps").shown; shown.line === nothing && endswith(shown.view, "StructureView"))
+    finally
+        close_workspace!(workspace)
+    end
+end

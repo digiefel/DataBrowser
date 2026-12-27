@@ -54,7 +54,7 @@ export type Field = { name: string; kind: string; summary: string; value: unknow
  * output is the value itself, so that a selected row is a row of the value; and `state`, the data
  * view with the value of each of its states, such as `expanded`.
  */
-export type Shown = { view: string; type: string; views: string[]; itself: boolean; state: Record<string, unknown> }
+export type Shown = { view: string; type: string; views: string[]; itself: boolean; state: Record<string, unknown>; line: string | null }
 
 /**
  * The reply to a read. `kind` says what kind of value the reply holds, and so which fields it has.
