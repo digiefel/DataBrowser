@@ -137,13 +137,17 @@ function edit!(editor::FigureEditor, kind::String, command::Dict{String, Any})
             save_edit!(editor, source, edited_setting(command); joins)
         end
     catch err
-        editor.error = sprint(showerror, err)
+        editor.error = error_text(err)
     finally
         editor.is_editing = false
         update_state!(editor)
     end
     return
 end
+
+# The text of an error, for the panel. Julia lists other methods below a `MethodError`, for which the panel has no room.
+error_text(err) = sprint(showerror, err)
+error_text(err::MethodError) = String(first(eachsplit(sprint(showerror, err), '\n')))
 
 # Move to `seconds`, or stay if the figure fails to draw there.
 function seek_or_return!(timeline, seconds)
@@ -324,7 +328,12 @@ function _edited_graphic(editor::FigureEditor, plot, kind::String, cmd::Dict{Str
         isempty(parts) || get(cmd, "label", nothing) === nothing || push!(parts, repr(string(cmd["label"])))
         mapped = isempty(parts) ? nothing : _eval_mapped(join(parts, " => "))
         key = cmd["role"]
-        return Grafico.set_mapping(plot, line(), key isa Integer ? Int(key) : Symbol(key), mapped)
+        key isa Integer && return Grafico.set_mapping(plot, line(), Int(key), mapped)
+        plot = Grafico.set_mapping(plot, line(), Symbol(key), mapped)
+        ## A column takes the place of the fixed value that the layer had, such as `color = :red`.
+        layer = line() isa Int ? plot.lines[line()].layers.layer : nothing
+        has_value = layer isa Grafico.Layer && any(step -> step isa Grafico.Visual && haskey(step.attributes, Symbol(key)), layer.steps)
+        return mapped !== nothing && has_value ? Grafico.set_visual(plot, line(), Symbol(key), nothing) : plot
     elseif kind == "arrange_mapping"
         return _arrange_mapping(plot, line(), cmd["order"])
     elseif kind == "set_computation"

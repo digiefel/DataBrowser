@@ -95,7 +95,9 @@ function argument_lines(panel, layer, entries, missing_arguments, roles)
         looks_named = has_role && !(layer === nothing && !isempty(missing_arguments) && key in panel.state["header_arguments"])
         push!(shown, Argument(typed ? Mapped(layer, key) : setting, meaning, looks_named, code, typed, columns, setdiff(roles, [entry["key"] for entry in entries]), take_role, seat))
     end
-    asked = panel.asked !== nothing && panel.asked[1] == layer && !any(entry -> entry["key"] == panel.asked[2], entries) ? [panel.asked[2]] : String[]
+    ## The line stays while the figure doesn't take the value, so that the user can correct it.
+    panel.asked !== nothing && any(entry -> panel.asked == (layer, something(entry["argument"], entry["key"])), entries) && (panel.asked = nothing)
+    asked = panel.asked !== nothing && panel.asked[1] == layer && panel.asked[2] != "other" ? [panel.asked[2]] : String[]
     for role in [missing_arguments; setdiff(asked, missing_arguments)]
         setting = Mapped(layer, role)
         typed = name(setting) in panel.typed || isempty(columns.options)

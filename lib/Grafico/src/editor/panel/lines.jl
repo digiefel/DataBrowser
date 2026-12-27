@@ -179,7 +179,7 @@ function draw!(place::LinePlace, line::Argument)
     else
         plate!(place, 1; label = line.name, color, labelcolor, align = :left)
     end
-    edit(code) = isequal(code, row.line.code) || (panel.asked = nothing; send!(panel, change(row.line.setting, code)))
+    edit(code) = isequal(code, row.line.code) || send!(panel, change(row.line.setting, code))
     ## The list shows the name of a column, and a field its code.
     shown(line) = line.code === nothing ? ("choose a column", p.warning) : (replace(line.code, r"^Symbol\(.(.*).\)$" => s"\1", r"^:" => ""), p.text)
     show_value! = if line.typed
@@ -236,13 +236,22 @@ blocks_of(control::Segments) = length(control.options)
 same_blocks(a::Property, b::Property) = (blocks_of(a.control), a.typed, has_columns(a)) == (blocks_of(b.control), b.typed, has_columns(b))
 subject(line::Property) = name(line.setting)
 
+# The setting that takes the typed `code`. An attribute of a layer, such as `color`, is an argument of the mapping once its code
+# reads a column or a role, as `log10.(:length)` and `scaled(:x)` do.
+setting_of(panel, setting, code) = setting
+function setting_of(panel, setting::Visual, code)
+    parsed = Meta.parse(code; raise = false)
+    reads = any(path -> join(path, '.') in columns_of(panel).options, Grafico.paths(parsed)) || Grafico.uses(parsed, :scaled)
+    return reads && setting.key in ATTRIBUTE_ROLES ? Mapped(setting.layer, setting.key) : setting
+end
+
 function draw!(place::LinePlace, line::Property)
     (; panel, row) = place
     place = aligned(place; columns = has_columns(line) ? 24 : 0)
     label = name!(place, title(line.setting))
     edit(code) = code == row.line.code || send!(panel, change(row.line.setting, code))
     show_value! = if line.typed
-        _, show_code! = field!(edit, place, 2, line.code)
+        _, show_code! = field!(code -> send!(panel, change(setting_of(panel, row.line.setting, code), code)), place, 2, line.code)
         (_, code) -> show_code!(code)
     else
         control!(edit, () -> type_code!(place, true), place, line.control, line.code)
@@ -417,7 +426,7 @@ function draw!(place::LinePlace, line::NewAttribute)
         key = strip(name.text[])
         isempty(key) && return
         panel.asked = nothing
-        send!(panel, change(Visual(row.line.layer, String(key)), code))
+        send!(panel, change(setting_of(panel, Visual(row.line.layer, String(key)), code), code))
     end
     on_click(() -> after_event(() -> panel.asked = nothing, panel), first(hiding_button!(place, 5, "×")))
     return _ -> (show_name!(""); show_value!(""))

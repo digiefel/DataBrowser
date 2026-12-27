@@ -193,6 +193,25 @@ end
     @test waits_for(() -> "rotation" in names(user))
 end
 
+@testset "Code that reads a column goes to the mapping, and stays in its line until it is right" begin
+    user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) * visual(Scatter; color = :red)))
+    click(user, button_of(line(user, "color"), "ƒ"))
+    @test waits_for(() -> any(b -> b isa EditorPanel.Field, line(user, "color")))
+    type_code(user, line(user, "color"), "log10.(:a)")
+    @test occursin("color = :a => log10", code(user)) && !occursin("color = :red", code(user))
+
+    user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) begin visual(Scatter); visual(Lines) end))
+    click_word(user, "+ color"; among = first)
+    @test waits_for(() -> "color" in names(user))
+    drag(user, (1, 1))
+    click(user, button_of(line(user, "color"), "ƒ"))
+    @test waits_for(() -> any(b -> b isa EditorPanel.Field, line(user, "color")))
+    @test type_code(user, line(user, "color"), "log10(:a)")["error"] !== nothing
+    @test only_a(EditorPanel.Field, line(user, "color")).text[] == "log10(:a)"
+    @test type_code(user, line(user, "color"), "log10.(:a)")["error"] === nothing
+    @test occursin("color = :a => log10", code(user))
+end
+
 @testset "The user edits the axes, the theme and the layout of a plot" begin
     user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) begin visual(Scatter) end))
     (; panel) = user
