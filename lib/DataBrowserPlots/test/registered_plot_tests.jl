@@ -36,10 +36,12 @@ DataBrowserAPI.fingerprint(::PlotTestFile) = 1
 DataBrowserAPI.read(::PlotTestProject, ::PlotTestSource, file::PlotTestFile) =
     file.trace.device == "broken" ? error("the device is broken") : file.trace
 
-# The plot of the traces, through the type API.
+# The plot of the traces, through the type API. It draws the traces of the device `slow` once the test opens the gate.
+const GATE = Base.Event()
 DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestTrace}) = [ItemPlot("Traces",
     (data, metadata) -> Figure(),
     function (data, metadata, figure)
+        any(m -> m[:device] == "slow", metadata) && wait(GATE)
         axis = Axis(figure[1, 1]; title=join([m[:device] for m in metadata], ", "))
         foreach(d -> lines!(axis, d.y), data)
     end)]
@@ -53,7 +55,7 @@ DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestOther}) =
 DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestThird}) =
     [ItemPlot("Both", shared_setup, shared_draw), ItemPlot("Traces", shared_setup, (data, metadata, figure) -> 1)]
 
-export @plot, Axis, DataBrowserCore, Figure, FixedItems, Grafico, Graphic, Lines, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
+export @plot, Axis, DataBrowserCore, Figure, FixedItems, GATE, Grafico, Graphic, Lines, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
 
 end
 
@@ -152,6 +154,37 @@ end
         end
         @test all(told)
     finally
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "a plot window drops the old message and says that it loads as soon as another item is selected" setup=[RegisteredPlotTests] begin
+    using WgpuMakie
+    using DataBrowserCore.Workspace: Selection, subscribe, visualize!, wait_workspace_idle!
+    traces = [PlotTestTrace(name, device, [1.0, 2.0]) for (name, device) in ("a" => "D1", "b" => "D2", "broken" => "broken", "slow" => "slow")]
+    workspace = open_workspace(PlotTestProject(PlotTestSource(traces)))
+    windows = DataBrowserPlots.plot_windows(workspace)
+    window = DataBrowserPlots.client_window(windows, "w")
+    status() = read(window, "view/plot/output")
+    show!(name) = workspace["shown"] = Selection([name])
+    waits(f) = timedwait(f, 60; pollint=0.01) === :ok
+    try
+        wait_workspace_idle!(workspace)
+        show!("a")
+        visualize!(workspace, MakieView(; items="item/shown"); id="plot")
+        subscribe(_ -> nothing, window, "view/plot/output"; width=400, height=300)
+        @test waits(() -> status().state == "drawn")
+        show!("broken")
+        @test waits(() -> !isempty(status().message))
+
+        ## The message says nothing about the item selected now, so it goes away before the plot is ready.
+        show!("slow")
+        @test waits(() -> status().state == "loading" && isempty(status().message))
+        notify(GATE)
+        @test waits(() -> status().state == "drawn")
+    finally
+        notify(GATE)
+        close(windows)
         close_workspace!(workspace)
     end
 end
