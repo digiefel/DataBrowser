@@ -170,6 +170,4 @@ end
     for hold in (identity, x -> [x], x -> Any[x], x -> Dict("shown" => x), x -> Ref{Any}(x), x -> (; x), x -> () -> x)
         @test revision(hold(one)) == revision(hold(two))
     end
-    ## How many figures are open is no part of the code either.
-    @test revision([one]) == revision([one, two])
 end

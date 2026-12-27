@@ -381,7 +381,7 @@ function finish!(walk::Walk)::Nothing
         walk.step = length(walk.steps)
         try
             x isa Method ? enter!(walk, x) : x isa MethodsOf ? visit_methods!(walk, x.F) :
-                x isa Inside ? follow_inside!(walk, x) : x isa Declared ? (x.type isa Type && visit_type!(walk, x.type, false)) : visit!(walk, x)
+                x isa Declared ? (x.type isa Type && visit_type!(walk, x.type, false)) : visit!(walk, x)
         catch error
             push!(walk.untracked, "could not follow $(way(walk)): $(sprint(showerror, error))")
             @debug "Could not follow code" exception=(error, catch_backtrace())
@@ -708,24 +708,13 @@ end
 """A hash of a value by its structure. The walk follows the functions and types found inside."""
 function value_hash(walk::Walk, @nospecialize(x))::String
     context = SHA1_CTX()
-    value_hash!(walk, context, x, IdDict{Any,Nothing}(), 0)
+    value_hash!(walk, context, x, IdDict{Any,Nothing}())
     return bytes2hex(digest!(context))
 end
 
-# What the walk found in each mutable value when it first saw it, by object identity: the hash of the value, the
-# functions and types inside, and whether it holds a live object. The weak reference tells a live object from a new one at the same address.
-struct Seen
-    value::WeakRef
-    hash::String
-    inside::Vector{Any}
-    live::Bool
-end
-const FIRST_SEEN = Dict{UInt,Seen}()
-
-"""The functions and types inside the mutable value with this object identity, to follow."""
-struct Inside
-    id::UInt
-end
+# The hash of each mutable value when the walk first saw it, by object identity. The weak reference
+# tells a live object from a new one at the same address.
+const FIRST_SEEN = Dict{UInt,Tuple{WeakRef,String}}()
 
 """
     plain(T) -> Bool
@@ -743,9 +732,8 @@ hash never enters it. The type decides, because looking at the contents to find 
 function plain(@nospecialize(T), inside::Vector{Any}=[])::Bool
     T isa Union && return plain(T.a, inside) && plain(T.b, inside)
     T isa DataType || return false
-    ## A value behind a lock changes while the program runs, as a cache does. A table with weak keys says something about
-    ## objects that exist now.
-    T <: Union{Ptr,IO,Base.AbstractLock,Base.Lockable,WeakKeyDict} && return false
+    ## A value behind a lock changes while the program runs, as a cache does.
+    T <: Union{Ptr,Base.Lockable} && return false
     T <: Union{ATOM,Function,Type,Module,CODE} && return true
     T <: COLLECTION && return plain(eltype(T), inside)
     ## A tuple type of any length, such as `Tuple{Vararg{Int}}`, has no list of fields.
@@ -759,18 +747,11 @@ end
 
 const ATOM = Union{Number,AbstractString,Symbol,Char,Nothing,Missing,Regex,Enum}
 const CODE = Union{Method,Core.MethodInstance,Core.CodeInstance}
-const COLLECTION = Union{AbstractArray,AbstractDict,AbstractSet,Base.RefValue}
+# The hash always looks inside these, and decides for each element. A box holds a variable that a closure captured and changes.
+const COLLECTION = Union{Array,BitArray,Dict,IdDict,Set,Base.RefValue,Core.Box}
 
 """
-Whether the hash looks inside values of the mutable type `T`. It opens a collection whose elements can have any type, and the
-box of a captured variable, to decide for each element. The other collections hold only plain data, or only
-values that count by their type, and how many of these exist now is no part of the code either.
-"""
-opens(@nospecialize(T))::Bool = T === Core.Box || plain(T) || T <: COLLECTION && !(T <: WeakKeyDict) && open_element(T <: AbstractDict ? valtype(T) : eltype(T))
-open_element(@nospecialize(T))::Bool = !(isconcretetype(T) && ismutabletype(T)) || opens(T)
-
-"""
-Add `x` to `context`, and follow the functions and types inside `x`.
+Add `x` to `context`; a `context` of `nothing` only follows the functions and types inside `x`.
 
 A mutable value keeps the hash it had when first seen, even when it changes in place: counters and
 caches that the project fills would otherwise change the revision on every run. A new object, such as
@@ -778,105 +759,93 @@ the value of a constant defined again, is hashed again. When the walk meets a mu
 time, it adds the hash of that value again, or `<cycle>` when the value holds itself: the hash does not
 depend on the order in which the walk meets the values.
 """
-function value_hash!(walk::Walk, context::SHA1_CTX, @nospecialize(x), seen::IdDict{Any,Nothing}, depth::Int)::Nothing
-    put(text) = update!(context, codeunits(string(text, '\x1f')))
-    if depth > 30
-        put("<deep>")
-    elseif x isa Function || x isa Type
-        put(normal(x isa Type ? x : typeof(x)))
+function value_hash!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Nothing})::Nothing
+    put(parts...) = context === nothing || put!(context, parts)
+    if x isa Function || x isa Type
+        put(x isa Type ? x : typeof(x))
         follow!(walk, x isa Type ? x : MethodsOf(typeof(x)))
         if x isa Function && !Base.issingletontype(typeof(x))
             for i in 1:nfields(x)
-                isdefined(x, i) && value_hash!(walk, context, getfield(x, i), seen, depth + 1)
+                isdefined(x, i) && value_hash!(walk, context, getfield(x, i), seen)
             end
         end
     elseif x isa Module
         put(x)
     elseif x isa ATOM
-        put(string(typeof(x), ':', repr(x)))
+        put(typeof(x), ':', x)
     elseif x isa CODE
         ## A method is code: the walk follows it as code. Its fields hold the code compiled for it,
         ## which reaches every type that this code uses and changes as Julia compiles more.
         method = x isa Method ? x : x isa Core.MethodInstance ? x.def : x.def.def
-        put(method isa Method ? normal(method.sig) : string(method))
+        put(method isa Method ? method.sig : method)
         method isa Method && follow!(walk, method)
-    elseif x isa Union{Ptr,Base.Lockable} || ismutable(x) && !opens(typeof(x))
-        put(string("<live ", normal(typeof(x)), ">"))
+    elseif x isa Base.Lockable || ismutable(x) && !(x isa COLLECTION || plain(typeof(x)))
+        put("<live ", typeof(x), ">")
         follow!(walk, typeof(x))
         ## A lock has no contents that an edit could change.
         x isa Base.AbstractLock || (walk.live = true)
     elseif ismutable(x)
-        id = objectid(x)
-        known = @lock LOCK get(FIRST_SEEN, id, nothing)
-        if known !== nothing && known.value.value === x
-            put(known.hash)
-            follow!(walk, Inside(id))
-            walk.live |= known.live
-        elseif haskey(seen, x)
-            ## The walk is still inside `x`, which holds itself.
-            put("<cycle>")
-            follow!(walk, Inside(id))
+        known = @lock LOCK get(FIRST_SEEN, objectid(x), nothing)
+        known = known !== nothing && known[1].value === x ? known[2] : nothing
+        if haskey(seen, x)
+            ## Met before in this walk: its stored hash, or a cycle while the walk is still inside `x`.
+            put(something(known, "<cycle>"))
         else
             seen[x] = nothing
-            before, around, walk.live = length(walk.pending), walk.live, false
-            inner = SHA1_CTX()
-            contents!(walk, inner, x, seen, depth)
-            known = Seen(WeakRef(x), bytes2hex(digest!(inner)), unique(first.(walk.pending[before+1:end])), walk.live)
-            @lock LOCK FIRST_SEEN[id] = known
-            put(known.hash)
-            walk.live |= around
+            inner = known === nothing ? SHA1_CTX() : nothing
+            contents!(walk, inner, x, seen)
+            if known === nothing
+                known = bytes2hex(digest!(inner))
+                @lock LOCK FIRST_SEEN[objectid(x)] = (WeakRef(x), known)
+            end
+            put(known)
         end
     else
-        contents!(walk, context, x, seen, depth)
+        contents!(walk, context, x, seen)
     end
     return nothing
 end
 
-"""Follow what the walk found in a mutable value when it first saw it."""
-function follow_inside!(walk::Walk, value::Inside)::Nothing
-    haskey(walk.seen, value) && return nothing
-    walk.seen[value] = nothing
-    known = @lock LOCK get(FIRST_SEEN, value.id, nothing)
-    known === nothing || foreach(x -> follow!(walk, x), known.inside)
-    return nothing
-end
+"""Add the text of `parts` to `context`. The name of a type leaves out the counters in generated names, see [`normal`](@ref)."""
+put!(context::SHA1_CTX, parts::Tuple)::Nothing =
+    (update!(context, codeunits(string((part isa Type ? normal(part) : repr(part) for part in parts)..., '\x1f'))); nothing)
 
 """Add the elements or fields of `x` to `context`, as [`value_hash!`](@ref) does."""
-function contents!(walk::Walk, context::SHA1_CTX, @nospecialize(x), seen::IdDict{Any,Nothing}, depth::Int)::Nothing
-    put(text) = update!(context, codeunits(string(text, '\x1f')))
+function contents!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Nothing})::Nothing
+    put(parts...) = context === nothing || put!(context, parts)
     ## The methods of its type may run on it.
     follow!(walk, typeof(x))
     ## Elements with unused bytes between their fields, such as those of a `Tuple{Float64,Bool}`, are hashed one by one
     ## below, because these bytes can hold anything.
     if x isa Array && isbitstype(eltype(x)) && Base.packedsize(eltype(x)) == sizeof(eltype(x))
-        put(string(typeof(x), size(x)))
+        put(typeof(x), size(x))
         ## A dynamic call: hashing the bytes of an array whose type is known only at run time is code that a
         ## package loaded later can invalidate.
-        Base.invokelatest(array -> update!(context, reinterpret(UInt8, vec(array))), x)
+        context === nothing || Base.invokelatest(array -> update!(context, reinterpret(UInt8, vec(array))), x)
     elseif x isa Union{AbstractDict,AbstractSet}
-        put(string(typeof(x), length(x)))
+        put(typeof(x), length(x))
         ## Each element, or each key-value pair of a dictionary, has a hash of its own. Their sum does
         ## not depend on the order of `x`, which depends on its history.
         total = UInt128(0)
         for element in x
-            inner = SHA1_CTX()
-            value_hash!(walk, inner, element, seen, depth + 1)
-            total += first(reinterpret(UInt128, digest!(inner)[1:16]))
+            inner = context === nothing ? nothing : SHA1_CTX()
+            value_hash!(walk, inner, element, seen)
+            inner === nothing || (total += first(reinterpret(UInt128, digest!(inner)[1:16])))
         end
         put(total)
     elseif x isa AbstractArray
-        put(string(typeof(x), size(x)))
+        put(typeof(x), size(x))
         for i in eachindex(x)
-            isassigned(x, i) ? value_hash!(walk, context, x[i], seen, depth + 1) : put("<undef>")
+            isassigned(x, i) ? value_hash!(walk, context, x[i], seen) : put("<undef>")
         end
     elseif x isa Tuple
-        put(string(typeof(x), length(x)))
-        foreach(element -> value_hash!(walk, context, element, seen, depth + 1), x)
+        put(typeof(x), length(x))
+        foreach(element -> value_hash!(walk, context, element, seen), x)
     else
         ## Structs, named tuples, `Ref` and the boxes of captured variables: field by field.
-        put(normal(typeof(x)))
+        put(typeof(x))
         for i in 1:nfields(x)
-            isdefined(x, i) ? value_hash!(walk, context, getfield(x, i), seen, depth + 1) : put("<undef>")
+            isdefined(x, i) ? value_hash!(walk, context, getfield(x, i), seen) : put("<undef>")
         end
     end
     return nothing
