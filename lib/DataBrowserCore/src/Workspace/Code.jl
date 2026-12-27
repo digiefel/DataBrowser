@@ -568,7 +568,8 @@ A value is not copied. If the code changes it later, as `push!(values, x)` does,
 
 TODO: a loop in `f` itself runs in the interpreter too, which is much slower than compiled code.
 """
-function local_values(f, args::Tuple, places::Vector{VariablePlace}, line::Integer)::Dict{String,Any}
+function local_values(@nospecialize(f), @nospecialize(args::Tuple), places::Vector{VariablePlace}, line::Integer)::Dict{String,Any}
+    ## With `@nospecialize`, Julia compiles this function once, and not again for the items of each plot, which takes seconds.
     values = Dict{String,Any}()
     got(place, value) = (values[place.name] = values[value_name(place)] = value)
     reason = "No value: this run of the function did not get to it"

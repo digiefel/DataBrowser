@@ -10,6 +10,7 @@
 
 import { decode as unpack, encode as pack } from '@msgpack/msgpack'
 import { tableFromIPC, type Table } from 'apache-arrow'
+import type { Sketch } from './sketch'
 
 /** A range `[first, last)`, counted from 0, with an optional step. */
 export type Span = [number, number] | [number, number, number]
@@ -54,7 +55,7 @@ export type Field = { name: string; kind: string; summary: string; value: unknow
  * output is the value itself, so that a selected row is a row of the value; and `state`, the data
  * view with the value of each of its states, such as `expanded`.
  */
-export type Shown = { view: string; type: string; views: string[]; itself: boolean; state: Record<string, unknown>; line: string | null }
+export type Shown = { view: string; type: string; views: string[]; itself: boolean; state: Record<string, unknown>; line: string | null; sketch: Sketch | null }
 
 /**
  * The reply to a read. `kind` says what kind of value the reply holds, and so which fields it has.

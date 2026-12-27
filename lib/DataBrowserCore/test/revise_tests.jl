@@ -314,6 +314,9 @@ end
         @test line("count", 1) == "2" && line("count", 2) == "1"
         @test line("steps") == "0.0:0.5:2.0"
         @test line("many") === nothing
+        # A long list has a small drawing instead, from its least to its greatest value.
+        many = read(workspace, "view/code/output/shown/1%2Fmany").shown.sketch
+        @test (many.curve, many.low, many.high) == (true, 1, 1000)
         @test line("limits") == "(x = (0.0, 8.0), y = [9, 2])"
         # Small values inside another one show in the same way.
         @test [field.summary for field in read(workspace, "view/code/output/variables/1/limits").fields] == ["(0.0, 8.0)", "[9, 2]"]

@@ -1,10 +1,11 @@
-// The controls that change a constant in the code, one for each kind of constant (see `code_constants` in Julia):
+// The controls that change a constant in the code, one for each kind of constant (see `code_constants` in Julia). A number and a text
+// are edited in the line of code itself. The others float over the code, so that no line moves:
 //
-//     number   width = 9                  0 ────●──── 18   − 9 +      a slider, and a field with buttons for one step
-//     color    color = :crimson           a square, a strip for the hue and one for the opacity, and the colors with a name
-//     date     DateTime(2026, 12, 20)     a calendar of the month, and fields for the time
-//     choice   linestyle = :dash          the values of the list, each with a sample
-//     text     label = "Signal (V)"       a field
+//     number   width = [9]▴▾ ──●──        in the line: a field with buttons for one step, and a slider
+//     text     label = ["Signal (V)"]     in the line: a field
+//     color    color = ■ :crimson         over the code: a square, a strip for the hue and one for the opacity, and the colors with a name
+//     date     DateTime(2026, 12, 20)     over the code: a calendar of the month, and fields for the time
+//     choice   linestyle = ┄ :dash        over the code: the values of the list, each with a sample
 //
 // A control calls `edit.try` for every value on the way, for the plot to follow, and `edit.save` for the one that the user keeps,
 // which goes to the file.
@@ -18,22 +19,25 @@ import { fuzzy } from './picker'
 // The characters `first` to `last` of the text of its piece, counted from 1, the name that gets the constant, or '', and
 // its value in a form that is the same for each way to write it.
 export type Constant = { first: number; last: number; kind: 'number' | 'switch' | 'color' | 'choice' | 'date' | 'text'; name: string; value: string }
-export type Edit = { try(text: string): void; save(text: string): void }
+/** Whether the control of `constant` stands in the line of code, in place of the constant. */
+export const inLine = ({ kind }: Constant) => kind === 'number' || kind === 'text'
+// `sample` is what the line shows beside the new value: a color as `#dc143c`, or the sample of a choice.
+export type Edit = { try(text: string, sample?: string): void; save(text: string, sample?: string): void }
 // A value to choose, as it is written in the code, with a sample of it.
 export type Choice = { text: string; sample: string }
 
 /** The control of `constant`, whose text in the code is `text`. `choices` gives the values that a name can have. */
 export function control(constant: Constant, text: string, edit: Edit, choices: (name: string) => Promise<Choice[]>): HTMLElement {
-  const box = element('div', `control ${constant.kind}`)
+  const box = element(inLine(constant) ? 'span' : 'div', `control ${constant.kind}`)
   const back = element('button', 'back', '↺')
   back.title = `Back to ${text}`
   back.hidden = true
   // The button brings the first value back, also into the parts of the control, which are made again.
   const watched: Edit = {
-    try: next => edit.try(next),
-    save: next => {
+    try: (next, sample) => edit.try(next, sample),
+    save: (next, sample) => {
       back.hidden = next === text
-      edit.save(next)
+      edit.save(next, sample)
     },
   }
   const parts = () => {
@@ -46,7 +50,7 @@ export function control(constant: Constant, text: string, edit: Edit, choices: (
   const show = () => box.replaceChildren(...parts(), back)
   back.onclick = () => {
     show()
-    watched.save(text)
+    watched.save(text, constant.kind === 'color' ? constant.value : undefined)
   }
   show()
   return box
@@ -55,15 +59,23 @@ export function control(constant: Constant, text: string, edit: Edit, choices: (
 const input = (type: string, className: string, value = '') => Object.assign(document.createElement('input'), { type, className, value, spellcheck: false })
 const between = (low: number, value: number, high: number) => Math.min(high, Math.max(low, value))
 
+// A field in the line of code is as wide as its text. The code has one width for every character.
+const fit = (field: HTMLInputElement) => (field.style.width = `${Math.max(1, [...field.value].length) + 1}ch`)
+function fits(field: HTMLInputElement) {
+  field.addEventListener('input', () => fit(field))
+  fit(field)
+}
+
 // ---- Numbers
 
 function numberParts({ name }: Constant, text: string, edit: Edit): HTMLElement[] {
   const form = written(text)
   const range = input('range', 'slider')
-  const [low, high] = [element('span', 'end'), element('span', 'end')]
   const field = input('text', 'field', text)
-  const fewer = element('button', 'step', '−')
-  const more = element('button', 'step', '+')
+  const steps = element('span', 'steps')
+  const more = element('button', 'step', '▴')
+  const fewer = element('button', 'step', '▾')
+  steps.append(more, fewer)
   field.inputMode = 'decimal'
   fewer.title = more.title = 'One step. With Shift ten steps, with Alt a tenth'
   // One step of the buttons and of the arrow keys changes the last digit of the number as it was written.
@@ -77,12 +89,13 @@ function numberParts({ name }: Constant, text: string, edit: Edit): HTMLElement[
     range.min = String(Math.round(ends.low / step))
     range.max = String(Math.round(ends.high / step))
     range.value = String(Math.round(value / step))
-    low.textContent = write(ends.low, { ...form, digits: 0 }, step).replace(/\.0+$/, '')
-    high.textContent = write(ends.high, { ...form, digits: 0 }, step).replace(/\.0+$/, '')
+    range.title = [ends.low, ends.high].map(end => write(end, { ...form, digits: 0 }, step).replace(/\.0+$/, '')).join(' to ')
   }
   const move = (next: number, by: number) => {
     value = next
-    return (field.value = write(value, form, by))
+    field.value = write(value, form, by)
+    fit(field)
+    return field.value
   }
   const nudge = (event: { shiftKey: boolean; altKey: boolean }, direction: number) => {
     const by = digit * (event.shiftKey ? 10 : event.altKey && !form.whole ? 0.1 : 1)
@@ -110,8 +123,9 @@ function numberParts({ name }: Constant, text: string, edit: Edit): HTMLElement[
     if (Number.isFinite(valueOf(typed))) value = valueOf(typed)
     place()
   }
+  fits(field)
   place()
-  return [low, range, high, fewer, field, more]
+  return [field, steps, range]
 }
 
 // ---- Colors
@@ -177,9 +191,9 @@ function colorParts(constant: Constant, text: string, edit: Edit, choices: (name
     color = { ...color, ...part }
     if (!keepsName) name = ''
     place()
-    edit.try(current())
+    edit.try(current(), hexOf(mixed(color)))
   }
-  const save = () => edit.save(current())
+  const save = () => edit.save(current(), hexOf(mixed(color)))
   drags(square, (x, y) => move({ saturation: x, value: 1 - y }), save)
   drags(hue, x => move({ hue: Math.min(359.9, 360 * x) }), save)
   drags(opacity, x => move({ opacity: Math.round(100 * x) / 100 }, true), save)
@@ -303,7 +317,7 @@ function dateParts({ value }: Constant, text: string, edit: Edit): HTMLElement[]
 // ---- Choices and texts
 
 // What `sample` shows: the colors of a colormap, the dashes and gaps of a line, or a character such as ★.
-function sampleOf({ sample }: Choice): HTMLElement {
+export function sampleOf(sample: string): HTMLElement {
   const shown = element('span', 'sample')
   if (sample.startsWith('#')) {
     shown.classList.add('gradient')
@@ -320,27 +334,28 @@ function choiceParts({ name }: Constant, text: string, edit: Edit, choices: (nam
   const list = element('div', 'choices')
   filter.placeholder = 'Filter'
   filter.hidden = true
-  let kept = text
+  let kept: Choice = { text, sample: '' }
   choices(name).then(all => {
     filter.hidden = all.length <= 20
     // A line without dashes is a sample too, and a list of places, such as `:left`, has none.
     const sampled = all.some(choice => choice.sample)
     list.classList.toggle('sampled', sampled)
+    kept = all.find(choice => choice.text === text) ?? kept
     const buttons = all.map(choice => {
       const button = element('button', 'choice')
-      button.append(...(sampled ? [sampleOf(choice)] : []), choice.text.replace(/^:/, ''))
-      button.classList.toggle('chosen', choice.text === kept)
+      button.append(...(sampled ? [sampleOf(choice.sample)] : []), choice.text.replace(/^:/, ''))
+      button.classList.toggle('chosen', choice === kept)
       // The plot shows the value under the pointer. A finger has no such place.
-      button.onpointerenter = event => event.pointerType === 'mouse' && edit.try(choice.text)
+      button.onpointerenter = event => event.pointerType === 'mouse' && edit.try(choice.text, choice.sample)
       button.onclick = () => {
-        kept = choice.text
+        kept = choice
         for (const other of buttons) other.classList.toggle('chosen', other === button)
-        edit.save(kept)
+        edit.save(kept.text, kept.sample)
       }
       return button
     })
     list.append(...buttons)
-    list.onpointerleave = event => event.pointerType === 'mouse' && edit.try(kept)
+    list.onpointerleave = event => event.pointerType === 'mouse' && edit.try(kept.text, kept.sample)
     filter.oninput = () => all.forEach((choice, i) => (buttons[i].hidden = !fuzzy(filter.value, choice.text)))
     // `block: 'nearest'` would scroll the code too.
     const chosen = buttons.find(button => button.classList.contains('chosen'))
@@ -353,5 +368,6 @@ function textParts({ value }: Constant, edit: Edit): HTMLElement[] {
   const field = input('text', 'field text', value)
   field.oninput = () => edit.try(writeText(field.value))
   field.onchange = () => edit.save(writeText(field.value))
-  return [field]
+  fits(field)
+  return [element('span', 'string', '"'), field, element('span', 'string', '"')]
 }
