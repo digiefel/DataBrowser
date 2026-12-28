@@ -1,5 +1,5 @@
 using DataBrowserAPI: AbstractGroup, AbstractView, Run, Start, Stop, ViewInput, label
-using DataBrowserCore.Workspace: start_run!, stop_run!, write_mode!
+using DataBrowserCore: start_run!, stop_run!, write_mode!
 
 """
     AbstractPlotView
@@ -103,7 +103,7 @@ DataBrowserAPI.label(::GraficoView)::String = "Plot"
 # TODO: splitting a window and undoing a close also go through this saved form, so a plot that a
 # script made and the plot editor never changed is lost there, and after a reopen without the
 # script (docs/plans/saving-windows.md).
-Workspace.stored(::Graphic) = nothing
+DataBrowserCore.stored(::Graphic) = nothing
 
 # The plot of a `GraficoView` that has none yet: it maps nothing and has no lines, and draws the
 # items of its view once the user maps their paths in the plot editor, such as `:data.V`.
@@ -189,23 +189,23 @@ TODO: a plot made by `@plot` can hold functions, such as one in its mapping. An 
 output(workspace, MakieView(; items="item/<item id>")).figure
 ```
 """
-DataBrowserAPI.output(workspace::Workspace.Workspace, view::MakieView) =
-    shown(workspace, view, fitting(workspace, Workspace.items(workspace, view.items), view.plot), String[])
-function DataBrowserAPI.output(workspace::Workspace.Workspace, view::GraficoView)
+DataBrowserAPI.output(workspace::Workspace, view::MakieView) =
+    shown(workspace, view, fitting(workspace, DataBrowserCore.items(workspace, view.items), view.plot), String[])
+function DataBrowserAPI.output(workspace::Workspace, view::GraficoView)
     plot = isempty(view.file) ? something(view.plot, EMPTY_PLOT) : read_plot_file(workspace, view.file)
-    ids = reads_items(plot) ? Workspace.items(workspace, view.items) : String[]
+    ids = reads_items(plot) ? DataBrowserCore.items(workspace, view.items) : String[]
     return shown(workspace, view, fitting(workspace, ids, plot), isempty(view.file) ? String[] : [view.file])
 end
 
 # Julia can't copy a figure.
-Workspace.shares_output(::AbstractPlotView) = false
+DataBrowserCore.shares_output(::AbstractPlotView) = false
 
 # The file of the plot alone stands for its code: an edit in the plot editor defines methods, and a walk of all the code that Grafico runs would delay each one.
-Workspace.made_from(workspace::Workspace.Workspace, view::GraficoView) = Workspace.file_versions(workspace, view)
+DataBrowserCore.made_from(workspace::Workspace, view::GraficoView) = DataBrowserCore.file_versions(workspace, view)
 
 # The project can also give another plot under the same label, or one more plot for the same items.
-function Workspace.made_from(workspace::Workspace.Workspace, view::MakieView)
-    (; plot, labels) = fitting(workspace, Workspace.items(workspace, view.items), view.plot)
+function DataBrowserCore.made_from(workspace::Workspace, view::MakieView)
+    (; plot, labels) = fitting(workspace, DataBrowserCore.items(workspace, view.items), view.plot)
     plot === nothing && return labels
     (; hash, objects) = code_revision(Any[plot.setup, plot.draw])
     return hash, objects, labels
@@ -213,26 +213,18 @@ end
 
 # The code of the plot: the functions that draw it, or for a plot made by `@plot`, its file or the
 # plot printed as code. No plot draws a selection without items, or items whose types are not known yet.
-function DataBrowserAPI.code(workspace::Workspace.Workspace, view::MakieView)
-    (; plot) = fitting(workspace, Workspace.items(workspace, view.items), view.plot)
+function DataBrowserAPI.code(workspace::Workspace, view::MakieView)
+    (; plot) = fitting(workspace, DataBrowserCore.items(workspace, view.items), view.plot)
     return plot === nothing ? Method[] : [collect(methods(plot.setup)); collect(methods(plot.draw))]
 end
-# The same calls as in `Figure(plot, workspace, ids)`. No plot draws items that are still computing.
-function DataBrowserAPI.calls(workspace::Workspace.Workspace, view::MakieView)
-    (; plot, drawn, waiting) = fitting(workspace, Workspace.items(workspace, view.items), view.plot)
-    (plot === nothing || isempty(drawn) || !isempty(waiting)) && return []
-    data = DataBrowserAPI.data.(workspace[drawn])
-    metadata = [DataBrowserAPI.metadata(workspace, x) for x in drawn]
-    return [(plot.setup, data, metadata), (plot.draw, data, metadata, plot.setup(data, metadata))]
-end
-DataBrowserAPI.code(::Workspace.Workspace, view::GraficoView) =
+DataBrowserAPI.code(::Workspace, view::GraficoView) =
     isempty(view.file) ? [(; text=repr(something(view.plot, EMPTY_PLOT)))] : [(; view.file)]
 
 # What `view` shows for `found`, the answer of `fitting`, and the files of its plot. A plot made
 # by `@plot` that reads nothing yet draws even without items, so that the user can start it in the
 # plot editor.
 function shown(workspace, view, found, files::Vector{String})
-    isempty(found.waiting) || Workspace.processed(workspace, found.waiting)
+    isempty(found.waiting) || DataBrowserCore.processed(workspace, found.waiting)
     ready = isempty(found.waiting) && found.plot !== nothing && (!isempty(found.drawn) || draws_without_items(found.chosen))
     made = ready ? Makie.Figure(found.plot, workspace, found.drawn) : nothing
     made === nothing || lay_out!(made, view)
@@ -271,7 +263,7 @@ function missing_figure(workspace, found)::String
     if isempty(found.drawn)
         x = first(found.failed)
         count = length(found.failed)
-        return "$(count == 1 ? "The item" : "All $count items") failed. $(Workspace.label(workspace, x)): $(item_error(workspace, x))"
+        return "$(count == 1 ? "The item" : "All $count items") failed. $(DataBrowserCore.label(workspace, x)): $(item_error(workspace, x))"
     end
     isempty(found.labels) || return "These items have no plot '$(found.chosen)'. Their plots: $(join(found.labels, ", "))"
     kinds = join(sort!(unique!(["`$(DataBrowserAPI.kind(T))`" for T in found.types])), ", ")
@@ -282,7 +274,7 @@ end
 # Why the item `x` failed, in one line. The first line of its error says which call failed, such as
 # `Failed to process a.csv`, the second one why, and the others are the stack trace.
 function item_error(workspace, x)::String
-    lines = split(read(workspace, Workspace.item_address(x) * "/data").message, '\n')
+    lines = split(read(workspace, DataBrowserCore.item_address(x) * "/data").message, '\n')
     return lines[min(2, end)]
 end
 
@@ -297,10 +289,11 @@ draws_without_items(::AbstractString) = false
 
 The plot that the code of `file` makes, as the state `file` of a [`GraficoView`](@ref) names it: a
 path from the folder of `databrowser.toml`, such as `plots/grafico1.jl`. The code runs as
-`Grafico.evaluate_code` runs it, so it can call the functions of the project.
+`Grafico.evaluate_code` runs it, so it can call the functions of the project. While the user tries a value in
+the code, the plot has that value and the file does not.
 """
 function read_plot_file(workspace, file::AbstractString)::Graphic
-    code = read(workspace, "file/$file").text
+    code = DataBrowserCore.tried_text(workspace, "file/$file")
     kept = @lock PLOT_FILES_LOCK get(get(PLOT_FILES, workspace, Dict()), file, nothing)
     kept !== nothing && first(kept) == code && return last(kept)
     plot = plot_of_code(code, file)
@@ -311,7 +304,7 @@ end
 # For each workspace, the code of each file of a plot that `read_plot_file` read, and the plot that
 # the code made, so that the code runs again only when it changes. A workspace that no one uses any
 # more leaves the dictionary with its plots.
-const PLOT_FILES = WeakKeyDict{Workspace.Workspace,Dict{String,Pair{String,Graphic}}}()
+const PLOT_FILES = WeakKeyDict{Workspace,Dict{String,Pair{String,Graphic}}}()
 const PLOT_FILES_LOCK = ReentrantLock()
 
 # The plot that `code`, the text of the file `file`, makes.
@@ -352,7 +345,7 @@ end
 # A path for the code of a new plot of the view `view`, such as `plots/grafico1.jl`, which no file has yet.
 function unused_plot_file(workspace, view::AbstractString)::String
     file, n = "plots/$view.jl", 1
-    while ispath(joinpath(DataBrowserAPI.project_folder(Workspace.project(workspace)), file))
+    while ispath(joinpath(DataBrowserAPI.project_folder(DataBrowserCore.project(workspace)), file))
         n += 1
         file = "plots/$view-$n.jl"
     end
@@ -391,15 +384,15 @@ TODO: a selection of groups alone is computed even when no plot draws groups.
 function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union{AbstractString,Graphic})
     drawn, failed, waiting, types = String[], String[], String[], Set{Type}()
     for x in ids
-        readiness = Workspace.readiness(workspace, x)
-        if readiness == Workspace.CURRENT
+        readiness = DataBrowserCore.readiness(workspace, x)
+        if readiness == DataBrowserCore.CURRENT
             push!(drawn, x)
-            push!(types, Workspace.valuetype(workspace, x))
+            push!(types, DataBrowserCore.valuetype(workspace, x))
         else
-            push!(readiness == Workspace.FAILED ? failed : waiting, x)
+            push!(readiness == DataBrowserCore.FAILED ? failed : waiting, x)
         end
     end
-    return (; ids, chosen, drawn, types, failed, waiting, chosen_plot(Workspace.project(workspace), chosen, types, waiting)...)
+    return (; ids, chosen, drawn, types, failed, waiting, chosen_plot(DataBrowserCore.project(workspace), chosen, types, waiting)...)
 end
 
 # The plot that draws items of the types `types`, and the labels of the plots that fit them. A plot

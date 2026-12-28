@@ -6,7 +6,7 @@
 #
 # `host.jl` includes this file, and reads from it `project`, `source` and `change!`.
 using DataBrowserAPI: DataBrowserAPI, AbstractDataSource, AbstractDataSourceItem, SourceChanges
-using DataBrowserCore.Workspace: is_cancellation_requested
+using DataBrowserCore: is_cancellation_requested
 using DataFrames: DataFrame
 using Dates, Random
 import WgpuMakie.Makie

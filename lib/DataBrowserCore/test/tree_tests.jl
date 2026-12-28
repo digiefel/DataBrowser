@@ -2,7 +2,7 @@
 
 using Test
 import DataBrowserAPI as API
-import DataBrowserCore.Workspace as W
+import DataBrowserCore as DBCore
 
 struct TreeProject <: API.AbstractProject
     source::API.AbstractDataSource
@@ -37,9 +37,9 @@ API.groupby(::TreeProject, ::Type{<:API.AbstractGroup}) = true
 # The lines of the tree view `tree` once the workspace has placed its items under their groups: a
 # call of `output` asks the workspace to place them, and the workspace places them between its other work.
 function placed(workspace)
-    API.output(W.views(workspace)["tree"])
-    W.wait_workspace_idle!(workspace; timeout=20)
-    return API.output(W.views(workspace)["tree"])
+    API.output(DBCore.views(workspace)["tree"])
+    DBCore.wait_workspace_idle!(workspace; timeout=20)
+    return API.output(DBCore.views(workspace)["tree"])
 end
 
 # A source that reports the batches put in its channel, until the channel closes.
@@ -82,23 +82,23 @@ const ENVIRONMENT = Base.active_project()
 API.config(::Union{TreeProject, InboxProject}) =
     API.ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 
-export ENVIRONMENT, API, InboxProject, LiveTreeSource, TreeFile, TreeProject, TreeSource, W, placed
+export ENVIRONMENT, API, InboxProject, LiveTreeSource, TreeFile, TreeProject, TreeSource, DBCore, placed
 
 end
 
 @testitem "tree view: lines, counts and selection" setup=[TreeTests] begin
-    workspace = W.open_workspace(TreeProject(TreeSource()))
+    workspace = DBCore.open_workspace(TreeProject(TreeSource()))
     try
-        W.wait_workspace_idle!(workspace; timeout=20)
-        tree = W.visualize!(workspace, W.TreeView(; selection=API.Selection(["a"])); id="tree")
+        DBCore.wait_workspace_idle!(workspace; timeout=20)
+        tree = DBCore.visualize!(workspace, DBCore.TreeView(; selection=API.Selection(["a"])); id="tree")
         lines(; state...) = API.output(tree; state...)
 
         # Only the group of the source is in no group.
-        @test W.Tables.columntable(placed(workspace).items) == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[2],
+        @test DBCore.Tables.columntable(placed(workspace).items) == (id=["samples"], label=["samples"], depth=[0], group=[true], expanded=[false], count=[2],
             readiness=["CURRENT"], passes=[true], color=[""])
 
         # The group of the source also holds `a` and `b`, which show only under `run`.
-        W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
+        DBCore.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
         shown = lines()
         @test shown.items.id == ["samples", "c", "run", "a", "b"]
         @test shown.items.depth == [0, 1, 1, 2, 2]
@@ -107,96 +107,96 @@ end
         part = lines(; range=3:4)
         @test part.items.id == ["run", "a"] && part.total == 5
 
-        W.write!(workspace, "view/tree/state/expanded", ["samples"])
+        DBCore.write!(workspace, "view/tree/state/expanded", ["samples"])
         @test lines().items.id == ["samples", "c", "run"]
 
         # Each group sorts its members by the state `sort` of the view, a SQL ORDER BY; "" keeps the
         # order of the source.
-        W.write!(workspace, "view/tree/state/sort", "label DESC")
+        DBCore.write!(workspace, "view/tree/state/sort", "label DESC")
         @test lines().items.id == ["samples", "run", "c"]
-        W.write!(workspace, "view/tree/state/sort", "id")
+        DBCore.write!(workspace, "view/tree/state/sort", "id")
         @test lines().items.id == ["samples", "c", "run"]
         @test read(workspace, "view/tree/state/sort").text == "id"
         # A sort that DuckDB cannot run throws.
-        W.write!(workspace, "view/tree/state/sort", "nothing_like_this")
+        DBCore.write!(workspace, "view/tree/state/sort", "nothing_like_this")
         @test_throws ArgumentError lines()
-        W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
-        W.write!(workspace, "view/tree/state/sort", "")
+        DBCore.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
+        DBCore.write!(workspace, "view/tree/state/sort", "")
         @test lines().items.id == ["samples", "c", "run", "a", "b"]
 
         # The output holds what is selected, which a view that shares the selection shows too.
         @test read(workspace, "view/tree/selection").values == ["a"]
-        W.visualize!(workspace, W.MetadataTable(; selection=W.selection(tree)); id="table")
-        W.select!(tree, ["b", "c"])
+        DBCore.visualize!(workspace, DBCore.MetadataTable(; selection=DBCore.selection(tree)); id="table")
+        DBCore.select!(tree, ["b", "c"])
         @test read(workspace, "view/table/selection").values == ["b", "c"]
-        W.write!(workspace, "view/table/selection", ["c"])
-        W.wait_workspace_idle!(workspace; timeout=20)
-        @test W.members(W.selection(tree)) == ["c"]
+        DBCore.write!(workspace, "view/table/selection", ["c"])
+        DBCore.wait_workspace_idle!(workspace; timeout=20)
+        @test DBCore.members(DBCore.selection(tree)) == ["c"]
     finally
-        W.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
 @testitem "the state groupby chooses the groups that the tree shows" setup=[TreeTests] begin
-    workspace = W.open_workspace(TreeProject(TreeSource()))
+    workspace = DBCore.open_workspace(TreeProject(TreeSource()))
     try
-        W.wait_workspace_idle!(workspace; timeout=20)
-        W.visualize!(workspace, W.TreeView(; expanded=["samples", "run"]); id="tree")
+        DBCore.wait_workspace_idle!(workspace; timeout=20)
+        DBCore.visualize!(workspace, DBCore.TreeView(; expanded=["samples", "run"]); id="tree")
         lines() = placed(workspace).items
         lines()
         @test read(workspace, "grouptypes").table.kind == ["Run", "SourceGroup"]
 
         # Without `run`, its members show under `samples`, beside it.
-        W.write!(workspace, "view/tree/state/groupby", Dict("Run" => false))
+        DBCore.write!(workspace, "view/tree/state/groupby", Dict("Run" => false))
         @test lines().id == ["samples", "a", "b", "c", "run"] && lines().count[1] == 4
         # Without any group, the tree is a flat list of the items, groups included.
-        W.write!(workspace, "view/tree/state/groupby", Dict("Run" => false, "SourceGroup" => false))
+        DBCore.write!(workspace, "view/tree/state/groupby", Dict("Run" => false, "SourceGroup" => false))
         @test lines().id == ["a", "b", "c", "run", "samples"] && !any(lines().group)
         # By `run` alone, `c` and `samples` show beside it at the first level.
-        W.write!(workspace, "view/tree/state/groupby", Dict("SourceGroup" => false))
+        DBCore.write!(workspace, "view/tree/state/groupby", Dict("SourceGroup" => false))
         @test lines().id == ["c", "run", "a", "b", "samples"]
     finally
-        W.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
 @testitem "the state search finds words in the label and the kind of each item" setup=[TreeTests] begin
-    workspace = W.open_workspace(TreeProject(TreeSource()))
+    workspace = DBCore.open_workspace(TreeProject(TreeSource()))
     try
-        W.wait_workspace_idle!(workspace; timeout=20)
-        W.visualize!(workspace, W.TreeView(; groupby=Dict("Run" => false, "SourceGroup" => false)); id="tree")
+        DBCore.wait_workspace_idle!(workspace; timeout=20)
+        DBCore.visualize!(workspace, DBCore.TreeView(; groupby=Dict("Run" => false, "SourceGroup" => false)); id="tree")
         lines() = placed(workspace).items.id
         @test lines() == ["a", "b", "c", "run", "samples"]
         # An item needs one of the words, whatever their case.
-        W.write!(workspace, "view/tree/state/search", "B, RUN")
+        DBCore.write!(workspace, "view/tree/state/search", "B, RUN")
         @test lines() == ["b", "run"]
         # A word with `-` hides the items that contain it: `sample` is in the kind of `a`, `b` and `c`.
-        W.write!(workspace, "view/tree/state/search", "run, -sample")
+        DBCore.write!(workspace, "view/tree/state/search", "run, -sample")
         @test lines() == ["run"]
         # An item has to meet both the filter and the search.
-        W.write!(workspace, "view/tree/state/filter", "label <> 'run'")
+        DBCore.write!(workspace, "view/tree/state/filter", "label <> 'run'")
         @test isempty(lines())
-        W.write!(workspace, "view/tree/state/search", "")
+        DBCore.write!(workspace, "view/tree/state/search", "")
         @test lines() == ["a", "b", "c", "samples"]
     finally
-        W.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
 @testitem "a filter that is not true hides the items that meet it" setup=[TreeTests] begin
-    workspace = W.open_workspace(TreeProject(TreeSource()))
+    workspace = DBCore.open_workspace(TreeProject(TreeSource()))
     try
-        W.wait_workspace_idle!(workspace; timeout=20)
-        W.visualize!(workspace, W.TreeView(; groupby=Dict("Run" => false, "SourceGroup" => false)); id="tree")
+        DBCore.wait_workspace_idle!(workspace; timeout=20)
+        DBCore.visualize!(workspace, DBCore.TreeView(; groupby=Dict("Run" => false, "SourceGroup" => false)); id="tree")
         # A client writes `IS NOT TRUE`, so that an item without a value for the condition stays. For the others
         # it means the same as `NOT`.
-        W.write!(workspace, "view/tree/state/filter", "NOT contains(label, 'run')")
+        DBCore.write!(workspace, "view/tree/state/filter", "NOT contains(label, 'run')")
         kept = placed(workspace).items.id
         @test issubset(["a", "b", "c"], kept) && "run" ∉ kept
-        W.write!(workspace, "view/tree/state/filter", "(contains(label, 'run')) IS NOT TRUE")
+        DBCore.write!(workspace, "view/tree/state/filter", "(contains(label, 'run')) IS NOT TRUE")
         @test placed(workspace).items.id == kept
     finally
-        W.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
         rm(joinpath(dirname(Base.active_project()), "databrowser.toml"); force=true)
     end
 end
@@ -206,13 +206,13 @@ end
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             for _ in 1:2
-                workspace = W.open_workspace(TreeProject(TreeSource()))
+                workspace = DBCore.open_workspace(TreeProject(TreeSource()))
                 try
-                    W.wait_workspace_idle!(workspace; timeout=20)
-                    W.visualize!(workspace, W.TreeView(); id="tree", replace=true)
+                    DBCore.wait_workspace_idle!(workspace; timeout=20)
+                    DBCore.visualize!(workspace, DBCore.TreeView(); id="tree", replace=true)
                     @test placed(workspace).items.count == [2]
                 finally
-                    W.close_workspace!(workspace)
+                    DBCore.close_workspace!(workspace)
                 end
             end
         finally
@@ -223,51 +223,51 @@ end
 
 @testitem "the tree stays as it is when the source has reported every source item, and takes later ones alike" setup=[TreeTests] begin
     source = LiveTreeSource(Channel{API.SourceChanges}(Inf))
-    workspace = W.open_workspace(TreeProject(source))
+    workspace = DBCore.open_workspace(TreeProject(source))
     try
         # Without a sort, the members show in the order in which they came to the workspace.
-        W.visualize!(workspace, W.TreeView(; sort=""); id="tree")
-        lines() = API.output(W.views(workspace)["tree"]).items
+        DBCore.visualize!(workspace, DBCore.TreeView(; sort=""); id="tree")
+        lines() = API.output(DBCore.views(workspace)["tree"]).items
         put!(source.batches, API.SourceChanges(TreeFile.(["run", "a"])))
         put!(source.batches, API.SourceChanges(TreeFile.(["b"])))
-        W.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
+        DBCore.write!(workspace, "view/tree/state/expanded", ["samples", "run"])
         # The workspace is not idle before the source reports every source item, so the test waits
         # for each new revision of the tree, as a client does.
         revisions = Channel{Int}(Inf)
-        subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "view/tree/output")
+        subscription = DBCore.subscribe(revision -> put!(revisions, revision), workspace, "view/tree/output")
         while !(lines().id == ["samples", "run", "a", "b"] && all(==("CURRENT"), lines().readiness))
             take!(revisions)
         end
         before = lines()
         put!(source.batches, API.SourceChanges(TreeFile[]; complete=true))
-        W.wait_workspace_idle!(workspace; timeout=20)
+        DBCore.wait_workspace_idle!(workspace; timeout=20)
         @test lines() == before
         # The source takes the batch in its own task, so an idle workspace may not have it yet.
         put!(source.batches, API.SourceChanges(TreeFile.(["c"])))
         while !("c" in lines().id)
             take!(revisions)
         end
-        W.wait_workspace_idle!(workspace; timeout=20)
+        DBCore.wait_workspace_idle!(workspace; timeout=20)
         close(subscription)
         @test lines().id == ["samples", "run", "a", "b", "c"]
         @test lines().expanded == [true, true, false, false, false]
     finally
         close(source.batches)
-        W.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
 @testitem "the inbox, the failed reads and the place of an item" setup=[TreeTests] begin
     project = InboxProject(Base.Event())
-    workspace = W.open_workspace(project)
+    workspace = DBCore.open_workspace(project)
     try
-        W.visualize!(workspace, W.TreeView(; expanded=["samples"]); id="tree")
-        tree() = API.output(W.views(workspace)["tree"]).items
+        DBCore.visualize!(workspace, DBCore.TreeView(; expanded=["samples"]); id="tree")
+        tree() = API.output(DBCore.views(workspace)["tree"]).items
         # The files wait in the inbox until their reads give items, and the failed read leaves it.
         # The other reads wait for `project.opened`, so the workspace is not idle: the test waits for
         # each new revision of the failed reads, as a client does.
         revisions = Channel{Int}(Inf)
-        subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "failed")
+        subscription = DBCore.subscribe(revision -> put!(revisions, revision), workspace, "failed")
         while read(workspace, "failed").table.id != ["bad"]
             take!(revisions)
         end
@@ -276,24 +276,24 @@ end
         @test inbox.total == 3 && Set(inbox.table.id) == Set(["a", "b", "c"])
         @test tree().id == ["samples"]
         notify(project.opened)
-        W.wait_workspace_idle!(workspace; timeout=20)
+        DBCore.wait_workspace_idle!(workspace; timeout=20)
         @test read(workspace, "inbox").total == 0
         @test tree().id == ["samples", "a", "b", "c"]
 
         # The failed read shows in its place, or alone.
-        W.write!(workspace, "view/tree/state/failed", "show")
+        DBCore.write!(workspace, "view/tree/state/failed", "show")
         @test tree().id == ["samples", "a", "b", "bad", "c"] && tree().count[1] == 4
-        W.write!(workspace, "view/tree/state/failed", "only")
+        DBCore.write!(workspace, "view/tree/state/failed", "only")
         @test tree().id == ["bad"] && tree().readiness == ["FAILED"]
-        W.write!(workspace, "view/tree/state/failed", "hide")
+        DBCore.write!(workspace, "view/tree/state/failed", "hide")
 
         # An item keeps its line when its `process` runs.
         before = tree()
         workspace[["b"]]
-        W.wait_workspace_idle!(workspace; timeout=20)
+        DBCore.wait_workspace_idle!(workspace; timeout=20)
         @test tree().readiness[3] == "CURRENT"
         @test tree().id == before.id
     finally
-        W.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end

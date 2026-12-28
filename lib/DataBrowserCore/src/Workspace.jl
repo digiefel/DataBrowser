@@ -1,11 +1,9 @@
-module Workspace
-
 using Printf
 using Dates: now
 import Dates
 using SHA: sha1
 import Revise
-import CodeTracking, JuliaInterpreter
+import CodeTracking
 using Base: JuliaSyntax
 import JuliaSyntaxHighlighting
 import InteractiveUtils
@@ -21,8 +19,7 @@ using CancellationTokens:
     is_cancellation_requested
 
 using Base.ScopedValues: ScopedValue, with
-using ..CodeRevisions: CodeRevision, Tuned, code_age, code_revision, tune!
-import ..CodeRevisions
+using .CodeRevisions: CodeRevision, Tuned, changeable, code_age, code_revision, content, tune!
 using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy, sql_text
@@ -30,8 +27,6 @@ import DataBrowserCache
 import DataBrowserCache: query, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow, ValueRow, SavedRow, SavedMetadata, rebuilt, ValueEdit, read_values, saved_values, metadata_types
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
-import ..DataBrowserCore
-using ..DataBrowserCore: Computation, MemberValues, pick
 using DataBrowserAPI: ComputationExecution
 import DataBrowserAPI: last_execution, cache_info
 using DataBrowserAPI: AbstractStore
@@ -70,7 +65,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, SelectionOutput, kind, client_states, output, code, receive, Run, Start, Stop,
+import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, SelectionOutput, kind, client_states, output, code, receive,
     escape_word, unescape_word
 
 
@@ -428,6 +423,15 @@ mutable struct Subscription
     const event::Wake
 end
 
+# A script and its last run: the file, the text that ran, or `nothing` before the first run, the values of its variables, and the error that ended it.
+struct Script
+    path::String
+    text::Union{Nothing,String}
+    values::Dict{String,Any}
+    failure::Union{Nothing,@NamedTuple{message::String, line::Int}}
+end
+Script(path) = Script(path, nothing, Dict{String,Any}(), nothing)
+
 # The last run of a view: the view as it was then, with the items that its inputs held; a number for these items, their data and
 # the states; and the outputs of the view, by the values of the states that each was read with.
 struct LastRun
@@ -436,7 +440,7 @@ struct LastRun
     outputs::Dict{Vector{Any},Any}
 end
 
-# What the workspace keeps of the runs of a view in the mode `single`, under the lock of the views; see `Runs.jl`.
+# What the workspace keeps of the runs of a view in the mode `single`, and of a code view in both modes, under the lock of the views; see `Runs.jl`.
 mutable struct ViewRuns
     ## `nothing` until the first run has its items.
     last::Union{Nothing,LastRun}
@@ -449,9 +453,26 @@ mutable struct ViewRuns
     ## view is up to date again when its items and states are those of the last run again.
     behind::Bool
     needs_run::Bool
+    ## The script that a code view shows (see `Scripts.jl`), and a lock for one run of the code view at a time.
+    script::Union{Nothing,Script}
+    const run_lock::ReentrantLock
 end
-# A view without a run is behind, as after the workspace opened again.
-ViewRuns() = ViewRuns(nothing, 0, false, 0, true, false)
+ViewRuns() = ViewRuns(nothing, 0, false, 0, false, false, nothing, ReentrantLock())
+
+# The values that one code view wants (see `Variables.jl`): the code that it shows, and for each of its functions the signatures of its methods and the runs that can give them.
+const WantedFunction = @NamedTuple{signatures::Vector{Any}, runs::Vector{Any}}
+struct WantedValues
+    code::String
+    functions::Dict{String,WantedFunction}
+end
+# The runs whose variables the code views show, under the lock of the views (see `Variables.jl`).
+struct WatchedRuns
+    ## What each code view wants, by its id, the runs among these, and the last recording of each run.
+    wanted::Dict{String,WantedValues}
+    runs::Set{Any}
+    recordings::Dict{Any,Any}
+end
+WatchedRuns() = WatchedRuns(Dict(), Set(), Dict())
 
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
@@ -505,12 +526,16 @@ mutable struct Views
     const code_files::Dict{String,Vector{String}}
     ## Under `lock`: for each view that ran, the revision of its output and the code that made it; see `check_outputs!`.
     const made::Dict{String,Tuple{Int,Any}}
+    ## Under `lock`: for the address of each file with a value that the user tries, the text of the file, the text with
+    ## that value, and the time of the last try; see `tried_text`.
+    const trials::Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}
     ## Under `lock`: the names of the modules that the user switched off (see `Modules.jl`).
     const modules_off::Set{String}
-    ## Under `lock`: what the views in the mode `single` keep of their runs; see `Runs.jl`.
+    ## Under `lock`: what the workspace keeps of the runs of the views in the mode `single` and of the code views; see `Runs.jl`.
     const runs::Dict{String,ViewRuns}
     ## Under `lock`: what the host part of a view keeps for all windows of the view together, while one is open, such as the figure of a plot.
     const hosts::Dict{String,Any}
+    const watched::WatchedRuns
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int
@@ -873,7 +898,7 @@ Base.propertynames(::Workspace, private::Bool=false) = private ?
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
 public project, saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
-    label, processed, current_view, shows!, revision, made_from, file_versions, shares_output, change_shown!, start_run!, RunStopped, stored, function_name, id, item_address, add_module!, add_renderers!
+    label, processed, current_view, shows!, revision, made_from, file_versions, shares_output, change_shown!, start_run!, RunStopped, stored, function_name, id, add_module!, add_renderers!
 
 """
     project(workspace) -> AbstractProject
@@ -1079,7 +1104,6 @@ include("Workspace/Evaluate.jl")
 include("Workspace/Catalog.jl")
 include("Workspace/Operations.jl")
 include("Workspace/Status.jl")
-include("Workspace/Calls.jl")
 include("Workspace/Values.jl")
 include("Workspace/Views.jl")
 include("Workspace/DataViews.jl")
@@ -1091,9 +1115,10 @@ include("Workspace/Parts.jl")
 include("Workspace/Code.jl")
 include("Workspace/Messages.jl")
 include("Workspace/Runs.jl")
+include("Workspace/Recorders.jl")
+include("Workspace/Variables.jl")
+include("Workspace/Scripts.jl")
 include("Workspace/Previews.jl")
 include("Workspace/Constants.jl")
 include("Workspace/Modules.jl")
 include("Workspace/Commands.jl")
-
-end

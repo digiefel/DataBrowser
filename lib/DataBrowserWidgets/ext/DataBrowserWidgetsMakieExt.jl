@@ -1,7 +1,7 @@
 # The widgets for the code of plots: Makie's colors, and the symbols that have a meaning in Makie, such as `:dash` and `:viridis`.
 module DataBrowserWidgetsMakieExt
 
-using DataBrowserCore: Workspace
+import DataBrowserCore
 
 """
     Colors
@@ -23,7 +23,7 @@ struct ColorView <: AbstractView
     color::String
 end
 DataBrowserCore.as_code(view::ColorView) = view.text
-DataBrowserAPI.output(::Workspace.Workspace, ::ColorView) = listed(:color)
+DataBrowserAPI.output(::Workspace, ::ColorView) = listed(:color)
 sample(view::ColorView) = view.color[1:7]
 
 choices(::Val{:color}) = COLORS()
@@ -82,7 +82,7 @@ const MARKERS = [:circle => "●", :rect => "■", :diamond => "◆", :utriangle
 end
 
 function __init__()
-    foreach(mod -> Workspace.add_module!(string(nameof(mod)), mod), (Colors, PlotSymbols))
+    foreach(mod -> DataBrowserCore.add_module!(string(nameof(mod)), mod), (Colors, PlotSymbols))
     return nothing
 end
 

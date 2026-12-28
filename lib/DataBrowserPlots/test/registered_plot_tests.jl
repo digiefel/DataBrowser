@@ -67,7 +67,7 @@ end
     workspace = open_workspace(project)
     try
         ## The ids of the traces exist once the source has reported them.
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        DataBrowserCore.wait_workspace_idle!(workspace)
         ## `output` gives what a view shows: the Makie figure of the plot of its items.
         found = output(workspace, MakieView(; items=["item/b", "item/a"]))
         @test found.labels == ["Traces"]
@@ -97,7 +97,7 @@ end
     workspace = open_workspace(PlotTestProject(PlotTestSource([PlotTestTrace("a", "D1", [1.0, 2.0])])))
     code(view) = [text for text in read(workspace, "view/$view/code").table.text]
     try
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        DataBrowserCore.wait_workspace_idle!(workspace)
         ## The two functions of the plot are in one statement, which shows once. Without items, no plot is chosen.
         visualize!(workspace, MakieView(; items=["item/a"]); id="makie")
         @test startswith(only(code("makie")), "DataBrowserPlots.item_plots(") && occursin("foreach(d -> lines!(axis, d.y), data)", only(code("makie")))
@@ -122,7 +122,7 @@ end
     project = PlotTestProject(PlotTestSource([PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "broken", [3.0])]))
     workspace = open_workspace(project)
     try
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        DataBrowserCore.wait_workspace_idle!(workspace)
         message(; view...) = output(workspace, MakieView(; view...)).message
         @test message(; items=["item/a"]) == ""
         @test message(; items=["item/a"], plot="Trace") == "These items have no plot 'Trace'. Their plots: Traces"
@@ -207,7 +207,7 @@ end
 
 @testitem "a plot window drops the old message and says that it loads as soon as another item is selected" setup=[RegisteredPlotTests, PlotWindows] begin
     using WgpuMakie
-    using DataBrowserCore.Workspace: Selection, visualize!, wait_workspace_idle!
+    using DataBrowserCore: Selection, visualize!, wait_workspace_idle!
     traces = [PlotTestTrace(name, device, [1.0, 2.0]) for (name, device) in ("a" => "D1", "b" => "D2", "broken" => "broken", "slow" => "slow")]
     workspace = open_workspace(PlotTestProject(PlotTestSource(traces)))
     show!(name) = workspace["shown"] = Selection([name])
@@ -234,7 +234,7 @@ end
 
 @testitem "a plot that is stopped keeps its figure until it runs, and when the user stops the run" setup=[RegisteredPlotTests, PlotWindows] begin
     using WgpuMakie
-    using DataBrowserCore.Workspace: Selection, Run, Stop, send, visualize!
+    using DataBrowserCore: Selection, Run, Stop, send, visualize!
     reset(GATE)
     traces = [PlotTestTrace(name, device, [1.0, 2.0]) for (name, device) in ("a" => "D1", "b" => "D2", "slow" => "slow")]
     workspace = open_workspace(PlotTestProject(PlotTestSource(traces)))
@@ -269,6 +269,55 @@ end
         @test waits(() -> !in(figure(window), (kept, nothing)) && run_is("current"))
     finally
         notify(GATE)
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "a code view gives the values of the variables from the run that draws the plot" setup=[RegisteredPlotTests, PlotWindows] begin
+    using WgpuMakie
+    using DataBrowserCore: CodeView, Selection, Run, Stop, send, visualize!
+    import DataBrowserAPI
+    path = joinpath(mktempdir(), "drawing.jl")
+    write(path, """
+        const RUNS = Threads.Atomic{Int}(0)
+        function drawn(data, metadata, figure)
+            Threads.atomic_add!(RUNS, 1)
+            peak = maximum(first(data).y)
+            return lines(figure[1, 1], first(data).y)
+        end""")
+    include(path)
+    struct DrawnProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.sources(::DrawnProject) = [PlotTestSource([PlotTestTrace(name, "D1", y) for (name, y) in ("a" => [1.0, 2.0], "b" => [1.0, 5.0])])]
+    DataBrowserAPI.config(::DrawnProject) = DataBrowserAPI.ProjectConfig(save=false)
+    DataBrowserAPI.read(::DrawnProject, ::PlotTestSource, file::DataBrowserAPI.AbstractDataSourceItem) = file.trace
+    DataBrowserPlots.item_plots(::DrawnProject, ::Type{PlotTestTrace}) = [ItemPlot("Peak", (data, metadata) -> Figure(), drawn)]
+    workspace = open_workspace(DrawnProject())
+    waits(f) = timedwait(f, 60; pollint=0.01) === :ok
+    try
+        wait_workspace_idle!(workspace)
+        workspace["shown"] = Selection(["a"])
+        plot = visualize!(workspace, MakieView(; items="item/shown"); id="plot")
+        window = open_window(workspace)
+        @test waits(() -> figure(window) !== nothing)
+        code = visualize!(workspace, CodeView(; code="view/plot/code"); id="code")
+        values() = output(code).variables[2]
+        runs = RUNS[]
+
+        ## The first value takes one more run, which also draws the plot again.
+        @test values()["peak"] == 2.0 && RUNS[] == runs + 1
+        ## After that, each run of the plot gives its values.
+        workspace["shown"] = Selection(["b"])
+        @test waits(() -> values()["peak"] == 5.0) && RUNS[] == runs + 2
+
+        ## A plot that is stopped gives the values of its last run, and `Run` to the code view runs the plot.
+        send(plot, Stop())
+        workspace["shown"] = Selection(["a"])
+        @test waits(() -> read(workspace, "view/plot/run").state == "behind")
+        @test values()["peak"] == 5.0 && RUNS[] == runs + 2
+        wait(send(code, Run()))
+        @test waits(() -> values()["peak"] == 2.0) && RUNS[] == runs + 3
+        @test read(workspace, "view/plot/run").state == "current"
+    finally
         close_workspace!(workspace)
     end
 end

@@ -68,8 +68,8 @@ function precompile_engine()::Nothing
                 workspace = open_workspace(project)
                 wait_workspace_idle!(workspace)
                 workspace_status(workspace)
-                ids = sort!(Workspace.items(workspace))
-                Workspace.materialize_items(workspace, ids)
+                ids = sort!(items(workspace))
+                materialize_items(workspace, ids)
                 tree = visualize!(workspace, TreeView(); id="tree", replace=true)
                 visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata", replace=true)
                 select!(tree, ids[1:2])
@@ -89,11 +89,11 @@ function precompile_engine()::Nothing
                 read(workspace, "failed"; range=1:0)
                 wait_workspace_idle!(workspace)
                 ## A read after a change of one item moves this item in the order of the tree.
-                changed = Workspace.idkey(Workspace.published(workspace), ids[1])
-                Workspace.post!(() -> (push!(workspace.changed, changed); nothing), workspace)
+                changed = idkey(published(workspace), ids[1])
+                post!(() -> (push!(workspace.changed, changed); nothing), workspace)
                 wait_workspace_idle!(workspace)
                 read(workspace, "view/tree/output"; range=1:100)
-                workspace[sort!(Workspace.items(workspace))]
+                workspace[sort!(items(workspace))]
                 close_workspace!(workspace)
             end
         finally

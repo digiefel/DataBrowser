@@ -109,6 +109,7 @@ function write_file(workspace::Workspace, address::AbstractString, value::Abstra
     temporary = tempname(dirname(path))
     Base.write(temporary, value)
     mv(temporary, path; force=true)
+    end_trials!(workspace, address)
     return nothing
 end
 
@@ -121,7 +122,8 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
     folder === nothing && return nothing
     views = workspace.views
     monitor = @lock views.lock begin
-        (haskey(views.monitors, folder) || !isdir(folder)) && return nothing
+        ## `unfollow_files` takes this lock after the workspace closed, so it finds each monitor made before.
+        ((@atomic views.closed) || haskey(views.monitors, folder) || !isdir(folder)) && return nothing
         views.monitors[folder] = FileWatching.FolderMonitor(folder)
     end
     errormonitor(Threads.@spawn try
@@ -142,6 +144,7 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
             end
             notify(views.event)
             is_code && check_outputs!(workspace)
+            module_saved!(workspace, joinpath(folder, name))
         end
     catch error
         ## `close` ends the wait with an `EOFError`.
@@ -150,5 +153,5 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
     return nothing
 end
 
-# Stop following the files, as the workspace closes.
-unfollow_files(views::Views) = foreach(close, @lock(views.lock, collect(values(views.monitors))))
+# Stop following the files, as the workspace closes or stops for a rebuild.
+unfollow_files(views::Views)::Nothing = @lock views.lock (foreach(close, values(views.monitors)); empty!(views.monitors); nothing)

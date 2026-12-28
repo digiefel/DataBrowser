@@ -13,7 +13,7 @@ file store tracking the files referenced by a value without forcing one universa
 Memory-mapped arrays and tables are candidates too, though no benchmark yet shows they speed up a
 workspace.
 
-Today, a `DataBrowserRecipes` project keeps all results in one `DuckDBStore`. It is meant to choose
+Today, a `DataBrowserRecipes` project keeps everything that `process` gives in one `DuckDBStore`. It is meant to choose
 an appropriate store per value automatically, and that selection rule remains open.
 
 ## Queries over the data of values

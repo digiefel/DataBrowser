@@ -79,7 +79,7 @@ struct ChoiceView <: AbstractView
     list::String
 end
 DataBrowserCore.as_code(view::ChoiceView) = view.text
-DataBrowserAPI.output(::Workspace.Workspace, view::ChoiceView) = listed(Symbol(view.list))
+DataBrowserAPI.output(::Workspace, view::ChoiceView) = listed(Symbol(view.list))
 listed(list::Symbol) = [(; text=repr(symbol), sample) for (symbol, sample) in choices(Val(list))]
 
 """

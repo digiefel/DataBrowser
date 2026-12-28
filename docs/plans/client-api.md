@@ -20,7 +20,7 @@ table `states` holds the state of its latest version instead (`computed`, `error
 **The workspace.**
 
 ```julia
-workspace.project, workspace.source    # documented, as passed to `open_workspace`
+workspace.project                      # documented, as passed to `open_workspace`
 status(workspace)                      # documented fields: counts, errors, scan, cache, tags;
                                        # today `workspace_status(workspace)`
 isopen(workspace)                      # today the field `workspace.closed`
@@ -28,7 +28,6 @@ close(workspace)                       # today `close_workspace!(workspace)`
 wait_workspace_idle!(workspace)        # throws on timeout
 generation(workspace)                  # public, with a docstring; today internal
 ```
-
 
 **The selection.** `select!(tree, ids)` retains ids of items that do not exist yet, so a
 selection set before a scan finishes keeps items that arrive later. Today it throws for missing ids.
@@ -47,10 +46,10 @@ With these changes, a script can tag the items of one device and read back its u
 ```julia
 workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
-d2 = filter((id, m) -> get(m, :device, nothing) == "D2", workspace)
+d2 = query(workspace, "SELECT id FROM items WHERE device = 'D2'").id
 tag!(workspace, Tag("check"))
-tag!(workspace, d2.id, "check")
-@assert sort(items(workspace, Tag("check"))) == sort(d2.id)
+tag!(workspace, d2, "check")
+@assert sort(items(workspace, Tag("check"))) == sort(d2)
 ```
 
 ## What clients still need
@@ -61,16 +60,13 @@ A client follows the values of views with `subscribe`, and reads the part that i
 - **Priority for what is on screen.** A client declares which items it shows, and DBCore runs
   their work ahead of background work, as proposed in [runtime and clients](runtime-and-clients.md).
   Today only `workspace[ids]` and `evaluate` give work a higher priority.
-- **Conditions and orders as data**, for clients in other languages that cannot send a Julia
-  function.
 - **Status details**: counts of queued jobs and pending cache writes, plus memory usage.
 
 ## Open questions
 
-- **Cross-protocol conditions and orders.** Today every filter takes a Julia function, while
-  the state `sort` of a tree view already expresses an order as data. Because DBCore stores only data, metadata
-  conditions (comparisons and boolean combinations) could cross the protocol as small expression
-  trees evaluated by DBCore on changed items, while arbitrary Julia functions passed to `select` run either in the client or in the Julia host.
+- **Conditions that are no SQL.** The states `filter` and `sort` of a view hold SQL text, which any
+  client can write. How a client gives a condition that SQL cannot express, such as a Julia function of
+  the metadata, and whether it runs in the client or in the Julia host, remains open.
 - **Uncached reads without waiting on the bookkeeper.** How does a client read a computation's
   result when its store lacks that value? Today `computed!` asks the bookkeeper via `onbookkeeper`
   to build a `Job` from the tables, runs the function in the caller's own task, and calls
