@@ -93,7 +93,6 @@ export AbstractProject,
     Stop,
     AbstractDataView,
     ViewInput,
-    SelectionOutput,
     Command,
     commands
 

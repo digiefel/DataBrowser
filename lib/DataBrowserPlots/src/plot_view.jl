@@ -35,7 +35,7 @@ figure from a plot made by `@plot` and shows it the same way.
   writes its size here. While it is empty, the figure has the size that its code gives it.
 
 ```julia
-visualize!(workspace, MakieView(; items="view/<id of the view to follow>/selection"); id="<view id>")    # draws what is selected in another view
+visualize!(workspace, MakieView(; items="view/<id of the view to follow>/output/selection"); id="<view id>")    # draws what is selected in another view
 write!(workspace, "view/<view id>/state/plot", "<label of a plot>")
 ```
 """
@@ -80,7 +80,7 @@ that data in place of the items:
 plot = @plot mapping(:data.<x column>, :data.<y column>; color = binned(:<metadata key>)) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, GraficoView(plot; items="view/<id of the view to follow>/selection"); id="<view id>")
+visualize!(workspace, GraficoView(plot; items="view/<id of the view to follow>/output/selection"); id="<view id>")
 ```
 """
 struct GraficoView <: AbstractPlotView

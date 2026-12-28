@@ -244,7 +244,7 @@ workspace = open_workspace(project)            # one live opening
 
 tree  = visualize!(workspace, TreeView(); id="tree")
 loops = @plot mapping(:data.voltage, :data.polarization; color=:device) * visual(Lines)
-visualize!(workspace, GraficoView(loops; items="view/tree/selection"); id="loops")
+visualize!(workspace, GraficoView(loops; items="view/tree/output/selection"); id="loops")
 
 ids = query(workspace, "SELECT id FROM items WHERE polarity = 'up'").id
 select!(tree, ids)                             # the plot follows the tree, and draws these items

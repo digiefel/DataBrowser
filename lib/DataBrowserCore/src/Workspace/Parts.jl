@@ -33,7 +33,7 @@
 #
 # ```text
 #     view/<id of the code view>/output/parts/<piece>/<part>/output
-#     view/<id of the code view>/output/parts/<piece>/<part>/selection
+#     view/<id of the code view>/output/parts/<piece>/<part>/output/selection
 # ```
 #
 # TODO: after an edit that adds a part above, the same address belongs to another part.
@@ -171,13 +171,10 @@ struct PartView
     workspace::Workspace
     view::AbstractView
 end
-resolved(workspace::Workspace, x::CodePart) = PartView(workspace, x.view)
-reached(walk::Walk, x::CodePart) = Some(resolved(walk.workspace, x))
-function field(x::PartView, name::AbstractString)
-    name == "output" && return PartOutput(x.workspace, x.view)
-    name == "selection" && Base.invokelatest(applicable, selection, x.workspace, x.view) && return Base.invokelatest(selection, x.workspace, x.view)
-    error("A $(nameof(typeof(x.view))) in the code has no '$name'")
-end
+opened(workspace::Workspace, x::CodePart) = PartView(workspace, x.view)
+reached(walk::Walk, x::CodePart) = Some(opened(walk.workspace, x))
+field(x::PartView, name::AbstractString) =
+    name == "output" ? PartOutput(x.workspace, x.view) : error("A $(nameof(typeof(x.view))) in the code has no '$name'")
 
 # The output of a view in the code. A client can read it for other values of the states too, since the user can have moved the view on.
 struct PartOutput
@@ -186,7 +183,10 @@ struct PartOutput
 end
 output_of(x::PartOutput; asked...) = Base.invokelatest(output, x.workspace, with_values(x.view, symbol_keys(asked)))
 resolved(::Workspace, x::PartOutput) = output_of(x)
-field(x::PartOutput, name::AbstractString) = field(output_of(x), name)
+function field(x::PartOutput, name::AbstractString)
+    name == "selection" && Base.invokelatest(applicable, selection, x.workspace, x.view) && return Base.invokelatest(selection, x.workspace, x.view)
+    return field(output_of(x), name)
+end
 kindof(::PartOutput) = :output
 part(x::PartOutput; asked...) = (; kind=:output, output=output_of(x; asked...))
 

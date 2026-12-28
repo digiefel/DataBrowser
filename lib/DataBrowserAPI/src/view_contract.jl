@@ -4,7 +4,7 @@ table: a struct whose fields give its inputs, its outputs and its state.
 
 - A field of type [`ViewInput`](@ref) is an *input*. It says what the view shows, such
   as the items that the user selects in another view.
-- A field of type [`SelectionOutput`](@ref) is an *output* that holds what is selected in the view.
+- The field `selection`, of type [`Selection`](@ref), is a part of the *output*: what is selected in the view.
 - Every other field is *state*, a value that the workspace keeps for the view, such as the
   sort of a table or a range that the user draws in a plot. The field holds the first value of the state.
 
@@ -14,7 +14,7 @@ renderer for. A view of a list of items with one input, one output and one state
 ```julia
 struct ItemList <: AbstractView
     items::ViewInput
-    selection::SelectionOutput{AbstractDataItem}
+    selection::Selection{AbstractDataItem}
     sort::String
 end
 DataBrowserAPI.kind(::Type{ItemList}) = :list
@@ -185,7 +185,7 @@ output(value, view::AbstractDataView)   # a data view needs no workspace
 ```
 
 In a workspace, a data view follows a selection as any view does, and shows the data of each of
-its items: `visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/selection", id="<view id>")`. The workspace
+its items: `visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/output/selection", id="<view id>")`. The workspace
 gives every data view the fields for its items, so its author writes only its state and `output`. A
 `SmartView` of DataBrowserCore is a data view that shows each value through the data view that the
 user chose for its type, or else the one that `AbstractDataView(value)` gives. A data view can show
@@ -213,14 +213,14 @@ says where a file is. A field of this type is an *input* of the view. For exampl
 that the user selects in another view, the *view to follow*:
 
 ```julia
-visualize!(workspace, <view type>(; items="view/<id of the view to follow>/selection"); id="<view id>")
+visualize!(workspace, <view type>(; items="view/<id of the view to follow>/output/selection"); id="<view id>")
 ```
 
 | What the view should show | The input |
 | --- | --- |
-| the items that the user selects in another view | `"view/<id of the view to follow>/selection"` |
+| the items that the user selects in another view | `"view/<id of the view to follow>/output/selection"` |
 | always the same item | `"item/<item id>"`, as [`item_address`](@ref) gives it |
-| one item, and beside it the items that the user selects | `["item/<item id>", "view/<id of the view to follow>/selection"]` |
+| one item, and beside it the items that the user selects | `["item/<item id>", "view/<id of the view to follow>/output/selection"]` |
 | the output of another view | `"view/<id of the view to follow>/output"`, or one field of it, `"view/<id of the view to follow>/output/<field>"` |
 | a file of the project, in a code view | `"file/<path>"` |
 | nothing | `String[]` |
@@ -254,35 +254,6 @@ function unescape_word(word::AbstractString)::String
     end
     return String(bytes)
 end
-
-"""
-    SelectionOutput{AbstractDataItem}()
-    SelectionOutput{SubItem}()
-
-Marks a field of a view as an output that holds what is selected in the view: items, such as those
-selected in a tree, or with `SubItem`, parts of the data of items, such as rows of a table.
-
-The workspace keeps what is selected as an item, a [`Selection`](@ref). The field takes one:
-
-- `Selection(ids)` gives the view a selection of its own, with the ids that are selected at first.
-- A selection that has an id, such as `selection(view)` of another view, is the selection of this view too. Both
-  views then select together. Views of items and views of parts of data cannot share a selection.
-
-`SelectionOutput{T}()` gives the view a selection of its own, where nothing is selected at first.
-"""
-struct SelectionOutput{T<:AbstractDataItem}
-    ## The id of the selection that the view shares, or "" for a selection of its own.
-    id::String
-    ## The ids that are selected at first, and a hash of them, "" without ids. `databrowser.toml`
-    ## keeps the hash alone, which shows whether a script gives other ids than in the last session.
-    members::Vector{String}
-    start::String
-end
-SelectionOutput{T}() where {T} = SelectionOutput{T}("", String[], "")
-## `foldr` goes through every id, and `hash` of a long vector through some of them.
-Base.convert(::Type{SelectionOutput{T}}, selection::Selection) where {T} = isempty(id(selection)) ?
-    SelectionOutput{T}("", members(selection), isempty(members(selection)) ? "" : string(foldr(hash, members(selection); init=UInt(0)); base=16)) :
-    SelectionOutput{T}(id(selection), String[], "")
 
 """
     cast(::Val{kind}, value)

@@ -10,13 +10,13 @@ type = "DataBrowserCore.TreeView"
 # The table of the metadata selects the same items as the tree.
 [views.metadata.view]
 type = "DataBrowserCore.MetadataTable"
-selection = { id = "view/tree/selection", start = "" }
+selection = "view/tree/output/selection"
 
 # The plot and the data show the items that the user selects in the tree.
 [views.plot.view]
 type = "DataBrowserPlots.MakieView"
-items = "view/tree/selection"
+items = "view/tree/output/selection"
 
 [views.data.view]
 type = "DataBrowserCore.SmartView"
-items = "view/tree/selection"
+items = "view/tree/output/selection"

@@ -125,11 +125,11 @@ end
         @test lines().items.id == ["samples", "c", "run", "a", "b"]
 
         # The output holds what is selected, which a view that shares the selection shows too.
-        @test read(workspace, "view/tree/selection").values == ["a"]
+        @test read(workspace, "view/tree/output/selection").values == ["a"]
         DBCore.visualize!(workspace, DBCore.MetadataTable(; selection=DBCore.selection(tree)); id="table")
         DBCore.select!(tree, ["b", "c"])
-        @test read(workspace, "view/table/selection").values == ["b", "c"]
-        DBCore.write!(workspace, "view/table/selection", ["c"])
+        @test read(workspace, "view/table/output/selection").values == ["b", "c"]
+        DBCore.write!(workspace, "view/table/output/selection", ["c"])
         DBCore.wait_workspace_idle!(workspace; timeout=20)
         @test DBCore.members(DBCore.selection(tree)) == ["c"]
     finally

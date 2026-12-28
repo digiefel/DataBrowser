@@ -16,7 +16,7 @@ from a script. This page makes the computation the one way in which Core works o
   and follow as they follow the addresses of views today, and which an input of a view follows as it
   follows the output of another view.
 - A plot view gets a *selection*, as a tree and a table have today: the region that the user drew
-  on the plot, at the address `view/<id>/selection`.
+  on the plot, at the address `view/<id>/output/selection`.
 - A renderer keeps the output that it has, draws from it at each frame, and asks for other output
   by giving other values for the fields of the view.
 - A client can add a computation of its own from functions that the host already has, such as the
@@ -69,11 +69,8 @@ The fields of a view have these roles:
 
 - In a workspace view, an *input* is a field that says which items the view is about. It holds
   either a list of ids or a `Computation` whose result is the items (section 3.1).
-- The field `selection` holds the selection of the view, of any type that the view chooses: ids
-  for a tree, a region for a plot. Core keeps it at `view/<id>/selection`. A view without this field
-  has an empty selection. A selection field that gets the selection of another view, as in
-  `GraphView(; selection=selection(tree))`, shares it: both views write the same selection.
-  `SelectionOutput` goes away.
+- The field `selection` can hold a selection of any type that the view chooses, such as a region for a
+  plot. A view without this field has an empty selection.
 - Every other field is *state*, such as the sort order or the range on screen. All fields of a data
   view are state; Core gives every data view its input `items` and its `selection`.
 
@@ -247,7 +244,7 @@ functions of a filter are called by name in the same way (section 4.1):
 ```json
 {"op": "request", "id": 3, "address": "computations", "name": "computation.add",
  "arguments": {"function": "Main.together",
-               "args": [{"address": "view/tree/selection"}]}}
+               "args": [{"address": "view/tree/output/selection"}]}}
 ```
 
 The reply is the address of the computation, `computation/<key>`, which the client can then give to
@@ -764,7 +761,7 @@ DBLive. Signing in to the site happens in the web view, whose profile keeps it.
 
 | Where | Change | Deleted |
 | --- | --- | --- |
-| DataBrowserAPI | | `kind`, `cast`, `ViewInput`, `SelectionOutput` |
+| DataBrowserAPI | | `kind`, `cast`, `ViewInput` |
 | Core | state for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input |
 | the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any output | |
 | DataBrowserPlots and Grafico | the state `mime` of `MakieView` and `GraficoView`; `results` | the state field `plots` |
