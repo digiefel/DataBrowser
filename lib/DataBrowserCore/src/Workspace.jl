@@ -65,7 +65,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, SelectionOutput, kind, client_states, output, code, calls,
+import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, SelectionOutput, kind, client_states, output, code, calls, receive,
     escape_word, unescape_word
 
 
@@ -423,6 +423,30 @@ mutable struct Subscription
     const event::Wake
 end
 
+# The last run of a view: the view as it was then, with the items that its inputs held; a number for these items, their data and
+# the states; and the outputs of the view, by the values of the states that each was read with.
+struct LastRun
+    view::AbstractView
+    stamp::UInt
+    outputs::Dict{Vector{Any},Any}
+end
+
+# What the workspace keeps of the runs of a view in the mode `single`, under the lock of the views; see `Runs.jl`.
+mutable struct ViewRuns
+    ## `nothing` until the first run has its items.
+    last::Union{Nothing,LastRun}
+    ## How many runs started or were stopped. A run that finds a higher number than its own at its end has no effect.
+    run_number::Int
+    ## Whether a run waits for its items, and how many calls of the code of the view run.
+    waiting::Bool
+    computing::Int
+    ## Whether something changed since the last run. With `needs_run`, only a run ends that, as after a change of the code. Otherwise, the
+    ## view is up to date again when its items and states are those of the last run again.
+    behind::Bool
+    needs_run::Bool
+end
+ViewRuns() = ViewRuns(nothing, 0, false, 0, false, false)
+
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
 values written to their outputs and states. The workspace saves them in the file `databrowser.toml` between sessions. See
@@ -478,6 +502,8 @@ mutable struct Views
     const trials::Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}
     ## Under `lock`: the names of the modules that the user switched off (see `Modules.jl`).
     const modules_off::Set{String}
+    ## Under `lock`: what the views in the mode `single` keep of their runs; see `Runs.jl`.
+    const runs::Dict{String,ViewRuns}
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int
@@ -793,6 +819,7 @@ The other fields are internal, and can change in any version.
 | [`workspace_status`](@ref) | The work in progress, the number of items and the errors. |
 | [`wait_workspace_idle!`](@ref) | Returns when the background work is done. |
 | [`views`](@ref), [`visualize!`](@ref), [`unvisualize!`](@ref) | Get, add and remove views. |
+| [`send`](@ref), [`messages`](@ref) | Send a message to a view, such as `Run()`, which computes its output once, and list those that it takes. |
 | [`tags`](@ref), [`tag!`](@ref), [`untag!`](@ref) | Get, add and remove the tags of items. |
 """
 mutable struct Workspace
@@ -1054,6 +1081,8 @@ include("Workspace/Orders.jl")
 include("Workspace/Tree.jl")
 include("Workspace/Parts.jl")
 include("Workspace/Code.jl")
+include("Workspace/Messages.jl")
+include("Workspace/Runs.jl")
 include("Workspace/Previews.jl")
 include("Workspace/Constants.jl")
 include("Workspace/Modules.jl")

@@ -26,12 +26,12 @@ its own. The design is in
 | `web/src/pair.ts` | The button that pairs a device, such as a phone, and its panel with the QR code |
 | `web/src/commands.ts` | Commands, the keys that run them, and the command palette |
 | `web/src/picker.ts` | The picker: a list that filters as the user types |
-| `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
+| `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write`, `request` and `open`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
 | `web/src/renderer.ts` | The renderers of this client, one for each kind of view |
 | `web/src/mods.ts` | The mods: renderers in the folder `mods` of the project and in Julia packages, loaded while the app runs, and the bridge of a mod that is an HTML page in a frame |
 | `web/src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
 | `web/src/table.ts` | What every table draws with: its cells, its header and its rows |
-| `web/src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws the plot and its plot editor with the web viewer of WgpuMakie, in `lib/WgpuMakie/web` |
+| `web/src/plot.ts` | The renderer of the kind `plot`: it draws a plot and its plot editor from the messages of the host, with the web viewer of WgpuMakie, in `lib/WgpuMakie/web` |
 | `web/src/code.ts` | The renderer of the kind `code`: the code of a file of the project, with the number of each line, again each time the file changes, and the button that chooses the file |
 | `web/src/data.ts` | The renderer of the kind `data`, for every data view: one section for each item, which shows the output of the data view that shows its data, the button of a `SmartView` that chooses another data view for a type of value, and the list of displays, one for each data view |
 | `web/src/rows.ts` | The rows that the user selects in a table of data, and the cells that subitems hold |
@@ -428,6 +428,7 @@ scripts run:
 | `databrowser.read(address, part)` | a promise of the value at `address`, as `rt.read` gives it, where each Arrow table is a list of rows |
 | `databrowser.write(address, value)` | writes `value` to `address` |
 | `databrowser.subscribe(address, f)` | calls `f(revision)` at each new revision of `address`, and returns the function that stops it |
+| `databrowser.open(view, receive, begin)` | gets the messages of the view with the id `view`: calls `receive({ type, fields })` for each, and returns an object whose `send(type, fields)` sends the view one. `begin`, which can be left out, is called at the start and after a lost connection |
 | `databrowser.request(address, name, args)` | a promise of the result of the request `name` |
 
 When the window closes or draws the view again, the subscriptions of the page end.

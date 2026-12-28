@@ -19,6 +19,8 @@ export type DeclaredView = {
   addresses: Record<string, string>
   follows: Record<string, string>
   selects: Record<string, { id: string; of: 'items' | 'parts' }>
+  /** Whether the view takes the messages `Run`, `Start` and `Stop`, and so has the address `view/<view id>/run`, which says when it runs. */
+  runs?: boolean
 }
 
 /** A view as its renderer sees it, with the values of its states, which `state.ts` keeps in step with every other window. */

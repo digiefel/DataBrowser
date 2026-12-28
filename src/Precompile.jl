@@ -106,17 +106,21 @@ function _precompile_browser(workspace, ids)::Nothing
     return nothing
 end
 
-# Open a plot window with its plot editor, draw plots of the selected items in it as DataBrowserLive does, zoom
+# Open a window of a plot with its plot editor, draw plots of the selected items in it as DataBrowserLive does, zoom
 # them, and hide and show a layer of each, so that the first plot, zoom and edit of a session come from compiled code.
 function _precompile_plot(workspace)::Nothing
-    windows = DataBrowserPlots.plot_windows(workspace)
-    window = DataBrowserPlots.client_window(windows, "precompile")
-    address = "view/plot/output"
-    ## Wait for a message of the figure at `address`, and confirm it.
-    function receive(address)
-        reply = read(window, address)
-        timedwait(() -> !isempty((reply = read(window, address)).messages), 60) === :ok || error("The precompile workload got no figure at '$address'")
-        DataBrowserCore.write!(window, address, Dict("confirmed" => reply.total, "opened" => reply.opened))
+    address = "view/plot/messages"
+    state, drawn = Ref(""), Dict{Bool,Tuple{Int,Int}}()
+    ## What the client gets: the status, and for the figure and the plot editor, its number and the number of its messages.
+    given(message::DataBrowserPlots.Status) = state[] = message.state
+    given((; editor, figure)::DataBrowserPlots.Draw) = drawn[editor] = (figure, first(get(drawn, editor, (0, 0))) == figure ? last(drawn[editor]) + 1 : 1)
+    sends(window, message) = DataBrowserCore.write!(window, address,
+        Dict("type" => string(nameof(typeof(message))), "fields" => Dict(String(name) => getfield(message, name) for name in fieldnames(typeof(message)))))
+    ## Wait for a message of the figure or of the plot editor, and confirm it.
+    function receive(window, editor)
+        before = get(drawn, editor, (0, 0))
+        timedwait(() -> get(drawn, editor, (0, 0)) != before, 60) === :ok || error("The precompile workload got no message for the figure")
+        sends(window, DataBrowserPlots.Drawn(drawn[editor]...))
     end
     for plot in (
         @plot(mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = binned(:filename)), begin
@@ -129,28 +133,28 @@ function _precompile_plot(workspace)::Nothing
         end),
     )
         visualize!(workspace, GraficoView(plot; items="view/tree/selection"); id="plot", replace=true)
-        watch = DataBrowserCore.subscribe(_ -> nothing, window, address; width=600, height=400)
-        state() = read(window, address).state
-        timedwait(() -> state() != "loading", 120)
-        state() == "drawn" || error("The plot window of the precompile workload is '$(state())'")
-        receive(address)
-        controls = DataBrowserCore.subscribe(_ -> nothing, window, "$address/editor"; width=300, height=400)
-        receive("$address/editor")
+        state[] = "loading"
+        empty!(drawn)
+        window = DataBrowserCore.subscribe(given, workspace, address)
+        sends(window, DataBrowserPlots.Resize(false, 600, 400))
+        timedwait(() -> state[] != "loading", 120)
+        state[] == "drawn" || error("The window of the precompile workload is '$(state[])'")
+        sends(window, DataBrowserPlots.Drawn(drawn[false]...))
+        sends(window, DataBrowserPlots.ShowEditor(true))
+        sends(window, DataBrowserPlots.Resize(true, 300, 400))
+        receive(window, true)
         ## The user moves the pointer over the figure and turns the wheel: see `web/page.js` of WgpuMakie.
         for event in ([2, 0, 300, 200], [9, 0, 0, 1])
-            DataBrowserCore.write!(window, address, Dict("opened" => read(window, address).opened, "input" => reinterpret(UInt8, Float64.(event))))
-            receive(address)
+            sends(window, DataBrowserPlots.Input(first(drawn[false]), collect(reinterpret(UInt8, Float64.(event)))))
         end
-        figure = windows.windows["precompile"].figure.screen.figure
+        receive(window, false)
+        figure = window.host.figure.screen.figure
         for visible in (false, true)
             @lock WgpuMakie.FIGURE_LOCK editor(figure)(Dict{String,Any}("cmd" => "set_layer_visible", "layer_id" => 1, "visible" => visible))
-            receive(address)
-            receive("$address/editor")
+            receive(window, false)
         end
-        close(controls)
-        close(watch)
+        close(window)
     end
-    close(windows)
     return nothing
 end
 

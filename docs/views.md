@@ -420,6 +420,47 @@ visualize!(workspace, <view type>(; <state>=<value>); id="<view id>", replace=tr
 The workspace saves its views in the file `databrowser.toml`, but not a plot made by `@plot`. The
 view shows that plot again once the script has added it.
 
+A view has a host part, its Julia code, and a client part, which draws it in each window. A *message* is a Julia object that one part sends to the other when something happens, such as a
+turn of the mouse wheel over a plot. Every message arrives, in order, while a client that reads a state or an output gets only its latest value. `messages(view)`
+lists the messages that the host part takes. The author of a view type adds one with a method of [`receive`](@ref DataBrowserAPI.receive):
+
+```julia
+"Move the stage to a position in mm."
+struct MoveTo
+    position::Float64
+end
+struct Moved
+    position::Float64
+end
+function DataBrowserAPI.receive(workspace, view::<type of the view>, window, message::MoveTo)
+    <move the stage to message.position>
+    send(window, Moved(message.position))
+end
+```
+
+The renderer of the view opens its window with `rt.open`, and gets the messages of the host part there:
+
+```js
+const host = rt.open(view.id, ({ type, fields }) => {
+  if (type === 'Moved') text.textContent = `at ${fields.position} mm`
+})
+button.onclick = () => host.send('MoveTo', { position: 2.5 })
+```
+
+A script sends the same message with `send(views(workspace)["<view id>"], MoveTo(2.5))`. A widget in the code view gets no messages: its renderer writes the states of the widget.
+
+The output of a view is computed again at each change of its code, its items and its states. A plot can take long to compute, and you may want to keep it while you edit its code. So you can
+stop a plot, and let it run only when you say so:
+
+```julia
+view = views(workspace)["<view id>"]
+send(view, Stop())        # keep what it shows
+wait(send(view, Run()))   # compute the output once, with the present code, items and states
+send(view, Start())       # compute at each change again
+```
+
+In DataBrowserLive, the button with two arrows in the title bar sends `Stop` and `Start`, and a plot that is stopped has a button for `Run`.
+
 `unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as it
 was saved in `databrowser.toml`. The selection of the view also leaves the workspace, unless another
 view shares or follows it.
@@ -658,6 +699,7 @@ The addresses of a view and of the workspace:
 | `modules` | which modules are on | a client or a script switches one |
 | `view/<view id>/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/<view id>/output` | what the view shows | an input of the view gets a new revision, or one of its states is written, except its `client_states`; for a view without inputs, any item of the workspace changes |
+| `view/<view id>/run`, for a view that takes `Run`, `Start` and `Stop` | when the code runs, and whether the view is behind | a client or a script chooses when, a run starts or ends, or something changes after the last run |
 | `view/<view id>/selection` | the ids of the items selected in the view | the selection changes, in this view, another view that shares it, or a script |
 | `view/<view id>/state/<state>` | the value written last, and at first the one that the view was declared with | the view writes it |
 | `view/<view id>/output/<field>` | one field of the output, and likewise any piece of a value | it has the revision of the output, and a subscriber is called only when the piece changed |

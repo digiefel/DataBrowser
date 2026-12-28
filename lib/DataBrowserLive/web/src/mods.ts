@@ -22,11 +22,12 @@
 // `<meta name="databrowser-view" content="Note">`. It runs in a frame, and reaches the workspace
 // through the object `databrowser`, which the bridge below gives it: `databrowser.view`, with the same `state`,
 // `write` and `follow` as the `view` of a renderer, and
-// `read`, `write`, `subscribe` and `request` as `rt` has them, over messages between the frame and
+// `read`, `write`, `subscribe`, `open` and `request` as `rt` has them, over messages between the frame and
 // DataBrowserLive.
 
+import { Table, Vector } from 'apache-arrow'
 import { renderers, type Renderer, type View } from './renderer'
-import type { Reply, Runtime } from './runtime'
+import type { Reply, Runtime, Window } from './runtime'
 
 /** The event that DataBrowserLive fires on `window` when the renderer of a kind changes, with the kind as its detail. */
 export const RENDERER_CHANGED = 'db-renderer-changed'
@@ -128,6 +129,7 @@ function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
   frame.srcdoc = `<script>${BRIDGE}</script><script>Object.assign(databrowser.view, ${JSON.stringify({ ...view, state: undefined })})</script>` + source
   // The subscriptions of the page, by the number that the bridge gives them.
   const stops = new Map<number, () => void>()
+  const windows = new Map<number, Window>()
   // The functions that tell the page the states that it follows, and the number of its writes of states so far. The page
   // ignores the states that DataBrowserLive sent before it had the last of these writes.
   const follows: (() => void)[] = []
@@ -151,6 +153,10 @@ function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
         for (const tell of follows) tell()
       } else if (op === 'request') answer(id, { result: plain(await rt.request(address, data.name, data.args)) })
       else if (op === 'subscribe') stops.set(id, rt.subscribe(address, revision => answer(id, { revision })))
+      else if (op === 'open') {
+        windows.set(id, rt.open(data.view, message => answer(id, { message: plain(message) }), () => answer(id, { begin: true })))
+        stops.set(id, () => (windows.get(id)?.close(), windows.delete(id)))
+      } else if (op === 'send') windows.get(id)?.send(data.type, data.fields)
       else if (op === 'unsubscribe') stops.get(id)?.(), stops.delete(id)
       else if (op === 'handled') handled()
       else if (op === 'error') console.error(data.message)
@@ -174,10 +180,11 @@ function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
   return stop
 }
 
-/** A value that can pass to the frame: each table of Arrow becomes a list of rows, each row an object. */
+/** A value that can pass to the frame: each table of Arrow becomes a list of rows, each row an object, and a list in a cell an array. */
 function plain(value: unknown): unknown {
   if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value)) return value
-  if ('schema' in value && typeof (value as any).toArray === 'function') return (value as any).toArray().map((row: any) => row.toJSON())
+  if (value instanceof Table) return value.toArray().map(row => plain(row.toJSON()))
+  if (value instanceof Vector) return [...value].map(plain)
   if (Array.isArray(value)) return value.map(plain)
   return Object.fromEntries(Object.entries(value).map(([name, field]) => [name, plain(field)]))
 }
@@ -241,6 +248,16 @@ window.databrowser = (() => {
     read: (address, part = {}) => ask({ op: 'read', address, part }),
     write: (address, value) => send({ op: 'write', address, value }),
     request: (address, name, args = {}) => ask({ op: 'request', address, name, args }),
+    open(view, receive, begin) {
+      const id = ++count
+      const window = {
+        send: (type, fields = {}) => send({ op: 'send', type, fields, id }),
+        close() { waiting.delete(id); send({ op: 'unsubscribe', id }) },
+      }
+      waiting.set(id, ({ message }) => message ? receive(message) : begin?.(window))
+      send({ op: 'open', view, id })
+      return window
+    },
     subscribe(address, f) {
       const id = ++count
       waiting.set(id, ({ revision }) => f(revision))

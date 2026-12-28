@@ -729,8 +729,8 @@ their own language, and a Julia client gets the output itself.
 ### 7.3 Makie and other clients
 
 Any view whose output is a Makie figure, or has one under `figure`, is shown as a plot window shows
-a `MakieView`: the window follows `view/<id>/output` under an id of its own, the host keeps a
-figure for that window and sends it the messages of WgpuMakie, and the viewer of WgpuMakie in
+a `MakieView`: the host keeps a
+figure for each window and sends it the messages of WgpuMakie, and the viewer of WgpuMakie in
 DBLive draws the figure and handles zooming and panning itself. Such a view needs no mod. A Julia
 client shows the figure in its own Makie backend.
 
