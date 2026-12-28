@@ -1017,9 +1017,8 @@ byte size.
 
 ### Views and the runtime interface
 
-A view (`AbstractView`) is a Julia struct whose fields declare its `ViewInput` inputs, which take
-the address of a value to follow, such as a selection or the output of another view, or a list of
-items to keep, its `SelectionOutput` and `ViewOutput` outputs, and
+A view (`AbstractView`) is a Julia struct whose fields declare its `ViewInput` inputs, which hold
+the addresses of what they follow, such as a selection, an item or the output of another view, its `SelectionOutput` and `ViewOutput` outputs, and
 its persisted state fields (such as `sort` or `expanded`). `visualize!(workspace, view; id)` registers the view in
 the workspace, which keeps it across sessions in `databrowser.toml` even while zero clients are
 connected ([Views](views.md)). `output(workspace, view)` returns what a view shows: each type of view that lists items

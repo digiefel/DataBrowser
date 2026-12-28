@@ -127,10 +127,11 @@ end
 # The number of the items of `input`, and the entries of those in the range of `x`, each of which a
 # read reaches as `reached` gives it.
 function shown_entries(workspace::Workspace, input::ViewInput, x::OnItems)
+    address = followed_value(workspace, input)
+    address === nothing || return 1, Any[ValueShown("value", address, x.view)]
     ids = items(workspace, input)
     return length(ids), Any[ItemShown(id, label(workspace, id), x.view) for id in ids[within(x.range, length(ids))]]
 end
-shown_entries(::Workspace, input::FollowedValue, x::OnItems) = 1, Any[ValueShown("value", input, x.view)]
 
 """
     ItemShown(id, label, view)
@@ -145,11 +146,11 @@ struct ItemShown
     view::AbstractDataView
 end
 
-# The entry `id` of the output of a data view for the value that the input `input` follows, such as
+# The entry `id` of the output of a data view for the value at `address`, which its input follows, such as
 # the output of another view.
 struct ValueShown
     id::String
-    input::FollowedValue
+    address::String
     view::AbstractDataView
 end
 
@@ -188,14 +189,16 @@ function reached(walk::Walk, x::ItemShown)
     push!(walk.pinned, (x.id, at, repr(view)))
     return Some(shown(value, view, x.view))
 end
-# The value that the input of `x` follows, as its data view shows it. A read of it computes the value,
+# The value at the address of `x`, as its data view shows it. A read of it computes the value,
 # such as the output of the view that it follows, and waits for it.
 function reached(walk::Walk, x::ValueShown)
-    value = followed(walk.workspace, x.input)
+    value = value_or_failure(walk.workspace, x.address)
     return Some(shown(value, Base.invokelatest(routed, x.view, value), x.view))
 end
-followed(workspace::Workspace, input::FollowedValue) = try
-    workspace[input]
+
+# The value at `address`, or the error of its computation.
+value_or_failure(workspace::Workspace, address::AbstractString) = try
+    value_at(workspace, address)
 catch error
     Failure(sprint(showerror, error))
 end

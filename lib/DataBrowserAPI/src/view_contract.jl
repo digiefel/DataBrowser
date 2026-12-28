@@ -2,8 +2,8 @@
 Supertype for views. A *view* is a declaration of something that a client can show, such as a
 table: a struct whose fields give its inputs, its outputs and its state.
 
-- A field of type [`ViewInput`](@ref) is an *input*. It takes the address of the value that it
-  follows, such as a selection or the output of another view, or a list of items, which it keeps.
+- A field of type [`ViewInput`](@ref) is an *input*. It holds the address of what it
+  follows, such as a selection, the output of another view or an item, or a list of addresses.
 - A field of type [`SelectionOutput`](@ref) is an *output* that holds what is selected in the view.
 - A field of type [`ViewOutput`](@ref) is an output that holds any other value that the view
   writes, such as the range that a person draws in a plot.
@@ -168,14 +168,19 @@ abstract type AbstractDataView end
 label(view::AbstractDataView)::String = replace(String(nameof(typeof(view))), r"View$" => "")
 
 """
-Supertype for where an input of a view takes its value from. A field of this type is an *input*,
-and it takes an address, as a client writes it:
+    ViewInput(address)
+    ViewInput(addresses)
 
-- the address of a value, which the input follows as it changes: a selection, such as
-  `"view/tree/selection"`; an item, such as `"item/a.csv"`, or one that is a [`Selection`](@ref),
-  such as `"item/picked"`; the output of a view, such as `"view/merged/output"`, or a piece of it;
-- a list of the addresses of items, such as `["item/a.csv", "item/b.csv"]`: the input keeps these
-  items, with their latest data, whatever the selections do. `String[]` holds no items.
+What an input of a view follows, by address. A field of this type is an *input*, and it takes one
+address or a list of them. Each address says what the input follows as it changes:
+
+- `"view/tree/selection"`, the selection of a view: the items that are selected there;
+- `"item/a.csv"`, an item: the latest version of that item, whatever the selections do, or for an item
+  that is a [`Selection`](@ref), its members;
+- `"view/merged/output"`, the output of a view, or a piece of it, and `"file/plots/plot.jl"`, a file: that value.
+
+A list gives the items of all its addresses, such as `["item/a.csv", "item/b.csv"]`, and `String[]` gives no
+items. An address of another value than items stands alone.
 
 A view can follow the output of another view, forming a chain, and each view in it has the code of
 its own `output`:
@@ -184,42 +189,14 @@ its own `output`:
 visualize!(workspace, Merged(; runs="view/tree/selection"); id="merged")   # its `output` merges the runs
 visualize!(workspace, TableView(); items="view/merged/output", id="table")  # shows the merged table
 ```
-
-The workspace keeps each input as a value of an internal subtype.
 """
-abstract type ViewInput end
-
-# Internal: an address, as a client or a script gives it. The workspace turns it into the input that
-# follows the value at that address when it adds the view.
-struct FollowedAddress <: ViewInput
-    address::String
+struct ViewInput
+    addresses::Vector{String}
 end
-Base.convert(::Type{ViewInput}, address::AbstractString) = FollowedAddress(address)
-
-# Internal: the item with the id `id`. When the item is a `Selection`, such as the selection of a
-# view, the input follows its members as they change. The input has no items while the workspace
-# has no such item.
-struct FollowedItem <: ViewInput
-    id::String
-end
-
-# Internal: the value at the address `address`, such as the output of a view, which the input
-# follows as it changes.
-struct FollowedValue <: ViewInput
-    address::String
-end
-
-# Internal: the items with the ids `ids`.
-struct FixedItems <: ViewInput
-    ids::Vector{String}
-end
-function Base.convert(::Type{ViewInput}, addresses::AbstractVector)
-    for x in addresses
-        x isa AbstractString && startswith(x, "item/") && length(x) > 5 ||
-            throw(ArgumentError("An input keeps items by their addresses, such as \"item/a.csv\", and $(repr(x)) is none"))
-    end
-    return FixedItems(String[unescape_word(chopprefix(x, "item/")) for x in addresses])
-end
+ViewInput(address::AbstractString) = ViewInput([String(address)])
+Base.convert(::Type{ViewInput}, addresses::Union{AbstractString,AbstractVector}) = ViewInput(addresses)
+Base.:(==)(a::ViewInput, b::ViewInput) = a.addresses == b.addresses
+Base.hash(x::ViewInput, h::UInt) = hash(x.addresses, hash(:ViewInput, h))
 
 # `word` as one word of an address, with `%` and `/` written as `%25` and `%2F`.
 escape_word(word::AbstractString)::String = replace(word, '%' => "%25", '/' => "%2F")

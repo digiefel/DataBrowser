@@ -255,7 +255,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 
 | Address | `kind` | The value |
 | --- | --- | --- |
-| `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address; `follows`, the same from the name of each input that follows a value to the id of the selection or item that it follows, or to the address of another value, such as the output of a view; and `selects`, the same from the name of each output that holds a selection to an object with its `id` and with `of`, what it holds: `items`, or `parts` of their data |
+| `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address; `follows`, the same from the name of each input with one address to the id of the selection there, or to the address of another value, such as the output of a view; and `selects`, the same from the name of each output that holds a selection to an object with its `id` and with `of`, what it holds: `items`, or `parts` of their data |
 | `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.MakieView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
 | `commands` | `table` | one row for each command of the project, with the columns `name` and `title`; it gets a new revision when a method is defined in the host |
 | `client/<client name>/<setting>` | `text` | a setting of a client, as JSON text; a scalar null before the first write |
@@ -326,7 +326,7 @@ value. A state takes it made into the type of its field in Julia, such as a rang
 list of pairs in Julia is a list of lists of two values in JSON, and a struct is an object with a member for each
 field.
 A write to an input chooses what the view follows: `value` is the address of a selection, an output, an item, the
-code of a view or a file, or a list of the addresses of items, which the input keeps.
+code of a view or a file, or a list of the addresses of items and selections, for the items of all of them.
 
 A write to an output that holds a selection changes the selection, and with it every view that
 shares or follows it (see [Selecting items](views.md#Selecting-items)). The column `selects` of

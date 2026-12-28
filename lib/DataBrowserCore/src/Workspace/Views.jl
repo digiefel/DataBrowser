@@ -499,8 +499,8 @@ function Base.show(io::IO, ::MIME"text/plain", handle::ViewHandle)
 end
 
 # What an input follows, or the value of a state, in one short text.
-described(io::IO, input::ViewInput) = something(followed(input), "no items")
-described(io::IO, input::FixedItems) = isempty(input.ids) ? "no items" : "$(length(input.ids)) items"
+described(io::IO, input::ViewInput) = isempty(input.addresses) ? "no items" : length(input.addresses) == 1 ? only(input.addresses) :
+    "$(length(input.addresses)) addresses"
 function described(io::IO, value)
     text = sprint(show, value; context=IOContext(io, :limit => true, :compact => true))
     return textwidth(text) <= 60 ? text : first(text, 59) * "…"
@@ -512,7 +512,7 @@ Base.show(io::IO, views::Views) = print(io, "Views(", length(@lock views.lock co
 function Base.show(io::IO, ::MIME"text/plain", views::Views)
     found = @lock views.lock [(x, views.views[x], label_from(views, x)) for x in views.order]
     print(io, length(found), " view", length(found) == 1 ? "" : "s", isempty(found) ? "" : ":")
-    links(x, view) = join([["follows " * followed(field.value) for field in view_fields(view) if followed(field.value) !== nothing];
+    links(x, view) = join([["follows " * described(io, field.value) for field in view_fields(view) if field.value isa ViewInput && !isempty(field.value.addresses)];
         ["shares " * shared.id for shared in selections(x, view) if shared.id != string(ViewAddress(x, :output, shared.name))]], ", ")
     rows = [(repr(x), type_name(view), view_label(from, x), links(x, view)) for (x, view, from) in found]
     widths = [maximum(row -> textwidth(row[column]), rows; init=0) for column in 1:3]
@@ -565,8 +565,7 @@ function visualize!(workspace::Workspace, view::AbstractView; id::AbstractString
     (isempty(id) || occursin('/', id)) && error("The id of a view cannot be empty or hold a '/': '$id'")
     id = String(id)
     @lock views.lock begin
-        ## An input that gives an address follows the value there.
-        view = with_fields(view, [field.value isa FollowedAddress ? taken_input(views, field.value.address) : field.value for field in view_fields(view)])
+        foreach(field -> field.value isa ViewInput && check_input(views, field.value), view_fields(view))
         refuse_cycle(views, id, view)
         taken = haskey(views.views, id) || any(kept -> kept.first == id, views.lost) ||
             any(found -> found !== nothing && found.view == id, map(view_address, collect(used_selections(views))))
@@ -725,21 +724,44 @@ end
 """
     items(workspace, input::ViewInput) -> Vector{String}
 
-The ids of the items that `input` gives: the members of the selection that it follows, the item
-that it follows, or the items that it keeps. An input that follows another value, such as the
-output of a view, gives no items: `workspace[input]` gives its value.
+The ids of the items at the addresses of `input`, each once: the members of each selection, and each other
+item, also while the workspace does not have it yet. An input that follows another value, such as the output of a view, gives no
+items: `workspace[input]` gives its value.
 """
-function items(workspace::Workspace, input::FollowedItem)::Vector{String}
-    found = get((@atomic workspace.catalog.assigned), input.id, nothing)
-    found !== nothing && found.f === Selection && return found.args[2]
-    return haskey(workspace, input.id) ? [input.id] : NO_IDS
+function items(workspace::Workspace, input::ViewInput)::Vector{String}
+    found = @lock workspace.views.lock [followed_item(workspace.views, address) for address in input.addresses]
+    ids = [item_ids(workspace, x) for x in found if x !== nothing]
+    ## One selection gives its own vector, since it can have a million members.
+    return length(ids) == 1 ? only(ids) : unique!(reduce(vcat, ids; init=String[]))
 end
-items(::Workspace, input::FixedItems)::Vector{String} = input.ids
-items(::Workspace, ::FollowedValue)::Vector{String} = NO_IDS
-# A view that a script uses without adding it, as in `output(workspace, view)`, names what it follows
-# by address.
-items(workspace::Workspace, input::FollowedAddress)::Vector{String} =
-    items(workspace, @lock workspace.views.lock taken_input(workspace.views, input.address))
+
+# The ids that the item `x` stands for: the members of a selection, or `x` itself. The id of the selection of a view that
+# left, and that no other view uses, stands for none.
+item_ids(workspace::Workspace, x::String)::Vector{String} =
+    is_selection(workspace, x) ? selected(workspace, x) : view_address(x) === nothing ? [x] : NO_IDS
+is_selection(workspace::Workspace, x::String)::Bool =
+    (found = get((@atomic workspace.catalog.assigned), x, nothing); found !== nothing && found.f === Selection)
+
+# The id of the item at `address`: of an item, such as "item/picked", or of the selection of a view. It is `nothing` for
+# another value. Views can share one selection, so the ids of "view/metadata/selection" and "view/tree/selection" can be
+# the same. The selection of a view that left stays while another view uses it, under its address. The caller
+# holds the lock of the views.
+function followed_item(views::Views, address::AbstractString)::Union{Nothing,String}
+    base, rest = split_address(address)
+    isempty(rest) || return nothing
+    is_item_address(base) && return item_id(base)
+    found = selection_at(views, base)
+    found === nothing || return found.id
+    at = view_address(base)
+    return at !== nothing && at.part === :output && at.name !== Symbol("") && !haskey(views.views, at.view) ? base : nothing
+end
+
+# The address of the value that `input` follows, such as the output of a view, or `nothing` for an input of items.
+# The caller holds the lock of the views.
+followed_value(views::Views, input::ViewInput)::Union{Nothing,String} =
+    length(input.addresses) == 1 && followed_item(views, only(input.addresses)) === nothing ? only(input.addresses) : nothing
+followed_value(workspace::Workspace, input::ViewInput) = @lock workspace.views.lock followed_value(workspace.views, input)
+followed_value(::Workspace, ::Nothing) = nothing
 
 """
     getindex(workspace, input::ViewInput)
@@ -753,13 +775,16 @@ result:
 DataBrowserAPI.output(workspace, view::Merged) = reduce(vcat, data.(workspace[view.runs]))
 ```
 """
-Base.getindex(workspace::Workspace, input::ViewInput) = workspace[filter(x -> haskey(workspace, x), items(workspace, input))]
-function Base.getindex(workspace::Workspace, input::FollowedValue)
-    base, rest = split_address(input.address)
+function Base.getindex(workspace::Workspace, input::ViewInput)
+    address = followed_value(workspace, input)
+    address === nothing || return value_at(workspace, address)
+    return workspace[filter(x -> haskey(workspace, x), items(workspace, input))]
+end
+# The value at `address`, which an input follows.
+function value_at(workspace::Workspace, address::AbstractString)
+    base, rest = split_address(address)
     return foldl(field, rest; init=followed_base(workspace, base))
 end
-Base.getindex(workspace::Workspace, input::FollowedAddress) =
-    workspace[@lock workspace.views.lock taken_input(workspace.views, input.address)]
 # The value at `base`, which an input follows: the item, the text of a file, or a value of a view, such as its output.
 followed_base(workspace::Workspace, base::AbstractString) =
     is_item_address(base) ? workspace[item_id(base)] :
@@ -880,28 +905,30 @@ function request end
 # that its ids were read from (see `origin`) and the ids as a set; the tags that it read last; and
 # the inputs that changed while a computation that takes them ran.
 mutable struct Told
-    const followed::Dict{ViewInput,@NamedTuple{from::Any, ids::Set{String}}}
+    const followed::Dict{ViewInput,@NamedTuple{from::Vector{Any}, ids::Set{String}}}
     ## What the code of each view was found from, by the id of the view: see `raise_code!`.
     const codes::Dict{String,Tuple{Int,UInt,Int}}
     tagged::Any
 end
-Told() = Told(Dict{ViewInput,@NamedTuple{from::Any, ids::Set{String}}}(), Dict{String,Tuple{Int,UInt,Int}}(), nothing)
+Told() = Told(Dict{ViewInput,@NamedTuple{from::Vector{Any}, ids::Set{String}}}(), Dict{String,Tuple{Int,UInt,Int}}(), nothing)
 
-# What the ids of `input` are read from: another value there means other ids, or another value of the
-# input. For an item that is a selection, its members, which stay the same vector while they are the
-# same; for another item, whether the workspace has it; for another value, the revision of its base;
-# for a list of items, its ids. The caller holds the lock of the views.
-function origin(::Views, workspace::Workspace, input::FollowedItem)
-    found = get((@atomic workspace.catalog.assigned), input.id, nothing)
-    return found !== nothing && found.f === Selection ? found.args[2] : haskey(workspace, input.id)
+# What `input` holds at each of its addresses: another value there means other ids, or another value of the
+# input. For a selection, its members, which stay the same vector while they are the same; for another
+# item, its id, whether or not the workspace has the item yet; for another value, the revision of its base.
+# The caller holds the lock of the views.
+origin(views::Views, workspace::Workspace, input::ViewInput) = Any[origin(views, workspace, address) for address in input.addresses]
+function origin(views::Views, workspace::Workspace, address::String)
+    x = followed_item(views, address)
+    x === nothing && return get(views.revisions, first(split_address(address)), 0)
+    return is_selection(workspace, x) ? selected(workspace, x) : x
 end
-origin(views::Views, ::Workspace, input::FollowedValue) = get(views.revisions, first(split_address(input.address)), 0)
-origin(::Views, workspace::Workspace, input::ViewInput) = items(workspace, input)
 
-# The ids of `input`, from the value that `origin` gave.
-origin_ids(workspace::Workspace, input::FollowedItem, _) = items(workspace, input)
-origin_ids(::Workspace, ::FollowedValue, _) = NO_IDS
-origin_ids(::Workspace, ::ViewInput, from) = from
+# The ids of an input, from the values that `origin` gave.
+function origin_ids(from::Vector{Any})::Set{String}
+    ids = Set{String}()
+    foreach(x -> x isa String ? push!(ids, x) : x isa Vector{String} && union!(ids, x), from)
+    return ids
+end
 
 """
     tell!(views, workspace)
@@ -923,11 +950,8 @@ opens. The task sleeps until `views.event` wakes it, and then
    called while the workers run jobs on the default threads.
 
 The task keeps the ids of each input as a set, so one pass takes the time of the number of items
-that changed, for each input, and of the number of subscriptions, whatever the number of items
-in the workspace. An input that gets other ids also takes the time of their number, once.
-
-An input type that a project defines gets other ids when its method of `items` returns another
-vector than before, so the method returns the same vector while the ids are the same.
+that changed and of the number of addresses, for each input, and of the number of subscriptions, whatever
+the number of items in the workspace. An input that gets other ids also takes the time of their number, once.
 
 When an output that an input follows gets a new revision, the task runs another pass at once, so
 that a change goes down a chain of views, one view each pass.
@@ -992,7 +1016,7 @@ end
 function declared_inputs(views::Views, workspace::Workspace)
     declared = @lock views.lock [(field_address(x, field), field.value, origin(views, workspace, field.value))
         for (x, view) in views.views for field in view_fields(view) if field.value isa ViewInput]
-    every = Dict{ViewInput,Any}(input => from for (_, input, from) in declared)
+    every = Dict{ViewInput,Vector{Any}}(input => from for (_, input, from) in declared)
     return (; declared, every)
 end
 
@@ -1001,8 +1025,8 @@ function moved_inputs!(told::Told, workspace::Workspace, inputs, changed::Vector
     moved, followed = Set{ViewInput}(), told.followed
     for (input, from) in inputs.every
         before = get(followed, input, nothing)
-        if before === nothing || before.from !== from
-            followed[input] = (; from, ids=Set{String}(origin_ids(workspace, input, from)))
+        if before === nothing || !all(splat(===), zip(before.from, from))
+            followed[input] = (; from, ids=origin_ids(from))
             before === nothing || push!(moved, input)
         elseif any(in(before.ids), changed)
             push!(moved, input)
@@ -1043,7 +1067,7 @@ function raise_revisions!(views::Views, workspace::Workspace, inputs, moved::Set
             (raise!(views, string(ViewAddress(x, :output))); push!(raised, string(ViewAddress(x, :output))))
     end
     ## An item that a function subscribes to, or that an input follows a piece of, follows its changes.
-    values_followed = Set{String}(base for base in (value_base(input) for (_, input, _) in inputs.declared) if base !== nothing)
+    values_followed = Set{String}(first(split_address(address)) for address in (followed_value(views, input) for (_, input, _) in inputs.declared) if address !== nothing)
     if !isempty(changed)
         followed = union(Set{String}(first(list).base for list in values(views.subscriptions) if is_item_address(first(list).base)),
             filter(is_item_address, values_followed))
@@ -1054,9 +1078,6 @@ function raise_revisions!(views::Views, workspace::Workspace, inputs, moved::Set
     end
     return any(in(values_followed), raised)
 end
-# The base of the value that `input` follows, or `nothing` for an input of items.
-value_base(input::FollowedValue) = first(split_address(input.address))
-value_base(::ViewInput) = nothing
 
 # Call each subscriber that did not get the latest revision of the base of its address, unless a
 # call of it still runs, and forget the closed subscriptions. A subscriber of a piece of a value is
@@ -1523,11 +1544,15 @@ function read(workspace::Workspace, address::AbstractString; asked...)
     return merge(found, (; revision=at, working))
 end
 
-# What an input follows, as the list of the views gives it: the id of the selection or of the item, or
-# the address of another value.
-followed(input::FollowedItem)::String = input.id
-followed(input::FollowedValue)::String = input.address
-followed(_) = nothing
+# What an input with one address follows, as the list of the views gives it: the id of a selection, or the address of another
+# value. An input that holds items gives `nothing`.
+followed(::Workspace, _) = nothing
+function followed(workspace::Workspace, input::ViewInput)::Union{Nothing,String}
+    length(input.addresses) == 1 || return nothing
+    address = only(input.addresses)
+    x = @lock workspace.views.lock followed_item(workspace.views, address)
+    return x === nothing ? address : is_item_address(address) && !is_selection(workspace, x) ? nothing : x
+end
 
 # The addresses of the workspace that hold one value each, which a method of `read_address` reads:
 # `read_address(workspace, Val(:status); columns, asked...)` gives the reply to a read of
@@ -1548,7 +1573,7 @@ function read_address(workspace::Workspace, ::Val{:views}; range=nothing, column
         inputs=[addresses(x, view, :input) for (x, view) in declared],
         outputs=[addresses(x, view, :output) for (x, view) in declared],
         state=[addresses(x, view, :state) for (x, view) in declared],
-        follows=[Dict{String,String}(String(field.name) => found for (field, found) in ((field, followed(field.value)) for field in view_fields(view))
+        follows=[Dict{String,String}(String(field.name) => found for (field, found) in ((field, followed(workspace, field.value)) for field in view_fields(view))
             if found !== nothing) for (_, view) in declared],
         selects=[Dict{String,Any}(String(found.name) => Dict("id" => found.id, "of" => found.type === SubItem ? "parts" : "items")
             for found in selections(x, view)) for (x, view) in declared])
@@ -1713,8 +1738,8 @@ read_view(workspace::Workspace, x::String, ::Val{:label}; asked...) =
 # The reply to a read of a whole input, `input`, that holds items: the items, with their metadata.
 # Any other field gives `nothing`, and so does an input that follows another value.
 read_input(::Workspace, ::Any; _...) = nothing
-read_input(workspace::Workspace, input::ViewInput; asked...) = read_items(workspace, input; asked...), false
-read_input(::Workspace, ::FollowedValue; _...) = nothing
+read_input(workspace::Workspace, input::ViewInput; asked...) =
+    followed_value(workspace, input) === nothing ? (read_items(workspace, input; asked...), false) : nothing
 
 # The items of `input` in `range`, with their metadata in `columns`.
 function read_items(workspace::Workspace, input::ViewInput; range=nothing, columns=nothing, _...)
@@ -1754,8 +1779,8 @@ function base_value(workspace::Workspace, base::AbstractString)
     return field_value(workspace, base, view_field(view, name).value)
 end
 field_value(workspace::Workspace, base::AbstractString, ::Any) = @lock(workspace.views.lock, address_value(workspace, base)), false
-field_value(::Workspace, ::AbstractString, ::ViewInput) = InputItems(), false
-field_value(workspace::Workspace, ::AbstractString, input::FollowedValue) = workspace[input], false
+field_value(workspace::Workspace, ::AbstractString, input::ViewInput) =
+    (followed_value(workspace, input) === nothing ? InputItems() : workspace[input]), false
 
 """
     output(view::ViewHandle; state...)
@@ -1991,9 +2016,8 @@ function selection_at(views::Views, address::AbstractString)
 end
 
 # The id of the view whose input is at `address`, and the view with `value` as that input, or
-# `nothing` when `address` is no input. `value` is the address of a value, which the input then
-# follows, or a list of the addresses of items, which it then keeps. The caller holds the lock of the
-# views.
+# `nothing` when `address` is no input. `value` is an address or a list of addresses. The caller holds the
+# lock of the views.
 function input_at(views::Views, address::AbstractString, value)
     at = view_address(address)
     view = at === nothing || at.part !== :input ? nothing : get(views.views, at.view, nothing)
@@ -2001,29 +2025,33 @@ function input_at(views::Views, address::AbstractString, value)
     field = view_field(view, at.name)
     field !== nothing && field.role === :input || error("The workspace has no value at the address '$address'")
     ## Only an input that can be empty, such as those of a code view, takes `nothing`.
-    input = value === nothing && Nothing <: field.type ? nothing : taken_input(views, value)
+    input = value === nothing && Nothing <: field.type ? nothing : taken_input(value)
     return at.view, with_fields(view, [field.name === at.name ? input : field.value for field in view_fields(view)])
 end
-# The input that follows the value at `address`: an item, such as "item/picked", and the selection of
-# a view, which is an item too, give their items; any other value of a view, such as its output or a
-# piece of it, and a file of the project give that value.
-function taken_input(views::Views, address::AbstractString)::ViewInput
-    base, rest = split_address(address)
-    is_item_address(base) && isempty(rest) && return FollowedItem(item_id(base))
-    file_address(base) === nothing || return FollowedValue(base)
-    found = isempty(rest) ? selection_at(views, base) : nothing
-    found === nothing || return FollowedItem(found.id)
-    ## An input holds an address or items, which a view follows itself, so no input follows another one.
-    at = view_address(base)
-    whole = viewed(views, base, :output) !== nothing || viewed(views, base, :code) !== nothing
-    view = at === nothing || at.part === :input ? nothing : get(views.views, at.view, nothing)
-    field = view === nothing ? nothing : view_field(view, at.name)
-    is_item_address(base) || whole || field !== nothing && field.role === at.part ||
-        throw(ArgumentError("A view follows an item or a value of a view, such as 'view/tree/selection' or 'view/merged/output', or a file, such as 'file/plots/plot.jl', and '$address' is none"))
-    return FollowedValue(String(address))
+# The input that a client or a script gives as `value`.
+function taken_input(value)::ViewInput
+    value isa AbstractString || value isa AbstractVector && all(x -> x isa AbstractString, value) ||
+        throw(ArgumentError("An input takes an address, or a list of addresses"))
+    return ViewInput(value)
 end
-taken_input(::Views, addresses::AbstractVector)::ViewInput = convert(ViewInput, addresses)
-taken_input(::Views, value) = throw(ArgumentError("An input takes the address of a value, or a list of the addresses of items"))
+
+# Refuse an input with an address that no view can follow. The caller holds the lock of the views.
+function check_input(views::Views, input::ViewInput)::Nothing
+    for address in input.addresses
+        followed_item(views, address) === nothing || continue
+        length(input.addresses) == 1 || throw(ArgumentError("An input with several addresses follows items, and '$address' is none"))
+        base, rest = split_address(address)
+        file_address(base) === nothing || isempty(rest) && continue
+        ## An input holds addresses, which a view follows itself, so no input follows another one.
+        at = view_address(base)
+        whole = viewed(views, base, :output) !== nothing || viewed(views, base, :code) !== nothing
+        view = at === nothing || at.part === :input ? nothing : get(views.views, at.view, nothing)
+        field = view === nothing ? nothing : view_field(view, at.name)
+        is_item_address(base) || whole || field !== nothing && field.role === at.part ||
+            throw(ArgumentError("A view follows an item or a value of a view, such as 'view/tree/selection' or 'view/merged/output', or a file, such as 'file/plots/plot.jl', and '$address' is none"))
+    end
+    return nothing
+end
 
 # Refuse the view `view`, which is to have the id `x`, when it follows the output of a view that
 # follows its own, directly or through other views: the output of each would wait for the other. The
@@ -2042,12 +2070,11 @@ function refuse_cycle(views::Views, x::String, view::AbstractView)::Nothing
 end
 # The ids of the views whose outputs the inputs of `view` follow, or whose code, which changes with the output.
 followed_outputs(view::AbstractView)::Vector{String} =
-    String[x for x in (output_of(field.value) for field in view_fields(view)) if x !== nothing]
-function output_of(input::FollowedValue)
-    at = view_address(first(split_address(input.address)))
+    String[x for field in view_fields(view) if field.value isa ViewInput for x in map(output_of, field.value.addresses) if x !== nothing]
+function output_of(address::String)::Union{Nothing,String}
+    at = view_address(first(split_address(address)))
     return at !== nothing && at.part in (:output, :code) && at.name === Symbol("") ? at.view : nothing
 end
-output_of(_) = nothing
 
 # A view of the type `T` with its defaults, for a client that adds it beside views that use the
 # selection with the id `x`. Each input that has no items by default follows the selection. When
@@ -2064,7 +2091,7 @@ function linked(workspace::Workspace, view::AbstractView, x::Union{Nothing,Abstr
     views = workspace.views
     x === nothing && return view
     parts = @lock views.lock any(found.id == x && found.type === SubItem for (id, other) in views.views for found in selections(id, other))
-    return with_fields(view, [field.value isa FixedItems && isempty(field.value.ids) ? FollowedItem(x) :
+    return with_fields(view, [field.value isa ViewInput && isempty(field.value.addresses) ? ViewInput(view_address(x) === nothing ? item_address(x) : x) :
         field.value isa SelectionOutput{AbstractDataItem} && !parts ? SelectionOutput{AbstractDataItem}(x, String[], "") : field.value
         for field in view_fields(view)])
 end
@@ -2075,7 +2102,7 @@ function used_selections(views::Views)::Set{String}
     for (x, view) in views.views
         union!(used, (found.id for found in selections(x, view)))
         for field in view_fields(view)
-            field.value isa FollowedItem && push!(used, field.value.id)
+            field.value isa ViewInput && union!(used, (x for x in (followed_item(views, address) for address in field.value.addresses) if x !== nothing))
         end
     end
     return used
@@ -2497,9 +2524,8 @@ its states. A view type defines a method when its states start work in the works
 """
 stated!(workspace::Workspace, ::AbstractString, view::AbstractView)::Nothing = foreach(file -> follow_file(workspace, file), followed_files(view))
 # The addresses of the files of the project that the inputs of `view` follow.
-followed_files(view::AbstractView) = String[file for file in (input_file(field.value) for field in view_fields(view)) if file !== nothing]
-input_file(input::FollowedValue) = file_address(input.address)
-input_file(_) = nothing
+followed_files(view::AbstractView) = String[file for field in view_fields(view) if field.value isa ViewInput
+    for file in map(file_address, field.value.addresses) if file !== nothing]
 
 # ## Keeping the views in a file
 #
@@ -2566,7 +2592,7 @@ StructUtils.dictlike(::ViewStyle, ::Type{<:AbstractVector{<:Pair}}) = false
 StructUtils.make(::ViewStyle, ::Type{UnitRange{Int}}, x::AbstractVector) =
     (Int(x[1]) + 1):Int(x[2]), StructUtils.defaultstate(ViewStyle())
 
-# The name of a type or a function with the modules that hold it, such as "DataBrowserAPI.FixedItems",
+# The name of a type or a function with the modules that hold it, such as "DataBrowserCore.Workspace.TableView",
 # which `named` finds again.
 qualified(x)::String = join((fullname(parentmodule(x))..., nameof(x)), '.')
 
@@ -2576,7 +2602,7 @@ qualified(x)::String = join((fullname(parentmodule(x))..., nameof(x)), '.')
 `value` as saved in `databrowser.toml`, made from what `StructUtils.lower` gives: numbers and
 strings as they are, a symbol as its text, a function as its name, a list element by element, a
 pair as a list of its two values, and a dictionary as a table. Any other value is a table of its
-fields with the name of its type under `type`, such as "DataBrowserAPI.FixedItems", so that the workspace
+fields with the name of its type under `type`, such as "DataBrowserCore.Workspace.TableView", so that the workspace
 finds the type again when it opens. A field, a key or an element that `stored` gives as `nothing` is
 left out, so a type whose values are never saved in the file defines `stored` to give `nothing`:
 
@@ -2601,9 +2627,11 @@ end
 stored(range::UnitRange{Int}) = Any[first(range) - 1, last(range)]
 # The field of a view that holds a selection has a type of its own, so its table needs no `type`.
 stored(view::ClientView) = Dict{String,Any}("described" => view.type)
+# An input is its address, or the list of them.
+stored(input::ViewInput) = length(input.addresses) == 1 ? only(input.addresses) : input.addresses
 stored(output::SelectionOutput) = Dict{String,Any}("id" => output.id, "start" => output.start)
 
-# The type or the function with the name `name`, such as "DataBrowserAPI.FixedItems", searched in the
+# The type or the function with the name `name`, such as "DataBrowserCore.Workspace.TableView", searched in the
 # loaded modules. A name that they do not define throws.
 # TODO: a view type with parameters is not found.
 function named(name::AbstractString)
@@ -2634,7 +2662,7 @@ end
 # its states and outputs and of its label, by the part and the name of its `ViewAddress`, such as
 # `(:state, :first)` or `(:label, Symbol(""))`; `nothing` when the type of the view is not defined. The code decides which views can exist, and
 # `entry` gives their settings. A setting that cannot be read, such as a field that `entry` lacks, a
-# value of another type or an input whose type was renamed, takes the value that the keyword
+# value of another type, takes the value that the keyword
 # constructor of the type gives, with a warning that names `whose`, the view and where it comes
 # from. After such a repair, the views are marked as changed, so the workspace writes the file again.
 function restored(views::Views, entry::AbstractDict, whose::AbstractString)
@@ -2651,6 +2679,7 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
     function setting(name, F, saved, default)
         try
             F <: SelectionOutput && return F(saved["id"], String[], saved["start"])
+            role(F) === :input && return convert(ViewInput, saved)
             value = rebuilt(saved)
             ## `Vector{Any}` does not hold the type `Vector{Mark}` that a list of `Mark` has.
             F <: Vector && value isa Vector && all(x -> x isa eltype(F), value) && return convert(F, value)

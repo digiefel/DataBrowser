@@ -15,8 +15,8 @@ selection = { id = "view/tree/selection", start = "" }
 # The plot and the data show the items that the user selects in the tree.
 [views.plot.view]
 type = "DataBrowserPlots.MakieView"
-items = { type = "DataBrowserAPI.FollowedItem", id = "view/tree/selection" }
+items = "view/tree/selection"
 
 [views.data.view]
 type = "DataBrowserCore.Workspace.SmartView"
-items = { type = "DataBrowserAPI.FollowedItem", id = "view/tree/selection" }
+items = "view/tree/selection"

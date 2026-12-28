@@ -73,12 +73,14 @@ end
 CodeView(; code=nothing, items=nothing, views=Dict{String,AbstractDataView}()) = CodeView(code, items, views)
 DataBrowserAPI.kind(::Type{CodeView}) = :code
 follows_workspace(::CodeView) = false
-DataBrowserAPI.label(view::CodeView) = code_label(view.code)
-code_label(_) = "Code"
-code_label(input::FollowedValue) = file_address(input.address) === nothing ? "Code" : basename(input.address)
+DataBrowserAPI.label(view::CodeView) = code_label(code_address(view))
+code_label(::Nothing) = "Code"
+code_label(address::String) = file_address(address) === nothing ? "Code" : basename(address)
+# The address of the code that `view` shows, or `nothing` when it shows none.
+code_address(view::CodeView)::Union{Nothing,String} = view.code === nothing || isempty(view.code.addresses) ? nothing : first(view.code.addresses)
 function DataBrowserAPI.output(workspace::Workspace, view::CodeView)
     pieces = [(; piece..., colors=code_colors(piece.file, piece.text), constants=is_editable(workspace, piece) ? code_constants(piece.text) : Constant[])
-              for piece in code_pieces(workspace, view.code)]
+              for piece in code_pieces(workspace, code_address(view))]
     x = READ_VIEW[]
     return CodeOutput(pieces, Variables(() -> run_code(workspace, x, view)), ShownVariables(x, view.views), Choices())
 end
@@ -88,9 +90,7 @@ CodePiece(file, line, text) = CodePiece((file, line, 1, text, []))
 # Whether a client can change the code of `piece`: only a Julia file of the project, and not one of a package elsewhere.
 is_editable(workspace::Workspace, piece) = endswith(piece.file, ".jl") && (path = file_path(workspace, "file/" * piece.file); path !== nothing && isfile(path))
 code_pieces(::Workspace, ::Nothing) = CodePiece[]
-code_pieces(workspace::Workspace, input::FollowedAddress) =
-    code_pieces(workspace, @lock workspace.views.lock taken_input(workspace.views, input.address))
-code_pieces(workspace::Workspace, input::FollowedValue) = code_pieces(workspace[input], input.address)
+code_pieces(workspace::Workspace, address::String) = code_pieces(workspace[ViewInput(address)], address)
 code_pieces(pieces::Vector{CodePiece}, _) = pieces
 code_pieces(text::AbstractString, address) =
     [CodePiece(file_address(address) === nothing ? "" : chopprefix(file_address(address), "file/"), 1, text)]
@@ -141,7 +141,7 @@ data_view_code(::Union{SmartView,TableView,ImageView,TextView,PageView,Structure
 # A data view shows each of its items with a call of its own. The code runs on the first item that did not fail,
 # once its data is computed.
 function DataBrowserAPI.calls(workspace::Workspace, x::OnItems)
-    x.items isa FollowedValue && return [(output, workspace[x.items], x.view)]
+    followed_value(workspace, x.items) === nothing || return [(output, workspace[x.items], x.view)]
     ids = items(workspace, x.items)
     for id in ids[within(x.range, length(ids))]
         processed(workspace, [id]) || return []
@@ -248,7 +248,7 @@ function raise_code!(views::Views, told::Told, inputs)::Bool
         told.codes[x] = stamp
         (before === nothing || before == stamp) && continue
         raise!(views, address)
-        followed |= any(((_, input, _),) -> value_base(input) == address, inputs.declared)
+        followed |= any(((_, input, _),) -> address in input.addresses, inputs.declared)
     end
     filter!(found -> haskey(views.views, found.first), told.codes)
     return followed
@@ -421,7 +421,7 @@ struct ShownVariables
 end
 function field(x::ShownVariables, path::AbstractString)
     view = get(() -> error("The code view shows no variable '$path'"), x.views, path)
-    return VariableShown(ValueShown(path, FollowedValue("view/$(x.view_id)/output/variables/$path"), view))
+    return VariableShown(ValueShown(path, "view/$(x.view_id)/output/variables/$path", view))
 end
 
 """
@@ -447,7 +447,8 @@ end
 
 # The values of the variables of the code that the code view `view`, with the id `x`, shows.
 function run_code(workspace::Workspace, x::AbstractString, view::CodeView)::Vector{Dict{String,Any}}
-    address = view.code isa FollowedValue ? view_address(view.code.address) : nothing
+    found = code_address(view)
+    address = found === nothing ? nothing : view_address(found)
     address !== nothing && address.part === :code || return []
     places = Base.invokelatest(DataBrowserAPI.code, workspace, run_on(current_view(workspace, address.view), view.items))
     return compute(workspace, x, CodeRun(x, address.view, view.items, code_version(filter(place -> place isa Method, places)))).values

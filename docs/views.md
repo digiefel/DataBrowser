@@ -356,15 +356,16 @@ script does to `visualize!`.
 
 ## Where an input takes its value from
 
-An input takes the address of the value that it follows, in the same form from a script and from a
-client. A client writes it to the address of the input, such as `view/plot/input/items`:
+An input holds the address of what it follows, or a list of addresses, in the same form in a script, in a
+client and in `databrowser.toml`. The address alone says what the input follows. A client writes it to the address of the input, such as `view/plot/input/items`:
 
 | What the input takes | The value of the input |
 | --- | --- |
 | `"view/tree/selection"` | the items selected in the view `tree`; the input follows the selection as it changes |
-| `"item/picked"` | the members of the item `picked`, a `Selection`, as it changes; for an item that is no selection, that item |
+| `"item/a.csv"` | this item, with its latest data, whatever the selections do |
+| `"item/picked"` | the members of the item `picked`, a `Selection`, as it changes |
 | `"view/merged/output"` | the output of the view `merged`, computed again when it changes; also a piece of it, such as `"view/merged/output/total"`, or a state of a view |
-| `["item/a.csv", "item/b.csv"]` | these items, with their latest data, whatever the selections do; `String[]` holds none |
+| `["item/a.csv", "view/tree/selection"]` | the items at all these addresses, each once; `String[]` gives none |
 
 A view can follow the output of another view, forming a chain. Each view in the chain has its own
 code in its method of `output`, which reads the value of each input with `workspace[input]`. Two runs merged into one table, which a data view then shows:
@@ -675,7 +676,7 @@ close(subscription)
 with a new revision. `write!` returns at once, and the subscribers of the address are called afterwards. A
 selection changes shortly after `write!` returns, so a script that reads it next calls `select!`,
 which waits for the change. A state takes the value converted to the type of its field. An input takes
-the address that it follows, or a list of the addresses of items, as
+an address or a list of addresses, as
 [Where an input takes its value from](#Where-an-input-takes-its-value-from) shows.
 
 ```julia
