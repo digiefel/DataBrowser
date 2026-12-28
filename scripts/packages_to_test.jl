@@ -5,7 +5,7 @@
 # such as in `docs/` or `bench/`, needs none.
 #
 #     git diff --name-only HEAD~1 | julia scripts/packages_to_test.jl
-#     ["DataBrowserCache","DataBrowserCore","DataBrowserPlots","DataBrowserRecipes"]
+#     ["DataBrowserCache","DataBrowserCore","DataBrowserPlots","DataBrowserRecipes","DataBrowserWidgets"]
 using TOML
 
 const ROOT = dirname(@__DIR__)

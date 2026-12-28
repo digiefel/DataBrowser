@@ -44,6 +44,7 @@ export Command,
     PageView,
     StructureView,
     CodeView,
+    modules,
     ViewHandle,
     views,
     visualize!,
@@ -57,6 +58,8 @@ export Command,
 
 # The type of a workspace. DataBrowser exports it to the scripts of a project.
 public Workspace
+# What a package adds methods to, and calls, to put views into the code.
+public CodePart, code_parts, as_code
 
 include("Precompile.jl")
 

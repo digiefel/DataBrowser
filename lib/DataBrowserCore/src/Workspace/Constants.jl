@@ -1,15 +1,14 @@
-# # The constants in the code
+# # Changing the code
 #
-# A *constant* is a value that is written out in the code, such as `9`, `:crimson` or `DateTime(2026, 12, 20)`. A code view gives
-# each one a control that fits its kind: a slider for a number, a color picker for a color. This file finds the constants of a
-# text, and lets a client change one of them while the plot follows.
+# A view in the code, such as a slider below `width = 9`, changes a part of the text that is a value written out in the code. This file lets it
+# try many values while the plot follows, and save the last one.
 #
 # The user moves a slider through many values before one of them is right. Saving each value in the file would make Julia
 # load the file, check what depends on it and compile the function again, which takes much longer than drawing the plot. So the values on the
 # way go another way than the last one:
 #
 # ```text
-#     the control opens      Julia compiles the function once, with a `Tuned` object in place of the constant
+#     the view opens         Julia compiles the function once, with a `Tuned` object in place of the constant
 #
 #     while it moves         write!(…; new="11", trial=true) ──▶ the object gets the value 11 ──▶ the plot draws again
 #                            write!(…; new="13", trial=true) ──▶ the object gets the value 13 ──▶ the plot draws again
@@ -19,235 +18,35 @@
 #     later                  Julia loads the function from the file, and the object is gone
 # ```
 #
-# ## Finding the constants
-
-const Constant = @NamedTuple{first::Int, last::Int, kind::Symbol, name::String, value::String}
-
-"""
-    code_constants(text) -> Vector{Constant}
-
-Internal. The constants in the Julia code `text` that a client can give a control, in the order of the text: the first and the last
-character, the kind, the name that gets the constant, or `""`, and for some kinds the value in a form that every client reads:
-
-```text
-    text                                     kind       name           value
-    width = 9                    9           :number    "width"
-    lines!(axis; visible=true)   true        :switch    "visible"
-    color = (:gray, 0.5)         the pair    :color     "color"        "#80808080", with the opacity at the end
-    linestyle = :dash            :dash       :choice    "linestyle"    "linestyle", the list that has it
-    Date(2026, 12, 20)           the call    :date      ""             "2026-12-20"
-    inside = 0.5 .. 3            0.5 .. 3    :interval  "inside"
-```
-
-The search starts at the outermost expression and stops at the first constant that it finds, so `Date(2026, 12, 20)` is one date,
-and its numbers get no control of their own. In `Date(year, 12, 20)`, where the date is known only when the code runs, the
-`12` and the `20` are two numbers.
-
-A symbol is a color or a choice when one of the lists of the loaded packages has it (see [`choices`](@ref)), wherever it stands. So a
-column with such a name, such as `:gold`, gets a control too. Another symbol has none, and neither has an index, such as the `1`
-in `figure[1, 1]`, or a text, which is edited as the rest of the code is.
-"""
-function code_constants(text::AbstractString)::Vector{Constant}
-    parsed = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, text; ignore_errors=true, ignore_warnings=true)
-    found = Tuple{UnitRange{Int},Symbol,String,String}[]
-    constants_in!(found, parsed, "")
-    ## The parser counts bytes, and a client counts characters.
-    return [(; first=length(text, 1, first(bytes)), last=length(text, 1, last(bytes)), kind, name, value) for (bytes, kind, name, value) in found]
-end
-
-# Add the constants in `node` to `found`. `name` is the name that gets the value of `node`.
-function constants_in!(found, node, name::String)::Nothing
-    constant = constant_of(node)
-    if constant !== nothing
-        push!(found, (UnitRange{Int}(JuliaSyntax.byte_range(node)), constant.kind, name, constant.value))
-        return nothing
-    end
-    JuliaSyntax.is_leaf(node) && return nothing
-    kind, children = kind_of(node), JuliaSyntax.children(node)
-    ## A docstring, the text around `$(x)`, and a quoted name are parts of something else.
-    kind in ("string", "cmdstring", "quote", "char", "import", "using", "export", "public") && return nothing
-    kind == "doc" && return constants_in!(found, children[end], "")
-    kind in ("ref", "curly") && return constants_in!(found, children[1], "")
-    if kind == "=" && length(children) == 2
-        ## In `f(x; width=9) = …`, the left side has constants of its own.
-        constants_in!(found, children[1], "")
-        return constants_in!(found, children[2], given_name(children[1]))
-    end
-    ## `color = peak > 2 ? :crimson : :steelblue` gives the color one of the last two.
-    for (i, child) in enumerate(children)
-        constants_in!(found, child, kind in ("?", "if", "block") && i > (kind == "block" ? 0 : 1) ? name : "")
-    end
-    return nothing
-end
-# The name on the left side of `=`, also with a type, or `""` for another left side, such as `x[1]`.
-given_name(node) = kind_of(node) == "Identifier" ? string(node.val) : startswith(kind_of(node), "::") && !JuliaSyntax.is_leaf(node) ? given_name(JuliaSyntax.children(node)[1]) : ""
-
-# ### Adding a kind
-#
-# `constants_in!` asks `constant_of` about the whole expression first, and about its parts only when the answer is `nothing`:
-#
-# ```text
-#     DateTime(2026, 12, 20)    a date         ──▶ one constant, and nobody asks about 2026, 12 and 20
-#     DateTime(year, 12, 20)    `nothing`      ──▶ `year` is a variable, 12 is a number, 20 is a number
-# ```
-#
-# So a new kind takes a line in `constant_of` with a function that recognizes how it is written, as `is_interval` does for `0.5 .. 3`. The
-# client then needs a control for the kind, as `intervalParts` in controls.ts of DataBrowserLive. The control gets the text of the
-# constant and gives back another text, such as `0.5 .. 4`. All that follows, below in this file, handles this text as Julia code of any type.
-
-# The kind and the value of the constant that `node` is as a whole, or `nothing`.
-function constant_of(node)
-    kind = kind_of(node)
-    kind == "Bool" && return (; kind=:switch, value="")
-    ## A number with a base of its own, such as `0x1f`, is mostly a code, and not a quantity.
-    kind in ("Integer", "Float", "Float32") && return (; kind=:number, value="")
-    color = written_color(node, kind)
-    color === nothing || return (; kind=:color, value=color)
-    list = kind == "quote" ? list_of(symbol_of(node)) : nothing
-    list === nothing || return (; kind=:choice, value=list)
-    is_interval(node, kind) && return (; kind=:interval, value="")
-    date = written_date(node, kind)
-    return date === nothing ? nothing : (; kind=:date, value=date)
-end
-
-# The name in `:name`, or `nothing` for another node.
-symbol_of(node) = kind_of(node) == "quote" && (child = only(JuliaSyntax.children(node)); kind_of(child) == "Identifier") ? string(child.val) : nothing
-# The text of a string on one line without `$`, or `nothing` for another node.
-text_of(node) = kind_of(node) == "string" && length(JuliaSyntax.children(node)) == 1 && (child = only(JuliaSyntax.children(node)); kind_of(child) == "String") &&
-    !occursin('\n', child.val) && !startswith(JuliaSyntax.sourcetext(node), "\"\"\"") ? String(child.val) : nothing
-number_of(node) = kind_of(node) in ("Integer", "Float", "Float32") ? node.val : nothing
-hex(parts...) = "#" * join(string(round(Int, 255clamp(part, 0, 1)); base=16, pad=2) for part in parts)
-
-# The color that `node` writes, such as `"#dc143cff"`, or `nothing`: a name, `"#dc143c"`, `colorant"red"`,
-# `RGBf(1, 0, 0)`, or one of the first two with an opacity, as in `(:gray, 0.5)`.
-function written_color(node, kind::String)::Union{Nothing,String}
-    kind == "quote" && return color_named(symbol_of(node))
-    kind == "string" && return color_named(text_of(node); names=false)
-    JuliaSyntax.is_leaf(node) && return nothing
-    children = JuliaSyntax.children(node)
-    if kind == "tuple" && length(children) == 2
-        color, opacity = written_color(children[1], kind_of(children[1])), number_of(children[2])
-        (color === nothing || opacity === nothing || kind_of(children[1]) == "tuple") && return nothing
-        return color[1:7] * hex(opacity)[2:3]
-    elseif kind == "macrocall" && length(children) == 2 && JuliaSyntax.sourcetext(children[1]) == "colorant"
-        return color_named(text_of(children[2]))
-    elseif kind == "call" && kind_of(children[1]) == "Identifier" && string(children[1].val) in ("RGBf", "RGBAf", "RGB", "RGBA") && length(children) in (4, 5)
-        parts = map(number_of, children[2:end])
-        return any(isnothing, parts) ? nothing : hex(parts..., (length(parts) == 3 ? (1,) : ())...)
-    end
-    return nothing
-end
-color_named(::Nothing; _...) = nothing
-function color_named(name::AbstractString; names=true)::Union{Nothing,String}
-    if occursin(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$", name)
-        digits = length(name) < 7 ? join(digit^2 for digit in name[2:end]) : name[2:end]
-        return "#" * lowercase(rpad(digits, 8, 'f'))
-    end
-    names && list_of(name) == "color" || return nothing
-    return choice_of("color", name).sample * "ff"
-end
-
-# Whether `node` is an interval between two numbers, such as `0.5 .. 3`.
-function is_interval(node, kind::String)::Bool
-    kind == "call" && JuliaSyntax.is_infix_op_call(node) && length(JuliaSyntax.children(node)) == 3 || return false
-    low, operator, high = JuliaSyntax.children(node)
-    return JuliaSyntax.sourcetext(operator) == ".." && number_of(low) !== nothing && number_of(high) !== nothing
-end
-
-# The date or time that `node` writes, as ISO 8601 has it, or `nothing`: `Date(2026, 12, 20)`, `DateTime("2026-12-20T14:30:00")`
-# or `Time(14, 30)`, also with `Dates.` before it.
-function written_date(node, kind::String)::Union{Nothing,String}
-    kind == "call" && !JuliaSyntax.is_infix_op_call(node) || return nothing
-    f, arguments... = JuliaSyntax.children(node)
-    T = get(DATE_TYPES, chopprefix(JuliaSyntax.sourcetext(f), "Dates."), nothing)
-    (T === nothing || isempty(arguments)) && return nothing
-    values = length(arguments) == 1 && kind_of(only(arguments)) == "string" ? [text_of(only(arguments))] : map(number_of, arguments)
-    all(value -> value isa Union{Integer,String}, values) || return nothing
-    return try
-        string(T(values...))
-    catch
-        ## No such date, as the 31st of February.
-        nothing
-    end
-end
-const DATE_TYPES = Dict{String,Type}("Date" => Dates.Date, "DateTime" => Dates.DateTime, "Time" => Dates.Time)
-
-# ## Symbols to choose from
-#
-# Some packages give a meaning to a few symbols, such as the line styles of Makie. The package that DataBrowser has for them adds
-# their lists when it loads, as DataBrowserPlots does for Makie.
-
-const Choice = @NamedTuple{text::String, sample::String}
-
-"""
-    CHOICES
-
-The lists of symbols that a code view gives a control, each with its name. A package or a project adds a list of its own:
-
-```julia
-waveforms = [(text=":sine", sample="∿"), (text=":square", sample="⊓"), (text=":triangle", sample="△")]
-@lock CHOICES push!(CHOICES[], "waveform" => waveforms)
-```
-
-`text` is the symbol as the code has it. The client draws `sample` beside it: a character, the lengths of the dashes and gaps of a
-line, such as `"3 3"`, or colors, such as `"#440154 #21918c #fde725"`. If two lists have a symbol, the first one counts, as for `:gold`, which is a
-color and a colormap. A function that returns a list can take its place, and runs at the first use.
-"""
-## The lock keeps a code revision from following the lists into Makie.
-const CHOICES = Base.Lockable(Pair{String,Any}[])
-
-"""
-    choices(list) -> Vector{Choice}
-
-Internal. The symbols in the list with the name `list`, each as it is written in the code, with a sample for a client to draw:
-`(text=":crimson", sample="#dc143c")` in the list `"color"`, several colors for a colormap, and the length of each dash and
-gap for a line style. A client reads it at the address `view/<view id>/output/choices/<list>`.
-"""
-function choices(list::AbstractString)::Vector{Choice}
-    return @lock CHOICES begin
-        i = findfirst(entry -> first(entry) == list, CHOICES[])
-        i === nothing && return Choice[]
-        found = last(CHOICES[][i])
-        found isa Function || return found
-        found = Base.invokelatest(found)
-        CHOICES[][i] = list => found
-        found
-    end
-end
-choice_of(list::AbstractString, name::AbstractString) = (text = repr(Symbol(name)); i = findfirst(choice -> choice.text == text, choices(list)); i === nothing ? nothing : choices(list)[i])
-# The first list with the symbol `name`, or `nothing`.
-list_of(::Nothing) = nothing
-function list_of(name::AbstractString)::Union{Nothing,String}
-    lists = @lock CHOICES map(first, CHOICES[])
-    i = findfirst(list -> choice_of(list, name) !== nothing, lists)
-    return i === nothing ? nothing : lists[i]
-end
-
-# ## Changing a constant
-
 """
     write_file(workspace, address, change)
 
-Change a part of the file at `address`: `change` has the first and the last character of the part, `first` and `last`, its text now,
-`old`, and its new text, `new`. The write fails if the file has another text there, as after an edit elsewhere.
+Change a part of the file at `address`: `change` has the first and the last character of the part, `first` and `last`, its new text,
+`new`, and the `version` of the file in which these characters were counted. If the file has changed since, the write fails, because the same
+characters can be another part of the code now:
+
+```text
+    width = 9          the user opens a slider for the 9 of `width`, the character 9 of the file
+    delay = 9
+
+    delay = 9          someone swaps the lines, and the character 9 is the 9 of `delay`
+    width = 9
+```
 
 With `trial=true`, the file stays as it is, and the functions of the project run with the new text for now, so that the user sees what a
-value does before saving it. This works for a constant in a function that Revise tracks (see [`tune_constant!`](@ref)). In a file that Revise does not
-track, such as that of a plot that the plot editor made, a trial saves the file, because its view reads the file itself. For any other
+value does before saving it. This works for a constant in a function that Revise tracks (see [`tune_constant!`](@ref)). The view of a plot that the plot editor made
+runs the text of its file, and takes the text with the value from [`tried_text`](@ref). For any other
 code, such as `const WIDTH = 9`, a trial does nothing, and the change shows once it is saved.
 """
 function write_file(workspace::Workspace, address::AbstractString, change::Union{AbstractDict,NamedTuple})::Nothing
-    (; first, last, old, new, trial) = (; trial=false, (Symbol(name) => value for (name, value) in pairs(change))...)
-    path = file_path(workspace, address)
-    (path === nothing || !isfile(path)) && error("'$address' names no file of the project")
-    text = Base.read(path, String)
-    (1 <= first <= last <= length(text) && text[nextind(text, 0, first):nextind(text, 0, last)] == old) ||
-        error("'$address' has another text than '$old' at the characters $first to $last now")
+    (; version, first, last, new, trial) = (; trial=false, (Symbol(name) => value for (name, value) in pairs(change))...)
+    (; path, text) = text_of_version(workspace, address, version)
+    1 <= first <= last <= length(text) || error("'$address' has no characters $first to $last")
     endswith(path, ".jl") && !(Meta.parse(new; raise=false) isa Union{Number,Symbol,QuoteNode,String,Expr} && is_complete(new)) &&
         error("'$new' is no value in Julia")
-    changed = string(text[1:prevind(text, nextind(text, 0, first))], new, text[nextind(text, 0, last + 1):end])
+    changed = spliced(text, first, last, new)
     if trial
-        return is_tracked(path) ? tune_constant!(path, text, first, last, new) : write_file(workspace, address, changed)
+        return is_tracked(path) ? tune_constant!(path, text, first, last, new) : try_text!(workspace, address, text, changed)
     end
     @lock TUNING begin
         tuning = TUNING[][]
@@ -264,6 +63,57 @@ function write_file(workspace::Workspace, address::AbstractString, change::Union
     notify(workspace.views.event)
     return nothing
 end
+
+"""
+    tried_text(workspace, address) -> String
+
+Internal. The text of the file at `address`, with the value that the user tries in it now, if there is one. A view that runs the text of a file, as a
+`GraficoView` does, reads it here.
+"""
+function tried_text(workspace::Workspace, address::AbstractString)::String
+    text = read_file(workspace, address, 0).text
+    trial = @lock workspace.views.lock get(workspace.views.trials, file_address(address), nothing)
+    ## Any change of the file ends the trial.
+    return trial !== nothing && trial.text == text ? trial.tried : text
+end
+
+# Let the views that run the file at `address`, whose text is `text`, run `tried` for now.
+function try_text!(workspace::Workspace, address::AbstractString, text::String, tried::String)::Nothing
+    ## The mouse left the choices, so the views show the file again.
+    tried == text && return end_trials!(workspace, address)
+    views, file = workspace.views, file_address(address)
+    @lock views.lock begin
+        views.trials[file] = (; text, tried, used=time())
+        raise!(views, file)
+    end
+    notify(views.event)
+    return nothing
+end
+
+# End the trials of the file at `address`, as the file gets a new text, or those whose last try is too long ago.
+end_trials!(workspace::Workspace, address::AbstractString)::Nothing = end_trials!((file, _) -> file == file_address(address), workspace)
+end_old_trials!(workspace::Workspace)::Nothing = end_trials!((_, trial) -> time() - trial.used > TUNING_KEPT, workspace)
+function end_trials!(ends, workspace::Workspace)::Nothing
+    views = workspace.views
+    @lock views.lock begin
+        ended = String[file for (file, trial) in views.trials if ends(file, trial)]
+        isempty(ended) && return nothing
+        foreach(file -> (delete!(views.trials, file); raise!(views, file)), ended)
+    end
+    notify(views.event)
+    return nothing
+end
+
+# The path and the text of the file at `address`, which must have the version `version`.
+function text_of_version(workspace::Workspace, address::AbstractString, version::AbstractString)
+    path = file_path(workspace, address)
+    (path === nothing || !isfile(path)) && error("'$address' names no file of the project")
+    text = Base.read(path, String)
+    text_version(text) == version || error("'$address' has changed")
+    return (; path, text)
+end
+# `text` with `new` in place of the characters `first` to `last`.
+spliced(text, first, last, new) = string(text[1:prevind(text, nextind(text, 0, first))], new, text[nextind(text, 0, last + 1):end])
 is_complete(new) = !(Meta.isexpr(Meta.parse(new; raise=false), (:error, :incomplete)))
 
 # What Julia runs instead of a function in a file, while the user changes a constant in it.
@@ -284,7 +134,7 @@ mutable struct Tuning
 end
 # One statement at a time is tuned, for all workspaces of this Julia.
 const TUNING = Base.Lockable(Ref{Union{Nothing,Tuning}}(nothing))
-# How long after the last write Julia loads the function from the file again, in seconds.
+# How long after the last write a trial ends and Julia loads the function from the file again, in seconds.
 const TUNING_KEPT = 30.0
 
 is_at(tuning::Tuning, path, text, first, last) = tuning.path == path && tuning.text == text && tuning.world == Base.get_world_counter() &&
@@ -402,6 +252,9 @@ catch error
     error isa ArgumentError || rethrow()
     false
 end
+# The module in which the code `text` runs, which starts at the line `line` of the file at `path`: that of the first method in it. For a file
+# that Revise does not track, such as that of a plot, it is `Main`.
+module_of(path::AbstractString, line::Integer, text::AbstractString)::Module = is_tracked(path) ? something(module_at(path, line, text), Main) : Main
 # The module of the methods that the statement `statement` at the line `line` of the file at `path` defines, or `nothing` when it defines none.
 function module_at(path::AbstractString, line::Integer, statement::AbstractString)::Union{Nothing,Module}
     for at in line:line+count('\n', statement)

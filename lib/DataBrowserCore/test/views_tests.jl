@@ -203,10 +203,11 @@ end
         @test read(workspace, "view/metadata7/output/total").value == all_items.total
         @test read(workspace, "view/metadata7/output/names/2").text == "label"
         @test DBCore.split_address("item/lab%2Frun 1/data/x") == ("item/lab%2Frun 1", ["data", "x"])
-        @test timedwait(() -> !read(workspace, "item/w1/data").working, 20) === :ok
-        @test read(workspace, "item/w1/data").text == "w1"
-        @test read(workspace, "item/w1/metadata/lot").text == "Lw1"
-        @test read(workspace, "view/linked/input/items/w1/metadata/lot").text == "Lw1"
+        ## The data stays in memory only until a read takes it, so a read may have to wait for it again.
+        reads(address, text) = timedwait(() -> get(read(workspace, address), :text, "") == text, 20) === :ok
+        @test reads("item/w1/data", "w1")
+        @test reads("item/w1/metadata/lot", "Lw1")
+        @test reads("view/linked/input/items/w1/metadata/lot", "Lw1")
         @test_throws Exception read(workspace, "item/w9")
         # A subscriber of a piece wakes only when the piece changes, not at each revision of the value.
         DBCore.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
@@ -254,6 +255,17 @@ end
         @test read(workspace, "file/plots/a.jl").text == "1 + 1\n"
         @test read(joinpath(workspace.folder, "plots", "a.jl"), String) == "1 + 1\n"
 
+        # A read during a save gives the new text, also when the editor empties the file first. The editor can be slow, so one of five tries is enough.
+        function read_during_save()
+            path = joinpath(workspace.folder, "plots", "a.jl")
+            write(path, "")
+            reading = Threads.@spawn read(workspace, "file/plots/a.jl").text
+            sleep(0.02)
+            write(path, "1 + 1\n")
+            return fetch(reading)
+        end
+        @test any(_ -> read_during_save() == "1 + 1\n", 1:5)
+
         # A subscriber gets a new revision when the file changes on disk, as when a text editor saves it.
         revisions = Channel{Int}(Inf)
         subscription = DBCore.subscribe(revision -> put!(revisions, revision), workspace, "file/plots/a.jl")
@@ -264,6 +276,7 @@ end
         close(subscription)
 
         # An address in another form names the same file, and its subscriber hears of a change.
+        revisions = Channel{Int}(Inf)
         subscription = DBCore.subscribe(revision -> put!(revisions, revision), workspace, "file/plots//./a.jl")
         first = take!(revisions)
         write(joinpath(workspace.folder, "plots", "a.jl"), "3 + 3\n")
@@ -284,6 +297,7 @@ end
         write(joinpath(workspace.folder, "plots", ".hidden"), "")
         @test read(workspace, "file/plots/").values == ["a.jl", "b.jl", "folder/"]
         @test read(workspace, "file/plots//./").values == ["a.jl", "b.jl", "folder/"]
+        revisions = Channel{Int}(Inf)
         subscription = DBCore.subscribe(revision -> put!(revisions, revision), workspace, "file/plots/")
         first = take!(revisions)
         write(joinpath(workspace.folder, "plots", "c.jl"), "")
@@ -350,21 +364,183 @@ end
     @test isempty(DBCore.code_colors("empty.jl", ""))
 end
 
-@testitem "views: the constants of code" setup=[ViewTests] begin
-    @lock DBCore.CHOICES append!(DBCore.CHOICES[], ["color" => [(text=":gold", sample="#ffd700")], "dashes" => () -> [(text=":dash", sample="3 3"), (text=":gold", sample="")]])
-    # The text of each constant, with its kind, its name and its value.
-    constants(text) = [(join(collect(text)[first:last]), kind, name, value) for (; first, last, kind, name, value) in DBCore.code_constants(text)]
-    @test constants("σ = -1.5e-3; f(x; n=2) = x[1]; on = true; m = :column") == [("-1.5e-3", :number, "σ", ""), ("2", :number, "n", ""), ("true", :switch, "on", "")]
-    @test constants("plot(x; color=(\"#f80\", 0.5), fill=RGBf(1, 0, 0), strokecolor=:gold, :dash, :column)") ==
-        [("(\"#f80\", 0.5)", :color, "color", "#ff880080"), ("RGBf(1, 0, 0)", :color, "fill", "#ff0000ff"), (":gold", :color, "strokecolor", "#ffd700ff"), (":dash", :choice, "", "dashes")]
-    @test constants("Date(2026, 12, 20), DateTime(\"2026-12-20T14:30:00\"), Date(2026, 2, 31)")[1:2] ==
-        [("Date(2026, 12, 20)", :date, "", "2026-12-20"), ("DateTime(\"2026-12-20T14:30:00\")", :date, "", "2026-12-20T14:30:00")]
-    @test constants("inside = -1 .. 2.5; low .. 3") == [("-1 .. 2.5", :interval, "inside", ""), ("3", :number, "", "")]
-    # A date that is known only when the code runs is no constant, so its numbers are.
-    @test constants("Date(year, 12, 20)") == [("12", :number, "", ""), ("20", :number, "", "")]
-    # The text of a string is no constant, and neither is what stands inside it.
-    @test isempty(constants("\"A docstring 5\"\nf() = (label=\"A \\\"b\\\"\", other=\"n = \$(3)\")"))
-    @test isempty(constants("")) && constants("f(3") == [("3", :number, "", "")]
+@testitem "views: an extension puts views into code, which change it" setup=[ViewTests] begin
+    using DataBrowserCore: CodePart
+    struct Point
+        x::Float64
+        y::Float64
+    end
+    struct PointView <: DataBrowserAPI.AbstractView
+        x::Real
+        y::Real
+    end
+    DataBrowserAPI.output(::DBCore.Workspace, view::PointView) = view.x + view.y
+    DataBrowserCore.as_code(view::PointView) = :(Point($(view.x), $(view.y)))
+    # The extension finds each `Point(<number>, <number>)`.
+    function DataBrowserCore.code_parts(::Val{:points}, text, mod)
+        found = eachmatch(r"Point\(([\d.]+), *(?:#=.*?=# *)?([\d.]+)\)", text)
+        return [CodePart(length(text, 1, at.offset), length(text, 1, at.offset) + length(at.match) - 1, PointView(parse.(Float64, at.captures)...); name="point", sample="●") for at in found]
+    end
+    DataBrowserCore.code_parts(::Val{:broken}, text, mod) = error("This extension fails")
+    # The part starts first in the text, so the one of `points` inside it does not count.
+    DataBrowserCore.code_parts(::Val{:whole}, text, mod) = [CodePart(1, length(text), PointView(0, 0)) for _ in eachmatch(r"^whole", text)]
+
+    folder = mktempdir()
+    path = joinpath(folder, "points.jl")
+    code = "µ = 1\npoint = Point(1.5, #= up =# 2)\n"
+    write(path, code)
+    struct Points <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.sources(::Points) = []
+    DataBrowserAPI.project_folder(::Points) = folder
+    workspace = DBCore.open_workspace(Points())
+    try
+        DBCore.visualize!(workspace, DBCore.CodeView(; code="file/points.jl"); id="code")
+        parts() = DBCore.brief(DataBrowserAPI.output(DBCore.views(workspace)["code"])).pieces[1].parts
+        part = only(parts())
+        old = "Point(1.5, #= up =# 2)"
+        @test join(collect(code)[part.first:part.last]) == old
+        @test (part.name, part.sample, part.kind, part.click, part.state) == ("point", "●", "PointView", nothing, Dict("x" => 1.5, "y" => 2.0))
+        # The output of the view, with the states that the code gives and with others.
+        output(; states...) = DBCore.read(workspace, "view/code/output/parts/1/1"; states...).output
+        @test output() == 3.5 && output(; x=5.0) == 7.0
+
+        (; version) = DBCore.brief(DataBrowserAPI.output(DBCore.views(workspace)["code"])).pieces[1]
+        change() = DBCore.change_part!(workspace, "file/points.jl", Dict("first" => part.first, "last" => part.last, "version" => version, "state" => Dict("x" => 0x04)))
+        # An argument with the same value keeps its text, and the comment stays.
+        @test change() == (; text="Point(4, #= up =# 2)", sample="●", version=DBCore.read(workspace, "file/points.jl").version) && read(path, String) == replace(code, "1.5" => "4")
+        @test_throws "has changed" change()
+
+        # Someone swaps two lines, and the same characters are the same code of another variable. A change made for the file before
+        # fails, whether it is a trial or not.
+        write(path, "left = Point(1, 2)\nmain = Point(1, 2)\n")
+        (; version, text) = DBCore.read(workspace, "file/points.jl")
+        place = (; version, first=8, last=18)
+        @test text[8:18] == "Point(1, 2)"
+        swapped = "main = Point(1, 2)\nleft = Point(1, 2)\n"
+        write(path, swapped)
+        for trial in (true, false)
+            @test_throws "has changed" DBCore.write!(workspace, "file/points.jl", (; place..., new="Point(9, 2)", trial))
+            @test_throws "has changed" DBCore.change_part!(workspace, "file/points.jl", (; place..., state=Dict("x" => 9), trial))
+        end
+        @test read(path, String) == swapped
+        @test length(DataBrowserCore.all_code_parts("whole Point(1, 2)", @__MODULE__)) == 1
+    finally
+        DBCore.close_workspace!(workspace)
+    end
+end
+
+@testitem "views: a module of a mod switches off and on, and stays so in the next session" setup=[ViewTests] begin
+    folder = mktempdir()
+    path = joinpath(mkpath(joinpath(folder, "mods")), "loud.jl")
+    write(path, """
+        module Loud
+        import DataBrowserAPI
+        struct LoudView <: DataBrowserAPI.AbstractView end
+        DataBrowserAPI.kind(::Type{LoudView}) = :loud
+        DataBrowserAPI.label(::LoudView) = "LOUD"
+        end
+        """)
+    write(joinpath(folder, "databrowser.toml"), "")
+    struct LoudProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.sources(::LoudProject) = []
+    DataBrowserAPI.project_folder(::LoudProject) = folder
+    # Without the method of the module, a view of this type has no label.
+    label() = try Base.invokelatest(() -> DataBrowserAPI.label(Main.Loud.LoudView())) catch; "" end
+    workspace = DBCore.open_workspace(LoudProject())
+    try
+        # An open view stays in the list of views while its module is off.
+        Base.invokelatest(() -> DBCore.visualize!(workspace, Main.Loud.LoudView(); id="loud"))
+        kinds() = read(workspace, "views").table.kind
+        # The file loads with the workspace, and `false` takes its methods away.
+        @test DBCore.modules(workspace)["loud.jl"] && label() == "LOUD"
+        for _ in 1:2
+            DBCore.write!(workspace, "modules", Dict("loud.jl" => false))
+            @test !DBCore.modules(workspace)["loud.jl"] && label() == "" && "LoudView" in kinds()
+            DBCore.write!(workspace, "modules", Dict("loud.jl" => true))
+            @test DBCore.modules(workspace)["loud.jl"] && label() == "LOUD" && "loud" in kinds()
+        end
+        # An edit of the file counts, whether the module is on or off, and no older version of a method returns.
+        for (on, word) in ((true, "LOUDER"), (false, "LOUDEST"))
+            DBCore.write!(workspace, "modules", Dict("loud.jl" => on))
+            write(path, replace(read(path, String), r"\"LOUD.*\"" => "\"$word\""))
+            ## Revise finds the saved file within this time, or later, when the module is on again.
+            sleep(1)
+            on || @test label() == ""
+            DBCore.write!(workspace, "modules", Dict("loud.jl" => true))
+            @test timedwait(() -> label() == word, 20) === :ok
+            DBCore.write!(workspace, "modules", Dict("loud.jl" => false))
+            @test label() == ""
+        end
+        @test_throws "no module 'quiet'" DBCore.write!(workspace, "modules", Dict("quiet" => false))
+    finally
+        DBCore.close_workspace!(workspace)
+    end
+    workspace = DBCore.open_workspace(LoudProject())
+    try
+        @test !DBCore.modules(workspace)["loud.jl"] && label() == ""
+    finally
+        DBCore.close_workspace!(workspace)
+    end
+end
+
+@testitem "views: a new Julia file in the folder `mods` loads when it is saved" setup=[ViewTests] begin
+    folder = mktempdir()
+    struct FreshProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.sources(::FreshProject) = []
+    DataBrowserAPI.project_folder(::FreshProject) = folder
+    save(name, text) = write(joinpath(mkpath(joinpath(folder, "mods")), name), text)
+    code(name, label) = "module $name\nimport DataBrowserAPI\nDataBrowserAPI.label(::Val{:$name}) = \"$label\"\nend\n"
+    label(name) = try Base.invokelatest(DataBrowserAPI.label, Val(name)) catch; "" end
+    becomes(name, expected) = timedwait(() -> label(name) == expected, 20) === :ok
+    workspace = DBCore.open_workspace(FreshProject())
+    try
+        # The project has no folder `mods` yet.
+        save("first.jl", code("FreshFirst", "one"))
+        @test becomes(:FreshFirst, "one") && DBCore.modules(workspace)["first.jl"]
+        # A file with an error loads once it is repaired.
+        save("second.jl", replace(code("FreshSecond", "early"), "end\n" => "error(\"not yet\")\nend\n"))
+        sleep(2)
+        @test !DBCore.modules(workspace)["second.jl"] && (label(:FreshFirst), label(:FreshSecond)) == ("one", "")
+        save("second.jl", code("FreshSecond", "two"))
+        @test becomes(:FreshSecond, "two") && DBCore.modules(workspace)["second.jl"]
+        # Later saves count too, and a module that the user switched off stays off.
+        save("second.jl", code("FreshSecond", "three"))
+        @test becomes(:FreshSecond, "three")
+        DBCore.write!(workspace, "modules", Dict("first.jl" => false))
+        save("third.jl", code("FreshThird", "four"))
+        @test becomes(:FreshThird, "four") && label(:FreshFirst) == ""
+    finally
+        DBCore.close_workspace!(workspace)
+    end
+end
+
+@testitem "views: each project has the modules of its own mods, only while it is open" setup=[ViewTests] begin
+    struct ToolsProject <: DataBrowserAPI.AbstractProject
+        folder::String
+    end
+    DataBrowserAPI.sources(::ToolsProject) = []
+    DataBrowserAPI.project_folder(project::ToolsProject) = project.folder
+    # Both projects have a file `mods/tools.jl`, which adds a method to `label`.
+    projects = map(("One", "Two")) do name
+        folder = mktempdir()
+        write(joinpath(mkpath(joinpath(folder, "mods")), "tools.jl"), """
+            module Tools$name
+            import DataBrowserAPI
+            DataBrowserAPI.label(::Val{:$name}) = "$name"
+            end
+            """)
+        ToolsProject(folder)
+    end
+    labels() = [name for name in (:One, :Two) if Base.invokelatest(hasmethod, DataBrowserAPI.label, Tuple{Val{name}})]
+    for (project, name) in zip((projects..., projects[1]), (:One, :Two, :One))
+        workspace = DBCore.open_workspace(project)
+        try
+            @test DBCore.modules(workspace)["tools.jl"] && labels() == [name]
+        finally
+            DBCore.close_workspace!(workspace)
+        end
+        @test labels() == []
+    end
 end
 
 @testitem "views: a chain of views, each with its own code" setup=[ViewTests] begin

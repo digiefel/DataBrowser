@@ -28,7 +28,7 @@ its own. The design is in
 | `web/src/picker.ts` | The picker: a list that filters as the user types |
 | `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
 | `web/src/renderer.ts` | The renderers of this client, one for each kind of view |
-| `web/src/mods.ts` | The mods of the project: renderers in its folder `mods`, loaded while the app runs, and the bridge of a mod that is an HTML page in a frame |
+| `web/src/mods.ts` | The mods: renderers in the folder `mods` of the project and in Julia packages, loaded while the app runs, and the bridge of a mod that is an HTML page in a frame |
 | `web/src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
 | `web/src/table.ts` | What every table draws with: its cells, its header and its rows |
 | `web/src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws the plot and its plot editor with the web viewer of WgpuMakie, in `lib/WgpuMakie/web` |
@@ -370,7 +370,7 @@ The workflow `.github/workflows/test.yml` runs `npm test` on GitHub on each push
 
 ## Mods
 
-A *mod* is a file that changes how DataBrowserLive draws one type of view. For example,
+A *mod* is a file that changes how DataBrowserLive draws one type of view, also of a view that stands in the code (see [Widgets](#widgets)). For example,
 `mods/note.js` draws every view of the type `Note`, and a file `mods/table.js` for `MetadataTable`
 would change how the metadata table looks. You put the file in the folder `mods` of your project,
 next to `databrowser.toml`. DataBrowserLive picks it up while it runs, with no build and no restart.
@@ -467,6 +467,38 @@ The window shows one counter in two windows. "Open view" then offers "Note", whi
 declares. Change `mods/note.js`, `mods/counter.html` or `views.jl` while it is open, and save: the
 windows of that type draw again. If a mod names a Julia type that does not exist yet, it waits until
 Revise loads the type.
+
+### Widgets
+
+A *widget* is a view that opens below a line of a code view after a click on a value in the code, such as a slider for a number. A mod draws it as any other
+view, and the [page on views](../../docs/views.md#change-a-value-in-the-code) shows the two methods in Julia that connect it to the code. This one
+changes the width of `Pulse(2, 0.8)` with two buttons:
+
+```js
+export default {
+  view: 'PulseView',
+  render(el, rt, view) {
+    for (const factor of [0.5, 2]) {
+      const button = el.appendChild(document.createElement('button'))
+      button.textContent = `× ${factor}`
+      button.onclick = () => view.write({ width: factor * view.state.width })    // the code is Pulse(4.0, 0.8) after × 2
+    }
+  },
+}
+```
+
+`view.state` has the values from the code, and `view.write` changes the code. While a mouse button or a finger is down in the widget, a write is only tried: the
+plot follows, and the file changes when the user lets go. For a value that the user only looks at, such as the one under the mouse in a list, use
+`view.write({ … }, { trial: true })`, and write the value from before when the user looks away. The file stays as it is if Julia has loaded it. The file of a plot from the plot editor changes with each trial. `rt.read(view.output)` gives what the method of `output` returns, if the view has one.
+
+The widgets of DataBrowser are mods too, in the file `web/widgets.js` of the package DataBrowserWidgets. The file exports a list of mods, one for each of
+its views: `NumberView`, `IntervalView`, `ColorView`, `DateView`, `ChoiceView` and `FailedView`. A mod of the project for the same view takes its place.
+
+The folder `examples/widgets` has a whole example, a drawing of a pulse whose corner the user drags:
+
+```bash
+julia --project=bench --threads=auto -i examples/widgets/widgets.jl
+```
 
 ## Add a renderer
 

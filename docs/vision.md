@@ -298,6 +298,8 @@ DataBrowserCore    → API, Annotations, Cache : the workspace and its commands
                    needing heavy dependencies (audio, say) live in extension packages
 DataBrowserPlots   → API, Core, Grafico : plot registration, high-level plot APIs and the plot view.
                    Registering a plot needs no Makie backend
+DataBrowserWidgets → API, Core : views that change a value in the code, such as a slider or a color picker, built
+                   as a user builds a mod
 Grafico            the grammar of `@plot`, and the editor that changes such a plot by hand; it also
                    works without DataBrowser
 WgpuMakie          the Makie backend that draws with wgpu, in a window or, compiled to WebAssembly,

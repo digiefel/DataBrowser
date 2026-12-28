@@ -44,10 +44,10 @@ function (see [`variable_places`](@ref)). A click on a variable adds a `SmartVie
 
 The output is `(; pieces, variables, shown)`:
 
-- `pieces` is a list of pieces of code, each a named tuple `(; file, line, start, text, variables, colors, constants)`: the path of the
-  file, from the folder of `databrowser.toml` when the file is in there; the line of that file where the text
+- `pieces` is a list of pieces of code, each a named tuple `(; file, version, line, start, text, variables, colors, parts)`: the path of the
+  file, from the folder of `databrowser.toml` when the file is in there; the version of the file, which is another one after each edit; the line of that file where the text
   starts, and the character; the text; the variables in it; which characters of the text are a keyword, a string and so on (see
-  [`code_colors`](@ref)); and the constants that a client can change (see [`code_constants`](@ref)), none for a file outside the project. A file is one piece. The list is empty when `code` is `nothing`, or when the
+  [`code_colors`](@ref)); and the parts with a view that changes them (see [`CodePart`](@ref)), none for a file outside the project. A file is one piece. The list is empty when `code` is `nothing`, or when the
   view that it follows shows no code of the project, such as a tree, or a plot view without items.
 - `variables` leads to the value of each variable: `view/<view id>/output/variables/1/total` is
   an address that any view can follow, and `variables[1]["total"]` is that value in Julia. If the function gives `total`
@@ -79,16 +79,19 @@ code_label(address::String) = file_address(address) === nothing ? "Code" : basen
 # The address of the code that `view` shows, or `nothing` when it shows none.
 code_address(view::CodeView)::Union{Nothing,String} = view.code === nothing || isempty(view.code.addresses) ? nothing : first(view.code.addresses)
 function DataBrowserAPI.output(workspace::Workspace, view::CodeView)
-    pieces = [(; piece..., colors=code_colors(piece.file, piece.text), constants=is_editable(workspace, piece) ? code_constants(piece.text) : Constant[])
+    pieces = [(; piece..., colors=code_colors(piece.file, piece.text), parts=parts_of(workspace, piece))
               for piece in code_pieces(workspace, code_address(view))]
     x = READ_VIEW[]
-    return CodeOutput(pieces, Variables(() -> run_code(workspace, x, view)), ShownVariables(x, view.views), Choices())
+    return CodeOutput(pieces, Variables(() -> run_code(workspace, x, view)), ShownVariables(x, view.views), CodeParts(pieces))
 end
 
-const CodePiece = @NamedTuple{file::String, line::Int, start::Int, text::String, variables::Vector{Tuple{Int,Int,String}}}
-CodePiece(file, line, text) = CodePiece((file, line, 1, text, []))
-# Whether a client can change the code of `piece`: only a Julia file of the project, and not one of a package elsewhere.
-is_editable(workspace::Workspace, piece) = endswith(piece.file, ".jl") && (path = file_path(workspace, "file/" * piece.file); path !== nothing && isfile(path))
+const CodePiece = @NamedTuple{file::String, version::String, line::Int, start::Int, text::String, variables::Vector{Tuple{Int,Int,String}}}
+CodePiece(file, line, text) = CodePiece((file, text_version(text), line, 1, text, []))
+# The parts of `piece` with a view: only in a Julia file of the project, since a view changes the file, and not in one of a package elsewhere.
+function parts_of(workspace::Workspace, piece)::Vector{CodePart}
+    path = endswith(piece.file, ".jl") ? file_path(workspace, "file/" * piece.file) : nothing
+    return path === nothing || !isfile(path) ? CodePart[] : all_code_parts(piece.text, module_of(path, piece.line, piece.text))
+end
 code_pieces(::Workspace, ::Nothing) = CodePiece[]
 code_pieces(workspace::Workspace, address::String) = code_pieces(workspace[ViewInput(address)], address)
 code_pieces(pieces::Vector{CodePiece}, _) = pieces
@@ -176,12 +179,12 @@ whole_file(place::NamedTuple{(:file,)}) = file_address("file/" * place.file)
 code_piece(::Workspace, place::NamedTuple{(:text,)}, _) = CodePiece("", 1, place.text)
 code_piece(workspace::Workspace, place::NamedTuple{(:file,)}, _) = CodePiece(place.file, 1, read_file(workspace, "file/" * place.file, 0).text)
 function code_piece(workspace::Workspace, method::Method, number)
-    (; file, first_line, start, text, line) = method_source(method)
+    (; file, version, first_line, start, text, line) = method_source(method)
     inside = relpath(file, workspace.folder)
-    return CodePiece((isabspath(file) && !startswith(inside, "..") ? replace(inside, '\\' => '/') : file, first_line, start, text,
+    return CodePiece((isabspath(file) && !startswith(inside, "..") ? replace(inside, '\\' => '/') : file, version, first_line, start, text,
         code_variables(text, line, number)))
 end
-# The statement that defines `method`: its file, its first line and first character there, its text, and the line of the text where the function starts.
+# The statement that defines `method`: its file with the version of its text, its first line and first character there, its text, and the line of the text where the function starts.
 # Revise tells CodeTracking where a method is after edits above it moved it. A method of a file that Revise
 # does not track is at the line where Julia read it, so after such an edit the text can be another one.
 # The text of a method defined in the REPL comes from the history of the REPL. If its text is
@@ -193,9 +196,9 @@ function method_source(method::Method)
     catch
         nothing
     end
-    source === nothing && return (; file, first_line=line, start=1, text="", line=1)
+    source === nothing && return (; file, version="", first_line=line, start=1, text="", line=1)
     first_line, start, text = statement_at(source, line)
-    return (; file, first_line, start, text, line=line - first_line + 1)
+    return (; file, version=text_version(source), first_line, start, text, line=line - first_line + 1)
 end
 
 """
@@ -241,13 +244,18 @@ function raise_code!(views::Views, told::Told, inputs)::Bool
     ## The task that loads the files wakes `tell!` again at the end.
     LOADING[] && return false
     followed = false
-    for x in keys(views.views)
+    for (x, view) in views.views
         address = string(ViewAddress(x, :code))
-        stamp = (get(views.revisions, string(ViewAddress(x, :output)), 0), code_age(), FILE_LOADS[])
+        stamp = (get(views.revisions, string(ViewAddress(x, :output)), 0), code_age(), FILE_LOADS[], Base.get_world_counter())
         before = get(told.codes, x, nothing)
         told.codes[x] = stamp
         (before === nothing || before == stamp) && continue
         raise!(views, address)
+        ## The new method can be one of `code_parts`, or one that such a method calls.
+        if view isa CodeView && last(before) != last(stamp)
+            raise!(views, string(ViewAddress(x, :output)))
+            followed = true
+        end
         followed |= any(((_, input, _),) -> address in input.addresses, inputs.declared)
     end
     filter!(found -> haskey(views.views, found.first), told.codes)
@@ -482,24 +490,21 @@ kindof(::Variables) = :structure
 part(x::Variables, ::Val{:structure}; asked...) = part(Tuple(x.values()), Val(:structure); asked...)
 Base.show(io::IO, x::Variables) = print(io, "the values of the variables, such as `variables[1][\"<name>\"]`")
 
-# The lists of symbols that a constant can be, as at `view/<view id>/output/choices/linestyle` (see [`choices`](@ref)).
-struct Choices end
-field(::Choices, name::AbstractString) = choices(name)
-
 """
-    CodeOutput(pieces, variables, shown, choices)
+    CodeOutput(pieces, variables, shown, parts)
 
 Internal. The output of a [`CodeView`](@ref). A read of it gives the pieces alone. Its address continues into the
 values of the variables, as `view/<view id>/output/variables/2/peak`, and into what the data view of a
-variable shows, as `view/<view id>/output/shown/2%2Fpeak`.
+variable shows, as `view/<view id>/output/shown/2%2Fpeak`, and into the output of a view in the code, as
+`view/<view id>/output/parts/1/3` for the third part of the first piece.
 """
 struct CodeOutput{P}
     pieces::P
     variables::Variables
     shown::ShownVariables
-    choices::Choices
+    parts::CodeParts
 end
-brief(x::CodeOutput) = (; x.pieces)
+brief(x::CodeOutput) = (; pieces=[(; piece..., parts=map(described_part, piece.parts)) for piece in x.pieces])
 part(x::CodeOutput, kind::Val{:structure}; asked...) = part(brief(x), kind; asked...)
 
 """

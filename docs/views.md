@@ -198,11 +198,11 @@ and `draw`.
 
 ### Change a value in the code
 
-A *constant* is a value that is written out in the code, such as `9` or `:crimson`. In DataBrowserLive, a constant that
-has a control stands on a gray background. A click opens the control below the line. While the user moves it, the plot follows,
+A *constant* is a value that is written out in the code, such as `9` or `:crimson`. In DataBrowserLive, a click on a constant with a gray
+background opens its *widget*, a control below the line, such as a slider. While the user moves the slider, the plot follows,
 and once the user lets go, the new value is in the file.
 
-| Written in the code | Control |
+| Written in the code | Widget |
 | --- | --- |
 | `width = 9`, `1.5e-9` | a slider, and a field with buttons for one step |
 | `0.5 .. 3` | a slider and a field for each end |
@@ -212,51 +212,135 @@ and once the user lets go, the new value is in the file.
 | `:dash`, `:star5`, `:viridis` | the line styles, markers or colormaps of Makie, each with a sample |
 | `"a text"`, `:other_symbol`, `x[1]`, `0x1f` | none |
 
-**A constant can contain others.** Then the outermost one gets the control, and its parts get none:
+**A constant can contain others.** Then the outermost one has the widget, and its parts have none:
 
 ```julia
 start = DateTime(2026, 12, 20)       # one date, with a calendar
 start = DateTime(year, 12, 20)       # two numbers, 12 and 20: the date is known only when the code runs
 color = (:gray, 0.5)                 # one color with its opacity
 color = (:gray, alpha)               # one color, :gray
-limits = (0, 8)                      # two numbers, since a tuple is no constant of its own
+limits = (0, 8)                      # two numbers, since this tuple has no widget of its own
 ```
 
-**Symbols of a package or a project.** A symbol gets a control when it is in one of the lists in `CHOICES`, where DataBrowserPlots
-puts those of Makie. This example adds a list for the waveforms of a signal generator. After that, a click on `:sine` in the code shows the three
-of them:
+**A widget for a type of your own.** Take a project with pulses, written as `Pulse(2, 0.8)` in its code. The widget is a view, so you declare it like
+every other view: a struct whose fields are its states, and a mod that draws it. Two methods connect it to the code. `widget` gives the view for a
+piece of code, and `as_code` gives the code for a view:
 
-```julia
-import DataBrowserCore
-
-waveforms = [
-    (text=":sine", sample="∿"),          # `text` is what the code says
-    (text=":square", sample="⊓"),        # `sample` is what the list shows beside it
-    (text=":triangle", sample="△"),
-]
-@lock DataBrowserCore.CHOICES push!(DataBrowserCore.CHOICES[], "waveform" => waveforms)
+```text
+ code        pulse = Pulse(2, 0.8)
+                        │  widget(Pulse, 2, 0.8)
+                        ▼
+ view        PulseView(2.0, 0.8)     ◀──▶   mods/pulse.js: a drawing of the pulse, whose corner the user drags
+                        │                   view.write({ width: 3.1, height: 1.2 })
+                        ▼
+ view        PulseView(3.1, 1.2)
+                        │  as_code(view)
+                        ▼
+ code        pulse = Pulse(3.1, 1.2)
 ```
 
-A script does this once, and a package in its `__init__`. A sample is one of three things: a character, as here; the lengths of the dashes and gaps of a line, such as `"3 3"`; or colors, such as
-`"#440154 #21918c #fde725"`. The match goes by the symbol alone, so `:sine` gets the list wherever it stands in the code. If two lists have a symbol, the
-first one counts.
+```julia
+# mods/pulse.jl
+module PulseWidget
+using DataBrowser: AbstractView, DataBrowserCore, DataBrowserWidgets
+using Main: Pulse                      # struct Pulse; width::Float64; height::Float64; end
 
-**Another type.** A type that is written in a way of its own, such as the interval `0.5 .. 3`, needs two functions in DataBrowser: one in Julia that
-recognizes it in the code, and one in TypeScript that draws its control. For an interval these are `is_interval` in
-[`Constants.jl`](code/lib/DataBrowserCore/src/Workspace/Constants.md) and `intervalParts` in `controls.ts` of DataBrowserLive.
+struct PulseView <: AbstractView
+    width::Float64
+    height::Float64
+end
+DataBrowserWidgets.widget(::Type{Pulse}, width::Real, height::Real) = PulseView(width, height)
+DataBrowserCore.as_code(view::PulseView) = :(Pulse($(view.width), $(view.height)))
+end
+```
 
-**From Julia.** A script or an agent changes a part of a file with the same call as the controls:
+```js
+// mods/pulse.js
+export default {
+  view: 'PulseView',
+  render(el, rt, view) {
+    const slider = Object.assign(document.createElement('input'), { type: 'range', max: 8, step: 0.1 })
+    view.follow(['width'], () => (slider.value = view.state.width))
+    slider.oninput = () => view.write({ width: Number(slider.value) })
+    el.append(slider)
+  },
+}
+```
+
+This widget has one slider. The example `examples/widgets` of the repository has the drawing.
+
+While the user holds the mouse button or a finger down, the code view only tries each new value, and it saves the last one when the user lets go. In a call,
+an argument with the same value keeps its text, and comments stay. If the view computes something in Julia, give it a method of `output`, as for other views.
+
+A method of `widget` gets the function that the code calls, and then the arguments, for every way to write a value:
 
 ```julia
-code = read(workspace, "file/<path>").text
-place = last(findfirst("width = 9", code))                # the character 9, in a file with only ASCII characters
-change = (; first=place, last=place, old="9", new="12")
+DataBrowserWidgets.widget(::typeof(tuple), low::Real, high::Real) = RangeView(low, high)       # (0.5, 3)
+DataBrowserWidgets.widget(::typeof(Base.vect), pulses::Pulse...) = TrainView(collect(pulses))  # [Pulse(2, 0.8), Pulse(1, 0.4)]
+DataBrowserWidgets.widget(::Type{Pulse}; width::Real, height::Real) = PulseView(width, height) # Pulse(; width=2, height=0.8)
+```
+
+**A list of symbols.** A method of `DataBrowserWidgets.choices` gives the symbols that can stand in place of each other. After this one, a click on
+`:sine` in the code shows all three:
+
+```julia
+DataBrowserWidgets.choices(::Val{:waveform}) = [:sine => "∿", :square => "⊓", :triangle => "△"]
+```
+
+The text after each symbol is a sample that the list shows beside it. It is one of three things: a character, as here; the lengths of the dashes and
+gaps of a line, such as `"3 3"`; or colors, such as `"#440154 #21918c #fde725"`. The match goes by the symbol alone, so `:sine` has the
+list wherever it stands in the code.
+
+`methods(DataBrowserWidgets.widget)` and `methods(DataBrowserWidgets.choices)` show all widgets and lists in the REPL.
+
+**Other views in the code.** The widgets come from the package DataBrowserWidgets, which extends the code view through one function,
+`DataBrowserCore.code_parts`. Another package or a project can extend it in the same way. This extension puts a view on each `TODO` in the code:
+
+```julia
+using DataBrowser.DataBrowserCore: DataBrowserCore, CodePart
+function DataBrowserCore.code_parts(::Val{:todos}, text, mod)
+    first(at) = length(text, 1, at.offset)          # the number of the character
+    return [CodePart(first(at), first(at) + 3, TodoView()) for at in eachmatch(r"TODO", text)]
+end
+```
+
+### Switch a module off
+
+A Julia file in the folder `mods` of the project holds one module, such as `mods/pulse.jl` above, and it loads with the workspace. You can switch such a module
+off and on while the workspace is open, and also each group of widgets:
+
+```julia
+modules(workspace)                                      # "Colors" => true, "Numbers" => true, "pulse.jl" => true, ...
+write!(workspace, "modules", Dict("pulse.jl" => false))    # Pulse(2, 0.8) has two numbers with a slider each now
+write!(workspace, "modules", Dict("pulse.jl" => true))     # and the drawing again
+```
+
+A Julia file that you add to `mods` while the workspace is open loads when you save it. If it fails to load, DataBrowser prints the error, and tries again at the next save.
+
+`databrowser.toml` keeps what is off:
+
+```toml
+[<name of the project>.modules]
+"pulse.jl" = false
+```
+
+A module that is off stays in memory, and none of the methods that it adds to DataBrowser run. A change of the file while the module is off counts once it is on again.
+
+### Change a file from Julia
+
+A script or an agent changes a part of a file, and can try a value first:
+
+```julia
+(; text, version) = read(workspace, "file/<path>")
+place = last(findfirst("width = 9", text))                # the character 9, in a file with only ASCII characters
+change = (; version, first=place, last=place, new="12")
 
 write!(workspace, "file/<path>", (; change..., trial=true))   # the plot shows it, and the file still has 9
 write!(workspace, "file/<path>", change)                      # the file has 12
 ```
 
-If the file has another text than `old` at that place, the write fails, so the edit of someone else stays.
+`version` is another one after each change of the file. If someone edits the file between the read and the write, the write fails, since the character can
+belong to another part of the code then. Read the file again after each of your own changes too.
 
 A view type whose `output` calls functions that the user chooses says where their code is with a method of
 `DataBrowserAPI.code`, and how to call them with a method of `DataBrowserAPI.calls`.
@@ -571,6 +655,7 @@ The addresses of a view and of the workspace:
 | `commands` | one row for each command of the project | a method is defined, such as after an edit of the project |
 | `client/<client name>/<setting>` | a setting of a client | the client or a script writes it |
 | `config` | the settings of the project | a client or a script changes one |
+| `modules` | which modules are on | a client or a script switches one |
 | `view/<view id>/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/<view id>/output` | what the view shows | an input of the view gets a new revision, or one of its states is written, except its `client_states`; for a view without inputs, any item of the workspace changes |
 | `view/<view id>/selection` | the ids of the items selected in the view | the selection changes, in this view, another view that shares it, or a script |
@@ -654,6 +739,7 @@ What `read` returns depends on the address:
 | `commands` | `:table` | `table`, with one row for each command of the project, and the columns `name` and `title` |
 | `client/<client name>/<setting>` | `:text` | `text`, the setting as JSON text; `missing` before the first write |
 | `config` | `:text` | `text`, the settings of the project as JSON text |
+| `modules` | `:text` | `text`, each module with whether it is on, as JSON text; `modules(workspace)` gives a dictionary |
 | `grouptypes` | `:table` | `table`, with one row for each kind of the groups of the workspace, sorted by label, and the columns `kind`, the name that the state `groupby` of a tree takes, `label`, the name that the browser shows, and `groupby`, whether the project groups by it |
 
 An address continues into its value, as the path of a file continues into a folder: after the

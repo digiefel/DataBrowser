@@ -907,7 +907,7 @@ function request end
 mutable struct Told
     const followed::Dict{ViewInput,@NamedTuple{from::Vector{Any}, ids::Set{String}}}
     ## What the code of each view was found from, by the id of the view: see `raise_code!`.
-    const codes::Dict{String,Tuple{Int,UInt,Int}}
+    const codes::Dict{String,Tuple{Int,UInt,Int,UInt}}
     tagged::Any
 end
 Told() = Told(Dict{ViewInput,@NamedTuple{from::Vector{Any}, ids::Set{String}}}(), Dict{String,Tuple{Int,UInt,Int}}(), nothing)
@@ -1558,7 +1558,7 @@ end
 # `read_address(workspace, Val(:status); columns, asked...)` gives the reply to a read of
 # `status`, without `revision` and `working`.
 const FIXED_ADDRESSES = ("views", "viewtypes", "commands", "config", "status", "types", "errors", "timeline", "inbox", "failed",
-    "tags", "grouptypes", "metadata")
+    "tags", "grouptypes", "metadata", "modules", "mods")
 
 function read_address(workspace::Workspace, ::Val{:views}; range=nothing, columns=nothing, _...)
     views = workspace.views
@@ -1569,7 +1569,7 @@ function read_address(workspace::Workspace, ::Val{:views}; range=nothing, column
     addresses(x, view, asked) = Dict{String,String}(String(field.name) => field_address(x, field)
         for field in view_fields(view) if field.role === asked && field.value !== nothing)
     labels = String[view_label(found, x) for ((x, _), found) in zip(declared, from)]
-    table = (id=String[x for (x, _) in declared], label=labels, kind=String[String(kind(view)) for (_, view) in declared],
+    table = (id=String[x for (x, _) in declared], label=labels, kind=String[kind_name(view) for (_, view) in declared],
         inputs=[addresses(x, view, :input) for (x, view) in declared],
         outputs=[addresses(x, view, :output) for (x, view) in declared],
         state=[addresses(x, view, :state) for (x, view) in declared],
@@ -1900,16 +1900,22 @@ function keep_output!(workspace::Workspace, x::String, c::ComputationKey)::Nothi
 end
 forget_output!(workspace::Workspace, c::ComputationKey)::Nothing = (release!(workspace, c); delete_computation!(workspace, c))
 
+# Refuse a read of `view` that gives a value to a state which the view does not have.
+function check_states(view::AbstractView, names)::Nothing
+    states = [field.name for field in view_fields(view) if field.role === :state]
+    for name in names
+        name in states || throw(ArgumentError("A $(nameof(typeof(view))) has no state '$name': its states are $(join(states, ", "))"))
+    end
+    return nothing
+end
+
 # The output of the view `x` of `workspace`, with the values `given` in place of those of its states. The
 # method `output` of the view gets a copy with these values. A method defined after this task started can be called too.
 function compute_output(workspace::Workspace, x::AbstractString, given::NamedTuple)
     views = workspace.views
     view = @lock views.lock begin
         declared = get(() -> error("The workspace has no view '$x'"), views.views, x)
-        states = [field.name for field in view_fields(declared) if field.role === :state]
-        for name in keys(given)
-            name in states || throw(ArgumentError("The view '$x' has no state '$name': its states are $(join(states, ", "))"))
-        end
+        check_states(declared, keys(given))
         with_states(declared) do field
             ## The output uses no client state, so every value of it shares one computation.
             !haskey(given, field.name) && is_client_state(declared, field.name) && return copy_state(field.value)
@@ -2340,18 +2346,24 @@ write!(workspace, "client/DataBrowserLive/layout", (; id="w-<view id>", view="<v
 ```
 
     write!(workspace, "file/<path>", text)
-    write!(workspace, "file/<path>", (; first, last, old, new, trial=false))
+    write!(workspace, "file/<path>", (; version, first, last, new, trial=false))
 
-Replace the text of a file of the project, or only its characters from `first` to `last`, which are `old` now, with `new`. With `trial=true`, the
+Replace the text of a file of the project, or only its characters from `first` to `last`, with `new`. `version`
+is the version of the file in which these characters were counted, as a read of the file gives it, and the write fails if the file has changed since. With `trial=true`, the
 functions of the project run with the new value of a constant for now, and the file stays as it is (see [`Constants.jl`](Constants.md)). The output of a
-[`CodeView`](@ref) gives the constants of the code and their places.
+[`CodeView`](@ref) gives the parts of the code that a view can change, with their places.
 
     write!(workspace, "config", settings)
 
 Change the `settings` of the project, a dictionary such as `Dict("cache_memory_limit" => "2 GB")`, as
 a client does. A script sets them at `workspace.config` (see [`ProjectConfig`](@ref)).
+
+    write!(workspace, "modules", Dict("<name>" => false))
+
+Switch modules off or on (see [`modules`](@ref)).
 """
 function write!(workspace::Workspace, address::AbstractString, value)::Nothing
+    address == "modules" && return write_modules!(workspace, value)
     address == "config" && return foreach(((name, x),) -> setproperty!(workspace.config, Symbol(name), x), pairs(value))
     file = file_address(address)
     file === nothing || return write_file(workspace, file, value)
@@ -2492,6 +2504,10 @@ function label_from(views::Views, x::AbstractString)::Union{String,AbstractView}
     return written === nothing ? current_view(views, x) : written
 end
 
+# The kind of `view`. A view that only stands in the code, or whose module is off, has no method of `kind`: its type is its kind.
+kind_name(view::AbstractView)::String = String(Base.invokelatest(hasmethod, kind, Tuple{Type{typeof(view)}}) ? Base.invokelatest(kind, view) : nameof(typeof(view)))
+kind_name(view::ClientView)::String = String(kind(view))
+
 # The label of the view `x`, from what `label_from` gave. `DataBrowserAPI.label` is code of a
 # project or a script, which can be slow or wait for the workspace, so it runs outside the lock of
 # `views`. A method that fails gives the kind of the view.
@@ -2502,7 +2518,7 @@ function view_label(view::AbstractView, x::AbstractString)::String
         String(Base.invokelatest(DataBrowserAPI.label, view))
     catch error
         @error "The label of the view '$x' failed: it shows its kind" exception = (error, catch_backtrace())
-        uppercasefirst(String(kind(view)))
+        uppercasefirst(kind_name(view))
     end
 end
 
@@ -2732,9 +2748,12 @@ end
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), 0)
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}(), Set{String}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
+    table === nothing || union!(views.modules_off, (name for (name, on) in get(table, "modules", Dict()) if !on))
+    ## A module can hold the types of the saved views.
+    open_modules!(folder, views.modules_off)
     table === nothing && return views
     for (client, written) in get(table, "clients", Dict()), (name, value) in written
         views.values[string(ClientSetting(client, name))] = value
@@ -2810,6 +2829,7 @@ function save(views::Views, workspace::Workspace)::Nothing
             get!(Dict{String,Any}, clients, setting.client)[setting.name] = stored(value)
         end
         isempty(clients) || (table["clients"] = clients)
+        isempty(views.modules_off) || (table["modules"] = Dict(name => false for name in views.modules_off))
         given = settings(project_call(DataBrowserAPI.config, workspace.project))
         changed = filter(((name, value),) -> value != given[name], settings(workspace.config))
         isempty(changed) || (table["config"] = changed)

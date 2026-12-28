@@ -467,6 +467,7 @@ end
 # `viewtype.describe` at `viewtypes` adds the view type that a client describes, as `describe_view!`
 # adds it, with `type`, its name, `kind`, which is the name when not given, `state`, the starting
 # value of each state by its name, and `file`, the path of the file that draws the views.
+# `part.change` at `file/<path>` changes the part of a code that a view in the code stands for, as `change_part!` does.
 # `command.run` at `commands` runs the command `name` of the project on the view with the id `view`, or
 # on no view. It gives nothing back, since a command can return any Julia value.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
@@ -482,6 +483,8 @@ function request(workspace, address::AbstractString, name::AbstractString, argum
         describe_view!(workspace, arguments["type"], Symbol(get(arguments, "kind", arguments["type"])),
                        Pair{Symbol,Any}[Symbol(name) => states[name] for name in sort!(collect(keys(states)))]; file=get(arguments, "file", ""))
         return (; type=arguments["type"])
+    elseif name == "part.change" && startswith(address, "file/")
+        return DataBrowserCore.change_part!(workspace, address, arguments)
     elseif name == "command.run" && address == "commands"
         view = get(arguments, "view", nothing)
         try

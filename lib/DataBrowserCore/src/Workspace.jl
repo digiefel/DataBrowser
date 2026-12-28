@@ -473,6 +473,11 @@ mutable struct Views
     const thrown::Dict{String,Pair{String,Any}}
     ## Under `lock`: for each view whose code was read, the addresses of the files that are that code; see `view_code`.
     const code_files::Dict{String,Vector{String}}
+    ## Under `lock`: for the address of each file with a value that the user tries, the text of the file, the text with
+    ## that value, and the time of the last try; see `tried_text`.
+    const trials::Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}
+    ## Under `lock`: the names of the modules that the user switched off (see `Modules.jl`).
+    const modules_off::Set{String}
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int
@@ -834,7 +839,7 @@ Base.propertynames(::Workspace, private::Bool=false) = private ?
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
 public project, saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
-    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, CHOICES
+    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, add_module!, add_renderers!
 
 """
     project(workspace) -> AbstractProject
@@ -1016,6 +1021,7 @@ function Base.show(io::IO, ::MIME"text/plain", workspace::Workspace)
         ("views", string(length(views(workspace))), "workspace.views"),
         ("tags", string(length(tags(workspace))), "tags(workspace)"),
         ("config", "", "workspace.config"),
+        ("modules", "$(count(values(modules(workspace)))) on", "modules(workspace)"),
     ]
     print(io, "Workspace · ", project_name(workspace.project))
     width = maximum(row -> isempty(row[3]) ? 0 : textwidth(row[2]), rows)
@@ -1046,7 +1052,9 @@ include("Workspace/Files.jl")
 include("Workspace/Lists.jl")
 include("Workspace/Orders.jl")
 include("Workspace/Tree.jl")
+include("Workspace/Parts.jl")
 include("Workspace/Code.jl")
 include("Workspace/Previews.jl")
 include("Workspace/Constants.jl")
+include("Workspace/Modules.jl")
 include("Workspace/Commands.jl")

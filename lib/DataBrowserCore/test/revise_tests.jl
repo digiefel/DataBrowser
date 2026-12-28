@@ -181,6 +181,13 @@ end
     mod = Module(:Constants)
     Core.eval(mod, :(import DataBrowserAPI as API; import DataBrowserCore as DBCore; struct Scaled <: API.AbstractView; x::Int; end; API.kind(::Type{Scaled}) = :scaled))
     Revise.includet(mod, path)
+    ## The number after `offset=` has a view.
+    struct OffsetView <: API.AbstractView
+        text::String
+    end
+    DataBrowserCore.as_code(view::OffsetView) = view.text
+    DataBrowserCore.code_parts(::Val{:offsets}, text, mod) = [DataBrowserCore.CodePart(length(text, 1, at.offset) + 7, length(text, 1, at.offset) + length(at.match) - 1,
+        OffsetView(at[1]); name="offset") for at in eachmatch(r"offset=([\d.]+)", text)]
     ## The files of a project are in its folder.
     struct Constants <: API.AbstractProject end
     API.sources(::Constants) = []
@@ -194,10 +201,13 @@ end
         shows(x) = timedwait(() -> isequal(shown(), x), 20; pollint=0.02) === :ok
         # The place of the constant that `name` gets, in the file, from what the code view shows.
         function change(name, new; trial=false)
+            ## After a write, the output comes from the new file a moment later.
+            current() = only(API.output(code_view).pieces).version == DBCore.read(workspace, "file/scaled.jl").version
+            @test timedwait(current, 20; pollint=0.02) === :ok
             piece = only(API.output(code_view).pieces)
-            constant = only(constant for constant in piece.constants if constant.name == name)
+            constant = only(part for part in piece.parts if part.name == name)
             first, last = (constant.first, constant.last) .+ (piece.start - 1)
-            return (; first, last, old=join(collect(piece.text)[constant.first:constant.last]), new, trial)
+            return (; piece.version, first, last, new, trial)
         end
         @test shows(22)
 
@@ -207,6 +217,13 @@ end
         world = Base.get_world_counter()
         DBCore.write!(workspace, "file/scaled.jl", change("offset", "12"; trial=true))
         @test shows(26) && Base.get_world_counter() == world && read(path, String) == code
+        # The view of the constant changes it too.
+        (; version, first, last) = change("offset", "")
+        @test DBCore.change_part!(workspace, "file/scaled.jl", (; version, first, last, state=Dict("text" => "15"), trial=true)).text == "15"
+        @test shows(32) && read(path, String) == code
+        # Trying the value of the file again brings its output back, as when the mouse leaves a list of choices.
+        DBCore.change_part!(workspace, "file/scaled.jl", (; version, first, last, state=Dict("text" => "10"), trial=true))
+        @test shows(22) && read(path, String) == code
         # A number of another type.
         DBCore.write!(workspace, "file/scaled.jl", change("offset", "0.5"; trial=true))
         @test shows(3.0)
@@ -215,8 +232,6 @@ end
         DBCore.write!(workspace, "file/scaled.jl", change("offset", "20"))
         saved = replace(code, "offset=10" => "offset=20")
         @test shows(42) && read(path, String) == saved
-        # The place in the text is another one now, or the text is.
-        @test_throws "has another text" DBCore.write!(workspace, "file/scaled.jl", (; change("offset", "7")..., old="10"))
         @test_throws "is no value" DBCore.write!(workspace, "file/scaled.jl", change("offset", "7)"))
 
         # An edit elsewhere in the file counts at once, and Julia then runs the code of the file.

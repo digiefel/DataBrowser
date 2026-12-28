@@ -633,11 +633,10 @@ client has its own renderers, and a project adds its own to DBLive as mods. Toda
 declare a view type that has no Julia code, as `docs/views.md` describes. The renderers that come with DBLive are
 to take the form of a mod too.
 
-Core has no mods. Its part is the Julia code: a package or script defines the struct and the method,
-and Revise loads each change. A mod connects drawing code to those Julia functions: a call of
+The Julia part of a mod is a module with the struct and its methods, in a file beside the JavaScript or in a package. Core loads it and switches it off and on, and
+Revise loads each change. The JavaScript part connects drawing code to those Julia functions: a call of
 `view.subscribe` in JavaScript leads to the computation of `output` in Julia, and both can change while
-the workspace is open. If Core also had mods, it would need its own way to load code, beside the one
-that Julia already has.
+the workspace is open.
 
 The object that a mod exports gets these keys:
 
