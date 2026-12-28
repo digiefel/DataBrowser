@@ -139,8 +139,8 @@ More is in the folder that `pkgdir(DataBrowser)` gives: `docs/views.md` describe
 ## Make a widget for a value in the code
 
 If the user wants to change a value in the code by hand, such as the shape of a pulse, make a widget: a control that opens below the line after a
-click on the value in a code view. While the user moves it, the plot follows. The widget is a view, and two
-methods connect it to the code. A third one, `output`, gives the value to other views. This one is for `Pulse(2, 0.8)`, in a file of the folder `mods` that holds one module:
+click on the value in a code view. While the user moves it, the plot follows. The widget is a view with an `output`, the value
+that other views can follow, and two more methods connect it to the code. This one is for `Pulse(2, 0.8)`, in a file of the folder `mods` that holds one module:
 
 ```julia
 # mods/pulse.jl

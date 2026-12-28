@@ -198,7 +198,7 @@ export default renderer('code', (el, rt, view) => {
   const waiting = new Map<string, Change>()
   let sending = false
   // The versions of the files that the changes of this view made. Any other new version comes from someone else, such as an editor.
-  const own = new Set<string>()
+  const ownVersions = new Set<string>()
   // Done when the host has answered the change that it handles now.
   let answered: Promise<unknown> = Promise.resolve()
   // Called when the code of the view arrives again, as after a save.
@@ -219,7 +219,7 @@ export default renderer('code', (el, rt, view) => {
       const code = new Promise<void>(done => (arrived = done))
       let refused: string | undefined
       const asked = rt.request(`file/${piece.file}`, 'part.change', { ...where, ...change }) as Promise<{ text: string; sample: string; version: string }>
-      answered = asked.then(({ version }) => own.add(version)).catch(() => {})
+      answered = asked.then(({ version }) => ownVersions.add(version)).catch(() => {})
       try {
         const { text, sample, version } = await asked
         // The code shows what the view stands for now, also while the file has the old value.
@@ -251,16 +251,19 @@ export default renderer('code', (el, rt, view) => {
     const back = Object.assign(element('button', 'back'), { title: `Back to ${text}`, disabled: true }) as HTMLButtonElement
     // A drawing stands in the middle of its button in every font, which the character ↺ does not.
     back.innerHTML = '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 2v3.2h3.2M2.7 5.2A4.8 4.8 0 1 1 2.2 7.6"/></svg>'
-    const stops: (() => void)[] = []
-    // What ends the view that stands in the box now.
-    let end: (() => void) | undefined
-    const own: Runtime = { ...rt, subscribe: (...given) => (stops.push(rt.subscribe(...given)), stops.at(-1)!) }
+    // What ends the view that stands in the box now, with its subscriptions.
+    let stops: (() => void)[] = []
+    const end = () => {
+      for (const stop of stops.splice(0)) stop()
+    }
+    const collecting: Runtime = { ...rt, subscribe: (...given) => (stops.push(rt.subscribe(...given)), stops.at(-1)!) }
     // While a finger or a mouse button is down in the view, each new value is a trial, and the last one is saved when the user lets go.
     let pressed = false
     let tried = false
     const save = () => {
       back.disabled = JSON.stringify(state) === JSON.stringify(part.state)
-      tried = false
+      tried = shownOnly = false
+      saved = { ...state }
       send(path, { state, trial: false })
     }
     box.addEventListener('pointerdown', () => (pressed = true), true)
@@ -271,10 +274,13 @@ export default renderer('code', (el, rt, view) => {
     window.addEventListener('pointerup', release, true)
     window.addEventListener('pointercancel', release, true)
     let state = { ...part.state }
+    // The states that the code had last, and whether the plot shows others, which the user only looks at.
+    let saved = state
+    let shownOnly = false
     // After an edit of the file by someone else, a new view takes the place of this one, and a drag in this one has no effect any more.
     let ended = false
     const show = () => {
-      end?.()
+      end()
       const followers: { names: string[]; f: () => unknown }[] = []
       const inner: View = {
         ...view, id: `${view.id}${path}`, kind: part.kind, output: at(view.output, 'parts', String(number + 1), String(i + 1), 'output'), inputs: {}, outputs: {}, addresses: {}, follows: {}, selects: {}, state,
@@ -283,8 +289,9 @@ export default renderer('code', (el, rt, view) => {
           Object.assign(state, values)
           for (const { names, f } of followers) if (names.some(name => name in values)) f()
           if (pressed) tried = true
-          if (pressed || trial) send(path, { state: { ...state }, trial: true })
-          else save()
+          if (!pressed && !trial) return save()
+          shownOnly = true
+          send(path, { state: { ...state }, trial: true })
         },
         follow(names, f) {
           followers.push({ names, f })
@@ -295,8 +302,8 @@ export default renderer('code', (el, rt, view) => {
       if (back.isConnected) back.previousElementSibling!.replaceWith(drawn)
       else box.append(drawn, back)
       try {
-        const stop = renderers.get(part.kind)!(drawn, own, inner)
-        end = typeof stop === 'function' ? (stop as () => void) : undefined
+        const stop = renderers.get(part.kind)!(drawn, collecting, inner)
+        if (typeof stop === 'function') stops.push(stop as () => void)
       } catch (error: any) {
         drawn.replaceChildren(element('p', 'refused', String(error.message ?? error)))
         reportError(error)
@@ -308,13 +315,15 @@ export default renderer('code', (el, rt, view) => {
       save()
     }
     show()
-    stops.push(() => {
+    const close = () => {
+      // The plot takes back the value that the user only looked at.
+      if (shownOnly) send(path, { state: saved, trial: false })
       ended = true
       window.removeEventListener('pointerup', release, true)
       window.removeEventListener('pointercancel', release, true)
-      end?.()
-    })
-    const added = { line: element('span', ''), box, stops, again: show }
+      end()
+    }
+    const added = { line: element('span', ''), box, stops: [close], again: show }
     opened.set(path, added)
     return added
   }
@@ -411,12 +420,12 @@ export default renderer('code', (el, rt, view) => {
       await answered
       drawn = next
       // The places and the open views belong to one version of the code.
-      if (!(found.pieces as Piece[]).every(({ file, version }, i) => pieces[i]?.file === file && (pieces[i].version === version || own.has(version)))) {
-        waiting.clear()
+      if (!(found.pieces as Piece[]).every(({ file, version }, i) => pieces[i]?.file === file && (pieces[i].version === version || ownVersions.has(version)))) {
         for (const path of parts.keys()) {
           for (const stop of opened.get(path)?.stops ?? []) stop()
           opened.delete(path)
         }
+        waiting.clear()
       }
       pieces = found.pieces
       arrived()

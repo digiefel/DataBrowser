@@ -34,7 +34,7 @@ import DataBrowserCore
 using DataBrowserAPI: AbstractView
 using DataBrowserCore: CodePart, Workspace
 
-public widget, choices
+public widget, choices, sample, click
 
 include("widget.jl")
 include("constants.jl")
@@ -45,7 +45,7 @@ include("Calendar.jl")
 function __init__()
     DataBrowserCore.CodeRevisions.leave_out!(widget, choices, choice)
     foreach(mod -> Workspace.add_module!(string(nameof(mod)), mod), (Numbers, Switches, Calendar))
-    Workspace.add_mod!("DataBrowserWidgets", joinpath(@__DIR__, "..", "web", "widgets.js"))
+    Workspace.add_renderers!("DataBrowserWidgets", joinpath(@__DIR__, "..", "web", "widgets.js"))
     return nothing
 end
 

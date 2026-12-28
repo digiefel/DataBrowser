@@ -471,7 +471,7 @@ Revise loads the type.
 ### Widgets
 
 A *widget* is a view that opens below a line of a code view after a click on a value in the code, such as a slider for a number. A mod draws it as any other
-view, and the [page on views](../../docs/views.md#change-a-value-in-the-code) shows the two methods in Julia that connect it to the code. This one
+view, and the [page on views](../../docs/views.md#change-a-value-in-the-code) shows its methods in Julia. This one
 changes the width of `Pulse(2, 0.8)` with two buttons:
 
 ```js
@@ -489,7 +489,7 @@ export default {
 
 `view.state` has the values from the code, and `view.write` changes the code. While a mouse button or a finger is down in the widget, a write is only tried: the
 plot follows, and the file changes when the user lets go. For a value that the user only looks at, such as the one under the mouse in a list, use
-`view.write({ … }, { trial: true })`, which never changes the file. `rt.read(view.output)` gives what the method of `output` returns, if the view has one.
+`view.write({ … }, { trial: true })`, and write the value from before when the user looks away. The file stays as it is if Julia has loaded it. The file of a plot from the plot editor changes with each trial. `rt.read(view.output)` gives what the method of `output` returns.
 
 The widgets of DataBrowser are mods too, in the file `web/widgets.js` of the package DataBrowserWidgets. The file exports a list of mods, one for each of
 its views: `NumberView`, `IntervalView`, `ColorView`, `DateView`, `ChoiceView` and `FailedView`. A mod of the project for the same view takes its place.

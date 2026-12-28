@@ -234,7 +234,7 @@ visualize!(workspace, SmartView(); items="view/<id of the code view>/output/part
 For the chosen value of a list, the address ends in `/selection` instead.
 
 **A widget for a type of your own.** Take a project with pulses, written as `Pulse(2, 0.8)` in its code. The widget is a view, so you declare it like
-every other view: a struct whose fields are its states, an `output`, and a mod that draws it. Two methods connect it to the code. `widget` gives the view for a
+every other view: a struct whose fields are its states, an `output`, and a mod that draws it. Two more methods connect it to the code. `widget` gives the view for a
 piece of code, and `as_code` gives the code for a view:
 
 ```text
@@ -327,10 +327,12 @@ write!(workspace, "modules", Dict("pulse.jl" => false))    # Pulse(2, 0.8) has t
 write!(workspace, "modules", Dict("pulse.jl" => true))     # and the drawing again
 ```
 
+A file that you add to `mods` while the workspace is open is off at first. Switch it on in the same way, or open the workspace again.
+
 `databrowser.toml` keeps what is off:
 
 ```toml
-[Filters.modules]
+[<name of the project>.modules]
 "pulse.jl" = false
 ```
 
