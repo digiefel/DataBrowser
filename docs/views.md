@@ -172,26 +172,60 @@ each client can color them.
 A `CodeView` also shows what the code computes. In DataBrowserLive, each variable whose value it can show is underlined. A click on
 the variable shows its value, and another click hides it. A short value, such as a number or `(x = 1, y = 2)`, stands at the
 end of the line, and a larger one, such as a table, opens below. If the code gives a variable a value at several places, each place
-shows its own. To get the values, the workspace runs
-the functions again on the items of the view, or on those of the input `items`. The value of each variable
+shows its own. The values come from the run that made the plot, so the plot and the values always belong together. The value of each variable
 has an address, so any other view can follow it:
 
 ```text
-    view/plot/code ─────────┐
-                            ├──▶ view/code ──▶ run `draw` on "Run 3"
-    view/tree/selection ────┘                      │
-                                                   ├─ data    view/code/output/variables/2/data
-                                                   └─ peak    view/code/output/variables/2/peak ──▶ any other view
+    the items of the plot ──▶ one run of `draw` ──┬──▶ the figure in the plot window
+                                                  │
+                                                  ├─ data    view/code/output/variables/2/data
+                                                  └─ peak    view/code/output/variables/2/peak ──▶ any other view
 ```
 
 ```julia
 output(view).variables[2]["peak"]                                       # the value, in Julia
 write!(workspace, "view/code/state/views/2%2Fpeak", SmartView())        # show it in the code, as a click does
-write!(workspace, "view/code/input/items", "view/<view id>/selection")  # run the code on other items
+write!(workspace, "view/code/input/items", "view/<view id>/selection")  # the values for other items than those of the plot, from a run of their own
 visualize!(workspace, TableView(); items="view/code/output/variables/2/peak", id="peak")
 ```
 
 The number is that of the function: the code of a plot has two, `setup` and `draw`.
+
+A code view that shows a file works in the same way for each function in the file that DataBrowser runs, such as `process`, and for the functions that these call. As `process` runs once for each item,
+the values are those for the item that the input `items` follows. In DataBrowserLive, this is the item selected last. In Julia:
+
+```julia
+view = visualize!(workspace, CodeView(; code="file/<path>", items="view/<id of a tree>/selection"); id="file")
+output(view).variables["process"]["total"]      # `total` in the call of `process` for the item selected in the tree
+```
+
+If the item was processed before you ask for a value, its `process` runs once more, and the workspace leaves out the result of that call. When an item fails,
+the variables show the values from before the error.
+
+### Run a script
+
+A *script* is a Julia file of the project that no other code loads, for example one that exports a figure. A code view can run it as a whole. When you open a script,
+it waits for a click on Run, or for the message `Start`. The button with two arrows, or the mode `continuous`, runs it at once and again after each save, while a window shows it:
+
+```julia
+view = visualize!(workspace, CodeView(; code="file/export.jl"); id="script")
+send(view, Start())                                       # run the whole file
+output(view).variables["script"]["total"]                 # the value of a variable outside its functions
+output(view).script.error                                 # the error that ended it, with its line, or `nothing`
+write!(workspace, "view/script/run", "continuous")        # run it again after each save
+```
+
+A script runs in `Main`, as with `include` in the REPL. So it uses the variable that holds the workspace there, and the REPL has the variables of the script afterwards:
+
+```julia
+using DataBrowser
+
+total = 0.0
+for item in workspace[["<item id>", "<item id>"]]
+    global total += maximum(data(item).signal)    # a click on `total` or `item` shows the last value
+end
+write(joinpath(@__DIR__, "total.txt"), string(total))
+```
 
 ### Change a value in the code
 
@@ -338,7 +372,7 @@ write!(workspace, "file/<path>", change)                      # the file has 12
 belong to another part of the code then. Read the file again after each of your own changes too.
 
 A view type whose `output` calls functions that the user chooses says where their code is with a method of
-`DataBrowserAPI.code`, and how to call them with a method of `DataBrowserAPI.calls`.
+`DataBrowserAPI.code`.
 
 A *data view* shows the data of each of its items, which is a value of any type, through a method
 `output(value, view)` that turns one value into what a client draws. DataBrowser provides five data
@@ -432,6 +466,9 @@ write!(workspace, "view/<view id>/run", "single")       # the view keeps its res
 send(views(workspace)["<view id>"], Start())            # one run, with the present code, items and states
 write!(workspace, "view/<view id>/run", "continuous")   # run at each change again
 ```
+
+The values of the variables in a code view wait too while their plot waits, and `Start` to either view runs the code for both. A code view also has this choice for itself: with
+`single`, a click on a variable starts no run, and its value comes with the next run of the plot or with `Start` to the code view.
 
 `unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as it
 was saved in `databrowser.toml`. The selection of the view also leaves the workspace, unless another

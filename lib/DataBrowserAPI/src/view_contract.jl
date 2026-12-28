@@ -93,22 +93,6 @@ As for `output`, the fields of `view` hold the values of its states.
 function code end
 
 """
-    calls(workspace, view::AbstractView) -> Vector
-
-The function calls that make what `view` shows, each as a tuple of the function and its arguments. A code view
-makes these calls again to show the value of each variable in the code (see `CodeView` of DataBrowserCore),
-so they must be safe to repeat, and an argument that a function changes, such as a figure, must be a new one
-each time. Only the variables of functions that [`code`](@ref) gives as a `Method` get a value.
-
-The default gives the call of [`output`](@ref), and a view type with a method of `code` needs a method of `calls` as well:
-
-```julia
-DataBrowserAPI.calls(workspace, view::<type of the view>) = [(view.<field with a function>, <its arguments>...)]
-```
-"""
-calls(workspace, view::AbstractView)::Vector = [(output, workspace, view)]
-
-"""
     client_states(view::AbstractView) -> Tuple
 
 The names of the states of `view` that only its clients use, and `output` does not. For example, a

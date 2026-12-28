@@ -687,7 +687,8 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         filter!(!=(id), views.order)
         delete!(views.values, string(ViewAddress(id, :label)))
         delete!(views.values, string(ViewAddress(id, :run)))
-        delete!(views.held, id)
+        ## A script that runs ends before its next statement.
+        haskey(views.held, id) && (pop!(views.held, id).number += 1)
         ## The revisions stay, so that a view added later under the same id counts on from them.
         foreach(field -> delete!(views.values, field_address(id, field)), view_fields(view))
         raise!(views, "views")
@@ -1707,6 +1708,7 @@ function read_whole(workspace::Workspace, base::AbstractString, at::ViewAddress;
     if x !== nothing
         state = (; (found for found in pairs((; columns)) if found.second !== nothing)..., asked...)
         at.part === :code && return nothing
+        at.part === :run && follow_code!(workspace, x)
         at.part === :run && return (; kind=:run, @lock(views.lock, run_part(views, x))...), false
         at.part === :output && return (; kind=:output, output=compute_output(workspace, x, state)), false
         return read_view(workspace, x, Val(at.part); asked...), false
@@ -1756,7 +1758,7 @@ function base_value(workspace::Workspace, base::AbstractString)
     if at.name === Symbol("")
         x = @lock views.lock viewed(views, base, at.part)
         x !== nothing && at.part === :code && return view_code(workspace, x), false
-        x !== nothing && at.part === :run && return @lock(views.lock, run_part(views, x)), false
+        x !== nothing && at.part === :run && (follow_code!(workspace, x); true) && return @lock(views.lock, run_part(views, x)), false
         x !== nothing && at.part === :output || error("The value at the address '$base' has no parts")
         return compute_output(workspace, x, (;)), false
     end
@@ -1849,7 +1851,8 @@ function view_output(x::OutputRead)
     Base.invokelatest(applicable, output, x.workspace, view) ||
         error("A view of the type $(typeof(view)) has no output: `output(workspace, view)` has no method for it")
     try
-        return with(() -> Base.invokelatest(output, x.workspace, view), READ_VIEW => x.output.view_id)
+        run() = with(() -> Base.invokelatest(output, x.workspace, view), READ_VIEW => x.output.view_id)
+        return view isa CodeView ? run() : recorded(run, x.workspace, x.output.view_id)
     catch error
         @lock views.lock views.thrown[x.output.view_id] = x.output.form => error
         rethrow()
@@ -2737,7 +2740,7 @@ end
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Bool}(), Dict{String,Held}(), 0)
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Bool}(), Dict{String,Held}(), WatchedRuns(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing || merge!(views.modules, get(table, "modules", Dict()))

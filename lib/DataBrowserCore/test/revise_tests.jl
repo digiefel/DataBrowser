@@ -166,6 +166,83 @@ end
     end
 end
 
+@testitem "a file in the code view gives the values of `process` for the selected item" setup=[SavedCodeTests] begin
+    import DataBrowserCore: Workspace as W
+    root = mktempdir()
+    path = joinpath(root, "readings.jl")
+    code = """
+        const RUNS = Threads.Atomic{Int}(0)
+        struct Reading <: API.AbstractDataItem
+            name::String
+            version::Int
+        end
+        API.id(reading::Reading) = reading.name
+        API.data(reading::Reading) = reading.version
+        largest(numbers) = (found = maximum(numbers); found)
+        function API.process(::Readings, reading::Reading)
+            reading.version == 2 && return reading
+            Threads.atomic_add!(RUNS, 1)
+            numbers = [length(reading.name), 1]
+            top = largest(numbers)
+            startswith(reading.name, "broken") && error("no signal")
+            total = sum(numbers)
+            return Reading(reading.name, 2)
+        end
+        API.read(::Readings, ::ReadingSource, item::ReadingFile) = Reading(item.name, 1)
+        """
+    write(path, code)
+    struct Readings <: API.AbstractProject end
+    struct ReadingSource <: API.AbstractDataSource end
+    struct ReadingFile <: API.AbstractDataSourceItem
+        name::String
+    end
+    API.id(::ReadingSource) = "readings"
+    API.id(file::ReadingFile) = "file " * file.name
+    API.label(x::Union{ReadingSource,ReadingFile}) = API.id(x)
+    API.fingerprint(::ReadingFile) = 1
+    API.watch_source(::ReadingSource, on_change; cancel_token) = on_change(API.SourceChanges(ReadingFile.(["abc", "abcdef", "broken one"]); complete=true))
+    API.sources(::Readings) = [ReadingSource()]
+    API.project_folder(::Readings) = root
+    Revise.includet(@__MODULE__, path)
+    workspace = open_workspace(Readings())
+    try
+        W.wait_workspace_idle!(workspace; timeout=30)
+        workspace["selected"] = W.Selection(["abc"])
+        view = W.visualize!(workspace, W.CodeView(; code="file/readings.jl", items="item/selected"); id="code")
+        value(name, f="process") = API.output(view).variables[f][name]
+        seen(expected, name...) = timedwait(() -> isequal(try value(name...) catch end, expected), 20; pollint=0.02) === :ok
+        @test value("numbers") == [3, 1] && value("total") == 4
+        # A function that `process` calls.
+        @test value("found", "largest") == 3
+        workspace["selected"] = W.Selection(["abcdef"])
+        @test seen(7, "total")
+        @test value("found", "largest") == 6
+        # An item that failed shows what led to the error.
+        workspace["selected"] = W.Selection(["broken one"])
+        @test seen(10, "top") && occursin("no signal", value("total").message)
+
+        # In the mode single, an item that has no values yet waits for `Start`.
+        W.write!(workspace, "view/code/run", "single")
+        workspace["selected"] = W.Selection(["abc"])
+        @test timedwait(() -> value("total") === W.WAITS, 20; pollint=0.02) === :ok
+        @test read(workspace, "view/code/run").state == "behind"
+        W.send(view, W.Start())
+        @test value("total") == 4 && read(workspace, "view/code/run").state == "current"
+
+        # After an edit, `process` runs for the item anyway, and that run gives the values.
+        W.write!(workspace, "view/code/run", "continuous")
+        before = RUNS[]
+        write(path, replace(code, "total = sum(numbers)" => "total = 10sum(numbers)"))
+        @test seen(40, "total")
+        @test RUNS[] == before + 1
+        # The functions are as before once no code view shows their values.
+        W.unvisualize!(workspace, "code")
+        @test timedwait(() -> @lock(W.RECORDERS, isempty(W.RECORDERS[])), 20) === :ok
+    finally
+        close_workspace!(workspace)
+    end
+end
+
 @testitem "a constant in the code: the user tries values, saves one, and edits the file elsewhere" setup=[SavedCodeTests] begin
     import DataBrowserCore: Workspace as W
     root = mktempdir()

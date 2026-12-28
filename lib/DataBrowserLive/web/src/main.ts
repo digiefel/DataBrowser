@@ -180,6 +180,7 @@ class DBWindow extends HTMLElement {
         if (reply?.kind !== 'run') return
         this.run = reply
         repeat.ariaPressed = String(reply.mode === 'continuous')
+        // A code view at each change still waits while its plot does.
         once.hidden = reply.mode === 'continuous' && reply.state === 'current'
         once.classList.toggle('behind', reply.state === 'behind')
         once.innerHTML = `${reply.state === 'running' ? STOP : RUN}<span>${reply.state === 'running' ? 'Stop' : 'Run'}</span>`
@@ -653,6 +654,13 @@ class DBTiling extends HTMLElement {
         this.zoomed = ''
         return beside(root, leaf, second, 'right')
       })
+    })
+
+    // A code view that shows a file gives the values of its variables for the items selected last.
+    this.addEventListener('db-take-items', event => {
+      const id = this.windows.get((event.target as HTMLElement).closest<DBWindow>('db-window')?.dataset.id ?? '')?.view?.id
+      const selection = this.selection()
+      if (id && selection) rt.write(`view/${id}/input/items`, selection)
     })
 
     // A double click on a title bar, away from its buttons, renames the window. The title bar may have

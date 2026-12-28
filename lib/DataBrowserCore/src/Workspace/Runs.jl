@@ -5,7 +5,7 @@
 # ```text
 #     a click on Run ─┐
 #     a script        ├──▶ send(view, Start()) ──▶ receive(workspace, view::MakieView, ::Start) ──▶ the plot runs
-#     an agent       ─┘
+#     an agent       ─┘                            receive(workspace, view::CodeView, ::Start)  ──▶ its script or its functions run
 # ```
 #
 # A view whose type has methods for `Start` and `Stop` has a *mode*, which says when it runs:
@@ -15,7 +15,7 @@
 #     single        a change ──▶ the view is behind ──▶ send(view, Start()) ──▶ the view runs ──▶ it shows the new result
 # ```
 #
-# A plot has these methods. A tree and a table have none, and always show the latest items.
+# A plot and a code view have these methods. A tree and a table have none, and always show the latest items.
 #
 # A change is anything that the result comes from: the code, the items selected, their data, or a state of the view. A view in the
 # mode `single` keeps all of them as they were at its last run, so its result stays whole: the figure never shows new items with old code.
@@ -43,6 +43,9 @@
 #                ── gives `view/<view id>/output` a new revision ──▶ each window reads the output, which runs the code
 # ```
 #
+# A code view shows the latest code in both modes. Its runs give the values of its variables (see [`Variables.jl`](Variables.md)), or are those of a script (see
+# [`Scripts.jl`](Scripts.md)).
+#
 # TODO: an input that follows a value, such as the output of another view, has no frozen copy. A window that reads the view with other values of its
 # states than before, such as other rows, gets a result of the latest value.
 # TODO: a change of the tags of an item does not make a view behind.
@@ -63,6 +66,8 @@ read(workspace, "view/<view id>/run").state             # "behind"
 send(view, Start())                                     # show the items selected now
 write!(workspace, "view/<view id>/run", "continuous")   # follow each change again
 ```
+
+For a [`CodeView`](@ref), `Start` runs the functions once more whose variables it shows, and returns when it has their values. When the code view shows a script, `Start` runs the whole script.
 """
 function send(view::ViewHandle, message)
     workspace, x = view.workspace, view.id
@@ -103,10 +108,17 @@ is_run(view::AbstractView)::Bool = Start in (types = message_types(view)) && Sto
 
 const MODES = ("continuous", "single")
 
-# What the view `x` keeps of its last run, or `nothing` when it shows the latest result, as in the mode `continuous`. The caller holds the lock of the views.
+# What the view `x` keeps of its last run, or `nothing` when it shows the latest result, as in the mode `continuous` and for a code view. The caller holds the lock of the views.
 holding(views::Views, x::AbstractString)::Union{Nothing,Held} =
-    is_single(views, x) ? get!(Held, views.held, String(x)) : nothing
-is_single(views::Views, x::AbstractString)::Bool = haskey(views.views, x) && get(views.values, string(ViewAddress(x, :run)), "") == "single" && is_run(views.views[x])
+    is_single(views, x) && keeps_output(views.views[x]) ? get!(Held, views.held, String(x)) : nothing
+# Whether the mode of the view holds back its output. That of a code view holds back only the values in it: the code is always the latest.
+keeps_output(::AbstractView) = true
+keeps_output(::CodeView) = false
+function is_single(views::Views, x::AbstractString)::Bool
+    mode, held = get(views.values, string(ViewAddress(x, :run)), ""), get(views.held, x, nothing)
+    ## A script runs at each save only when someone chose so.
+    return haskey(views.views, x) && (mode == "single" ? is_run(views.views[x]) : mode != "continuous" && held !== nothing && held.script !== nothing)
+end
 
 run_state(::Nothing) = "current"
 run_state(held::Held) = held.waiting || held.working > 0 ? "running" : held.behind ? "behind" : "current"
@@ -192,23 +204,28 @@ end
 # Write the mode of the view `x`. A view that gets the mode `single` runs once, so that it has a result to keep.
 function write_mode!(workspace::Workspace, x::String, mode)::Nothing
     mode in MODES || throw(ArgumentError("The mode of a view is one of $(join(MODES, " and ")), not $(repr(mode))"))
+    follow_code!(workspace, x)
     views = workspace.views
     keeps = @lock views.lock begin
         run_part(views, x).mode == mode && return nothing
+        is_code = !keeps_output(views.views[x])
         change_run!(views, x) do
-            address = string(ViewAddress(x, :run))
-            if mode == "single"
-                views.values[address] = mode
-            else
-                ## `continuous` is the default.
-                delete!(views.values, address)
+            address, held = string(ViewAddress(x, :run)), get(views.held, x, nothing)
+            is_script = held !== nothing && held.script !== nothing
+            ## `continuous` is the default of every view except a script.
+            mode == "single" || is_script ? (views.values[address] = mode) : delete!(views.values, address)
+            if is_code && held !== nothing
+                ## A value that waits is asked for again, and a script that `Stop` ended runs again.
+                is_script && held.other && (held.script = Script(held.script.path))
+                held.other = held.behind = false
+            elseif mode == "continuous"
                 delete!(views.held, x)
-                raise_output!(workspace, x)
             end
+            (is_code || mode == "continuous") && raise_output!(workspace, x)
         end
         raise!(views, string(ViewAddress(x, :view)))
         views.unsaved = true
-        mode == "single"
+        mode == "single" && !is_code
     end
     notify(views.event)
     notify(views.changed)

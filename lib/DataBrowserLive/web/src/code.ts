@@ -86,10 +86,10 @@ function sampleOf(sample: string): HTMLElement {
   return shown
 }
 
-// The lines of `piece`, the `number`th, as groups that each end after a line with an open variable or part, or at the last line: the
+// The lines of `piece`, the `number`th, as groups that each end after a line with an open variable or part, after the line `failed`, or at the last line: the
 // number of the first line, counted from 0, the code, and the open paths of the last line. The code has a `span` for each
 // colored part, whose class is the kind, and for each variable and part, with its path.
-function groups({ text, colors, variables, parts }: Piece, number: number, open: (path: string) => boolean) {
+function groups({ text, colors, variables, parts }: Piece, number: number, open: (path: string) => boolean, failed?: number) {
   // The host counts characters as Julia does. A character such as 𝑥 takes two places in a JavaScript string.
   const characters = [...text]
   if (characters.at(-1) === '\n') characters.pop()
@@ -120,7 +120,7 @@ function groups({ text, colors, variables, parts }: Piece, number: number, open:
       if (end === to) break
       line++
       start++
-      if (group.open.length) {
+      if (group.open.length || line - 1 === failed) {
         found.push(group)
         group = { first: line, code: document.createElement('pre'), open: [] }
       } else group.code.append('\n')
@@ -142,16 +142,18 @@ function groups({ text, colors, variables, parts }: Piece, number: number, open:
 // The line of `variable` in the text of its piece, counted from 0.
 const lineOf = ({ text }: Piece, [first]: Piece['variables'][number]) => [...text].slice(0, first).filter(character => character === '\n').length
 
+type ScriptError = { message: string; line: number }
+
 // Show `pieces` in `el`, each below its place, with the number of each line in its file beside it, and with the two
 // elements that `inside` gives for each open variable or part: one at the end of its line and one below it. `several` tells whether the
-// line has more variables.
-function show(el: HTMLElement, pieces: Piece[], open: (path: string) => boolean, inside: (path: string, several: boolean) => { line: HTMLElement; box: HTMLElement }) {
+// line has more variables. `error` ended the last run of a script, and stands below its line, or below the code when that has no such line.
+function show(el: HTMLElement, pieces: Piece[], open: (path: string) => boolean, inside: (path: string, several: boolean) => { line: HTMLElement; box: HTMLElement }, error?: ScriptError | null) {
   el.replaceChildren(
     ...pieces.map((piece, number) => {
       const { file, line } = piece
       const section = document.createElement('section')
       section.append(element('div', 'place', file ? (line > 1 ? `${file}:${line}` : file) : 'In no file yet'))
-      const { groups: found, lines } = groups(piece, number, open)
+      const { groups: found, lines } = groups(piece, number, open, error ? error.line - 1 : undefined)
       found.forEach(({ first, code, open }, i) => {
         const count = (found[i + 1]?.first ?? lines) - first
         // A line with several variables says which one each value belongs to.
@@ -159,6 +161,8 @@ function show(el: HTMLElement, pieces: Piece[], open: (path: string) => boolean,
         const values = open.map(path => inside(path, several))
         code.append(...values.map(value => value.line))
         section.append(element('pre', 'numbers', Array.from({ length: count }, (_, n) => n + first + Number(line)).join('\n')), code, ...values.map(value => value.box))
+        const last = i === found.length - 1
+        if (error && (first + count === Number(error.line) || (last && !(error.line >= 1 && error.line <= lines)))) section.append(element('p', 'refused', error.message))
       })
       return section
     }),
@@ -184,6 +188,8 @@ export default renderer('code', (el, rt, view) => {
   // Each open variable, by its path: its value at the end of the line and below it, one of them hidden, and the end of the subscriptions of that value.
   const opened = new Map<string, { line: HTMLElement; box: HTMLElement; stops: (() => void)[]; again?: () => void }>()
   let views: Record<string, unknown> = {}
+  // For a script, the error that ended its last run.
+  let script: { error: ScriptError | null } | null = null
   let pieces: Piece[] = []
   // Each part with an open view, by its path: the part as it was when the user opened it.
   const parts = new Map<string, Part>()
@@ -366,7 +372,7 @@ export default renderer('code', (el, rt, view) => {
     }
     // The views keep the keyboard, and the code its place, while their elements move.
     const [focused, top, left] = [document.activeElement as HTMLElement | null, body.scrollTop, body.scrollLeft]
-    show(body, pieces, open, inside)
+    show(body, pieces, open, inside, script?.error)
     body.scrollTo(left, top)
     if (focused && focused !== document.activeElement && body.contains(focused)) focused.focus({ preventScroll: true })
     // A part on several lines has a mark on each, and its sample after the last one.
@@ -387,6 +393,7 @@ export default renderer('code', (el, rt, view) => {
       }
       return draw()
     }
+    if (followed.startsWith('file/') && !script && !view.follows.items && !(path in views)) el.dispatchEvent(new CustomEvent('db-take-items', { bubbles: true }))
     rt.write(at(view.addresses.views, path), path in views ? null : { type: 'DataBrowserCore.Workspace.SmartView', views: {} })
   }
   // A mod for the view of a part loaded or went away: draw these parts again.
@@ -405,7 +412,7 @@ export default renderer('code', (el, rt, view) => {
   rt.subscribe(view.output, async () => {
     try {
       const [found, stored] = await Promise.all([output(rt, view.output, {}), rt.read(view.addresses.views).then(whole)])
-      const next = JSON.stringify([found.pieces, Object.keys(stored)])
+      const next = JSON.stringify([found.pieces, found.script, Object.keys(stored)])
       if (next === drawn) return
       // The answer to a change says which version the file got from it.
       await answered
@@ -419,6 +426,7 @@ export default renderer('code', (el, rt, view) => {
         }
       }
       pieces = found.pieces
+      script = found.script
       arrived()
       views = stored
       if (pieces.length) draw()

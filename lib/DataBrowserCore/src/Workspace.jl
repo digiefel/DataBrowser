@@ -5,7 +5,7 @@ using Dates: now
 import Dates
 using SHA: sha1
 import Revise
-import CodeTracking, JuliaInterpreter
+import CodeTracking
 using Base: JuliaSyntax
 import JuliaSyntaxHighlighting
 import InteractiveUtils
@@ -21,7 +21,7 @@ using CancellationTokens:
     is_cancellation_requested
 
 using Base.ScopedValues: ScopedValue, with
-using ..CodeRevisions: CodeRevision, Tuned, code_age, code_revision, tune!
+using ..CodeRevisions: CodeRevision, Tuned, changeable, code_age, code_revision, content, tune!
 import ..CodeRevisions
 using DataBrowserAPI: metadata_dict
 
@@ -440,6 +440,15 @@ struct LastRun
     results::Dict{String,Any}
 end
 
+# A script and its last run: the file, the text that ran, or `nothing` before the first run, the values of its variables, and the error that ended it.
+struct Script
+    path::String
+    text::Union{Nothing,String}
+    values::Dict{String,Any}
+    failure::Union{Nothing,@NamedTuple{message::String, line::Int}}
+end
+Script(path) = Script(path, nothing, Dict{String,Any}(), nothing)
+
 # What the workspace keeps of the runs of a view, under the lock of the views (see `Runs.jl`).
 mutable struct Held
     ## In the mode `single`, the run whose result the view shows, and the one before it, until the code of `last` has ended.
@@ -453,8 +462,29 @@ mutable struct Held
     ## Whether the view is behind, and whether something other than its items and states changed, such as its code.
     behind::Bool
     other::Bool
+    ## The script that a code view shows (see `Scripts.jl`).
+    script::Union{Nothing,Script}
+    ## One run for this code view at a time.
+    const turn::ReentrantLock
 end
-Held() = Held(nothing, nothing, 0, false, 0, false, false)
+Held() = Held(nothing, nothing, 0, false, 0, false, false, nothing, ReentrantLock())
+
+# The values that one code view wants (see `Variables.jl`): the code that it shows, and for each of its functions the signatures of its methods and the runs that can give them.
+const WantedFunction = @NamedTuple{signatures::Vector{Any}, runs::Vector{Any}}
+struct WantedValues
+    code::String
+    functions::Dict{String,WantedFunction}
+end
+# The runs whose variables the code views show, under the lock of the views (see `Variables.jl`).
+struct WatchedRuns
+    ## What each code view wants, by its id, the runs among these, and the last recording of each run.
+    wanted::Dict{String,WantedValues}
+    runs::Set{Any}
+    recordings::Dict{Any,Any}
+    ## How many windows run the code of each view themselves.
+    drawers::Dict{String,Int}
+end
+WatchedRuns() = WatchedRuns(Dict(), Set(), Dict(), Dict())
 
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
@@ -508,8 +538,9 @@ mutable struct Views
     const code_files::Dict{String,Vector{String}}
     ## The modules that the user switched off, each with `false` (see `Modules.jl`).
     const modules::Dict{String,Bool}
-    ## Under `lock`: what the views in the mode `single` keep of their runs; see `Runs.jl`.
+    ## Under `lock`: what the views in the mode `single` and the code views keep of their runs; see `Runs.jl`.
     const held::Dict{String,Held}
+    const watched::WatchedRuns
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int
@@ -1089,6 +1120,9 @@ include("Workspace/Tree.jl")
 include("Workspace/Parts.jl")
 include("Workspace/Code.jl")
 include("Workspace/Runs.jl")
+include("Workspace/Recorders.jl")
+include("Workspace/Variables.jl")
+include("Workspace/Scripts.jl")
 include("Workspace/Previews.jl")
 include("Workspace/Constants.jl")
 include("Workspace/Modules.jl")

@@ -210,6 +210,7 @@ function stop!(workspace::Workspace)::Nothing
     close(workspace.items)
     @atomic workspace.views.closed = true
     unfollow_files(workspace.views)
+    @lock workspace.views.lock (empty!(workspace.views.watched.wanted); forget_values!(workspace.views))
     notify(workspace.views.event)
     notify(workspace.views.changed)
     for task in lock(copy, workspace.background_tasks)
@@ -648,6 +649,7 @@ function watch_code(workspace::Workspace)::Task
                 if CODE_LOADS[] != loads || time() - checked >= 0.5
                     loads, checked = CODE_LOADS[], time()
                     Base.invokelatest(keep_off!)
+                    age == code_age() || Base.invokelatest(renew_recorders!, workspace)
                     ## The latest world, so the check sees methods defined after the workspace opened.
                     Base.invokelatest(check_code!, workspace)
                     ## A method was defined, or a constant tuned, since the last look.

@@ -795,6 +795,21 @@ end
     @test revision(WeakKeyDict{Any,String}(figure => "on screen")) == revision(WeakKeyDict{Any,String}())
 end
 
+@testitem "a list that gets its first live object keeps the code revision of the functions that use it" setup=[WorkspaceTests] begin
+    using DataBrowserCore.CodeRevisions: code_revision
+    mutable struct OpenWindow
+        held::Any
+    end
+    windows = OpenWindow[]
+    uses_them() = length(windows)
+    before = code_revision(Any[uses_them])
+    push!(windows, OpenWindow(1))
+    ## A new method makes DataBrowser follow the code again.
+    @eval another_method() = 1
+    after = Base.invokelatest(code_revision, Any[uses_them])
+    @test (after.hash, after.objects) == (before.hash, before.objects)
+end
+
 @testitem "a function that holds a method keeps its code revision while Julia compiles the method" setup=[WorkspaceTests] begin
     held = first(methods(compiled_helper))
     # The revision keeps the hash of a mutable value from the first time it saw it; forgetting it
