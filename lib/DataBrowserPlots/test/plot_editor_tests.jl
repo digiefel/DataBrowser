@@ -148,9 +148,13 @@ end
         DataBrowserCore.write!(workspace, "file/$(file())", (; change..., trial=true))
         @test timedwait(() -> figure() != drawn && state() == "drawn", 60) === :ok
         @test code() == before && !occursin("data.y", tried())
-        DataBrowserCore.write!(workspace, "file/$(file())", (; change..., new="data.y"))
+        ## Trying the value of the file again brings its plot back.
+        drawn = figure()
+        DataBrowserCore.write!(workspace, "file/$(file())", (; change..., new="data.y", trial=true))
+        @test timedwait(() -> figure() != drawn && state() == "drawn", 60) === :ok
         @test code() == before && occursin("data.y", tried())
-        @test timedwait(() -> state() == "drawn", 60) === :ok
+        DataBrowserCore.write!(workspace, "file/$(file())", change)
+        @test code() != before && !occursin("data.y", tried())
         ## Code that fails shows its error in the status.
         write(joinpath(project.folder, file()), "@plot mapping(:data.x) begin")
         @test timedwait(() -> state() == "failed", 60) === :ok

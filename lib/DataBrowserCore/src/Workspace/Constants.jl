@@ -79,6 +79,8 @@ end
 
 # Let the views that run the file at `address`, whose text is `text`, run `tried` for now.
 function try_text!(workspace::Workspace, address::AbstractString, text::String, tried::String)::Nothing
+    ## The mouse left the choices, so the views show the file again.
+    tried == text && return end_trials!(workspace, address)
     views, file = workspace.views, file_address(address)
     @lock views.lock begin
         views.trials[file] = (; text, tried, used=time())
