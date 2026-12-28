@@ -24,7 +24,8 @@ Makie.@Block ColorButton begin
         halign = :center
         valign = :center
         width = Makie.Auto()
-        height = 20
+        height = ROW_HEIGHT
+        palette = LIGHT
         tellwidth = false
         tellheight = true
         alignmode = Makie.Inside()
@@ -47,8 +48,8 @@ function Makie.initialize_block!(button::ColorButton)
     scene = button.blockscene
     bbox = button.layoutobservables.computedbbox
     is_open = button.is_open
-    poly!(scene, lift(b -> rounded(Rect2f(minimum(b) .+ 0.5, max.(widths(b) .- 1, 0)), (3, 3, 3, 3)), scene, bbox);
-        color = button.color, strokecolor = rgb(80, 86, 98), strokewidth = 1, inspectable = false)
+    poly!(scene, lift(b -> inner_edge(b, 7.0f0), scene, bbox);
+        color = button.color, strokecolor = lift(p -> p.edge, scene, button.palette), strokewidth = 1, inspectable = false)
 
     ## The chosen color. A gray has no hue, so the picker keeps the one from before.
     chosen = Observable(hsva(rgbaf(button.color[])))
@@ -73,8 +74,8 @@ function Makie.initialize_block!(button::ColorButton)
         ## A list and a picker are at z = 200, so they cover the other controls.
         raise!(plot, z) = (translate!(plot, 0, 0, z); plot)
         shows = (; visible = is_open, inspectable = false)
-        raise!(poly!(scene, lift(p -> rounded(p, (5, 5, 5, 5)), scene, picker); color = PANEL_COLOR,
-            strokecolor = rgb(60, 60, 60), strokewidth = 1, shows...), 200)
+        raise!(poly!(scene, lift(inner_edge, scene, picker); color = lift(p -> p.ground, scene, button.palette),
+            strokecolor = lift(p -> p.line, scene, button.palette), strokewidth = 1, shows...), 200)
         function picture!(area, colors)
             ends(p, i) = (minimum(area(p))[i], maximum(area(p))[i])
             raise!(image!(scene, lift(p -> ends(p, 1), scene, picker), lift(p -> ends(p, 2), scene, picker), colors;
@@ -90,7 +91,7 @@ function Makie.initialize_block!(button::ColorButton)
         raise!(scatter!(scene, place; color = opaque, markersize = 11, strokecolor = :white, strokewidth = 1.5, shows...), 210)
         bar(area, share) = Rect2f(minimum(area) .+ Vec2f(share * PICKER_SQUARE[1] - 1.5, -2), Vec2f(3, PICKER_STRIP + 4))
         for bars in (lift((p, c) -> bar(hues(p), c[1] / 360), scene, picker, chosen), lift((p, c) -> bar(opacity(p), c[4]), scene, picker, chosen))
-            raise!(poly!(scene, bars; color = :white, strokecolor = PANEL_COLOR, strokewidth = 1, shows...), 210)
+            raise!(poly!(scene, bars; color = :white, strokecolor = INK, strokewidth = 1, shows...), 210)
         end
         return
     end

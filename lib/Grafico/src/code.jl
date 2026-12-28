@@ -21,6 +21,8 @@ code(io::IO, r::UnitRange) = show(io, r)
 code(io::IO, t::Tuple) = (print(io, "("); _join(io, t); print(io, length(t) == 1 ? ",)" : ")"))
 code(io::IO, nt::NamedTuple) = isempty(nt) ? print(io, "(;)") : (print(io, "(; "); _keywords(io, pairs(nt)); print(io, ")"))
 code(io::IO, T::Type) = print(io, T)
+# Julia prints Grafico's own plot types as `Plot{Grafico.smooth}`, which `visual` cannot read outside Grafico.
+code(io::IO, ::Type{Smooth}) = print(io, "Smooth")
 code(x) = sprint(code, x)
 # The size of a column or a row of a layout, as `layout(colsizes = [Auto(1.4), Relative(0.5), 200])`
 # takes it, where a number is a size in pixels. A `Float32` size prints as its shortest decimal.
@@ -67,6 +69,7 @@ end
 # A layer as the product of its data, its mapping and the steps of its transformation, such as
 # `data(df) * mapping(:x, :y) * visual(Lines)`.
 function Base.show(io::IO, layer::Layer)
+    layer = with_formulas(layer)
     factors = String[]
     layer.data === nothing || push!(factors, sprint(_data_code, layer.data; context=io))
     isempty(layer.positional) && isempty(layer.named) ||
@@ -154,7 +157,7 @@ end
 Base.show(io::IO, u::_Unnamed) = _unnamed(io, u.what)
 
 Base.show(io::IO, text::LegendText) = _kept(io, text.code)
-Base.show(io::IO, formula::Formula) = _kept(io, formula.code)
+Base.show(io::IO, formula::Union{Formula,Written}) = _kept(io, formula.code)
 # A theme with a base, such as Makie's `theme_dark()`, prints as that base merged with its settings.
 # TODO: `theme_blank()` prints as the `Theme(...)` of all its settings; print it by name.
 function Base.show(io::IO, theme::PlotTheme)

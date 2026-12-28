@@ -4,18 +4,18 @@ struct CodeTab <: Tab end
 title(::CodeTab) = "Code"
 icon(::CodeTab) = CODE_ICON
 
-function cards(panel, ::CodeTab)
+function lines(panel, ::CodeTab)
     (; include_imports, include_figure) = panel.editor
+    code = panel.state["code"]
     setting(key) = CodeSetting(include_imports, include_figure, key)
-    (; code) = (; code = panel.state["code"])
-    return [CardLines(:code, [
-        Toggles([("Imports", setting(:imports), include_imports), ("Figure", setting(:figure), include_figure)]),
-        Buttons(["Copy Code" => CopyText(code)]),
+    return Any[
+        Actions(:code, ["copy" => CopyText(code)]),
+        property_line(panel, Titled(setting(:imports), "using"), YES_NO, string(include_imports)),
+        property_line(panel, Titled(setting(:figure), "Figure(plot)"), YES_NO, string(include_figure)),
+        Rule(),
         CodeText(code),
-    ])]
+    ]
 end
 
 "The tabs that have something to show for the figure."
-available_tabs(state) = state["has_grafico"] ? [LayersTab(), AxesTab(), MarksTab(), StyleTab(), InspectorTab(), CodeTab()] :
-    isempty(state["code"]) ? [LayersTab(), AxesTab(), MarksTab(), InspectorTab()] :
-    [LayersTab(), AxesTab(), MarksTab(), InspectorTab(), CodeTab()]
+available_tabs(state) = [PlotTab(); AnnotationsTab(); isempty(state["code"]) ? [] : CodeTab()]

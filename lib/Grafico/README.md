@@ -87,6 +87,7 @@ and `mapping(y = :height) * visual(Makie.Text; x = 102, text = "mean")` places l
 By default, mapped numeric, date, and time columns are treated as continuous variables. Wrapping a
 column in `binned(:column)` turns it into discrete categories (one per unique value), and
 `binned(:column, edges)` groups numbers into half-open intervals such as `binned(:diameter, 0:5:50)`.
+With a number, `binned(:diameter, 5)` divides the range of the column into five bins of equal width.
 Binned variables split rows into groups and use categorical palettes. Non-numeric columns such as
 strings cannot lie on a continuous scale and must be wrapped in `binned(...)` (for example,
 `color = binned(:city)`). Numeric bins remain positioned at their midpoint values on continuous

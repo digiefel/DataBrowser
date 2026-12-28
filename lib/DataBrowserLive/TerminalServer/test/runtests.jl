@@ -111,12 +111,9 @@ end
         send(page, Dict("op" => "write", "address" => "terminal/r/input", "value" => "echo before\r"))
         send(page, Dict("op" => "write", "address" => "terminal/r/input", "value" => "cd \"$target\"\r"))
         saved = joinpath(outputs, "r.output", "folder")
-        found = false
-        for _ in 1:300
-            found = isfile(saved) && samefile(read(saved, String), target)
-            found && break
-            sleep(0.05)
-        end
+        ## On a machine where PowerShell never ran, its first command can take many seconds.
+        found = timedwait(() -> isfile(saved) && samefile(read(saved, String), target), 60; pollint=0.05) === :ok
+        found || println("The text of the terminal: ", repr(output_text(page, "r", 9)))
         @test found
         ask(page, 2, Dict("op" => "request", "address" => "terminal/", "name" => "server.stop", "arguments" => Dict()))
         wait(server)
