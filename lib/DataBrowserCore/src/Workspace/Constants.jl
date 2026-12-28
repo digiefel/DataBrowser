@@ -34,8 +34,8 @@ characters can be another part of the code now:
 ```
 
 With `trial=true`, the file stays as it is, and the functions of the project run with the new text for now, so that the user sees what a
-value does before saving it. This works for a constant in a function that Revise tracks (see [`tune_constant!`](@ref)). In a file that Revise does not
-track, such as that of a plot that the plot editor made, a trial saves the file, because its view reads the file itself. For any other
+value does before saving it. This works for a constant in a function that Revise tracks (see [`tune_constant!`](@ref)). The view of a plot that the plot editor made
+runs the text of its file, and takes the text with the value from [`tried_text`](@ref). For any other
 code, such as `const WIDTH = 9`, a trial does nothing, and the change shows once it is saved.
 """
 function write_file(workspace::Workspace, address::AbstractString, change::Union{AbstractDict,NamedTuple})::Nothing
@@ -46,7 +46,7 @@ function write_file(workspace::Workspace, address::AbstractString, change::Union
         error("'$new' is no value in Julia")
     changed = spliced(text, first, last, new)
     if trial
-        return is_tracked(path) ? tune_constant!(path, text, first, last, new) : write_file(workspace, address, changed)
+        return is_tracked(path) ? tune_constant!(path, text, first, last, new) : try_text!(workspace, address, text, changed)
     end
     @lock TUNING begin
         tuning = TUNING[][]
@@ -63,6 +63,47 @@ function write_file(workspace::Workspace, address::AbstractString, change::Union
     notify(workspace.views.event)
     return nothing
 end
+
+"""
+    tried_text(workspace, address) -> String
+
+Internal. The text of the file at `address`, with the value that the user tries in it now, if there is one. A view that runs the text of a file, as a
+`GraficoView` does, reads it here.
+"""
+function tried_text(workspace::Workspace, address::AbstractString)::String
+    text = read_file(workspace, address, 0).text
+    trial = @lock workspace.views.lock get(workspace.views.trials, file_address(address), nothing)
+    ## Any change of the file ends the trial.
+    return trial !== nothing && trial.text == text ? trial.tried : text
+end
+
+# Let the views that run the file at `address`, whose text is `text`, run `tried` for now.
+function try_text!(workspace::Workspace, address::AbstractString, text::String, tried::String)::Nothing
+    ## The mouse left the choices, so the views show the file again.
+    tried == text && return end_trials!(workspace, address)
+    views, file = workspace.views, file_address(address)
+    @lock views.lock begin
+        views.trials[file] = (; text, tried, used=time())
+        raise!(views, file)
+    end
+    notify(views.event)
+    return nothing
+end
+
+# End the trials of the file at `address`, as the file gets a new text, or those whose last try is too long ago.
+end_trials!(workspace::Workspace, address::AbstractString)::Nothing = end_trials!((file, _) -> file == file_address(address), workspace)
+end_old_trials!(workspace::Workspace)::Nothing = end_trials!((_, trial) -> time() - trial.used > TUNING_KEPT, workspace)
+function end_trials!(ends, workspace::Workspace)::Nothing
+    views = workspace.views
+    @lock views.lock begin
+        ended = String[file for (file, trial) in views.trials if ends(file, trial)]
+        isempty(ended) && return nothing
+        foreach(file -> (delete!(views.trials, file); raise!(views, file)), ended)
+    end
+    notify(views.event)
+    return nothing
+end
+
 # The path and the text of the file at `address`, which must have the version `version`.
 function text_of_version(workspace::Workspace, address::AbstractString, version::AbstractString)
     path = file_path(workspace, address)
@@ -93,7 +134,7 @@ mutable struct Tuning
 end
 # One statement at a time is tuned, for all workspaces of this Julia.
 const TUNING = Base.Lockable(Ref{Union{Nothing,Tuning}}(nothing))
-# How long after the last write Julia loads the function from the file again, in seconds.
+# How long after the last write a trial ends and Julia loads the function from the file again, in seconds.
 const TUNING_KEPT = 30.0
 
 is_at(tuning::Tuning, path, text, first, last) = tuning.path == path && tuning.text == text && all(is_live, tuning.methods) &&

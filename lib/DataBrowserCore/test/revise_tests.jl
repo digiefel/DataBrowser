@@ -298,6 +298,9 @@ end
         (; version, first, last) = change("offset", "")
         @test W.change_part!(workspace, "file/scaled.jl", (; version, first, last, state=Dict("text" => "15"), trial=true)).text == "15"
         @test shows(32) && read(path, String) == code
+        # Trying the value of the file again brings its output back, as when the mouse leaves a list of choices.
+        W.change_part!(workspace, "file/scaled.jl", (; version, first, last, state=Dict("text" => "10"), trial=true))
+        @test shows(22) && read(path, String) == code
         # A number of another type.
         W.write!(workspace, "file/scaled.jl", change("offset", "0.5"; trial=true))
         @test shows(3.0)
