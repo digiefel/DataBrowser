@@ -411,18 +411,34 @@ visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "
 The workspace saves its views in the file `databrowser.toml`, but not a plot made by `@plot`. The
 view shows that plot again once the script has added it.
 
-A *message* asks a view to do something once, such as `Start()`, which starts a run. It is a Julia object whose fields hold the values that it needs, and `messages(view)`
-lists those that a view takes. The author of a view type adds a message with a method of [`receive`](@ref DataBrowserAPI.receive):
+A view has a host part, its Julia code, and a client part, which draws it in each window. A *message* is a Julia object that one part sends to the other when something happens, such as a
+turn of the mouse wheel over a plot. Every message arrives, in order, while a client that reads a state or an output gets only its latest value. `messages(view)`
+lists the messages that the host part takes. The author of a view type adds one with a method of [`receive`](@ref DataBrowserAPI.receive):
 
 ```julia
 "Move the stage to a position in mm."
 struct MoveTo
     position::Float64
 end
-DataBrowserAPI.receive(workspace, view::<type of the view>, message::MoveTo) = <move the stage to message.position>
-
-send(views(workspace)["<view id>"], MoveTo(2.5))
+struct Moved
+    position::Float64
+end
+function DataBrowserAPI.receive(workspace, view::<type of the view>, window, message::MoveTo)
+    <move the stage to message.position>
+    window === nothing || send(window, Moved(message.position))
+end
 ```
+
+The renderer of the view opens its window with `rt.open`, and gets the messages of the host part there:
+
+```js
+const window = rt.open(view.id, ({ type, fields }) => {
+  if (type === 'Moved') text.textContent = `at ${fields.position} mm`
+}, () => {})
+button.onclick = () => window.send('MoveTo', { position: 2.5 })
+```
+
+A script sends a message without a window: `send(views(workspace)["<view id>"], MoveTo(2.5))`. For example, `Start()` starts a run.
 
 A view that takes `Start` and `Stop`, such as a plot, runs at each change of its code, its items and its states. To keep a result while you change these, let the view run
 only when you say so. In DataBrowserLive, the same is the button with two arrows in the title bar, which shows the button Run:

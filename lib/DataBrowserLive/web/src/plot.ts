@@ -10,16 +10,14 @@
 // `plots/grafico1.jl`, and the button with the name of the file opens a code view of the plot
 // beside the window.
 //
-// Each window that shows the view is a plot window of the host, with a figure of its own. The
-// window follows the output of the view, `view/<id>/output`, under an id of its own, and the host
-// makes the messages that draw its figure, which the viewer of WgpuMakie draws:
+// Each window that shows the view has a figure of its own in the host, which WgpuMakie turns into messages for the viewer in this
+// window. The messages are those of `plot_view.jl` in DataBrowserPlots:
 //
-//     read view/<id>/output    ──▶ viewer ──▶ canvas
-//     write view/<id>/output   ◀── viewer ◀── mouse, keyboard and fingers: the messages drawn,
-//                                             and what the user did
+//     Status, Draw           ──▶ the text beside the figure, and its viewer
+//     Input, Drawn, Resize   ◀── what the user did, the number of messages drawn, and the size of the window
 //
-// In a GraficoView, the button Edit shows the plot editor beside the figure. It is a figure too, with a viewer of its own at
-// the address `view/<id>/output/editor`. The user drags the line between the two to change the size of the editor, which every
+// In a GraficoView, the button Edit shows the plot editor beside the figure, with the message ShowEditor. It is a figure too, with a viewer of its own.
+// The user drags the line between the two to change the size of the editor, which every
 // plot editor of this client then has: its width in pixels beside the figure, and its share of the height below it.
 
 import { device } from '../../../WgpuMakie/web/host.js'
@@ -27,7 +25,7 @@ import { openViewer } from '../../../WgpuMakie/web/page.js'
 import { commands } from './commands'
 import { pick } from './picker'
 import { renderer, type View } from './renderer'
-import { whole, type Reply, type Runtime } from './runtime'
+import { whole, type Message, type Runtime, type Window } from './runtime'
 
 const SIZE = 'client/DataBrowserLive/editor'
 const MIN_WIDTH = 200
@@ -88,8 +86,6 @@ function grafico(el: HTMLElement, view: View): HTMLElement {
 renderer('makie', (el, rt, view) => draw(el, rt, view, makie(el, view)))
 renderer('grafico', (el, rt, view) => draw(el, rt, view, grafico(el, view), true))
 
-type Messages = Extract<Reply, { kind: 'messages' }>
-
 // Draw the figure of the view in `el`, below `button` and the status, with a spinner until it shows. If the
 // view is `editable`, the button Edit is there too.
 function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, editable = false) {
@@ -121,64 +117,76 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
   el.classList.add('plot')
   el.append(button, status, ...(editable ? [edit] : []), figures, loading)
 
-  const output = `view/${view.id}/output`
-  // The id of this window in the host, which keeps the figures for it.
-  const window = crypto.randomUUID()
+  let window: Window | undefined
   let editing = false
   edit.onclick = event => {
     event.stopPropagation()
-    rt.write(output, { editing: !editing }, window)
+    window?.send('ShowEditor', { shown: !editing })
   }
-  let stop: (() => void) | undefined
-  let stopEditor: (() => void) | undefined
   // Why no viewer opened, until the next one opens.
   let failure = ''
-  const show = (reply: Messages, opens: boolean) => {
-    if (opens) failure = ''
-    loading.hidden = reply.state !== 'loading' && !opens
-    // The message says why there is no figure. A long one is cut off, so the tooltip shows all of it.
-    status.textContent = reply.message || failure || (reply.state === 'drawn' && reply.failures ? `${reply.failures} failed` : '')
-    status.title = reply.message || failure
-    edit.classList.toggle('on', (editing = reply.editing))
-    if (editor.hidden !== editing) return
-    editor.hidden = !editing
-    if (editing) stopEditor = follow(editor, rt, `${output}/editor`, window, () => {}, fail, () => {})
-    else stopEditor?.()
-  }
-
   // The web view of the desktop app on Linux, WebKitGTK, has no WebGPU, so no viewer opens there.
   const fail = (error: Error) => {
     console.error(error)
     loading.hidden = true
     status.textContent = status.title = failure = error.message
   }
-
   // The browser lost the graphics card, as after a reset of its driver or a long time in the background, and every
-  // figure on it stopped. The host has already dropped the messages that drew them, so the window opens
-  // again in the host. The pause keeps a card that is lost again and again from filling the time of the browser.
+  // figure on it stopped. So the window opens again, with new figures. The pause keeps a card that is lost again and again from filling the time of the browser.
   const lost = async () => {
-    const edited = editing
-    stopEditor?.()
-    stopEditor = undefined
-    editor.hidden = true
-    stop?.()
-    stop = undefined
+    if (!window) return
+    close()
     loading.hidden = false
     await new Promise(resolve => setTimeout(resolve, 1000))
-    if (!el.isConnected) return
-    stop ??= follow(figure, rt, output, window, show, fail, lost)
-    if (edited) rt.write(output, { editing: true }, window)
+    if (el.isConnected && !window) open()
+  }
+  const send: Window['send'] = async (type, fields) => window?.send(type, fields)
+  const plot = drawing(figure, send, lost)
+  const controls = drawing(editor, send, lost)
+  const receive = async ({ type, fields }: Message) => {
+    if (type === 'Draw') {
+      const drawn = fields.editor ? controls : plot
+      if (!drawn.viewer) failure = ''
+      return drawn.draw(fields).catch(fail)
+    }
+    loading.hidden = fields.state !== 'loading'
+    // The message says why there is no figure. A long one is cut off, so the tooltip shows all of it.
+    status.textContent = fields.message || failure || (fields.state === 'drawn' && fields.failures ? `${fields.failures} failed` : '')
+    status.title = fields.message || failure
+    edit.classList.toggle('on', (editing = fields.editing))
+    editor.hidden = !editing
+    if (!editing) controls.clear()
+    if (fields.state === 'no plot' || fields.state === 'failed') plot.clear()
+  }
+  // The host makes each figure with its size. The viewer tells an open figure a new size too.
+  const tellSize = (to: Window | undefined, element: HTMLElement) => {
+    const { clientWidth: width, clientHeight: height } = element
+    if (width && height) to?.send('Resize', { editor: element === editor, width, height })
+  }
+  const open = () => {
+    window = rt.open(view.id, receive, window => {
+      tellSize(window, figure)
+      if (editing) window.send('ShowEditor', { shown: true })
+      tellSize(window, editor)
+    })
+  }
+  const close = () => {
+    window?.close()
+    window = undefined
+    plot.clear()
+    controls.clear()
   }
 
   // The window has its size, or closed. A window hidden by a zoomed one has no size.
-  const observer = new ResizeObserver(() => {
+  const observer = new ResizeObserver(entries => {
     if (!el.isConnected) {
       observer.disconnect()
-      stopEditor?.()
-      stop?.()
-    } else if (figure.clientWidth && figure.clientHeight) stop ??= follow(figure, rt, output, window, show, fail, lost)
+      close()
+    } else if (window) for (const { target } of entries) tellSize(window, target as HTMLElement)
+    else if (figure.clientWidth && figure.clientHeight) open()
   })
   observer.observe(figure)
+  observer.observe(editor)
 }
 
 // Let the user drag `divider` to resize `editor`, which is at the right of the figure or, in a narrow window, below it.
@@ -219,76 +227,32 @@ function resize(figures: HTMLElement, divider: HTMLElement, editor: HTMLElement,
   })
 }
 
-// Draw in `el` the figure that the host keeps at `address` for the window `window`, until the caller
-// calls the function returned. `show` gets each reply of the host, and whether a viewer opens for it, and
-// `fail` the error when the figure cannot be drawn. `lost` is called when the browser loses the graphics card of the figure.
-// The subscription makes the figure in the host, with the size of `el`, and its end deletes it.
-function follow(el: HTMLElement, rt: Runtime, address: string, window: string, show: (reply: Messages, opens: boolean) => void, fail: (error: Error) => void, lost: () => void) {
-  const size = () => ({ width: el.clientWidth, height: el.clientHeight })
-  // The viewer of the figure on screen, the opening of the window in the host and the number of
-  // messages before that figure, the number of messages that the viewer has got, and the last reply.
-  let viewer: Awaited<ReturnType<typeof openViewer>> | undefined
-  let opened = -1
-  let start = -1
-  let received = 0
-  let latest: Messages | undefined
-  let ended = false
-  const clear = () => {
-    viewer?.close()
-    viewer = undefined
-    start = -1
-  }
-
-  // Whether `reply` has the next messages for the viewer.
-  const continues = (reply: Messages) => (reply.opened === opened && reply.start === start ? reply.range[0] <= received : reply.range[0] === reply.start)
-
-  // Give the viewer the messages that it lacks: those of `reply`, which came with the revision, or, if some before them are
-  // missing, those of a read. A new figure starts again in the viewer, which keeps its
-  // canvas. A host that opened the window again, as after a restart, sends the whole figure.
-  const read = async (reply?: Reply) => {
-    if (reply?.kind !== 'messages' || !continues(reply))
-      reply = await rt.read(address, { from: received, opened }, window).catch(error => {
-        // The host closes the window before the last read of a figure that ended gets its answer.
-        if (!ended) throw error
-        return undefined
+// The figure in `el`, which `draw` draws from the messages Draw of the host. `lost` is called when the browser loses the graphics card.
+function drawing(el: HTMLElement, send: Window['send'], lost: () => void) {
+  const shown = {
+    viewer: undefined as Awaited<ReturnType<typeof openViewer>> | undefined,
+    // The number of the figure on screen.
+    figure: 0,
+    async draw({ figure, bytes }: { figure: number; bytes: Uint8Array }) {
+      const { viewer } = shown
+      if (viewer && figure === shown.figure) return void viewer.receive([bytes])
+      shown.figure = figure
+      // A new figure starts again in the viewer, which keeps its canvas. This does nothing when the browser has lost the graphics card, because `lost` then opens the window again.
+      if (viewer) return void viewer.restart([bytes])
+      // The first viewer of the web client can take seconds to open.
+      const opened = await openViewer(el, [bytes], bytes => send('Input', { figure: shown.figure, bytes }), {
+        applied: count => send('Drawn', { figure: shown.figure, count }),
       })
-    // A read overtakes the answers of the subscription that were on their way, so these are older.
-    if (reply?.kind !== 'messages' || ended || (reply.opened === latest?.opened && reply.revision < latest.revision)) return
-    latest = reply
-    const same = reply.opened === opened && reply.start === start
-    if (same) reply.messages.splice(0, received - reply.range[0])
-    const opens = reply.messages.length > 0 && !viewer
-    show(reply, opens)
-    if (reply.state === 'no plot' || reply.state === 'failed') clear()
-    if (!reply.messages.length) return
-    opened = reply.opened
-    start = reply.start
-    received = reply.range[1]
-    if (same && viewer) return viewer.receive(reply.messages)
-    // Does nothing when the browser has lost the graphics card, because `lost` then opens the window again.
-    if (viewer) return viewer.restart(reply.messages)
-    // The first viewer of the web client can take seconds to open, after the host has drawn the figure.
-    viewer = await openViewer(el, reply.messages, input => rt.write(address, { input, opened }, window), {
-      applied: count => rt.write(address, { confirmed: start + count, opened }, window),
-    })
-    if (opens) show(reply, false)
-    device().then((card: { lost: Promise<unknown> }) => card.lost).then(() => ended || lost())
-    if (ended) clear()
+      // The window can close meanwhile.
+      if (shown.figure !== figure) return opened.close()
+      shown.viewer = opened
+      device().then((card: { lost: Promise<unknown> }) => card.lost).then(() => shown.viewer === opened && lost())
+    },
+    clear() {
+      shown.viewer?.close()
+      shown.viewer = undefined
+      shown.figure = 0
+    },
   }
-  // Creating a viewer takes a while, so each reply waits for the one before it.
-  let last: Promise<unknown> = Promise.resolve()
-  const queue = (f: () => unknown) => (last = last.then(f).catch(fail))
-  const stop = rt.subscribe(address, (_, reply) => queue(() => read(reply)), { id: window, get part() { return size() } })
-  // The viewer tells its figure the size, and the host makes the next figure with it. The next read says whether
-  // the host still changes the figure to this size.
-  const observer = new ResizeObserver(() => {
-    if (el.clientWidth && el.clientHeight) rt.write(address, size(), window).then(() => queue(() => read())).catch(fail)
-  })
-  observer.observe(el)
-  return () => {
-    ended = true
-    observer.disconnect()
-    stop()
-    queue(clear)
-  }
+  return shown
 }

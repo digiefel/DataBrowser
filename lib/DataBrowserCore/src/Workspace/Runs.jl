@@ -1,21 +1,13 @@
-# # Messages to a view, and its runs
+# # When a view runs
 #
-# A *message* asks a view to do something once. The method of `receive` for the type of the view and the type of the message says what happens:
-#
-# ```text
-#     a click on Run ─┐
-#     a script        ├──▶ send(view, Start()) ──▶ receive(workspace, view::MakieView, ::Start) ──▶ the plot runs
-#     an agent       ─┘
-# ```
-#
-# A view whose type has methods for `Start` and `Stop` has a *mode*, which says when it runs:
+# A view whose type takes the messages `Start` and `Stop` (see [`Messages.jl`](Messages.md)) has a *mode*, which says when it runs:
 #
 # ```text
 #     continuous    a change ──▶ the view runs ──▶ it shows the new result
 #     single        a change ──▶ the view is behind ──▶ send(view, Start()) ──▶ the view runs ──▶ it shows the new result
 # ```
 #
-# A plot has these methods. A tree and a table have none, and always show the latest items.
+# A plot takes them. A tree and a table do not, and always show the latest items.
 #
 # A change is anything that the result comes from: the code, the items selected, their data, or a state of the view. A view in the
 # mode `single` keeps all of them as they were at its last run, so its result stays whole: the figure never shows new items with old code.
@@ -48,56 +40,6 @@
 # TODO: a change of the tags of an item does not make a view behind.
 # TODO: when the workspace opens again, a view in the mode `single` runs once for its first window, because its last result is not saved.
 
-"""
-    send(view::ViewHandle, message)
-
-Send `message` to `view`, and give what its method of [`receive`](@ref DataBrowserAPI.receive) gives. For example, [`Start`](@ref DataBrowserAPI.Start) runs a plot once, and returns when the
-data of its items is there. A window that shows the plot then draws it, and `output(view)` gives it:
-
-```julia
-view = views(workspace)["<view id>"]
-messages(view)                                          # what the view takes: Start and Stop, for a view that runs
-write!(workspace, "view/<view id>/run", "single")       # keep this result, whatever changes
-select!(views(workspace)["<tree id>"], ["<item id>"])
-read(workspace, "view/<view id>/run").state             # "behind"
-send(view, Start())                                     # show the items selected now
-write!(workspace, "view/<view id>/run", "continuous")   # follow each change again
-```
-"""
-function send(view::ViewHandle, message)
-    workspace, x = view.workspace, view.id
-    receiver = receiver_of(current_view(workspace, x))
-    typeof(message) in message_types(receiver) || error("The view '$x' takes no message of the type $(typeof(message))")
-    return with(() -> Base.invokelatest(receive, workspace, receiver, message), READ_VIEW => x)
-end
-# A message for a data view goes to the data view itself.
-receiver_of(view::AbstractView) = view
-receiver_of(x::OnItems) = x.view
-
-"""
-    messages(view::ViewHandle)
-
-The messages that `view` takes: for each, its `type`, the names and types of its `fields`, and its documentation, `help`. For a view with a message `MoveTo` of its own:
-
-```julia
-messages(view)   # [(type = MoveTo, fields = (position = Float64,), help = "Move the stage to a position in mm.")]
-```
-"""
-messages(view::ViewHandle) = [(; type=T, fields=NamedTuple{fieldnames(T)}(fieldtypes(T)), help=strip(string(Base.invokelatest(Base.Docs.doc, T))))
-                              for T in message_types(declared(view))]
-declared(view::ViewHandle)::AbstractView = @lock view.workspace.views.lock view.workspace.views.views[view.id]
-message_types(view)::Vector{Type} = Base.invokelatest() do
-    receivers = methods(receive, Tuple{Workspace,typeof(receiver_of(view)),Any})
-    sort!(unique!(Type[T for method in receivers for T in Base.uniontypes(fieldtype(Base.unwrap_unionall(method.sig), 4))]); by=nameof)
-end
-# The message for `view` that a client sends as the `name` of its type and the `values` of its fields.
-function message_of(view::ViewHandle, name::AbstractString, values)
-    types = message_types(declared(view))
-    at = findfirst(T -> string(nameof(T)) == name, types)
-    at === nothing && error("The view '$(view.id)' takes no message '$name'")
-    T = types[at]
-    return Base.invokelatest(T, (taken_state(type, values[String(field)]) for (field, type) in zip(fieldnames(T), fieldtypes(T)))...)
-end
 # Whether `view` runs something, and so has a mode and the address `view/<view id>/run`.
 is_run(view::AbstractView)::Bool = Start in (types = message_types(view)) && Stop in types
 
@@ -187,17 +129,26 @@ function write_mode!(workspace::Workspace, x::String, mode)::Nothing
     end
     notify(views.event)
     notify(views.changed)
-    mode == "single" && errormonitor(Threads.@spawn run_output!(workspace, x))
+    mode == "single" && start_run!(workspace, x)
     return nothing
 end
 
 """
-    run_output!(workspace)
+    run_output!(workspace, message)
 
-Compute the output of the view that got the message [`Start`](@ref DataBrowserAPI.Start) once more, with its present items and states. Call it in the method of `receive` of a view type whose run
-is a call of `output`. It returns when the items have their data. In the mode `continuous`, the output follows each change, and this gives one more run.
+Compute the output of the view that got `message` once more, with its present items and states, if the message is `Start()`, or end that run, if it is `Stop()`. With this method of
+[`receive`](@ref DataBrowserAPI.receive), a type of view gets a Run button:
+
+```julia
+DataBrowserAPI.receive(workspace, view::<type of the view>, window, message::Union{Start,Stop}) = run_output!(workspace, message)
+```
+
+In the mode `continuous`, the output follows each change, and `Start()` gives one more run. It gives a task, which ends when the items have their data and the windows show the new output.
 """
-function run_output!(workspace::Workspace, x::AbstractString=READ_VIEW[])::Nothing
+run_output!(workspace::Workspace, ::Start)::Task = start_run!(workspace, READ_VIEW[])
+run_output!(workspace::Workspace, ::Stop)::Nothing = stop_run!(workspace, READ_VIEW[])
+
+function start_run!(workspace::Workspace, x::AbstractString)::Task
     views = workspace.views
     held, number, taken = @lock views.lock begin
         held = holding(views, x)
@@ -205,25 +156,26 @@ function run_output!(workspace::Workspace, x::AbstractString=READ_VIEW[])::Nothi
         held === nothing ? (raise_output!(workspace, x); (held, 0, nothing)) : (held, held.number, first(snapshot(workspace, plain_view(views, x))))
     end
     notify(views.event)
-    held === nothing && return nothing
-    ready = false
-    try
-        check_code!(workspace)
-        wait_settled(workspace, String[id for (; value) in view_fields(taken) if value isa ViewInput for id in items(workspace, value)])
-        ready = true
-    finally
-        @lock views.lock held.number == number && holding(views, x) === held && change_run!(views, x) do
-            held.waiting = false
-            ## An error or Ctrl+C ended the wait: the view keeps the run before.
-            held.other = held.behind = !ready
-            ready || return
-            keep_run!(workspace, held, taken)
-            compare!(workspace, x, held)
-            raise!(views, string(ViewAddress(x, :output)))
+    return errormonitor(Threads.@spawn if held !== nothing
+        ready = false
+        try
+            check_code!(workspace)
+            wait_settled(workspace, String[id for (; value) in view_fields(taken) if value isa ViewInput for id in items(workspace, value)])
+            ready = true
+        finally
+            @lock views.lock held.number == number && holding(views, x) === held && change_run!(views, x) do
+                held.waiting = false
+                ## An error ended the wait: the view keeps the run before.
+                held.other = held.behind = !ready
+                ready || return
+                keep_run!(workspace, held, taken)
+                compare!(workspace, x, held)
+                raise!(views, string(ViewAddress(x, :output)))
+            end
+            notify(views.event)
+            @lock workspace.items.lock notify(workspace.items.published)
         end
-        notify(views.event)
-    end
-    return nothing
+    end)
 end
 
 # Wait until each of the items `ids` is computed or failed.
@@ -240,14 +192,9 @@ function wait_settled(workspace::Workspace, ids::Vector{String})::Nothing
     return nothing
 end
 
-"""
-    stop_output!(workspace)
-
-End the run that [`run_output!`](@ref) started, in the method of `receive` for [`Stop`](@ref DataBrowserAPI.Stop). The window keeps what it shows, and the view is behind.
-
-TODO: Julia can't end a function that computes without a pause. If the code of the view already runs, it runs to its end, and its result is left out.
-"""
-function stop_output!(workspace::Workspace, x::AbstractString=READ_VIEW[])::Nothing
+# End the run of the view `x`. The window keeps what it shows, and the view is behind.
+# TODO: Julia can't end a function that computes without a pause. If the code of the view already runs, it runs to its end, and its result is left out.
+function stop_run!(workspace::Workspace, x::AbstractString)::Nothing
     views = workspace.views
     @lock views.lock begin
         held = holding(views, x)
@@ -263,7 +210,7 @@ end
 """
     run_code(f, workspace, x) -> Union{Nothing,Some}
 
-Internal. Call `f()`, which runs the code of the view `x`, and give its result, or `nothing` if [`stop_output!`](@ref) or another run came in the meantime.
+Internal. Call `f()`, which runs the code of the view `x`, and give its result, or `nothing` if a `Stop` or another run came in the meantime.
 A view in the mode `single` is `running` meanwhile. A plot window draws its figure so.
 """
 function run_code(f, workspace::Workspace, x::AbstractString)
@@ -298,7 +245,7 @@ function view_to_run(workspace::Workspace, x::AbstractString)::Union{Nothing,Abs
         end
         held.waiting && return nothing
     end
-    errormonitor(Threads.@spawn run_output!(workspace, x))
+    start_run!(workspace, x)
     return nothing
 end
 
@@ -306,7 +253,7 @@ end
 function held_output(given, workspace::Workspace, x::AbstractString, held::Held)
     views = workspace.views
     if held.last === nothing
-        @lock(views.lock, held.waiting) || run_output!(workspace, x)
+        @lock(views.lock, held.waiting) || start_run!(workspace, x)
         waited(() -> held.last !== nothing || !held.waiting, workspace)
     end
     last, results = @lock views.lock (held.last, held.results)

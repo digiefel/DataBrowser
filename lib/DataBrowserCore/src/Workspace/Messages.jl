@@ -1,0 +1,94 @@
+# # Messages between the two parts of a view
+#
+# A view has a host part, the Julia code of its type, and a client part, which draws it in each window that shows it. While a window is open, the two parts
+# send each other *messages*, Julia objects that each say one thing that happened. For example, this is a turn of the mouse wheel over a plot:
+#
+# ```text
+#     client part, in one window                          host part, in Julia
+#
+#     the user turns the wheel
+#     Input(figure, bytes)             ─────────────▶     receive(workspace, view, window, ::Input): Makie zooms the figure
+#     the viewer draws the new axes    ◀─────────────     send(window, Draw(figure, editor, bytes))
+#     Drawn(figure, 5)                 ─────────────▶     receive(workspace, view, window, ::Drawn): 5 messages are on the screen
+# ```
+#
+# Every message arrives, in the order in which it was sent. The states and the output of a view are different: they are values at addresses, and a client that reads one gets only the
+# latest. So what every window shows, and what the workspace saves, is a state, and what happens once is a message.
+#
+# Messages have the address `view/<view id>/messages`. A subscription to it opens a window, and its end closes the window. A script, or a
+# button outside the view, sends a message without a window:
+#
+# ```julia
+# send(views(workspace)["<view id>"], Start())
+# ```
+
+"""
+    ViewWindow
+
+Internal. One window of a client that shows the view with the id `view` of `workspace`. `give` gets each message for the client. The host part of the view keeps in `host` what
+belongs to this window alone, such as the figure of a plot, and `close` on the window closes that too.
+"""
+mutable struct ViewWindow
+    const give::Any
+    const workspace::Workspace
+    const view::String
+    host::Any
+    @atomic closed::Bool
+end
+function Base.close(window::ViewWindow)::Nothing
+    (@atomicswap window.closed = true) || window.host === nothing || close(window.host)
+    return nothing
+end
+
+"""
+    send(window, message)
+
+Send `message` to the client part of a view in `window`, the window that a method of [`receive`](@ref DataBrowserAPI.receive) got. The client gets the name of the type of the message and its fields.
+
+    send(view::ViewHandle, message)
+
+Send `message` to the host part of `view`, and give what its method of [`receive`](@ref DataBrowserAPI.receive) gives:
+
+```julia
+view = views(workspace)["<view id>"]
+messages(view)                # what the view takes, such as Start and Stop
+send(view, Start())
+```
+"""
+send(window::ViewWindow, message)::Nothing = ((@atomic window.closed) || window.give(message); nothing)
+send(view::ViewHandle, message) = deliver(view.workspace, view.id, nothing, message)
+function deliver(workspace::Workspace, x::AbstractString, window::Union{Nothing,ViewWindow}, message)
+    view = receiver_of(current_view(workspace, x))
+    Base.invokelatest(applicable, receive, workspace, view, window, message) || error("The view '$x' takes no message of the type $(typeof(message))")
+    return with(() -> Base.invokelatest(receive, workspace, view, window, message), READ_VIEW => x)
+end
+# A message for a data view goes to the data view itself.
+receiver_of(view::AbstractView) = view
+receiver_of(x::OnItems) = x.view
+
+# A message as a client sends and gets it: the name of its type, and its fields.
+message_fields(message) = (; type=string(nameof(typeof(message))), fields=NamedTuple(name => getfield(message, name) for name in fieldnames(typeof(message))))
+function taken_message(workspace::Workspace, x::AbstractString, value)
+    types = message_types(current_view(workspace, x))
+    at = findfirst(T -> string(nameof(T)) == value["type"], types)
+    at === nothing && error("The view '$x' takes no message '$(value["type"])'")
+    T, values = types[at], value["fields"]
+    return Base.invokelatest(T, (taken_state(type, values[String(field)]) for (field, type) in zip(fieldnames(T), fieldtypes(T)))...)
+end
+write!(window::ViewWindow, ::AbstractString, value)::Nothing = (deliver(window.workspace, window.view, window, taken_message(window.workspace, window.view, value)); nothing)
+
+"""
+    messages(view::ViewHandle)
+
+The messages that `view` takes: for each, its `type`, the names and types of its `fields`, and its documentation, `help`. For a view with a message `MoveTo` of its own:
+
+```julia
+messages(view)   # [(type = MoveTo, fields = (position = Float64,), help = "Move the stage to a position in mm.")]
+```
+"""
+messages(view::ViewHandle) = [(; type=T, fields=NamedTuple{fieldnames(T)}(fieldtypes(T)), help=strip(string(Base.invokelatest(Base.Docs.doc, T))))
+                              for T in message_types(current_view(view.workspace, view.id))]
+message_types(view)::Vector{Type} = Base.invokelatest() do
+    receivers = methods(receive, Tuple{Workspace,typeof(receiver_of(view)),Any,Any})
+    sort!(unique!(Type[T for method in receivers for T in Base.uniontypes(fieldtype(Base.unwrap_unionall(method.sig), 5))]); by=nameof)
+end

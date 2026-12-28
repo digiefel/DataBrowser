@@ -68,8 +68,7 @@ end
 DataBrowserAPI.kind(::Type{Lots}) = :lots
 DataBrowserAPI.output(workspace::W.Workspace, view::Lots) = lots(workspace[view.wafers], W.items(workspace, view.picked))
 
-DataBrowserAPI.receive(workspace::W.Workspace, ::Lots, ::W.Start) = W.run_output!(workspace)
-DataBrowserAPI.receive(workspace::W.Workspace, ::Lots, ::W.Stop) = W.stop_output!(workspace)
+DataBrowserAPI.receive(workspace::W.Workspace, ::Lots, _, message::Union{W.Start,W.Stop}) = W.run_output!(workspace, message)
 
 # A view whose code takes longer than the time between two changes of its input.
 Base.@kwdef struct SlowCount <: AbstractView
@@ -577,7 +576,7 @@ end
         @eval ViewTests lots(wafers, picked) = (; lot=["new"])
         @test is(workspace, "behind")
         @test shown(view) == ["Lw1"]
-        W.send(view, W.Start())
+        wait(W.send(view, W.Start()))
         @test shown(view) == ["new"]
         @test is(workspace, "current")
         @test_throws ErrorException W.send(table, W.Start())

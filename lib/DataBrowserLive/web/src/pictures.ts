@@ -9,7 +9,7 @@
 // the view are read again, and a picture shows everything that the agent wrote before it asked. The window stays, because
 // opening the viewer of a plot takes longer than anything else.
 
-import type { Reply, Runtime } from './runtime'
+import type { Runtime, Window } from './runtime'
 import { frames, loadMods, sources } from './mods'
 
 /** How long a view can take until its picture, in milliseconds. The first plot of a Julia process can take 10 seconds. */
@@ -25,6 +25,7 @@ class Counted implements Runtime {
   private late = new Set<string>()
   private revisions = new Map<string, number>()
   private changed = () => {}
+  private windows = 0
   // For each subscription, the function that makes it again.
   private subscriptions = new Set<() => void>()
 
@@ -41,16 +42,15 @@ class Counted implements Runtime {
     }
   }
 
-  // Note whether `reply`, from a read or with a new revision, says that a later value of `address` is on its way. A read
-  // can overtake an older reply.
-  private note(address: string, reply: Reply) {
-    if (reply.revision < (this.revisions.get(address) ?? -1)) return
-    this.revisions.set(address, reply.revision)
-    if (reply.working) this.late.add(address)
+  // Note whether a later value of `address` is on its way, as a read of `revision` or a message of a window says.
+  private note(address: string, working: boolean, revision = 0) {
+    if (revision < (this.revisions.get(address) ?? -1)) return
+    this.revisions.set(address, revision)
+    if (working) this.late.add(address)
     else this.late.delete(address)
   }
 
-  subscribe: Runtime['subscribe'] = (address, f, window) => {
+  subscribe: Runtime['subscribe'] = (address, f) => {
     let stop = () => {}
     let last: Promise<unknown> = Promise.resolve()
     const start = () => {
@@ -60,15 +60,14 @@ class Counted implements Runtime {
       this.wait(new Promise<void>(resolve => (first = resolve)))
       let ended = () => {}
       const end = new Promise<void>(resolve => (ended = resolve))
-      const call: typeof f = (revision, reply) => {
-        if (reply) this.note(address, reply)
+      const call: typeof f = revision => {
         // A call from before `again` ends first, so that what it read does not replace a newer value.
-        const called = this.wait(Promise.race([last.then(() => f(revision, reply)), end]))
+        const called = this.wait(Promise.race([last.then(() => f(revision)), end]))
         last = called.catch(() => {})
         first()
         return called
       }
-      const unsubscribe = this.rt.subscribe(address, call, window, first)
+      const unsubscribe = this.rt.subscribe(address, call, first)
       stop = () => {
         unsubscribe()
         first()
@@ -86,9 +85,33 @@ class Counted implements Runtime {
       stop()
     }
   }
-  read: Runtime['read'] = (address, part, window) =>
-    this.wait(this.rt.read(address, part, window).then(reply => (this.note(address, reply), reply)))
-  write: Runtime['write'] = (address, value, window) => this.wait(this.rt.write(address, value, window))
+  read: Runtime['read'] = (address, part) =>
+    this.wait(this.rt.read(address, part).then(reply => (this.note(address, reply.working, reply.revision), reply)))
+  write: Runtime['write'] = (address, value) => this.wait(this.rt.write(address, value))
+  open: Runtime['open'] = (view, receive, begin) => {
+    const name = `window ${++this.windows}`
+    const counted = (window: Window): Window => ({ ...window, send: (type, fields) => this.wait(window.send(type, fields)) })
+    let window: Window
+    const start = () => {
+      window?.close()
+      window = counted(this.rt.open(view, message => {
+        // The message `Status` of a plot says whether a later one is on its way.
+        if ('working' in message.fields) this.note(name, message.fields.working)
+        return this.wait(Promise.resolve(receive(message)))
+      }, window => begin(counted(window))))
+    }
+    start()
+    this.subscriptions.add(start)
+    return {
+      send: (type, fields) => window.send(type, fields),
+      close: () => {
+        this.subscriptions.delete(start)
+        window.close()
+        this.late.delete(name)
+        this.changed()
+      },
+    }
+  }
   request: Runtime['request'] = (address, name, args) => this.wait(this.rt.request(address, name, args))
 
   // Subscribe again to everything, so that every value is read again.

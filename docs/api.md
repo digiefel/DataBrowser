@@ -226,7 +226,6 @@ DataBrowserCore.select!(::DataBrowserCore.ViewHandle, ::AbstractVector{<:Abstrac
 DataBrowserCore.send
 DataBrowserCore.messages
 DataBrowserCore.run_output!
-DataBrowserCore.stop_output!
 DataBrowserAPI.receive
 DataBrowserAPI.Start
 DataBrowserAPI.Stop
@@ -307,7 +306,12 @@ DataBrowserPlots.item_plots
 DataBrowserPlots.Makie.Figure(::DataBrowserPlots.ItemPlot, ::DataBrowserCore.Workspace.Workspace, ::AbstractVector{<:AbstractString})
 DataBrowserPlots.MakieView
 DataBrowserPlots.GraficoView
-DataBrowserPlots.plot_windows
+DataBrowserPlots.Resize
+DataBrowserPlots.Input
+DataBrowserPlots.Drawn
+DataBrowserPlots.ShowEditor
+DataBrowserPlots.Draw
+DataBrowserPlots.Status
 ```
 
 ### Widgets

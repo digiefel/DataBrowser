@@ -254,7 +254,15 @@ export default renderer('code', (el, rt, view) => {
     const stops: (() => void)[] = []
     // What ends the view that stands in the box now.
     let end: (() => void) | undefined
-    const own: Runtime = { ...rt, subscribe: (...given) => (stops.push(rt.subscribe(...given)), stops.at(-1)!) }
+    const own: Runtime = {
+      ...rt,
+      subscribe: (...given) => (stops.push(rt.subscribe(...given)), stops.at(-1)!),
+      open: (...given) => {
+        const window = rt.open(...given)
+        stops.push(window.close)
+        return window
+      },
+    }
     // While a finger or a mouse button is down in the view, each new value is a trial, and the last one is saved when the user lets go.
     let pressed = false
     let tried = false

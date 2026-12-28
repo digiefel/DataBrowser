@@ -1078,8 +1078,8 @@ are, which the workspace saves with the settings of this client), commands, and 
 each *renderer* draws one view kind (such as `:tree`, `:makie` or `:table`), or a terminal, which
 the client runs itself. The Julia host also gives this web client over HTTP, so a browser shows a workspace
 without the desktop app, and through a private network a phone does too, once the user or an agent pairs it. On a phone, the same windows lie
-on screens that the user swipes through, in a layout of the phone's own. The host gives each plot window a figure, and sends it as the messages of
-WgpuMakie. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
+on screens that the user swipes through, in a layout of the phone's own. While a window shows a view, the host part of the view, in Julia, and the renderer send each other messages: what the user does goes
+to Julia, and what changed comes back, all of it in order. The host gives each window of a plot a figure, and WgpuMakie turns it into such messages. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
 editor of Grafico is a figure too, so the client draws it in the same way, beside the plot of a `GraficoView`.
 
 | Page | Contents |
@@ -1091,7 +1091,8 @@ editor of Grafico is a figure too, so the client draws it in the same way, besid
 | [`DataViews.jl`](code/lib/DataBrowserCore/src/Workspace/DataViews.md) | the data views, which follow a selection, and `SmartView`, which routes each value to one of them |
 | [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
 | [`Code.jl`](code/lib/DataBrowserCore/src/Workspace/Code.md) | the code of a view, and `CodeView`, which shows it |
-| [`Runs.jl`](code/lib/DataBrowserCore/src/Workspace/Runs.md) | the messages to a view, and when it runs: at each change, or at a click on Run |
+| [`Messages.jl`](code/lib/DataBrowserCore/src/Workspace/Messages.md) | the messages between the host part of a view and the windows that show it |
+| [`Runs.jl`](code/lib/DataBrowserCore/src/Workspace/Runs.md) | when a view runs: at each change, or at a click on Run |
 | [`Previews.jl`](code/lib/DataBrowserCore/src/Workspace/Previews.md) | the values at the end of a line of code, as text or a small drawing |
 | [`Constants.jl`](code/lib/DataBrowserCore/src/Workspace/Constants.md) | how a client tries many values for a part of the code, and saves the last one |
 | [`Parts.jl`](code/lib/DataBrowserCore/src/Workspace/Parts.md) | `code_parts` and `CodePart`, through which a package puts views into the code |

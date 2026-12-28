@@ -53,7 +53,7 @@ using DataBrowserPlots
 # The widgets for the values in the code, for a project that adds one of its own.
 import DataBrowserWidgets
 
-# WgpuMakie draws the figure of each plot window of a client, and gives `plot_windows` its method.
+# WgpuMakie draws the figure of each window that shows a plot, and gives `receive` its methods.
 import WgpuMakie
 
 include("REPLs.jl")
