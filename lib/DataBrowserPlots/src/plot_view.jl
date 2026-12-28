@@ -163,7 +163,7 @@ A `GraficoView` draws the plot of its file, or else the plot that a script gave 
 empty plot for the plot editor. A plot made by `@plot` with data of its own draws no items.
 
 As for every view, a view that the workspace holds has its output at the address `view/<view id>/output`, which gets a new revision when the items, the
-states or the code of the view change. Each read makes a figure of its own, because the reader can change it, as a window does when the user zooms.
+states or the code of the view change. Each window and each call of `output` gets a new figure, because a figure changes when the user zooms it.
 TODO: a plot with data of its own does not follow the items in that data.
 TODO: a plot made by `@plot` can hold functions, such as one in its mapping. An edit of such a function gives no new revision.
 
