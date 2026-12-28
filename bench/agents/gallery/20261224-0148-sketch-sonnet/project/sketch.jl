@@ -344,8 +344,8 @@ end
 # ── From outside ────────────────────────────────────────────────────────────
 
 sketch_view(id) = DataBrowser.views(workspace)[id]
-document_of(id) = JSON.parse(DataBrowser.DataBrowserCore.Workspace.read(workspace, "view/$id/state/document").text)
-save_document(id, doc) = DataBrowser.DataBrowserCore.Workspace.write!(workspace, "view/$id/state/document", JSON.json(doc))
+document_of(id) = JSON.parse(DataBrowser.DataBrowserCore.read(workspace, "view/$id/state/document").text)
+save_document(id, doc) = DataBrowser.DataBrowserCore.write!(workspace, "view/$id/state/document", JSON.json(doc))
 
 """
     sketch(; view="sketch") -> Dict
@@ -363,7 +363,7 @@ Set a parameter to a number or a formula. `nothing` removes it.
 function set_parameter!(name, value; view="sketch")
     parameters = Dict{String,String}(sketch(; view)["parameters"])
     value === nothing ? delete!(parameters, String(name)) : (parameters[String(name)] = string(value))
-    DataBrowser.DataBrowserCore.Workspace.write!(workspace, "view/$view/state/parameters", parameters)
+    DataBrowser.DataBrowserCore.write!(workspace, "view/$view/state/parameters", parameters)
     nothing
 end
 

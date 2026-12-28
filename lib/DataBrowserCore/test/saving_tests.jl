@@ -3,7 +3,7 @@
 using Test, DataBrowserAPI, DataBrowserCore
 using DataFrames: DataFrame, nrow
 using DataBrowserCache: DuckDBStore
-import DataBrowserCore.Workspace as W
+import DataBrowserCore as W
 
 # A project in `folder` with one item, whose data the project keeps in a `DuckDBStore`.
 struct SavingProject <: AbstractProject

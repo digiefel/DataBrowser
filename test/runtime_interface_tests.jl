@@ -1,7 +1,7 @@
 @testitem "a client reads each table as an Arrow stream" begin
     using DataBrowser: Arrow, DataBrowserCore, batch
 
-    table(columns...) = DataBrowserCore.Workspace.TablePart(Symbol[first(x) for x in columns], AbstractVector[last(x) for x in columns])
+    table(columns...) = DataBrowserCore.TablePart(Symbol[first(x) for x in columns], AbstractVector[last(x) for x in columns])
     stream = IOBuffer()
     written(columns...) = (batch(table(columns...), stream); Arrow.Table(take!(seekstart(copy(stream)))))
     ## The columns that the stream marks as JSON.
@@ -42,7 +42,7 @@ end
     end
     DataBrowserAPI.kind(::Type{Held}) = :held
     const RELEASED = Base.Event()
-    DataBrowserAPI.output(::DataBrowserCore.Workspace.Workspace, ::Held) = (wait(RELEASED); (; count=[1]))
+    DataBrowserAPI.output(::DataBrowserCore.Workspace, ::Held) = (wait(RELEASED); (; count=[1]))
 
     workspace = open_workspace(EmptyProject())
     visualize!(workspace, Held(); id="held")

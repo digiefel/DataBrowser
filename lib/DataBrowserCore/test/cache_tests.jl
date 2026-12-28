@@ -1,7 +1,7 @@
 @testsetup module CacheTests
 
 using Test, DataBrowserAPI, DataBrowserCore
-import DataBrowserCore.Workspace as W
+import DataBrowserCore as W
 
 # A project without a store, whose items are in the cache while something takes their data: the read
 # of the source item "n" gives "a n" and "b n", and a `process` takes each of them. The reads and the

@@ -144,7 +144,7 @@ operating system releases the lock when a process ends in any way. Each source h
 task, complete batches and error, kept in an `OpenSource`, so one failed source leaves the others
 running. `close_workspace!` finishes in-flight worker jobs and store deletions, writes the last changes
 to `catalog.lmdb`, closes the stores and the sources, and releases the lock; an `atexit` hook closes
-any workspace still open when Julia exits. Inside `DataBrowserCore.Workspace`, `modify_workspace!`
+any workspace still open when Julia exits. Inside `DataBrowserCore`, `modify_workspace!`
 asks for `sources(project)` again and replaces the catalog, and `rebuild_cache!` rebuilds the
 workspace after emptying the tables of `catalog.lmdb` for its project, all but its selections. Both keep the
 selections, tags, views, folder and lock.

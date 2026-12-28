@@ -303,7 +303,7 @@ export default renderer('code', (el, rt, view) => {
       }
       return draw()
     }
-    rt.write(at(view.addresses.views, path), path in views ? null : { type: 'DataBrowserCore.Workspace.SmartView', views: {} })
+    rt.write(at(view.addresses.views, path), path in views ? null : { type: 'DataBrowserCore.SmartView', views: {} })
   }
   // The output gets a new revision after each change that could change the code, and mostly the code stays the same.
   // Drawing it again would lose what the user selected in it.

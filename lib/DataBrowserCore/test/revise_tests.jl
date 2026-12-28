@@ -31,17 +31,17 @@ end
         workspace = open_workspace(project)
         try
             wait_workspace_idle!(workspace; timeout=20)
-            ids = setdiff(sort!(DataBrowserCore.Workspace.items(workspace)), ["saved code"])
+            ids = setdiff(sort!(DataBrowserCore.items(workspace)), ["saved code"])
             @test length(ids) == 1
             @test API.data(only(workspace[ids])).x == [4]
-            @test DataBrowserCore.Workspace.metadata(workspace, only(ids))[:total] == 4
+            @test DataBrowserCore.metadata(workspace, only(ids))[:total] == 4
 
             # No revise(), check_code!(), include(), or REPL evaluation after the save:
             # only the workspace's watcher can load the edit and invalidate the results.
             write(path, "saved_process(data) = data\n")
             updated() =
                 API.data(only(workspace[ids])).x == [2] &&
-                    DataBrowserCore.Workspace.metadata(workspace, only(ids))[:total] == 2
+                    DataBrowserCore.metadata(workspace, only(ids))[:total] == 2
             @test timedwait(updated, 20) === :ok
             @test isempty(workspace_status(workspace).errors)
         finally
@@ -51,7 +51,7 @@ end
 end
 
 @testitem "a code view shows the code of the view that it follows, also after an edit of the file" setup=[SavedCodeTests] begin
-    import DataBrowserCore: Workspace as W
+    import DataBrowserCore as W
     root = mktempdir()
     path = joinpath(root, "halves.jl")
     code = """
@@ -96,7 +96,7 @@ end
 end
 
 @testitem "the code view gives the value of each variable, for the items that it runs on" setup=[SavedCodeTests] begin
-    import DataBrowserCore: Workspace as W
+    import DataBrowserCore as W
     path = joinpath(mktempdir(), "lengths.jl")
     write(path, """
         struct Lengths <: API.AbstractView
@@ -167,7 +167,7 @@ end
 end
 
 @testitem "a constant in the code: the user tries values, saves one, and edits the file elsewhere" setup=[SavedCodeTests] begin
-    import DataBrowserCore: Workspace as W
+    import DataBrowserCore as W
     root = mktempdir()
     path = joinpath(root, "scaled.jl")
     code = """
@@ -179,7 +179,7 @@ end
         """
     write(path, code)
     mod = Module(:Constants)
-    Core.eval(mod, :(import DataBrowserAPI as API; import DataBrowserCore.Workspace as W; struct Scaled <: API.AbstractView; x::Int; end; API.kind(::Type{Scaled}) = :scaled))
+    Core.eval(mod, :(import DataBrowserAPI as API; import DataBrowserCore as W; struct Scaled <: API.AbstractView; x::Int; end; API.kind(::Type{Scaled}) = :scaled))
     Revise.includet(mod, path)
     ## The files of a project are in its folder.
     struct Constants <: API.AbstractProject end
@@ -231,7 +231,7 @@ end
 end
 
 @testitem "the code of a data view shows the values of its variables, for the first item" setup=[SavedCodeTests] begin
-    import DataBrowserCore: Workspace as W
+    import DataBrowserCore as W
     path = joinpath(mktempdir(), "doubled.jl")
     write(path, """
         struct Doubled <: API.AbstractDataView end
@@ -257,7 +257,7 @@ end
 end
 
 @testitem "each assignment in the code shows the value that it gave" setup=[SavedCodeTests] begin
-    import DataBrowserCore: Workspace as W
+    import DataBrowserCore as W
     path = joinpath(mktempdir(), "steps.jl")
     write(path, """
         struct Steps <: API.AbstractView
@@ -327,7 +327,7 @@ end
         # A value that the user gave a data view shows in that one.
         steps = API.escape_word(only(path for (name, (_, _, path)) in zip(names, piece.variables) if name == "steps"))
         type = API.escape_word(read(workspace, "view/code/output/shown/$steps").shown.type)
-        W.write!(workspace, "view/code/state/views/$steps/views/$type", Dict("type" => "DataBrowserCore.Workspace.StructureView"))
+        W.write!(workspace, "view/code/state/views/$steps/views/$type", Dict("type" => "DataBrowserCore.StructureView"))
         @test (shown = read(workspace, "view/code/output/shown/$steps").shown; shown.line === nothing && endswith(shown.view, "StructureView"))
     finally
         close_workspace!(workspace)

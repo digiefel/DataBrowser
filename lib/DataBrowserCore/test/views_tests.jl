@@ -3,7 +3,7 @@
 using Test
 import DataBrowserAPI, JSON
 using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, AbstractView, ViewInput, id
-import DataBrowserCore.Workspace as W
+import DataBrowserCore as W
 
 struct WafersProject <: AbstractProject end
 DataBrowserAPI.project_name(::WafersProject) = "wafers"

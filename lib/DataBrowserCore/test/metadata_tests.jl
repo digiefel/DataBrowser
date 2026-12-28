@@ -3,7 +3,7 @@
 using Test
 import DataBrowserAPI
 using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem
-import DataBrowserCore.Workspace as W
+import DataBrowserCore as W
 
 # A project with one source item for each entry of `files`, whose `read` gives one item for each
 # metadata dictionary of the entry: the file "a" gives the items "a1", "a2" and so on.

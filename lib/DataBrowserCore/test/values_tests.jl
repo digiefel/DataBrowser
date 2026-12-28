@@ -4,7 +4,7 @@ using Test
 import DataBrowserAPI
 using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem
 using DataFrames: DataFrame
-import DataBrowserCore.Workspace as W
+import DataBrowserCore as W
 
 # A type with no method of its own.
 struct Trace
@@ -111,29 +111,29 @@ end
         @test views == Dict("frame" => "TableView", "cube" => "TableView", "huge" => "TableView", "image" => "TableView",
             "note" => "TextView", "bytes" => "TextView", "model" => "TextView", "trace" => "StructureView", "settings" => "StructureView")
         @test shown("note").type == "String"
-        @test "DataBrowserCore.Workspace.ImageView" in shown("image").views
+        @test "DataBrowserCore.ImageView" in shown("image").views
         @test ready("view/data/output/frame"; rows=1:1, columns=["current"]).table.current == [1]
         @test ready("view/data/output/model"; range=1:3).text == "sin"
         @test occursin("broken on purpose", ready("view/data/output/broken").message)
         # A field of a structure shows through the data view that fits its value.
-        @test ready("view/data/output/trace/points"; ranges=[1:0]).shown.view == "DataBrowserCore.Workspace.TableView"
+        @test ready("view/data/output/trace/points"; ranges=[1:0]).shown.view == "DataBrowserCore.TableView"
         @test ready("view/data/output/trace/points"; ranges=[1:1]).values == [1.0 2.0]
         # The user chooses another data view for a type.
-        W.write!(workspace, "view/data/state/views/Matrix{UInt8}", Dict("type" => "DataBrowserCore.Workspace.ImageView"))
-        @test shown("image").view == "DataBrowserCore.Workspace.ImageView"
+        W.write!(workspace, "view/data/state/views/Matrix{UInt8}", Dict("type" => "DataBrowserCore.ImageView"))
+        @test shown("image").view == "DataBrowserCore.ImageView"
         @test ready("view/data/state/views/Matrix{UInt8}").kind == :structure
         # A cast of a structure to a table, by the data view.
         W.write!(workspace, "view/data/state/views", Dict{String,DataBrowserAPI.AbstractDataView}("Dict{String, Any}" => W.TableView()))
         @test sort(ready("view/data/output/settings"; columns=["name"]).table.name) == ["channels", "gain", "probe"]
-        @test shown("image").view == "DataBrowserCore.Workspace.TableView"
+        @test shown("image").view == "DataBrowserCore.TableView"
         # A write of `nothing` to the entry of a type takes the choice back.
         W.write!(workspace, "view/data/state/views/Dict{String, Any}", nothing)
-        @test shown("settings").view == "DataBrowserCore.Workspace.StructureView"
+        @test shown("settings").view == "DataBrowserCore.StructureView"
 
         # Every data view follows its items, and shows each through itself.
         W.visualize!(workspace, W.TableView(); items=["item/frame", "item/settings"], id="table")
         @test ready("view/table/output").output.total == 2
-        @test ready("view/table/output/settings"; rows=1:0).shown.view == "DataBrowserCore.Workspace.TableView"
+        @test ready("view/table/output/settings"; rows=1:0).shown.view == "DataBrowserCore.TableView"
         @test isempty(ready("view/table/output/settings"; rows=1:0).shown.views)
 
         # A subscriber of the entry of an item wakes when its data is there, and not at a change of another item.

@@ -3,7 +3,7 @@
 using Test, DataBrowserCore, DataBrowserSources
 using DataBrowserCache: DuckDBStore
 import DataBrowserAPI as API
-import DataBrowserCore.Workspace as W
+import DataBrowserCore as W
 import Tables
 import DataBrowserAPI
 include("scanned_folder.jl")

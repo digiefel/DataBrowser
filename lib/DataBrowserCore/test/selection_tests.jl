@@ -2,7 +2,7 @@
 using Test
 import DataBrowserAPI
 using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem
-import DataBrowserCore.Workspace as W
+import DataBrowserCore as W
 
 
 struct ChipsProject <: AbstractProject

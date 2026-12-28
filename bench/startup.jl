@@ -10,7 +10,7 @@
 folder, output = ARGS
 using DataBrowser, CSV, TOML
 using DataFrames: DataFrame, nrow
-import DataBrowserCore.Workspace as Workspace
+import DataBrowserCore
 
 Base.cumulative_compile_timing(true)
 compiled = first(Base.cumulative_compile_time_ns())
@@ -25,8 +25,8 @@ register_item!(project, :sweep;
     collection=(data, metadata) -> (; wafer=first(split(metadata[:filename], '_')), die=metadata[:filename]),
 )
 workspace = open_workspace(project)
-Workspace.wait_workspace_idle!(workspace; timeout=120)
-DataBrowser._precompile_browser(workspace, sort!(Workspace.items(workspace)))
+DataBrowserCore.wait_workspace_idle!(workspace; timeout=120)
+DataBrowser._precompile_browser(workspace, sort!(DataBrowserCore.items(workspace)))
 seconds = (first(Base.cumulative_compile_time_ns()) - compiled) / 1e9
 close_workspace!(workspace)
 open(io -> TOML.print(io, Dict("compile_s" => seconds)), output, "w")

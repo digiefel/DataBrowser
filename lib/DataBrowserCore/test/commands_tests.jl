@@ -2,7 +2,7 @@
 
 using Test, DataBrowserCore
 using DataBrowserAPI: DataBrowserAPI, AbstractProject, members, selection
-import DataBrowserCore.Workspace as W
+import DataBrowserCore as W
 
 struct CommandProject <: AbstractProject
     save::Bool

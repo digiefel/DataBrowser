@@ -6,10 +6,10 @@ include(joinpath(pwd(), "bench", "workloads.jl"))
 function open_cost(n)
     project = BenchProject(; source=prepared_source(n, 1))
     seconds = @elapsed begin
-        ws = Workspace.open_workspace(project)
-        Workspace.wait_workspace_idle!(ws; timeout=3600)
+        ws = DataBrowserCore.open_workspace(project)
+        DataBrowserCore.wait_workspace_idle!(ws; timeout=3600)
     end
-    Workspace.close_workspace!(ws)
+    DataBrowserCore.close_workspace!(ws)
     return seconds * 1e3 / n, callback_counts(project)
 end
 

@@ -50,7 +50,7 @@ DataBrowserAPI.label(file::FitTestFile) = file.device.name
 DataBrowserAPI.fingerprint(::FitTestFile) = 1
 DataBrowserAPI.read(::FitTestProject, ::FitTestSource, file::FitTestFile) = file.device
 
-const W = DataBrowserCore.Workspace
+const W = DataBrowserCore
 
 # `f(workspace, ids)` for a workspace of `devices`, with the ids of all of them.
 function in_workspace(f, devices)

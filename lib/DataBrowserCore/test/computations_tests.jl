@@ -3,7 +3,7 @@
 using Test, DataBrowserAPI, DataBrowserCore
 using DataBrowserAPI: data
 using DataBrowserCache: DuckDBStore, MemoryCache
-import DataBrowserCore.Workspace as CW
+import DataBrowserCore as CW
 
 struct ComputationProject <: AbstractProject
     processes::Base.RefValue{Int}

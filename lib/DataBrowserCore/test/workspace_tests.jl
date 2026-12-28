@@ -3,7 +3,7 @@
 using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem, id, data, metadata
 using Test, DataBrowserAPI, DataBrowserCore
 using DataBrowserCache: DuckDBStore, MemoryCache
-import DataBrowserCore.Workspace as W
+import DataBrowserCore as W
 import Tables
 
 mutable struct EngineProject <: AbstractProject

@@ -1478,7 +1478,7 @@ gets a new revision when `visualize!` adds the view and when one of its values i
 
 **The view types.** The address `viewtypes` gives a table of the view types that a client can add
 to the workspace, with one row for each: `type`, its name with the modules that hold it, such as
-`"DataBrowserCore.Workspace.MetadataTable"`, and `kind`. These are the concrete subtypes of
+`"DataBrowserCore.MetadataTable"`, and `kind`. These are the concrete subtypes of
 `AbstractView`, in the loaded modules, that have a method of `kind` and that their keyword
 constructor makes with no arguments, sorted by kind. A read goes through the names of every loaded
 module, and the address gets a new revision when a method is defined.
@@ -2529,7 +2529,7 @@ input_file(_) = nothing
 # label = "Wafers"
 #
 # [wafers.views.metadata1.view]
-# type = "DataBrowserCore.Workspace.MetadataTable"
+# type = "DataBrowserCore.MetadataTable"
 # columns = ["thickness", "date"]
 #
 # [wafers.views.metadata1.output]        # without a catalog, which otherwise keeps the selection
@@ -2581,7 +2581,7 @@ finds the type again when it opens. A field, a key or an element that `stored` g
 left out, so a type whose values are never saved in the file defines `stored` to give `nothing`:
 
 ```julia
-DataBrowserCore.Workspace.stored(::MyPlot) = nothing
+DataBrowserCore.stored(::MyPlot) = nothing
 ```
 """
 function stored(value)

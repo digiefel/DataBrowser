@@ -2,7 +2,7 @@
 
 using Test
 import DataBrowserAPI as API
-import DataBrowserCore.Workspace as W
+import DataBrowserCore as W
 
 struct TreeProject <: API.AbstractProject
     source::API.AbstractDataSource

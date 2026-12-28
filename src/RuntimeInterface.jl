@@ -196,7 +196,7 @@ wire(x::Vector{UInt8}, ::Wiring) = Binary(x)
 wire(x::Union{Tuple,AbstractVector}, wiring::Wiring) = Any[wire_at(entry, n - 1, wiring) for (n, entry) in enumerate(x)]
 wire(x::NamedTuple, wiring::Wiring) = Dict{String,Any}(String(name) => wire_at(value, String(name), wiring) for (name, value) in pairs(x))
 wire(x::AbstractDict, wiring::Wiring) = Dict{String,Any}(string(key) => wire_at(value, string(key), wiring) for (key, value) in x)
-wire(x::Union{DataBrowserCore.Workspace.ShownItems,DataBrowserCore.Workspace.CodeOutput}, wiring::Wiring) = wire(DataBrowserCore.Workspace.brief(x), wiring)
+wire(x::Union{DataBrowserCore.ShownItems,DataBrowserCore.CodeOutput}, wiring::Wiring) = wire(DataBrowserCore.brief(x), wiring)
 function wire(x::TablePart, wiring::Wiring)
     push!(wiring.tables, copy(wiring.path))
     ## The first table takes the buffer of the connection, which holds one stream at a time.
@@ -476,7 +476,7 @@ function request(workspace, address::AbstractString, name::AbstractString, argum
     elseif name == "view.add" && address == "views"
         type = arguments["type"]
         type in read(workspace, "viewtypes").table.type || error("The workspace has no view type '$type' to add")
-        view = DataBrowserCore.Workspace.linked(workspace, DataBrowserCore.Workspace.default_view(workspace, type), get(arguments, "selection", nothing))
+        view = DataBrowserCore.linked(workspace, DataBrowserCore.default_view(workspace, type), get(arguments, "selection", nothing))
         return (; id=DataBrowserAPI.id(visualize!(workspace, view; id=arguments["id"], replace=get(arguments, "replace", false))))
     elseif name == "viewtype.describe" && address == "viewtypes"
         states = get(arguments, "state", Dict{String,Any}())

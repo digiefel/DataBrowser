@@ -1228,7 +1228,7 @@ The name of `f`, the function of a computation, which starts the `id` of the com
 A package whose computations call values of its own type gives them a name:
 
 ```julia
-DataBrowserCore.Workspace.function_name(f::MyAnalysis) = "analysis"
+DataBrowserCore.function_name(f::MyAnalysis) = "analysis"
 ```
 """
 # TODO: an anonymous function gets its generated name, such as `#3`, which changes from session to

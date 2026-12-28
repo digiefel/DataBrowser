@@ -67,7 +67,7 @@ export type Display = {
 /** Every display by the name of its data view, such as `TableView`. */
 export const displays = new Map<string, Display>()
 
-/** The name of a data view without its modules: `TableView` for `DataBrowserCore.Workspace.TableView`. */
+/** The name of a data view without its modules: `TableView` for `DataBrowserCore.TableView`. */
 export const shortName = (name: string) => name.split('.').at(-1)!
 
 /** Add the display of the data view `name`. */
