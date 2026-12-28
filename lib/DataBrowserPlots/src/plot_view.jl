@@ -58,15 +58,15 @@ A view of kind `:grafico`: a plot made by `@plot` of Grafico, drawn with the ite
   for the user to build in the plot editor.
 - The state `limits` holds the limits of each axis, as the state `limits` of a `MakieView` does.
 
-The plot below shows the columns `voltage` and `current` of the data of each item, with a color
-for each file. A plot with data of its own, such as `data(table)`, draws
+The plot below shows two columns of the data of each item, with a color
+for each value of a metadata key. A plot with data of its own, such as `data(table)`, draws
 that data in place of the items:
 
 ```julia
-plot = @plot mapping(:data.voltage, :data.current; color = binned(:filename)) begin
+plot = @plot mapping(:data.<x column>, :data.<y column>; color = binned(:<metadata key>)) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, GraficoView(plot; items="view/<view id>/selection"); id="current")
+visualize!(workspace, GraficoView(plot; items="view/<view id>/selection"); id="<view id>")
 ```
 """
 struct GraficoView <: AbstractView

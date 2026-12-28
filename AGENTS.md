@@ -98,8 +98,9 @@ rule justifies a sentence that sounds unnatural.
      `select!(views(workspace)["<view id>"], …)`
    - a type invented to stand for any view, `visualize!(workspace, StageView())` → the abstract type,
      `visualize!(workspace, view::AbstractView)`
-   - `Merged`, `"view/merged/output"`, with nothing before it that says what is merged or why → start with what
-     the user wants to see: "average the current of the selected files, and show it as a table"
+   - `Merged`, `"view/merged/output"`, with nothing before it that says what is merged or why → say it with
+     the known concepts: "one view computes a value from the selected items, and another view shows it"
+   - `monday.csv`, a file made up for the example → "an item", or `<item id>`
    - `data(workspace["stars/Star 04.csv"])` → `data(item)`, or `data(workspace["<item id>"])`
    - `save("one-orbit.svg", …)` → `save("<file name>.svg", …)`
    - `"view/data1/input/items/map 3/data"` → `"view/<view id>/input/items/<item id>/data"`

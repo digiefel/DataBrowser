@@ -258,18 +258,17 @@ end
 #
 # A code view knows the variables of the functions that it shows, and runs these functions to get their
 # values, so that the user can look inside a computation. A click on a variable shows its value below
-# the line, and any other view can follow the address of the value. For example, a plot draws a table `trace` and marks its
-# largest value, `peak`, and the code view `code` shows the code of that plot:
+# the line, and any other view can follow the address of the value. For the code of a plot:
 #
 # ```text
 #     the code of the plot, at view/<view id>/code ──────┐
 #                          ┌───────────────────────────┘
 #                          ▼
-#     items ──▶ view/code/output/variables ─── one run of the functions `setup` and `draw` of the plot with these items
-#                 ├─ 1/figure     Figure()
-#                 ├─ 2/trace      a DataFrame     ──▶ any other view, such as a table
-#                 └─ 2/peak       3.02            ──▶ below its line in the code view:
-#                                                     view/code/output/shown/2%2Fpeak
+#     items ──▶ view/<id of the code view>/output/variables ─── one run of the functions `setup` and `draw` of the plot with these items
+#                 ├─ 1/<variable>    of the first function, `setup`
+#                 └─ 2/<variable>    of the second function, `draw`
+#                        ├──▶ any other view that follows this address
+#                        └──▶ below its line in the code view, at view/<id of the code view>/output/shown/2%2F<variable>
 # ```
 #
 # The function `DataBrowserAPI.calls` of the view gives the calls to run. One run serves every variable,

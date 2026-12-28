@@ -38,8 +38,8 @@
 # in it has its own code in its method of `output`:
 #
 # ```text
-#     the user selects files         one view computes their       another view shows
-#     in a view                      average current               the average as a table
+#     the user selects items         one view computes             another view shows
+#     in a view                      a value from them             that value
 #     view/<view id>/selection ────▶ view/<view id>/output ──────▶ view/<view id>/output
 # ```
 #

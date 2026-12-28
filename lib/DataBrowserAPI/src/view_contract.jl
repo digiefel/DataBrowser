@@ -52,13 +52,10 @@ label(view::AbstractView)::String = uppercasefirst(String(kind(view)))
 
 What `view` shows, its *output*: for a view of the workspace, computed from the items of
 `workspace`, and for a data view, from one value (see [`AbstractDataView`](@ref)). A view type that shows
-items of the workspace defines a method, such as a list of the items whose id contains a text:
+items of the workspace defines a method:
 
 ```julia
-@kwdef struct SearchView <: AbstractView
-    text::String = ""
-end
-DataBrowserAPI.output(workspace, view::SearchView) = filter(x -> occursin(view.text, id(x)), items(workspace))
+DataBrowserAPI.output(workspace, view::<view type>) = <what the client draws, from workspace[view.<input>] and view.<state>>
 ```
 
 The fields of `view` hold the values of its states, so the method takes no other arguments. The
@@ -139,10 +136,10 @@ image, a text. It defines `output(value, view)`, what a window needs to draw `va
 are its state:
 
 ```julia
-struct WordCountView <: AbstractDataView end
-DataBrowserAPI.output(text::AbstractString, ::WordCountView) = length(split(text))
+struct <data view type> <: AbstractDataView end
+DataBrowserAPI.output(value::<type of the data>, view::<data view type>) = <what the client draws>
 
-output("three short words", WordCountView())   # 3: a data view needs no workspace
+output(value, view::AbstractDataView)   # a data view needs no workspace
 ```
 
 In a workspace, a data view follows a selection as any view does, and shows the data of each of
@@ -182,7 +179,7 @@ visualize!(workspace, MakieView(; items="view/<view id>/selection"); id="plot")
 | the items that the user selects in another view | `"view/<view id>/selection"` |
 | always the same item | `"item/<item id>"`, as [`item_address`](@ref) gives it |
 | one item, and beside it the items that the user selects | `["item/<item id>", "view/<view id>/selection"]` |
-| what another view computes | `"view/<view id>/output"`, or a piece of it, `"view/<view id>/output/<field>"` |
+| the output of another view | `"view/<view id>/output"`, or one field of it, `"view/<view id>/output/<field>"` |
 | a file of the project, in a code view | `"file/<path>"` |
 | nothing | `String[]` |
 
@@ -256,11 +253,10 @@ option `as`, and it then gives the part of the result that the read asks for.
 
 DataBrowserCore casts a table to an array, which holds its cells, and a structure, such as a struct
 or a dictionary, to a table with one row for each field. Any other cast throws. A project adds a
-method for a type of its own. For example, a type `Spectrum` with the fields `energy` and `counts` gives a table with
-two columns:
+method for a type of its own. This one makes a table with two columns:
 
 ```julia
-DataBrowserAPI.cast(::Val{:table}, spectrum::Spectrum) = (; energy=spectrum.energy, counts=spectrum.counts)
+DataBrowserAPI.cast(::Val{:table}, value::<type of the data>) = (; <column>=value.<field>, <another column>=value.<another field>)
 ```
 
 Each read that casts calls the method again, so let the result refer to the data of `value` where
