@@ -37,7 +37,7 @@ if haskey(ENV, "SESSION_TREE_MIB")
     @lock table.reading parentmodule(typeof(table))._run(table.reader, "SET memory_limit = '$(ENV["SESSION_TREE_MIB"]) MiB'")
 end
 say("opened", JSON.json((; compile=compiled())))
-DataBrowser.add_first_views!(workspace)
+DataBrowser.setup_views!(workspace)
 say("views")
 const server = DataBrowser.serve(workspace)
 say("served", JSON.json((; address=DataBrowser.address(server), compile=compiled())))

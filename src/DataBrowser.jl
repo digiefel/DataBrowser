@@ -44,6 +44,7 @@ using PrecompileTools
 using Artifacts: @artifact_str
 using SHA: sha1
 using Sockets: listen, @ip_str
+import TOML
 
 using DataBrowserAPI
 using DataBrowserRecipes

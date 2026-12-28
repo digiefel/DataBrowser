@@ -259,10 +259,9 @@ browser = open_browser(workspace)
 close(browser)
 ```
 
-A workspace that has no view gets four: a `TreeView` with the id `tree`, a `MetadataTable` with the
-id `metadata`, a `MakieView` with the id `plot` and a `SmartView` with the id `data`. The tree and
-the table show every item and select together, and the two others show the selected items. `open_browser` then calls
-[`serve`](@ref), which the web client connects to.
+If the workspace has no views yet, `open_browser` adds those of the default config, the file
+`src/default.toml` of DataBrowser. From then on, the views of the project are in its own
+`databrowser.toml`. `open_browser` then calls [`serve`](@ref), which the web client connects to.
 
 A call from the REPL also shows that REPL in the windows, where the command "Open view" lists it as
 `main REPL`. The terminal and the windows show the same text and the same line while you type, in
@@ -281,7 +280,7 @@ A checkout of DataBrowser uses its own build first (`lib/DataBrowserLive/README.
 one).
 """
 function open_browser(workspace)::Browser
-    add_first_views!(workspace)
+    setup_views!(workspace)
     server = serve(workspace)
     app = desktop_app()
     share_repl!(app)
@@ -302,13 +301,16 @@ function open_browser(workspace)::Browser
     return browser
 end
 
-# Give `workspace` the views that a new window shows, unless it has views already.
-function add_first_views!(workspace)::Nothing
+# The default config: the views that a workspace starts with, in the format of `databrowser.toml`.
+const DEFAULT_CONFIG = joinpath(@__DIR__, "default.toml")
+
+# Add the views of the default config to `workspace`, unless it has views already.
+function setup_views!(workspace)::Nothing
     isempty(read(workspace, "views").table.id) || return nothing
-    tree = visualize!(workspace, TreeView(); id="tree")
-    visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")
-    visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
-    visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
+    config = TOML.parsefile(DEFAULT_CONFIG)
+    for id in config["order"]
+        visualize!(workspace, config["views"][id]; id)
+    end
     return nothing
 end
 
