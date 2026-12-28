@@ -6,48 +6,12 @@ the engine, which runs the computations; and the lifecycle of the workspace over
 module DataBrowserCore
 
 using DataBrowserAPI
-using DataBrowserAPI: @timed_dbg
-using DataBrowserAPI: ProjectConfig
 import DataBrowserAPI: Command, commands, Computation, computation, inputs, evaluate, last_execution
 
 include("Computation.jl")
 include("CodeRevisions.jl")
 include("Interrupts.jl")
 include("Workspace.jl")
-
-using .Workspace:
-    open_workspace,
-    close_workspace!,
-    wait_workspace_idle!,
-    workspace_status,
-    query,
-    select!,
-    selection,
-    TablePart,
-    Tag,
-    tags,
-    tag!,
-    untag!,
-    MetadataTable,
-    TreeView,
-    SmartView,
-    TableView,
-    ImageView,
-    TextView,
-    PageView,
-    StructureView,
-    CodeView,
-    ViewHandle,
-    views,
-    visualize!,
-    unvisualize!,
-    ClientView,
-    describe_view!,
-    run_command,
-    subscribe,
-    request,
-    write!,
-    item_address
 
 export Command,
     commands,
@@ -91,7 +55,7 @@ export Command,
     write!,
     item_address
 
-# The module of the workspace, whose public names a package of views, such as DataBrowserPlots, calls.
+# The type of a workspace. DataBrowser exports it to the scripts of a project.
 public Workspace
 
 include("Precompile.jl")

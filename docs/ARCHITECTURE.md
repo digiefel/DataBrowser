@@ -144,7 +144,7 @@ operating system releases the lock when a process ends in any way. Each source h
 task, complete batches and error, kept in an `OpenSource`, so one failed source leaves the others
 running. `close_workspace!` finishes in-flight worker jobs and store deletions, writes the last changes
 to `catalog.lmdb`, closes the stores and the sources, and releases the lock; an `atexit` hook closes
-any workspace still open when Julia exits. Inside `DataBrowserCore.Workspace`, `modify_workspace!`
+any workspace still open when Julia exits. Inside `DataBrowserCore`, `modify_workspace!`
 asks for `sources(project)` again and replaces the catalog, and `rebuild_cache!` rebuilds the
 workspace after emptying the tables of `catalog.lmdb` for its project, all but its selections. Both keep the
 selections, tags, views, folder and lock.
@@ -980,11 +980,10 @@ over user-chosen items — with `evaluate(workspace, Computation(f, args...; set
    of the result (or throws the error). Calling `evaluate(c)` without a workspace invokes `f`
    directly without caching.
 
-For provenance and inspection (`Calls.jl`, `Evaluate.jl`), `computation(workspace, id)` reconstructs
+For provenance and inspection (`Evaluate.jl`), `computation(workspace, id)` reconstructs
 the public `Computation` that produces an item's latest version (using `Computation(pick, c, id)`
 for pipeline outputs and `MemberValues{T}(group_id)` for group `process` arguments), `inputs(c)`
-returns direct upstream `Computation`s without loading data, `calls(workspace, ids)` groups items
-sharing the same method chain into a `Call` graph with source locations for `InteractiveUtils.edit`,
+returns direct upstream `Computation`s without loading data,
 `last_execution(workspace, c)` returns the `ComputationExecution` from the current session (or
 `nothing` when restored via `reuse_if_unchanged!` from `catalog.lmdb`), and `cache_info(workspace, c)`
 reports whether every part of a `COMPUTED` result currently resides in its store along with its

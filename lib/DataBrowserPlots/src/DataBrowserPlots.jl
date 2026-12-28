@@ -16,8 +16,7 @@ module DataBrowserPlots
 import DataBrowserAPI
 import DataBrowserAPI: @timed_dbg
 import DataBrowserCore
-import DataBrowserCore.Workspace
-using DataBrowserCore: Computation
+using DataBrowserCore: Computation, Workspace
 using DataBrowserAPI: AbstractDataItem
 using Base.ScopedValues: ScopedValue, with
 import Grafico
@@ -91,7 +90,7 @@ Grafico.unnest_items(items::AbstractVector{<:AbstractDataItem}; columns...) =
     Grafico.unnest(; columns..., ITEM => collect(eachindex(items)))
 
 # The workspace whose items a plot draws, while `Figure(plot, workspace, ids)` draws it.
-const DRAWN_IN = ScopedValue{Union{Nothing,Workspace.Workspace}}(nothing)
+const DRAWN_IN = ScopedValue{Union{Nothing,Workspace}}(nothing)
 
 # The result of the analysis in the workspace that draws the plot: one computation for each group of
 # the points, such as each chip, which the workspace computes again when an item of the group
@@ -155,7 +154,7 @@ end
 # limits and the y scale. Titles, transformations and visuals are left out. The code of the
 # functions the step calls is in the type of the analysis instead. The workspace names the result of
 # a group by this code, the items it is of and the group.
-function Workspace.function_name(group_analysis::GroupAnalysis)
+function DataBrowserCore.function_name(group_analysis::GroupAnalysis)
     analysis = group_analysis.analysis
     texts = Dict(name => string(value) for (name, value) in analysis.points.columns)
     text(v) = v isa AbstractVector ? "[" * join(text.(v), ", ") * "]" : get(texts, column(v), repr(column(v)))
@@ -170,13 +169,8 @@ end
 # The computations of two groups are the same when their ids are: the same code, of the same items,
 # for the same group. A plot drawn again, as after a change of its palette, finds the computations it
 # made before.
-Base.isequal(a::Computation{<:GroupAnalysis}, b::Computation{<:GroupAnalysis}) = Workspace.id(a) == Workspace.id(b)
-Base.hash(value::Computation{<:GroupAnalysis}, h::UInt) = hash(Workspace.id(value), h)
-# The code of an `apply` is the function of its first computation.
-function Base.which(value::Computation{<:GroupAnalysis})
-    found = methods(parts(first(value.f.analysis.step.computations))[2])
-    return length(found) == 1 ? only(found) : nothing
-end
+Base.isequal(a::Computation{<:GroupAnalysis}, b::Computation{<:GroupAnalysis}) = DataBrowserCore.id(a) == DataBrowserCore.id(b)
+Base.hash(value::Computation{<:GroupAnalysis}, h::UInt) = hash(DataBrowserCore.id(value), h)
 
 # The symbols of Makie that a code view gives a control: each as it is written in the code, with a sample to draw (see `choices` in
 # DataBrowserCore). A symbol in two lists, such as `:gold`, belongs to the first. The words for alignment are left out, since `:left` and
@@ -198,7 +192,7 @@ const MARKERS = [:circle => "●", :rect => "■", :diamond => "◆", :utriangle
     :pentagon => "⬟", :hexagon => "⬢", :star4 => "✦", :star5 => "★", :star6 => "✶", :star8 => "✸", :vline => "|", :hline => "―"]
 
 function __init__()
-    @lock Workspace.CHOICES append!(Workspace.CHOICES[], code_choices())
+    @lock DataBrowserCore.CHOICES append!(DataBrowserCore.CHOICES[], code_choices())
     return nothing
 end
 

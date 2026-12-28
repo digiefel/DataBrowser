@@ -3,7 +3,7 @@
 using Test, DataBrowserAPI, DataBrowserCore
 using DataFrames: DataFrame, nrow
 using DataBrowserCache: DuckDBStore
-import DataBrowserCore.Workspace as W
+import DataBrowserCore as DBCore
 
 # A project in `folder` with one item, whose data the project keeps in a `DuckDBStore`.
 struct SavingProject <: AbstractProject
@@ -38,12 +38,12 @@ DataBrowserAPI.storage(::SavingProject, ::Type{SavingItem}, folder) = DuckDBStor
 
 # What `f` gives for the workspace of `project`, which then closes.
 function in_workspace(f, project)
-    workspace = W.open_workspace(project)
+    workspace = DBCore.open_workspace(project)
     try
-        W.wait_workspace_idle!(workspace)
+        DBCore.wait_workspace_idle!(workspace)
         return f(workspace)
     finally
-        W.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
@@ -55,7 +55,7 @@ contents(folder) = Dict(file => read(joinpath(folder, file), String) for file in
 
 # Let `catalog.lmdb` grow to `size` bytes. At 1 byte, LMDB keeps the present size of the file, so a
 # large write fails, as on a full disk.
-limit_catalog!(workspace, size) = @lock W.WRITE_LOCK workspace.catalog_file.env[:MapSize] = size
+limit_catalog!(workspace, size) = @lock DBCore.WRITE_LOCK workspace.catalog_file.env[:MapSize] = size
 
 # Assign to the item `id` the first row of the item `a`, 200,000 times: a selection of 1.6 MB in the catalog.
 select_rows!(workspace, id) = workspace[id] = view(workspace["a"], fill(1, 200_000), :)
@@ -67,7 +67,7 @@ function wait_failed(workspace, failed::Bool)
     end
 end
 
-export READS, SavingProject, W, contents, data, in_workspace, limit_catalog!, members, nrow, select_rows!, selected, wait_failed
+export READS, SavingProject, DBCore, contents, data, in_workspace, limit_catalog!, members, nrow, select_rows!, selected, wait_failed
 
 end
 
@@ -93,7 +93,7 @@ end
                 tag!(workspace, "a", "good")
                 unvisualize!(workspace, "tree")
                 workspace.config.cache_memory_limit = "2 GB"
-                W.rebuild_cache!(workspace)
+                DBCore.rebuild_cache!(workspace)
                 @test workspace.config.cache_memory_limit == "2 GB"
                 @test contents(folder) == before
             end
@@ -111,11 +111,11 @@ end
             temporary = workspace.saved_folder
             @test isempty(readdir(folder))
             workspace.config.save = true
-            W.wait_workspace_idle!(workspace)
+            DBCore.wait_workspace_idle!(workspace)
             @test !isdir(temporary)
             @test workspace["a"].data.x == [1, 2]
             @test selected(workspace) == ["a"]
-            @test_throws ErrorException W.open_workspace(SavingProject(folder, true))
+            @test_throws ErrorException DBCore.open_workspace(SavingProject(folder, true))
         end
         READS[] = 0
         in_workspace(project) do workspace

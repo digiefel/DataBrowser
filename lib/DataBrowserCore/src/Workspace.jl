@@ -1,5 +1,3 @@
-module Workspace
-
 using Printf
 using Dates: now
 import Dates
@@ -21,8 +19,7 @@ using CancellationTokens:
     is_cancellation_requested
 
 using Base.ScopedValues: ScopedValue, with
-using ..CodeRevisions: CodeRevision, Tuned, code_age, code_revision, tune!
-import ..CodeRevisions
+using .CodeRevisions: CodeRevision, Tuned, code_age, code_revision, tune!
 using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy, sql_text
@@ -30,8 +27,6 @@ import DataBrowserCache
 import DataBrowserCache: query, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow, ValueRow, SavedRow, SavedMetadata, rebuilt, ValueEdit, read_values, saved_values, metadata_types
 import DataBrowserAnnotations: Tags
 import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
-import ..DataBrowserCore
-using ..DataBrowserCore: Computation, MemberValues, pick
 using DataBrowserAPI: ComputationExecution
 import DataBrowserAPI: last_execution, cache_info
 using DataBrowserAPI: AbstractStore
@@ -70,7 +65,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, SelectionOutput, kind, client_states, output, code,
+import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, SelectionOutput, kind, client_states, output, code, calls,
     escape_word, unescape_word
 
 
@@ -839,7 +834,7 @@ Base.propertynames(::Workspace, private::Bool=false) = private ?
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
 public project, saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
-    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, item_address, CHOICES
+    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, CHOICES
 
 """
     project(workspace) -> AbstractProject
@@ -1044,7 +1039,6 @@ include("Workspace/Evaluate.jl")
 include("Workspace/Catalog.jl")
 include("Workspace/Operations.jl")
 include("Workspace/Status.jl")
-include("Workspace/Calls.jl")
 include("Workspace/Values.jl")
 include("Workspace/Views.jl")
 include("Workspace/DataViews.jl")
@@ -1056,5 +1050,3 @@ include("Workspace/Code.jl")
 include("Workspace/Previews.jl")
 include("Workspace/Constants.jl")
 include("Workspace/Commands.jl")
-
-end

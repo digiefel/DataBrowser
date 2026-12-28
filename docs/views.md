@@ -227,14 +227,14 @@ puts those of Makie. This example adds a list for the waveforms of a signal gene
 of them:
 
 ```julia
-import DataBrowserCore: Workspace
+import DataBrowserCore
 
 waveforms = [
     (text=":sine", sample="∿"),          # `text` is what the code says
     (text=":square", sample="⊓"),        # `sample` is what the list shows beside it
     (text=":triangle", sample="△"),
 ]
-@lock Workspace.CHOICES push!(Workspace.CHOICES[], "waveform" => waveforms)
+@lock DataBrowserCore.CHOICES push!(DataBrowserCore.CHOICES[], "waveform" => waveforms)
 ```
 
 A script does this once, and a package in its `__init__`. A sample is one of three things: a character, as here; the lengths of the dashes and gaps of a line, such as `"3 3"`; or colors, such as

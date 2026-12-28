@@ -1499,7 +1499,7 @@ gets a new revision when `visualize!` adds the view and when one of its values i
 
 **The view types.** The address `viewtypes` gives a table of the view types that a client can add
 to the workspace, with one row for each: `type`, its name with the modules that hold it, such as
-`"DataBrowserCore.Workspace.MetadataTable"`, and `kind`. These are the concrete subtypes of
+`"DataBrowserCore.MetadataTable"`, and `kind`. These are the concrete subtypes of
 `AbstractView`, in the loaded modules, that have a method of `kind` and that their keyword
 constructor makes with no arguments, sorted by kind. A read goes through the names of every loaded
 module, and the address gets a new revision when a method is defined.
@@ -2550,7 +2550,7 @@ followed_files(view::AbstractView) = String[file for field in view_fields(view) 
 # label = "Wafers"
 #
 # [wafers.views.metadata1.view]
-# type = "DataBrowserCore.Workspace.MetadataTable"
+# type = "DataBrowserCore.MetadataTable"
 # columns = ["thickness", "date"]
 #
 # [wafers.views.metadata1.output]        # without a catalog, which otherwise keeps the selection
@@ -2587,7 +2587,7 @@ StructUtils.dictlike(::ViewStyle, ::Type{<:AbstractVector{<:Pair}}) = false
 StructUtils.make(::ViewStyle, ::Type{UnitRange{Int}}, x::AbstractVector) =
     (Int(x[1]) + 1):Int(x[2]), StructUtils.defaultstate(ViewStyle())
 
-# The name of a type or a function with the modules that hold it, such as "DataBrowserCore.Workspace.TableView",
+# The name of a type or a function with the modules that hold it, such as "DataBrowserCore.TableView",
 # which `named` finds again.
 qualified(x)::String = join((fullname(parentmodule(x))..., nameof(x)), '.')
 
@@ -2597,12 +2597,12 @@ qualified(x)::String = join((fullname(parentmodule(x))..., nameof(x)), '.')
 `value` as saved in `databrowser.toml`, made from what `StructUtils.lower` gives: numbers and
 strings as they are, a symbol as its text, a function as its name, a list element by element, a
 pair as a list of its two values, and a dictionary as a table. Any other value is a table of its
-fields with the name of its type under `type`, such as "DataBrowserCore.Workspace.TableView", so that the workspace
+fields with the name of its type under `type`, such as "DataBrowserCore.TableView", so that the workspace
 finds the type again when it opens. A field, a key or an element that `stored` gives as `nothing` is
 left out, so a type whose values are never saved in the file defines `stored` to give `nothing`:
 
 ```julia
-DataBrowserCore.Workspace.stored(::MyPlot) = nothing
+DataBrowserCore.stored(::MyPlot) = nothing
 ```
 """
 function stored(value)
@@ -2626,7 +2626,7 @@ stored(view::ClientView) = Dict{String,Any}("described" => view.type)
 stored(input::ViewInput) = length(input.addresses) == 1 ? only(input.addresses) : input.addresses
 stored(output::SelectionOutput) = Dict{String,Any}("id" => output.id, "start" => output.start)
 
-# The type or the function with the name `name`, such as "DataBrowserCore.Workspace.TableView", searched in the
+# The type or the function with the name `name`, such as "DataBrowserCore.TableView", searched in the
 # loaded modules. A name that they do not define throws.
 # TODO: a view type with parameters is not found.
 function named(name::AbstractString)
