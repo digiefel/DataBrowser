@@ -3,7 +3,7 @@
 using Test, DataBrowserCore, DataBrowserSources
 using DataBrowserCache: DuckDBStore
 import DataBrowserAPI as API
-import DataBrowserCore as W
+import DataBrowserCore as DBCore
 import Tables
 import DataBrowserAPI
 include("scanned_folder.jl")
@@ -131,14 +131,14 @@ function in_workspace(f, root, depot)
     end
 end
 
-total(ws, x) = get(W.metadata(ws, x), :total, nothing)
+total(ws, x) = get(DBCore.metadata(ws, x), :total, nothing)
 # Report the files of the source of `ws` as they are now, and wait until the workspace has done the work.
 changed(ws) = (scan!(only(ws.sources).source); wait_workspace_idle!(ws; timeout=20))
 # The id of the source group of the workspace.
 whole(ws) = API.id(only(ws.sources).source)
-share(ws, x) = get(W.metadata(ws, x), :share, nothing)
+share(ws, x) = get(DBCore.metadata(ws, x), :share, nothing)
 # The ids that the SQL statement `sql` finds in the tables of the items.
-found(ws, sql) = W.query(ws, sql).id
+found(ws, sql) = DBCore.query(ws, sql).id
 
 # The readings of this project have no store, so their data stays in the cache only until the group has it.
 struct UnstoredProject <: API.AbstractProject
@@ -214,7 +214,7 @@ const ENVIRONMENT = Base.active_project()
 API.config(::Union{GroupProject, UnstoredProject, ConflictProject}) =
     ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 
-export ENVIRONMENT, API, FOLDER_GATE, FOLDER_RUNS, changed, folder_runs_reach, scan!, GROUP_PROCESSES, MEMBER_PROCESSES, READS, ROUNDS, UnstoredProject, W, conflict_workspace, found, in_workspace, share, total, total_scale, whole, write_files
+export ENVIRONMENT, API, FOLDER_GATE, FOLDER_RUNS, changed, folder_runs_reach, scan!, GROUP_PROCESSES, MEMBER_PROCESSES, READS, ROUNDS, UnstoredProject, DBCore, conflict_workspace, found, in_workspace, share, total, total_scale, whole, write_files
 
 end
 
@@ -223,7 +223,7 @@ end
         root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
         write_files(root)
         in_workspace(root, depot) do ws
-            @test Set(W.items(ws)) == Set([whole(ws), "files/run/a.dat", "files/run/b.dat", "files/c.dat", "files/run"])
+            @test Set(DBCore.items(ws)) == Set([whole(ws), "files/run/a.dat", "files/run/b.dat", "files/c.dat", "files/run"])
             @test found(ws, "SELECT id FROM items WHERE id NOT IN (SELECT member_id FROM members)") == [whole(ws)]
             # The folder holds the readings of the files in it.
             @test found(ws, "SELECT member_id AS id FROM members WHERE group_id = 'files/run' ORDER BY id") == ["files/run/a.dat", "files/run/b.dat"]
@@ -283,7 +283,7 @@ end
             # The group takes the data of its members before the data leaves the cache.
             @test READS[] == reads + 1
             # One more read gives the data of all the items again.
-            @test [only(item.data.value) for item in W.materialize_items(ws, ["a", "b", "c", "d"])] == 1:4
+            @test [only(item.data.value) for item in DBCore.materialize_items(ws, ["a", "b", "c", "d"])] == 1:4
             @test READS[] == reads + 2
         finally
             close_workspace!(ws)
@@ -299,7 +299,7 @@ end
         write(joinpath(root, "c.dat"), "c x")
         in_workspace(root, depot) do ws
             @test !isempty(workspace_status(ws).errors)
-            @test W.readiness(ws, whole(ws)) == W.FAILED
+            @test DBCore.readiness(ws, whole(ws)) == DBCore.FAILED
 
             write(joinpath(root, "c.dat"), "c 4")
             changed(ws)
@@ -315,10 +315,10 @@ end
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do dir
         root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
         write(joinpath(root, "a.dat"), "a 1\na 2")
-        in_workspace(ws -> (@test Set(W.items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)), root, depot)
+        in_workspace(ws -> (@test Set(DBCore.items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)), root, depot)
         reads = READS[]
         in_workspace(root, depot) do ws
-            @test Set(W.items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)
+            @test Set(DBCore.items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)
             @test READS[] == reads
         end
     end; end
@@ -335,7 +335,7 @@ end
             @test (READS[], (GROUP_PROCESSES[], MEMBER_PROCESSES[])) == (reads, processes)
 
             @eval GroupTests total_scale() = 2
-            Base.invokelatest(W.check_code!, ws)
+            Base.invokelatest(DBCore.check_code!, ws)
             wait_workspace_idle!(ws; timeout=20)
             @test total(ws, whole(ws)) == 16 && share(ws, "files/run/a.dat") == 0.0625
             @test READS[] == reads

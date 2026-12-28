@@ -50,16 +50,16 @@ DataBrowserAPI.label(file::FitTestFile) = file.device.name
 DataBrowserAPI.fingerprint(::FitTestFile) = 1
 DataBrowserAPI.read(::FitTestProject, ::FitTestSource, file::FitTestFile) = file.device
 
-const W = DataBrowserCore
+import DataBrowserCore as DBCore
 
 # `f(workspace, ids)` for a workspace of `devices`, with the ids of all of them.
 function in_workspace(f, devices)
-    workspace = W.open_workspace(FitTestProject(FitTestSource(devices)))
+    workspace = DBCore.open_workspace(FitTestProject(FitTestSource(devices)))
     try
-        W.wait_workspace_idle!(workspace)
+        DBCore.wait_workspace_idle!(workspace)
         return f(workspace, [device.name for device in devices])
     finally
-        W.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 

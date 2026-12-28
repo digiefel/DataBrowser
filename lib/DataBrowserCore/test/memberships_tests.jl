@@ -3,7 +3,7 @@
 using Test, DataBrowserCore, DataBrowserSources
 using DataBrowserCache: DuckDBStore
 import DataBrowserAPI as API
-import DataBrowserCore as W
+import DataBrowserCore as DBCore
 import Tables
 import DataBrowserAPI
 include("scanned_folder.jl")
@@ -104,7 +104,7 @@ function memberships(f; depot=mktempdir(), root=mkpath(joinpath(depot, "files"))
 end
 
 # The ids of the members of `group`, sorted.
-held(ws, group) = sort(W.query(ws, "SELECT member_id FROM members WHERE group_id = '$group'").member_id)
+held(ws, group) = sort(DBCore.query(ws, "SELECT member_id FROM members WHERE group_id = '$group'").member_id)
 value(ws, x) = haskey(ws, x) ? API.data(ws[x]) : nothing
 listed(ws, x) = value(ws, x * ":names")
 # Report the files as they are now, and wait until the workspace has done the work.

@@ -3,7 +3,7 @@
 using Test
 import DataBrowserAPI
 using DataBrowserAPI: AbstractProject, AbstractDataSource, AbstractDataSourceItem, AbstractDataItem
-import DataBrowserCore as W
+import DataBrowserCore as DBCore
 
 # A project with one source item for each entry of `files`, whose `read` gives one item for each
 # metadata dictionary of the entry: the file "a" gives the items "a1", "a2" and so on.
@@ -50,12 +50,12 @@ function opened_twice(f, project)
         Base.set_active_project(joinpath(folder, "Project.toml"))
         try
             for _ in 1:2
-                workspace = W.open_workspace(project)
+                workspace = DBCore.open_workspace(project)
                 try
-                    W.wait_workspace_idle!(workspace; timeout=20)
+                    DBCore.wait_workspace_idle!(workspace; timeout=20)
                     f(workspace)
                 finally
-                    W.close_workspace!(workspace)
+                    DBCore.close_workspace!(workspace)
                 end
             end
         finally
@@ -64,7 +64,7 @@ function opened_twice(f, project)
     end
 end
 
-export MetadataProject, W, opened_twice
+export MetadataProject, DBCore, opened_twice
 
 end
 
@@ -77,13 +77,13 @@ end
     # The first values that the workspace sees are the empty ones.
     opened_twice(MetadataProject("a" => [empty, full])) do workspace
         for (id, metadata) in ("a1" => empty, "a2" => full)
-            found = W.metadata(workspace, id)
+            found = DBCore.metadata(workspace, id)
             @test isequal(found, metadata)
             @test all(name -> typeof(found[name]) == typeof(metadata[name]), keys(metadata))
         end
-        @test W.query(workspace, "SELECT id FROM items WHERE list_contains(units, 'µm')").id == ["a2"]
-        @test W.query(workspace, "SELECT id FROM items WHERE len(units) = 0").id == ["a1"]
-        @test W.query(workspace, "SELECT id FROM items WHERE probe.tip = 'W' AND gains['µ'] = 2.5").id == ["a2"]
+        @test DBCore.query(workspace, "SELECT id FROM items WHERE list_contains(units, 'µm')").id == ["a2"]
+        @test DBCore.query(workspace, "SELECT id FROM items WHERE len(units) = 0").id == ["a1"]
+        @test DBCore.query(workspace, "SELECT id FROM items WHERE probe.tip = 'W' AND gains['µ'] = 2.5").id == ["a2"]
     end
 end
 
@@ -91,16 +91,16 @@ end
     refused = Dict("constant" => π, "above" => typemax(UInt64), "big" => big(2)^80)
     files = [name => [Dict{Symbol,Any}(:value => value)] for (name, value) in refused]
     opened_twice(MetadataProject(files..., "good" => [Dict{Symbol,Any}(:n => big(3))])) do workspace
-        @test length(W.workspace_status(workspace).errors) == length(refused)
-        @test W.metadata(workspace, "good1") == Dict(:n => 3)
-        @test W.query(workspace, "SELECT id FROM items WHERE n = 3").id == ["good1"]
+        @test length(DBCore.workspace_status(workspace).errors) == length(refused)
+        @test DBCore.metadata(workspace, "good1") == Dict(:n => 3)
+        @test DBCore.query(workspace, "SELECT id FROM items WHERE n = 3").id == ["good1"]
     end
 end
 
 @testitem "a project may fill one dictionary again for the metadata of each item" setup=[MetadataTests] begin
     metadata = [Dict{Symbol,Any}(:n => n, :values => [n]) for n in 1:4]
     opened_twice(MetadataProject("a" => metadata; refills=true)) do workspace
-        @test [W.metadata(workspace, "a$n") for n in 1:4] == metadata
-        @test W.query(workspace, "SELECT id FROM items WHERE n = 2").id == ["a2"]
+        @test [DBCore.metadata(workspace, "a$n") for n in 1:4] == metadata
+        @test DBCore.query(workspace, "SELECT id FROM items WHERE n = 2").id == ["a2"]
     end
 end

@@ -2,7 +2,7 @@
 
 using Test, DataBrowserCore
 using DataBrowserAPI: DataBrowserAPI, AbstractProject, members, selection
-import DataBrowserCore as W
+import DataBrowserCore as DBCore
 
 struct CommandProject <: AbstractProject
     save::Bool
@@ -14,7 +14,7 @@ DataBrowserAPI.commands(::CommandProject) = [
     Command("fail"; run=(workspace, view) -> error("no signal")),
 ]
 
-export CommandProject, W, DataBrowserAPI, AbstractProject
+export CommandProject, DBCore, DataBrowserAPI, AbstractProject
 
 end
 
