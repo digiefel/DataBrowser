@@ -186,6 +186,31 @@ end
     end
 end
 
+@testitem "a workspace that closes before it finished opening leaves the memory" setup=[SavingTests] begin
+    closed_at_once(folder) = (workspace = W.open_workspace(SavingProject(folder, true)); W.close_workspace!(workspace); WeakRef(workspace))
+    left = [closed_at_once(mktempdir()) for _ in 1:10]
+    ## An idle thread keeps its last task, and with it the workspace of that task, until it runs another one.
+    gone() = (foreach(wait, [Threads.@spawn(sum(rand(10^5))) for _ in 1:200]); GC.gc(true); all(ref -> ref.value === nothing, left))
+    @test timedwait(gone, 30; pollint=0.5) === :ok
+end
+
+@testitem "a subscriber hears of a saved file also after the workspace is rebuilt" setup=[SavingTests] begin
+    mktempdir() do folder
+        in_workspace(SavingProject(folder, true)) do workspace
+            path, revisions = joinpath(folder, "note.txt"), Channel{Int}(Inf)
+            subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/note.txt")
+            W.rebuild_cache!(workspace)
+            W.wait_workspace_idle!(workspace)
+            while isready(revisions)
+                take!(revisions)
+            end
+            write(path, "new")
+            @test timedwait(() -> isready(revisions), 10) === :ok
+            close(subscription)
+        end
+    end
+end
+
 @testitem "a workspace writes `databrowser.toml` once it can write again" setup=[SavingTests] begin
     mktempdir() do folder
         project = SavingProject(folder, true)
