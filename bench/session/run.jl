@@ -136,7 +136,7 @@ function spread(session, name, seconds; fields...)
     record(session, name, median(sorted); n=length(sorted), p95=sorted[ceil(Int, 0.95length(sorted))], max=sorted[end], fields...)
 end
 
-select!(client, ids) = write!(client, "view/tree/selection", ids)
+select!(client, ids) = write!(client, "view/tree/output/selection", ids)
 
 # The windows that DataBrowserLive opens, and the first reply of each.
 function connect(host, session)
@@ -147,7 +147,7 @@ function connect(host, session)
     end
     client = Client(value["address"])
     foreach(address -> subscribe(client, address), ("views", "client/DataBrowserLive/layout", "status", "failed", "inbox", TREE,
-        "view/tree/selection", "view/tree/state/expanded", "view/metadata/output", DATA))
+        "view/tree/output/selection", "view/tree/state/expanded", "view/metadata/output", DATA))
     foreach(address -> read(client, address), ("client/DataBrowserLive/layout", "views", "status"))
     record(session, "client connected", time() - host.started)
     return client

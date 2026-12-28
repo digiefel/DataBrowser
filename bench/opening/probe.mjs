@@ -130,7 +130,7 @@ if (process.env.PROBE_WINDOWS !== '0') {
       await sleep(1000)
       if (!shown.length) continue
       const x = shown[(n += 7) % shown.length]
-      await note('click', async () => { await client.write('view/tree/selection', [x]); await client.read('view/tree/selection') })
+      await note('click', async () => { await client.write('view/tree/output/selection', [x]); await client.read('view/tree/output/selection') })
       await note('data of the clicked item', async () => {
         while (!stop) {
           const before = revisions['view/data/output']

@@ -9,12 +9,12 @@
 # more fields, which `visualize!` takes:
 #
 # ```text
-#     visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/selection", id="<view id>")
+#     visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/output/selection", id="<view id>")
 #
 #     view/<view id>/output              the items: (; total=2, items=[(id, label), …])
 #     view/<view id>/output/<item id>    output(data of the item, view), read in parts
 #     view/<view id>/state/range         the positions of the items that the output holds
-#     view/<view id>/selection           the parts of the data that the user selected
+#     view/<view id>/output/selection    the parts of the data that the user selected
 # ```
 #
 # The output of the view holds no data: its computation lists the items, and a read that reaches an
@@ -33,7 +33,7 @@
 # (see `DataShown`), so a client draws each value with the drawing of that data view.
 
 """
-    OnItems(view; items=String[], selection=SelectionOutput{SubItem}(), range=1:20)
+    OnItems(view; items=String[], selection=Selection{SubItem}(), range=1:20)
 
 Internal. The data view `view` as the workspace keeps it: [`visualize!`](@ref) makes it from a data
 view and the three fields that every data view has in the workspace. `items` is the input whose
@@ -51,18 +51,18 @@ output of another view, the output holds one entry, `value`, for that value.
 struct OnItems{V<:AbstractDataView} <: AbstractView
     view::V
     items::ViewInput
-    selection::SelectionOutput{SubItem}
+    selection::Selection{SubItem}
     range::UnitRange{Int}
 end
-OnItems(view::AbstractDataView; items=String[], selection=SelectionOutput{SubItem}(), range=1:20) =
-    OnItems(view, convert(ViewInput, items), convert(SelectionOutput{SubItem}, selection), convert(UnitRange{Int}, range))
+OnItems(view::AbstractDataView; items=String[], selection=Selection{SubItem}(), range=1:20) =
+    OnItems(view, convert(ViewInput, items), convert(Selection{SubItem}, selection), convert(UnitRange{Int}, range))
 DataBrowserAPI.kind(::Type{<:OnItems}) = :data
 DataBrowserAPI.label(x::OnItems) = Base.invokelatest(DataBrowserAPI.label, x.view)
 type_name(x::OnItems) = string(nameof(typeof(x.view)))
 
 # The fields of a data view in the workspace: the three that every data view has, then its own, which
 # are its states.
-view_fields(x::OnItems) = ViewField[ViewField(:items, ViewInput, x.items), ViewField(:selection, SelectionOutput{SubItem}, x.selection),
+view_fields(x::OnItems) = ViewField[ViewField(:items, ViewInput, x.items), ViewField(:selection, Selection{SubItem}, x.selection),
     ViewField(:range, UnitRange{Int}, x.range),
     (ViewField(name, F, :state, getfield(x.view, name)) for (name, F) in zip(fieldnames(typeof(x.view)), fieldtypes(typeof(x.view))))...]
 with_fields(x::OnItems, values) = OnItems(typeof(x.view)(values[4:end]...), values[1], values[2], values[3])
@@ -84,7 +84,7 @@ Add the data view `view` to `workspace`, to show the data of the items of `items
 
 ```julia
 # Show the data of the items that the user selects in another view.
-visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/selection", id="<view id>")
+visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/output/selection", id="<view id>")
 # Read a part of the data of one of these items.
 read(workspace, "view/<view id>/output/<item id>"; ranges=[1:30, 1:8])
 ```
@@ -104,7 +104,7 @@ for one type. The data view chosen for a type keeps its own state there, such as
 a [`StructureView`](@ref).
 
 ```julia
-visualize!(workspace, SmartView(); items="view/<id of the view to follow>/selection", id="<view id>")
+visualize!(workspace, SmartView(); items="view/<id of the view to follow>/output/selection", id="<view id>")
 write!(workspace, "view/data/state/views/Matrix{Float64}", ImageView())
 ```
 """

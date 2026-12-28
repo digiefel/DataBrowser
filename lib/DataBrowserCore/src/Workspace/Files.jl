@@ -89,13 +89,23 @@ function file_path(workspace::Workspace, address::AbstractString)::Union{Nothing
     return path
 end
 
+# How long to wait for the text of a file that an editor writes in several steps, in seconds.
+const FILE_SETTLES = 0.1
+
 # The text of the file at `address`, or the part of it that `range` gives, as a read returns it.
 function read_file(workspace::Workspace, address::AbstractString, at::Int; range=nothing, _...)
     path = file_path(workspace, address)
     path === nothing && error("'$address' names no file of the project")
     text = isfile(path) ? Base.read(path, String) : ""
-    return (; part(text, Val(:text); range)..., revision=at, working=false)
+    ## Many text editors empty a file before they write its new text. A client that saw the empty file would close the widgets in the code.
+    if isempty(text) && isfile(path)
+        sleep(FILE_SETTLES)
+        isfile(path) && (text = Base.read(path, String))
+    end
+    return (; part(text, Val(:text); range)..., version=text_version(text), revision=at, working=false)
 end
+# Another text has another version. Text and not a number, since a client in JavaScript would round a number of this size.
+text_version(text::AbstractString)::String = string(hash(text); base=16)
 
 # Replace the text of the file at `address` with `value`.
 function write_file(workspace::Workspace, address::AbstractString, value::AbstractString)::Nothing
@@ -107,6 +117,7 @@ function write_file(workspace::Workspace, address::AbstractString, value::Abstra
     temporary = tempname(dirname(path))
     Base.write(temporary, value)
     mv(temporary, path; force=true)
+    end_trials!(workspace, address)
     return nothing
 end
 
@@ -119,7 +130,8 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
     folder === nothing && return nothing
     views = workspace.views
     monitor = @lock views.lock begin
-        (haskey(views.monitors, folder) || !isdir(folder)) && return nothing
+        ## `unfollow_files` takes this lock after the workspace closed, so it finds each monitor made before.
+        ((@atomic views.closed) || haskey(views.monitors, folder) || !isdir(folder)) && return nothing
         views.monitors[folder] = FileWatching.FolderMonitor(folder)
     end
     errormonitor(Threads.@spawn try
@@ -128,7 +140,7 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
             ## An address separates folders with `/` on every platform, also where `relpath` gives `\`, as on Windows.
             changed = one_form("file/" * join(splitpath(relpath(joinpath(folder, name), workspace.folder)), "/"))
             listed = one_form("file/" * join(splitpath(relpath(folder, workspace.folder)), "/") * "/")
-            @lock views.lock begin
+            is_code = @lock views.lock begin
                 for address in (changed, listed)
                     (haskey(views.subscriptions, address) || any(view -> address in followed_files(view), values(views.views))) && raise!(views, address)
                 end
@@ -136,8 +148,11 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
                 for (x, files) in views.code_files
                     changed in files && raise!(views, string(ViewAddress(x, :code)))
                 end
+                any(files -> changed in files, values(views.code_files))
             end
             notify(views.event)
+            is_code && check_outputs!(workspace)
+            module_saved!(workspace, joinpath(folder, name))
         end
     catch error
         ## `close` ends the wait with an `EOFError`.
@@ -146,5 +161,5 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
     return nothing
 end
 
-# Stop following the files, as the workspace closes.
-unfollow_files(views::Views) = foreach(close, @lock(views.lock, collect(values(views.monitors))))
+# Stop following the files, as the workspace closes or stops for a rebuild.
+unfollow_files(views::Views)::Nothing = @lock views.lock (foreach(close, values(views.monitors)); empty!(views.monitors); nothing)

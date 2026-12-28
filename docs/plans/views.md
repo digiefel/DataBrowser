@@ -16,7 +16,7 @@ from a script. This page makes the computation the one way in which Core works o
   and follow as they follow the addresses of views today, and which an input of a view follows as it
   follows the output of another view.
 - A plot view gets a *selection*, as a tree and a table have today: the region that the user drew
-  on the plot, at the address `view/<id>/selection`.
+  on the plot, at the address `view/<id>/output/selection`.
 - A renderer keeps the output that it has, draws from it at each frame, and asks for other output
   by giving other values for the fields of the view.
 - A client can add a computation of its own from functions that the host already has, such as the
@@ -69,11 +69,8 @@ The fields of a view have these roles:
 
 - In a workspace view, an *input* is a field that says which items the view is about. It holds
   either a list of ids or a `Computation` whose result is the items (section 3.1).
-- The field `selection` holds the selection of the view, of any type that the view chooses: ids
-  for a tree, a region for a plot. Core keeps it at `view/<id>/selection`. A view without this field
-  has an empty selection. A selection field that gets the selection of another view, as in
-  `GraphView(; selection=selection(tree))`, shares it: both views write the same selection.
-  `SelectionOutput` goes away.
+- The field `selection` can hold a selection of any type that the view chooses, such as a region for a
+  plot. A view without this field has an empty selection.
 - Every other field is *state*, such as the sort order or the range on screen. All fields of a data
   view are state; Core gives every data view its input `items` and its `selection`.
 
@@ -237,8 +234,6 @@ computations, single items or whole collections.
 - Core keeps the last outputs of each view, a fixed number of them. Instead, it should keep an
   output while a subscription follows it, and drop it afterwards, as the cache drops a value when
   no computation needs it any longer.
-- An edit to `output` computes only the affected outputs again, but their address gets no new
-  revision, so a window shows the new output only at its next read.
 
 ### 3.3 Computations that a client adds
 
@@ -249,7 +244,7 @@ functions of a filter are called by name in the same way (section 4.1):
 ```json
 {"op": "request", "id": 3, "address": "computations", "name": "computation.add",
  "arguments": {"function": "Main.together",
-               "args": [{"address": "view/tree/selection"}]}}
+               "args": [{"address": "view/tree/output/selection"}]}}
 ```
 
 The reply is the address of the computation, `computation/<key>`, which the client can then give to
@@ -633,11 +628,10 @@ client has its own renderers, and a project adds its own to DBLive as mods. Toda
 declare a view type that has no Julia code, as `docs/views.md` describes. The renderers that come with DBLive are
 to take the form of a mod too.
 
-Core has no mods. Its part is the Julia code: a package or script defines the struct and the method,
-and Revise loads each change. A mod connects drawing code to those Julia functions: a call of
+The Julia part of a mod is a module with the struct and its methods, in a file beside the JavaScript or in a package. Core loads it and switches it off and on, and
+Revise loads each change. The JavaScript part connects drawing code to those Julia functions: a call of
 `view.subscribe` in JavaScript leads to the computation of `output` in Julia, and both can change while
-the workspace is open. If Core also had mods, it would need its own way to load code, beside the one
-that Julia already has.
+the workspace is open.
 
 The object that a mod exports gets these keys:
 
@@ -729,9 +723,8 @@ their own language, and a Julia client gets the output itself.
 
 ### 7.3 Makie and other clients
 
-Any view whose output is a Makie figure, or has one under `figure`, is shown as a plot window shows
-a `MakieView`: the window follows `view/<id>/output` under an id of its own, the host keeps a
-figure for that window and sends it the messages of WgpuMakie, and the viewer of WgpuMakie in
+Any view whose output is a Makie figure, or has one under `figure`, is shown as
+a `MakieView` is: the host keeps one figure for all windows of the view and sends each window the messages of WgpuMakie, and the viewer of WgpuMakie in
 DBLive draws the figure and handles zooming and panning itself. Such a view needs no mod. A Julia
 client shows the figure in its own Makie backend.
 
@@ -768,7 +761,7 @@ DBLive. Signing in to the site happens in the web view, whose profile keeps it.
 
 | Where | Change | Deleted |
 | --- | --- | --- |
-| DataBrowserAPI | | `kind`, `cast`, `ViewInput`, `SelectionOutput` |
+| DataBrowserAPI | | `kind`, `cast`, `ViewInput` |
 | Core | state for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input |
 | the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any output | |
 | DataBrowserPlots and Grafico | the state `mime` of `MakieView` and `GraficoView`; `results` | the state field `plots` |
@@ -880,7 +873,7 @@ These smaller variants of the proposed model were also considered:
    ```
 
    A view drawn by the host is one Julia function, but every interaction that changes it waits for
-   the host, and each window needs a figure of its own in the host. A
+   the host, and all windows show it at one size. A
    view drawn by the client answers at once, but its author writes it in the client's language, for
    each client, and the host has to send it its values in a form that client reads. Neither fits
    every view: an I–V plot with fits wants Julia, a table of a million rows wants to scroll in the

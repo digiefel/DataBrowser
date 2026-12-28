@@ -3,7 +3,7 @@ using Dates: now
 import Dates
 using SHA: sha1
 import Revise
-import CodeTracking, JuliaInterpreter
+import CodeTracking
 using Base: JuliaSyntax
 import JuliaSyntaxHighlighting
 import InteractiveUtils
@@ -19,7 +19,7 @@ using CancellationTokens:
     is_cancellation_requested
 
 using Base.ScopedValues: ScopedValue, with
-using .CodeRevisions: CodeRevision, Tuned, code_age, code_revision, tune!
+using .CodeRevisions: CodeRevision, Tuned, changeable, code_age, code_revision, content, tune!
 using DataBrowserAPI: metadata_dict
 
 using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy, sql_text
@@ -65,7 +65,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, SelectionOutput, kind, client_states, output, code, calls,
+import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, kind, client_states, output, code, receive,
     escape_word, unescape_word
 
 
@@ -423,6 +423,57 @@ mutable struct Subscription
     const event::Wake
 end
 
+# A script and its last run: the file, the text that ran, or `nothing` before the first run, the values of its variables, and the error that ended it.
+struct Script
+    path::String
+    text::Union{Nothing,String}
+    values::Dict{String,Any}
+    failure::Union{Nothing,@NamedTuple{message::String, line::Int}}
+end
+Script(path) = Script(path, nothing, Dict{String,Any}(), nothing)
+
+# The last run of a view: the view as it was then, with the items that its inputs held; a number for these items, their data and
+# the states; and the outputs of the view, by the values of the states that each was read with.
+struct LastRun
+    view::AbstractView
+    stamp::UInt
+    outputs::Dict{Vector{Any},Any}
+end
+
+# What the workspace keeps of the runs of a view in the mode `single`, and of a code view in both modes, under the lock of the views; see `Runs.jl`.
+mutable struct ViewRuns
+    ## `nothing` until the first run has its items.
+    last::Union{Nothing,LastRun}
+    ## How many runs started or were stopped. A run that finds a higher number than its own at its end has no effect.
+    run_number::Int
+    ## Whether a run waits for its items, and how many calls of the code of the view run.
+    waiting::Bool
+    computing::Int
+    ## Whether something changed since the last run. With `needs_run`, only a run ends that, as after a change of the code. Otherwise, the
+    ## view is up to date again when its items and states are those of the last run again.
+    behind::Bool
+    needs_run::Bool
+    ## The script that a code view shows (see `Scripts.jl`), and a lock for one run of the code view at a time.
+    script::Union{Nothing,Script}
+    const run_lock::ReentrantLock
+end
+ViewRuns() = ViewRuns(nothing, 0, false, 0, false, false, nothing, ReentrantLock())
+
+# The values that one code view wants (see `Variables.jl`): the code that it shows, and for each of its functions the signatures of its methods and the runs that can give them.
+const WantedFunction = @NamedTuple{signatures::Vector{Any}, runs::Vector{Any}}
+struct WantedValues
+    code::String
+    functions::Dict{String,WantedFunction}
+end
+# The runs whose variables the code views show, under the lock of the views (see `Variables.jl`).
+struct WatchedRuns
+    ## What each code view wants, by its id, the runs among these, and the last recording of each run.
+    wanted::Dict{String,WantedValues}
+    runs::Set{Any}
+    recordings::Dict{Any,Any}
+end
+WatchedRuns() = WatchedRuns(Dict(), Set(), Dict())
+
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
 values written to their outputs and states. The workspace saves them in the file `databrowser.toml` between sessions. See
@@ -442,9 +493,12 @@ mutable struct Views
     const subscriptions::Dict{String,Vector{Subscription}}
     ## The items whose data a read loaded and a function follows; see `loaded`.
     const loaded::Vector{Any}
-    ## The items whose data each place shows, such as a window or an input of a view; see `shows!`.
+    ## The items whose data each place shows, such as the output or an input of a view; see `shows!`.
     const shown::Dict{String,Set{IdKey}}
     const lost::Vector{Pair{String,Any}}
+    ## Under `lock`: for each view that a script added with ids selected at first, a hash of these ids. It shows whether
+    ## the script gives other ids the next time, also in a later session; see `visualize!`.
+    const starts::Dict{String,String}
     unsaved::Bool
     ## Under `lock`: whether the last write of `databrowser.toml` failed, as when the disk is full.
     failed::Bool
@@ -473,6 +527,18 @@ mutable struct Views
     const thrown::Dict{String,Pair{String,Any}}
     ## Under `lock`: for each view whose code was read, the addresses of the files that are that code; see `view_code`.
     const code_files::Dict{String,Vector{String}}
+    ## Under `lock`: for each view that ran, the revision of its output and the code that made it; see `check_outputs!`.
+    const made::Dict{String,Tuple{Int,Any}}
+    ## Under `lock`: for the address of each file with a value that the user tries, the text of the file, the text with
+    ## that value, and the time of the last try; see `tried_text`.
+    const trials::Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}
+    ## Under `lock`: the names of the modules that the user switched off (see `Modules.jl`).
+    const modules_off::Set{String}
+    ## Under `lock`: what the workspace keeps of the runs of the views in the mode `single` and of the code views; see `Runs.jl`.
+    const runs::Dict{String,ViewRuns}
+    ## Under `lock`: what the host part of a view keeps for all windows of the view together, while one is open, such as the figure of a plot.
+    const hosts::Dict{String,Any}
+    const watched::WatchedRuns
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int
@@ -788,6 +854,7 @@ The other fields are internal, and can change in any version.
 | [`workspace_status`](@ref) | The work in progress, the number of items and the errors. |
 | [`wait_workspace_idle!`](@ref) | Returns when the background work is done. |
 | [`views`](@ref), [`visualize!`](@ref), [`unvisualize!`](@ref) | Get, add and remove views. |
+| [`send`](@ref), [`messages`](@ref) | Send a message to a view, such as `Run()`, which computes its output once, and list those that it takes. |
 | [`tags`](@ref), [`tag!`](@ref), [`untag!`](@ref) | Get, add and remove the tags of items. |
 """
 mutable struct Workspace
@@ -834,7 +901,7 @@ Base.propertynames(::Workspace, private::Bool=false) = private ?
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
 public project, saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
-    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, CHOICES
+    label, processed, current_view, shows!, revision, made_from, file_versions, shares_output, change_shown!, start_run!, RunStopped, stored, function_name, id, add_module!, add_renderers!
 
 """
     project(workspace) -> AbstractProject
@@ -1016,6 +1083,7 @@ function Base.show(io::IO, ::MIME"text/plain", workspace::Workspace)
         ("views", string(length(views(workspace))), "workspace.views"),
         ("tags", string(length(tags(workspace))), "tags(workspace)"),
         ("config", "", "workspace.config"),
+        ("modules", "$(count(values(modules(workspace)))) on", "modules(workspace)"),
     ]
     print(io, "Workspace · ", project_name(workspace.project))
     width = maximum(row -> isempty(row[3]) ? 0 : textwidth(row[2]), rows)
@@ -1046,7 +1114,14 @@ include("Workspace/Files.jl")
 include("Workspace/Lists.jl")
 include("Workspace/Orders.jl")
 include("Workspace/Tree.jl")
+include("Workspace/Parts.jl")
 include("Workspace/Code.jl")
+include("Workspace/Messages.jl")
+include("Workspace/Runs.jl")
+include("Workspace/Recorders.jl")
+include("Workspace/Variables.jl")
+include("Workspace/Scripts.jl")
 include("Workspace/Previews.jl")
 include("Workspace/Constants.jl")
+include("Workspace/Modules.jl")
 include("Workspace/Commands.jl")

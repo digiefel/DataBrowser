@@ -472,7 +472,7 @@ function client!(ws, selected, fixed)
     for state in ("range", "expanded", "failed", "collapsed", "sort", "groupby", "filter", "search")
         DataBrowserCore.read(ws, "view/tree/state/$state")
     end
-    DataBrowserCore.read(ws, "view/tree/selection")
+    DataBrowserCore.read(ws, "view/tree/output/selection")
     foreach(address -> DataBrowserCore.read(ws, address), ("grouptypes", "tags", "metadata"))
     DataBrowserCore.read(ws, "failed"; range=1:0)
     DataBrowserCore.read(ws, "inbox"; range=1:TREE_ROWS)

@@ -7,13 +7,15 @@
 # code in the REPL.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, Selection, select!, selection, visualize!, TreeView, MetadataTable, MakieView, serve
+using DataBrowser: wait_workspace_idle!, Selection, select!, selection, visualize!, write!, TreeView, MetadataTable, MakieView, serve
 using CSV
 using DataFrames: DataFrame
 using Makie
 
 # The project keeps its views in `databrowser.toml`, in the folder of the active Julia environment.
 folder = only(ARGS)
+# A module in the folder `mods` still finds the packages of the environment that Julia started with.
+push!(LOAD_PATH, Base.active_project())
 Base.set_active_project(joinpath(folder, "Project.toml"))
 
 project = define_project("Live"; sources=[joinpath(@__DIR__, "..", "..", "..", "..", "test", "fixtures", "measurements")])
@@ -38,8 +40,8 @@ files = sort(filter(x -> endswith(x, ".csv"), items(workspace)))
 # The tree shows every item under its groups, and the table and the plot show the items selected
 # in it.
 tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
-visualize!(workspace, MetadataTable(; items="view/tree/selection"); id="table")
-visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
+visualize!(workspace, MetadataTable(; items="view/tree/output/selection"); id="table")
+visualize!(workspace, MakieView(; items="view/tree/output/selection"); id="plot")
 
 # The checks draw the pictures of agents in a page of their own, so no hidden window opens.
 DataBrowser.window_open(::Nothing) = true

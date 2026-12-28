@@ -4,7 +4,7 @@ table: a struct whose fields give its inputs, its outputs and its state.
 
 - A field of type [`ViewInput`](@ref) is an *input*. It says what the view shows, such
   as the items that the user selects in another view.
-- A field of type [`SelectionOutput`](@ref) is an *output* that holds what is selected in the view.
+- The field `selection`, of type [`Selection`](@ref), is a part of the *output*: what is selected in the view.
 - Every other field is *state*, a value that the workspace keeps for the view, such as the
   sort of a table or a range that the user draws in a plot. The field holds the first value of the state.
 
@@ -14,7 +14,7 @@ renderer for. A view of a list of items with one input, one output and one state
 ```julia
 struct ItemList <: AbstractView
     items::ViewInput
-    selection::SelectionOutput{AbstractDataItem}
+    selection::Selection{AbstractDataItem}
     sort::String
 end
 DataBrowserAPI.kind(::Type{ItemList}) = :list
@@ -88,22 +88,6 @@ As for `output`, the fields of `view` hold the values of its states.
 function code end
 
 """
-    calls(workspace, view::AbstractView) -> Vector
-
-The function calls that make what `view` shows, each as a tuple of the function and its arguments. A code view
-makes these calls again to show the value of each variable in the code (see `CodeView` of DataBrowserCore),
-so they must be safe to repeat, and an argument that a function changes, such as a figure, must be a new one
-each time. Only the variables of functions that [`code`](@ref) gives as a `Method` get a value.
-
-The default gives the call of [`output`](@ref), and a view type with a method of `code` needs a method of `calls` as well:
-
-```julia
-DataBrowserAPI.calls(workspace, view::<type of the view>) = [(view.<field with a function>, <its arguments>...)]
-```
-"""
-calls(workspace, view::AbstractView)::Vector = [(output, workspace, view)]
-
-"""
     client_states(view::AbstractView) -> Tuple
 
 The names of the states of `view` that only its clients use, and `output` does not. For example, a
@@ -126,9 +110,67 @@ keeps its revision, so the windows need no new one. A change of any other state 
 The default is `()`: `output` may use every state. A state that is missing here only costs reads
 that bring nothing new. A state that is here although `output` uses it leaves the windows with an old
 output. To make this mistake show at once, `output` gets the value that the view was declared with for each of these
-states, unless a read gives another one.
+states, unless a read gives another one. A plot is the exception: its windows change the zoom and the size of the open figure
+themselves, and a script that calls `output` gets a figure with both.
+
+## The size of a view
+
+The browser lays out most views, such as a table, for the size of each window. A view whose output has a size of its own, such as a
+figure or an image, needs a state `size`, a `Vector{Int}` with the width and the height in logical pixels. The view has this one size, whatever the
+number of its windows, and the window that the user works in writes it. A window of another size shows the output scaled to fit:
+
+```text
+    window on a computer, in use:   900 × 600 ──▶ view/<view id>/state/size = [900, 600] ──▶ the output is 900 × 600
+    window on a phone:              380 × 600 ◀── shows it as 380 × 253, with empty space above and below
+```
+
+If `size` is no client state, each new size gives the output a new revision, and `output` finds the size in `view.size`.
 """
 client_states(::AbstractView)::Tuple = ()
+
+"""
+    receive(workspace, view, window, message)
+
+What the host part of `view`, its Julia code, does when it gets `message`. A *message* says one thing that happened, and its fields hold the values for it. The type of the message says what it is:
+
+```julia
+"Move the stage to a position in mm."
+struct MoveTo
+    position::Float64
+end
+DataBrowserAPI.receive(workspace, view::<type of the view>, window, message::MoveTo) = <move the stage to message.position>
+```
+
+`window` is the window of the client that sent the message: `window.view_id` is the id of the view, and `send(window, message)` sends a message back to the part of the view that draws there.
+`messages(view)` lists the messages that a view takes, with their fields and documentation. A script sends one with `send(view, MoveTo(2.5))`; what the view sends back then goes to no window.
+
+The messages of a client wait for each other, so a method that takes long starts a task with `Threads.@spawn` and returns.
+
+Three messages say when a view computes its output: [`Run`](@ref), [`Start`](@ref) and [`Stop`](@ref). Only a view whose type has methods for them takes them, such as a plot, and a client shows
+the buttons for them only at such a view.
+"""
+function receive end
+
+"""
+    Run()
+
+The message that computes the output of a view once, with its present items and states. `send(view, Run())` gives a task, and `wait` on it waits until the items have their data.
+"""
+struct Run end
+
+"""
+    Start()
+
+The message that starts the continuous run of a view: from then on, its output is computed again at each change of its code, its items or its states. Every view is in the continuous run at first.
+"""
+struct Start end
+
+"""
+    Stop()
+
+The message that ends what a view runs: the continuous run, or the one that [`Run`](@ref) began. The view keeps the result that it has, whatever changes, until it gets `Run` or [`Start`](@ref).
+"""
+struct Stop end
 
 """
 Supertype for data views. A *data view* shows one value, such as the data of an item: a table, an
@@ -143,7 +185,7 @@ output(value, view::AbstractDataView)   # a data view needs no workspace
 ```
 
 In a workspace, a data view follows a selection as any view does, and shows the data of each of
-its items: `visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/selection", id="<view id>")`. The workspace
+its items: `visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/output/selection", id="<view id>")`. The workspace
 gives every data view the fields for its items, so its author writes only its state and `output`. A
 `SmartView` of DataBrowserCore is a data view that shows each value through the data view that the
 user chose for its type, or else the one that `AbstractDataView(value)` gives. A data view can show
@@ -171,14 +213,14 @@ says where a file is. A field of this type is an *input* of the view. For exampl
 that the user selects in another view, the *view to follow*:
 
 ```julia
-visualize!(workspace, <view type>(; items="view/<id of the view to follow>/selection"); id="<view id>")
+visualize!(workspace, <view type>(; items="view/<id of the view to follow>/output/selection"); id="<view id>")
 ```
 
 | What the view should show | The input |
 | --- | --- |
-| the items that the user selects in another view | `"view/<id of the view to follow>/selection"` |
+| the items that the user selects in another view | `"view/<id of the view to follow>/output/selection"` |
 | always the same item | `"item/<item id>"`, as [`item_address`](@ref) gives it |
-| one item, and beside it the items that the user selects | `["item/<item id>", "view/<id of the view to follow>/selection"]` |
+| one item, and beside it the items that the user selects | `["item/<item id>", "view/<id of the view to follow>/output/selection"]` |
 | the output of another view | `"view/<id of the view to follow>/output"`, or one field of it, `"view/<id of the view to follow>/output/<field>"` |
 | a file of the project, in a code view | `"file/<path>"` |
 | nothing | `String[]` |
@@ -212,35 +254,6 @@ function unescape_word(word::AbstractString)::String
     end
     return String(bytes)
 end
-
-"""
-    SelectionOutput{AbstractDataItem}()
-    SelectionOutput{SubItem}()
-
-Marks a field of a view as an output that holds what is selected in the view: items, such as those
-selected in a tree, or with `SubItem`, parts of the data of items, such as rows of a table.
-
-The workspace keeps what is selected as an item, a [`Selection`](@ref). The field takes one:
-
-- `Selection(ids)` gives the view a selection of its own, with the ids that are selected at first.
-- A selection that has an id, such as `selection(view)` of another view, is the selection of this view too. Both
-  views then select together. Views of items and views of parts of data cannot share a selection.
-
-`SelectionOutput{T}()` gives the view a selection of its own, where nothing is selected at first.
-"""
-struct SelectionOutput{T<:AbstractDataItem}
-    ## The id of the selection that the view shares, or "" for a selection of its own.
-    id::String
-    ## The ids that are selected at first, and a hash of them, "" without ids. `databrowser.toml`
-    ## keeps the hash alone, which shows whether a script gives other ids than in the last session.
-    members::Vector{String}
-    start::String
-end
-SelectionOutput{T}() where {T} = SelectionOutput{T}("", String[], "")
-## `foldr` goes through every id, and `hash` of a long vector through some of them.
-Base.convert(::Type{SelectionOutput{T}}, selection::Selection) where {T} = isempty(id(selection)) ?
-    SelectionOutput{T}("", members(selection), isempty(members(selection)) ? "" : string(foldr(hash, members(selection); init=UInt(0)); base=16)) :
-    SelectionOutput{T}(id(selection), String[], "")
 
 """
     cast(::Val{kind}, value)

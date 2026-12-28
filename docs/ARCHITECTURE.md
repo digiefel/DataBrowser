@@ -42,6 +42,8 @@ flowchart TB
 
     plots["<b>DataBrowserPlots</b><br/>Makie figures of items<br/>MakieView, GraficoView"]
 
+    widgets["<b>DataBrowserWidgets</b><br/>extends the code view<br/>views that change a value in the code"]
+
     subgraph host["Julia host"]
         core["<b>DataBrowserCore</b><br/>workspace, engine: bookkeeper and workers,<br/>catalog, views"]
         src["<b>DataBrowserSources</b><br/>DirectorySource, ..."]
@@ -56,12 +58,15 @@ flowchart TB
     live <==>|"subscribe, read, write<br/>on a WebSocket"| db
     db --> recipes
     db --> plots
+    db --> widgets
     db --> host
     db --> contracts
     db --> wgpu
     live -->|"web viewer"| wgpu
     plots -->|"items<br/>Computation<br/>evaluate"| core
     plots --> grafico
+    widgets -->|"code_parts, as_code"| core
+    widgets --> api
     plots --> api
     core --> cache
     core --> ann
@@ -95,6 +100,7 @@ flowchart TB
     class live ghostC
     class db umbrellaC
     class plots plotsC
+    class widgets plotsC
     class grafico plotsC
     class core coreC
     class recipes recipesC
@@ -750,8 +756,7 @@ the workspace closes, because a script asked the workspace to keep it.
 The items that one call gives stay or leave together. `Consumers.jl` counts the consumers of each
 computation: `needs[c]` says whether `c` needs its inputs, `consumers[c]` is the number of
 computations that need the data of `c`, and `held` counts the views and scripts that hold an item.
-`tell!` finds the items that a view no longer shows, and a plot window says which items it shows with
-`shows!`.
+`tell!` finds the items that a view no longer shows, and `shows!` says which items the output of a plot shows.
 
 The setting `cache_memory_limit` says how much data the cache holds at most. It
 matters only when the consumers together need more, such as 100 selected items of 50 MB: the
@@ -948,8 +953,8 @@ sequenceDiagram
   `assign!` adds an `ASSIGNED` computation for `id`, whose data item arguments stand for the latest
   version of their ids (`catalog.followers`), so the item gets a new version when its parent does,
   and when `id` gets another computation, which takes the rows of the one before. A view with a
-  `SelectionOutput` has a `Selection` under the address of the output, such as
-  `"view/<view id>/selection"`, or under the id of the selection that it shares. `select!`, which
+  field `selection` has a `Selection` under the address of that part of its output,
+  `"view/<view id>/output/selection"`, or under the id of the selection that it shares. `select!`, which
   waits for the bookkeeper, and `write!`, which does not, assign this `Selection` and one `SubItem`
   `"<selection id>/<item id>"` for each item with a selected part. The `Selection` is the only copy
   of what is selected: outputs and inputs hold its id and read its members from
@@ -992,7 +997,7 @@ byte size.
 ### Views and the runtime interface
 
 A view (`AbstractView`) is a Julia struct whose fields declare its `ViewInput` inputs, which hold
-the addresses of what they follow, such as a selection, an item or the output of another view, its `SelectionOutput` output, which holds what is selected in it, and
+the addresses of what they follow, such as a selection, an item or the output of another view, its `Selection`, the part of its output that holds what is selected in it, and
 its persisted state fields (such as `sort` or `expanded`). `visualize!(workspace, view; id)` registers the view in
 the workspace, which keeps it across sessions in `databrowser.toml` even while no client is
 connected ([Views](views.md)). `output(workspace, view)` returns what a view shows: each type of view that lists items
@@ -1042,8 +1047,8 @@ are, which the workspace saves with the settings of this client), commands, and 
 each *renderer* draws one view kind (such as `:tree`, `:makie` or `:table`), or a terminal, which
 the client runs itself. The Julia host also gives this web client over HTTP, so a browser shows a workspace
 without the desktop app, and through a private network a phone does too, once the user or an agent pairs it. On a phone, the same windows lie
-on screens that the user swipes through, in a layout of the phone's own. The host gives each plot window a figure, and sends it as the messages of
-WgpuMakie. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
+on screens that the user swipes through, in a layout of the phone's own. While a window shows a view, the host part of the view, in Julia, and the renderer send each other messages: what the user does goes
+to Julia, and what changed comes back, all of it in order. The output of a plot is a figure, which all windows of the view show together, at the size of the window that the user works in. WgpuMakie turns the figure into such messages for each window. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
 editor of Grafico is a figure too, so the client draws it in the same way, beside the plot of a `GraficoView`.
 
 ## Subpackages
@@ -1087,3 +1092,13 @@ later, into the items and the collections below. `DataBrowserAPI.groupby` makes 
 collections. `DataBrowserAPI.project_name(project)` defaults to a
 project type's name and returns `project.name` for `DataBrowserRecipes.Project`, naming its
 databases in `catalog.lmdb` and its sections in `tags.txt` and `databrowser.toml`.
+
+### DataBrowserWidgets
+
+`DataBrowserWidgets` shows how a mod can extend a view of DataBrowser. The code view of `DataBrowserCore` shows code and can change a part of it. This package
+finds the values that are written out in the code, and gives each a view that changes it, such as a slider for a number. It uses only what a mod in the
+folder `mods` of a project can use too: methods of the functions of `DataBrowserCore`, view types of its own, and one JavaScript file that draws them. Without the package,
+the code view works and has no widgets.
+
+Each group of widgets, such as the colors, is a module that the user can switch off. `DataBrowserCore` then takes away the methods that the module added to other
+packages, and brings them back later, for the modules of a package and for the Julia files in `mods` alike.

@@ -33,7 +33,7 @@ Callback failures log a concise stacktrace at error level. Set
 
 A change needs the tests of the package it changes, and of each package that loads that package.
 For example, a change in `lib/DataBrowserCache` needs the tests of DataBrowserCache,
-DataBrowserCore, DataBrowserRecipes and DataBrowserPlots. `scripts/packages_to_test.jl` lists
+DataBrowserCore, DataBrowserPlots, DataBrowserRecipes and DataBrowserWidgets. `scripts/packages_to_test.jl` lists
 them from the changed files:
 
 ```sh

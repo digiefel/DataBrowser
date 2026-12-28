@@ -532,7 +532,7 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 
 - [x] Declare a view as a struct with inputs, outputs and state, and add it to a workspace with
   `visualize!`. An input takes the address of what the view shows, such as the selection of another view
-  (`"view/<view id>/selection"`) or an item (`"item/<item id>"`), or a list of such addresses.
+  (`"view/<view id>/output/selection"`) or an item (`"item/<item id>"`), or a list of such addresses.
 - [x] Give each input, output and state an address and revisions, and read and write them with
   `subscribe`, `read` and `write!`. The workspace keeps the views and their values between
   sessions.

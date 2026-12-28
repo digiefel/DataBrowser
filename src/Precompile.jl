@@ -47,11 +47,11 @@ function _precompile_browser(workspace, ids)::Nothing
     first_ids = first(ids, 2)
     messages = Dict{String,Any}[
         (Dict("op" => "subscribe", "address" => address) for address in
-            ("views", "client/DataBrowserLive/layout", "status", "failed", "inbox", "view/tree/output", "view/tree/selection",
+            ("views", "client/DataBrowserLive/layout", "status", "failed", "inbox", "view/tree/output", "view/tree/output/selection",
              "view/tree/state/expanded", "view/metadata/output", "view/data/output"))...,
         (Dict("op" => "read", "address" => address) for address in
             ("client/DataBrowserLive/layout", "views", "status", "types", "view/tree/state/range", "view/tree/state/expanded",
-             "view/tree/state/failed", "view/tree/selection", "view/metadata/state/range",
+             "view/tree/state/failed", "view/tree/output/selection", "view/metadata/state/range",
              "view/data/state/views", "view/plot/state/plots",
              "view/plot/state/plot"))...,
         Dict("op" => "read", "address" => "timeline", "columns" => ["time", "reads"]),
@@ -60,9 +60,9 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "read", "address" => "inbox", "range" => [0, 24]),
         Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 99]),
         Dict("op" => "write", "address" => "view/tree/state/expanded", "value" => String[]),
-        Dict("op" => "write", "address" => "view/tree/selection", "value" => first_ids),
+        Dict("op" => "write", "address" => "view/tree/output/selection", "value" => first_ids),
         ## A part of the data of an item that the user selects, which the other windows highlight.
-        Dict("op" => "write", "address" => "view/data/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
+        Dict("op" => "write", "address" => "view/data/output/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
         Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 2], "columns" => ["id"]),
         Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 20], "columns" => ["label"]),
         Dict("op" => "write", "address" => "view/tree/state/range", "value" => [0, 40]),
@@ -106,17 +106,21 @@ function _precompile_browser(workspace, ids)::Nothing
     return nothing
 end
 
-# Open a plot window with its plot editor, draw plots of the selected items in it as DataBrowserLive does, zoom
+# Open a window of a plot with its plot editor, draw plots of the selected items in it as DataBrowserLive does, zoom
 # them, and hide and show a layer of each, so that the first plot, zoom and edit of a session come from compiled code.
 function _precompile_plot(workspace)::Nothing
-    windows = DataBrowserPlots.plot_windows(workspace)
-    window = DataBrowserPlots.client_window(windows, "precompile")
-    address = "view/plot/output"
-    ## Wait for a message of the figure at `address`, and confirm it.
-    function receive(address)
-        reply = read(window, address)
-        timedwait(() -> !isempty((reply = read(window, address)).messages), 60) === :ok || error("The precompile workload got no figure at '$address'")
-        DataBrowserCore.write!(window, address, Dict("confirmed" => reply.total, "opened" => reply.opened))
+    address = "view/plot/messages"
+    state, drawn = Ref(""), Dict{Bool,Tuple{Int,Int}}()
+    ## What the client gets: the status, and for the figure and the plot editor, its number and the number of its messages.
+    given(message::DataBrowserPlots.Status) = state[] = message.state
+    given((; editor, figure)::DataBrowserPlots.Draw) = drawn[editor] = (figure, first(get(drawn, editor, (0, 0))) == figure ? last(drawn[editor]) + 1 : 1)
+    sends(window, message) = DataBrowserCore.write!(window, address,
+        Dict("type" => string(nameof(typeof(message))), "fields" => Dict{String,Any}(String(name) => getfield(message, name) for name in fieldnames(typeof(message)))))
+    ## Wait for a message of the figure or of the plot editor, and confirm it.
+    function receive(window, editor)
+        before = get(drawn, editor, (0, 0))
+        timedwait(() -> get(drawn, editor, (0, 0)) != before, 60) === :ok || error("The precompile workload got no message for the figure")
+        sends(window, DataBrowserPlots.Drawn(drawn[editor]...))
     end
     for plot in (
         @plot(mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = binned(:filename)), begin
@@ -128,36 +132,37 @@ function _precompile_plot(workspace)::Nothing
             visual(Scatter)
         end),
     )
-        visualize!(workspace, GraficoView(plot; items="view/tree/selection"); id="plot", replace=true)
-        watch = DataBrowserCore.subscribe(_ -> nothing, window, address; width=600, height=400)
-        state() = read(window, address).state
-        timedwait(() -> state() != "loading", 120)
-        state() == "drawn" || error("The plot window of the precompile workload is '$(state())'")
-        receive(address)
-        controls = DataBrowserCore.subscribe(_ -> nothing, window, "$address/editor"; width=300, height=400)
-        receive("$address/editor")
+        visualize!(workspace, GraficoView(plot; items="view/tree/output/selection"); id="plot", replace=true)
+        state[] = "loading"
+        empty!(drawn)
+        DataBrowserCore.write!(workspace, "view/plot/state/size", [600, 400])
+        window = DataBrowserCore.subscribe(given, workspace, address)
+        sends(window, DataBrowserPlots.Open())
+        timedwait(() -> state[] != "loading", 120)
+        state[] == "drawn" || error("The window of the precompile workload is '$(state[])'")
+        sends(window, DataBrowserPlots.Drawn(drawn[false]...))
+        sends(window, DataBrowserPlots.ShowEditor(true))
+        sends(window, DataBrowserPlots.ResizeEditor(300, 400))
+        receive(window, true)
         ## The user moves the pointer over the figure and turns the wheel: see `web/page.js` of WgpuMakie.
         for event in ([2, 0, 300, 200], [9, 0, 0, 1])
-            DataBrowserCore.write!(window, address, Dict("opened" => read(window, address).opened, "input" => reinterpret(UInt8, Float64.(event))))
-            receive(address)
+            sends(window, DataBrowserPlots.Input(first(drawn[false]), collect(reinterpret(UInt8, Float64.(event)))))
         end
-        figure = windows.windows["precompile"].figure.screen.figure
+        receive(window, false)
+        figure = window.host.plot.figure
         for visible in (false, true)
             @lock WgpuMakie.FIGURE_LOCK editor(figure)(Dict{String,Any}("cmd" => "set_layer_visible", "layer_id" => 1, "visible" => visible))
-            receive(address)
-            receive("$address/editor")
+            receive(window, false)
         end
-        close(controls)
-        close(watch)
+        close(window)
     end
-    close(windows)
     return nothing
 end
 
-# Show the code of the plot of the selected items, and the value of a variable in it. The function runs in JuliaInterpreter, whose
-# compiled code Julia throws away when it loads Makie, so the workload of DataBrowserCore can't compile it for a session with plots.
+# Show the code of the plot of the selected items, and the value of a variable in it, so that the first click on a variable
+# of a plot does not wait for the compiler.
 function _precompile_code(workspace)::Nothing
-    visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot", replace=true)
+    visualize!(workspace, MakieView(; items="view/tree/output/selection"); id="plot", replace=true)
     views = Dict{String,DataBrowserCore.AbstractDataView}("2/axis" => SmartView())
     visualize!(workspace, CodeView(; code="view/plot/code", views); id="code", replace=true)
     read(workspace, "view/code/output")

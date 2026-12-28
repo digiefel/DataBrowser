@@ -17,8 +17,9 @@
 #     client/<client name>/<setting>  what the client wrote last              write!
 #     status                          how far the workspace has got           a read, a process, a batch
 #     view/<view id>/output           what the view shows                     its items, tags, its states
-#     view/<view id>/selection        what is selected in the view            select!, write!
+#     view/<view id>/output/selection what is selected in the view            select!, write!
 #     view/<view id>/code             the code that makes the output          the plot chosen, an edit
+#     view/<view id>/run              when the output is computed             Run, Start, Stop, a change after the last run
 #     view/<view id>/state/range      what the view wrote last                write!
 # ```
 #
@@ -38,9 +39,9 @@
 # in it has its own code in its method of `output`:
 #
 # ```text
-#     the user selects items         one view computes             another view shows
-#     in a view                      a value from them             that value
-#     view/<view id>/selection ────▶ view/<view id>/output ──────▶ view/<view id>/output
+#     the user selects items                one view computes             another view shows
+#     in a view                             a value from them             that value
+#     view/<view id>/output/selection ────▶ view/<view id>/output ──────▶ view/<view id>/output
 # ```
 #
 # The workspace saves the views and the values written to them in the file
@@ -106,7 +107,7 @@ write!(workspace, "view/<view id>/state/sort", "pulse DESC, label")
 """
 Base.@kwdef struct MetadataTable <: AbstractView
     items::Union{Nothing,ViewInput} = nothing
-    selection::SelectionOutput{AbstractDataItem} = SelectionOutput{AbstractDataItem}()
+    selection::Selection{AbstractDataItem} = Selection{AbstractDataItem}()
     range::UnitRange{Int} = 1:100
     columns::Vector{String} = String[]
     filter::String = ""
@@ -185,7 +186,7 @@ DataBrowserAPI.label(view::ClientView) = view.type
 
 # The role of a field of the type `T` in its view: `:input`, `:output` or `:state`.
 role(::Type{<:Union{Nothing,ViewInput}}) = :input
-role(::Type{<:SelectionOutput}) = :output
+role(::Type{<:Selection}) = :output
 role(::Type) = :state
 
 """
@@ -235,7 +236,9 @@ Internal. An address of a value of the view with the id `view`. `string` writes 
 | `:label` | none | `view/<view id>/label` | its label |
 | `:output` | none | `view/<view id>/output` | what `output(workspace, view)` gives |
 | `:code` | none | `view/<view id>/code` | the code of the project that makes the output (see [`Code.jl`](Code.md)) |
-| `:output` | a field | `view/<view id>/selection` | what is selected in the view |
+| `:run` | none | `view/<view id>/run` | when that code runs, and whether the output is up to date (see [`Runs.jl`](Runs.md)) |
+| `:messages` | none | `view/<view id>/messages` | the messages between the host part and the client part of the view (see [`Messages.jl`](Messages.md)) |
+| `:output` | a field | `view/<view id>/output/selection` | what is selected in the view |
 | `:input` | a field | `view/<view id>/input/<field>` | an input, such as `items` |
 | `:state` | a field | `view/<view id>/state/<field>` | a state, such as `sort` |
 """
@@ -248,8 +251,8 @@ ViewAddress(view::AbstractString, part::Symbol) = ViewAddress(String(view), part
 ViewAddress(view::AbstractString, field::ViewField) = ViewAddress(String(view), field.role, field.name)
 Base.string(a::ViewAddress) =
     a.part === :view ? "view/$(a.view)" :
-    a.part in (:label, :code) ? "view/$(a.view)/$(a.part)" :
-    a.part === :output ? (a.name === Symbol("") ? "view/$(a.view)/output" : "view/$(a.view)/$(a.name)") :
+    a.part in (:label, :code, :run, :messages) ? "view/$(a.view)/$(a.part)" :
+    a.part === :output && a.name === Symbol("") ? "view/$(a.view)/output" :
     "view/$(a.view)/$(a.part)/$(a.name)"
 Base.print(io::IO, a::ViewAddress) = print(io, string(a))
 
@@ -271,9 +274,11 @@ function view_address(address::AbstractString)::Union{Nothing,ViewAddress}
         words[3] == "label" && return ViewAddress(x, :label)
         words[3] == "output" && return ViewAddress(x, :output)
         words[3] == "code" && return ViewAddress(x, :code)
-        return ViewAddress(x, :output, Symbol(words[3]))
+        words[3] == "run" && return ViewAddress(x, :run)
+        words[3] == "messages" && return ViewAddress(x, :messages)
+        return nothing
     end
-    return words[3] in ("input", "state") ? ViewAddress(x, Symbol(words[3]), Symbol(words[4])) : nothing
+    return words[3] in ("input", "state") || words[3] == "output" && words[4] == "selection" ? ViewAddress(x, Symbol(words[3]), Symbol(words[4])) : nothing
 end
 
 """
@@ -308,7 +313,7 @@ function setting_address(address::AbstractString)::Union{Nothing,String}
 end
 
 # The view and the name of the field at `address`, such as "view/<view id>/input/items" or
-# "view/<view id>/selection". A state can hold `nothing`, such as the state `plot` of a `GraficoView` whose plot
+# "view/<view id>/output/selection". A state can hold `nothing`, such as the state `plot` of a `GraficoView` whose plot
 # is in a file, until something writes it. The caller holds the lock of the views.
 function located(views::Views, address::AbstractString)
     found = view_address(address)
@@ -377,7 +382,9 @@ function split_address(address::AbstractString)::Tuple{String,Vector{String}}
     length(words) >= 2 && words[1] == "item" && !isempty(words[2]) &&
         return ("item/" * escape_word(unescape_word(words[2])), String[unescape_word(word) for word in words[3:end]])
     (length(words) >= 3 && words[1] == "view" && words[3] != "label") || return (found, String[])
-    n = words[3] in ("input", "state") ? 4 : 3
+    ## What is selected in a view is a part of its output with a revision of its own.
+    ## TODO: an output with a piece of that name, such as a data view of an item with the id "selection", hides the piece.
+    n = words[3] in ("input", "state") || length(words) > 3 && words[3] == "output" && words[4] == "selection" ? 4 : 3
     length(words) >= n || return (found, String[])
     return (join(words[1:n], '/'), String[unescape_word(word) for word in words[n+1:end]])
 end
@@ -463,7 +470,7 @@ shows the addresses of its values, which [`read`](@ref read(::Workspace, ::Abstr
 julia> views(workspace)["plot"]
 MakieView "plot" · I–V
   output  view/plot/output
-  input   view/plot/input/items  view/tree/selection
+  input   view/plot/input/items  view/tree/output/selection
   state   view/plot/state/plot   "iv"
 ```
 """
@@ -492,6 +499,7 @@ function Base.show(io::IO, ::MIME"text/plain", handle::ViewHandle)
     print(io, type_name(view), " ", repr(x), " · ", view_label(from, x))
     rows = [(field.role, field_address(x, field), field.role === :output ? "" : field.role === :input && field.value === nothing ? "every item" : described(io, field.value)) for field in view_fields(view)]
     pushfirst!(rows, (:output, string(ViewAddress(x, :output)), ""))
+    Run in message_types(view) && insert!(rows, 2, (:run, string(ViewAddress(x, :run)), join(@lock(views.lock, run_status(views, x)), ", ")))
     width = maximum(row -> textwidth(row[2]), rows)
     for (role, address, value) in rows
         print(io, "\n  ", rpad(role, 8), isempty(value) ? address : rpad(address, width + 2) * value)
@@ -561,7 +569,16 @@ function visualize!(workspace::Workspace, view::AbstractView; id::AbstractString
     label::Union{Nothing,AbstractString}=nothing, replace::Bool=false)::ViewHandle
     views = workspace.views
     ## Each selection that `view` starts with, by its id.
-    starts = Pair{String,Vector{String}}[]
+    for field in view_fields(view)
+        field.value isa Selection && field.name !== :selection &&
+            throw(ArgumentError("The field '$(field.name)' of a $(type_name(view)) holds what is selected in the view: its name must be 'selection'"))
+    end
+    ## What is selected at first goes to the workspace, and the view keeps only the id of a selection that it shares.
+    starts = String[]
+    view = with_fields(view, [field.value isa Selection ? begin
+        isempty(field.value.id) && append!(starts, field.value.members)
+        field.type(field.value.id, String[])
+    end : field.value for field in view_fields(view)])
     (isempty(id) || occursin('/', id)) && error("The id of a view cannot be empty or hold a '/': '$id'")
     id = String(id)
     @lock views.lock begin
@@ -576,14 +593,18 @@ function visualize!(workspace::Workspace, view::AbstractView; id::AbstractString
         end
         haskey(views.views, id) || push!(views.order, id)
         before = get(views.views, id, nothing)
-        for field in view_fields(view)
-            output = field.value
-            output isa SelectionOutput && !isempty(output.members) || continue
-            earlier = before === nothing ? nothing : view_field(before, field.name)
-            earlier !== nothing && earlier.value isa SelectionOutput && earlier.value.start == output.start ||
-                push!(starts, field_address(id, field) => output.members)
+        if !isempty(starts)
+            ## `foldr` goes through every id, and `hash` of a long vector through some of them.
+            start = string(foldr(hash, starts; init=UInt(0)); base=16)
+            before !== nothing && get(views.starts, id, "") == start && empty!(starts)
+            views.starts[id] = start
         end
+        ## A view that now shares a selection no longer has ids of its own.
+        any(field -> field.value isa Selection && !isempty(field.value.id), view_fields(view)) && delete!(views.starts, id)
         views.views[id] = view
+        ## A view of another type has a result and a mode of its own.
+        before === nothing || typeof(before) == typeof(view) || (end_runs!(views, id); delete!(views.values, string(ViewAddress(id, :run))))
+        before isa CodeView && view isa CodeView && repr(before.code) != repr(view.code) && leave_code!(views, id)
         filter!(kept -> kept.first != id, views.lost)
         label === nothing || isempty(label) || get!(views.values, string(ViewAddress(id, :label)), String(label))
         ## Each state starts with the value of its field. A state that has a value of its type
@@ -600,13 +621,13 @@ function visualize!(workspace::Workspace, view::AbstractView; id::AbstractString
             raise!(views, address)
         end
         raise!(views, string(ViewAddress(id, :view)))
-        raise!(views, string(ViewAddress(id, :output)))
+        raise_output!(workspace, id)
         raise!(views, "views")
         views.unsaved = true
     end
     stated!(workspace, id, view)
     onbookkeeper(workspace) do
-        foreach(start -> assign_selection!(workspace, start.first, copy(start.second)), starts)
+        isempty(starts) || assign_selection!(workspace, string(ViewAddress(id, :output, :selection)), starts)
         release_selections!(workspace)
     end
     notify(views.event)
@@ -639,10 +660,13 @@ function visualize!(workspace::Workspace, stored::AbstractDict; id::AbstractStri
     found === nothing && error("The workspace has no view type $(repr(get(get(stored, "view", Dict()), "type", nothing)))")
     view, values = found
     added = visualize!(workspace, view; id, replace)
+    start = pop!(values, (:start, Symbol("")), nothing)
+    start === nothing || @lock workspace.views.lock workspace.views.starts[added.id] = start
     kept = Set((:output, found.name) for found in selections(added.id, view) if haskey((@atomic workspace.catalog.assigned), found.id))
     for ((part, name), value) in values
-        (part, name) in kept || write!(workspace, string(ViewAddress(added.id, part, name)), value)
+        part === :run || (part, name) in kept || write!(workspace, string(ViewAddress(added.id, part, name)), value)
     end
+    haskey(values, (:run, Symbol(""))) && write_mode!(workspace, added.id, values[(:run, Symbol(""))])
     return added
 end
 
@@ -675,9 +699,13 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         removed = stored(workspace, id)
         delete!(views.views, id)
         delete!(views.code_files, id)
+        delete!(views.made, id)
         delete!(views.thrown, id)
         filter!(!=(id), views.order)
         delete!(views.values, string(ViewAddress(id, :label)))
+        delete!(views.starts, id)
+        delete!(views.values, string(ViewAddress(id, :run)))
+        end_runs!(views, id)
         ## The revisions stay, so that a view added later under the same id counts on from them.
         foreach(field -> delete!(views.values, field_address(id, field)), view_fields(view))
         raise!(views, "views")
@@ -783,8 +811,12 @@ end
 # The value at `address`, which an input follows.
 function value_at(workspace::Workspace, address::AbstractString)
     base, rest = split_address(address)
-    return foldl(field, rest; init=followed_base(workspace, base))
+    return resolved(workspace, foldl((value, name) -> field(opened(workspace, value), name), rest; init=followed_base(workspace, base)))
 end
+# The value whose parts an address names after `value`, and what an input takes for `value`, where its address ends: both are `value` itself,
+# except for a view in the code (see [`Parts.jl`](Parts.md)).
+opened(::Workspace, value) = value
+resolved(::Workspace, value) = value
 # The value at `base`, which an input follows: the item, the text of a file, or a value of a view, such as its output.
 followed_base(workspace::Workspace, base::AbstractString) =
     is_item_address(base) ? workspace[item_id(base)] :
@@ -817,7 +849,7 @@ function revision(workspace::Workspace, address::AbstractString)::Int
     is_item_address(base) && !haskey(workspace, item_id(base)) && error("The workspace has no item with the id '$(item_id(base))'")
     @lock views.lock begin
         is_item_address(base) || base in FIXED_ADDRESSES || client_setting(base) !== nothing ||
-            file_address(base) !== nothing || folder_address(base) !== nothing || viewed(views, base, :label) !== nothing || viewed(views, base, :output) !== nothing || viewed(views, base, :code) !== nothing || viewed(views, base, :view) !== nothing || located(views, base)
+            file_address(base) !== nothing || folder_address(base) !== nothing || viewed(views, base, :label) !== nothing || viewed(views, base, :output) !== nothing || viewed(views, base, :code) !== nothing || viewed(views, base, :run) !== nothing || viewed(views, base, :view) !== nothing || located(views, base)
         return get(views.revisions, base, 0)
     end
 end
@@ -844,6 +876,8 @@ end
 close(subscription)
 ```
 
+At the address `view/<view id>/messages`, `f` gets each message that the view sends to its window, in order (see [`send`](@ref)), and `write!` on the result sends the view a message from that window.
+
 A client that draws a view follows its output and its states, each at its own address. A zoom of a plot
 changes the state `limits` alone, because it is one of the [`client_states`](@ref DataBrowserAPI.client_states) of the view:
 
@@ -859,8 +893,10 @@ an item when needed, and compares it with the piece before. A piece that holds t
 counts as changed when the item, or the data view that shows it, changed, and any other piece when it
 is no longer `isequal` to the piece before.
 """
-function subscribe(f, workspace::Workspace, address::AbstractString)::Subscription
+function subscribe(f, workspace::Workspace, address::AbstractString)::Union{Subscription,ViewWindow}
     views, address = workspace.views, one_form(address)
+    shown = @lock views.lock viewed(views, address, :messages)
+    shown === nothing || return ViewWindow(f, workspace, shown, nothing, false)
     ## An address without a value throws here.
     revision(workspace, address)
     base, rest = split_address(address)
@@ -907,7 +943,7 @@ function request end
 mutable struct Told
     const followed::Dict{ViewInput,@NamedTuple{from::Vector{Any}, ids::Set{String}}}
     ## What the code of each view was found from, by the id of the view: see `raise_code!`.
-    const codes::Dict{String,Tuple{Int,UInt,Int}}
+    const codes::Dict{String,Tuple{Int,UInt,Int,UInt}}
     tagged::Any
 end
 Told() = Told(Dict{ViewInput,@NamedTuple{from::Vector{Any}, ids::Set{String}}}(), Dict{String,Tuple{Int,UInt,Int}}(), nothing)
@@ -1058,13 +1094,11 @@ function raise_revisions!(views::Views, workspace::Workspace, inputs, moved::Set
         input in moved && raise!(views, address)
     end
     ## The output of a view follows its inputs, or every item when the view has none.
-    ## TODO: the output is computed again after an edit of the method `output` of the view, but
-    ## its address gets no new revision, so a window shows it only at its next read.
     raised = Set{String}()
     for (x, view) in views.views
         given = [field.value for field in view_fields(view) if field.value isa ViewInput]
-        (isempty(given) ? !isempty(changed) && follows_workspace(view) : any(in(moved), given)) &&
-            (raise!(views, string(ViewAddress(x, :output))); push!(raised, string(ViewAddress(x, :output))))
+        (isempty(given) ? !isempty(changed) && follows_workspace(view) : any(in(moved), given)) || continue
+        raise_output!(workspace, x; needs_run=isempty(given)) && push!(raised, string(ViewAddress(x, :output)))
     end
     ## An item that a function subscribes to, or that an input follows a piece of, follows its changes.
     values_followed = Set{String}(first(split_address(address)) for address in (followed_value(views, input) for (_, input, _) in inputs.declared) if address !== nothing)
@@ -1267,10 +1301,10 @@ end
 # `parentindices`: for each dimension, the positions as sorted ranges.
 #
 # ```text
-#     write!(workspace, "view/<view id>/selection", Dict("<item id>" => [[3, 4, 5], ":"]))
+#     write!(workspace, "view/<view id>/output/selection", Dict("<item id>" => [[3, 4, 5], ":"]))
 #
 #     read(workspace, "item/<item id>/subitems").subitems
-#         [(id = "view/<view id>/selection/<item id>", indices = [[3:1:5], [1:1:2]])]
+#         [(id = "view/<view id>/output/selection/<item id>", indices = [[3:1:5], [1:1:2]])]
 # ```
 #
 # A worker finds these positions once, when it describes the value of the subitem, and the catalog
@@ -1453,9 +1487,9 @@ or by a script, as `workspace["peak"] = view(item, 3:5, :)`. A subitem whose dat
 of `parentindices` is left out. A read of the subitems loads no data:
 
 ```julia
-write!(workspace, "view/<view id>/selection", Dict("<item id>" => [[3, 4, 5], ":"]))
+write!(workspace, "view/<view id>/output/selection", Dict("<item id>" => [[3, 4, 5], ":"]))
 read(workspace, "item/<item id>/subitems").subitems
-# [(id = "view/<view id>/selection/<item id>", indices = [[3:1:5], [1:1:8]])]
+# [(id = "view/<view id>/output/selection/<item id>", indices = [[3:1:5], [1:1:8]])]
 ```
 
 **An item that failed.** When the computation of the latest version of the item failed, as its
@@ -1558,7 +1592,7 @@ end
 # `read_address(workspace, Val(:status); columns, asked...)` gives the reply to a read of
 # `status`, without `revision` and `working`.
 const FIXED_ADDRESSES = ("views", "viewtypes", "commands", "config", "status", "types", "errors", "timeline", "inbox", "failed",
-    "tags", "grouptypes", "metadata")
+    "tags", "grouptypes", "metadata", "modules", "mods")
 
 function read_address(workspace::Workspace, ::Val{:views}; range=nothing, columns=nothing, _...)
     views = workspace.views
@@ -1569,14 +1603,15 @@ function read_address(workspace::Workspace, ::Val{:views}; range=nothing, column
     addresses(x, view, asked) = Dict{String,String}(String(field.name) => field_address(x, field)
         for field in view_fields(view) if field.role === asked && field.value !== nothing)
     labels = String[view_label(found, x) for ((x, _), found) in zip(declared, from)]
-    table = (id=String[x for (x, _) in declared], label=labels, kind=String[String(kind(view)) for (_, view) in declared],
+    table = (id=String[x for (x, _) in declared], label=labels, kind=String[kind_name(view) for (_, view) in declared],
         inputs=[addresses(x, view, :input) for (x, view) in declared],
         outputs=[addresses(x, view, :output) for (x, view) in declared],
         state=[addresses(x, view, :state) for (x, view) in declared],
         follows=[Dict{String,String}(String(field.name) => found for (field, found) in ((field, followed(workspace, field.value)) for field in view_fields(view))
             if found !== nothing) for (_, view) in declared],
         selects=[Dict{String,Any}(String(found.name) => Dict("id" => found.id, "of" => found.type === SubItem ? "parts" : "items")
-            for found in selections(x, view)) for (x, view) in declared])
+            for found in selections(x, view)) for (x, view) in declared],
+        messages=[String[string(nameof(T)) for T in message_types(view)] for (_, view) in declared])
     return (; kind=:views, table=TablePart(table, columns === nothing ? collect(Symbol, keys(table)) : Symbol.(columns)), total)
 end
 
@@ -1724,6 +1759,7 @@ function read_whole(workspace::Workspace, base::AbstractString, at::ViewAddress;
     if x !== nothing
         state = (; (found for found in pairs((; columns)) if found.second !== nothing)..., asked...)
         at.part === :code && return nothing
+        at.part === :run && (code_runs!(workspace, x); return (; kind=:run, @lock(views.lock, run_status(views, x))...), false)
         at.part === :output && return (; kind=:output, output=compute_output(workspace, x, state)), false
         return read_view(workspace, x, Val(at.part); asked...), false
     end
@@ -1772,6 +1808,7 @@ function base_value(workspace::Workspace, base::AbstractString)
     if at.name === Symbol("")
         x = @lock views.lock viewed(views, base, at.part)
         x !== nothing && at.part === :code && return view_code(workspace, x), false
+        x !== nothing && at.part === :run && (code_runs!(workspace, x); return @lock(views.lock, run_status(views, x)), false)
         x !== nothing && at.part === :output || error("The value at the address '$base' has no parts")
         return compute_output(workspace, x, (;)), false
     end
@@ -1820,7 +1857,7 @@ DataBrowserAPI.output(view::ViewHandle; state...) = compute_output(view.workspac
 # the same revision of the address takes the result that the workspace keeps, and calls nothing.
 #
 # The workspace keeps the last `KEPT_OUTPUTS` outputs of each view, and forgets the older ones and
-# those of the views that left.
+# those of the views that left. If [`shares_output`](@ref) is `false` for a view, as for a plot, each read calls `output` instead.
 const KEPT_OUTPUTS = 8
 
 """
@@ -1864,12 +1901,26 @@ function view_output(x::OutputRead)
     Base.invokelatest(applicable, output, x.workspace, view) ||
         error("A view of the type $(typeof(view)) has no output: `output(workspace, view)` has no method for it")
     try
-        return with(() -> Base.invokelatest(output, x.workspace, view), READ_VIEW => x.output.view_id)
+        run() = with(() -> Base.invokelatest(output, x.workspace, view), READ_VIEW => x.output.view_id)
+        found = view isa CodeView ? run() : recorded(run, x.workspace, x.output.view_id)
+        ## The address of such a field would be that of the selection.
+        hasproperty(found, :selection) && view_field(view, :selection) !== nothing &&
+            error("The output of a $(type_name(view)) has a field 'selection', but the view has a selection of its own")
+        return found
     catch error
         @lock views.lock views.thrown[x.output.view_id] = x.output.form => error
         rethrow()
     end
 end
+
+"""
+    shares_output(view::AbstractView) -> Bool
+
+Whether the workspace keeps the output of `view` and gives each reader a copy of it. The default is `true`. It is `false` for a view whose output Julia can't copy, as the figure of a plot: each call
+of `output(view)` then runs the code of the view, with the present values of its [`client_states`](@ref DataBrowserAPI.client_states) too, and the host part of the view keeps the
+output that its windows show (see [`Messages.jl`](Messages.md)).
+"""
+shares_output(::AbstractView)::Bool = true
 
 # The code that an output runs: the type of the view and the methods of `output` that it can call.
 code_roots(::AbstractProject, ::Type{<:Tuple{typeof(view_output),OutputOf{V}}}, f) where {V} =
@@ -1900,34 +1951,48 @@ function keep_output!(workspace::Workspace, x::String, c::ComputationKey)::Nothi
 end
 forget_output!(workspace::Workspace, c::ComputationKey)::Nothing = (release!(workspace, c); delete_computation!(workspace, c))
 
+# Refuse a read of `view` that gives a value to a state which the view does not have.
+function check_states(view::AbstractView, names)::Nothing
+    states = [field.name for field in view_fields(view) if field.role === :state]
+    for name in names
+        name in states || throw(ArgumentError("A $(nameof(typeof(view))) has no state '$name': its states are $(join(states, ", "))"))
+    end
+    return nothing
+end
+
 # The output of the view `x` of `workspace`, with the values `given` in place of those of its states. The
 # method `output` of the view gets a copy with these values. A method defined after this task started can be called too.
 function compute_output(workspace::Workspace, x::AbstractString, given::NamedTuple)
     views = workspace.views
-    view = @lock views.lock begin
-        declared = get(() -> error("The workspace has no view '$x'"), views.views, x)
-        states = [field.name for field in view_fields(declared) if field.role === :state]
-        for name in keys(given)
-            name in states || throw(ArgumentError("The view '$x' has no state '$name': its states are $(join(states, ", "))"))
-        end
-        with_states(declared) do field
-            ## The output uses no client state, so every value of it shares one computation.
-            !haskey(given, field.name) && is_client_state(declared, field.name) && return copy_state(field.value)
-            ## A copy, as a later write can change the same vector.
-            haskey(given, field.name) || return copy_state(views.values[field_address(x, field)])
-            try
-                taken_state(field.type, given[field.name])
-            catch error
-                throw(ArgumentError("The state '$(field.name)' of the view '$x' takes a value of the type $(field.type), not $(repr(given[field.name])): $(sprint(showerror, error))"))
-            end
+    taken(view) = with_states(view) do field
+        haskey(given, field.name) || return copy_state(shares_output(view) || !is_client_state(view, field.name) ? field.value : @lock views.lock views.values[field_address(x, field)])
+        try
+            taken_state(field.type, given[field.name])
+        catch error
+            throw(ArgumentError("The state '$(field.name)' of the view '$x' takes a value of the type $(field.type), not $(repr(given[field.name])): $(sprint(showerror, error))"))
         end
     end
-    return compute(workspace, x, view)
+    view, runs = @lock views.lock begin
+        haskey(views.views, x) || error("The workspace has no view '$x'")
+        view = view_for_output(views, x)
+        check_states(view, keys(given))
+        view, single_runs(views, x)
+    end
+    return runs === nothing ? compute(workspace, x, taken(view)) : last_output(taken, workspace, x, runs)
+end
+
+# The view `x` with its present states. The output uses no client state, so each of these has its declared value, and every value of it shares one computation.
+# The states are copies, as a later write can change the same vector. The caller holds the lock of the views.
+function view_for_output(views::Views, x::AbstractString)::AbstractView
+    declared = views.views[x]
+    return with_states(field -> copy_state(is_client_state(declared, field.name) ? field.value : views.values[field_address(x, field)]), declared)
 end
 
 # The output of `view`, whose states have their values, as a computation for the view `x` of `workspace`.
 function compute(workspace::Workspace, x::AbstractString, view::AbstractView)
     check_code!(workspace)
+    remember_code!(workspace, x, view)
+    shares_output(view) || return view_output(OutputRead(workspace, OutputOf(x, view)))
     views, catalog, value = workspace.views, workspace.catalog, Computation(view_output, OutputOf(x, view))
     while true
         c = onbookkeeper(workspace) do
@@ -1970,28 +2035,28 @@ type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? Strin
 # address of the output, or for a view that shares a selection, the id of that selection:
 #
 # ```text
-#     a click in a view ────▶ write! ─┐                                      ┌─▶ the output of each view that shares it
-#                                     ├─▶ Selection                          │
-#     select!(view, ids) ─────────────┤   "view/<view id>/selection" ────────┤
-#                                     │                                      │
-#     workspace[id] = Selection(ids) ─┘                                      └─▶ each input that follows it
+#     the user selects ─────▶ write! ─┐                                             ┌─▶ the output of each view that shares it
+#                                     ├─▶ Selection                                 │
+#     select!(view, ids) ─────────────┤   "view/<view id>/output/selection" ────────┤
+#                                     │                                             │
+#     workspace[id] = Selection(ids) ─┘                                             └─▶ each input that follows it
 # ```
 #
 # A client writes the selection in one of two forms:
 #
-# - for a `SelectionOutput{AbstractDataItem}`, as of a tree or a table, the ids of the items:
+# - for a `Selection{AbstractDataItem}`, as of a tree or a table, the ids of the items:
 #   `["<item id>", "<item id>"]`;
-# - for a `SelectionOutput{SubItem}`, as of a table view, the indices of the part of the data of each
+# - for a `Selection{SubItem}`, as of a table view, the indices of the part of the data of each
 #   item, one for each dimension, by the id of the item: `{"<item id>": [[3, 4, 5], ":"]}`. Each index is
 #   a list of positions, `":"` for all of them, or a value with the name of its type under `type`,
 #   such as `{"type": "Grafico.Within", "x": "V", "from": 0.2, "to": 0.5}`, built as `rebuilt`
 #   builds it. The members of the selection are then one `SubItem` for each item:
 #
 # ```text
-#     write!(workspace, "view/<view id>/selection", Dict("<item id>" => [[3, 4, 5], ":"]))
+#     write!(workspace, "view/<view id>/output/selection", Dict("<item id>" => [[3, 4, 5], ":"]))
 #
-#     item "view/<view id>/selection"              Selection, members: ["view/<view id>/selection/<item id>"]
-#     item "view/<view id>/selection/<item id>"    SubItem of the item at ([3, 4, 5], :), which follows the item
+#     item "view/<view id>/output/selection"              Selection, members: ["view/<view id>/output/selection/<item id>"]
+#     item "view/<view id>/output/selection/<item id>"    SubItem of the item at ([3, 4, 5], :), which follows the item
 # ```
 #
 # The bookkeeper assigns these items, and a read of the output makes the written form from them
@@ -2003,8 +2068,8 @@ type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? Strin
 # its selection, and `type`, what it selects.
 selections(x::AbstractString, view::AbstractView) =
     [(; field.name, id=isempty(field.value.id) ? field_address(x, field) : field.value.id, type=selected_type(field.value))
-     for field in view_fields(view) if field.value isa SelectionOutput]
-selected_type(::SelectionOutput{T}) where {T} = T
+     for field in view_fields(view) if field.value isa Selection]
+selected_type(::Selection{T}) where {T} = T
 
 # The selection of the output at `address`, as `selections` gives it, or `nothing` when the output
 # holds none. The caller holds the lock of the views, here and in the next two functions.
@@ -2092,7 +2157,7 @@ function linked(workspace::Workspace, view::AbstractView, x::Union{Nothing,Abstr
     x === nothing && return view
     parts = @lock views.lock any(found.id == x && found.type === SubItem for (id, other) in views.views for found in selections(id, other))
     return with_fields(view, [field.value isa ViewInput && isempty(field.value.addresses) ? ViewInput(view_address(x) === nothing ? item_address(x) : x) :
-        field.value isa SelectionOutput{AbstractDataItem} && !parts ? SelectionOutput{AbstractDataItem}(x, String[], "") : field.value
+        field.value isa Selection{AbstractDataItem} && !parts ? Selection(x, String[]) : field.value
         for field in view_fields(view)])
 end
 
@@ -2232,7 +2297,7 @@ it, as its own selection:
 
 ```julia
 view = views(workspace)["<view id>"]
-visualize!(workspace, <view type>(; items="view/<view id>/selection"); id="<id of another view>")    # shows what is selected in `view`
+visualize!(workspace, <view type>(; items="view/<view id>/output/selection"); id="<id of another view>")    # shows what is selected in `view`
 visualize!(workspace, <view type>(; selection=selection(view)); id="<id of another view>")           # selects together with `view`
 ```
 
@@ -2240,7 +2305,7 @@ It throws when nothing can be selected in the view, as in a plot.
 """
 function selection(view::ViewHandle)::Selection
     x = selection_of(view).id
-    return Selection(x, copy(selected(view.workspace, x)))
+    return Selection{selection_of(view).type}(x, copy(selected(view.workspace, x)))
 end
 
 """
@@ -2275,7 +2340,6 @@ function select!(view::ViewHandle, parts::AbstractVector{<:SubItem})::Nothing
 end
 
 # The selection of `view`, as `selections` gives it.
-# TODO: name the output, for a view with two selections.
 function selection_of(view::ViewHandle)
     views = view.workspace.views
     found = @lock views.lock begin
@@ -2295,12 +2359,12 @@ afterwards, and the value reaches the file `databrowser.toml` within about a sec
 `value` made into the type of its field, as `StructUtils.make` makes it, with a pair as a list of
 its two values: `["label", false]` for `:label => false`.
 
-The selection of a view, a [`SelectionOutput`](@ref), takes the ids of the selected items, or for parts of their data, a list
+The selection of a view, a [`Selection`](@ref), takes the ids of the selected items, or for parts of their data, a list
 of indices for the id of each item:
 
 ```julia
-write!(workspace, "view/<view id>/selection", ["<item id>", "<item id>"])
-write!(workspace, "view/<view id>/selection", Dict("<item id>" => [[3, 4, 5], ":"]))    # rows 3 to 5 of a table
+write!(workspace, "view/<view id>/output/selection", ["<item id>", "<item id>"])
+write!(workspace, "view/<view id>/output/selection", Dict("<item id>" => [[3, 4, 5], ":"]))    # rows 3 to 5 of a table
 ```
 
 An index is a list of positions, `":"` for all of them, or a value with the name of its type under
@@ -2311,7 +2375,7 @@ the latest version of its item. The workspace makes the change of the selection 
 A write to an input chooses what the view shows, by its address (see [`ViewInput`](@ref)):
 
 ```julia
-write!(workspace, "view/<view id>/input/items", "view/<another view id>/selection")    # what the user selects there
+write!(workspace, "view/<view id>/input/items", "view/<another view id>/output/selection")    # what the user selects there
 write!(workspace, "view/<view id>/input/items", ["item/<item id>", "item/<item id>"])   # always these two items
 ```
 
@@ -2339,19 +2403,29 @@ For example, DataBrowserLive keeps its layout, which windows it shows and where,
 write!(workspace, "client/DataBrowserLive/layout", (; id="w-<view id>", view="<view id>"))
 ```
 
-    write!(workspace, "file/<path>", text)
-    write!(workspace, "file/<path>", (; first, last, old, new, trial=false))
+    write!(workspace, "view/<view id>/messages", Dict("type" => type, "fields" => fields))
 
-Replace the text of a file of the project, or only its characters from `first` to `last`, which are `old` now, with `new`. With `trial=true`, the
+Send the view `<id>` a message, as [`send`](@ref) does: with the type `"Run"` and an empty dictionary, it is `Run()`.
+
+    write!(workspace, "file/<path>", text)
+    write!(workspace, "file/<path>", (; version, first, last, new, trial=false))
+
+Replace the text of a file of the project, or only its characters from `first` to `last`, with `new`. `version`
+is the version of the file in which these characters were counted, as a read of the file gives it, and the write fails if the file has changed since. With `trial=true`, the
 functions of the project run with the new value of a constant for now, and the file stays as it is (see [`Constants.jl`](Constants.md)). The output of a
-[`CodeView`](@ref) gives the constants of the code and their places.
+[`CodeView`](@ref) gives the parts of the code that a view can change, with their places.
 
     write!(workspace, "config", settings)
 
 Change the `settings` of the project, a dictionary such as `Dict("cache_memory_limit" => "2 GB")`, as
 a client does. A script sets them at `workspace.config` (see [`ProjectConfig`](@ref)).
+
+    write!(workspace, "modules", Dict("<name>" => false))
+
+Switch modules off or on (see [`modules`](@ref)).
 """
 function write!(workspace::Workspace, address::AbstractString, value)::Nothing
+    address == "modules" && return write_modules!(workspace, value)
     address == "config" && return foreach(((name, x),) -> setproperty!(workspace.config, Symbol(name), x), pairs(value))
     file = file_address(address)
     file === nothing || return write_file(workspace, file, value)
@@ -2360,6 +2434,8 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     base, rest = split_address(address)
     isempty(rest) || return write_piece!(workspace, base, rest, value)
     views = workspace.views
+    found = @lock views.lock viewed(views, address, :messages)
+    found === nothing || return (without_client(window -> write!(window, address, value), workspace, found); nothing)
     ## The bookkeeper changes a selection, and gives its outputs their revisions. The value is
     ## checked first.
     found = @lock views.lock selection_at(views, address)
@@ -2388,7 +2464,7 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             before = label_from(views, x)
             views.values[address] = taken_state(field.type, value)
             stated, relabeled = view, (x, before, label_from(views, x))
-            is_client_state(view, name) || raise!(views, string(ViewAddress(x, :output)))
+            is_client_state(view, name) || raise_output!(workspace, x)
         end
         raise!(views, address)
         ## The view as a whole changes with each of its values.
@@ -2492,6 +2568,10 @@ function label_from(views::Views, x::AbstractString)::Union{String,AbstractView}
     return written === nothing ? current_view(views, x) : written
 end
 
+# The kind of `view`. A view that only stands in the code, or whose module is off, has no method of `kind`: its type is its kind.
+kind_name(view::AbstractView)::String = String(Base.invokelatest(hasmethod, kind, Tuple{Type{typeof(view)}}) ? Base.invokelatest(kind, view) : nameof(typeof(view)))
+kind_name(view::ClientView)::String = String(kind(view))
+
 # The label of the view `x`, from what `label_from` gave. `DataBrowserAPI.label` is code of a
 # project or a script, which can be slow or wait for the workspace, so it runs outside the lock of
 # `views`. A method that fails gives the kind of the view.
@@ -2502,7 +2582,7 @@ function view_label(view::AbstractView, x::AbstractString)::String
         String(Base.invokelatest(DataBrowserAPI.label, view))
     catch error
         @error "The label of the view '$x' failed: it shows its kind" exception = (error, catch_backtrace())
-        uppercasefirst(String(kind(view)))
+        uppercasefirst(kind_name(view))
     end
 end
 
@@ -2620,11 +2700,11 @@ end
 
 # A range as a client sends it, which `StructUtils.make` reads back.
 stored(range::UnitRange{Int}) = Any[first(range) - 1, last(range)]
-# The field of a view that holds a selection has a type of its own, so its table needs no `type`.
 stored(view::ClientView) = Dict{String,Any}("described" => view.type)
 # An input is its address, or the list of them.
 stored(input::ViewInput) = length(input.addresses) == 1 ? only(input.addresses) : input.addresses
-stored(output::SelectionOutput) = Dict{String,Any}("id" => output.id, "start" => output.start)
+# A selection is its id: that of the selection that the view shares, or "" for its own.
+stored(selection::Selection) = selection.id
 
 # The type or the function with the name `name`, such as "DataBrowserCore.TableView", searched in the
 # loaded modules. A name that they do not define throws.
@@ -2673,7 +2753,7 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
     ## The value of the field `name`, of type `F`, from what `entry` keeps, or `default`.
     function setting(name, F, saved, default)
         try
-            F <: SelectionOutput && return F(saved["id"], String[], saved["start"])
+            F <: Selection && return F(saved, String[])
             role(F) === :input && return convert(ViewInput, saved)
             value = rebuilt(saved)
             ## `Vector{Any}` does not hold the type `Vector{Mark}` that a list of `Mark` has.
@@ -2706,6 +2786,8 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
         end
     end
     haskey(entry, "label") && (values[(:label, Symbol(""))] = entry["label"])
+    haskey(entry, "start") && (values[(:start, Symbol(""))] = entry["start"])
+    get(entry, "run", "") in MODES && (values[(:run, Symbol(""))] = entry["run"])
     return view, values
 end
 
@@ -2731,10 +2813,14 @@ end
 # it. A client describes the types of its mods after it connects, and their views open then.
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
-        Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), 0)
+        Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], Dict{String,String}(), false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Tuple{Int,Any}}(),
+        Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}(), Set{String}(), Dict{String,ViewRuns}(), Dict{String,Any}(), WatchedRuns(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
+    table === nothing || union!(views.modules_off, (name for (name, on) in get(table, "modules", Dict()) if !on))
+    ## A module can hold the types of the saved views.
+    open_modules!(folder, views.modules_off)
     table === nothing && return views
     for (client, written) in get(table, "clients", Dict()), (name, value) in written
         views.values[string(ClientSetting(client, name))] = value
@@ -2750,6 +2836,7 @@ function Views(project::AbstractProject, folder::String)
             continue
         end
         view, values = found
+        haskey(values, (:start, Symbol(""))) && (views.starts[x] = pop!(values, (:start, Symbol(""))))
         for ((part, name), value) in values
             views.values[string(ViewAddress(x, part, name))] = value
         end
@@ -2779,9 +2866,11 @@ function stored(workspace::Workspace, x::AbstractString; selections::Bool=true):
     entry = Dict{String,Any}("view" => filter(((name, value),) -> name == "type" || nullable(name) || get(defaults, name, nothing) != value, declared))
     label = string(ViewAddress(x, :label))
     haskey(views.values, label) && (entry["label"] = views.values[label])
+    haskey(views.starts, x) && (entry["start"] = views.starts[x])
+    haskey(views.values, string(ViewAddress(x, :run))) && (entry["run"] = views.values[string(ViewAddress(x, :run))])
     for field in view_fields(view)
         part, address = String(field.role), field_address(x, field)
-        field.type <: SelectionOutput && !selections && continue
+        field.type <: Selection && !selections && continue
         saved = stored(address_value(workspace, address))
         (saved === nothing || saved === missing || field.role === :state && saved == stored(field.value)) && continue
         get!(Dict{String,Any}, entry, part)[String(field.name)] = saved
@@ -2810,6 +2899,7 @@ function save(views::Views, workspace::Workspace)::Nothing
             get!(Dict{String,Any}, clients, setting.client)[setting.name] = stored(value)
         end
         isempty(clients) || (table["clients"] = clients)
+        isempty(views.modules_off) || (table["modules"] = Dict(name => false for name in views.modules_off))
         given = settings(project_call(DataBrowserAPI.config, workspace.project))
         changed = filter(((name, value),) -> value != given[name], settings(workspace.config))
         isempty(changed) || (table["config"] = changed)

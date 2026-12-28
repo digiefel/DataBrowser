@@ -304,6 +304,17 @@ literal(@nospecialize(x))::Bool = x isa QuoteNode || x isa Symbol
 # world age.
 const EXTENSIONS = Ref{Pair{UInt,Vector{Tuple{Module,Method}}}}(UInt(0) => [])
 
+# The types of functions that no computation of the project calls, such as those that choose a view for a part of the code. Many of their methods take
+# values of a library, so each new one would make every computation run again.
+const LEFT_OUT = Base.Lockable(Set{DataType}())
+"""
+    leave_out!(functions...)
+
+Let a new method of one of `functions` leave the results of the project current. A package calls this in its `__init__` for the functions that extend the
+workspace itself, and that the code of a project never calls.
+"""
+leave_out!(functions::Function...) = (@lock LEFT_OUT foreach(f -> push!(LEFT_OUT[], typeof(f)), functions); nothing)
+
 """
 The methods that changeable modules add to functions of libraries, such as `Base.show` for a
 project type, each with its library. The code of the library, and of the packages that depend on
@@ -313,10 +324,12 @@ function extensions(world::UInt)::Vector{Tuple{Module,Method}}
     known = @lock LOCK EXTENSIONS[]
     first(known) == world && return last(known)
     found = Tuple{Module,Method}[]
+    left_out = @lock LEFT_OUT copy(LEFT_OUT[])
     Base.visit(Core.methodtable) do method
         changeable(method.module) || return
         owner = library(method)
-        owner === nothing && return
+        ## A keyword method has the function as its third parameter.
+        (owner === nothing || any(in(left_out), first(Base.unwrap_unionall(method.sig).parameters, 3))) && return
         ## A replaced method stays in the table; keep only the methods of this world.
         live = Base._methods_by_ftype(method.sig, -1, world)
         live !== nothing && any(match -> match.method === method, live) && push!(found, (owner, method))
@@ -758,6 +771,7 @@ source(file::String)::String = @lock LOCK get!(() -> read(file, String), SOURCES
 
 # The scripts that this session loaded into `Main`: the program that Julia runs, and each file that it includes.
 const LOADED = Set{String}()
+loaded_files()::Vector{String} = @lock LOCK collect(LOADED)
 loaded!(mod::Module, file::String)::Nothing =
     (Base.moduleroot(mod) === Main && isfile(file) && @lock LOCK (source(file); push!(LOADED, file)); nothing)
 
@@ -795,9 +809,9 @@ function value_hash(walk::Walk, @nospecialize(x))::String
     return bytes2hex(digest!(context))
 end
 
-# The hash of each mutable value when the walk first saw it, by object identity. The weak reference
-# tells a live object from a new one at the same address.
-const FIRST_SEEN = Dict{UInt,Tuple{WeakRef,String}}()
+# The hash of each mutable value when the walk first saw it, and whether it held a live object then, by object identity. The weak reference
+# tells the value from a new one at the same address.
+const FIRST_SEEN = Dict{UInt,Tuple{WeakRef,String,Bool}}()
 
 """
     plain(T) -> Bool
@@ -869,18 +883,21 @@ function value_hash!(walk::Walk, context, @nospecialize(x), seen::IdDict{Any,Not
         x isa Base.AbstractLock || (walk.live = true)
     elseif ismutable(x)
         known = @lock LOCK get(FIRST_SEEN, objectid(x), nothing)
-        known = known !== nothing && known[1].value === x ? known[2] : nothing
+        known, was_live = known !== nothing && known[1].value === x ? known[2:3] : (nothing, false)
         if haskey(seen, x)
             ## Met before in this walk: its stored hash, or a cycle while the walk is still inside `x`.
             put(something(known, "<cycle>"))
         else
             seen[x] = nothing
-            inner = known === nothing ? SHA1_CTX() : nothing
+            inner, outside = known === nothing ? SHA1_CTX() : nothing, walk.live
+            walk.live = false
             contents!(walk, inner, x, seen)
             if known === nothing
-                known = bytes2hex(digest!(inner))
-                @lock LOCK FIRST_SEEN[objectid(x)] = (WeakRef(x), known)
+                known, was_live = bytes2hex(digest!(inner)), walk.live
+                @lock LOCK FIRST_SEEN[objectid(x)] = (WeakRef(x), known, was_live)
             end
+            ## A list that was empty and gets its first live object, such as a list of open windows, is no edit either.
+            walk.live = outside || was_live
             put(known)
         end
     else

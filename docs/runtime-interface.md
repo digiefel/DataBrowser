@@ -126,9 +126,7 @@ in either order:
 | `request` | does what `name` names to what `address` names, with `arguments` | `{result}` |
 | `ping` | nothing | `{}`, which shows that the host answers and the connection works |
 
-A `subscribe`, `read` or `write` can also have a field `window`, the id of a window of the client
-that has a value of its own in the host, such as a figure: [Plot windows](#Plot-windows) describes
-these messages.
+A `write` can also have a field `window`, the `id` of a subscription to the messages of a view: [Messages of a view](#Messages-of-a-view) describes it.
 
 ### Subscribing
 
@@ -245,7 +243,7 @@ a change of the item, so a client that subscribes to `item/<id>` reads again:
 ```text
     {"op":"read","id":8,"address":"item/<item id>/subitems"}   ─▶
                                 ◀─ 8: {"kind":"subitems","revision":14,"working":false,
-                                    "subitems":[{"id":"view/<view id>/selection/<item id>","indices":[[[2,5,1]],[[0,2,1]]]}]}
+                                    "subitems":[{"id":"view/<view id>/output/selection/<item id>","indices":[[[2,5,1]],[[0,2,1]]]}]}
 ```
 
 Here the subitem holds the rows 3 to 5 and both columns, after a write of
@@ -255,11 +253,13 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 
 | Address | `kind` | The value |
 | --- | --- | --- |
-| `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address; `follows`, the same from the name of each input with one address to the id of the selection there, or to the address of another value, such as the output of a view; and `selects`, the same from the name of each output that holds a selection to an object with its `id` and with `of`, what it holds: `items`, or `parts` of their data |
+| `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address; `follows`, the same from the name of each input with one address to the id of the selection there, or to the address of another value, such as the output of a view; `selects`, the same from the name of each output that holds a selection to an object with its `id` and with `of`, what it holds: `items`, or `parts` of their data; and `messages`, the names of the messages that the view takes |
 | `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.MakieView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
 | `commands` | `table` | one row for each command of the project, with the columns `name` and `title`; it gets a new revision when a method is defined in the host |
 | `client/<client name>/<setting>` | `text` | a setting of a client, as JSON text; a scalar null before the first write |
 | `config` | `text` | the settings of the project as JSON text, such as `{"save":true,"cache_memory_limit":"1 GB"}`; a `write` takes the settings to change |
+| `modules` | `text` | the modules that the user can switch off, as the JSON text of an object with the name of each, such as `Colors`, or `pulse.jl` for a file in `mods`, and whether it is on; a `write` takes those to switch, such as `{"Colors":false}` |
+| `mods` | `table` | one row for each Julia package that draws views of its own, with the columns `name`, the name of the package, and `source`, the text of its JavaScript file, which a client loads as a mod |
 | `status` | `text` | how far the workspace has got, as the JSON text of an object: `level`, `label` and `detail` of `workspace_status`: when `level` is `error`, `label` says what failed, such as `Source Error`, and `detail` why; `busy`; `finding`, true while the source lists its source items; `sources` and `read`, the source items found and read; `items`; `completed` and `total`, the calls done and asked for; `errors`, the number of failures; `workers` and `working`, the workers and those with a job now; `heap`, the bytes in use in the Julia heap of the host |
 | `types` | `table` | one row for each type of value that a computation takes: a read takes a source item, a call of `process` takes an item. The columns are `type`, the name of the type: for an item type, its `label`, and types of one name share a row; `read` and `reads`, the reads done (current or failed) and all of them; `processed` and `processes`, the same for the calls of `process`; `failed`; and `seconds` and `jobs`, the time of the jobs of this session and their number |
 | `pictures` | `text` | the view that the hidden window has to draw, as the JSON text of an object with `view`, its id, `width` and `height`, or an empty text. See [Pictures of the views](#Pictures-of-the-views) |
@@ -273,6 +273,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | an input, at `view/<view id>/input/<field>` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the output of a view, at `view/<view id>/output` | `output` | `output`, what the view shows, whose tables `tables` lists as for any reply. See [The output of a view](#The-output-of-a-view) |
 | the code of a view, at `view/<view id>/code` | `table` | one row for each piece of the code of the project that makes what the view shows: `file`, the path of its file, from the folder of `databrowser.toml` when it is in there, or an empty text; `line`, the line where it starts; and `text`. A view that comes with DataBrowser has no rows |
+| when the code of a view runs, at `view/<view id>/run` | `run` | `mode`, which is `continuous` when the code runs at each change, or `single` when it runs only at the message `Run`; and `state`: `current`, `behind` when something changed since the last run, or `running`. The messages `Start` and `Stop` change the mode. The mode of a code view says when a value of a variable may start a run, and `behind` means that a value waits for one. |
 | an item, at `item/<item id>` | `structure` | `data` and `metadata` of the latest version of the item |
 | the data of an item, at `item/<item id>/data`, or a piece of it | the kind of the data | a part of the data; for an item that failed, the kind `failure`, with `message`, the text of the error |
 | the subitems of an item, at `item/<item id>/subitems` | `subitems` | one entry for each subitem |
@@ -289,10 +290,10 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
     label     tree
     kind      tree
     inputs    {}
-    outputs   {"selection":"view/tree/selection"}
+    outputs   {"selection":"view/tree/output/selection"}
     state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","range":"view/tree/state/range","columns":"view/tree/state/columns","group":"view/tree/state/group","groupby":"view/tree/state/groupby","sort":"view/tree/state/sort","filter":"view/tree/state/filter","search":"view/tree/state/search","collapsed":"view/tree/state/collapsed"}
     follows   {}
-    selects   {"selection":{"id":"view/tree/selection","of":"items"}}
+    selects   {"selection":{"id":"view/tree/output/selection","of":"items"}}
 ```
 
 ### The output of a view
@@ -311,7 +312,7 @@ the part on screen, for this read alone. Each other state, such as the sort, has
 | --- | --- |
 | `tree` | `total`, the number of items that the tree shows, and the table `items`, one row for each item in `range`, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`. With `group`, the id of a group, the items are its members |
 | `metadata` | `total`, the number of items; `names`, the names of all the columns; and the table `cells`, one row for each item in `range`, with the columns asked for in `columns` |
-| `code` | `pieces`, a list of pieces of code, each with its `file`, `line`, `text` and `variables`, as at the address `view/<view id>/code`, and with `colors`, which characters are a keyword, a string and so on |
+| `code` | `pieces`, a list of pieces of code, each with its `file`, `line`, `text` and `variables`, as at the address `view/<view id>/code`, and with `colors`, which characters are a keyword, a string and so on. For a script, a Julia file that no other code loads, `script` has the `message` and the `line` of the `error` that ended its last run |
 
 The read fails when the view has no state of a name in the request. The address gets a new revision when the items of
 an input of the view change, or any item for a view without inputs, and when a state of the view is written.
@@ -363,8 +364,7 @@ The host answers with the `result`, or with an error.
 
 The desktop app DataBrowserLive has the requests that [Terminals](#Terminals) and [Windows](#Windows)
 list, and the Julia host those
-that [Adding and removing views](#Adding-and-removing-views), [REPLs](#REPLs) and
-[Plot windows](#Plot-windows) list.
+that [Adding and removing views](#Adding-and-removing-views) and [REPLs](#REPLs) list.
 
 ### Errors
 
@@ -477,11 +477,12 @@ A client adds a view to the workspace, as `visualize!` does in Julia, and remove
 | `view.add` | `views` | adds the view `view`, in the form that a read of `view/<view id>` gives, with its label and values, under the id `id`, with `replace` as above | `{"id": ID}` |
 | `view.remove` | `view/<view id>` | removes the view `id`, with its values | the view as a read of `view/<view id>` gave it |
 | `viewtype.describe` | `viewtypes` | adds the view type `type`, which has no Julia code, as `describe_view!` does: `state` gives the starting value of each state by its name, `kind` the kind of its views, which is `type` when not given, and `file` the path of the file of the project that draws them, whose code a code view can show. `viewtypes` lists it from then on, and `view.add` adds views of it | `{"type": TYPE}` |
+| `part.change` | `file/<path>` | changes the part of the code that a view in a code view stands for. `first` and `last` are its first and last character in the file, counted from 1, and `version` the version of the file in which the client counted them, as the piece in the output of the code view gives it. `state` has the new values of the states of the view, or `new` the new code of the part. With `trial` true, the views run with the new code and the file stays as it is. The request fails if the file has another version now | `{"text": TEXT, "sample": SAMPLE, "version": VERSION}`: the new code of the part, what stands after it, such as a color, and the version of the file after the change |
 
 ```text
     {"op":"request","id":5,"address":"views",
      "name":"view.add","arguments":{"type":"DataBrowserPlots.MakieView","id":"makie1",
-                                   "selection":"view/<view id>/selection"}}  ─▶
+                                   "selection":"view/<view id>/output/selection"}}  ─▶
                                                       ◀─ 5: {"result":{"id":"makie1"}}
 ```
 
@@ -551,84 +552,32 @@ host ◀── a PNG file ────── desktop app
 | --- | --- | --- |
 | `picture.ready` | `pictures` | takes the picture of the view that the page drew for the `revision` of `pictures`. `complete` is false if the view still waited for something, such as an item that is processed, and `errors` lists the errors of the page, one text for each |
 
-### Plot windows
+### Messages of a view
 
-A *plot window* is a window of a client that shows a `MakieView` or a `GraficoView`, and the host
-keeps a figure for each one, so each window has its own size and zoom. WgpuMakie turns the figure
-into messages, and the client draws it by giving these messages to the viewer of WgpuMakie.
-
-A plot window uses the address of the output of its view, `view/<view id>/output`, and adds the
-field `window` to each of its messages: an id that the client chooses, such as `w`. Its
-subscription opens the window, with the size `width` and `height` in `part`, and the end of the
-subscription closes it and deletes its figure. When a client disconnects, the host therefore
-closes its plot windows.
-
-A window of a `GraficoView` also has a *plot editor*, a second figure with the controls that change the plot. It has the address
-`view/<view id>/output/editor`, where the same messages work, with the id of the same window. The client
-subscribes to it while the status of the window has `editing`, and shows it beside the first figure.
-
-| Message | `part` or `value` | What the host does |
-| --- | --- | --- |
-| `subscribe` | `part`: `width` and `height` | opens the window `w` for the view, with a figure of that size; at each new message and each new status, the answer is the reply to a read, with the messages that came after those of the last answer |
-| `read` | `part`: `from` and `opened` | gives the status of the window, as the kind `messages`, and the messages from the `from`th, counted from 0 |
-| `write` | `value`: `confirmed` and `opened` | deletes the messages that the viewer has drawn, the first `confirmed` ones |
-| `write` | `value`: `input` and `opened` | gives the figure the bytes of a message from the viewer, such as a turn of the mouse wheel |
-| `write` | `value`: `width` and `height` | makes the next figure with that size; the viewer itself tells the figure on screen its size, as an `input` |
-| `write` | `value`: `editing` | shows the plot editor of a `GraficoView`, or hides it, for each client that reads the status |
-
-`width` and `height` are in logical pixels. The viewer chooses how many pixels of its screen it
-draws for each one, so the figure stays the same when the window moves to another screen.
-
-Each message builds on those before it, so the viewer needs all of them, in order. The host keeps
-a message until the client confirms it, so a client that missed one, for example because its viewer still
-opened, can read it with `from`, the number of messages that it has, and `opened`:
+While a window of a client shows a view, the Julia code of the view and the window can send each other messages, at the address `view/<view id>/messages`. A subscription to it opens the
+window, and its end closes the window. A message holds its `type`, the name of a Julia type, and the values of its `fields`. Every message arrives, in the order in which it was sent. This
+is a turn of the mouse wheel over a plot:
 
 ```text
     client                                                       Julia host
-      subscribe view/<view id>/output, window w,
-                "part":{"width":800,"height":600}       ─▶  opens the window w
-                                                        ◀─  "revision":4, "state":"drawn", "messages":[...],
-                                                            "range":[0,4], "start":0, "opened":7215
-      gives the 4 messages to the viewer
-      write view/<view id>/output, window w,
-            {"confirmed":4,"opened":7215}               ─▶  deletes the 4 messages
+      {"op":"subscribe","id":7,
+       "address":"view/<view id>/messages"}                 ─▶  opens the window 7
+      {"op":"write","id":8,"window":7,
+       "address":"view/<view id>/messages",
+       "value":{"type":"Input",
+                "fields":{"figure":F,"bytes":...}}}         ─▶  Makie zooms the figure F
+                                                            ◀─  8: {}
+                                                            ◀─  7: {"type":"Draw",
+                                                                    "fields":{"figure":F,"editor":false,"bytes":...}}
 ```
 
-While the client has several messages to confirm, the host holds back the changes of the figure, such
-as new points or axis limits, and combines them. It then sends them as one message, with the latest
-values. A client that draws slowly therefore gets fewer messages, and always the last change.
+The column `messages` of `views` lists the types that each view takes. A `write` without `window` sends the view a message that belongs to no window, such as `Run`, which computes its output once.
+When a client disconnects, the host closes its windows, so a client that connects again sends the first messages of each window again.
 
-In the reply to a read, `range` tells which messages it carries, `total` is the number of messages
-so far, and `start` is the number of messages that came before the current figure. The host draws
-a new figure when the items, the plot or its code change, and deletes the messages of the figure
-before it. Each figure therefore has its own `start`: when a reply has another `start` than the
-figure on screen, the client starts its viewer again with the messages from `start`.
-
-`opened` is a random number that the host gives each opening of a window. A client that connects
-again sends its subscriptions again, and a host that started again opens the window anew, with
-another `opened` and messages counted from 0. A read whose `opened` differs from that of the window
-therefore gets the messages of the whole figure, from `start`, and a `confirmed` or an `input`
-whose `opened` differs changes nothing.
-
-The reply also holds the status of the window: `state`, `message`, `failed`, `failures` and `editing`.
-`state` is one of these:
-
-| `state` | Meaning |
-| --- | --- |
-| `loading` | the host waits for the items, or draws the figure |
-| `no plot` | the window has no items, every item failed, or no plot draws them; `message` says why, and is empty for a window without items |
-| `failed` | the plot threw an error, and `message` is its first line |
-| `drawn` | the window has a figure |
-
-`failed` lists the items that failed, each as its label and one line that says why it failed. The list
-holds 100 items at most, and `failures` is the number of all the items that failed.
-`editing` says whether the window shows its plot editor. The host turns it on for a plot without lines,
-such as the empty one of a new `GraficoView`.
-
-`openViewer` in `web/page.js` of WgpuMakie is the viewer for a web page: it draws the messages
-on a canvas, and turns the mouse, the keyboard and the fingers of the user into messages for the
-input. It follows the size of its element and the pixels of the screen. Makie then zooms and pans the
-figure in Julia, as in a window of its own.
+The host has one figure for all windows of a `MakieView` or a `GraficoView`, with the width and the height of the state `size`. A client writes the size of its window there when the window
+opens, when the user starts to work in it, and when it changes its size while the user works there. In a window of another size, the client scales the figure. WgpuMakie turns the figure into the
+messages `Draw` for each window, and the client gives their bytes to `openViewer` in `web/page.js` of WgpuMakie, which draws them on a canvas and turns the mouse, the keyboard and the fingers of the user
+into the bytes of `Input`. The API describes each message of a plot, from [`Open`](@ref DataBrowserPlots.Open), with which a window starts, to [`Status`](@ref DataBrowserPlots.Status).
 
 ## Writing a renderer
 
@@ -644,13 +593,14 @@ type Renderer = (el: HTMLElement, rt: Runtime, view: View) => void
   the name of each field of the view to its address. For a `MetadataTable`, `view.inputs.items` is
   the address of its input `items`.
 - `rt` is the *runtime client*, the object through which the renderer reaches the workspace. It
-  has the four operations of the protocol:
+  has these functions:
 
 | Function | What it does |
 | --- | --- |
-| `rt.subscribe(address, f, window)` | calls `f(revision)` with the current revision of `address`, and again at each new revision. `f` gets the latest revision only, and the runtime client waits for a call of `f` to end before the next call. `rt.subscribe` returns a function that ends the calls. With `window`, `{ id, part }`, the subscription opens a window of this client in the host, such as a [plot window](#Plot-windows), and its end closes it. |
-| `rt.read(address, part, window)` | sends a read and returns a promise of the reply. `part` holds the fields of the request that name the part, such as `{ rows, columns }` or `{ ranges }`. In the reply, `kind` says which fields it has; `table` is an Arrow table, `values` an array and `bytes` a `Uint8Array`. A read that fails rejects the promise. With `window`, the id of a window, the read reaches that window. |
-| `rt.write(address, value, window)` | sends a write, and returns at once. With `window`, the write reaches that window. |
+| `rt.subscribe(address, f)` | calls `f(revision)` with the current revision of `address`, and again at each new revision. `f` gets the latest revision only, and the runtime client waits for a call of `f` to end before the next call. `rt.subscribe` returns a function that ends the calls. |
+| `rt.read(address, part)` | sends a read and returns a promise of the reply. `part` holds the fields of the request that name the part, such as `{ rows, columns }` or `{ ranges }`. In the reply, `kind` says which fields it has; `table` is an Arrow table, `values` an array and `bytes` a `Uint8Array`. A read that fails rejects the promise. |
+| `rt.write(address, value)` | sends a write, and returns at once. |
+| `rt.open(view, receive, begin)` | opens a window for the [messages](#Messages-of-a-view) of the view with the id `view`, and returns it. `receive({ type, fields })` gets each message, and the next one after its call has ended. `begin(window)` sends the first messages, at the start and after a lost connection. `window.send(type, fields)` sends a message, and `window.close()` ends it. |
 | `rt.request(address, name, arguments)` | sends a request and returns a promise of its result. A request that fails rejects the promise. |
 
 `renderer(kind, draw)` adds a renderer to the client. The renderer below draws a view of the
@@ -667,7 +617,8 @@ export default renderer('note', (el, rt, view) => {
 `view.follow` calls the function once it has the value of each named state, and again after each change, whether
 this window, another one or a script made it. `view.write({ text: 'New' })` changes the state in this window at once and
 in the workspace. Both also take `selection`, what is selected in the view. The file `src/state.ts` explains how they keep
-several windows the same.
+several windows the same. If the view has a state `size`, `sized(el, view, ready)` of `src/size.ts` gives an element with that size, scaled to fit the window, and
+writes the state while the user works in this window.
 
 The file of a renderer goes in `lib/DataBrowserLive/web/src`, and `src/main.ts` imports it, as it
 imports `./metadata`. From then on, the client draws every view of that kind with it, and the command

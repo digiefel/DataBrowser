@@ -41,7 +41,7 @@ say("opened")
 const VIEWS = read(workspace, "views").table.id
 "tree" in VIEWS || visualize!(workspace, TreeView(); id="tree")
 "metadata" in VIEWS || visualize!(workspace, MetadataTable(; selection=selection(DataBrowserCore.ViewHandle(workspace, "tree"))); id="metadata")
-"data" in VIEWS || visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
+"data" in VIEWS || visualize!(workspace, SmartView(); items="view/tree/output/selection", id="data")
 const server = DataBrowser.serve(workspace)
 say("served", JSON.json((; address=DataBrowser.address(server), threads=(Threads.nthreads(:default), Threads.nthreads(:interactive)), gcthreads=Threads.ngcthreads())))
 

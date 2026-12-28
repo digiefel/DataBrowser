@@ -1,0 +1,27 @@
+name = "DataBrowserWidgets"
+uuid = "5f0c9b3e-7a41-4d86-9c2f-8e1b6d3a7f52"
+version = "0.1.0"
+authors = ["Davide Lombardo <dlombardo32@gmail.com>"]
+
+[deps]
+DataBrowserAPI = "08de5a46-6e49-4091-bc31-d2c451d3c374"
+DataBrowserCore = "d1e2f3a4-b5c6-7d8e-9f0a-1b2c3d4e5f6a"
+Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+
+[weakdeps]
+Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
+
+[extensions]
+DataBrowserWidgetsMakieExt = "Makie"
+
+[compat]
+Makie = "0.24"
+julia = "1.13"
+
+[extras]
+Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
+ReTestItems = "817f1d60-ba6b-4fd5-9520-3cf149f6a823"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Makie", "ReTestItems", "Test"]

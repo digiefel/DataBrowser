@@ -26,12 +26,12 @@ its own. The design is in
 | `web/src/pair.ts` | The button that pairs a device, such as a phone, and its panel with the QR code |
 | `web/src/commands.ts` | Commands, the keys that run them, and the command palette |
 | `web/src/picker.ts` | The picker: a list that filters as the user types |
-| `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write` and `request`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
+| `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write`, `request` and `open`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
 | `web/src/renderer.ts` | The renderers of this client, one for each kind of view |
-| `web/src/mods.ts` | The mods of the project: renderers in its folder `mods`, loaded while the app runs, and the bridge of a mod that is an HTML page in a frame |
+| `web/src/mods.ts` | The mods: renderers in the folder `mods` of the project and in Julia packages, loaded while the app runs, and the bridge of a mod that is an HTML page in a frame |
 | `web/src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
 | `web/src/table.ts` | What every table draws with: its cells, its header and its rows |
-| `web/src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws the plot and its plot editor with the web viewer of WgpuMakie, in `lib/WgpuMakie/web` |
+| `web/src/plot.ts` | The renderer of the kind `plot`: it draws a plot and its plot editor from the messages of the host, with the web viewer of WgpuMakie, in `lib/WgpuMakie/web` |
 | `web/src/code.ts` | The renderer of the kind `code`: the code of a file of the project, with the number of each line, again each time the file changes, and the button that chooses the file |
 | `web/src/data.ts` | The renderer of the kind `data`, for every data view: one section for each item, which shows the output of the data view that shows its data, the button of a `SmartView` that chooses another data view for a type of value, and the list of displays, one for each data view |
 | `web/src/rows.ts` | The rows that the user selects in a table of data, and the cells that subitems hold |
@@ -354,8 +354,9 @@ julia --project=test test/runtests.jl                     # the desktop app; und
 
 The checks start the Julia host `web/test/host.jl` on a temporary folder. `npm test` checks
 the types, then drives the web client in headless Chromium. `web/test/check-host.mjs` checks the shell, the
-tree, the table, the plot and the value. Five checks press the keys and the mouse of each action, on the
-host `web/test/features.jl`: `web/test/check-windows.mjs` for the commands of the windows,
+tree, the table, the plot and the value. Six checks press the keys and the mouse of each action, on the
+host `web/test/features.jl`: `web/test/check-windows.mjs` for the commands of the windows, `web/test/check-size.mjs` for
+a plot in windows of two sizes,
 `web/test/check-tree.mjs` for the tree, the metadata table and the status, `web/test/check-phone.mjs` for the web client on a phone,
 `web/test/check-pair.mjs` for the button that pairs a device, and `web/test/check-data.mjs` for the
 data views, the plots, the plot editor and the REPL. On the same host, `web/test/check-connection.mjs` silences the
@@ -370,7 +371,7 @@ The workflow `.github/workflows/test.yml` runs `npm test` on GitHub on each push
 
 ## Mods
 
-A *mod* is a file that changes how DataBrowserLive draws one type of view. For example,
+A *mod* is a file that changes how DataBrowserLive draws one type of view, also of a view that stands in the code (see [Widgets](#widgets)). For example,
 `mods/note.js` draws every view of the type `Note`, and a file `mods/table.js` for `MetadataTable`
 would change how the metadata table looks. You put the file in the folder `mods` of your project,
 next to `databrowser.toml`. DataBrowserLive picks it up while it runs, with no build and no restart.
@@ -428,6 +429,7 @@ scripts run:
 | `databrowser.read(address, part)` | a promise of the value at `address`, as `rt.read` gives it, where each Arrow table is a list of rows |
 | `databrowser.write(address, value)` | writes `value` to `address` |
 | `databrowser.subscribe(address, f)` | calls `f(revision)` at each new revision of `address`, and returns the function that stops it |
+| `databrowser.open(view, receive, begin)` | gets the messages of the view with the id `view`: calls `receive({ type, fields })` for each, and returns an object whose `send(type, fields)` sends the view one. `begin`, which can be left out, is called at the start and after a lost connection |
 | `databrowser.request(address, name, args)` | a promise of the result of the request `name` |
 
 When the window closes or draws the view again, the subscriptions of the page end.
@@ -467,6 +469,38 @@ The window shows one counter in two windows. "Open view" then offers "Note", whi
 declares. Change `mods/note.js`, `mods/counter.html` or `views.jl` while it is open, and save: the
 windows of that type draw again. If a mod names a Julia type that does not exist yet, it waits until
 Revise loads the type.
+
+### Widgets
+
+A *widget* is a view that opens below a line of a code view after a click on a value in the code, such as a slider for a number. A mod draws it as any other
+view, and the [page on views](../../docs/views.md#change-a-value-in-the-code) shows its methods in Julia. This one
+changes the width of `Pulse(2, 0.8)` with two buttons:
+
+```js
+export default {
+  view: 'PulseView',
+  render(el, rt, view) {
+    for (const factor of [0.5, 2]) {
+      const button = el.appendChild(document.createElement('button'))
+      button.textContent = `× ${factor}`
+      button.onclick = () => view.write({ width: factor * view.state.width })    // the code is Pulse(4.0, 0.8) after × 2
+    }
+  },
+}
+```
+
+`view.state` has the values from the code, and `view.write` changes the code. While a mouse button or a finger is down in the widget, a write is only tried: the
+plot follows, and the file changes when the user lets go. For a value that the user only looks at, such as the one under the mouse in a list, use
+`view.write({ … }, { trial: true })`, and write the value from before when the user looks away. The file stays as it is if Julia has loaded it. The file of a plot from the plot editor changes with each trial. `rt.read(view.output)` gives what the method of `output` returns.
+
+The widgets of DataBrowser are mods too, in the file `web/widgets.js` of the package DataBrowserWidgets. The file exports a list of mods, one for each of
+its views: `NumberView`, `IntervalView`, `ColorView`, `DateView`, `ChoiceView` and `FailedView`. A mod of the project for the same view takes its place.
+
+The folder `examples/widgets` has a whole example, a drawing of a pulse whose corner the user drags:
+
+```bash
+julia --project=bench --threads=auto -i examples/widgets/widgets.jl
+```
 
 ## Add a renderer
 

@@ -13,7 +13,7 @@ DataBrowser and all its parts, for a project described with the functions of Dat
   `"SELECT id FROM items WHERE temperature > 300"`;
 - the other functions of a [`Workspace`](@ref DataBrowserCore.Workspace) of
   DataBrowserCore: `workspace_status` and `wait_workspace_idle!` for its background work, `views`,
-  `visualize!`, `unvisualize!` and `selection` for its views, with the types of the views, such as
+  `visualize!`, `unvisualize!`, `selection`, `send` and `messages` for its views, with the types of the views, such as
   `TreeView`, and `tags`, `tag!` and `untag!` for the tags of items;
 - `data` of DataBrowserAPI, the data of an item, as in `data(workspace["<item id>"])`.
 
@@ -51,8 +51,10 @@ using DataBrowserRecipes
 using DataBrowserSources
 using DataBrowserCore
 using DataBrowserPlots
+# The widgets for the values in the code, for a project that adds one of its own.
+import DataBrowserWidgets
 
-# WgpuMakie draws the figure of each plot window of a client, and gives `plot_windows` its method.
+# WgpuMakie draws the figure of each window that shows a plot, and gives `receive` its methods.
 import WgpuMakie
 
 include("REPLs.jl")
@@ -77,7 +79,7 @@ export items, query
 # The type of a workspace, its background work, its views and its tags
 using DataBrowserCore: Workspace
 export Workspace, workspace_status, wait_workspace_idle!
-export views, visualize!, unvisualize!, selection
+export views, visualize!, unvisualize!, selection, send, messages, Run, Start, Stop
 export TreeView, MetadataTable, SmartView, TableView, ImageView, TextView, PageView, StructureView, CodeView, MakieView
 export Tag, tags, tag!, untag!
 # The data of items

@@ -11,7 +11,7 @@ const ROOT = dirname(@__DIR__)
 pushfirst!(LOAD_PATH, joinpath(ROOT, "bench"))
 pushfirst!(LOAD_PATH, ROOT)
 import DataBrowser
-import DataBrowserAPI, DataBrowserSources, DataBrowserRecipes, DataBrowserCore, DataBrowserPlots, Grafico,
+import DataBrowserAPI, DataBrowserSources, DataBrowserRecipes, DataBrowserCore, DataBrowserPlots, DataBrowserWidgets, Grafico,
     DataBrowserCache, DataBrowserAnnotations, DataBrowserProfiling
 include("codemap.jl")
 const GENERATED = joinpath(@__DIR__, "generated")
@@ -35,7 +35,7 @@ mkpath(joinpath(GENERATED, "assets"))
 cp(joinpath(@__DIR__, "codemap-view.js"), joinpath(GENERATED, "assets", "codemap-view.js"))
 write_codemap(joinpath(GENERATED, "assets", "codemap.js"),
     [DataBrowserAPI, DataBrowserSources, DataBrowserRecipes, DataBrowserCore, DataBrowserPlots,
-        DataBrowserCache, DataBrowserAnnotations, DataBrowserProfiling], ROOT)
+        DataBrowserWidgets, DataBrowserCache, DataBrowserAnnotations, DataBrowserProfiling], ROOT)
 
 # The Julia files that git tracks and that exist, and the new ones that it does not ignore.
 files = readlines(Cmd(`git ls-files --cached --others --exclude-standard -- '*.jl'`; dir=ROOT))

@@ -96,7 +96,7 @@ MakeCode replace plain text with visual blocks or frames.
 ## Views in the code
 
 The code view shows the value of a variable beside or below its line after a click on the variable, through a data view, and a click on a
-constant opens a control that changes it. The rest of this
+constant opens a widget that changes it. The rest of this
 section adds the other views: a plot of a variable, or a view that the project or a mod
 adds. These are the same views that windows show, with the same inputs, states and outputs:
 
@@ -112,21 +112,29 @@ There are two kinds of view in the code:
   view, needs a place in the code instead of a window of its own, which the layout of each client has to know.
 - A view that *edits* stands for an expression that is written out in the code, such as a list of
   points or a struct of the project. It reads its state from that text and writes the text again after each change. This is what Hazel calls
-  a *livelit*. The client has the controls for numbers, colors, dates, texts and a few lists of choices. A project or a mod
-  has no way yet to add one for a type of its own, or to give a number its limits and its unit.
+  a *livelit*. A project cannot give a number its limits and its unit yet, and a widget cannot read the data that the code computes.
 
-Several values that belong together need a control of their own too: the two ends of a range on one slider, a point that the user
+Several values that belong together need a widget of their own too: the two ends of a range on one slider, a point that the user
 moves in the plot itself, the breakpoints of a curve, and a small matrix. Besides, a user who does not know which value to
 look for could see the plot for several of them side by side, and click the best one.
 
-A function that does more than compute, such as one that sends a command to an instrument, must not run again to show its variables.
-The host can only show values that it recorded the first time.
+### Loops and functions that run several times
+
+When a loop has several passes, or a run calls a function several times, the code view shows the values of the last pass or call. A widget at the line of the loop, such as a slider over
+its passes, would show those of any other pass from the same run:
+
+```text
+    for sweep in sweeps            ◀─ pass 3 of 12   ──●─────────
+        peak = maximum(sweep)         0.42
+    end
+```
 
 ## Open questions
 
 - Should the tolerant in-browser parser adapt tylr's method to Julia or wrap an existing Julia
   grammar, staying responsive on files of thousands of lines?
-- Which pass of a loop, and which of several calls, do the views in the code show?
+- Can the widget of a loop also choose among the calls of a function that runs several times or calls itself? How many passes does a run keep?
+- Should a script also run in parts, as from the line that changed?
 - How does the user look at a value that the code changes in place, such as a vector before and after `push!`? A copy
   after each assignment would cost much memory for large data.
 - How does a view in the code stay with its line when the user edits the text around it?

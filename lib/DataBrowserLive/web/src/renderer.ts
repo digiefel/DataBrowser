@@ -19,14 +19,19 @@ export type DeclaredView = {
   addresses: Record<string, string>
   follows: Record<string, string>
   selects: Record<string, { id: string; of: 'items' | 'parts' }>
+  /** Whether the view takes the messages `Run`, `Start` and `Stop`, and so has the address `view/<view id>/run`, which says when it runs. */
+  runs?: boolean
 }
 
 /** A view as its renderer sees it, with the values of its states, which `state.ts` keeps in step with every other window. */
 export type View = DeclaredView & {
   /** The value of each state that the renderer follows or has written, and of its selection, `selection`. */
   state: Record<string, any>
-  /** Give states or the selection new values, such as `view.write({ sort: 'label' })`: here at once, and in the workspace. */
-  write(values: Record<string, unknown>): void
+  /**
+   * Give states or the selection new values, such as `view.write({ sort: 'label' })`: here at once, and in the workspace. For a view in the code, whose states
+   * are in a file, `{ trial: true }` leaves the file as it is, as while the mouse is over a choice.
+   */
+  write(values: Record<string, unknown>, options?: { trial?: boolean }): void
   /**
    * Follow the states `names`: call `f` once `view.state` has all of them, and again after each change of one,
    * whether this window, another window or a script made it.

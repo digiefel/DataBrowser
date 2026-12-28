@@ -214,6 +214,23 @@ footer button:hover {
   background: var(--hover);
 }
 
+/* The button of a view that runs only when the user says so. It has the accent color while the view is older than its code or its items. */
+db-window > header button.run:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  width: auto;
+  padding: 0 5px;
+  margin-right: 4px;
+  opacity: 1;
+}
+
+db-window > header button.run.behind,
+db-window.focused > header button.run.behind {
+  color: light-dark(#ffffff, #15161a);
+  background: var(--accent);
+}
+
 db-window > header button[aria-pressed='true'] {
   color: var(--accent);
 }
@@ -601,7 +618,7 @@ db-picker b {
 
 .plot > div {
   display: flex;
-  grid-column: 1 / -1;
+  grid-area: 2 / 1 / 3 / -1;
   overflow: hidden;
 }
 
@@ -675,6 +692,21 @@ db-picker b {
       inset: -10px 0;
     }
   }
+}
+
+/* What several windows show at one size, in a window of another size: `size.ts` scales it, and a click goes to the window. */
+.sized {
+  overflow: hidden;
+}
+
+.sized > div {
+  width: 100%;
+  height: 100%;
+  transform-origin: 0 0;
+}
+
+.scaled > div {
+  pointer-events: none;
 }
 
 /* The spinner shares the cell of the figure, in its middle, and lets the mouse through to it. */
@@ -784,9 +816,9 @@ button.choose::after {
   text-decoration: underline solid var(--accent);
 }
 
-/* A constant that a click changes, with its sample if it has one. The shadow widens the background without moving the code, so columns
+/* A part of the code with a view of its own, and its sample if it has one. The shadow widens the background without moving the code, so columns
    of numbers stay aligned. */
-.code .constant {
+.code .part {
   --back: var(--hover);
   cursor: pointer;
   border-radius: 2px;
@@ -794,20 +826,20 @@ button.choose::after {
   box-shadow: 0 0 0 2px var(--back);
 }
 
-.code .constant:hover,
-.code .constant.open {
+.code .part:hover,
+.code .part.open {
   --back: color-mix(in srgb, var(--accent) 22%, var(--background));
 }
 
 /* A copy of the code leaves the sample out. */
-.code .constant > .sample {
+.code .part > .sample {
   display: inline-block;
   margin-left: 6px;
   color: var(--text);
   user-select: none;
 }
 
-.code .constant > .sample.square {
+.code .part > .sample.square {
   width: 10px;
   height: 10px;
   border-radius: 2px;
@@ -815,18 +847,18 @@ button.choose::after {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 25%, transparent);
 }
 
-.code .constant > .sample.gradient {
+.code .part > .sample.gradient {
   width: 40px;
   height: 9px;
 }
 
-.code .constant > .sample svg {
+.code .part > .sample svg {
   width: 32px;
   vertical-align: middle;
 }
 
-/* The control of a constant below its line. */
-.code .inside:has(> .control) {
+/* The view of a part below its line. */
+.code .inside.with-back {
   width: max-content;
   max-width: calc(100cqw - 72px);
 }
@@ -850,284 +882,48 @@ button.choose::after {
   image-rendering: pixelated;
 }
 
-.control {
+.with-back {
+  display: flex;
+  align-items: start;
+}
+
+/* The button that brings the first value back. Its middle is at the height of a row of small controls. */
+.with-back > .back {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px;
-}
-
-.control .field {
-  box-sizing: border-box;
-  width: 84px;
-  padding: 3px 6px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  font: 12px var(--mono);
-  color: var(--text);
-  background: var(--background);
-}
-
-.control .field:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-}
-
-.control .field.failed {
-  border-color: var(--error);
-}
-
-/* The control of a number is one low row, since it is the one that opens most. An interval has two of them. */
-.control:is(.number, .interval) {
-  gap: 8px;
-  padding: 4px 8px;
-}
-
-.control .slider {
-  width: min(180px, 30cqw);
-  margin: 0;
-  accent-color: var(--accent);
-}
-
-.control .end {
-  font: 11px var(--mono);
-  color: var(--dim);
-}
-
-/* The field of a number and its two buttons, in one frame. */
-.control .steps {
-  display: flex;
-  margin-left: 4px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  overflow: hidden;
-}
-
-.control .steps:focus-within {
-  border-color: var(--accent);
-}
-
-.control .steps .field {
-  width: 64px;
-  padding: 2px 4px;
-  border: 0;
-  border-radius: 0;
-  outline: 0;
-  text-align: center;
-}
-
-.control .steps .step {
-  border-radius: 0;
-}
-
-.control :is(.step, .back, .turn) {
+  justify-content: center;
   width: 22px;
   height: 22px;
+  margin: 5px 8px 0 0;
   border-radius: 4px;
-  text-align: center;
   color: var(--dim);
 }
 
-.control :is(.step, .back, .turn, .day, .choice):hover {
+.with-back > .back:hover {
   color: var(--text);
   background: var(--hover);
 }
 
-.control > .back {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.control > .back:disabled {
+.with-back > .back:disabled {
   opacity: 0.35;
   pointer-events: none;
 }
 
-/* The button to go back stands at the top right of a high control, and in the middle of the row of a number. */
-.control:not(.number, .interval) {
-  align-items: start;
+.phone .with-back > .back {
+  min-height: 44px;
 }
 
 .code .refused {
-  padding: 0 8px 8px;
+  padding: 8px;
   color: var(--error);
 }
-
-.control .square {
-  position: relative;
-  width: 150px;
-  height: 118px;
-  border-radius: 4px;
-  touch-action: none;
-  background: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(var(--hue) 100% 50%));
-}
-
-.control .strip {
-  position: relative;
-  height: 12px;
-  border-radius: 6px;
-  touch-action: none;
-}
-
-.control .hue {
-  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
-}
-
-/* The squares behind a color that light goes through. */
-.control .opacity {
-  background:
-    linear-gradient(to right, transparent, var(--color)),
-    repeating-conic-gradient(#bbb 0 25%, #fff 0 50%) 0 0 / 8px 8px;
-}
-
-.control .handle {
-  position: absolute;
-  width: 10px;
-  height: 10px;
-  margin: -7px;
-  border: 2px solid #fff;
-  border-radius: 50%;
-  box-shadow: 0 0 2px #000;
-  pointer-events: none;
-}
-
-.control .strip .handle {
-  top: 6px;
-}
-
-.control .colors {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 172px;
-}
-
-.control .swatches {
-  display: grid;
-  grid-template-columns: repeat(11, 1fr);
-  gap: 4px;
-}
-
-.control .swatch {
-  height: 12px;
-  border-radius: 3px;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 25%, transparent);
-}
-
-.control .swatch:hover {
-  outline: 2px solid var(--accent);
-}
-
-.control .calendar {
-  display: grid;
-  grid-template-columns: repeat(7, 26px);
-  text-align: center;
-}
-
-.control .month {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  margin-bottom: 4px;
-}
-
-.control .month > span {
-  flex: 1;
-}
-
-.control .weekday {
-  font-size: 11px;
-  color: var(--dim);
-}
-
-.control .day {
-  height: 22px;
-  line-height: 22px;
-  border-radius: 4px;
-}
-
-.control .day.other {
-  color: var(--dim);
-}
-
-.control :is(.day, .choice).chosen {
-  background: var(--selected);
-}
-
-.control .clock {
-  align-self: start;
-  padding: 30px 0 0 8px;
-  font: 12px var(--mono);
-}
-
-.control .clock:first-child {
-  padding: 0;
-}
-
-.control .clock .field {
-  width: 32px;
-  margin: 0 2px;
-  text-align: center;
-}
-
-.control.color {
-  gap: 14px;
-}
-
-/* The middle of the button is at the height of the hue strip. */
-.control.color > .back {
-  margin-top: -5px;
-}
-
-.control .panel {
-  display: grid;
-  gap: 6px;
-}
-
-/* The values stand in columns of one width, as many as fit. */
-.control .choices {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  grid-auto-rows: max-content;
-  gap: 2px;
-  width: min(500px, 100cqw - 124px);
-  max-height: 220px;
-  overflow: auto;
-}
-
-.control .filter {
-  width: 100%;
-}
-
-.control button.choice {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 3px 8px;
-  border-radius: 4px;
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.control .sample {
-  flex: none;
-}
-
-.control .sample.gradient {
-  width: 64px;
-  height: 12px;
-  border-radius: 2px;
-}
-
-.phone .control :is(.step, .back, .turn, .day) {
-  min-height: 44px;
-  line-height: 44px;
-}
-
-.phone .control .calendar {
-  grid-template-columns: repeat(7, 40px);
+/* The error of a script, below its line. */
+.code section > .refused {
+  grid-column: 2;
+  max-width: calc(100cqw - 72px);
+  padding: 2px 8px 6px;
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
 }
 
 /* The value of a variable at the end of its line, which a copy of the code leaves out. */
@@ -1144,6 +940,10 @@ button.choose::after {
 .code .line-value.failed {
   color: var(--error);
   cursor: default;
+}
+/* A value that waits for Run is no error. */
+db-window:has(header .run.behind) .code .line-value.failed {
+  color: var(--dim);
 }
 
 .code .line-name {
@@ -1198,11 +998,11 @@ button.choose::after {
   color: var(--type);
 }
 
-.code pre :is(.string, .constant.text, .string_delim, .char, .char_delim, .regex, .cmd, .cmd_delim) {
+.code pre :is(.string, .string_delim, .char, .char_delim, .regex, .cmd, .cmd_delim) {
   color: var(--string);
 }
 
-.code pre :is(.number, .constant:is(.switch, .choice, .color), .bool, .symbol, .singleton_identifier, .backslash_literal) {
+.code pre :is(.number, .bool, .symbol, .singleton_identifier, .backslash_literal) {
   color: var(--number);
 }
 

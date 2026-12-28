@@ -35,12 +35,9 @@
 #
 # The requests `repl.start` and `repl.stop` at `repl/<id>` start a REPL of the host and stop it, as
 # `REPLs.jl` describes. Every other address names a value
-# of the workspace. A message with a field `window`, the id of a window of the client, goes to that
-# window: the host keeps a figure for each window that shows a `MakieView` or a `GraficoView`, as
-# `client_window` of DataBrowserPlots describes. Its subscription to `view/<view id>/output`, whose
-# `part` holds the size of the window, opens the window, and the end of the subscription closes it.
-# DEPRECATED: plot views are the only views with a protocol of their own; they will get an output
-# as every other view has, and the field `window` then goes away. The request `view.add` at `views` adds a view of a
+# of the workspace. A subscription to the messages of a view, at `view/<view id>/messages`, opens a window: the client
+# gets each message `{type: T, fields: {...}}` that the host part of the view sends there, in order. A `write` with the `id` of that subscription as its
+# field `window` sends one back, as `Messages.jl` of DataBrowserCore describes. The request `view.add` at `views` adds a view of a
 # type that `viewtypes` lists, or a view as saved in `databrowser.toml`, and `view.remove` at
 # `view/<view id>` removes the view `id`. The request `command.run` at `commands` runs a command of the
 # project.
@@ -231,12 +228,11 @@ end
     RuntimeServer
 
 The server that `serve` returns. `address(server)` gives the address of its WebSocket, and `close`
-ends it, with its connections, its plot windows and the hidden window that takes pictures. The last server that closes also stops the REPLs.
+ends it, with its connections, their windows and the hidden window that takes pictures. The last server that closes also stops the REPLs.
 """
 struct RuntimeServer
     http::HTTP.Server
     token::String
-    windows::Any
     # The number of clients that are connected now.
     clients::Threads.Atomic{Int}
     pictures::Any
@@ -278,7 +274,6 @@ function Base.close(server::RuntimeServer)
     HTTP.forceclose(server.http)
     ## The workspaces of this process share its REPLs, as every REPL evaluates in the same `Main`.
     none_open && stop_repls()
-    close(server.windows)
     close(server.pictures)
     return nothing
 end
@@ -309,12 +304,8 @@ close(server)
 The server answers only this computer. [`pair_device`](@ref) starts another server, for the other devices of the user, and Tailscale passes
 their connections on to it. That server gets the login of the user in Tailscale as `user`, and refuses each request that does not come
 from a device of this user.
-
-`serve` also calls `plot_windows` of DataBrowserPlots, which gives each plot window of a client a
-figure of its own. `close` on the returned server also closes these windows.
 """
 function serve(workspace; port::Integer=0, user::Union{Nothing,String}=nothing)::RuntimeServer
-    windows = DataBrowserPlots.plot_windows(workspace)
     repls = REPLs(terminal_outputs(workspace))
     pictures = Pictures(workspace)
     token = port == 0 ? new_token() : kept_token(user === nothing ? SERVER_TOKEN : PAIRING_TOKEN)
@@ -339,13 +330,13 @@ function serve(workspace; port::Integer=0, user::Union{Nothing,String}=nothing):
             ## interactive thread; give such a read to another thread.
             Threads.atomic_add!(clients, 1)
             try
-                wait(errormonitor(Threads.@spawn :interactive Base.disable_sigint(() -> answer(workspace, repls, pictures, windows, socket))))
+                wait(errormonitor(Threads.@spawn :interactive Base.disable_sigint(() -> answer(workspace, repls, pictures, socket))))
             finally
                 Threads.atomic_sub!(clients, 1)
             end
         end
     end
-    server = RuntimeServer(http, token, windows, clients, pictures)
+    server = RuntimeServer(http, token, clients, pictures)
     pictures.address = address(server)
     @lock OPEN_LOCK push!(OPEN_SERVERS, server)
     Threads.atomic_xchg!(CLOSE_AT_EXIT, true) || atexit(close_all)
@@ -353,7 +344,7 @@ function serve(workspace; port::Integer=0, user::Union{Nothing,String}=nothing):
 end
 
 # Answer the messages of one client until it disconnects.
-function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
+function answer(workspace, repls::REPLs, pictures, socket)::Nothing
     ## The subscriptions of the client, by its number.
     subscriptions = Dict{UInt32,Any}()
     answers = Channel{Pair{UInt32,Vector{UInt8}}}(Inf)
@@ -393,9 +384,9 @@ function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
         for bytes in socket
             message = MsgPack.unpack(bytes)
             op, id, address = get(message, "op", nothing), get(message, "id", 0), get(message, "address", "")
-            ## The REPLs of the host, the pictures that it asks for, a plot window of the client, the setup of phones, or the workspace.
+            ## The REPLs of the host, the pictures that it asks for, a window of the client, the setup of phones, or the workspace.
             window = get(message, "window", nothing)
-            target = window !== nothing ? DataBrowserPlots.client_window(windows, window) :
+            target = window !== nothing ? get(subscriptions, window, nothing) :
                 startswith(address, "repl/") ? repls : address == "pictures" ? pictures : address == "pairing" ? pairing(workspace) : workspace
             if op == "read"
                 ## A read can wait, for the opening of the workspace, for the writer of `catalog.duckdb` or
@@ -420,8 +411,8 @@ function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
                 continue
             end
             if op == "request" && address in ("commands", "pairing")
-                ## A command is code of the project and can compute for long, and Tailscale can take seconds, so
-                ## they run on another thread than the answers.
+                ## A command is code of the project and can compute for long, and Tailscale can take seconds, so they run on another
+                ## thread than the answers.
                 errormonitor(Threads.@spawn answered(() -> (; result=request(target, address, message["name"], message["arguments"])), id))
                 continue
             end
@@ -432,8 +423,8 @@ function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
                     haskey(subscriptions, id) && close(pop!(subscriptions, id))
                     given = something(get(message, "part", nothing), Dict{String,Any}())
                     subscriptions[id] = subscribe(target, address; (Symbol(name) => value for (name, value) in given)...) do change
-                        ## A plot window gives its new messages with the revision.
-                        send(id, change isa NamedTuple ? wire_reply(change, IOBuffer()) : (; revision=change))
+                        ## A window gets messages in place of revisions.
+                        send(id, change isa Integer ? (; revision=change) : wire_reply(DataBrowserCore.message_fields(change), IOBuffer()))
                     end
                     nothing
                 elseif op == "unsubscribe"
@@ -467,6 +458,7 @@ end
 # `viewtype.describe` at `viewtypes` adds the view type that a client describes, as `describe_view!`
 # adds it, with `type`, its name, `kind`, which is the name when not given, `state`, the starting
 # value of each state by its name, and `file`, the path of the file that draws the views.
+# `part.change` at `file/<path>` changes the part of a code that a view in the code stands for, as `change_part!` does.
 # `command.run` at `commands` runs the command `name` of the project on the view with the id `view`, or
 # on no view. It gives nothing back, since a command can return any Julia value.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
@@ -482,6 +474,8 @@ function request(workspace, address::AbstractString, name::AbstractString, argum
         describe_view!(workspace, arguments["type"], Symbol(get(arguments, "kind", arguments["type"])),
                        Pair{Symbol,Any}[Symbol(name) => states[name] for name in sort!(collect(keys(states)))]; file=get(arguments, "file", ""))
         return (; type=arguments["type"])
+    elseif name == "part.change" && startswith(address, "file/")
+        return DataBrowserCore.change_part!(workspace, address, arguments)
     elseif name == "command.run" && address == "commands"
         view = get(arguments, "view", nothing)
         try
