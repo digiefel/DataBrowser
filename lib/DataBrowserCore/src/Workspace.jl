@@ -496,8 +496,8 @@ mutable struct Views
     const thrown::Dict{String,Pair{String,Any}}
     ## Under `lock`: for each view whose code was read, the addresses of the files that are that code; see `view_code`.
     const code_files::Dict{String,Vector{String}}
-    ## The modules that the user switched off, each with `false` (see `Modules.jl`).
-    const modules::Dict{String,Bool}
+    ## Under `lock`: the names of the modules that the user switched off (see `Modules.jl`).
+    const modules_off::Set{String}
     ## Under `lock`: what the views in the mode `single` keep of their runs; see `Runs.jl`.
     const held::Dict{String,Held}
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
@@ -862,7 +862,7 @@ Base.propertynames(::Workspace, private::Bool=false) = private ?
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
 public project, saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
-    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, item_address, add_module!, add_mod!
+    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, item_address, add_module!, add_renderers!
 
 """
     project(workspace) -> AbstractProject
