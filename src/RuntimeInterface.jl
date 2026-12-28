@@ -161,7 +161,7 @@ function batch(table::TablePart, stream::IOBuffer=IOBuffer())::Binary
     end
     truncate(stream, 0)
     ## With `ntasks=1`, Arrow.jl writes on this task. Its other tasks would wait for the threads that
-    ## run the code of the project, and a person who scrolls a table must not wait for these.
+    ## run the code of the project, and a user who scrolls a table must not wait for these.
     Arrow.write(stream, TablePart(names, columns); ntasks=1, colmetadata=marked)
     return Binary(stream)
 end

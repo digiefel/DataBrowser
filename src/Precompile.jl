@@ -33,7 +33,7 @@ end
 const PRECOMPILE_FIXTURES = joinpath(@__DIR__, "..", "test", "fixtures", "measurements")
 
 # Serve `workspace` with the views of `open_browser`, and send the server one message of each kind
-# that DataBrowserLive sends: when it opens, while the workspace works, and as a person selects,
+# that DataBrowserLive sends: when it opens, while the workspace works, and as the user selects,
 # expands, scrolls and sorts. So the first replies to the application come from compiled code.
 # `ids` are the items of the workspace.
 function _precompile_browser(workspace, ids)::Nothing
@@ -61,7 +61,7 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 99]),
         Dict("op" => "write", "address" => "view/tree/state/expanded", "value" => String[]),
         Dict("op" => "write", "address" => "view/tree/selection", "value" => first_ids),
-        ## A part of the data of an item that a person selects, which the other windows highlight.
+        ## A part of the data of an item that the user selects, which the other windows highlight.
         Dict("op" => "write", "address" => "view/data/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
         Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 2], "columns" => ["id"]),
         Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 20], "columns" => ["label"]),

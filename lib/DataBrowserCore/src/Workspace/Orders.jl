@@ -216,7 +216,7 @@ function shaped(order::ViewOrder, asked::OrderRequest)::Shown
         for (n, x, passes) in get(order.opening, (parent, variant), ())
             x in path && continue
             ## A group opens when it is expanded, and when it holds an item that passes and the
-            ## person did not collapse it.
+            ## user did not collapse it.
             passes = !narrowed || passed || passes
             (x in asked.expanded || order.filters.seeks && !passes && !(x in asked.collapsed)) || continue
             next = narrowed ? (passes ? LIST_PASSED : LIST_SEEK) : LIST_ALL
@@ -273,7 +273,7 @@ Internal. Bring `order`, the order of the view `id`, up to date with the items o
 and with `asked`, the arguments of [`page`](@ref), inside a call of [`read_tables`](@ref).
 
 When nothing changed, this takes the time of comparing the arguments. When items changed, as the table
-`recent` says, or a person
+`recent` says, or the user
 expands a group, DuckDB sorts only these items, or the members of that group. It sorts every item of the view
 after a change of the sort or the filter, and after a change of the items when:
 
