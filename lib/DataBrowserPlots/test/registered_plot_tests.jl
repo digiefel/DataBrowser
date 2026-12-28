@@ -189,7 +189,7 @@ end
     end
 end
 
-@testitem "each reader of a plot in the workspace gets a figure of its own" setup=[RegisteredPlotTests] begin
+@testitem "each script that reads a plot in the workspace gets a figure of its own" setup=[RegisteredPlotTests] begin
     using DataBrowserCore: visualize!
     workspace = open_workspace(PlotTestProject(PlotTestSource([PlotTestTrace("a", "D1", [1.0, 2.0])])))
     try

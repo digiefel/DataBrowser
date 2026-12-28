@@ -126,7 +126,7 @@ export function decode(message: Record<string, any>): Reply {
 export function whole(reply: Reply): any {
   if (reply.kind === 'scalar') return reply.value
   if (reply.kind === 'text') return reply.text
-  if (reply.kind === 'array') return reply.json ? Array.from(reply.values, value => JSON.parse(String(value))) : Array.from(reply.values)
+  if (reply.kind === 'array') return reply.json ? Array.from(reply.values, value => JSON.parse(String(value))) : Array.from(reply.values, value => (typeof value === 'bigint' ? Number(value) : value))
   if (reply.kind === 'structure') return Object.fromEntries(reply.fields.map(field => [field.name, field.value]))
   return undefined
 }

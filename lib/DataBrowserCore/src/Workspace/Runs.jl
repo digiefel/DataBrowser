@@ -167,8 +167,8 @@ end
 """
     change_shown!(change, workspace, x) -> Pair{Int,Int}
 
-Call `change()`, which changes states or the code of the view `x` in a way that the window that calls it shows already, as an edit in the plot editor does. The answer holds the revision of
-the output before and after: a window that showed the first one shows the second one too, and the other windows read the output again. A view that is behind stays behind.
+Call `change()`, which changes states or the code of the view `x` in a way that its windows show already, as an edit in the plot editor does. The answer holds the revision of
+the output before and after: windows that showed the first one show the second one too, and everything else that follows the output reads it again. A view that is behind stays behind.
 """
 function change_shown!(change, workspace::Workspace, x::AbstractString)::Pair{Int,Int}
     views = workspace.views

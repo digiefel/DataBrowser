@@ -611,7 +611,7 @@ values that it keeps by their total size in bytes. Today, it limits their number
 and their metadata, and runs its fits in the workspace, so it needs the workspace. Each view gains
 the state `mime`: with a MIME type, its `output` returns the bytes of a file instead of a figure.
 
-Its `output` also applies the state `limits` to the axes, and gains the field `results`, with the result of each named line,
+Its `output` also gains the field `results`, with the result of each named line,
 such as `f = fit(...)`. The labels of the plots that fit the items are in the output already, so clients read them there, and
 the state `plots`, which the host writes today, goes away. With a
 `mime`, its output is the bytes written by Julia's `show` for that type, which needs a Makie backend
@@ -626,8 +626,6 @@ that can write it, such as CairoMakie for SVG.
 
 The figure waits for every item that did not fail, so that it does not fit and draw again after
 each one. Until then, the window keeps its last figure. The client zooms and pans a figure itself and then writes its limits.
-A new figure keeps the same limits, also after reopening. If a script reads the figure, the
-saved limits are part of it.
 
 ### 6.2 Fits and other results
 
@@ -816,7 +814,7 @@ their own language, and a Julia client gets the output itself.
 ### 7.3 Makie and other clients
 
 Any view whose output is a Makie figure, or has one under `figure`, is shown as
-a `MakieView` is: the host reads the output, a new figure, for each window and sends it the messages of WgpuMakie, and the viewer of WgpuMakie in
+a `MakieView` is: the host keeps one figure for all windows of the view and sends each window the messages of WgpuMakie, and the viewer of WgpuMakie in
 DBLive draws the figure and handles zooming and panning itself. Such a view needs no mod. A Julia
 client shows the figure in its own Makie backend.
 
@@ -968,7 +966,7 @@ These smaller variants of the proposed model were also considered:
    ```
 
    A view drawn by the host is one Julia function, but every interaction that changes it waits for
-   the host, and each window needs a figure of its own in the host. A
+   the host, and all windows show it at one size. A
    view drawn by the client answers at once, but its author writes it in the client's language, for
    each client, and the host has to send it its values in a form that client reads. Neither fits
    every view: an I–V plot with fits wants Julia, a table of a million rows wants to scroll in the

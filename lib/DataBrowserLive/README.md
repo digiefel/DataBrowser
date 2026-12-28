@@ -354,8 +354,9 @@ julia --project=test test/runtests.jl                     # the desktop app; und
 
 The checks start the Julia host `web/test/host.jl` on a temporary folder. `npm test` checks
 the types, then drives the web client in headless Chromium. `web/test/check-host.mjs` checks the shell, the
-tree, the table, the plot and the value. Five checks press the keys and the mouse of each action, on the
-host `web/test/features.jl`: `web/test/check-windows.mjs` for the commands of the windows,
+tree, the table, the plot and the value. Six checks press the keys and the mouse of each action, on the
+host `web/test/features.jl`: `web/test/check-windows.mjs` for the commands of the windows, `web/test/check-size.mjs` for
+a plot in windows of two sizes,
 `web/test/check-tree.mjs` for the tree, the metadata table and the status, `web/test/check-phone.mjs` for the web client on a phone,
 `web/test/check-pair.mjs` for the button that pairs a device, and `web/test/check-data.mjs` for the
 data views, the plots, the plot editor and the REPL. On the same host, `web/test/check-connection.mjs` silences the

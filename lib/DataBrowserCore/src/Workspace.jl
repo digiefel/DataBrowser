@@ -508,6 +508,8 @@ mutable struct Views
     const modules::Dict{String,Bool}
     ## Under `lock`: what the views in the mode `single` keep of their runs; see `Runs.jl`.
     const held::Dict{String,Held}
+    ## Under `lock`: what the host part of a view keeps for all windows of the view together, while one is open, such as the figure of a plot.
+    const hosts::Dict{String,Any}
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int

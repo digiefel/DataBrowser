@@ -72,7 +72,7 @@ end
         @test file() == ""
         @test read(workspace, "view/plot/label").text == "Plot"
         @test window.status.editing
-        tell(window, DataBrowserPlots.Resize(true, 300, 300))
+        tell(window, DataBrowserPlots.ResizeEditor(300, 300))
         @test timedwait(() -> window.editor != 0, 60) === :ok
         @test issubset(["data.x", "data.y", "device", "label"], editor_command(window, Dict("cmd" => "read_state"))["available_columns"])
 
@@ -175,23 +175,25 @@ end
     end
 end
 
-@testitem "an edit in the plot editor of one window reaches the other windows, and keeps its own figure" setup=[PlotEditorTests, PlotWindows] begin
+@testitem "an edit in the plot editor of one window shows in the other windows, in the same figure" setup=[PlotEditorTests, PlotWindows] begin
     workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir()))
     waits(f) = timedwait(f, 60; pollint=0.01) === :ok
-    lines(window) = length(Grafico.graphic(window.window.host.figure.screen.figure)[].lines)
     try
         visualize!(workspace, GraficoView(@plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end); id="plot")
-        edited, other = open_window(workspace), open_window(workspace)
+        edited, other = open_window(workspace), open_window(workspace; size=nothing)
         @test waits(() -> figure(edited) !== nothing && figure(other) !== nothing)
-        kept = edited.figure
+        kept = (edited.figure, other.figure)
         ## The first edit makes the file of the plot, and the second one changes it.
-        for (count, type) in ((2, "Scatter"), (3, "Lines"))
-            drawn = other.figure
+        for type in ("Scatter", "Lines")
+            before = other.count
             editor_command(edited, Dict("cmd" => "add_layer", "plottype_expr" => type))
-            @test waits(() -> !in(figure(other), (drawn, nothing)) && lines(other) == count)
+            @test waits() do
+                tell(other, DataBrowserPlots.Drawn(other.figure, other.count))
+                other.count > before
+            end
         end
         sleep(1)
-        @test figure(edited) == kept
+        @test (figure(edited), figure(other)) == kept
     finally
         close_workspace!(workspace)
     end
@@ -255,27 +257,42 @@ end
     end
 end
 
-@testitem "a zoom in one window moves the open figure of another window" setup=[PlotEditorTests, PlotWindows] begin
+@testitem "all windows of a plot show one figure, with the size that a window gave last" setup=[PlotEditorTests, PlotWindows] begin
+    using DataBrowserCore: output, write!
     using WgpuMakie
     using Makie: Axis, Rect2d, reset_limits!
     workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir(), false))
-    wait_for(f) = @test timedwait(f, 60) === :ok
+    waits(f) = timedwait(f, 60; pollint=0.01) === :ok
+    axis(figure) = only(block for block in figure.content if block isa Axis)
     try
         plot = @plot mapping([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) begin visual(Lines) end
-        visualize!(workspace, GraficoView(; plot); id="plot")
-        ## The windows of a phone and of a computer, which have different sizes.
-        phone, computer = open_window(workspace; width=300), open_window(workspace; width=600)
-        axis(window) = only(block for block in blocks(window) if block isa Axis)
-        limits(window) = axis(window).targetlimits[]
-        wait_for(() -> state(phone) == state(computer) == "drawn")
-        drawn, automatic = computer.figure, limits(computer)
-        for step in 1:20
-            @lock WgpuMakie.FIGURE_LOCK axis(phone).targetlimits[] = Rect2d(1 + step / 20, 2, 1, 3)
-        end
-        wait_for(() -> limits(computer) == Rect2d(2, 2, 1, 3))
-        @lock WgpuMakie.FIGURE_LOCK reset_limits!(axis(phone))
-        wait_for(() -> limits(computer) ≈ automatic)
-        @test computer.figure == drawn
+        view = visualize!(workspace, GraficoView(; plot); id="plot")
+        computer = open_window(workspace; size=[600, 400])
+        @test waits(() -> state(computer) == "drawn")
+        shown = computer.window.host.plot.figure
+        automatic = axis(shown).targetlimits[]
+        @lock WgpuMakie.FIGURE_LOCK axis(shown).targetlimits[] = Rect2d(2, 2, 1, 3)
+
+        ## A phone opens the view: the figure gets its size, and keeps the zoom of the computer.
+        phone = open_window(workspace; size=[300, 500])
+        @test waits(() -> state(phone) == "drawn" && size(shown.scene) == (300, 500))
+        @test phone.window.host.plot.figure === shown
+        @test axis(shown).targetlimits[] == Rect2d(2, 2, 1, 3)
+        ## The viewer on the computer still tells its old size.
+        tell(computer, DataBrowserPlots.Input(computer.figure, collect(reinterpret(UInt8, Float64[1, 0, 600, 400]))))
+        sleep(0.5)
+        @test size(shown.scene) == (300, 500)
+
+        ## A script gets a figure of its own, with the size and the zoom, also after Makie prepares the figure for a file.
+        own = output(view).figure
+        @test own !== shown && own !== output(view).figure
+        reset_limits!(axis(own))
+        @test size(own.scene) == (300, 500) && axis(own).targetlimits[] == Rect2d(2, 2, 1, 3)
+
+        close(computer)
+        write!(workspace, "view/plot/state/limits", Dict())
+        @test waits(() -> axis(shown).targetlimits[] ≈ automatic)
+        @test phone.window.host.plot.figure === shown && isopen(shown.scene)
     finally
         close_workspace!(workspace)
     end

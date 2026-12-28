@@ -1865,8 +1865,9 @@ end
 """
     shares_output(view::AbstractView) -> Bool
 
-Whether the workspace keeps the output of `view` and gives the same one to every window and script. The default is `true`. It is `false` for a view whose windows change the output that they get, as
-the windows of a plot do when they give the figure their own size: each call of `output(view)`, from a window or a script, then computes a new one.
+Whether the workspace keeps the output of `view` and gives each reader a copy of it. The default is `true`. It is `false` for a view whose output Julia can't copy, as the figure of a plot: each call
+of `output(view)` then runs the code of the view, with the present values of its [`client_states`](@ref DataBrowserAPI.client_states) too, and the host part of the view keeps the
+output that its windows show (see [`Messages.jl`](Messages.md)).
 """
 shares_output(::AbstractView)::Bool = true
 
@@ -1904,7 +1905,7 @@ forget_output!(workspace::Workspace, c::ComputationKey)::Nothing = (release!(wor
 function compute_output(workspace::Workspace, x::AbstractString, given::NamedTuple)
     views = workspace.views
     taken(view) = with_states(view) do field
-        haskey(given, field.name) || return copy_state(field.value)
+        haskey(given, field.name) || return copy_state(shares_output(view) || !is_client_state(view, field.name) ? field.value : @lock views.lock views.values[field_address(x, field)])
         try
             taken_state(field.type, given[field.name])
         catch error
@@ -2754,7 +2755,7 @@ end
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Tuple{Int,Any}}(), Dict{String,Bool}(), Dict{String,Held}(), 0)
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Tuple{Int,Any}}(), Dict{String,Bool}(), Dict{String,Held}(), Dict{String,Any}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing || merge!(views.modules, get(table, "modules", Dict()))

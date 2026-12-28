@@ -684,7 +684,17 @@ keeps, so two windows that read a view with the same states share one result, an
 does not depend on computes nothing. The workers compute it ahead of background work. If its `output` calls `evaluate`, or
 reads `workspace[ids]` of items that are not computed yet, it computes them on its own worker while it waits.
 
-The output of a plot is a Makie `Figure`, which has one size. A plot can be open in windows of different sizes, so each call of `output(view)` runs the code of the plot and returns a new `Figure`. A plot window calls it too, and gives its figure the size of the window and the zoom that all windows of the view share.
+The output of a plot is a Makie `Figure`. All windows of the view show the same figure, for example on a computer and on a phone, so a zoom in one of them shows in all.
+Makie lays out a figure for one size, which is the size of the window that you work in, and the other windows scale the figure to fit. The first click in such a window
+only gives the plot the size of that window. A script gets a figure of its own from `output(view)`, with the same size and zoom: each call runs the code of the plot and returns a new `Figure`.
+
+```julia
+save("<file name>.png", output(view).figure)             # the plot as the windows show it
+write!(workspace, "view/<view id>/state/size", [900, 600])      # another size, in the windows too
+```
+
+If the output of your own view type has a size, such as an image that `output` draws, give the type a field `size::Vector{Int}`. The windows then share it in the same way
+(see [`client_states`](@ref DataBrowserAPI.client_states)).
 
 When you declare a view type of your own that shows items, give it a method of `output`. The method returns any value:
 
