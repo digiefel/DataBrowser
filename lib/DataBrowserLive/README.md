@@ -428,6 +428,7 @@ scripts run:
 | `databrowser.read(address, part)` | a promise of the value at `address`, as `rt.read` gives it, where each Arrow table is a list of rows |
 | `databrowser.write(address, value)` | writes `value` to `address` |
 | `databrowser.subscribe(address, f)` | calls `f(revision)` at each new revision of `address`, and returns the function that stops it |
+| `databrowser.open(view, receive, begin)` | gets the messages of the view with the id `view`: calls `receive({ type, fields })` for each, and returns an object whose `send(type, fields)` sends the view one. `begin`, which can be left out, is called at the start and after a lost connection |
 | `databrowser.request(address, name, args)` | a promise of the result of the request `name` |
 
 When the window closes or draws the view again, the subscriptions of the page end.

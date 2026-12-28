@@ -25,13 +25,13 @@
 """
     ViewWindow
 
-Internal. One window of a client that shows the view with the id `view` of `workspace`. `give` gets each message for the client. The host part of the view keeps in `host` what
+Internal. One window of a client that shows the view with the id `view_id` of `workspace`. `give` gets each message for the client. The host part of the view keeps in `host` what
 belongs to this window alone, such as the figure of a plot, and `close` on the window closes that too.
 """
 mutable struct ViewWindow
     const give::Any
     const workspace::Workspace
-    const view::String
+    const view_id::String
     host::Any
     @atomic closed::Bool
 end
@@ -52,7 +52,8 @@ Send `message` to the host part of `view`, and give what its method of [`receive
 ```julia
 view = views(workspace)["<view id>"]
 messages(view)                # what the view takes, such as Run, Start and Stop
-send(view, Run())
+wait(send(view, Run()))       # `Run` gives a task, which ends when the items of the view have their data
+read(workspace, "view/<view id>/output")
 ```
 """
 send(window::ViewWindow, message)::Nothing = ((@atomic window.closed) || window.give(message); nothing)
@@ -67,10 +68,10 @@ function without_client(f, workspace::Workspace, x::AbstractString)
     end
 end
 function deliver(window::ViewWindow, message)
-    (; workspace, view) = window
-    any(T -> message isa T, message_types(declared(workspace, view))) || error("The view '$view' takes no message of the type $(typeof(message))")
+    (; workspace, view_id) = window
+    any(T -> message isa T, message_types(declared(workspace, view_id))) || error("The view '$view_id' takes no message of the type $(typeof(message))")
     return Base.invokelatest() do
-        receive(workspace, receiver_of(current_view(workspace, view)), window, message)
+        receive(workspace, receiver_of(current_view(workspace, view_id)), window, message)
     end
 end
 # A message for a data view goes to the data view itself.
@@ -86,7 +87,7 @@ function taken_message(workspace::Workspace, x::AbstractString, value)
     T, values = types[at], value["fields"]
     return Base.invokelatest(T, (taken_state(type, values[String(field)]) for (field, type) in zip(fieldnames(T), fieldtypes(T)))...)
 end
-write!(window::ViewWindow, ::AbstractString, value)::Nothing = (deliver(window, taken_message(window.workspace, window.view, value)); nothing)
+write!(window::ViewWindow, ::AbstractString, value)::Nothing = (deliver(window, taken_message(window.workspace, window.view_id, value)); nothing)
 
 """
     messages(view::ViewHandle)

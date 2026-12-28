@@ -93,7 +93,7 @@ mutable struct PlotWindow
     const automatic::IdDict{Makie.Axis,Makie.Rect2d}
     takes_limits::Bool
 end
-PlotWindow(window::ViewWindow, size::Tuple{Int,Int}) = PlotWindow(window, window.workspace, window.view, ReentrantLock(), Drawing(size), nothing,
+PlotWindow(window::ViewWindow, size::Tuple{Int,Int}) = PlotWindow(window, window.workspace, window.view_id, ReentrantLock(), Drawing(size), nothing,
     (; state="loading", message="", failed=Tuple{String,String}[], failures=0), nothing, false, nothing, Base.Event(true), [],
     nothing, ReentrantLock(), nothing, nothing, "", nothing, Dict{String,Vector{Float64}}(), IdDict{Makie.Axis,Makie.Rect2d}(), false)
 isclosed(window::PlotWindow) = @atomic window.window.closed
@@ -113,6 +113,7 @@ end
 
 function DataBrowserAPI.receive(::Workspace, ::GraficoView, window::ViewWindow, (; shown)::ShowEditor)
     plot = window.host
+    plot === nothing && return
     @lock plot.lock begin
         plot.editing = shown
         shown || (plot.editor = nothing)
@@ -141,6 +142,7 @@ function DataBrowserAPI.receive(::Workspace, ::AbstractPlotView, window::ViewWin
 end
 
 # The figure or the plot editor of the window, whichever has this number.
+numbered(::Nothing, ::Int) = nothing
 function numbered(window::PlotWindow, number::Int)::Union{Nothing,Drawing}
     @lock window.lock begin
         window.figure.number == number && return window.figure
@@ -303,7 +305,7 @@ function draw!(window::PlotWindow)
     at = stamp(workspace, window)
     single = read(workspace, "view/$view/run").mode == "single"
     if single && window.read_at !== nothing && first(at) == first(window.read_at)
-        raise_output!(workspace, view; other=true)
+        raise_output!(workspace, view; needs_run=true)
         return take_limits!(workspace, window)
     end
     ## A view that is behind runs when a window opens, so that every window shows the same figure.

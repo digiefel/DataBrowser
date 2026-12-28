@@ -441,25 +441,25 @@ end
 The renderer of the view opens its window with `rt.open`, and gets the messages of the host part there:
 
 ```js
-const window = rt.open(view.id, ({ type, fields }) => {
+const host = rt.open(view.id, ({ type, fields }) => {
   if (type === 'Moved') text.textContent = `at ${fields.position} mm`
-}, () => {})
-button.onclick = () => window.send('MoveTo', { position: 2.5 })
+})
+button.onclick = () => host.send('MoveTo', { position: 2.5 })
 ```
 
-A script sends the same message with `send(views(workspace)["<view id>"], MoveTo(2.5))`.
+A script sends the same message with `send(views(workspace)["<view id>"], MoveTo(2.5))`. A widget in the code view gets no messages: its renderer writes the states of the widget.
 
 The output of a view is computed again at each change of its code, its items and its states. A plot can take long to compute, and you may want to keep it while you edit its code. So you can
 stop a plot, and let it run only when you say so:
 
 ```julia
 view = views(workspace)["<view id>"]
-send(view, Stop())     # keep what it shows
-send(view, Run())      # compute the output once, with the present code, items and states
-send(view, Start())    # compute at each change again
+send(view, Stop())        # keep what it shows
+wait(send(view, Run()))   # compute the output once, with the present code, items and states
+send(view, Start())       # compute at each change again
 ```
 
-In DataBrowserLive, the button with two arrows in the title bar sends `Stop` and `Start`, and a plot that is stopped has a button for `Run`. A view of your own gets these buttons if its type has methods of `receive` for the three messages.
+In DataBrowserLive, the button with two arrows in the title bar sends `Stop` and `Start`, and a plot that is stopped has a button for `Run`.
 
 `unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as it
 was saved in `databrowser.toml`. The selection of the view also leaves the workspace, unless another

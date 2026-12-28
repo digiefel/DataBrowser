@@ -8,9 +8,9 @@ A view that shows a plot: a [`MakieView`](@ref) or a [`GraficoView`](@ref). The 
 `Run`, `Start` and `Stop`.
 """
 abstract type AbstractPlotView <: AbstractView end
-DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Run) = start_run!(workspace, window.view)
-DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Start) = write_mode!(workspace, window.view, "continuous")
-DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Stop) = stop_run!(workspace, window.view)
+DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Run) = start_run!(workspace, window.view_id)
+DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Start) = write_mode!(workspace, window.view_id, "continuous")
+DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Stop) = stop_run!(workspace, window.view_id)
 
 """
     MakieView(; items=String[], plot="")
@@ -109,23 +109,23 @@ const EMPTY_PLOT = Graphic(Grafico.PlotLine[]; header=Grafico.mapping())
 
 # The messages between a window that shows a plot and its figure in Julia. The methods of `receive` are in the extension for WgpuMakie, which draws the figures.
 
-"The window has this size, in logical pixels: the part with the figure or, with `editor`, the part with the plot editor. The first message of each part, which makes the figure."
+"From the window: it has this size, in logical pixels: the part with the figure or, with `editor`, the part with the plot editor. The first message of each part, which makes the figure."
 struct Resize
     editor::Bool
     width::Int
     height::Int
 end
-"What the user did with the mouse, the keyboard or the fingers on the figure numbered `figure`, in the `bytes` that the viewer of WgpuMakie gives."
+"From the window: what the user did with the mouse, the keyboard or the fingers on the figure numbered `figure`, in the `bytes` that the viewer of WgpuMakie gives."
 struct Input
     figure::Int
     bytes::Vector{UInt8}
 end
-"The window has drawn the first `count` messages `Draw` of the figure numbered `figure`. While it lags behind, WgpuMakie combines the changes of the figure into one message."
+"From the window: it has drawn the first `count` messages `Draw` of the figure numbered `figure`. While it lags behind, WgpuMakie combines the changes of the figure into one message."
 struct Drawn
     figure::Int
     count::Int
 end
-"Show the plot editor of a `GraficoView` in the window, or hide it."
+"From the window: show the plot editor of a `GraficoView` there, or hide it."
 struct ShowEditor
     shown::Bool
 end

@@ -98,7 +98,7 @@ class Counted implements Runtime {
         // The message `Status` of a plot says whether a later one is on its way.
         if ('working' in message.fields) this.note(name, message.fields.working)
         return this.wait(Promise.resolve(receive(message)))
-      }, window => begin(counted(window))))
+      }, window => begin?.(counted(window))))
     }
     start()
     this.subscriptions.add(start)

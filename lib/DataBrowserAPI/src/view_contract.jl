@@ -143,7 +143,7 @@ end
 DataBrowserAPI.receive(workspace, view::<type of the view>, window, message::MoveTo) = <move the stage to message.position>
 ```
 
-`window` is the window of the client that sent the message: `window.view` is the id of the view, and `send(window, message)` sends a message back to the part of the view that draws there.
+`window` is the window of the client that sent the message: `window.view_id` is the id of the view, and `send(window, message)` sends a message back to the part of the view that draws there.
 `messages(view)` lists the messages that a view takes, with their fields and documentation. A script sends one with `send(view, MoveTo(2.5))`; what the view sends back then goes to no window.
 
 The messages of a client wait for each other, so a method that takes long starts a task with `Threads.@spawn` and returns.
@@ -156,7 +156,7 @@ function receive end
 """
     Run()
 
-The message that computes the output of a view once, with its present items and states.
+The message that computes the output of a view once, with its present items and states. `send(view, Run())` gives a task, and `wait` on it waits until the items have their data.
 """
 struct Run end
 
