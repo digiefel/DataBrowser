@@ -6,7 +6,7 @@ the engine, which runs the computations; and the lifecycle of the workspace over
 module DataBrowserCore
 
 using DataBrowserAPI
-import DataBrowserAPI: Command, commands, Computation, computation, inputs, evaluate, last_execution
+import DataBrowserAPI: Command, commands, Run, Start, Stop, Computation, computation, inputs, evaluate, last_execution
 
 include("Computation.jl")
 include("CodeRevisions.jl")
@@ -14,6 +14,9 @@ include("Interrupts.jl")
 include("Workspace.jl")
 
 export Command,
+    Run,
+    Start,
+    Stop,
     commands,
     Computation,
     ComputationExecution,
@@ -51,6 +54,8 @@ export Command,
     unvisualize!,
     ClientView,
     describe_view!,
+    send,
+    messages,
     run_command,
     subscribe,
     write!,

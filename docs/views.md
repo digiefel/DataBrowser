@@ -169,15 +169,14 @@ each client can color them.
 A `CodeView` also shows what the code computes. In DataBrowserLive, each variable whose value it can show is underlined. A click on
 the variable shows its value, and another click hides it. A short value, such as a number or `(x = 1, y = 2)`, stands at the
 end of the line, and a larger one, such as a table, opens below. If the code gives a variable a value at several places, each place
-shows its own. To get the values, the workspace runs
-the functions again on the items of the view, or on those of the input `items`.
-
+shows its own. The values come from the run that made the plot, so the plot and the values always belong together.
 The value of each variable has an address, so another view can show it:
 
 ```text
-    the code of a view ──────────────────┐
-    view/<id of the view to follow>/code ├──▶ the code view runs the function ──▶ the value of each variable ──▶ any other view
-    the items ───────────────────────────┘    on these items                      view/<id of the code view>/output/variables/<function>/<variable>
+    the items of the plot ──▶ one run of `draw` ──┬──▶ the figure of the plot
+                                                  │
+                                                  └──▶ the value of each variable of `draw`, at
+                                                       view/<id of the code view>/output/variables/2/<variable> ──▶ any other view
 ```
 
 ```julia
@@ -187,7 +186,7 @@ view = visualize!(workspace, CodeView(; code="view/<id of the view to follow>/co
 output(view).variables[<function>]["<variable>"]
 # Show the value in the code, as a click does.
 write!(workspace, "view/<id of the code view>/state/views/<function>%2F<variable>", SmartView())
-# Run the code on the items selected in a view.
+# Get the values for the items selected in a view, from a run of their own.
 write!(workspace, "view/<id of the code view>/input/items", "view/<id of the view to follow>/selection")
 # Show the value in another view.
 visualize!(workspace, view::AbstractDataView; items="view/<id of the code view>/output/variables/<function>/<variable>", id="<view id>")
@@ -195,6 +194,43 @@ visualize!(workspace, view::AbstractDataView; items="view/<id of the code view>/
 
 `<function>` is the position of the function in the code view, counted from 1. The code of a plot has two functions, `setup`
 and `draw`.
+
+A code view that shows a file works in the same way for each function in the file that DataBrowser runs, such as `process`, and for the functions that these call. As `process` runs once for each item,
+the values are those for the item that the input `items` follows. In DataBrowserLive, this is the item selected last. In Julia:
+
+```julia
+view = visualize!(workspace, CodeView(; code="file/<path>", items="view/<id of the view to follow>/selection"); id="<view id>")
+output(view).variables["process"]["<variable>"]      # its value in the call of `process` for the item selected in the other view
+```
+
+If the item was processed before you ask for a value, its `process` runs once more, and the workspace leaves out the result of that call. When an item fails,
+the variables show the values from before the error.
+
+### Run a script
+
+A *script* is a Julia file of the project that no other code loads, for example one that exports a figure. A code view can run it as a whole. When you open a script,
+it waits for a click on Run, or for the message `Run`. The button with two arrows, or the message `Start`, runs it at once and again after each save, while a window shows it. The project saves this choice, so the script
+also runs when you open the project again with its code view:
+
+```julia
+view = visualize!(workspace, CodeView(; code="file/export.jl"); id="<view id>")
+wait(send(view, Run()))                                   # run the whole file
+output(view).variables["top-level"]["total"]              # the value of a variable outside its functions
+output(view).script.error                                 # the error that ended it, with its line, or `nothing`
+send(view, Start())                                       # run it again after each save
+```
+
+A script runs in `Main`, as with `include` in the REPL. So it uses the variable that holds the workspace there, and the REPL has the variables of the script afterwards:
+
+```julia
+using DataBrowser
+
+total = 0.0
+for item in workspace[["<item id>", "<item id>"]]
+    global total += maximum(data(item).signal)    # a click on `total` or `item` shows the last value
+end
+write(joinpath(@__DIR__, "total.txt"), string(total))
+```
 
 ### Change a value in the code
 
@@ -355,7 +391,7 @@ write!(workspace, "file/<path>", change)                      # the file has 12
 belong to another part of the code then. Read the file again after each of your own changes too.
 
 A view type whose `output` calls functions that the user chooses says where their code is with a method of
-`DataBrowserAPI.code`, and how to call them with a method of `DataBrowserAPI.calls`.
+`DataBrowserAPI.code`.
 
 A *data view* shows the data of each of its items, which is a value of any type, through a method
 `output(value, view)` that turns one value into what a client draws. DataBrowser provides five data
@@ -431,6 +467,50 @@ visualize!(workspace, <view type>(; <state>=<value>); id="<view id>", replace=tr
 
 The workspace saves its views in the file `databrowser.toml`, but not a plot made by `@plot`. The
 view shows that plot again once the script has added it.
+
+A view has a host part, its Julia code, and a client part, which draws it in each window. A *message* is a Julia object that one part sends to the other when something happens, such as a
+turn of the mouse wheel over a plot. Every message arrives, in order, while a client that reads a state or an output gets only its latest value. `messages(view)`
+lists the messages that the host part takes. The author of a view type adds one with a method of [`receive`](@ref DataBrowserAPI.receive):
+
+```julia
+"Move the stage to a position in mm."
+struct MoveTo
+    position::Float64
+end
+struct Moved
+    position::Float64
+end
+function DataBrowserAPI.receive(workspace, view::<type of the view>, window, message::MoveTo)
+    <move the stage to message.position>
+    send(window, Moved(message.position))
+end
+```
+
+The renderer of the view opens its window with `rt.open`, and gets the messages of the host part there:
+
+```js
+const host = rt.open(view.id, ({ type, fields }) => {
+  if (type === 'Moved') text.textContent = `at ${fields.position} mm`
+})
+button.onclick = () => host.send('MoveTo', { position: 2.5 })
+```
+
+A script sends the same message with `send(views(workspace)["<view id>"], MoveTo(2.5))`. A widget in the code view gets no messages: its renderer writes the states of the widget.
+
+The output of a view is computed again at each change of its code, its items and its states. A plot can take long to compute, and you may want to keep it while you edit its code. So you can
+stop a plot, and let it run only when you say so:
+
+```julia
+view = views(workspace)["<view id>"]
+send(view, Stop())        # keep what it shows
+wait(send(view, Run()))   # compute the output once, with the present code, items and states
+send(view, Start())       # compute at each change again
+```
+
+In DataBrowserLive, the button with two arrows in the title bar sends `Stop` and `Start`, and a plot or a code view that is stopped has a button for `Run`.
+
+The values of the variables in a code view wait too while their plot is stopped, and `Run` to either view runs the code for both. You can also stop only the code view:
+a click on a variable then starts no run, and its value comes with the next run of the plot or with `Run` to the code view.
 
 `unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as it
 was saved in `databrowser.toml`. The selection of the view also leaves the workspace, unless another
@@ -670,6 +750,7 @@ The addresses of a view and of the workspace:
 | `modules` | which modules are on | a client or a script switches one |
 | `view/<view id>/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/<view id>/output` | what the view shows | an input of the view gets a new revision, or one of its states is written, except its `client_states`; for a view without inputs, any item of the workspace changes |
+| `view/<view id>/run`, for a view that takes `Run`, `Start` and `Stop` | when the code runs, and whether the view is behind | a client or a script chooses when, a run starts or ends, or something changes after the last run |
 | `view/<view id>/selection` | the ids of the items selected in the view | the selection changes, in this view, another view that shares it, or a script |
 | `view/<view id>/state/<state>` | the value written last, and at first the one that the view was declared with | the view writes it |
 | `view/<view id>/output/<field>` | one field of the output, and likewise any piece of a value | it has the revision of the output, and a subscriber is called only when the piece changed |

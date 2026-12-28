@@ -791,6 +791,11 @@ function check_code!(workspace::Workspace)::Nothing
                 mark_stale!(workspace, c; downstream=false)
             end
         end
+        ## An output whose code changed is another one now.
+        @lock workspace.views.lock for (x, outputs) in workspace.views.kept
+            haskey(workspace.views.views, x) && keeps_output(workspace.views.views[x]) &&
+                any(c -> catalog.kind[c] == EVALUATE && signature(workspace, c) in changed, outputs) && raise_output!(workspace, x; needs_run=true)
+        end
         ## The views ask again for the inputs whose computations are stale now.
         notify(workspace.views.event)
     end

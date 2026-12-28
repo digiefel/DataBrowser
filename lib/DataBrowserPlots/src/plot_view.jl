@@ -1,4 +1,16 @@
-using DataBrowserAPI: AbstractView, ViewInput, label
+using DataBrowserAPI: AbstractGroup, AbstractView, Run, Start, Stop, ViewInput, label
+using DataBrowserCore: start_run!, stop_run!, write_mode!
+
+"""
+    AbstractPlotView
+
+A view that shows a plot: a [`MakieView`](@ref) or a [`GraficoView`](@ref). The code of a plot can take long, and the user may be in the middle of an edit, so these views take the messages
+`Run`, `Start` and `Stop`.
+"""
+abstract type AbstractPlotView <: AbstractView end
+DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Run) = start_run!(workspace, window.view_id)
+DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Start) = write_mode!(workspace, window.view_id, "continuous")
+DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Stop) = stop_run!(workspace, window.view_id)
 
 """
     MakieView(; items=String[], plot="")
@@ -10,8 +22,7 @@ figure from a plot made by `@plot` and shows it the same way.
 - The state `plot` holds the label of the plot. While it is empty, the view shows the first plot,
   by label, that `item_plots` gives for the items.
 - The state `plots` holds the labels of the plots that `item_plots` gives for the items, for a
-  client to offer as the values of `plot`. It is empty until a plot window shows the view (see
-  [`plot_windows`](@ref)).
+  client to offer as the values of `plot`. It is empty until a window shows the view.
 - The state `limits` holds the limits of each axis that the user zoomed or panned, as
   `[xmin, ymin, xmax, ymax]`. Its key is the place of the axis in the grid of the figure: `"1,2"`
   for `fig[1, 2]`, and `"1,1/2,1"` for the place `[2, 1]` of a layout at `fig[1, 1]`. An axis
@@ -26,7 +37,7 @@ visualize!(workspace, MakieView(; items="view/<id of the view to follow>/selecti
 write!(workspace, "view/<view id>/state/plot", "<label of a plot>")
 ```
 """
-struct MakieView <: AbstractView
+struct MakieView <: AbstractPlotView
     items::ViewInput
     plot::String
     plots::Vector{String}
@@ -50,7 +61,7 @@ A view of kind `:grafico`: a plot made by `@plot` of Grafico, drawn with the ite
 
 - The state `file` holds the path of a Julia file, from the folder of `databrowser.toml`, whose
   code makes the plot, such as `plots/grafico1.jl`. The view draws again when the file changes. The
-  plot editor writes the code of each edited plot there (see [`plot_windows`](@ref)). A view
+  plot editor writes the code of each edited plot there. A view
   without a file gets a new one at the first edit.
 - The state `plot` holds a plot that a script gives, which the view draws while it has no file.
   the workspace saves no such plot in `databrowser.toml`, since it can hold functions and data, so a script that adds
@@ -69,7 +80,7 @@ end
 visualize!(workspace, GraficoView(plot; items="view/<id of the view to follow>/selection"); id="<view id>")
 ```
 """
-struct GraficoView <: AbstractView
+struct GraficoView <: AbstractPlotView
     items::ViewInput
     plot::Union{Nothing,Graphic}
     file::String
@@ -95,6 +106,55 @@ DataBrowserCore.stored(::Graphic) = nothing
 # `@plot mapping() begin end` would not do: with an empty block, `@plot` draws the header as a
 # line, and `mapping()` alone fails to draw.
 const EMPTY_PLOT = Graphic(Grafico.PlotLine[]; header=Grafico.mapping())
+
+# The messages between a window that shows a plot and its figure in Julia. The methods of `receive` are in the extension for WgpuMakie, which draws the figures.
+
+"From the window: it has this size, in logical pixels: the part with the figure or, with `editor`, the part with the plot editor. The first message of each part, which makes the figure."
+struct Resize
+    editor::Bool
+    width::Int
+    height::Int
+end
+"From the window: what the user did with the mouse, the keyboard or the fingers on the figure numbered `figure`, in the `bytes` that the viewer of WgpuMakie gives."
+struct Input
+    figure::Int
+    bytes::Vector{UInt8}
+end
+"From the window: it has drawn the first `count` messages `Draw` of the figure numbered `figure`. While it lags behind, WgpuMakie combines the changes of the figure into one message."
+struct Drawn
+    figure::Int
+    count::Int
+end
+"From the window: show the plot editor of a `GraficoView` there, or hide it."
+struct ShowEditor
+    shown::Bool
+end
+
+"To the window: the next `bytes` for the viewer of WgpuMakie. A `figure` with another number is a new one, which takes the place of the figure before it. With `editor`, it is that of the plot editor."
+struct Draw
+    figure::Int
+    editor::Bool
+    bytes::Vector{UInt8}
+end
+"""
+To the window: how far its figure is. `state` is
+
+- `"loading"` while the host waits for the items, or draws the figure;
+- `"no plot"` if the window has no items, every item failed, or no plot draws them, and `message` says why;
+- `"failed"` if the plot threw an error, and `message` is its first line;
+- `"drawn"` if the window has a figure.
+
+`failed` holds the label and the error of the items that failed, 100 at most, and `failures` counts them all. `editing` says whether the window shows the plot
+editor, and `working` whether a later status is on its way.
+"""
+struct Status
+    state::String
+    message::String
+    failed::Vector{Tuple{String,String}}
+    failures::Int
+    editing::Bool
+    working::Bool
+end
 
 """
     output(workspace, view::MakieView) -> NamedTuple
@@ -136,14 +196,6 @@ end
 function DataBrowserAPI.code(workspace::Workspace, view::MakieView)
     (; plot) = fitting(workspace, DataBrowserCore.items(workspace, view.items), view.plot)
     return plot === nothing ? Method[] : [collect(methods(plot.setup)); collect(methods(plot.draw))]
-end
-# The same calls as in `Figure(plot, workspace, ids)`. No plot draws items that are still computing.
-function DataBrowserAPI.calls(workspace::Workspace, view::MakieView)
-    (; plot, drawn, waiting) = fitting(workspace, DataBrowserCore.items(workspace, view.items), view.plot)
-    (plot === nothing || isempty(drawn) || !isempty(waiting)) && return []
-    data = DataBrowserAPI.data.(workspace[drawn])
-    metadata = [DataBrowserAPI.metadata(workspace, x) for x in drawn]
-    return [(plot.setup, data, metadata), (plot.draw, data, metadata, plot.setup(data, metadata))]
 end
 DataBrowserAPI.code(::Workspace, view::GraficoView) =
     isempty(view.file) ? [(; text=repr(something(view.plot, EMPTY_PLOT)))] : [(; view.file)]
@@ -254,62 +306,6 @@ function unused_plot_file(workspace, view::AbstractString)::String
     end
     return file
 end
-
-"""
-    plot_windows(workspace) -> windows
-
-The plot windows of the clients of `workspace`. Each window that shows a [`MakieView`](@ref) or a
-[`GraficoView`](@ref) has a Makie figure of its own, made by the plot of the view, and the client
-draws it with the viewer of WgpuMakie. A window of a `GraficoView` can also show the plot editor of Grafico, which is
-a second figure. `plot_windows` has a method only after `using WgpuMakie`. `serve` of DataBrowser calls
-it, and `close` on the result closes every window.
-
-A window draws a new figure when the items or the plot of its view change, when the file of the
-plot changes, and when the code of the plot changes: an edit that Revise loads, a method defined in the REPL, or another
-`item_plots` method. TODO: a plot with data of its own does not follow the items in that data. The figure looks as the code of the plot and the Makie theme in use give it.
-
-The window first finds the plot from the types of the items, which the workspace knows without
-their data (see [`fitting`](@ref)), so a selection that no plot draws computes and loads nothing.
-
-A client window reaches its figure through [`client_window`](@ref), at the address of the output of
-the view, `view/<view id>/output`, and its plot editor at `view/<view id>/output/editor`.
-
-```julia
-windows = plot_windows(workspace)
-window = client_window(windows, "w")
-watch = DataBrowserCore.subscribe(reply -> nothing, window, "view/makie1/output"; width=800, height=600)
-read(window, "view/makie1/output").messages
-close(watch)
-```
-"""
-function plot_windows end
-
-"""
-    client_window(windows, id::AbstractString)
-
-The window `id` of a client, among the plot windows `windows` that [`plot_windows`](@ref) gives,
-as the target of `subscribe`, `read` and `write!` of DataBrowserCore at the address of the output
-of a [`MakieView`](@ref) or a [`GraficoView`](@ref), at `view/<view id>/output`, or, for a `GraficoView`, at the address of its
-plot editor, `view/<view id>/output/editor`. The client chooses the id. The guide to the runtime interface describes the messages:
-
-- `subscribe(f, window, address; width, height)` opens the window with that size, in logical
-  pixels, and a figure of its own. At each new revision of the window, `f` gets what `read` gives, with
-  only the messages that `f` has not had yet. `close` on the
-  result closes the window and deletes its figure. At the address of the plot editor, it opens and closes
-  only the plot editor of an open window.
-- `read(window, address; from=0)` gives the status of the window, and the messages that draw its
-  figure, from the `from`th, counted from 0.
-- `write!(window, address, value)` takes a map with `confirmed`, the number of messages that the
-  client has drawn; `input`, the bytes of a message of the viewer, such as a turn of the mouse
-  wheel; `width` and `height`, the size of the next figure; or `editing`, whether the client should
-  show the plot editor of a `GraficoView`.
-
-!!! warning "Deprecated"
-    A plot window is the only view whose client reads its output through a protocol of its own,
-    and not as a value of the workspace. Plot views will get an output as every other view has, and
-    `client_window` then goes away. TODO: see the extension of WgpuMakie in DataBrowserPlots.
-"""
-function client_window end
 
 """
     fitting(workspace, ids, chosen) -> NamedTuple

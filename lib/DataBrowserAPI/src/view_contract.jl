@@ -88,22 +88,6 @@ As for `output`, the fields of `view` hold the values of its states.
 function code end
 
 """
-    calls(workspace, view::AbstractView) -> Vector
-
-The function calls that make what `view` shows, each as a tuple of the function and its arguments. A code view
-makes these calls again to show the value of each variable in the code (see `CodeView` of DataBrowserCore),
-so they must be safe to repeat, and an argument that a function changes, such as a figure, must be a new one
-each time. Only the variables of functions that [`code`](@ref) gives as a `Method` get a value.
-
-The default gives the call of [`output`](@ref), and a view type with a method of `code` needs a method of `calls` as well:
-
-```julia
-DataBrowserAPI.calls(workspace, view::<type of the view>) = [(view.<field with a function>, <its arguments>...)]
-```
-"""
-calls(workspace, view::AbstractView)::Vector = [(output, workspace, view)]
-
-"""
     client_states(view::AbstractView) -> Tuple
 
 The names of the states of `view` that only its clients use, and `output` does not. For example, a
@@ -129,6 +113,50 @@ output. To make this mistake show at once, `output` gets the value that the view
 states, unless a read gives another one.
 """
 client_states(::AbstractView)::Tuple = ()
+
+"""
+    receive(workspace, view, window, message)
+
+What the host part of `view`, its Julia code, does when it gets `message`. A *message* says one thing that happened, and its fields hold the values for it. The type of the message says what it is:
+
+```julia
+"Move the stage to a position in mm."
+struct MoveTo
+    position::Float64
+end
+DataBrowserAPI.receive(workspace, view::<type of the view>, window, message::MoveTo) = <move the stage to message.position>
+```
+
+`window` is the window of the client that sent the message: `window.view_id` is the id of the view, and `send(window, message)` sends a message back to the part of the view that draws there.
+`messages(view)` lists the messages that a view takes, with their fields and documentation. A script sends one with `send(view, MoveTo(2.5))`; what the view sends back then goes to no window.
+
+The messages of a client wait for each other, so a method that takes long starts a task with `Threads.@spawn` and returns.
+
+Three messages say when a view computes its output: [`Run`](@ref), [`Start`](@ref) and [`Stop`](@ref). Only a view whose type has methods for them takes them, such as a plot, and a client shows
+the buttons for them only at such a view.
+"""
+function receive end
+
+"""
+    Run()
+
+The message that computes the output of a view once, with its present items and states. `send(view, Run())` gives a task, and `wait` on it waits until the items have their data.
+"""
+struct Run end
+
+"""
+    Start()
+
+The message that starts the continuous run of a view: from then on, its output is computed again at each change of its code, its items or its states. Every view is in the continuous run at first.
+"""
+struct Start end
+
+"""
+    Stop()
+
+The message that ends what a view runs: the continuous run, or the one that [`Run`](@ref) began. The view keeps the result that it has, whatever changes, until it gets `Run` or [`Start`](@ref).
+"""
+struct Stop end
 
 """
 Supertype for data views. A *data view* shows one value, such as the data of an item: a table, an

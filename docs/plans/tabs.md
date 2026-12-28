@@ -34,15 +34,12 @@ Clicking a local variable offers "Show in a window". That debug window belongs t
 and shows the value from the relevant run, without inserting debug code into the user's function;
 opening the helper's source in another tab does not bring the first tab's debug windows along.
 
-The capture mechanism remains open. A local variable cannot be recovered from a completed run unless
-it was retained; a debug request may rerun repeatable analysis on retained input, yet it must never
-repeat acquisition or instrument commands and never block the GUI thread. Capturing locals during
-non-repeatable execution needs a separate experiment, and multi-item selections or source edits also
-need defined behavior.
+The first request for a local value of a function runs that function once more. This suits an analysis on retained input, yet a request must never repeat an
+acquisition or a command to an instrument, so such code needs a way to say that it runs only at Run.
 
 From any displayed value, the user can open the code that produced it and see the local values held
 during that computation, so the starting value identifies the relevant run.
-[The code editor plan](code-editor.md#values-in-the-code) describes how the editor displays those
+[The code editor plan](code-editor.md#Views-in-the-code) describes how the editor displays those
 values and gives a capture measurement.
 
 ## Selection
@@ -89,7 +86,7 @@ data persistence, indexing, and durable state.
    and keep window ownership intact under ordinary code loading.
 3. Debug capture: identify the relevant run, retain locals, handle multi-item scopes, renamed
    variables, and non-repeatable runs, and show unavailable locals clearly (see
-   [code editor](code-editor.md#values-in-the-code)).
+   [code editor](code-editor.md#Views-in-the-code)).
 4. Trials on selected items vs. default analysis: compare alternatives, keep their results, and
    promote a chosen definition to the default without accidentally altering the whole project.
 5. Saving and undo: decide what source edits, browser state, and debug markers preserve when a tab

@@ -166,6 +166,83 @@ end
     end
 end
 
+@testitem "a file in the code view gives the values of `process` for the selected item" setup=[SavedCodeTests] begin
+    import DataBrowserCore as DBCore
+    root = mktempdir()
+    path = joinpath(root, "readings.jl")
+    code = """
+        const RUNS = Threads.Atomic{Int}(0)
+        struct Reading <: API.AbstractDataItem
+            name::String
+            version::Int
+        end
+        API.id(reading::Reading) = reading.name
+        API.data(reading::Reading) = reading.version
+        largest(numbers) = (found = maximum(numbers); found)
+        function API.process(::Readings, reading::Reading)
+            reading.version == 2 && return reading
+            Threads.atomic_add!(RUNS, 1)
+            numbers = [length(reading.name), 1]
+            top = largest(numbers)
+            startswith(reading.name, "broken") && error("no signal")
+            total = sum(numbers)
+            return Reading(reading.name, 2)
+        end
+        API.read(::Readings, ::ReadingSource, item::ReadingFile) = Reading(item.name, 1)
+        """
+    write(path, code)
+    struct Readings <: API.AbstractProject end
+    struct ReadingSource <: API.AbstractDataSource end
+    struct ReadingFile <: API.AbstractDataSourceItem
+        name::String
+    end
+    API.id(::ReadingSource) = "readings"
+    API.id(file::ReadingFile) = "file " * file.name
+    API.label(x::Union{ReadingSource,ReadingFile}) = API.id(x)
+    API.fingerprint(::ReadingFile) = 1
+    API.watch_source(::ReadingSource, on_change; cancel_token) = on_change(API.SourceChanges(ReadingFile.(["abc", "abcdef", "broken one"]); complete=true))
+    API.sources(::Readings) = [ReadingSource()]
+    API.project_folder(::Readings) = root
+    Revise.includet(@__MODULE__, path)
+    workspace = open_workspace(Readings())
+    try
+        DBCore.wait_workspace_idle!(workspace; timeout=30)
+        workspace["selected"] = DBCore.Selection(["abc"])
+        view = DBCore.visualize!(workspace, DBCore.CodeView(; code="file/readings.jl", items="item/selected"); id="code")
+        value(name, f="process") = API.output(view).variables[f][name]
+        seen(expected, name...) = timedwait(() -> isequal(try value(name...) catch end, expected), 20; pollint=0.02) === :ok
+        @test value("numbers") == [3, 1] && value("total") == 4
+        # A function that `process` calls.
+        @test value("found", "largest") == 3
+        workspace["selected"] = DBCore.Selection(["abcdef"])
+        @test seen(7, "total")
+        @test value("found", "largest") == 6
+        # An item that failed shows what led to the error.
+        workspace["selected"] = DBCore.Selection(["broken one"])
+        @test seen(10, "top") && occursin("no signal", value("total").message)
+
+        # In the mode single, an item that has no values yet waits for `Run`.
+        DBCore.send(view, DBCore.Stop())
+        workspace["selected"] = DBCore.Selection(["abc"])
+        @test timedwait(() -> value("total") === DBCore.WAITS, 20; pollint=0.02) === :ok
+        @test read(workspace, "view/code/run").state == "behind"
+        wait(DBCore.send(view, DBCore.Run()))
+        @test value("total") == 4 && read(workspace, "view/code/run").state == "current"
+
+        # After an edit, `process` runs for the item anyway, and that run gives the values.
+        DBCore.send(view, DBCore.Start())
+        before = RUNS[]
+        write(path, replace(code, "total = sum(numbers)" => "total = 10sum(numbers)"))
+        @test seen(40, "total")
+        @test RUNS[] == before + 1
+        # The functions are as before once no code view shows their values.
+        DBCore.unvisualize!(workspace, "code")
+        @test timedwait(() -> isempty(DBCore.recorders_in_use()), 20) === :ok
+    finally
+        close_workspace!(workspace)
+    end
+end
+
 @testitem "a constant in the code: the user tries values, saves one, and edits the file elsewhere" setup=[SavedCodeTests] begin
     import DataBrowserCore as DBCore
     root = mktempdir()
@@ -227,6 +304,16 @@ end
         # A number of another type.
         DBCore.write!(workspace, "file/scaled.jl", change("offset", "0.5"; trial=true))
         @test shows(3.0)
+
+        # The same while the code view shows the value of a variable, for which Julia compiles the function again.
+        ages() = Set(method.primary_world for method in DBCore.methods_in(path))
+        key = Base.first(split(only(API.output(code_view).pieces).variables[1][3], '/'))
+        API.output(code_view).variables[key]
+        DBCore.write!(workspace, "file/scaled.jl", change("offset", "1.5"; trial=true))
+        @test shows(5.0)
+        before = ages()
+        DBCore.write!(workspace, "file/scaled.jl", change("offset", "2.5"; trial=true))
+        @test shows(7.0) && ages() == before
 
         # The last value goes to the file.
         DBCore.write!(workspace, "file/scaled.jl", change("offset", "20"))

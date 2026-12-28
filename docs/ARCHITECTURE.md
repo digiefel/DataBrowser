@@ -1048,8 +1048,8 @@ are, which the workspace saves with the settings of this client), commands, and 
 each *renderer* draws one view kind (such as `:tree`, `:makie` or `:table`), or a terminal, which
 the client runs itself. The Julia host also gives this web client over HTTP, so a browser shows a workspace
 without the desktop app, and through a private network a phone does too, once the user or an agent pairs it. On a phone, the same windows lie
-on screens that the user swipes through, in a layout of the phone's own. The host gives each plot window a figure, and sends it as the messages of
-WgpuMakie. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
+on screens that the user swipes through, in a layout of the phone's own. While a window shows a view, the host part of the view, in Julia, and the renderer send each other messages: what the user does goes
+to Julia, and what changed comes back, all of it in order. The host gives each window of a plot a figure, and WgpuMakie turns it into such messages. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
 editor of Grafico is a figure too, so the client draws it in the same way, beside the plot of a `GraficoView`.
 
 ## Subpackages

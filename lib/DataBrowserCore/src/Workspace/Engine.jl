@@ -477,7 +477,7 @@ function run_job!(workspace::Workspace, worker::Worker, job::Job)::Done
     ## A job that only describes the values again calls the function when they left their stores.
     described = job.kind == DESCRIBE && previous !== nothing
     output = try
-        described ? something(previous) : call_job(job, arguments)
+        described ? something(previous) : job.kind == EVALUATE ? call_job(job, arguments) : recorded(() -> call_job(job, arguments), workspace, job.computation)
     catch
         return failed_call(job, 0, nothing, current_exceptions(), failed_execution(started))
     end

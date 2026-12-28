@@ -210,7 +210,7 @@ DataBrowserAPI.ProjectConfig
 ### Views
 
 `visualize!` adds a view to a workspace, and `unvisualize!` removes it. `selection` gives what is
-selected in a view, and `select!` changes it. `output` gives what a view shows. `subscribe`, `read` and `write!` read and write the
+selected in a view, and `select!` changes it. `send` sends a view a message, such as `Run()`, which computes its output once, and `messages` lists those that it takes. `output` gives what a view shows. `subscribe`, `read` and `write!` read and write the
 values of the inputs, outputs and state of a view by their addresses, as [Views](views.md) explains.
 
 ```@docs
@@ -222,6 +222,12 @@ DataBrowserCore.views
 DataBrowserCore.ViewHandle
 DataBrowserCore.selection(::DataBrowserCore.ViewHandle)
 DataBrowserCore.select!(::DataBrowserCore.ViewHandle, ::AbstractVector{<:AbstractString})
+DataBrowserCore.send
+DataBrowserCore.messages
+DataBrowserAPI.receive
+DataBrowserAPI.Run
+DataBrowserAPI.Start
+DataBrowserAPI.Stop
 DataBrowserCore.subscribe
 Base.read(::DataBrowserCore.Workspace, ::AbstractString)
 DataBrowserCore.TablePart
@@ -297,9 +303,15 @@ Grafico.@invisible
 DataBrowserPlots.ItemPlot
 DataBrowserPlots.item_plots
 DataBrowserPlots.Makie.Figure(::DataBrowserPlots.ItemPlot, ::DataBrowserCore.Workspace, ::AbstractVector{<:AbstractString})
+DataBrowserPlots.AbstractPlotView
 DataBrowserPlots.MakieView
 DataBrowserPlots.GraficoView
-DataBrowserPlots.plot_windows
+DataBrowserPlots.Resize
+DataBrowserPlots.Input
+DataBrowserPlots.Drawn
+DataBrowserPlots.ShowEditor
+DataBrowserPlots.Draw
+DataBrowserPlots.Status
 ```
 
 ### Widgets

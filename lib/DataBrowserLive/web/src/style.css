@@ -214,6 +214,23 @@ footer button:hover {
   background: var(--hover);
 }
 
+/* The button of a view that runs only when the user says so. It has the accent color while the view is older than its code or its items. */
+db-window > header button.run:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  width: auto;
+  padding: 0 5px;
+  margin-right: 4px;
+  opacity: 1;
+}
+
+db-window > header button.run.behind,
+db-window.focused > header button.run.behind {
+  color: light-dark(#ffffff, #15161a);
+  background: var(--accent);
+}
+
 db-window > header button[aria-pressed='true'] {
   color: var(--accent);
 }
@@ -601,7 +618,7 @@ db-picker b {
 
 .plot > div {
   display: flex;
-  grid-column: 1 / -1;
+  grid-area: 2 / 1 / 3 / -1;
   overflow: hidden;
 }
 
@@ -885,6 +902,14 @@ button.choose::after {
   padding: 8px;
   color: var(--error);
 }
+/* The error of a script, below its line. */
+.code section > .refused {
+  grid-column: 2;
+  max-width: calc(100cqw - 72px);
+  padding: 2px 8px 6px;
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+}
 
 /* The value of a variable at the end of its line, which a copy of the code leaves out. */
 .code .line-value {
@@ -900,6 +925,10 @@ button.choose::after {
 .code .line-value.failed {
   color: var(--error);
   cursor: default;
+}
+/* A value that waits for Run is no error. */
+db-window:has(header .run.behind) .code .line-value.failed {
+  color: var(--dim);
 }
 
 .code .line-name {

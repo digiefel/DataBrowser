@@ -67,6 +67,9 @@ Base.@kwdef struct Lots <: AbstractView
 end
 DataBrowserAPI.kind(::Type{Lots}) = :lots
 DataBrowserAPI.output(workspace::DBCore.Workspace, view::Lots) = lots(workspace[view.wafers], DBCore.items(workspace, view.picked))
+DataBrowserAPI.receive(workspace, ::Lots, window, ::DBCore.Run) = DBCore.start_run!(workspace, window.view_id)
+DataBrowserAPI.receive(workspace, ::Lots, window, ::DBCore.Start) = DBCore.write_mode!(workspace, window.view_id, "continuous")
+DataBrowserAPI.receive(workspace, ::Lots, window, ::DBCore.Stop) = DBCore.stop_run!(workspace, window.view_id)
 
 # A view whose code takes longer than the time between two changes of its input.
 Base.@kwdef struct SlowCount <: AbstractView
@@ -586,6 +589,74 @@ end
         Base.invokelatest(DBCore.check_code!, workspace)
         DBCore.wait_workspace_idle!(workspace; timeout=20)
         @test timedwait(() -> read(workspace, "view/lots/output").output == (; lot=["lot Lw1"]), 20) === :ok
+    finally
+        DBCore.close_workspace!(workspace)
+        rm(joinpath(FOLDER, "databrowser.toml"))
+    end
+end
+
+@testitem "views: a view that is stopped keeps its result until the message Run" setup=[ViewTests] begin
+    mode(workspace) = read(workspace, "view/lots/run").mode
+    state(workspace) = read(workspace, "view/lots/run").state
+    is(workspace, expected) = timedwait(() -> state(workspace) == expected, 30) === :ok
+    shown(view) = DBCore.output(view).lot
+    ## Another test may have defined the code of the view.
+    @eval ViewTests lots(wafers, picked) = (; lot=["L" * id(w) for w in wafers if id(w) in picked])
+    workspace = DBCore.open_workspace(WafersProject())
+    try
+        DBCore.wait_workspace_idle!(workspace)
+        table = DBCore.visualize!(workspace, DBCore.MetadataTable(); id="table")
+        view = DBCore.visualize!(workspace, Lots(); id="lots")
+        @test mode(workspace) == "continuous" && [found.type for found in DBCore.messages(view)] == [DBCore.Run, DBCore.Start, DBCore.Stop] && isempty(DBCore.messages(table))
+        DBCore.select!(table, ["w1"])
+        @test shown(view) == ["Lw1"]
+
+        DBCore.send(view, DBCore.Stop())
+        @test timedwait(() -> shown(view) == ["Lw1"] && state(workspace) == "current", 30) === :ok
+        DBCore.select!(table, ["w1", "w2"])
+        @test is(workspace, "behind")
+        @test shown(view) == ["Lw1"]
+        ## The earlier items again: the result is that of the present items.
+        DBCore.select!(table, ["w1"])
+        @test is(workspace, "current")
+        ## New code.
+        @eval ViewTests lots(wafers, picked) = (; lot=["new"])
+        @test is(workspace, "behind")
+        @test shown(view) == ["Lw1"]
+        wait(DBCore.send(view, DBCore.Run()))
+        @test shown(view) == ["new"]
+        @test is(workspace, "current")
+        @test_throws ErrorException DBCore.send(table, DBCore.Run())
+
+        ## The code changes right after the stop, before anything reads the view again.
+        DBCore.send(view, DBCore.Start())
+        @test shown(view) == ["new"]
+        DBCore.send(view, DBCore.Stop())
+        @eval ViewTests lots(wafers, picked) = (; lot=["newer"])
+        @test is(workspace, "behind") && shown(view) == ["new"]
+
+        ## A stopped view comes back as stopped, and so does its copy. A view of another type starts in the continuous run.
+        view = DBCore.visualize!(workspace, DBCore.unvisualize!(workspace, "lots"); id="lots")
+        @test mode(workspace) == "single" && shown(view) == ["newer"]
+        DBCore.visualize!(workspace, read(workspace, "view/lots").view; id="copy")
+        @test read(workspace, "view/copy/run").mode == "single"
+        DBCore.visualize!(workspace, SlowCount(); id="copy", replace=true)
+        @test read(workspace, "view/copy/run").mode == "continuous"
+        DBCore.unvisualize!(workspace, "copy")
+    finally
+        DBCore.close_workspace!(workspace)
+    end
+    ## The next session has the mode, and a first result.
+    workspace = DBCore.open_workspace(WafersProject())
+    try
+        DBCore.wait_workspace_idle!(workspace)
+        view = DBCore.views(workspace)["lots"]
+        @test mode(workspace) == "single"
+        @test shown(view) == ["newer"]
+        DBCore.send(view, DBCore.Start())
+        DBCore.select!(DBCore.views(workspace)["table"], ["w1", "w2"])
+        @eval ViewTests lots(wafers, picked) = (; lot=[picked...])
+        @test timedwait(() -> shown(view) == ["w1", "w2"], 30) === :ok
     finally
         DBCore.close_workspace!(workspace)
         rm(joinpath(FOLDER, "databrowser.toml"))
