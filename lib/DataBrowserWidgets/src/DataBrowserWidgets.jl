@@ -43,8 +43,8 @@ include("Calendar.jl")
 
 function __init__()
     DataBrowserCore.CodeRevisions.leave_out!(widget, choices, choice)
-    foreach(mod -> Workspace.add_module!(string(nameof(mod)), mod), (Numbers, Switches, Calendar))
-    Workspace.add_renderers!("DataBrowserWidgets", joinpath(@__DIR__, "..", "web", "widgets.js"))
+    foreach(mod -> DataBrowserCore.add_module!(string(nameof(mod)), mod), (Numbers, Switches, Calendar))
+    DataBrowserCore.add_renderers!("DataBrowserWidgets", joinpath(@__DIR__, "..", "web", "widgets.js"))
     return nothing
 end
 

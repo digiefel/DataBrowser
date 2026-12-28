@@ -23,7 +23,7 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: send, subscribe, write!
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserCore.Workspace: CODE_CHANGED, ViewWindow, Workspace, change_shown!, current_view, draws!, items, label, raise_output!, recorded, revision, run_code, saves, shows!, start_run!, tried_text, view_to_run
+using DataBrowserCore: CODE_CHANGED, ViewWindow, Workspace, change_shown!, current_view, draws!, items, label, raise_output!, recorded, revision, run_code, saves, shows!, start_run!, tried_text, view_to_run
 using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, ItemPlot, MakieView, Resize, ShowEditor, Status, faithful_code, fitting, item_error, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie

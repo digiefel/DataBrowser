@@ -67,7 +67,7 @@ end
     workspace = open_workspace(project)
     try
         ## The ids of the traces exist once the source has reported them.
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        DataBrowserCore.wait_workspace_idle!(workspace)
         ## `output` gives what a view shows: the Makie figure of the plot of its items.
         found = output(workspace, MakieView(; items=["item/b", "item/a"]))
         @test found.labels == ["Traces"]
@@ -97,7 +97,7 @@ end
     workspace = open_workspace(PlotTestProject(PlotTestSource([PlotTestTrace("a", "D1", [1.0, 2.0])])))
     code(view) = [text for text in read(workspace, "view/$view/code").table.text]
     try
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        DataBrowserCore.wait_workspace_idle!(workspace)
         ## The two functions of the plot are in one statement, which shows once. Without items, no plot is chosen.
         visualize!(workspace, MakieView(; items=["item/a"]); id="makie")
         @test startswith(only(code("makie")), "DataBrowserPlots.item_plots(") && occursin("foreach(d -> lines!(axis, d.y), data)", only(code("makie")))
@@ -122,7 +122,7 @@ end
     project = PlotTestProject(PlotTestSource([PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "broken", [3.0])]))
     workspace = open_workspace(project)
     try
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        DataBrowserCore.wait_workspace_idle!(workspace)
         message(; view...) = output(workspace, MakieView(; view...)).message
         @test message(; items=["item/a"]) == ""
         @test message(; items=["item/a"], plot="Trace") == "These items have no plot 'Trace'. Their plots: Traces"
@@ -166,7 +166,7 @@ end
 
 @testitem "an open workspace looks for a plot registered with functions that exist already" setup=[RegisteredPlotTests] begin
     import DataBrowserAPI, DataBrowserRecipes
-    using DataBrowserCore.Workspace: CODE_CHANGED
+    using DataBrowserCore: CODE_CHANGED
     project = DataBrowserRecipes.define_project("plots registered late"; sources=String[], config=DataBrowserAPI.ProjectConfig(save=false))
     setup, draw = (data, metadata) -> Figure(), (data, metadata, figure) -> nothing
     workspace = open_workspace(project)
@@ -188,7 +188,7 @@ end
 
 @testitem "a plot window drops the old message and says that it loads as soon as another item is selected" setup=[RegisteredPlotTests, PlotWindows] begin
     using WgpuMakie
-    using DataBrowserCore.Workspace: Selection, visualize!, wait_workspace_idle!
+    using DataBrowserCore: Selection, visualize!, wait_workspace_idle!
     traces = [PlotTestTrace(name, device, [1.0, 2.0]) for (name, device) in ("a" => "D1", "b" => "D2", "broken" => "broken", "slow" => "slow")]
     workspace = open_workspace(PlotTestProject(PlotTestSource(traces)))
     show!(name) = workspace["shown"] = Selection([name])
@@ -215,7 +215,7 @@ end
 
 @testitem "a plot that is stopped keeps its figure until it runs, and when the user stops the run" setup=[RegisteredPlotTests, PlotWindows] begin
     using WgpuMakie
-    using DataBrowserCore.Workspace: Selection, Run, Stop, send, visualize!
+    using DataBrowserCore: Selection, Run, Stop, send, visualize!
     reset(GATE)
     traces = [PlotTestTrace(name, device, [1.0, 2.0]) for (name, device) in ("a" => "D1", "b" => "D2", "slow" => "slow")]
     workspace = open_workspace(PlotTestProject(PlotTestSource(traces)))
@@ -256,7 +256,7 @@ end
 
 @testitem "a code view gives the values of the variables from the run that draws the plot" setup=[RegisteredPlotTests, PlotWindows] begin
     using WgpuMakie
-    using DataBrowserCore.Workspace: CodeView, Selection, Run, Stop, send, visualize!
+    using DataBrowserCore: CodeView, Selection, Run, Stop, send, visualize!
     import DataBrowserAPI
     path = joinpath(mktempdir(), "drawing.jl")
     write(path, """

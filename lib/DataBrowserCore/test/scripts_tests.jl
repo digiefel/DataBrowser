@@ -1,6 +1,6 @@
 @testitem "a code view runs a script at `Run`, and after each save once someone chose so" begin
     using DataBrowserAPI, DataBrowserCore
-    using DataBrowserCore.Workspace: CodeView, Failure, items, output, send, visualize!, write!
+    using DataBrowserCore: CodeView, Failure, items, output, send, visualize!, write!
     import DataBrowserAPI
     folder = mktempdir()
     result = joinpath(folder, "result.txt")
@@ -10,7 +10,7 @@
     save(text) = write(joinpath(folder, "total.jl"), text)
     ## A variable may have the name of the file.
     save("""
-        using DataBrowserCore.Workspace: items
+        using DataBrowserCore: items
         double(x) = begin
             twice = 2x
             twice
@@ -100,7 +100,7 @@
     save("a = 6 + 1\n")
     workspace = open_workspace(ScriptsProject())
     try
-        view = DataBrowserCore.Workspace.views(workspace)["again"]
+        view = DataBrowserCore.views(workspace)["again"]
         @test read(workspace, "view/again/run").mode == "continuous"
         @test waits(() -> output(view).variables["top-level"]["a"] == 7)
     finally

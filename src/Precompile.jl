@@ -73,10 +73,10 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "read", "address" => "view/metadata/output", "range" => [0, 50], "columns" => ["id", "readiness", "label"], "sort" => "label DESC"),
         ## The SmartView: its items, then what it shows of each item, whole and as no part.
         Dict("op" => "read", "address" => "view/data/output"),
-        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.Workspace.escape_word(id))") for id in first_ids)...,
-        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.Workspace.escape_word(id))", "rows" => [0, 0],
+        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.escape_word(id))") for id in first_ids)...,
+        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.escape_word(id))", "rows" => [0, 0],
             "ranges" => [[0, 0]], "range" => [0, 0], "fields" => [0, 0]) for id in first_ids)...,
-        Dict("op" => "read", "address" => DataBrowserCore.Workspace.item_address(first(filter(id -> endswith(id, ".csv"), ids))) * "/subitems"),
+        Dict("op" => "read", "address" => DataBrowserCore.item_address(first(filter(id -> endswith(id, ".csv"), ids))) * "/subitems"),
     ]
     ## A page gives each message a number, and a read the fields that name its part in `part`.
     for (id, message) in enumerate(messages)
