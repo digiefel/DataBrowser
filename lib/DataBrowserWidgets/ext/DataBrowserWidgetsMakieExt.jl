@@ -14,16 +14,17 @@ import DataBrowserAPI
 import DataBrowserCore
 import DataBrowserWidgets: choice, choices, listed, sample, widget
 using DataBrowserAPI: AbstractView
-using DataBrowserCore: Workspace
 using Makie: Makie, RGBAf, RGBf
 
-# `text` is the color as the code has it, and `color` is its red, green, blue and opacity, such as `"#dc143cff"`. The output is the list of the colors with a name.
+# `text` is the color as the code has it, and `color` is its red, green, blue and opacity, such as `"#dc143cff"`. The output is the list of the colors with a name,
+# and the selection is the chosen color, which can be another one.
 struct ColorView <: AbstractView
     text::String
     color::String
 end
 DataBrowserCore.as_code(view::ColorView) = view.text
-DataBrowserAPI.output(::Workspace, ::ColorView) = listed(:color)
+DataBrowserAPI.output(_, ::ColorView) = listed(:color)
+DataBrowserAPI.selection(_, view::ColorView) = parse(RGBAf, view.color)
 sample(view::ColorView) = view.color[1:7]
 
 choices(::Val{:color}) = COLORS()
@@ -52,6 +53,7 @@ The widgets that choose a line style, a marker or a colormap, each with a sample
 """
 module PlotSymbols
 
+import DataBrowserAPI
 import DataBrowserCore
 import DataBrowserWidgets: choices, widget
 using DataBrowserAPI: AbstractView
@@ -62,6 +64,7 @@ struct IntervalView <: AbstractView
     high::String
 end
 DataBrowserCore.as_code(view::IntervalView) = Expr(:call, :.., Meta.parse(view.low), Meta.parse(view.high))
+DataBrowserAPI.output(_, view::IntervalView) = Makie.:(..)(Meta.parse(view.low), Meta.parse(view.high))
 widget(::typeof(Makie.:(..)), low::Real, high::Real) = (text, _) -> IntervalView(strip.(split(text, ".."; limit=2))...)
 
 choices(::Val{:marker}) = MARKERS

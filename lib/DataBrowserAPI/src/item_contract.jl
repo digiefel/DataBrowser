@@ -126,6 +126,12 @@ function select! end
     selection(view) -> Selection
 
 What is selected in `view`, a view of a workspace.
+
+    selection(workspace, view::AbstractView)
+
+The value that the user chose in `view`, one of those that its [`output`](@ref) gives. A view that opens below a value in
+the code, such as a list of line styles for `linestyle = :dash`, defines this method, since the code holds the chosen value. That list has all line styles as
+its output, and `:dash` as its selection.
 """
 function selection end
 

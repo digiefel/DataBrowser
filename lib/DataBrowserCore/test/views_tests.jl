@@ -367,6 +367,7 @@ end
         y::Real
     end
     DataBrowserAPI.output(::DBCore.Workspace, view::PointView) = view.x + view.y
+    DataBrowserAPI.selection(::DBCore.Workspace, view::PointView) = view.x
     DataBrowserCore.as_code(view::PointView) = :(Point($(view.x), $(view.y)))
     # The extension finds each `Point(<number>, <number>)`.
     function DataBrowserCore.code_parts(::Val{:points}, text, mod)
@@ -393,8 +394,11 @@ end
         @test join(collect(code)[part.first:part.last]) == old
         @test (part.name, part.sample, part.kind, part.click, part.state) == ("point", "●", "PointView", nothing, Dict("x" => 1.5, "y" => 2.0))
         # The output of the view, with the states that the code gives and with others.
-        output(; states...) = DBCore.read(workspace, "view/code/output/parts/1/1"; states...).output
+        output(; states...) = DBCore.read(workspace, "view/code/output/parts/1/1/output"; states...).output
         @test output() == 3.5 && output(; x=5.0) == 7.0
+        # Another view can follow the output and the selection.
+        followed(name) = workspace[DataBrowserAPI.ViewInput("view/code/output/parts/1/1/$name")]
+        @test followed("output") == 3.5 && followed("selection") == 1.5
 
         (; version) = DBCore.brief(DataBrowserAPI.output(DBCore.views(workspace)["code"])).pieces[1]
         change() = DBCore.change_part!(workspace, "file/points.jl", Dict("first" => part.first, "last" => part.last, "version" => version, "state" => Dict("x" => 0x04)))

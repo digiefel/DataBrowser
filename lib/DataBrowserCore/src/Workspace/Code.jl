@@ -476,8 +476,8 @@ Base.show(io::IO, x::Variables) = print(io, "the values of the variables, such a
 
 Internal. The output of a [`CodeView`](@ref). A read of it gives the pieces alone. Its address continues into the
 values of the variables, as `view/<view id>/output/variables/2/peak`, and into what the data view of a
-variable shows, as `view/<view id>/output/shown/2%2Fpeak`, and into the output of a view in the code, as
-`view/<view id>/output/parts/1/3` for the third part of the first piece.
+variable shows, as `view/<view id>/output/shown/2%2Fpeak`, and into the output and the selection of a view in the code, as
+`view/<view id>/output/parts/1/3/output` for the third part of the first piece.
 """
 struct CodeOutput{P}
     pieces::P
