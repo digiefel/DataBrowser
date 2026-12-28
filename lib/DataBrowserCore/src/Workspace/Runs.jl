@@ -65,7 +65,8 @@ end
 
 run_state(::Nothing) = "current"
 run_state(runs::ViewRuns) = runs.waiting || runs.computing > 0 ? "running" : runs.behind ? "behind" : "current"
-run_status(views::Views, x::AbstractString) = (; mode=is_single(views, x) ? "single" : "continuous", state=run_state(single_runs(views, x)))
+run_status(views::Views, x::AbstractString) =
+    (; mode=is_single(views, x) ? "single" : "continuous", state=run_state(something(single_runs(views, x), get(views.runs, x, nothing), Some(nothing))))
 
 # Forget the runs of the view `x`, as when it leaves or shows something else. A script that runs ends before its next statement.
 end_runs!(views::Views, x::AbstractString)::Nothing = (haskey(views.runs, x) && (pop!(views.runs, x).run_number += 1); nothing)
