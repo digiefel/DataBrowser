@@ -39,8 +39,8 @@ end
 request(connection, id, address, name, arguments=Dict()) =
     ask(connection, id, Dict("op" => "request", "address" => address, "name" => name, "arguments" => arguments))
 
-const COMMAND = haskey(ENV, "DATABROWSER_LIVE_PROGRAM") ? `$(ENV["DATABROWSER_LIVE_PROGRAM"])` :
-                `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$(dirname(@__DIR__)) -m DataBrowserLive`
+include("from_source.jl")
+const COMMAND = haskey(ENV, "DATABROWSER_LIVE_PROGRAM") ? `$(ENV["DATABROWSER_LIVE_PROGRAM"])` : APP_FROM_SOURCE
 
 # A page that starts a terminal through the desktop app, as DataBrowserLive's page does, with its
 # output in the folder `outputs`.

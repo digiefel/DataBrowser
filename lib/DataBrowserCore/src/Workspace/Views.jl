@@ -1584,7 +1584,7 @@ read_address(workspace::Workspace, ::Val{:config}; columns=nothing, asked...) =
 function read_address(workspace::Workspace, ::Val{:status}; columns=nothing, asked...)
     ## The errors are counted, not listed: the address `errors` lists them.
     version = @atomic workspace.items.version
-    level, label, detail, busy, _ = activity(workspace, version.counts, !isempty(version.errors))
+    level, label, detail, busy = activity(workspace, version.counts, !isempty(version.errors))
     completed, total, _ = work_counts(workspace)
     ## The counts of the source items found and read, of the items, and of the calls done and
     ## asked for; the workers, and those with a job now.

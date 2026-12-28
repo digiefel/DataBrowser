@@ -81,8 +81,13 @@ function sizeOf(probe: Reply) {
   return size.length ? `  ${size.join(' × ')}` : ''
 }
 
-/** An element with a class and a text. */
-export const element = (tag: string, className: string, text = '') => Object.assign(document.createElement(tag), { className, textContent: text })
+/** An element with a class, and with texts and other elements inside. */
+export const element = (tag: string, className: string, ...children: (string | Node)[]) => {
+  const made = document.createElement(tag)
+  if (className) made.className = className
+  made.append(...children)
+  return made
+}
 
 /** Let the user choose the data view for the type of the value `shown`, in the state of a SmartView at the address `views`. */
 export function pickView(rt: Runtime, views: string, shown: Shown) {

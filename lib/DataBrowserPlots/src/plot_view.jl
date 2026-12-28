@@ -1,4 +1,4 @@
-using DataBrowserAPI: AbstractGroup, AbstractView, ViewInput, label
+using DataBrowserAPI: AbstractView, ViewInput, label
 
 """
     MakieView(; items=String[], plot="")

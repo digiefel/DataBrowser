@@ -119,8 +119,6 @@ computed again only after the workspace changed.
 - `detail` is a sentence: the live activity while `busy`, otherwise the state. When a source failed,
   `tags.txt` could not be read or the engine stopped, it says why.
 - `busy` is true until each source reported every source item, and while any work runs.
-- `progress` is a determinate fraction when counts are known, or `nothing` for an indeterminate or
-  absent bar.
 - `counts` carries the numbers shown by status watchers.
 - `errors` lists failures as `failed => message`, streamed as they occur. `failed` is the id of the
   source item or item that failed, or else the name of the computation.
@@ -130,14 +128,13 @@ struct WorkspaceStatus
     label::String
     detail::String
     busy::Bool
-    progress::Union{Nothing,Float32}
     counts::WorkspaceCounts
     errors::Vector{Pair{String,String}}
 end
 
 WorkspaceStatus() =
     WorkspaceStatus(
-        :none, "Opening", "Opening the project…", true, nothing,
+        :none, "Opening", "Opening the project…", true,
         WorkspaceCounts(), Pair{String,String}[])
 
 include("Workspace/Config.jl")

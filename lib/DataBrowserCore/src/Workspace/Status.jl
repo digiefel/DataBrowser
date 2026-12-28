@@ -38,25 +38,24 @@ Base.Docs.getdoc(::WorkspaceStatus) = Base.Docs.doc(WorkspaceStatus)
 
 """
 Fold the work of a workspace, the failures of its sources and of its `tags.txt`, and whether some
-work `failed` into the `level`, `label`, `detail`, `busy` and `progress` of a
+work `failed` into the `level`, `label`, `detail` and `busy` of a
 [`WorkspaceStatus`](@ref). It takes no time that grows with the work or the errors.
 """
-function activity(workspace::Workspace, counts::WorkspaceCounts, failed::Bool)::Tuple{Symbol,String,String,Bool,Union{Nothing,Float32}}
+function activity(workspace::Workspace, counts::WorkspaceCounts, failed::Bool)::Tuple{Symbol,String,String,Bool}
     ## A bookkeeper that failed leaves the work unfinished for good.
     workspace.failure isa CapturedException &&
-        return (:error, "Engine Error", "The workspace stopped. See the console for full details.", false, nothing)
+        return (:error, "Engine Error", "The workspace stopped. See the console for full details.", false)
     completed, total, active = work_counts(workspace)
-    active > 0 && return (:busy, "Working", @sprintf("Processing %d/%d tasks", completed, total),
-        true, total > 0 ? Float32(clamp(completed / total, 0, 1)) : nothing)
+    active > 0 && return (:busy, "Working", @sprintf("Processing %d/%d tasks", completed, total), true)
     ## A source reports its source items until it sends a complete batch.
-    sources_listed(workspace) || return (:busy, "Working", @sprintf("Finding source items… (%d found)", counts.sources), true, nothing)
+    sources_listed(workspace) || return (:busy, "Working", @sprintf("Finding source items… (%d found)", counts.sources), true)
     failures = [opened.label * ": " * opened.error for opened in workspace.sources if !isempty(opened.error)]
-    isempty(failures) || return (:error, "Source Error", join(failures, "\n"), false, nothing)
+    isempty(failures) || return (:error, "Source Error", join(failures, "\n"), false)
     ## The workspace reads tags.txt only when it opens, so this error stays until it opens again.
     tags_error = (@atomic workspace.shared).tags_error
-    isempty(tags_error) || return (:error, "Tags Error", "Failed to read tags.txt: " * tags_error, false, nothing)
-    failed && return (:error, "Errors", "Some work failed.", false, nothing)
-    return (:fresh, "Ready", "Every item is up to date.", false, nothing)
+    isempty(tags_error) || return (:error, "Tags Error", "Failed to read tags.txt: " * tags_error, false)
+    failed && return (:error, "Errors", "Some work failed.", false)
+    return (:fresh, "Ready", "Every item is up to date.", false)
 end
 
 """
