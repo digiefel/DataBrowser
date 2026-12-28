@@ -143,7 +143,7 @@ output(value, view::AbstractDataView)   # a data view needs no workspace
 ```
 
 In a workspace, a data view follows a selection as any view does, and shows the data of each of
-its items: `visualize!(workspace, view::AbstractDataView; items="view/<view id>/selection", id="<view id>")`. The workspace
+its items: `visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/selection", id="<view id>")`. The workspace
 gives every data view the fields for its items, so its author writes only its state and `output`. A
 `SmartView` of DataBrowserCore is a data view that shows each value through the data view that the
 user chose for its type, or else the one that `AbstractDataView(value)` gives. A data view can show
@@ -167,19 +167,19 @@ label(view::AbstractDataView)::String = replace(String(nameof(typeof(view))), r"
     ViewInput(addresses)
 
 What a view shows, as the *address* of it: a text that says where in the workspace something is, as a path
-says where a file is. A field of this type is an *input* of the view. For example, this plot draws the items
-that the user selects in another view:
+says where a file is. A field of this type is an *input* of the view. For example, a view can show the items
+that the user selects in another view, the *view to follow*:
 
 ```julia
-visualize!(workspace, MakieView(; items="view/<view id>/selection"); id="plot")
+visualize!(workspace, <view type>(; items="view/<id of the view to follow>/selection"); id="<view id>")
 ```
 
 | What the view should show | The input |
 | --- | --- |
-| the items that the user selects in another view | `"view/<view id>/selection"` |
+| the items that the user selects in another view | `"view/<id of the view to follow>/selection"` |
 | always the same item | `"item/<item id>"`, as [`item_address`](@ref) gives it |
-| one item, and beside it the items that the user selects | `["item/<item id>", "view/<view id>/selection"]` |
-| the output of another view | `"view/<view id>/output"`, or one field of it, `"view/<view id>/output/<field>"` |
+| one item, and beside it the items that the user selects | `["item/<item id>", "view/<id of the view to follow>/selection"]` |
+| the output of another view | `"view/<id of the view to follow>/output"`, or one field of it, `"view/<id of the view to follow>/output/<field>"` |
 | a file of the project, in a code view | `"file/<path>"` |
 | nothing | `String[]` |
 
@@ -223,7 +223,7 @@ selected in a tree, or with `SubItem`, parts of the data of items, such as rows 
 The workspace keeps what is selected as an item, a [`Selection`](@ref). The field takes one:
 
 - `Selection(ids)` gives the view a selection of its own, with the ids that are selected at first.
-- A selection that has an id, such as `selection(tree)`, is the selection of this view too. Both
+- A selection that has an id, such as `selection(view)` of another view, is the selection of this view too. Both
   views then select together. Views of items and views of parts of data cannot share a selection.
 
 `SelectionOutput{T}()` gives the view a selection of its own, where nothing is selected at first.

@@ -1136,12 +1136,12 @@ take `workspace[id]` as their selection, or as an input, share it and follow it.
 belongs to no group of its members.
 
 ```julia
-workspace["picked"] = Selection(["<item id>", "<item id>"])
-visualize!(workspace, TreeView(; selection=workspace["picked"]); id="tree")
-visualize!(workspace, MakieView(; items="item/picked"); id="plot")
-workspace["picked"] = Selection(["<another item id>"])       # both views show it
-members(workspace["picked"])                                # ["<another item id>"]
-delete!(workspace, "picked")
+workspace["<selection id>"] = Selection(["<item id>"])
+visualize!(workspace, <view type>(; selection=workspace["<selection id>"]); id="<view id>")    # shares the selection
+visualize!(workspace, <view type>(; items="item/<selection id>"); id="<id of another view>")   # follows it
+workspace["<selection id>"] = Selection(["<another item id>"])    # both views show it
+members(workspace["<selection id>"])                              # ["<another item id>"]
+delete!(workspace, "<selection id>")
 ```
 
 The workspace keeps the item until `delete!(workspace, id)`, also in the next session.

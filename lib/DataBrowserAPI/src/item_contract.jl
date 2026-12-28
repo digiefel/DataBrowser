@@ -140,12 +140,12 @@ selected at first. [`selection`](@ref) gives what is selected now, as a `Selecti
 another view can take it in place of its own:
 
 ```julia
-tree = visualize!(workspace, TreeView(; selection=Selection(["<item id>"])); id="tree")
-visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")      # shows the items selected in the tree
-visualize!(workspace, TreeView(; selection=selection(tree)); id="tree2")  # shares the selection of the tree
+view = visualize!(workspace, <view type>(; selection=Selection(["<item id>"])); id="<view id>")
+visualize!(workspace, <view type>(; items="view/<view id>/selection"); id="<id of another view>")    # shows what is selected in `view`
+visualize!(workspace, <view type>(; selection=selection(view)); id="<id of another view>")           # shares the selection of `view`
 ```
 
-A view that takes `selection(tree)` finds the selection by its id, and follows it as it changes.
+A view that takes `selection(view)` finds the selection by its id, and follows it as it changes.
 `workspace[id] = Selection(ids)` gives a selection an id of your own, and the views that take
 `workspace[id]` share it.
 

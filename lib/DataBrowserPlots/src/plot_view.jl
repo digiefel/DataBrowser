@@ -22,8 +22,8 @@ figure from a plot made by `@plot` and shows it the same way.
   axis of another group.
 
 ```julia
-visualize!(workspace, MakieView(; items="view/<view id>/selection"); id="plot")    # draws the items that the user selects in another view
-write!(workspace, "view/plot/state/plot", "<label of a plot>")
+visualize!(workspace, MakieView(; items="view/<id of the view to follow>/selection"); id="<view id>")    # draws what is selected in another view
+write!(workspace, "view/<view id>/state/plot", "<label of a plot>")
 ```
 """
 struct MakieView <: AbstractView
@@ -66,7 +66,7 @@ that data in place of the items:
 plot = @plot mapping(:data.<x column>, :data.<y column>; color = binned(:<metadata key>)) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, GraficoView(plot; items="view/<view id>/selection"); id="<view id>")
+visualize!(workspace, GraficoView(plot; items="view/<id of the view to follow>/selection"); id="<view id>")
 ```
 """
 struct GraficoView <: AbstractView

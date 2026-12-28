@@ -99,9 +99,9 @@ latest version that has a result, and an id that the workspace does not have has
 ```julia
 using DataBrowserCore: output, write!
 output(workspace, MetadataTable(; range=1:30, columns=["label", "pulse"], sort="pulse DESC, label")).cells
-visualize!(workspace, MetadataTable(; hidden=["id", "groups"]); id="metadata", replace=true)
-write!(workspace, "view/metadata/state/order", ["label", "device"])
-write!(workspace, "view/metadata/state/sort", "pulse DESC, label")
+visualize!(workspace, MetadataTable(; hidden=["id", "groups"]); id="<view id>", replace=true)
+write!(workspace, "view/<view id>/state/order", ["label", "device"])
+write!(workspace, "view/<view id>/state/sort", "pulse DESC, label")
 ```
 """
 Base.@kwdef struct MetadataTable <: AbstractView
@@ -527,8 +527,8 @@ end
 The views of `workspace`, by their ids:
 
 ```julia
-tree = views(workspace)["tree"]
-selection(tree)
+view = views(workspace)["<view id>"]
+selection(view)
 ```
 """
 views(workspace::Workspace)::Dict{String,ViewHandle} =
@@ -2231,9 +2231,9 @@ table of them. A view that takes `selection(view)` follows it as it changes, as 
 it, as its own selection:
 
 ```julia
-tree = visualize!(workspace, TreeView(); id="tree")
-visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")          # shows what is selected in the tree
-visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")    # selects together with the tree
+view = views(workspace)["<view id>"]
+visualize!(workspace, <view type>(; items="view/<view id>/selection"); id="<id of another view>")    # shows what is selected in `view`
+visualize!(workspace, <view type>(; selection=selection(view)); id="<id of another view>")           # selects together with `view`
 ```
 
 It throws when nothing can be selected in the view, as in a plot.

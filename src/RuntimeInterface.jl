@@ -299,8 +299,7 @@ connection. `serve` opens no window: `open_browser` does. The server also gives 
 ```julia
 using DataBrowser, DataBrowserCore
 workspace = open_workspace(project)
-tree = visualize!(workspace, TreeView(); id="tree")
-visualize!(workspace, MetadataTable(; selection=selection(tree)); id="table")
+visualize!(workspace, view::AbstractView; id="<view id>")
 server = DataBrowser.serve(workspace)
 DataBrowser.address(server)  # "ws://127.0.0.1:40123/3f9c…"
 # ...

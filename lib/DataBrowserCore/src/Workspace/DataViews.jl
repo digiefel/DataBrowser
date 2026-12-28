@@ -9,12 +9,12 @@
 # more fields, which `visualize!` takes:
 #
 # ```text
-#     visualize!(workspace, TableView(); items="view/<view id>/selection", id="table")
+#     visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/selection", id="<view id>")
 #
-#     view/table/output                  the items: (; total=2, items=[(id, label), …])
-#     view/table/output/<item id>        output(data of the item, TableView()), read in parts
-#     view/table/state/range             the positions of the items that the output holds
-#     view/table/selection               the parts of the data that the user selected
+#     view/<view id>/output              the items: (; total=2, items=[(id, label), …])
+#     view/<view id>/output/<item id>    output(data of the item, view), read in parts
+#     view/<view id>/state/range         the positions of the items that the output holds
+#     view/<view id>/selection           the parts of the data that the user selected
 # ```
 #
 # The output of the view holds no data: its computation lists the items, and a read that reaches an
@@ -22,9 +22,9 @@
 # at each read of the item, since most data views give the value itself, or a cast of it:
 #
 # ```text
-#     read view/table/output/<item id>; rows=1:30
+#     read view/<view id>/output/<item id>; rows=1:30
 #       └─▶ the output of the view (kept) ──▶ the item ──▶ loaded: its data
-#             └─▶ output(data, TableView()) ──▶ the first 30 rows
+#             └─▶ output(data, view) ──▶ the first 30 rows
 # ```
 #
 # A [`SmartView`](@ref) is a data view that routes: for each value, it gives the output of the data
@@ -83,9 +83,10 @@ Add the data view `view` to `workspace`, to show the data of the items of `items
 `OnItems`), and the fields of `view` are its states:
 
 ```julia
-visualize!(workspace, TableView(); items="view/<view id>/selection", id="table")    # the items that the user selects in another view
-visualize!(workspace, SmartView(); items="view/<view id>/selection", id="data")     # each value as fits it best
-read(workspace, "view/table/output/<item id>"; ranges=[1:30, 1:8])                  # a part of the data of an item
+# Show the data of the items that the user selects in another view.
+visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/selection", id="<view id>")
+# Read a part of the data of one of these items.
+read(workspace, "view/<view id>/output/<item id>"; ranges=[1:30, 1:8])
 ```
 """
 visualize!(workspace::Workspace, view::AbstractDataView; id::AbstractString, label::Union{Nothing,AbstractString}=nothing,
@@ -103,7 +104,7 @@ for one type. The data view chosen for a type keeps its own state there, such as
 a [`StructureView`](@ref).
 
 ```julia
-visualize!(workspace, SmartView(); items="view/<view id>/selection", id="data")
+visualize!(workspace, SmartView(); items="view/<id of the view to follow>/selection", id="<view id>")
 write!(workspace, "view/data/state/views/Matrix{Float64}", ImageView())
 ```
 """
