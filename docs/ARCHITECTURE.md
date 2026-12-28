@@ -359,8 +359,11 @@ When a `process` call returns an item with the same id as the item `taken` that 
 `isequal(x, taken)` holds, the worker omits `x` from `outs`. On the bookkeeper, `replace_outputs!`
 removes that computation from `catalog.versions[x]` and adds no further `process` calls below it,
 ending the chain at `taken`. Thus a `process` method that returns the same Julia type it accepts
-runs repeatedly until two consecutive versions are `isequal`. `DataBrowserAPI` defines default
-`isequal` and `hash` methods for `AbstractDataItem` from `typeof(x)`, `data(x)`, and `metadata(x)`
+runs repeatedly until two consecutive versions are `isequal`. Each repetition is a new computation,
+one level deeper than the one before, so a `process` that never converges shows as a depth that
+keeps growing. When a computation is too deep, the bookkeeper fails it instead of sending it to a
+worker, and the chain ends there. `DataBrowserAPI` defines default `isequal`
+and `hash` methods for `AbstractDataItem` from `typeof(x)`, `data(x)`, and `metadata(x)`
 (plus `members(x)` for `AbstractGroup`); projects can override both for custom equality such as
 numerical tolerances.
 
@@ -398,8 +401,8 @@ other)` returns `false` in constant time whenever `height[c] <= height[other]`:
   single group, `sync_member_call!` skips adding a `MEMBER` call for `group` when `v` already came
   from a `MEMBER` call of `group`. Likewise, if a `GROUP` call on `g` would take a member version
   whose upstream chain includes a `MEMBER` call for `g`, `Members` throws an error and fails the
-  `GROUP` call, preventing the group and member from triggering new versions of each other without
-  end.
+  `GROUP` call: the value of the group would depend on itself, and its final value on the order in
+  which the source items arrive.
 
 ### Order-independent conflicts
 
