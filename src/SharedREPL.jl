@@ -8,7 +8,7 @@
 #     the terminal ◀──text── │             │            └───────┘ ◀──text──
 #     each window  ◀──text── └─────────────┘
 #
-# The desktop app also gives the PTY the size of the side that a person uses, and the relay interrupts
+# The desktop app also gives the PTY the size of the side that the user uses, and the relay interrupts
 # the whole Julia process at Ctrl+C while Julia evaluates. After a change of size, Julia draws its prompt
 # again for the new width.
 #

@@ -1,15 +1,13 @@
 # Curve fitting
 
-Target design, curated on 21 October 2026. This plan owns fitting behavior and its numerical
+Target design. This plan owns fitting behavior and its numerical
 contract. [Graphics](graphics-grammar.md) owns declarations; [processing](processing.md) owns
 shared execution and [storage](storage.md) owns retained results. Fitting is one analysis operation,
 not the organizing model for every workspace result.
 
-Not built. Grafico's `apply(columns => f)` in `@plot` calls an ordinary Julia function once for
-each group of points, and DataBrowserPlots computes each group as a computation of the workspace,
-so a fit written as such a function runs again when its items or its code change. The solver,
-parameter uncertainties, bands, the methods `:covariance` and `:deltachi2`, `xlim`, `fullrange`,
-the shared result contract and `DataBrowserFitting` are not built.
+Today a plot can fit through an ordinary Julia function: `apply(columns => f)` in `@plot` calls `f`
+once for each group of points, and runs it again when its items or its code change. DataBrowser has no
+solver, no parameter uncertainties and no `fit` declaration of its own yet.
 
 ## Goal
 
@@ -152,11 +150,10 @@ All consumers must see one consistent result revision, including background inte
 
 ## Package evaluation and validation
 
-The solver in Grafico uses NonlinearSolve directly: a `NonlinearLeastSquaresProblem` solved with
-Levenberg–Marquardt, and ForwardDiff for the Jacobian of the standard errors. Both load with
-Grafico. Weighted and bounded solves, fixed parameters and status
-beyond convergence are not built; CurveFit remains a candidate for them. Load time is not the main
-decision criterion.
+Two solvers are candidates: NonlinearSolve, with Levenberg–Marquardt for the fit and ForwardDiff for
+the Jacobian of the standard errors, and CurveFit. The solver has to support weighted and bounded
+solves, fixed parameters, and a status that says more than whether it converged. Load time is not the
+main decision criterion.
 
 Validation needs real SuperGaN and RuO2 analyses with the curve, selected rows, noise model and
 known limits recorded. Do not make data-quality or fit claims from unconfirmed status flags.

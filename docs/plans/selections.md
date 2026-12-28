@@ -7,7 +7,7 @@ says how the workspace keeps them, and the docstrings of `Selection`, `view(item
 
 1. **Whether the tree shows selection items, and where.** Today the tree shows no item assigned
    with `workspace[id] = ...`, and a `Selection` is in no group of its members.
-2. **Highlighting in other windows while the person drags.** Today only the window under the mouse
+2. **Highlighting in other windows while the user drags.** Today only the window under the mouse
    marks the rows during a drag, and the other windows highlight the subitem after the release.
 3. **Subitems of Tables.jl tables that are no `DataFrame`.** A `CSV.File` or a named tuple of
    columns has no `view` method, and DataBrowser cannot add one, since `view` and these types

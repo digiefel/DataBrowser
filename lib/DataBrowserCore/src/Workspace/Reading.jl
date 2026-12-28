@@ -24,7 +24,7 @@
 # ## A part of the data of one item
 #
 # Besides whole items, a window can show a part of the data of one item, such as the rows of a
-# table that a person selects in a table window. `view(item, indices...)` gives that part as a
+# table that the user selects in a table window. `view(item, indices...)` gives that part as a
 # `SubItem` of DataBrowserAPI, and `workspace[id] = view(item, indices...)` makes it an item of the
 # workspace with the id `id` (see [`Evaluate.jl`](Evaluate.md)).
 
