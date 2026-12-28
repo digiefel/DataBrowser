@@ -156,8 +156,6 @@ function load_new_modules!(workspace::Workspace)::Nothing
     modules_changed!(views)
     return nothing
 end
-# How long to wait after a new file appears before it loads, in seconds.
-const FILE_SETTLES = 0.1
 
 # Switch the module `name` of the project in `folder` on or off.
 function switch!(folder::String, name::String, on::Bool)::Nothing
