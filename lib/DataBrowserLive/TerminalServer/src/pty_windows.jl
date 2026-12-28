@@ -309,7 +309,7 @@ const LAST_TEXT = IGNORE_FOCUS * "\e[?9001l"
     Attached
 
 The outer terminal. `console` is the console, and `keys` holds the pieces of keys that the reading
-thread read, then an empty piece at the end. `in_use` says whether a person uses the outer terminal, and `written`
+thread read, then an empty piece at the end. `in_use` says whether the user uses the outer terminal, and `written`
 the position of the output that the outer terminal has. After `detached`, the outer terminal gets
 nothing more.
 """

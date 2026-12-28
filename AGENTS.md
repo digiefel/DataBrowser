@@ -196,11 +196,35 @@ From the REPL alone, a user must be able to discover what exists, for example wh
 has, and browse everything that the GUI allows them to do. Functions that act are not enough: the
 API also needs discovery calls and readable printed output.
 
-When a workspace opens, the package calls the project's `read` for each source item, then `process`
-for every value that a call gives, as long as a method of the project takes it: on an item, on a
-group with the values of its members, and on each member with its group. A result with the id of
-the value it took is a later version of that value, and a result `isequal` to that value ends the
-chain. If the user selects items that are still processing, that work gets higher priority.
+When a workspace opens, the package calls the project's `read` for each source item. It calls `process`
+on an item only when a view or a script asks for that item, or in the background if the project makes
+the item `eager`. A method of `process` takes an item, a group with the values of its members, or a
+member with its group, and the package calls `process` again on each result that a method takes. A
+result with the id of the value it took is a later version of that value, and a result `isequal` to
+that value ends the chain. What the user looks at runs before all background work.
+
+Three parts work together, and each has one role:
+
+```text
+┌───────────────────────────┐      ┌──────────────────────────────┐      ┌─────────────────────────┐
+│ project code              │      │ workspace, in a Julia process│      │ clients                 │
+│ sources, read, process,   │─────▶│ engine: runs the calls       │◀────▶│ DataBrowserLive, scripts│
+│ plots                     │      │ catalog: what ran, what is   │      │ and agents: show and    │
+│                           │      │   current                    │      │ change the views        │
+│                           │      │ stores: the results          │      │                         │
+│                           │      │ views: what clients show     │      │                         │
+└───────────────────────────┘      └──────────────────────────────┘      └─────────────────────────┘
+```
+
+- An item's data is any Julia value, and a source is anything that gives source items, whether a
+  folder, a database or an instrument.
+- The *catalog* can be deleted at the cost of running everything again. A *store* keeps the results
+  that the project wants to keep. Results without a store stay in memory only while something needs them.
+- A *view* is a Julia struct with inputs, outputs and state. It stays in the workspace, which saves it,
+  whether or not a client shows it. All clients share the views, and each client has its own layout.
+- The vision splits the workspace further, into DBCore, which holds the data, and a Julia host, which
+  runs the project code. Today both run in one process.
+
 Full detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Testing

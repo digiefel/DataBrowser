@@ -433,7 +433,7 @@ The docstring of the package `TerminalServer` describes the server and its files
 
 The Julia host uses `terminal.attach` for `terminal/main`, the REPL of the terminal where Julia
 started, once `open_browser` runs in such a REPL. That terminal and the windows
-show the same text and both take keys. The size of the terminal is the one of the side that a person
+show the same text and both take keys. The size of the terminal is the one of the side that the user
 uses: a client writes `terminal/main/size` only while its window has the keyboard focus, and the
 terminal where Julia started takes the size back when it gets the focus. That terminal also answers
 the questions of the process, such as the place of the cursor. `terminal.start` and `terminal.stop`
@@ -719,7 +719,7 @@ when the rows change. The renderer also follows it, with `view.follow(['selectio
 view can write it too.
 
 The renderer follows each state in the same way. For
-example, when a person moves a column, the renderer writes the new order with
+example, when the user moves a column, the renderer writes the new order with
 `view.write({ order })`: the workspace keeps it, and every window of the view shows
 it. The host sorts the items, so after a click on the name of a column, the renderer writes the state
 `sort`, which gives the output a new revision, and reads the items on screen again.
@@ -779,7 +779,7 @@ choice is a write to the piece of the state `views` for the type of the value, s
 The state `expanded` of a `StructureView` holds the keys of the open fields. In a `SmartView`, it is
 part of the data view that the state `views` keeps for the type of the value.
 
-`rows.ts` selects rows. A person selects the rows of a table with the mouse, and the view writes
+`rows.ts` selects rows. The user selects the rows of a table with the mouse, and the view writes
 them to its output `selection` once, at the release of the mouse: `{"<item id>":[[3,4,5],":"]}` for rows
 3 to 5 with every column, counted from 1, `{"<item id>":[":",":"]}` for every row, and `{}` for none. A
 view without this output selects no rows, and neither does a table that is a cast of the data or a

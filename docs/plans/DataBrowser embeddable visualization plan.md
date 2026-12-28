@@ -8,7 +8,7 @@ DataBrowser is a live environment for scientific work that users and their agent
 
 It is two products with different weights:
 
-1. **The live environment.** DBCore together with the Julia host. The host runs the project's code with the full Julia compiler, so results update as data or code change. It is as heavy as it needs to be, but no more, and that is accepted. Clients connect to it through the client API and stay thin. The CImGui client will be replaced by the desktop client DataBrowserLive, built as a reactive data-centered IDE, taking inspiration from Hazel and code views as more than text buffers.
+1. **The live environment.** DBCore together with the Julia host. The host runs the project's code with the full Julia compiler, so results update as data or code change. It is as heavy as it needs to be, but no more, and that is accepted. Clients connect to it through the client API and stay thin. The desktop client, DataBrowserLive, becomes a reactive data-centered IDE, taking inspiration from Hazel and code views as more than text buffers.
 2. **Exports.** Pieces of the live environment taken out of it, a view, a layout or the whole workspace, keeping as much of it live as its destination allows: connected to a running host, compiled into a WebAssembly kernel that needs no Julia and no server, or frozen.
 
 Views are written once and serve both products.
@@ -40,7 +40,7 @@ Everything else, every view, command, key binding and layout, is declared in the
 
 ### Views, windows and layouts
 
-The workspace can produce *views* of itself: its state, its inputs and outputs, and the code that runs it. These views are objects in the workspace with an address, and they exists whether or not they are on screen.
+The workspace can produce *views* of itself: its state, its inputs and outputs, and the code that runs it. These views are objects in the workspace with an address, and they exist whether or not they are on screen.
 
 A window is a view shown on screen. A layout decides where windows go: the tiling layout divides the screen among them, a document puts them between its paragraphs, and a detached OS window holds one layout. A layout is itself a view, so layouts nest. Which windows exist, and where, is stored in the workspace. The arrangement therefore survives a restart. One view can be shown in two windows, and closing a window leaves the view and its state alone. Two windows of one view share its data; each keeps its own camera and scroll, as two Vim windows on one buffer keep their own cursor.
 
@@ -108,7 +108,7 @@ Users and agents, but agents especially, build on a small, fixed set of verbs: d
 
 The desktop client's shell and its own renderers are web components: the web has the most expressive ecosystem, and hot reloading is ordinary there.
 
-The desktop app DataBrowserLive hosts them: a Julia program compiled with `juliac --trim`, which opens windows with the operating system's web view and runs the processes of the terminals. Each Julia host starts its own. The plot view's renderer is written in Rust with wgpu. The same code runs natively and in WebAssembly, where it draws with WebGPU. Electron is not used.
+The desktop app DataBrowserLive hosts them: a Julia program compiled with `juliac --trim`, which opens windows with the operating system's web view and runs the processes of the terminals. Each Julia host starts its own. The plot view's renderer is WgpuMakie, written in Julia. The same code runs natively and, compiled to WebAssembly, in a web page, where it draws with WebGPU.
 
 ## Export
 
@@ -162,7 +162,7 @@ The workspace is objects, relations between them, and properties:
 - **Relations:** member of, derived from, defined by, shows, shown in, used in, tagged with.
 - **Properties****:** metadata, as columns.
 
-Every object has a stable address: an id that never changes, and a name a person can change. This language shouldn't to leak to users. Documentation about DataBrowser itself may use the language, of course. But otherwise, user-facing language should be about items, metadata, and perhaps relations. User-facing concepts only, simply put.
+Every object has a stable address: an id that never changes, and a name the user can change. This language shouldn't to leak to users. Documentation about DataBrowser itself may use the language, of course. But otherwise, user-facing language should be about items, metadata, and perhaps relations. User-facing concepts only, simply put.
 
 ### A reference is a query that returns one object
 
@@ -234,7 +234,7 @@ It never receives the whole table, never waits on another view, and never sees a
 
 &#91;embedded content: one interaction · brush in a plot, table updates\]
 
-On one machine the host keeps Store data in memory-mapped files, and the client's Rust process maps the same files, so it reads them without copying.&#32;
+On one machine the host keeps Store data in memory-mapped files, and the client's process maps the same files, so it reads them without copying.&#32;
 
 ### What compiling produces
 
