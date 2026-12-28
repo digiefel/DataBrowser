@@ -1,0 +1,22 @@
+# The views of a workspace that `open_browser` shows for the first time. The tables are those that a
+# project has in its own `databrowser.toml`, without the name of the project in front.
+
+# Every view, in the order in which the workspace lists them.
+order = ["tree", "metadata", "plot", "data"]
+
+[views.tree.view]
+type = "DataBrowserCore.TreeView"
+
+# The table of the metadata selects the same items as the tree.
+[views.metadata.view]
+type = "DataBrowserCore.MetadataTable"
+selection = { id = "view/tree/selection", start = "" }
+
+# The plot and the data show the items that the user selects in the tree.
+[views.plot.view]
+type = "DataBrowserPlots.MakieView"
+items = "view/tree/selection"
+
+[views.data.view]
+type = "DataBrowserCore.SmartView"
+items = "view/tree/selection"

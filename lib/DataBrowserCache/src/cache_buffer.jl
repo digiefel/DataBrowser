@@ -1201,6 +1201,18 @@ function Base.close(ring::Ring)::Nothing
     return nothing
 end
 
+# The values that the ring of a `WriteQueue` holds, at most.
+const WRITE_QUEUE_LENGTH = 256
+
+# The type and the key of a value in `pending`: a struct of its own, of one concrete type, so that
+# comparing two needs no allocation, as a `Tuple{Type,UInt64}` would.
+struct PendingKey
+    type::Type
+    key::UInt64
+end
+
+Base.hash(key::PendingKey, h::UInt) = hash(key.key, hash(key.type, h))
+
 """
 The values given to `write` of a store, and its deletions, that the store has not applied yet.
 `put!` only adds the value to a [`Ring`](@ref), so a worker never does work that grows with the size
@@ -1217,18 +1229,6 @@ later `put!` of the key replaces it, so that `prepare!` skips the value it then 
 When `prepare!` has applied a value, it calls `done!`, which removes it from `pending` unless a later
 `put!` replaced it.
 """
-# The values that the ring of a `WriteQueue` holds, at most.
-const WRITE_QUEUE_LENGTH = 256
-
-# The type and the key of a value in `pending`: a struct of its own, of one concrete type, so that
-# comparing two needs no allocation, as a `Tuple{Type,UInt64}` would.
-struct PendingKey
-    type::Type
-    key::UInt64
-end
-
-Base.hash(key::PendingKey, h::UInt) = hash(key.key, hash(key.type, h))
-
 mutable struct WriteQueue
     pending::KeyedValues{PendingKey,Any}
     ## The values in the order of `put!`.

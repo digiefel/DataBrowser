@@ -161,6 +161,10 @@ end
         @test sort(read(workspace, "view/linked/input/items").table.id) == ["w1", "w2"]
         DBCore.write!(workspace, "view/linked/input/items", ["item/w2"])
         @test isempty(read(workspace, "views").table.follows[3])
+        # A list can name a selection beside an item, and gives the items of both.
+        DBCore.write!(workspace, "view/linked/input/items", ["view/table/selection", "item/w2"])
+        @test read(workspace, "view/linked/input/items").table.id == ["w1", "w2"]
+        DBCore.write!(workspace, "view/linked/input/items", ["item/w2"])
         DBCore.select!(tree, ["w1"])
         @test read(workspace, "view/linked/input/items").table.id == ["w2"]
         @test_throws ArgumentError DBCore.write!(workspace, "view/linked/input/items", "view/nowhere/output")

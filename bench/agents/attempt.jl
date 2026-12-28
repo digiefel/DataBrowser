@@ -20,9 +20,10 @@ using DataBrowser, Logging
 using DataBrowser: close_workspace!, write!
 import JSON, Revise
 
+include("../../lib/DataBrowserLive/test/from_source.jl")
 const LIVE = joinpath(pkgdir(DataBrowser), "lib", "DataBrowserLive")
 if !ispath(joinpath(LIVE, "build", "bin"))
-    DataBrowser.desktop_command() = `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$LIVE -m DataBrowserLive`
+    DataBrowser.desktop_command() = APP_FROM_SOURCE
     DataBrowser.desktop_depot() = join(DEPOT_PATH, Sys.iswindows() ? ';' : ':')
 end
 

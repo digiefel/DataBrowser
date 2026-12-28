@@ -90,7 +90,6 @@ export AbstractProject,
     output,
     AbstractDataView,
     ViewInput,
-    ViewOutput,
     SelectionOutput,
     Command,
     commands
