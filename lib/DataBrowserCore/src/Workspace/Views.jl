@@ -1866,8 +1866,8 @@ end
 """
     keeps_output(view::AbstractView) -> Bool
 
-Whether the workspace keeps the output of `view` and gives the same one to every window and script. The default is `true`. It is `false` for a view whose output changes after it is computed, as
-the figure of a plot does when the user zooms it: each call of `output(view)`, from a window or a script, then computes a new one.
+Whether the workspace keeps the output of `view` and gives the same one to every window and script. The default is `true`. It is `false` for a view whose windows change the output that they get, as
+the windows of a plot do when they give the figure their own size: each call of `output(view)`, from a window or a script, then computes a new one.
 """
 keeps_output(::AbstractView)::Bool = true
 
