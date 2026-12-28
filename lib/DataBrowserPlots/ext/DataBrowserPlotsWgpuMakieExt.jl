@@ -442,7 +442,7 @@ end
 function draw!(windows::PlotWindows, window::PlotWindow)
     workspace, view, id = windows.workspace, window.view, window.id
     @lock(window.owning, stamp(workspace, window) == window.read_at) && return take_limits!(workspace, window)
-    at = stamp(workspace, window)
+    at, followed = stamp(workspace, window), window.followed
     ## Each window makes a figure of its own, laid out for its size, which the viewer then
     ## zooms and the plot editor changes. So the window calls `output` of the view itself, with
     ## the current states, and leaves alone the output that the workspace keeps for scripts at
@@ -463,7 +463,9 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     end
     window.plot = found.plot
     follow!(workspace, window, isempty(found.files) ? "" : only(found.files))
-    window.read_at = (at[1], stamp(workspace, window)[2:3]...)
+    (_, text, plot_code) = stamp(workspace, window)
+    ## A change of the file since `at` can be missing from the figure, so the window then draws again.
+    window.read_at = (at[1], window.followed == followed ? at[2] : text, plot_code)
     ## The data of the items of the plot stays in the cache while the window shows them.
     shows!(workspace, place(window), [found.drawn; found.waiting])
     offer!(workspace, window, viewed, found.labels)

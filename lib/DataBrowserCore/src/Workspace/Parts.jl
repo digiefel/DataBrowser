@@ -115,7 +115,7 @@ function change_part!(workspace::Workspace, address::AbstractString, change)
     part = part_of(old)
     part === nothing && error("'$old' has no view in the code now")
     new = new !== nothing ? String(new) : Base.invokelatest(rewritten, old, Base.invokelatest(as_code, with_values(part.view, Dict(name => sent(value) for (name, value) in symbol_keys(state)))), mod)
-    new == old && trial || write_file(workspace, address, (; version, first, last, new, trial))
+    write_file(workspace, address, (; version, first, last, new, trial))
     changed = part_of(new)
     return (; text=new, sample=changed === nothing ? "" : changed.sample, version=trial ? version : text_version(spliced(text, first, last, new)))
 end
