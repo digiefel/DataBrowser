@@ -180,8 +180,8 @@ end
 #
 # The background workers run the code of the project on the default threads, and a job does not
 # stop for another task. So the tasks that a client waits for, `tell!` and the bookkeeper, run on the
-# interactive thread, with the worker of what a person selects: with one default thread, a client
-# still gets its revisions while a background job runs, and waits only while a job that a person
+# interactive thread, with the worker of what the user selects: with one default thread, a client
+# still gets its revisions while a background job runs, and waits only while a job that the user
 # asked for runs. With two interactive threads, as with `--threads=auto,2`, it never waits. Without
 # an interactive thread, as with `--threads=4,0`, Julia runs them on the default threads.
 function start!(workspace::Workspace)::Nothing

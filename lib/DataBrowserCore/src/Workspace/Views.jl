@@ -74,7 +74,7 @@ its readiness. A client shows the row of an item that failed as failed. A data v
 [`TableView`](@ref), shows the data of items. The output `selection` holds the ids of the items selected in the table,
 as a [`Selection`](@ref), which the table can share with a tree.
 
-The other fields are the state of the table. A client writes them as a person changes the table,
+The other fields are the state of the table. A client writes them as the user changes the table,
 and a script can write them too:
 
 - `range` says which part of the table to read: the items at these positions, counted from 1. A window
@@ -1274,7 +1274,7 @@ end
 # ## The subitems of an item
 #
 # A window that shows the data of an item highlights the parts that its subitems hold: the subitems
-# that a view makes of the item when a person selects a part of its data (see
+# that a view makes of the item when the user selects a part of its data (see
 # [Outputs that hold a selection](#Outputs-that-hold-a-selection)), and those that a script
 # assigns, as `workspace["peak"] = view(a, 3:5, :)`. A read of `item/<item id>/subitems` gives, for
 # each subitem, its id and where it is in the data of the item, as its value gives it with

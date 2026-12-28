@@ -370,10 +370,14 @@ end
 function display!(window::PlotWindow, drawing::Drawing, figure; options...)::WgpuMakie.Screen
     number, editor = Int(rand(UInt32)), drawing !== window.figure
     @lock window.lock drawing.number = number
-    return WgpuMakie.display_in_client(figure; size=drawing.size, options...) do bytes
+    screen = WgpuMakie.Screen(; options...) do bytes
         ## A figure that was replaced sends nothing more.
         @lock window.lock drawing.number == number && send(window.window, Draw(number, editor, bytes))
         editor || tell_status!(window)
+    end
+    return @lock WgpuMakie.FIGURE_LOCK begin
+        Makie.resize!(figure.scene, drawing.size...)
+        display(screen, figure)
     end
 end
 

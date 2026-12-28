@@ -219,7 +219,7 @@ end
 #     each page      ◀──text── └────────┘
 #
 # The text of a terminal is laid out for one width, so the PTY has one size: the one of the side
-# that a person uses. The outer terminal takes it back when it gets the keyboard focus, or with its
+# that the user uses. The outer terminal takes it back when it gets the keyboard focus, or with its
 # first key where it does not report its focus.
 
 const TCSANOW = Cint(0)
@@ -234,7 +234,7 @@ const LAST_TEXT = IGNORE_FOCUS
     Attached
 
 The outer terminal. `terminal` is the server's end of it, `outer` the same end as Reseau's poller
-waits on it, and `settings` its settings before the server made it raw. `in_use` says whether a person
+waits on it, and `settings` its settings before the server made it raw. `in_use` says whether the user
 uses the outer terminal, and `written` the position of the output that the outer terminal has. After
 `detached`, the outer terminal gets nothing more.
 """
