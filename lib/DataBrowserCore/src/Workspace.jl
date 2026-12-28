@@ -868,7 +868,7 @@ Base.propertynames(::Workspace, private::Bool=false) = private ?
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
 public project, saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
-    label, processed, current_view, shows!, revision, made_from, keeps_output, change_shown!, start_run!, RunStopped, stored, function_name, id, item_address, add_module!, add_mod!
+    label, processed, current_view, shows!, revision, made_from, file_versions, keeps_output, change_shown!, start_run!, RunStopped, stored, function_name, id, item_address, add_module!, add_mod!
 
 """
     project(workspace) -> AbstractProject

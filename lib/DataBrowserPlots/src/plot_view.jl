@@ -182,6 +182,9 @@ end
 # The user zooms the figure of a window, and the plot editor changes it.
 Workspace.keeps_output(::Union{MakieView,GraficoView}) = false
 
+# The file of the plot alone stands for its code: an edit in the plot editor defines methods, and a walk of all the code that Grafico runs would delay each one.
+Workspace.made_from(workspace::Workspace.Workspace, view::GraficoView) = Workspace.file_versions(workspace, view)
+
 # The project can also give another plot under the same label, or one more plot for the same items.
 function Workspace.made_from(workspace::Workspace.Workspace, view::MakieView)
     (; plot, labels) = fitting(workspace, Workspace.items(workspace, view.items), view.plot)

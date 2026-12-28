@@ -97,7 +97,7 @@ end
 
 # ## The code of a view
 #
-# The output of a view also follows its code: the methods and the files that `DataBrowserAPI.code` gives. Each run remembers what they were, and the workspace compares
+# The output of a view also follows its code: the methods of `output`, and the files that `DataBrowserAPI.code` gives. Each run remembers what they were, and the workspace compares
 # them again after each new method and each change of such a file:
 #
 # ```text
@@ -108,17 +108,19 @@ end
 """
     made_from(workspace, view::AbstractView)
 
-A value that is another one when `output` can give something else for `view`, although its items and states are the same. The default follows the methods and
-the files that [`DataBrowserAPI.code`](@ref) gives. A view type whose output depends on more than this code adds a method, as `MakieView` does for the plots of the project.
+A value that is another one when `output` can give something else for `view`, although its items and states are the same. The default follows the methods of `output` for the type of
+the view, with all that they call, and the files that [`DataBrowserAPI.code`](@ref) gives. A view type whose output runs other code, such as a plot of the project, has a method of its own.
 """
 function made_from(workspace::Workspace, view::AbstractView)
-    places = DataBrowserAPI.code(workspace, view)
-    methods = Any[place for place in places if place isa Method]
-    files = [read_file(workspace, file, 0).version for file in map(whole_file, places) if file !== nothing]
-    isempty(methods) && return files
-    (; hash, objects) = code_revision(methods)
-    return hash, objects, files
+    (; hash, objects) = code_revision(code_roots(workspace.project, Tuple{typeof(view_output),OutputOf{typeof(view)}}, view_output))
+    return hash, objects, file_versions(workspace, view)
 end
+# A code view follows the code that it shows as its input.
+made_from(::Workspace, ::CodeView) = nothing
+
+file_versions(workspace::Workspace, view::AbstractView) =
+    [read_file(workspace, file, 0).version for file in map(whole_file, DataBrowserAPI.code(workspace, view)) if file !== nothing]
+
 # Code that fails gives its error, so that a repair counts as a change.
 code_now(workspace::Workspace, view::AbstractView) = try
     Base.invokelatest(made_from, workspace, view)
@@ -132,19 +134,18 @@ output_revision(views::Views, x::AbstractString)::Int = get(views.revisions, str
 function remember_code!(workspace::Workspace, x::AbstractString, view::AbstractView)::Nothing
     views = workspace.views
     at = @lock views.lock output_revision(views, x)
-    is_run(view) && first(@lock views.lock get(views.made, x, (-1, nothing))) != at || return nothing
+    first(@lock views.lock get(views.made, x, (-1, nothing))) == at && return nothing
     code_places(workspace, x, view)
     now = code_now(workspace, view)
     @lock views.lock haskey(views.views, x) && (views.made[x] = (at, now))
     return nothing
 end
 
-# Give the output of each view that a window shows a new revision if its code changed since it ran. A view in the mode `single` is behind then.
+# Give the output of each view a new revision if its code changed since it ran. A view in the mode `single` is behind then.
 function check_outputs!(workspace::Workspace)::Nothing
     views = workspace.views
-    shown = @lock views.lock [(x, at, ran(views, x)) for (x, (at, _)) in views.made
-        if haskey(views.subscriptions, string(ViewAddress(x, :output))) && output_revision(views, x) == at]
-    for (x, at, view) in shown
+    latest = @lock views.lock [(x, at, ran(views, x)) for (x, (at, _)) in views.made if output_revision(views, x) == at]
+    for (x, at, view) in latest
         now = code_now(workspace, view)
         @lock views.lock begin
             known = get(views.made, x, nothing)
