@@ -31,17 +31,17 @@ end
         workspace = open_workspace(project)
         try
             wait_workspace_idle!(workspace; timeout=20)
-            ids = setdiff(sort!(DataBrowserCore.Workspace.items(workspace)), ["saved code"])
+            ids = setdiff(sort!(DataBrowserCore.items(workspace)), ["saved code"])
             @test length(ids) == 1
             @test API.data(only(workspace[ids])).x == [4]
-            @test DataBrowserCore.Workspace.metadata(workspace, only(ids))[:total] == 4
+            @test DataBrowserCore.metadata(workspace, only(ids))[:total] == 4
 
             # No revise(), check_code!(), include(), or REPL evaluation after the save:
             # only the workspace's watcher can load the edit and invalidate the results.
             write(path, "saved_process(data) = data\n")
             updated() =
                 API.data(only(workspace[ids])).x == [2] &&
-                    DataBrowserCore.Workspace.metadata(workspace, only(ids))[:total] == 2
+                    DataBrowserCore.metadata(workspace, only(ids))[:total] == 2
             @test timedwait(updated, 20) === :ok
             @test isempty(workspace_status(workspace).errors)
         finally
@@ -51,12 +51,12 @@ end
 end
 
 @testitem "a code view shows the code of the view that it follows, also after an edit of the file" setup=[SavedCodeTests] begin
-    import DataBrowserCore: Workspace as W
+    import DataBrowserCore as DBCore
     root = mktempdir()
     path = joinpath(root, "halves.jl")
     code = """
         # What a `Halves` shows.
-        function API.output(workspace::W.Workspace, view::Halves)
+        function API.output(workspace::DBCore.Workspace, view::Halves)
             half = view.x / 2
             return (; half)
         end"""
@@ -64,11 +64,11 @@ end
     Revise.includet(@__MODULE__, path)
     workspace = open_workspace(define_project("code of a view"; sources=[], config=API.ProjectConfig(save=false)))
     try
-        W.visualize!(workspace, Halves(4); id="halves")
-        W.visualize!(workspace, W.TreeView(); id="tree")
-        W.visualize!(workspace, W.CodeView(; code="view/halves/code"); id="code")
+        DBCore.visualize!(workspace, Halves(4); id="halves")
+        DBCore.visualize!(workspace, DBCore.TreeView(); id="tree")
+        DBCore.visualize!(workspace, DBCore.CodeView(; code="view/halves/code"); id="code")
         shown = Channel{Any}(Inf)
-        W.subscribe(_ -> put!(shown, read(workspace, "view/code/output").output.pieces), workspace, "view/code/output")
+        DBCore.subscribe(_ -> put!(shown, read(workspace, "view/code/output").output.pieces), workspace, "view/code/output")
         # The next output that `is_new` accepts.
         next(is_new) = timedwait(() -> isready(shown) && is_new(take!(shown)), 20; pollint=0.02)
         # An edit removes the method before it defines the new one, so an output in between has no piece.
@@ -81,14 +81,14 @@ end
         write(path, "# A comment.\n" * read(path, String))
         @test next_piece(piece -> piece.line == 8 && startswith(piece.text, "function")) === :ok
         # A tree comes with DataBrowser, so it shows no code of the project.
-        W.write!(workspace, "view/code/input/code", "view/tree/code")
+        DBCore.write!(workspace, "view/code/input/code", "view/tree/code")
         @test next(isempty) === :ok
         # A view of a mod without Julia code shows the file of the mod.
         mod = "export default { view: 'Clock', state: {}, render() {} }"
-        W.write!(workspace, "file/mods/clock.js", mod)
-        W.describe_view!(workspace, "Clock", :Clock, Pair{Symbol,Any}[]; file="mods/clock.js")
-        W.visualize!(workspace, W.default_view(workspace, "Clock"); id="clock")
-        W.write!(workspace, "view/code/input/code", "view/clock/code")
+        DBCore.write!(workspace, "file/mods/clock.js", mod)
+        DBCore.describe_view!(workspace, "Clock", :Clock, Pair{Symbol,Any}[]; file="mods/clock.js")
+        DBCore.visualize!(workspace, DBCore.default_view(workspace, "Clock"); id="clock")
+        DBCore.write!(workspace, "view/code/input/code", "view/clock/code")
         @test next(pieces -> [(piece.file, piece.text) for piece in pieces] == [("mods/clock.js", mod)]) === :ok
     finally
         close_workspace!(workspace)
@@ -96,7 +96,7 @@ end
 end
 
 @testitem "the code view gives the value of each variable, for the items that it runs on" setup=[SavedCodeTests] begin
-    import DataBrowserCore: Workspace as W
+    import DataBrowserCore as DBCore
     path = joinpath(mktempdir(), "lengths.jl")
     write(path, """
         struct Lengths <: API.AbstractView
@@ -105,8 +105,8 @@ end
         API.kind(::Type{Lengths}) = :lengths
         double(x) = 2x
 
-        function API.output(workspace::W.Workspace, view::Lengths; unit=1)
-            lengths = [length(id) for id in W.items(workspace, view.items)]
+        function API.output(workspace::DBCore.Workspace, view::Lengths; unit=1)
+            lengths = [length(id) for id in DBCore.items(workspace, view.items)]
             for (place, σ) in enumerate(lengths)
                 last = σ * unit
             end
@@ -119,8 +119,8 @@ end
     Revise.includet(@__MODULE__, path)
     workspace = open_workspace(define_project("variables"; sources=[], config=API.ProjectConfig(save=false)))
     try
-        W.visualize!(workspace, Lengths(["item/abc", "item/abcde"]); id="lengths")
-        view = W.visualize!(workspace, W.CodeView(; code="view/lengths/code"); id="code")
+        DBCore.visualize!(workspace, Lengths(["item/abc", "item/abcde"]); id="lengths")
+        view = DBCore.visualize!(workspace, DBCore.CodeView(; code="view/lengths/code"); id="code")
         piece = only(read(workspace, "view/code/output").output.pieces)
         # Each variable of the function once, where it first gets a value. `x` and `id` are of other functions.
         letters = collect(piece.text)
@@ -133,20 +133,20 @@ end
         @test value("last") == value("σ") == 5
 
         # A variable shows in the code as in any other view.
-        W.visualize!(workspace, W.SmartView(); items="view/code/output/variables/" * paths["lengths"], id="data")
-        W.write!(workspace, "view/code/state/views/" * API.escape_word(paths["lengths"]), W.SmartView())
+        DBCore.visualize!(workspace, DBCore.SmartView(); items="view/code/output/variables/" * paths["lengths"], id="data")
+        DBCore.write!(workspace, "view/code/state/views/" * API.escape_word(paths["lengths"]), DBCore.SmartView())
         inside = "view/code/output/shown/" * API.escape_word(paths["lengths"])
         @test read(workspace, inside).values == read(workspace, "view/data/output/value").values == [3, 5]
-        W.write!(workspace, "view/code/state/views/" * API.escape_word(paths["lengths"]) * "/views/Vector{Int64}", W.TextView())
+        DBCore.write!(workspace, "view/code/state/views/" * API.escape_word(paths["lengths"]) * "/views/Vector{Int64}", DBCore.TextView())
         @test endswith(read(workspace, inside).shown.view, "TextView")
-        W.write!(workspace, "view/code/state/views/" * API.escape_word(paths["lengths"]), nothing)
-        @test isempty(W.current_view(workspace, "code").views)
+        DBCore.write!(workspace, "view/code/state/views/" * API.escape_word(paths["lengths"]), nothing)
+        @test isempty(DBCore.current_view(workspace, "code").views)
 
         # The code runs again for other items, and after an edit of a function that it calls.
         seen(name, expected) = timedwait(() -> isequal(try value(name) catch end, expected), 20; pollint=0.02)
-        W.write!(workspace, "view/code/input/items", ["item/abcd"])
+        DBCore.write!(workspace, "view/code/input/items", ["item/abcd"])
         @test seen("lengths", [4]) === :ok && seen("total", 8) === :ok
-        @test API.output(W.views(workspace)["lengths"]).total == 16
+        @test API.output(DBCore.views(workspace)["lengths"]).total == 16
         write(path, replace(read(path, String), "double(x) = 2x" => "double(x) = 3x"))
         @test seen("total", 12) === :ok
 
@@ -154,11 +154,11 @@ end
         runs() = objectid(API.output(view).variables[1])
         before = runs()
         Core.eval(@__MODULE__, :(unrelated(x) = x))
-        W.wait_workspace_idle!(workspace)
+        DBCore.wait_workspace_idle!(workspace)
         @test runs() == before
 
         # When the function fails, the variables before the failure have their values, and the others say why.
-        W.write!(workspace, "view/code/input/items", ["item/" * "a"^50])
+        DBCore.write!(workspace, "view/code/input/items", ["item/" * "a"^50])
         @test seen("total", 150) === :ok
         @test occursin("too long", read(workspace, "view/code/output/variables/" * paths["half"]).message)
     finally
@@ -167,19 +167,19 @@ end
 end
 
 @testitem "a constant in the code: the user tries values, saves one, and edits the file elsewhere" setup=[SavedCodeTests] begin
-    import DataBrowserCore: Workspace as W
+    import DataBrowserCore as DBCore
     root = mktempdir()
     path = joinpath(root, "scaled.jl")
     code = """
         # µ takes two bytes.
-        API.output(workspace::W.Workspace, view::Scaled) = shifted(view.x) * 2
+        API.output(workspace::DBCore.Workspace, view::Scaled) = shifted(view.x) * 2
         function shifted(x; offset=10)
             return x + offset
         end
         """
     write(path, code)
     mod = Module(:Constants)
-    Core.eval(mod, :(import DataBrowserAPI as API; import DataBrowserCore.Workspace as W; struct Scaled <: API.AbstractView; x::Int; end; API.kind(::Type{Scaled}) = :scaled))
+    Core.eval(mod, :(import DataBrowserAPI as API; import DataBrowserCore as DBCore; struct Scaled <: API.AbstractView; x::Int; end; API.kind(::Type{Scaled}) = :scaled))
     Revise.includet(mod, path)
     ## The number after `offset=` has a view.
     struct OffsetView <: API.AbstractView
@@ -194,15 +194,15 @@ end
     API.project_folder(::Constants) = root
     workspace = open_workspace(Constants())
     try
-        view = W.visualize!(workspace, Base.invokelatest(getglobal(mod, :Scaled), 1); id="scaled")
-        code_view = W.visualize!(workspace, W.CodeView(; code="file/scaled.jl"); id="code")
+        view = DBCore.visualize!(workspace, Base.invokelatest(getglobal(mod, :Scaled), 1); id="scaled")
+        code_view = DBCore.visualize!(workspace, DBCore.CodeView(; code="file/scaled.jl"); id="code")
         ## Between the end of an old method and the new one, the output is an error.
         shown() = try API.output(view) catch error; error end
         shows(x) = timedwait(() -> isequal(shown(), x), 20; pollint=0.02) === :ok
         # The place of the constant that `name` gets, in the file, from what the code view shows.
         function change(name, new; trial=false)
             ## After a write, the output comes from the new file a moment later.
-            current() = only(API.output(code_view).pieces).version == W.read(workspace, "file/scaled.jl").version
+            current() = only(API.output(code_view).pieces).version == DBCore.read(workspace, "file/scaled.jl").version
             @test timedwait(current, 20; pollint=0.02) === :ok
             piece = only(API.output(code_view).pieces)
             constant = only(part for part in piece.parts if part.name == name)
@@ -212,32 +212,32 @@ end
         @test shows(22)
 
         # While the user tries values, the view follows and the file stays. Only the first value defines a method.
-        W.write!(workspace, "file/scaled.jl", change("offset", "11"; trial=true))
+        DBCore.write!(workspace, "file/scaled.jl", change("offset", "11"; trial=true))
         @test shows(24)
         world = Base.get_world_counter()
-        W.write!(workspace, "file/scaled.jl", change("offset", "12"; trial=true))
+        DBCore.write!(workspace, "file/scaled.jl", change("offset", "12"; trial=true))
         @test shows(26) && Base.get_world_counter() == world && read(path, String) == code
         # The view of the constant changes it too.
         (; version, first, last) = change("offset", "")
-        @test W.change_part!(workspace, "file/scaled.jl", (; version, first, last, state=Dict("text" => "15"), trial=true)).text == "15"
+        @test DBCore.change_part!(workspace, "file/scaled.jl", (; version, first, last, state=Dict("text" => "15"), trial=true)).text == "15"
         @test shows(32) && read(path, String) == code
         # Trying the value of the file again brings its output back, as when the mouse leaves a list of choices.
-        W.change_part!(workspace, "file/scaled.jl", (; version, first, last, state=Dict("text" => "10"), trial=true))
+        DBCore.change_part!(workspace, "file/scaled.jl", (; version, first, last, state=Dict("text" => "10"), trial=true))
         @test shows(22) && read(path, String) == code
         # A number of another type.
-        W.write!(workspace, "file/scaled.jl", change("offset", "0.5"; trial=true))
+        DBCore.write!(workspace, "file/scaled.jl", change("offset", "0.5"; trial=true))
         @test shows(3.0)
 
         # The last value goes to the file.
-        W.write!(workspace, "file/scaled.jl", change("offset", "20"))
+        DBCore.write!(workspace, "file/scaled.jl", change("offset", "20"))
         saved = replace(code, "offset=10" => "offset=20")
         @test shows(42) && read(path, String) == saved
-        @test_throws "is no value" W.write!(workspace, "file/scaled.jl", change("offset", "7)"))
+        @test_throws "is no value" DBCore.write!(workspace, "file/scaled.jl", change("offset", "7)"))
 
         # An edit elsewhere in the file counts at once, and Julia then runs the code of the file.
         write(path, replace(saved, "* 2" => "* 3"))
         @test shows(63)
-        @test timedwait(() -> (@lock W.TUNING W.TUNING[][]) === nothing, 20) === :ok
+        @test timedwait(() -> (@lock DBCore.TUNING DBCore.TUNING[][]) === nothing, 20) === :ok
         write(path, replace(saved, "offset=20" => "offset=30"))
         @test shows(62)
     finally
@@ -246,7 +246,7 @@ end
 end
 
 @testitem "the code of a data view shows the values of its variables, for the first item" setup=[SavedCodeTests] begin
-    import DataBrowserCore: Workspace as W
+    import DataBrowserCore as DBCore
     path = joinpath(mktempdir(), "doubled.jl")
     write(path, """
         struct Doubled <: API.AbstractDataView end
@@ -259,11 +259,11 @@ end
     register_item!(project, :sample; detect=_ -> true, read=_ -> (x=[1, 2],))
     workspace = open_workspace(project)
     try
-        W.wait_workspace_idle!(workspace; timeout=20)
-        item = only(setdiff(W.items(workspace), ["saved code"]))
+        DBCore.wait_workspace_idle!(workspace; timeout=20)
+        item = only(setdiff(DBCore.items(workspace), ["saved code"]))
         for (id, input) in ("items" => ["item/$item"], "value" => "item/$item")
-            W.visualize!(workspace, Doubled(); items=input, id)
-            view = W.visualize!(workspace, W.CodeView(; code="view/$id/code"); id="code of $id")
+            DBCore.visualize!(workspace, Doubled(); items=input, id)
+            view = DBCore.visualize!(workspace, DBCore.CodeView(; code="view/$id/code"); id="code of $id")
             @test timedwait(() -> isequal(API.output(view).variables[1]["twice"], [2, 4]), 20; pollint=0.02) === :ok
         end
     finally
@@ -272,7 +272,7 @@ end
 end
 
 @testitem "each assignment in the code shows the value that it gave" setup=[SavedCodeTests] begin
-    import DataBrowserCore: Workspace as W
+    import DataBrowserCore as DBCore
     path = joinpath(mktempdir(), "steps.jl")
     write(path, """
         struct Steps <: API.AbstractView
@@ -280,7 +280,7 @@ end
         end
         API.kind(::Type{Steps}) = :steps
 
-        function API.output(workspace::W.Workspace, view::Steps)
+        function API.output(workspace::DBCore.Workspace, view::Steps)
             width = 9
             color = (:gray, 0.5)
             scale = x -> 2x
@@ -310,8 +310,8 @@ end
     Revise.includet(@__MODULE__, path)
     workspace = open_workspace(define_project("steps"; sources=[], config=API.ProjectConfig(save=false)))
     try
-        W.visualize!(workspace, Steps(["item/abc"]); id="steps")
-        view = W.visualize!(workspace, W.CodeView(; code="view/steps/code"); id="code")
+        DBCore.visualize!(workspace, Steps(["item/abc"]); id="steps")
+        view = DBCore.visualize!(workspace, DBCore.CodeView(; code="view/steps/code"); id="code")
         piece = only(API.output(view).pieces)
         letters = collect(piece.text)
         names = [join(letters[first:last]) for (first, last, _) in piece.variables]
@@ -321,7 +321,7 @@ end
         # What a click on the `n`th mark of a variable shows on its line.
         function line(name, n=1)
             path = API.escape_word(piece.variables[findall(==(name), names)[n]][3])
-            W.write!(workspace, "view/code/state/views/$path", W.SmartView())
+            DBCore.write!(workspace, "view/code/state/views/$path", DBCore.SmartView())
             return read(workspace, "view/code/output/shown/$path").shown.line
         end
         @test line("view", 2) == "\"items\""
@@ -342,7 +342,7 @@ end
         # A value that the user gave a data view shows in that one.
         steps = API.escape_word(only(path for (name, (_, _, path)) in zip(names, piece.variables) if name == "steps"))
         type = API.escape_word(read(workspace, "view/code/output/shown/$steps").shown.type)
-        W.write!(workspace, "view/code/state/views/$steps/views/$type", Dict("type" => "DataBrowserCore.Workspace.StructureView"))
+        DBCore.write!(workspace, "view/code/state/views/$steps/views/$type", Dict("type" => "DataBrowserCore.StructureView"))
         @test (shown = read(workspace, "view/code/output/shown/$steps").shown; shown.line === nothing && endswith(shown.view, "StructureView"))
     finally
         close_workspace!(workspace)

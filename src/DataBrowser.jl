@@ -11,7 +11,7 @@ DataBrowser and all its parts, for a project described with the functions of Dat
 - `items` and `query`, which find the ids of the items of a workspace: `items(workspace)` gives
   every id, and `query(workspace, sql)` runs SQL on the tables of the items, such as
   `"SELECT id FROM items WHERE temperature > 300"`;
-- the other functions of a [`Workspace`](@ref DataBrowserCore.Workspace.Workspace) of
+- the other functions of a [`Workspace`](@ref DataBrowserCore.Workspace) of
   DataBrowserCore: `workspace_status` and `wait_workspace_idle!` for its background work, `views`,
   `visualize!`, `unvisualize!` and `selection` for its views, with the types of the views, such as
   `TreeView`, and `tags`, `tag!` and `untag!` for the tags of items;
@@ -77,7 +77,7 @@ export open_workspace, close_workspace!, open_browser
 # Reading the workspace: `workspace[ids]` gives the items
 export items, query
 # The type of a workspace, its background work, its views and its tags
-const Workspace = DataBrowserCore.Workspace.Workspace
+using DataBrowserCore: Workspace
 export Workspace, workspace_status, wait_workspace_idle!
 export views, visualize!, unvisualize!, selection
 export TreeView, MetadataTable, SmartView, TableView, ImageView, TextView, PageView, StructureView, CodeView, MakieView

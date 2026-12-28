@@ -85,7 +85,7 @@ const MARKERS = [:circle => "●", :rect => "■", :diamond => "◆", :utriangle
 end
 
 function __init__()
-    foreach(mod -> Workspace.add_module!(string(nameof(mod)), mod), (Colors, PlotSymbols))
+    foreach(mod -> DataBrowserCore.add_module!(string(nameof(mod)), mod), (Colors, PlotSymbols))
     return nothing
 end
 
