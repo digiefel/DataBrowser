@@ -90,7 +90,7 @@ end
     figure() = read(window(), OUTPUT).start
     open_window() = DataBrowserCore.subscribe(_ -> nothing, window(), OUTPUT; width=400, height=300)
     try
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        DataBrowserCore.wait_workspace_idle!(workspace)
         workspace["shown"] = Selection(["a", "b"])
         visualize!(workspace, GraficoView(; items="item/shown"); id="plot")
         open_window()
@@ -171,7 +171,7 @@ end
     windows = DataBrowserPlots.plot_windows(workspace)
     try
         @test file() == "plots/plot.jl"
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        DataBrowserCore.wait_workspace_idle!(workspace)
         workspace["shown"] = Selection(["a"])
         watch = open_window()
         @test timedwait(() -> state() == "drawn", 60) === :ok
@@ -192,7 +192,7 @@ end
     state() = read(DataBrowserPlots.client_window(windows, "w"), OUTPUT).state
     plot() = @lock workspace.views.lock get(workspace.views.values, "view/plot/state/plot", nothing)
     try
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        DataBrowserCore.wait_workspace_idle!(workspace)
         visualize!(workspace, GraficoView(; items=["item/a"]); id="plot")
         DataBrowserCore.subscribe(_ -> nothing, DataBrowserPlots.client_window(windows, "w"), OUTPUT; width=400, height=300)
         @test timedwait(() -> state() == "drawn", 60) === :ok
@@ -242,7 +242,7 @@ end
         plot = @plot mapping([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) begin visual(Lines) end
         visualize!(workspace, GraficoView(; plot); id="plot")
         DataBrowserCore.subscribe(scroll_at_once, window, OUTPUT; width=400, height=300)
-        @test timedwait(() -> !isempty(DataBrowserCore.Workspace.current_view(workspace, "plot").limits), 60) === :ok
+        @test timedwait(() -> !isempty(DataBrowserCore.current_view(workspace, "plot").limits), 60) === :ok
         @test timedwait(() -> received[] == read(window, OUTPUT).total, 60) === :ok
     finally
         close(windows)
@@ -294,7 +294,7 @@ end
         @test editor_command(windows, Dict("cmd" => "read_state"))["error"] === nothing
         content = windows.windows["w"].figure.screen.figure.content
         @test any(block -> block isa Colorbar, content)
-        limits() = DataBrowserCore.Workspace.current_view(workspace, "plot").limits
+        limits() = DataBrowserCore.current_view(workspace, "plot").limits
         @test isempty(limits())
         axis = only(block for block in content if block isa Axis)
         @lock WgpuMakie.FIGURE_LOCK axis.targetlimits[] = Rect2d(1, 2, 1, 3)

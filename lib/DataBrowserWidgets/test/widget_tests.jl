@@ -1,13 +1,13 @@
 @testsetup module WidgetTests
 using DataBrowserAPI, DataBrowserCore, DataBrowserWidgets
-import DataBrowserCore: Workspace as W
+import DataBrowserCore as DBCore
 using DataBrowserWidgets: ChoiceView, widget, choices
 using DataBrowserWidgets.Numbers: NumberView
 using DataBrowserWidgets.Switches: SwitchView
 using DataBrowserWidgets.Calendar: DateView
-export DataBrowserAPI, DataBrowserCore, DataBrowserWidgets, W, ChoiceView, NumberView, SwitchView, DateView, widget, choices, parts, views
+export DataBrowserAPI, DataBrowserCore, DataBrowserWidgets, DBCore, ChoiceView, NumberView, SwitchView, DateView, widget, choices, parts, views
 # The text of each part of `text` with a widget, its name and its view.
-parts(text, mod) = [(join(collect(text)[part.first:part.last]), part.name, part.view) for part in W.all_code_parts(text, mod)]
+parts(text, mod) = [(join(collect(text)[part.first:part.last]), part.name, part.view) for part in DBCore.all_code_parts(text, mod)]
 views(text, mod) = last.(parts(text, mod))
 end
 
@@ -26,7 +26,7 @@ end
     @test isempty(found("")) && found("f(3") == [number("3")]
     # The code of a view that nobody changed is the code that it came from, and a click on `true` writes `false`.
     @test all(((text, _, view),) -> DataBrowserCore.as_code(view) == text, found("a = 1.50e-9; b = true; c = Date(2026, 12, 20)"))
-    @test only(W.all_code_parts("on = true", @__MODULE__)).click == "false"
+    @test only(DBCore.all_code_parts("on = true", @__MODULE__)).click == "false"
 end
 
 @testitem "a project adds widgets for its types" setup=[WidgetTests] begin
@@ -66,7 +66,7 @@ end
     @test isempty(found("[fire()]; Pulse(fire(), fire())"))
     # A symbol of a list has the widget that chooses another one.
     @test found("shape = :sine; other = :cosine") == [(":sine", "shape", ChoiceView(":sine", "waveform"))]
-    @test only(W.all_code_parts("shape = :sine", @__MODULE__)).sample == "∿"
+    @test only(DBCore.all_code_parts("shape = :sine", @__MODULE__)).sample == "∿"
     # The error of a method shows at the constant.
     DataBrowserWidgets.widget(::Type{Pulse}, width::Integer, height::Integer) = error("too high")
     @test [view.message for view in views("Pulse(2, 8), Date(2026, 2, 31)", @__MODULE__)] == ["too high", "ArgumentError: Day: 31 out of range (1:28)"]
@@ -87,7 +87,7 @@ end
     # Makie takes every symbol of the lists.
     @test all(((name, _),) -> Makie.to_colormap(name) isa Vector, choices(Val(:colormap)))
     interval = only(views("0.50 .. 3", @__MODULE__))
-    @test (interval.low, interval.high) == ("0.50", "3") && W.rewritten("0.50 .. 3", DataBrowserCore.as_code(typeof(interval)("0.50", "4")), @__MODULE__) == "0.50 .. 4"
+    @test (interval.low, interval.high) == ("0.50", "3") && DBCore.rewritten("0.50 .. 3", DataBrowserCore.as_code(typeof(interval)("0.50", "4")), @__MODULE__) == "0.50 .. 4"
 end
 
 @testitem "each group of widgets switches off and on" setup=[WidgetTests] begin
@@ -96,19 +96,19 @@ end
     DataBrowserAPI.sources(::Empty) = []
     folder = mktempdir()
     DataBrowserAPI.project_folder(::Empty) = folder
-    workspace = W.open_workspace(Empty())
+    workspace = DBCore.open_workspace(Empty())
     text = "on = true; width = 9; color = :crimson; line = :dash"
     kinds() = [nameof(typeof(view)) for view in views(text, @__MODULE__)]
     all_kinds = [:SwitchView, :NumberView, :ColorView, :ChoiceView]
     try
-        @test keys(W.modules(workspace)) == Set(["Numbers", "Switches", "Calendar", "Colors", "PlotSymbols"]) && kinds() == all_kinds
+        @test keys(DBCore.modules(workspace)) == Set(["Numbers", "Switches", "Calendar", "Colors", "PlotSymbols"]) && kinds() == all_kinds
         for (name, gone) in ("Switches" => :SwitchView, "Numbers" => :NumberView, "Colors" => :ColorView, "PlotSymbols" => :ChoiceView), _ in 1:2
-            W.write!(workspace, "modules", Dict(name => false))
+            DBCore.write!(workspace, "modules", Dict(name => false))
             @test kinds() == filter(!=(gone), all_kinds)
-            W.write!(workspace, "modules", Dict(name => true))
+            DBCore.write!(workspace, "modules", Dict(name => true))
             @test kinds() == all_kinds
         end
     finally
-        W.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end

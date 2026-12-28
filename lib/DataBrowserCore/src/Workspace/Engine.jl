@@ -247,7 +247,7 @@ function start_workers!(workspace::Workspace)::Nothing
     interactive || @warn("Julia runs without an interactive thread: a client waits while a computation runs. Start Julia with `--threads=auto,1`.", maxlog=1)
     pool = interactive ? :interactive : :default
     ## Ctrl+C stops the code of the user, and never these tasks (see `Interrupts.jl`).
-    DataBrowserCore.pass_interrupts()
+    pass_interrupts()
     ## A worker that runs looks for jobs in the queues of the others, so the list is complete first.
     append!(workspace.workers, [new_worker(n == 0 ? INTERACTIVE : 0x01) for n in 0:WORKERS_PER_THREAD * Threads.nthreads(:default)])
     for (n, worker) in enumerate(workspace.workers)
