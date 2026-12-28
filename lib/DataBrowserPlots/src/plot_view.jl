@@ -1,4 +1,16 @@
-using DataBrowserAPI: AbstractGroup, AbstractView, ViewInput, label
+using DataBrowserAPI: AbstractGroup, AbstractView, Run, Start, Stop, ViewInput, label
+using DataBrowserCore.Workspace: start_run!, stop_run!, write_mode!
+
+"""
+    AbstractPlotView
+
+A view that shows a plot: a [`MakieView`](@ref) or a [`GraficoView`](@ref). The code of a plot can take long, and the user may be in the middle of an edit, so these views take the messages
+`Run`, `Start` and `Stop`.
+"""
+abstract type AbstractPlotView <: AbstractView end
+DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Run) = start_run!(workspace, window.view)
+DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Start) = write_mode!(workspace, window.view, "continuous")
+DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Stop) = stop_run!(workspace, window.view)
 
 """
     MakieView(; items=String[], plot="")
@@ -25,7 +37,7 @@ visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
 write!(workspace, "view/plot/state/plot", "X–Y")
 ```
 """
-struct MakieView <: AbstractView
+struct MakieView <: AbstractPlotView
     items::ViewInput
     plot::String
     plots::Vector{String}
@@ -68,7 +80,7 @@ end
 visualize!(workspace, GraficoView(plot; items="view/tree/selection"); id="brightness")
 ```
 """
-struct GraficoView <: AbstractView
+struct GraficoView <: AbstractPlotView
     items::ViewInput
     plot::Union{Nothing,Graphic}
     file::String
