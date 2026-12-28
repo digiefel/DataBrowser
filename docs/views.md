@@ -683,7 +683,7 @@ keeps, so two windows that read a view with the same states share one result, an
 does not depend on computes nothing. The workers compute it ahead of background work. If its `output` calls `evaluate`, or
 reads `workspace[ids]` of items that are not computed yet, it computes them on its own worker while it waits.
 
-The output of a plot is a figure, which changes when the user zooms it. So the workspace draws a new figure for each window that shows the plot, and for each script that calls `output(view)`.
+The output of a plot is a figure, which changes when the user zooms it. So each call of `output(view)` draws a new figure. A plot window calls it too, and gets a figure of its own.
 
 When you declare a view type of your own that shows items, give it a method of `output`. The method returns any value:
 
