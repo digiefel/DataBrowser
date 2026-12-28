@@ -258,8 +258,19 @@ color = (:gray, alpha)               # one color, :gray
 limits = (0, 8)                      # two numbers, since this tuple has no widget of its own
 ```
 
+**Other views can follow a widget.** The output of a widget is its value: `9` for a slider, and a `Date` for a calendar. If the widget is a list of
+values, such as the line styles, its output is the whole list, and its selection is the chosen value. For the color picker, the output is the colors with a name, and the selection is the chosen color.
+
+This view shows the value of the third constant in the first piece of the code, and gets each new value once it is in the file:
+
+```julia
+visualize!(workspace, SmartView(); items="view/<id of the code view>/output/parts/1/3/output", id="<view id>")
+```
+
+For the chosen value of a list, the address ends in `/selection` instead.
+
 **A widget for a type of your own.** Take a project with pulses, written as `Pulse(2, 0.8)` in its code. The widget is a view, so you declare it like
-every other view: a struct whose fields are its states, and a mod that draws it. Two methods connect it to the code. `widget` gives the view for a
+every other view: a struct whose fields are its states, an `output`, and a mod that draws it. Two more methods connect it to the code. `widget` gives the view for a
 piece of code, and `as_code` gives the code for a view:
 
 ```text
@@ -278,7 +289,7 @@ piece of code, and `as_code` gives the code for a view:
 ```julia
 # mods/pulse.jl
 module PulseWidget
-using DataBrowser: AbstractView, DataBrowserCore, DataBrowserWidgets
+using DataBrowser: AbstractView, DataBrowserAPI, DataBrowserCore, DataBrowserWidgets
 using Main: Pulse                      # struct Pulse; width::Float64; height::Float64; end
 
 struct PulseView <: AbstractView
@@ -287,6 +298,7 @@ struct PulseView <: AbstractView
 end
 DataBrowserWidgets.widget(::Type{Pulse}, width::Real, height::Real) = PulseView(width, height)
 DataBrowserCore.as_code(view::PulseView) = :(Pulse($(view.width), $(view.height)))
+DataBrowserAPI.output(_, view::PulseView) = Pulse(view.width, view.height)
 end
 ```
 
@@ -306,7 +318,7 @@ export default {
 This widget has one slider. The example `examples/widgets` of the repository has the drawing.
 
 While the user holds the mouse button or a finger down, the code view only tries each new value, and it saves the last one when the user lets go. In a call,
-an argument with the same value keeps its text, and comments stay. If the view computes something in Julia, give it a method of `output`, as for other views.
+an argument with the same value keeps its text, and comments stay.
 
 A method of `widget` gets the function that the code calls, and then the arguments, for every way to write a value:
 

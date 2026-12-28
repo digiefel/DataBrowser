@@ -27,6 +27,9 @@ end
     # The code of a view that nobody changed is the code that it came from, and a click on `true` writes `false`.
     @test all(((text, _, view),) -> DataBrowserCore.as_code(view) == text, found("a = 1.50e-9; b = true; c = Date(2026, 12, 20)"))
     @test only(DBCore.all_code_parts("on = true", @__MODULE__)).click == "false"
+    # The output of a view is the value that the code writes.
+    text = "1.50e-9; 9; true; Date(2026, 12, 20); DateTime(2026, 12, 20, 14); Time(14, 30)"
+    @test DataBrowserAPI.output.(Ref(nothing), views(text, @__MODULE__)) == [1.5e-9, 9, true, Date(2026, 12, 20), DateTime(2026, 12, 20, 14), Time(14, 30)]
 end
 
 @testitem "a project adds widgets for its types" setup=[WidgetTests] begin
@@ -69,12 +72,13 @@ end
     @test only(DBCore.all_code_parts("shape = :sine", @__MODULE__)).sample == "∿"
     # The error of a method shows at the constant.
     DataBrowserWidgets.widget(::Type{Pulse}, width::Integer, height::Integer) = error("too high")
+    @test_throws "too high" DataBrowserAPI.output(nothing, view("Pulse(2, 8)"))
     @test [view.message for view in views("Pulse(2, 8), Date(2026, 2, 31)", @__MODULE__)] == ["too high", "ArgumentError: Day: 31 out of range (1:28)"]
 end
 
 @testitem "the colors and symbols of a plot have widgets" setup=[WidgetTests] begin
     using Makie, Makie.Colors
-    using DataBrowserAPI: output
+    using DataBrowserAPI: output, selection
     color(text) = (view = only(views(text, @__MODULE__)); (nameof(typeof(view)), view.color))
     # Every way to write a color gives the same kind of value: red, green, blue and the opacity.
     @test color("\"#f80\"") == color("\"#ff8800\"") == color("colorant\"#ff8800\"") == (:ColorView, "#ff8800ff")
@@ -84,9 +88,15 @@ end
     # `:gold` is a color and a colormap.
     @test first(color(":gold")) === :ColorView && any(==(:gold) ∘ first, choices(Val(:colormap)))
     @test views(":dash; :viridis; :star5", @__MODULE__) == [ChoiceView(":dash", "linestyle"), ChoiceView(":viridis", "colormap"), ChoiceView(":star5", "marker")]
+    # A list gives its values as the output, and the chosen one as the selection.
+    chosen(text) = selection(nothing, only(views(text, @__MODULE__)))
+    @test chosen(":dash") === :dash
+    @test chosen("(:red, 0.5)") ≈ RGBAf(1, 0, 0, 0.5) atol = 0.01
+    @test ":dash" in [choice.text for choice in output(nothing, only(views(":dash", @__MODULE__)))]
     # Makie takes every symbol of the lists.
     @test all(((name, _),) -> Makie.to_colormap(name) isa Vector, choices(Val(:colormap)))
     interval = only(views("0.50 .. 3", @__MODULE__))
+    @test output(nothing, interval) == 0.5 .. 3
     @test (interval.low, interval.high) == ("0.50", "3") && DBCore.rewritten("0.50 .. 3", DataBrowserCore.as_code(typeof(interval)("0.50", "4")), @__MODULE__) == "0.50 .. 4"
 end
 
