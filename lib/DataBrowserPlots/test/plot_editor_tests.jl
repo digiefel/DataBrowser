@@ -140,6 +140,17 @@ end
         drawn = figure()
         DataBrowserPlots.write_plot_file(workspace, file(), @plot mapping(:data.x, :data.y) begin visual(Lines) end)
         @test timedwait(() -> figure() != drawn && state() == "drawn", 60) === :ok
+        ## The plot shows a value that the user tries, and the file gets it once the user saves it.
+        drawn, before = figure(), code()
+        place = findfirst("data.y", before)
+        change = (; read(workspace, "file/$(file())").version, first=length(before, 1, first(place)), last=length(before, 1, last(place)), new="data.x")
+        tried() = repr(DataBrowserPlots.read_plot_file(workspace, file()))
+        DataBrowserCore.write!(workspace, "file/$(file())", (; change..., trial=true))
+        @test timedwait(() -> figure() != drawn && state() == "drawn", 60) === :ok
+        @test code() == before && !occursin("data.y", tried())
+        DataBrowserCore.write!(workspace, "file/$(file())", (; change..., new="data.y"))
+        @test code() == before && occursin("data.y", tried())
+        @test timedwait(() -> state() == "drawn", 60) === :ok
         ## Code that fails shows its error in the status.
         write(joinpath(project.folder, file()), "@plot mapping(:data.x) begin")
         @test timedwait(() -> state() == "failed", 60) === :ok

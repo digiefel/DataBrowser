@@ -44,7 +44,7 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: subscribe, views, write!
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserCore.Workspace: CODE_CHANGED, current_view, items, label, revision, saves, shows!
+using DataBrowserCore.Workspace: CODE_CHANGED, current_view, items, label, revision, saves, shows!, tried_text
 using DataBrowserPlots: ItemPlot, MakieView, GraficoView, faithful_code, fitting, item_error, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
@@ -401,7 +401,7 @@ function stamp(workspace, window::PlotWindow)::Tuple{Int,UInt,String}
     file, viewed = window.followed, current_view(workspace, window.view)
     plot, labels = window.plot, String[]
     viewed isa MakieView && ((; plot, labels) = fitting(workspace, items(workspace, viewed.items), viewed.plot))
-    return (revision(workspace, "view/$(window.view)/output"), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text),
+    return (revision(workspace, "view/$(window.view)/output"), isempty(file) ? UInt(0) : hash(tried_text(workspace, "file/$file")),
         join([drawing_code(plot); labels], '\n'))
 end
 
