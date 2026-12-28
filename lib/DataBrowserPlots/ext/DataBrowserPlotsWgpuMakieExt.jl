@@ -44,7 +44,7 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: subscribe, views, write!
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserCore.Workspace: CODE_CHANGED, behind!, current_view, items, label, revision, run_view, running, saves, shown!, shows!
+using DataBrowserCore.Workspace: CODE_CHANGED, change_shown!, current_view, items, label, raise_output!, revision, run_code, saves, shows!, view_to_run
 using DataBrowserPlots: ItemPlot, MakieView, GraficoView, faithful_code, fitting, item_error, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
@@ -398,7 +398,7 @@ end
 # method elsewhere, such as in the plot editor, changes nothing. A `MakieView` looks for its plot
 # again, because the project can give another one under the same label.
 function stamp(workspace, window::PlotWindow)::Tuple{Int,UInt,String}
-    file, viewed = window.followed, something(run_view(workspace, window.view), current_view(workspace, window.view))
+    file, viewed = window.followed, something(view_to_run(workspace, window.view), current_view(workspace, window.view))
     plot, labels = window.plot, String[]
     viewed isa MakieView && ((; plot, labels) = fitting(workspace, items(workspace, viewed.items), viewed.plot))
     return (revision(workspace, "view/$(window.view)/output"), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text),
@@ -424,10 +424,8 @@ drawing_code(plot) = ""
 function own!(change, workspace, window::PlotWindow)
     @lock window.owning begin
         before = stamp(workspace, window)
-        change()
-        window.read_at == before || return
-        shown!(workspace, window.view)
-        window.read_at = stamp(workspace, window)
+        change_shown!(change, workspace, window.view)
+        window.read_at == before && (window.read_at = stamp(workspace, window))
     end
 end
 
@@ -448,7 +446,7 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     at = stamp(workspace, window)
     single = read(workspace, "view/$view/run").mode == "single"
     if single && window.read_at !== nothing && first(at) == first(window.read_at)
-        behind!(workspace, view)
+        raise_output!(workspace, view; other=true)
         return take_limits!(workspace, window)
     end
     ## A view that is behind runs when a window opens, so that every window shows the same figure.
@@ -464,11 +462,11 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     ## Meanwhile, the client shows that the window loads. A figure that is there stays until the next one is ready,
     ## and a message about the items before goes away: it says nothing about these.
     status!(windows, window, "loading")
-    viewed = run_view(workspace, view)
+    viewed = view_to_run(workspace, view)
     ## The first run of the view waits for its items, and wakes the window at its end.
     viewed === nothing && return
     found = try
-        running(() -> @lock(WgpuMakie.FIGURE_LOCK, DataBrowserAPI.output(workspace, viewed)), workspace, view)
+        run_code(() -> @lock(WgpuMakie.FIGURE_LOCK, DataBrowserAPI.output(workspace, viewed)), workspace, view)
     catch error
         (@atomic window.closed) && return
         @error "Failed to draw the view '$view' in the plot window '$id'" exception = (error, catch_backtrace())

@@ -521,7 +521,7 @@ DataBrowserCache.safe_copy(x::RunValues, ::Ref{Int}) = x
 
 function DataBrowserAPI.output(workspace::Workspace, x::CodeRun)
     ## A view in the mode `single` shows its last run, so its variables have the values of the same items.
-    view = run_on(something(run_view(workspace, x.shown), current_view(workspace, x.shown)), x.items)
+    view = run_on(something(view_to_run(workspace, x.shown), current_view(workspace, x.shown)), x.items)
     places = Base.invokelatest(DataBrowserAPI.code, workspace, view)
     values = Dict{String,Any}[Dict() for _ in places]
     variables = [place isa Method ? variable_places((source = method_source(place); source.text), source.line, number) : VariablePlace[] for (number, place) in enumerate(places)]

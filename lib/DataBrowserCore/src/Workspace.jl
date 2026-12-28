@@ -431,20 +431,13 @@ mutable struct Subscription
     const event::Wake
 end
 
-# A run of the code of a view in the mode `single` (see `Runs.jl`): `view` is the view with the states that it had, `taken` the same view with the items
-# that its inputs held, and `stamp` a number for these and the data of the items. `results` has what the code gave, for each form of the view that a reader asked for.
-struct LastRun
-    view::AbstractView
-    taken::AbstractView
+# What the workspace keeps of the last run of a view in the mode `single`, under the lock of the views (see `Runs.jl`).
+mutable struct Held
+    ## The view as it was at its last run, with the items that its inputs held then, a number for these and the data of the items, and what its code gave, for each form of
+    ## the view that a reader asked for.
+    last::Union{Nothing,AbstractView}
     stamp::UInt
     results::Dict{String,Any}
-end
-
-# What the workspace keeps of the runs of a view, under the lock of the views (see `Runs.jl`).
-mutable struct Held
-    ## In the mode `single`, the run whose result the view shows, and the one before it, until the code of `last` has ended.
-    last::Union{Nothing,LastRun}
-    before::Union{Nothing,LastRun}
     ## How many runs started or were stopped: a run whose number is another one now has no effect.
     number::Int
     ## Whether the last run waits for its items, and how many calls of its code run.
@@ -454,7 +447,7 @@ mutable struct Held
     behind::Bool
     other::Bool
 end
-Held() = Held(nothing, nothing, 0, false, 0, false, false)
+Held() = Held(nothing, 0, Dict(), 0, false, 0, false, false)
 
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
