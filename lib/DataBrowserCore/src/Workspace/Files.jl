@@ -109,6 +109,7 @@ function write_file(workspace::Workspace, address::AbstractString, value::Abstra
     temporary = tempname(dirname(path))
     Base.write(temporary, value)
     mv(temporary, path; force=true)
+    end_trials!(workspace, address)
     return nothing
 end
 
