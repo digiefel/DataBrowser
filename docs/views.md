@@ -46,9 +46,9 @@ view it is:
 
 - A field of type `ViewInput` is an *input*: what the view shows. The field holds where that comes
   from, for example the items that the user selects in another view.
-- A field of type `SelectionOutput` is an *output* that holds what is selected in the view. Its
-  parameter says what that is: `AbstractDataItem` for items, or `SubItem` for parts of their data,
-  such as rows of a table.
+- The field `selection`, of type `Selection`, is a part of the *output*: what is selected in the view. Its type
+  says what that is: `Selection{AbstractDataItem}` for items, or `Selection{SubItem}` for parts of their
+  data, such as rows of a table.
 - A field of any other type is *state*: a value that the workspace keeps for the view, such as the
   sort of a table or a range that the user draws in a plot. The field holds the first value of the state.
 
@@ -58,7 +58,7 @@ states:
 ```julia
 struct MetadataTable <: AbstractView
     items::Union{Nothing,ViewInput} # input: the items, one row for each; `nothing` for every item
-    selection::SelectionOutput{AbstractDataItem}    # output: the items selected in the table
+    selection::Selection{AbstractDataItem}    # output: the items selected in the table
     range::UnitRange{Int}           # state: the positions of the items to read, such as 1:100
     columns::Vector{String}         # state: the names of the columns to read, or empty for all
     filter::String                  # state: which items to show, as a SQL condition, such as "pulse > 2"
@@ -97,7 +97,7 @@ DataBrowserAPI.kind(::Type{NoteView}) = :note
 ```
 
 The keyword constructor gives each field its default. It takes `items` of any type, because
-an address, such as `"view/<id of the view to follow>/selection"`, becomes a `ViewInput` only in the field. When a view was saved before its type got a
+an address, such as `"view/<id of the view to follow>/output/selection"`, becomes a `ViewInput` only in the field. When a view was saved before its type got a
 new field, the workspace gives that field the value of `NoteView()` as it opens the view again.
 
 A client shows a `NoteView` once it has a renderer for the kind `note`;
@@ -188,7 +188,7 @@ output(view).variables[<function>]["<variable>"]
 # Show the value in the code, as a click does.
 write!(workspace, "view/<id of the code view>/state/views/<function>%2F<variable>", SmartView())
 # Run the code on the items selected in a view.
-write!(workspace, "view/<id of the code view>/input/items", "view/<id of the view to follow>/selection")
+write!(workspace, "view/<id of the code view>/input/items", "view/<id of the view to follow>/output/selection")
 # Show the value in another view.
 visualize!(workspace, view::AbstractDataView; items="view/<id of the code view>/output/variables/<function>/<variable>", id="<view id>")
 ```
@@ -363,8 +363,8 @@ struct <data view type> <: AbstractDataView end
 DataBrowserAPI.output(value::<type of the data>, ::<data view type>) = <what the client draws>
 DataBrowserAPI.AbstractDataView(::<type of the data>) = <data view type>()    # a `SmartView` then chooses it for this type
 
-visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/selection", id="<view id>")    # every item in this data view
-visualize!(workspace, SmartView(); items="view/<id of the view to follow>/selection", id="<view id>")               # each item in the one that fits it
+visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/output/selection", id="<view id>")    # every item in this data view
+visualize!(workspace, SmartView(); items="view/<id of the view to follow>/output/selection", id="<view id>")               # each item in the one that fits it
 ```
 
 `SmartView(view)` starts with `view` chosen for every type of value. The
@@ -384,7 +384,7 @@ views(workspace)["<view id>"]
 The arguments of the view type give the first value of each input, output and state:
 
 ```julia
-<view type>(; items="view/<id of the view to follow>/selection")    # an input: show what is selected in another view
+<view type>(; items="view/<id of the view to follow>/output/selection")    # an input: show what is selected in another view
 <view type>(; selection=Selection(["<item id>"]))                   # an output: this item is selected at first
 <view type>(; <state>=<value>)                                      # a state
 ```
@@ -398,7 +398,7 @@ using Makie, Grafico
 plot = @plot mapping(:data.<x column>, :data.<y column>; color = binned(:<metadata key>)) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, GraficoView(plot; items="view/<id of the view to follow>/selection"); id="<view id>")
+visualize!(workspace, GraficoView(plot; items="view/<id of the view to follow>/output/selection"); id="<view id>")
 ```
 
 Whoever adds a view gives its id, a script as a client does. The id names the view for as long as
@@ -493,13 +493,13 @@ something is, as a path says where a file is. For example, a view can show the i
 another view, the *view to follow*:
 
 ```text
-    the user selects items    the workspace keeps the                                the view has this address in
-    in the view to follow     selection at this address                              its input, so it shows the items
-    ┌──────────┐              ┌───────────────────────────────────────────┐          ┌─────────────────────────────────────────────────────┐
-    │ ☑ item 1 │              │ view/<id of the view to follow>/selection │          │ items = "view/<id of the view to follow>/selection" │
-    │ ☑ item 2 │ ───────────▶ │   item 1, item 2                          │ ───────▶ │   shows item 1 and item 2                           │
-    │ ☐ item 3 │              │                                           │          │                                                     │
-    └──────────┘              └───────────────────────────────────────────┘          └─────────────────────────────────────────────────────┘
+    the user selects items    the workspace keeps the                                       the view has this address in
+    in the view to follow     selection at this address                                     its input, so it shows the items
+    ┌──────────┐              ┌──────────────────────────────────────────────────┐          ┌────────────────────────────────────────────────────────────┐
+    │ ☑ item 1 │              │ view/<id of the view to follow>/output/selection │          │ items = "view/<id of the view to follow>/output/selection" │
+    │ ☑ item 2 │ ───────────▶ │   item 1, item 2                                 │ ───────▶ │   shows item 1 and item 2                                  │
+    │ ☐ item 3 │              │                                                  │          │                                                            │
+    └──────────┘              └──────────────────────────────────────────────────┘          └────────────────────────────────────────────────────────────┘
 ```
 
 When the selection changes, the view shows the new selection. To show something else, give the input another
@@ -507,10 +507,10 @@ address:
 
 | What the view should show | The input |
 | --- | --- |
-| the items that the user selects in another view | `"view/<id of the view to follow>/selection"` |
+| the items that the user selects in another view | `"view/<id of the view to follow>/output/selection"` |
 | always the same item | `"item/<item id>"` |
 | several items, always the same | `["item/<item id>", "item/<another item id>"]` |
-| one item, and beside it the items that the user selects | `["item/<item id>", "view/<id of the view to follow>/selection"]` |
+| one item, and beside it the items that the user selects | `["item/<item id>", "view/<id of the view to follow>/output/selection"]` |
 | the output of another view | `"view/<id of the view to follow>/output"` |
 | one field of the output of another view | `"view/<id of the view to follow>/output/<field>"` |
 | nothing | `String[]` |
@@ -522,7 +522,7 @@ You give the input when you add the view, and you can change it later:
 
 ```julia
 # Add a view that shows what is selected in another view.
-visualize!(workspace, <view type>(; items="view/<id of the view to follow>/selection"); id="<view id>")
+visualize!(workspace, <view type>(; items="view/<id of the view to follow>/output/selection"); id="<view id>")
 
 # Change what the view shows.
 write!(
@@ -530,12 +530,12 @@ write!(
     "view/<view id>/input/items",                      # the input of the view to change
     [
         "item/<item id>",                              # an item that the view always shows
-        "view/<id of the view to follow>/selection",   # and what is selected in the other view
+        "view/<id of the view to follow>/output/selection",   # and what is selected in the other view
     ],
 )
 ```
 
-`databrowser.toml` has the input in the same form, as `items = "view/<id of the view to follow>/selection"` or as a list.
+`databrowser.toml` has the input in the same form, as `items = "view/<id of the view to follow>/output/selection"` or as a list.
 
 `item_address(id)` gives the address of the item with that id. In an address, `/` separates the parts, so a `/` in
 the id becomes `%2F`.
@@ -558,7 +558,7 @@ end
 DataBrowserAPI.kind(::Type{<view type>}) = :<kind>
 DataBrowserAPI.output(workspace, view::<view type>) = <a value computed from workspace[view.items]>
 
-visualize!(workspace, <view type>(; items="view/<id of the view to follow>/selection"); id="<id of the first view>")
+visualize!(workspace, <view type>(; items="view/<id of the view to follow>/output/selection"); id="<id of the first view>")
 visualize!(workspace, view::AbstractDataView; items="view/<id of the first view>/output", id="<id of the second view>")
 ```
 
@@ -580,12 +580,22 @@ script or a view assigns, such as a selection.
 ## Selecting items
 
 Each view in which the user can select something has a *selection*: the items selected in it, or
-the selected parts of their data. `selection(view)` gives what is selected now, and `select!`
+the selected parts of their data. The selection is a part of the output of the view, at the address
+`view/<view id>/output/selection`. The workspace computes the rest of the output, and stores the selection that the view
+or a script sends. A new selection therefore leaves the rest of the output as it is:
+
+```text
+    address                              where the value comes from               new revision
+    view/<view id>/output                output(workspace, view)                  its items or its states change
+    view/<view id>/output/selection      the user or a script selects             the selection changes
+```
+
+`selection(view)` gives what is selected now, and `select!`
 changes it:
 
 ```julia
 view = views(workspace)["<view id>"]
-selection(view)                         # Selection("view/<view id>/selection", ["<item id>"])
+selection(view)                         # Selection("view/<view id>/output/selection", ["<item id>"])
 members(selection(view))                # the ids of the selected items
 workspace[members(selection(view))]     # the table of these items
 select!(view, ["<item id>"])            # selects one item
@@ -596,14 +606,14 @@ ids. Another view can take it in two ways. If its input takes the selection, the
 the selected items. If its output takes the selection, the two views *share* it: they select together.
 
 ```text
-    the user selects items ──┐                                    ┌──▶ input `items` of another view: it shows the items
-    in the view              ├──▶ view/<view id>/selection ───────┤
-    select!(view, ids) ──────┘    a Selection                     └──▶ output `selection` of another view: the same
-                                                                       items are selected there
+    the user selects items ──┐                                           ┌──▶ input `items` of another view: it shows the items
+    in the view              ├──▶ view/<view id>/output/selection ───────┤
+    select!(view, ids) ──────┘    a Selection                            └──▶ field `selection` of another view: the same
+                                                                              items are selected there
 ```
 
 ```julia
-visualize!(workspace, <view type>(; items="view/<view id>/selection"); id="<id of another view>")    # follows the selection
+visualize!(workspace, <view type>(; items="view/<view id>/output/selection"); id="<id of another view>")    # follows the selection
 visualize!(workspace, <view type>(; selection=selection(view)); id="<id of another view>")            # shares the selection
 ```
 
@@ -637,15 +647,15 @@ select!(views(workspace)["<id of the data view>"], [view(workspace["<item id>"],
 ```
 
 ```text
-    "view/<id of the data view>/selection"              Selection   members: ["view/<id of the data view>/selection/<item id>"]
-    "view/<id of the data view>/selection/<item id>"    SubItem     data: view(data(workspace["<item id>"]), 3:5, :)
+    "view/<id of the data view>/output/selection"              Selection   members: ["view/<id of the data view>/output/selection/<item id>"]
+    "view/<id of the data view>/output/selection/<item id>"    SubItem     data: view(data(workspace["<item id>"]), 3:5, :)
 ```
 
 A view that follows this selection shows the subitems. A `TableView` shows their data, which is the
 selected rows, a `MetadataTable` shows one row for each subitem, and a plot draws them with the plots registered for their parents:
 
 ```julia
-visualize!(workspace, <view type>(; items="view/<id of the data view>/selection"); id="<view id>")
+visualize!(workspace, <view type>(; items="view/<id of the data view>/output/selection"); id="<view id>")
 ```
 
 Each change of the selected part gives its subitem a new version, so these views update. A subitem
@@ -661,7 +671,7 @@ reads again:
 
 ```julia
 read(workspace, "item/<item id>/subitems").subitems
-# [(id = "view/<id of the data view>/selection/<item id>", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
+# [(id = "view/<id of the data view>/output/selection/<item id>", indices = [[3:1:5], [1:1:2]])]: rows 3 to 5, both columns
 ```
 
 A client writes what the user selects to the output of the view. For a view that selects items, it writes the
@@ -670,8 +680,8 @@ of the data. An index is a list of positions, `":"` for all of them, or a value 
 type under `type`, such as `Dict("type" => "Grafico.Within", "x" => "V", "from" => 0.2, "to" => 0.5)`:
 
 ```julia
-write!(workspace, "view/<view id>/selection", ["<item id>", "<another item id>"])
-write!(workspace, "view/<id of the data view>/selection", Dict("<item id>" => [[3, 4, 5], ":"]))
+write!(workspace, "view/<view id>/output/selection", ["<item id>", "<another item id>"])
+write!(workspace, "view/<id of the data view>/output/selection", Dict("<item id>" => [[3, 4, 5], ":"]))
 ```
 
 A read of the output gives the selection in the same form, whether a client or a script made it.
@@ -700,7 +710,7 @@ The addresses of a view and of the workspace:
 | `view/<view id>/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/<view id>/output` | what the view shows | an input of the view gets a new revision, its code changes, or one of its states is written, except its `client_states`; for a view without inputs, any item of the workspace changes |
 | `view/<view id>/run`, for a view that takes `Run`, `Start` and `Stop` | when the code runs, and whether the view is behind | a client or a script chooses when, a run starts or ends, or something changes after the last run |
-| `view/<view id>/selection` | the ids of the items selected in the view | the selection changes, in this view, another view that shares it, or a script |
+| `view/<view id>/output/selection` | the ids of the items selected in the view | the selection changes, in this view, another view that shares it, or a script |
 | `view/<view id>/state/<state>` | the value written last, and at first the one that the view was declared with | the view writes it |
 | `view/<view id>/output/<field>` | one field of the output, and likewise any piece of a value | it has the revision of the output, and a subscriber is called only when the piece changed |
 | `item/<item id>` | an item, with its data and metadata | the item gets a new result, label, tags, metadata or subitems |

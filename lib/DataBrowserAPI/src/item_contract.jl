@@ -130,33 +130,48 @@ What is selected in `view`, a view of a workspace.
 function selection end
 
 """
-    Selection(members)
+    Selection(ids)
+    Selection{AbstractDataItem}()
+    Selection{SubItem}()
 
-What is selected in a view, as a group whose members are the ids `members`: the items selected in
-a tree or a table, or the subitems selected in the data of items. Its data is `nothing`.
+What is selected in a view, as a group whose members are the selected items: `Selection{AbstractDataItem}` holds the
+ids of items, and `Selection{SubItem}` those of parts of the data of items, such as rows of a table. Its data is
+`nothing`.
 
-A view that selects takes a `Selection` as its output, and `Selection(ids)` gives the ids that are
-selected at first. [`selection`](@ref) gives what is selected now, as a `Selection` with an id, and
-another view can take it in place of its own:
+A view in which something can be selected has a field `selection` of one of these two types. What is selected is a part
+of the output of the view, at the address `view/<view id>/output/selection`. The workspace computes the rest of
+the output with [`output`](@ref), and the view sends the workspace what the user selects. So
+a new selection leaves the rest of the output as it is, and `output` returns no field named `selection`.
+
+The field takes one of these values when you add the view:
+
+- `Selection(ids)` gives the view a selection of its own, with the ids that are selected at first. Without
+  ids, as `Selection{SubItem}()` gives it, nothing is selected at first.
+- A selection that has an id, such as `selection(view)` of another view, is the selection of this view too. Both
+  views then select together. A view of items and a view of parts of data cannot share a selection.
 
 ```julia
 view = visualize!(workspace, <view type>(; selection=Selection(["<item id>"])); id="<view id>")
-visualize!(workspace, <view type>(; items="view/<view id>/selection"); id="<id of another view>")    # shows what is selected in `view`
-visualize!(workspace, <view type>(; selection=selection(view)); id="<id of another view>")           # shares the selection of `view`
+visualize!(workspace, <view type>(; items="view/<view id>/output/selection"); id="<id of another view>")    # shows what is selected in `view`
+visualize!(workspace, <view type>(; selection=selection(view)); id="<id of another view>")                  # shares the selection of `view`
 ```
 
-A view that takes `selection(view)` finds the selection by its id, and follows it as it changes.
+[`selection`](@ref) gives what is selected now, as a `Selection` with an id.
 `workspace[id] = Selection(ids)` gives a selection an id of your own, and the views that take
 `workspace[id]` share it.
 
 The workspace keeps a selection out of the groups of its members: the tree, `groups(workspace, id)`
 and the calls of `process` on groups leave it out, so that selecting an item never moves it.
 """
-struct Selection <: AbstractGroup
+struct Selection{T<:AbstractDataItem} <: AbstractGroup
     id::String
     members::Vector{String}
 end
+Selection(id::AbstractString, members::AbstractVector{<:AbstractString}) = Selection{AbstractDataItem}(id, members)
 Selection(members::AbstractVector{<:AbstractString}) = Selection("", members)
+Selection{T}() where {T} = Selection{T}("", String[])
+Base.convert(::Type{Selection{T}}, selection::Selection) where {T} = Selection{T}(selection.id, selection.members)
+Base.convert(::Type{Selection{T}}, selection::Selection{T}) where {T} = selection
 
 id(selection::Selection) = selection.id
 members(selection::Selection) = selection.members

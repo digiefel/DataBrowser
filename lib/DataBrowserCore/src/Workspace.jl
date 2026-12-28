@@ -70,7 +70,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, SelectionOutput, kind, client_states, output, code, receive, Run, Start, Stop,
+import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, kind, client_states, output, code, receive, Run, Start, Stop,
     escape_word, unescape_word
 
 
@@ -475,6 +475,9 @@ mutable struct Views
     ## The items whose data each place shows, such as the output or an input of a view; see `shows!`.
     const shown::Dict{String,Set{IdKey}}
     const lost::Vector{Pair{String,Any}}
+    ## Under `lock`: for each view that a script added with ids selected at first, a hash of these ids. It shows whether
+    ## the script gives other ids the next time, also in a later session; see `visualize!`.
+    const starts::Dict{String,String}
     unsaved::Bool
     ## Under `lock`: whether the last write of `databrowser.toml` failed, as when the disk is full.
     failed::Bool

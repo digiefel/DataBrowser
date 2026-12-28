@@ -143,7 +143,7 @@ rule justifies a sentence that sounds unnatural.
    - `monday.csv`, a file made up for the example → "an item", or `<item id>`
    - "a plot shows the items selected in the tree", for what any two views can do → "a view shows
      what is selected in another view", with `view/<view id>/input/items` for the first view and
-     `view/<id of the view to follow>/selection` for the second
+     `view/<id of the view to follow>/output/selection` for the second
    - `data(workspace["stars/Star 04.csv"])` → `data(item)`, or `data(workspace["<item id>"])`
    - `save("one-orbit.svg", …)` → `save("<file name>.svg", …)`
    - `"view/data1/input/items/map 3/data"` → `"view/<view id>/input/items/<item id>/data"`

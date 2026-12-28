@@ -243,7 +243,7 @@ a change of the item, so a client that subscribes to `item/<id>` reads again:
 ```text
     {"op":"read","id":8,"address":"item/<item id>/subitems"}   ─▶
                                 ◀─ 8: {"kind":"subitems","revision":14,"working":false,
-                                    "subitems":[{"id":"view/<view id>/selection/<item id>","indices":[[[2,5,1]],[[0,2,1]]]}]}
+                                    "subitems":[{"id":"view/<view id>/output/selection/<item id>","indices":[[[2,5,1]],[[0,2,1]]]}]}
 ```
 
 Here the subitem holds the rows 3 to 5 and both columns, after a write of
@@ -290,10 +290,10 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
     label     tree
     kind      tree
     inputs    {}
-    outputs   {"selection":"view/tree/selection"}
+    outputs   {"selection":"view/tree/output/selection"}
     state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","range":"view/tree/state/range","columns":"view/tree/state/columns","group":"view/tree/state/group","groupby":"view/tree/state/groupby","sort":"view/tree/state/sort","filter":"view/tree/state/filter","search":"view/tree/state/search","collapsed":"view/tree/state/collapsed"}
     follows   {}
-    selects   {"selection":{"id":"view/tree/selection","of":"items"}}
+    selects   {"selection":{"id":"view/tree/output/selection","of":"items"}}
 ```
 
 ### The output of a view
@@ -482,7 +482,7 @@ A client adds a view to the workspace, as `visualize!` does in Julia, and remove
 ```text
     {"op":"request","id":5,"address":"views",
      "name":"view.add","arguments":{"type":"DataBrowserPlots.MakieView","id":"makie1",
-                                   "selection":"view/<view id>/selection"}}  ─▶
+                                   "selection":"view/<view id>/output/selection"}}  ─▶
                                                       ◀─ 5: {"result":{"id":"makie1"}}
 ```
 

@@ -61,9 +61,9 @@ wait_workspace_idle!(workspace)
 tag!(workspace, Tag("check"; color="#d62728"))
 tag!(workspace, "files/north/run 2.run", "check")
 visualize!(workspace, TreeView(; selection=Selection(["files/north/run 1.run"])); id="tree")
-visualize!(workspace, MetadataTable(; items="view/tree/selection"); id="table")
-visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
-visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
+visualize!(workspace, MetadataTable(; items="view/tree/output/selection"); id="table")
+visualize!(workspace, SmartView(); items="view/tree/output/selection", id="data")
+visualize!(workspace, MakieView(; items="view/tree/output/selection"); id="plot")
 
 # The desktop app DataBrowserLive gives each REPL its terminal. Here it runs from its source, so the
 # checks need no build of it.

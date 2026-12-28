@@ -149,7 +149,7 @@ of the sort or of the filter, the next read sorts every item. So does a change o
 filter compares an item with others, as `pulse > (SELECT avg(pulse) FROM items)` does.
 """
 Base.@kwdef struct TreeView <: AbstractView
-    selection::SelectionOutput{AbstractDataItem} = SelectionOutput{AbstractDataItem}()
+    selection::Selection{AbstractDataItem} = Selection{AbstractDataItem}()
     range::UnitRange{Int} = 1:100
     columns::Vector{String} = String[]
     group::String = ""

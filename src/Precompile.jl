@@ -47,11 +47,11 @@ function _precompile_browser(workspace, ids)::Nothing
     first_ids = first(ids, 2)
     messages = Dict{String,Any}[
         (Dict("op" => "subscribe", "address" => address) for address in
-            ("views", "client/DataBrowserLive/layout", "status", "failed", "inbox", "view/tree/output", "view/tree/selection",
+            ("views", "client/DataBrowserLive/layout", "status", "failed", "inbox", "view/tree/output", "view/tree/output/selection",
              "view/tree/state/expanded", "view/metadata/output", "view/data/output"))...,
         (Dict("op" => "read", "address" => address) for address in
             ("client/DataBrowserLive/layout", "views", "status", "types", "view/tree/state/range", "view/tree/state/expanded",
-             "view/tree/state/failed", "view/tree/selection", "view/metadata/state/range",
+             "view/tree/state/failed", "view/tree/output/selection", "view/metadata/state/range",
              "view/data/state/views", "view/plot/state/plots",
              "view/plot/state/plot"))...,
         Dict("op" => "read", "address" => "timeline", "columns" => ["time", "reads"]),
@@ -60,9 +60,9 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "read", "address" => "inbox", "range" => [0, 24]),
         Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 99]),
         Dict("op" => "write", "address" => "view/tree/state/expanded", "value" => String[]),
-        Dict("op" => "write", "address" => "view/tree/selection", "value" => first_ids),
+        Dict("op" => "write", "address" => "view/tree/output/selection", "value" => first_ids),
         ## A part of the data of an item that a person selects, which the other windows highlight.
-        Dict("op" => "write", "address" => "view/data/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
+        Dict("op" => "write", "address" => "view/data/output/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
         Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 2], "columns" => ["id"]),
         Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 20], "columns" => ["label"]),
         Dict("op" => "write", "address" => "view/tree/state/range", "value" => [0, 40]),
@@ -132,7 +132,7 @@ function _precompile_plot(workspace)::Nothing
             visual(Scatter)
         end),
     )
-        visualize!(workspace, GraficoView(plot; items="view/tree/selection"); id="plot", replace=true)
+        visualize!(workspace, GraficoView(plot; items="view/tree/output/selection"); id="plot", replace=true)
         state[] = "loading"
         empty!(drawn)
         DataBrowserCore.write!(workspace, "view/plot/state/size", [600, 400])
@@ -162,7 +162,7 @@ end
 # Show the code of the plot of the selected items, and the value of a variable in it. The function runs in JuliaInterpreter, whose
 # compiled code Julia throws away when it loads Makie, so the workload of DataBrowserCore can't compile it for a session with plots.
 function _precompile_code(workspace)::Nothing
-    visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot", replace=true)
+    visualize!(workspace, MakieView(; items="view/tree/output/selection"); id="plot", replace=true)
     views = Dict{String,DataBrowserCore.AbstractDataView}("2/axis" => SmartView())
     visualize!(workspace, CodeView(; code="view/plot/code", views); id="code", replace=true)
     read(workspace, "view/code/output")

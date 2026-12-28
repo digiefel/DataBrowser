@@ -83,7 +83,7 @@ function precompile_engine()::Nothing
                 foreach(("range", "expanded", "failed", "collapsed", "sort", "groupby", "filter")) do state
                     read(workspace, "view/tree/state/$state")
                 end
-                read(workspace, "view/tree/selection")
+                read(workspace, "view/tree/output/selection")
                 read(workspace, "view/metadata/output"; range=1:50, sort="label DESC")
                 read(workspace, "inbox"; range=1:100)
                 read(workspace, "failed"; range=1:0)

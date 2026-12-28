@@ -472,7 +472,7 @@ function client!(ws, selected, fixed)
     for state in ("range", "expanded", "failed", "collapsed", "sort", "groupby", "filter", "search")
         Workspace.read(ws, "view/tree/state/$state")
     end
-    Workspace.read(ws, "view/tree/selection")
+    Workspace.read(ws, "view/tree/output/selection")
     foreach(address -> Workspace.read(ws, address), ("grouptypes", "tags", "metadata"))
     Workspace.read(ws, "failed"; range=1:0)
     Workspace.read(ws, "inbox"; range=1:TREE_ROWS)

@@ -973,8 +973,8 @@ sequenceDiagram
   `assign!` adds an `ASSIGNED` computation for `id`, whose data item arguments stand for the latest
   version of their ids (`catalog.followers`), so the item gets a new version when its parent does,
   and when `id` gets another computation, which takes the rows of the one before. A view with a
-  `SelectionOutput` has a `Selection` under the address of the output, such as
-  `"view/<view id>/selection"`, or under the id of the selection that it shares. `select!`, which
+  field `selection` has a `Selection` under the address of that part of its output,
+  `"view/<view id>/output/selection"`, or under the id of the selection that it shares. `select!`, which
   waits for the bookkeeper, and `write!`, which does not, assign this `Selection` and one `SubItem`
   `"<selection id>/<item id>"` for each item with a selected part. The `Selection` is the only copy
   of what is selected: outputs and inputs hold its id and read its members from
@@ -1026,7 +1026,7 @@ byte size.
 ### Views and the runtime interface
 
 A view (`AbstractView`) is a Julia struct whose fields declare its `ViewInput` inputs, which hold
-the addresses of what they follow, such as a selection, an item or the output of another view, its `SelectionOutput` output, which holds what is selected in it, and
+the addresses of what they follow, such as a selection, an item or the output of another view, its `Selection`, the part of its output that holds what is selected in it, and
 its persisted state fields (such as `sort` or `expanded`). `visualize!(workspace, view; id)` registers the view in
 the workspace, which keeps it across sessions in `databrowser.toml` even while zero clients are
 connected ([Views](views.md)). `output(workspace, view)` returns what a view shows: each type of view that lists items
@@ -1084,7 +1084,7 @@ editor of Grafico is a figure too, so the client draws it in the same way, besid
 | --- | --- |
 | [Views](views.md) | Declaring views, inputs, chains of views, addresses, and `subscribe`, `read`, and `write!` |
 | [The runtime interface](runtime-interface.md) | WebSocket messages, MessagePack, Arrow tables, terminals, and writing renderers |
-| [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, and `SelectionOutput` |
+| [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView` and `ViewInput` |
 | [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `visualize!`, `tell!`, addresses, `read`, `write!`, and `databrowser.toml` |
 | [`DataViews.jl`](code/lib/DataBrowserCore/src/Workspace/DataViews.md) | the data views, which follow a selection, and `SmartView`, which routes each value to one of them |
 | [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
