@@ -51,7 +51,7 @@ The Makie figure of `plot` for the items `ids` of `workspace`. For a plot that
 items. As `workspace[ids]` does, `Figure` waits for the items that are not computed yet,
 and throws the error of an item that failed.
 """
-function Makie.Figure(plot::ItemPlot, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString})
+function Makie.Figure(plot::ItemPlot, workspace::Workspace, ids::AbstractVector{<:AbstractString})
     data = DataBrowserAPI.data.(workspace[ids])
     metadata = [DataBrowserAPI.metadata(workspace, x) for x in ids]
     made = plot.setup(data, metadata)
@@ -64,7 +64,7 @@ end
 # of the items. A plot that reads nothing yet, such as `@plot mapping() begin visual(Lines) end`,
 # still takes the items, so that an edit in the plot editor, such as a mapping of `:data.V`, draws
 # them in the same figure.
-Makie.Figure(plot::Graphic, workspace::Workspace.Workspace, ids::AbstractVector{<:AbstractString}) =
+Makie.Figure(plot::Graphic, workspace::Workspace, ids::AbstractVector{<:AbstractString}) =
     reads_items(plot) ? with(() -> Makie.Figure(plot, workspace[ids]), DRAWN_IN => workspace) : Makie.Figure(plot)
 
 # Whether a plot made by `@plot` draws the items of a view: when it reads their paths, such as

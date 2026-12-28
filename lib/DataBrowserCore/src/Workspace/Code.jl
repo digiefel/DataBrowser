@@ -143,7 +143,7 @@ data_view_code(view::AbstractDataView) = collect(methods(output, Tuple{Any,typeo
 data_view_code(::Union{SmartView,TableView,ImageView,TextView,PageView,StructureView}) = Method[]
 # A data view shows each of its items with a call of its own. The code runs on the first item that did not fail,
 # once its data is computed.
-function DataBrowserAPI.calls(workspace::Workspace, x::OnItems)
+function calls(workspace::Workspace, x::OnItems)
     followed_value(workspace, x.items) === nothing || return [(output, workspace[x.items], x.view)]
     ids = items(workspace, x.items)
     for id in ids[within(x.range, length(ids))]
@@ -531,7 +531,7 @@ function DataBrowserAPI.output(workspace::Workspace, x::CodeRun)
     for (number, places) in enumerate(variables), name in value_names(places)
         values[number][name] = Failure("No value: the items of the view are not computed yet, or this function does not run for them")
     end
-    for (f, args...) in Base.invokelatest(DataBrowserAPI.calls, workspace, view)
+    for (f, args...) in Base.invokelatest(calls, workspace, view)
         number = findfirst(==(Base.invokelatest(which, f, Base.typesof(args...))), places)
         number === nothing || merge!(values[number], local_values(f, args, variables[number], places[number].line))
     end

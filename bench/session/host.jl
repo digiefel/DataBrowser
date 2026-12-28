@@ -14,7 +14,7 @@ using DataBrowser
 # The environment of a person's project has DataBrowser only, so its packages are reached through it.
 using DataBrowser: JSON
 import Profile
-const Workspace = DataBrowser.DataBrowserCore.Workspace
+using DataBrowser: DataBrowserCore
 say("loaded")
 
 compiled() = first(Base.cumulative_compile_time_ns()) / 1e9
@@ -108,7 +108,7 @@ for line in eachline(stdin)
         GC.gc(true)
         catalog = workspace.catalog
         ## The pages of each column that are in memory, without the text that they point to.
-        columns_of(x) = x isa Workspace.Column ? (x,) : x isa Workspace.Links ? (getfield(x, n) for n in fieldnames(typeof(x)) if getfield(x, n) isa Workspace.Column) : ()
+        columns_of(x) = x isa DataBrowserCore.Column ? (x,) : x isa DataBrowserCore.Links ? (getfield(x, n) for n in fieldnames(typeof(x)) if getfield(x, n) isa DataBrowserCore.Column) : ()
         bytes(column) = sum(n -> isassigned(column.pages, n) ? sizeof(column.pages[n]) : 0, eachindex(column.pages); init=0)
         fields = sort!([String(f) => sum(bytes, columns_of(getfield(catalog, f)); init=0) / 2^20 for f in fieldnames(typeof(catalog))
             if !isempty(columns_of(getfield(catalog, f)))]; by=last, rev=true)
