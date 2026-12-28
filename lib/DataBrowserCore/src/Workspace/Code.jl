@@ -240,7 +240,7 @@ node_lines(source, node) = first(JuliaSyntax.source_location(source, JuliaSyntax
 # method was defined, when the user tunes a constant, or when Revise loaded a file, which can move a method. A change of a file that is
 # itself the code of a view comes from `follow_file`. Return whether an input follows one of them.
 # The caller holds the lock of the views.
-function raise_code!(views::Views, told::Told, inputs)::Bool
+function raise_code!(views::Views, workspace::Workspace, told::Told, inputs)::Bool
     ## The task that loads the files wakes `tell!` again at the end.
     LOADING[] && return false
     followed = false
@@ -253,8 +253,7 @@ function raise_code!(views::Views, told::Told, inputs)::Bool
         raise!(views, address)
         ## The new method can be one of `code_parts`, or one that such a method calls.
         if view isa CodeView && last(before) != last(stamp)
-            raise!(views, string(ViewAddress(x, :output)))
-            followed = true
+            followed |= raise_output!(workspace, x; other=true)
         end
         followed |= any(((_, input, _),) -> value_base(input) == address, inputs.declared)
     end

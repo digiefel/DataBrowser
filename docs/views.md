@@ -450,7 +450,8 @@ send(view, Run())      # compute the output once, with the present code, items a
 send(view, Start())    # compute at each change again
 ```
 
-In DataBrowserLive, the button with two arrows in the title bar sends `Stop` and `Start`, and a view that is stopped has a button for `Run`. Trees and tables have neither, since they always show the latest items.
+In DataBrowserLive, the button with two arrows in the title bar sends `Stop` and `Start`, and a view that is stopped has a button for `Run`. If you scroll a stopped
+view to items that it has not shown yet, and the data has changed in the meantime, the view runs once, so that it never shows old items next to new ones.
 
 `unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as it
 was saved in `databrowser.toml`. The selection of the view also leaves the workspace, unless another
@@ -643,7 +644,7 @@ For the view `metadata` of the example:
 | `modules` | which modules are on | a client or a script switches one |
 | `view/metadata/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/metadata/output` | what the view shows | an input of the view gets a new revision, or one of its states is written, except its `client_states`; for a view without inputs, any item of the workspace changes |
-| `view/<id>/run`, for a view that takes `Run`, `Start` and `Stop` | when the code runs, and whether the view is behind | a client or a script chooses when, a run starts or ends, or something changes after the last run |
+| `view/<view id>/run` | when the code runs, and whether the view is behind | a client or a script chooses when, a run starts or ends, or something changes after the last run |
 | `view/metadata/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
 | `view/metadata/state/range` | the value that the view wrote last, `1:100` at first | the view writes it |
 | `view/metadata/output/total` | one field of the output, and likewise any piece of a value | it has the revision of the output, and a subscriber is called only when the piece changed |

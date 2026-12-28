@@ -328,8 +328,7 @@ end
 # "view/metadata1/label" for `:label`, or `nothing`. The caller holds the lock of the views.
 function viewed(views::Views, address::AbstractString, part::Symbol)
     found = view_address(address)
-    return found !== nothing && found.part === part && found.name === Symbol("") && haskey(views.views, found.view) &&
-        (part !== :run || is_run(views.views[found.view])) ? found.view : nothing
+    return found !== nothing && found.part === part && found.name === Symbol("") && haskey(views.views, found.view) ? found.view : nothing
 end
 
 # Whether only the clients of `view` use its state `name`. The method can be newer than the task that asks.
@@ -498,7 +497,7 @@ function Base.show(io::IO, ::MIME"text/plain", handle::ViewHandle)
     print(io, type_name(view), " ", repr(x), " · ", view_label(from, x))
     rows = [(field.role, field_address(x, field), field.role === :output ? "" : field.role === :input && field.value === nothing ? "every item" : described(io, field.value)) for field in view_fields(view)]
     pushfirst!(rows, (:output, string(ViewAddress(x, :output)), ""))
-    is_run(view) && insert!(rows, 2, (:run, string(ViewAddress(x, :run)), join(@lock(views.lock, run_part(views, x)), ", ")))
+    insert!(rows, 2, (:run, string(ViewAddress(x, :run)), join(@lock(views.lock, run_part(views, x)), ", ")))
     width = maximum(row -> textwidth(row[2]), rows)
     for (role, address, value) in rows
         print(io, "\n  ", rpad(role, 8), isempty(value) ? address : rpad(address, width + 2) * value)
@@ -959,7 +958,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         moved = moved_inputs!(told, workspace, inputs, changed)
         @lock views.lock begin
             ## The next pass gives the inputs that follow a raised value their new revisions.
-            outputs, codes = raise_revisions!(views, workspace, inputs, moved, changed), raise_code!(views, told, inputs)
+            outputs, codes = raise_revisions!(views, workspace, inputs, moved, changed), raise_code!(views, workspace, told, inputs)
             (outputs || codes) && notify(views.event)
             closed = call_subscribers!(views)
             unshow!(views, workspace, version, told, inputs, moved, closed)
@@ -2716,7 +2715,7 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
         end
     end
     haskey(entry, "label") && (values[(:label, Symbol(""))] = entry["label"])
-    get(entry, "run", "") in MODES && is_run(view) && (values[(:run, Symbol(""))] = entry["run"])
+    get(entry, "run", "") in MODES && (values[(:run, Symbol(""))] = entry["run"])
     return view, values
 end
 
@@ -2731,6 +2730,7 @@ function restored_described(views::Views, entry::AbstractDict, type::AbstractStr
         values[(:state, name)] = get(written, String(name), value)
     end
     haskey(entry, "label") && (values[(:label, Symbol(""))] = entry["label"])
+    get(entry, "run", "") in MODES && (values[(:run, Symbol(""))] = entry["run"])
     return view, values
 end
 
