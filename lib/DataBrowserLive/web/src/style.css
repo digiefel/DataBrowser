@@ -917,6 +917,14 @@ button.choose::after {
   padding: 8px;
   color: var(--error);
 }
+/* The error of a script, below its line. */
+.code section > .refused {
+  grid-column: 2;
+  max-width: calc(100cqw - 72px);
+  padding: 2px 8px 6px;
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+}
 
 /* The value of a variable at the end of its line, which a copy of the code leaves out. */
 .code .line-value {
@@ -932,6 +940,10 @@ button.choose::after {
 .code .line-value.failed {
   color: var(--error);
   cursor: default;
+}
+/* A value that waits for Run is no error. */
+db-window:has(header .run.behind) .code .line-value.failed {
+  color: var(--dim);
 }
 
 .code .line-name {

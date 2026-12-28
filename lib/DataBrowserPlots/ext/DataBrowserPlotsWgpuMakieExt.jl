@@ -27,7 +27,7 @@ module DataBrowserPlotsWgpuMakieExt
 
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: send, subscribe, views, write!
-using DataBrowserCore.Workspace: RunStopped, ViewWindow, Workspace, change_shown!, current_view, label, revision, saves, select!, selection, shows!, start_run!
+using DataBrowserCore: RunStopped, ViewWindow, Workspace, change_shown!, current_view, label, revision, saves, select!, selection, shows!, start_run!
 using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, faithful_code, item_error, place, selected_data, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
@@ -182,6 +182,8 @@ function keep_open!(plot::OpenPlot)::Bool
         isempty(plot.windows) && delete!(hosts, plot.view)
         closed, !isempty(plot.windows)
     end
+    ## A code view that waits for the plot to run again runs it itself now.
+    is_open || @lock plot.workspace.items.lock notify(plot.workspace.items.published)
     for window in closed
         clear!(plot, window.figure)
         clear!(plot, window.editor)
@@ -339,13 +341,15 @@ function display!(prepare, window::PlotWindow, drawing::Drawing, figure, size; o
     clear!(plot, drawing)
     number, editor, first_ones = Int(rand(UInt32)), drawing === window.editor, Vector{UInt8}[]
     @lock WgpuMakie.FIGURE_LOCK begin
+        screen = WgpuMakie.Screen(; options...) do bytes
+            ## A figure that was replaced sends nothing more.
+            @lock plot.lock drawing.number == number ? send(window.window, Draw(number, editor, bytes)) : push!(first_ones, bytes)
+            editor || tell_status!(window)
+        end
         plot.takes_limits = true
-        screen = try
-            WgpuMakie.display_in_client(figure; size, options...) do bytes
-                ## A figure that was replaced sends nothing more.
-                @lock plot.lock drawing.number == number ? send(window.window, Draw(number, editor, bytes)) : push!(first_ones, bytes)
-                editor || tell_status!(window)
-            end
+        try
+            Makie.resize!(figure.scene, size...)
+            display(screen, figure)
         finally
             plot.takes_limits = false
         end
@@ -439,7 +443,7 @@ area((x0, y0, x1, y1)) = Makie.Rect2d(x0, y0, x1 - x0, y1 - y0)
 #
 # The user draws a rectangle with a tool of WgpuMakie, in any window. The state `rectangle` saves it, and the data in it becomes the selection of the view:
 #
-#     the user drags ──▶ WgpuMakie.selection(figure) ──▶ state `rectangle` ──▶ selected_data ──▶ view/<view id>/selection
+#     the user drags ──▶ WgpuMakie.selection(figure) ──▶ state `rectangle` ──▶ selected_data ──▶ view/<view id>/output/selection
 #                                      ▲                      │
 #                                      └── take_rectangle! ◀──┘    also for a new figure, after the items changed
 #

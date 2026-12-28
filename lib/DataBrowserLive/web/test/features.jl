@@ -34,14 +34,20 @@ value(name) =
     name == "number" ? 42 :
     name == "page" ? Page() : UInt8[0x00:0x1f;]
 
-project = define_project("Features"; sources=[files])
-register_item!(project, :run;
-    detect=file -> endswith(file.filename, ".run"),
-    read=function (file)
+# A file of the project, which a code view can show.
+write(joinpath(folder, "reading.jl"), """
+    function read_run(file)
         pulse = parse(Int, read(file.filepath, String))
         time = 0.0:0.1:1.0
         return (data=DataFrame(time=time, signal=pulse .* time), metadata=(pulse=pulse, operator=isodd(pulse) ? "Ada" : "Bo"))
-    end,
+    end
+    """)
+include(joinpath(folder, "reading.jl"))
+
+project = define_project("Features"; sources=[files])
+register_item!(project, :run;
+    detect=file -> endswith(file.filename, ".run"),
+    read=read_run,
     label=(data, metadata) -> "run $(metadata[:pulse])",
 )
 register_item!(project, :value;
@@ -61,9 +67,9 @@ wait_workspace_idle!(workspace)
 tag!(workspace, Tag("check"; color="#d62728"))
 tag!(workspace, "files/north/run 2.run", "check")
 visualize!(workspace, TreeView(; selection=Selection(["files/north/run 1.run"])); id="tree")
-visualize!(workspace, MetadataTable(; items="view/tree/selection"); id="table")
-visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
-visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
+visualize!(workspace, MetadataTable(; items="view/tree/output/selection"); id="table")
+visualize!(workspace, SmartView(); items="view/tree/output/selection", id="data")
+visualize!(workspace, MakieView(; items="view/tree/output/selection"); id="plot")
 
 # The desktop app DataBrowserLive gives each REPL its terminal. Here it runs from its source, so the
 # checks need no build of it.

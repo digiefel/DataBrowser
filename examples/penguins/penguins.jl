@@ -93,7 +93,7 @@ end
 measured = setdiff(penguins, unmeasured)
 tree = visualize!(workspace, TreeView(; selection=Selection(measured), sort="species, number"); id="tree", replace=true, label="Penguins")
 visualize!(workspace, GraficoView(bills; items=item_address.(measured)); id="bills", replace=true, label="Bills of all penguins")
-visualize!(workspace, GraficoView(bodies; items="view/tree/selection"); id="bodies", replace=true, label="Bodies of the selected penguins")
+visualize!(workspace, GraficoView(bodies; items="view/tree/output/selection"); id="bodies", replace=true, label="Bodies of the selected penguins")
 visualize!(workspace, MetadataTable(; selection=selection(tree), filter="species IS NOT NULL", sort="body_mass_g DESC",
     order=["label", "island", "sex", "year", "body_mass_g", "flipper_length_mm", "bill_length_mm", "bill_depth_mm"],
     hidden=["id", "readiness", "groups", "filename", "species", "number"]);

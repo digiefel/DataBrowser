@@ -1,0 +1,444 @@
+# # The values of the variables in a code view
+#
+# A code view shows the value that a variable got in the run that made what the user sees, so that they can look inside a computation. The value and the plot, or the
+# value and the item, are two results of one run:
+#
+# ```text
+#     view/<id of the plot>/code ──┐                a click on `peak`, or a read of view/<id of the code view>/output/variables/2/peak
+#                                  ▼                  │
+#     the code view: the functions `setup` and `draw`  ▼
+#                                       `draw` gets a recorder ──▶ `draw` runs once more ──┬──▶ the figure of the plot
+#                                                                                          └──▶ 2/trace   a DataFrame
+#                                                                                               2/peak    3.02
+# ```
+#
+# Each later run of the plot gives the figure and the values again. The functions with a *recorder*, which keeps the values, are in [`Recorders.jl`](Recorders.md).
+#
+# ## Which run gives the values
+#
+# | The code view shows | The run |
+# |:--|:--|
+# | the code of a view, such as a plot | the last run of that view |
+# | the same, with an input `items` of its own | a run for this code view, on those items |
+# | the code of a data view | a run for this code view, on the first item that did not fail |
+# | a script, a file that no other code loads | the last run of that script (see [`Scripts.jl`](Scripts.md)) |
+# | another file | the last call of `read` or `process` behind the item in `items` that ran the function, or else the last run of an open view that did |
+#
+# For example, when `process` of a project makes the item `Star 04.csv`, and the user opens the file with `process` in a code view whose input `items` follows the
+# selection, a click on a variable shows its value for `Star 04.csv`, and another one after the user selects another item. `helper` below has the values of its call
+# from `process`:
+#
+# ```text
+#     read(source, "Star 04.csv")  ──▶  process(raw) ──▶ helper(raw.y)  ──▶  the item `Star 04.csv`
+# ```
+#
+# When the user asks for the first value of a function, its last run has none yet. Then the function runs once more: a view gets a new revision of its output, and for an item
+# the workspace makes the call again and leaves its result out.
+#
+# ## Waiting for a run
+#
+# A value never starts a run that the user holds back (see [`Runs.jl`](Runs.md)). When the plot is in the mode `single`, the value reads "Waits for Run" until
+# the plot runs. A code view has a mode of its own, which covers these values alone:
+#
+# ```text
+#     plot          code view     after a click on a variable
+#     continuous    continuous    the plot runs once, and gives the value
+#     continuous    single        the value comes with the next run of the plot, or with `Run` to the code view
+#     single        any           the value comes with `Run` to the plot or to the code view, which are the same then
+# ```
+#
+# TODO: when a run calls a function several times, as `process` can call a helper, the values are those of the call that began last, and a loop leaves those of its last pass.
+# TODO: the values stay in memory after the user hides the last variable, until the code view leaves or shows other code.
+# TODO: the output of a data view runs at each read of a client, so its values come from a run of their own.
+
+const WAITS = Failure("Waits for Run")
+
+# A run of the code of the view `view` for the code view `code_view` alone.
+struct OwnRun
+    code_view::String
+    view::String
+end
+# What a run made: the output of a view, by its id, the result of a computation, or the values of a code view alone. The id of a code view stands for the run of its script.
+const RunKey = Union{String,ComputationKey,OwnRun}
+
+"""
+    recorded(f, workspace, run)
+
+Give `f()`, which is the run `run`: the code of a view, with its id, or of a computation. If a code view asked for values of this run, keep them, and tell it.
+"""
+function recorded(f, workspace::Workspace, run::RunKey)
+    views, watched = workspace.views, workspace.views.watched
+    wanted, number = @lock views.lock (run in watched.runs, run_number(views, run))
+    ## The code of an item can run during the run of a view that reads it.
+    wanted || return RECORDING[] === nothing ? f() : with(f, RECORDING => nothing)
+    return recording(f) do kept
+        @lock views.lock run in watched.runs && run_number(views, run) == number && keep_recording!(views, run, kept)
+        notify(views.event)
+        @lock workspace.items.lock notify(workspace.items.published)
+    end
+end
+# A run that `Stop` ended, or that another one replaced, has no result.
+run_number(::Views, _) = 0
+run_number(views::Views, x::String) = (runs = single_runs(views, x); runs === nothing ? 0 : runs.run_number)
+
+function keep_recording!(views::Views, run::RunKey, kept::Recording)::Nothing
+    watched = views.watched
+    watched.recordings[run] = kept
+    for (x, wanted) in watched.wanted
+        any(function_ -> run in function_.runs, values(wanted.functions)) || continue
+        run isa OwnRun || raise!(views, string(ViewAddress(x, :output)))
+        change_run!(() -> (mine = get!(ViewRuns, views.runs, x); mine.needs_run = mine.behind = false), views, x)
+    end
+    return nothing
+end
+
+# ## The functions of the code
+
+# The view whose code the code view `view` shows, or `nothing` for a file.
+function shown_view(view::CodeView)::Union{Nothing,String}
+    code = code_address(view)
+    address = code === nothing ? nothing : view_address(code)
+    return address !== nothing && address.part === :code ? String(address.view) : nothing
+end
+
+# The path of the file at the address that `view` follows, or `nothing` when there is no file.
+function shown_path(workspace::Workspace, view::CodeView)::Union{Nothing,String}
+    code = code_address(view)
+    return code === nothing ? nothing : file_path(workspace, code)
+end
+
+# The functions of the code that `view` shows which run together with the function `key`, each with its methods, by their keys: `"2"` is the second function of the code of a view, and
+# `"process"` the first function of this name in a file.
+function functions_with(workspace::Workspace, view::CodeView, key::String)::Dict{String,Vector{Method}}
+    shown = shown_view(view)
+    if shown !== nothing
+        code = methods_to_show(workspace, taken_view(workspace, shown, view.items))
+        return Dict(string(number) => [place] for (number, place) in enumerate(code) if place isa Method)
+    end
+    path = shown_path(workspace, view)
+    path === nothing && return Dict{String,Vector{Method}}()
+    return Dict(f.key => f.methods for f in file_functions(path, Base.read(path, String)) if f.key == key)
+end
+# The runs that can give the values of the function with `methods`, the best one first.
+function runs_of(workspace::Workspace, x::String, view::CodeView, methods::Vector{Method})::Vector{RunKey}
+    shown = shown_view(view)
+    if shown !== nothing
+        alone = view.items !== nothing || @lock(workspace.views.lock, workspace.views.views[shown]) isa OnItems
+        return RunKey[alone ? OwnRun(x, shown) : shown]
+    end
+    code_runs!(workspace, x).script === nothing || return RunKey[x]
+    ids = view.items === nothing ? String[] : items(workspace, view.items)
+    return RunKey[behind(workspace, ids, first(methods)); views_that_run(workspace, x, first(methods))]
+end
+methods_to_show(workspace::Workspace, view::AbstractView) = Base.invokelatest(DataBrowserAPI.code, workspace, view)
+# The view `x` as its last run took it, or with other items.
+taken_view(workspace::Workspace, x::String, ::Nothing) = something(view_to_run(workspace, x), current_view(workspace, x))
+taken_view(workspace::Workspace, x::String, items::ViewInput) = with_items(current_view(workspace, x), items)
+# `view` with the items `items` in its first input.
+function with_items(view::AbstractView, items::ViewInput)
+    fields = view_fields(view)
+    first_input = findfirst(field -> field.role === :input, fields)
+    return with_fields(view, [i == first_input ? items : field.value for (i, field) in enumerate(fields)])
+end
+
+# Whether code with the revision `code` can call `method`.
+calls_method(code::CodeRevision, method::Method)::Bool = (name = content(code_method(whole_method(method))).name; any(part -> first(part) == name, code.parts))
+
+# The computations that made the first of the items `ids` and that can call `method`, the last one first. A failed one counts too, so that the user sees the values before the error.
+function behind(workspace::Workspace, ids::Vector{String}, method::Method)::Vector{ComputationKey}
+    (isempty(ids) || !haskey(workspace, first(ids))) && return ComputationKey[]
+    wait_settled(workspace, [first(ids)])
+    return onbookkeeper(workspace) do
+        catalog, found = workspace.catalog, ComputationKey[]
+        c = catalog.versions.latest[catalog.ids[first(ids)]]
+        while c != NO_COMPUTATION
+            calls_method(code!(workspace, c).revision, method) && push!(found, c)
+            v = catalog.kind[c] in (PROCESS, GROUP, MEMBER) ? catalog.argument[c] : NO_ITEM
+            c = v == NO_ITEM ? NO_COMPUTATION : catalog.maker[v]
+        end
+        found
+    end
+end
+
+# The views whose code can call `method`.
+function views_that_run(workspace::Workspace, x::String, method::Method)::Vector{RunKey}
+    declared = @lock workspace.views.lock [id => view for (id, view) in workspace.views.views if !(view isa CodeView)]
+    found = RunKey[]
+    for (id, view) in declared
+        roots = Any[place for place in methods_to_show(workspace, current_view(workspace, id)) if place isa Method]
+        isempty(roots) || calls_method(code_revision(roots), method) && push!(found, view isa OnItems ? OwnRun(x, id) : id)
+    end
+    return found
+end
+
+"""
+    file_functions(path, text)
+
+Internal. The functions of the file at `path` with the text `text` that Julia has loaded, each with a `key`, its `methods` and its `line` in the text, in the order of the text. The key is
+the name of the function, with a number from the second one of this name on:
+
+```text
+    process(project, raw::Sweep) = ...                          process
+    process(project, item::Trace) = ...                         process:2
+    register_plot!(project, :trace; draw=function (data) ...)   draw
+```
+"""
+function file_functions(path::AbstractString, text::AbstractString)
+    methods = methods_in(path)
+    isempty(methods) && return []
+    parsed = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, text; ignore_errors=true, ignore_warnings=true)
+    found, several = [], Dict{String,Int}()
+    each_function(parsed, "function") do node, name, named
+        line = first(node_lines(parsed.source, node))
+        ## Julia gives a function without a name one that starts with `#`. Revise can evaluate such a function a second time to learn its signature, and there is no telling which
+        ## of the two the project holds. So both count as this function.
+        is_it(method) = (named ? String(method.name) == name : startswith(String(method.name), '#')) && takes_names(method, node) && last(CodeTracking.whereis(method)) == line
+        its = filter(is_it, methods)
+        isempty(its) && return
+        n = several[name] = get(several, name, 0) + 1
+        push!(found, (; key=n == 1 ? name : "$name:$n", methods=its, line, node, parsed.source))
+        setdiff!(methods, its)
+    end
+    return found
+end
+# Call `f(node, name, named)` for each function of the code of `node` that is in no other function. `name` is its own name, or else what the code around it calls it.
+function each_function(f, node, name::String)::Nothing
+    kind = kind_of(node)
+    if kind in ("function", "->", "do")
+        own = name_of_function(node)
+        f(node, something(own, name), own !== nothing)
+        return nothing
+    end
+    (JuliaSyntax.is_leaf(node) || makes_function(node) || kind == "quote") && return nothing
+    children = JuliaSyntax.children(node)
+    kind == "=" && kind_of(children[1]) == "Identifier" && (name = string(children[1].val))
+    foreach(child -> each_function(f, child, name), children)
+    return nothing
+end
+function name_of_function(node)::Union{Nothing,String}
+    signature = JuliaSyntax.children(node)[1]
+    while !JuliaSyntax.is_leaf(signature) && (kind_of(signature) == "where" || startswith(kind_of(signature), "::"))
+        signature = JuliaSyntax.children(signature)[1]
+    end
+    kind_of(signature) == "call" || return nothing
+    ## `Base.show(io, x)` is `show`.
+    called = JuliaSyntax.children(signature)[1]
+    while !JuliaSyntax.is_leaf(called)
+        called = last(JuliaSyntax.children(called))
+    end
+    return called.val === nothing ? nothing : string(called.val)
+end
+
+# The methods whose code is in the file at `path`.
+function methods_in(path::AbstractString)::Vector{Method}
+    found, name = Method[], basename(path)
+    Base.visit(Core.methodtable) do method
+        ## Most methods are of another file. A deleted method has the status 0.
+        endswith(String(method.file), name) && changeable(method.module) && samefile_as(path, String(method.file)) && method.dispatch_status != 0 && push!(found, method)
+    end
+    return found
+end
+samefile_as(path::AbstractString, other::AbstractString)::Bool = normpath(path) == normpath(other) || ispath(other) && samefile(path, other)
+
+# ## The values
+
+"""
+    function_values(workspace, x, view, key; asked=false) -> Dict{String,Any}
+
+Internal. The values of the variables of the function `key` in the code that the code view `view` with the id `x` shows, by their names. If the last run of
+the function has none, it runs once more, unless a view is in the mode `single`. With `asked`, the user sent `Run` to the code view, so its own mode holds nothing back.
+"""
+function function_values(workspace::Workspace, x::String, view::CodeView, key::String; asked::Bool=false)::Dict{String,Any}
+    key == TOP_LEVEL && shown_view(view) === nothing && return script_values(workspace, x)
+    methods = Base.invokelatest(functions_with, workspace, view, key)
+    haskey(methods, key) || error("The code has no function '$key'")
+    ## One run gives the values of all functions of a view.
+    runs = Base.invokelatest(runs_of, workspace, x, view, methods[key])
+    own = want_values!(workspace, x, view, methods, runs)[key]
+    isempty(own) && return Dict{String,Any}()
+    every = first(own).every
+    isempty(runs) && return Dict{String,Any}(name => Failure("No value: this function did not run for the selected items or an open view") for name in every)
+    waits, found = false, Recording()
+    for run in runs
+        latest = recording_of(workspace, x, run, own; asked)
+        latest === nothing && (waits = true; continue)
+        found = latest
+        at = findfirst(recorder -> called(found, recorder), own)
+        at === nothing || return values_in(found, own[at])
+    end
+    waits || return values_in(found, first(own))
+    @lock workspace.views.lock change_run!(() -> (mine = get!(ViewRuns, workspace.views.runs, x); mine.needs_run = mine.behind = true), workspace.views, x)
+    notify(workspace.views.event)
+    return Dict{String,Any}(name => WAITS for name in every)
+end
+
+# Say that the code view `x` shows values of the functions `functions`, each with its methods, which come from one of `runs`, and give the recorders of each function. If the code view showed
+# other code before, nothing wants the values of that code any more. The recorders come last, since a recorder that nothing wants yet can be taken out by another code view.
+function want_values!(workspace::Workspace, x::String, view::CodeView, functions::Dict{String,Vector{Method}}, runs::Vector{RunKey})::Dict{String,Vector{Recorder}}
+    views, watched = workspace.views, workspace.views.watched
+    @lock views.lock begin
+        haskey(views.views, x) || error("The workspace has no view '$x'")
+        code = repr(view.code)
+        found = get(watched.wanted, x, nothing)
+        before = found !== nothing && found.code == code ? found.functions : Dict{String,WantedFunction}()
+        now = merge(before, Dict{String,WantedFunction}(key => (; signatures=Any[code_method(whole_method(method)).sig for method in its], runs) for (key, its) in functions))
+        if found === nothing || now != found.functions
+            watched.wanted[x] = WantedValues(code, now)
+            forget_values!(views)
+        end
+    end
+    return Dict(key => filter!(!isnothing, Any[recorder!(method) for method in its]) for (key, its) in functions)
+end
+
+"""
+    renew_recorders!(workspace)
+
+Internal. Put recorders into the functions that Julia defined again since, as after an edit of their file. It runs right after a load of files, before
+the new code does, so the next run of a function has the values of its variables.
+"""
+function renew_recorders!(workspace::Workspace)::Nothing
+    for (x, wanted) in @lock workspace.views.lock collect(workspace.views.watched.wanted)
+        view = try
+            current_view(workspace, x)
+        catch
+            ## The view left.
+            continue
+        end
+        repr(view.code) == wanted.code || continue
+        for (key, (; runs)) in wanted.functions
+            try
+                methods = get(functions_with(workspace, view, key), key, nothing)
+                methods === nothing || want_values!(workspace, x, view, Dict(key => methods), Vector{RunKey}(runs))
+            catch error
+                @error "The code view '$x' lost the values of the function $key" exception = (error, catch_backtrace())
+            end
+        end
+    end
+    return nothing
+end
+
+# Forget the recordings that no code view wants any more, and take the recorders out of these functions. The caller holds the lock of the views.
+function forget_values!(views::Views)::Nothing
+    watched = views.watched
+    filter!(((x, _),) -> haskey(views.views, x), watched.wanted)
+    wanted = [function_ for found in values(watched.wanted) for function_ in values(found.functions)]
+    empty!(watched.runs)
+    foreach(function_ -> union!(watched.runs, function_.runs), wanted)
+    filter!(((run, _),) -> run in watched.runs, watched.recordings)
+    want_recorders!(objectid(views), Set{Any}(signature for function_ in wanted for signature in function_.signatures))
+    return nothing
+end
+
+# What the last run `run` gave for the functions with `recorders`. If it has nothing about them, it runs once more. The answer is `nothing` when the user holds this run back.
+function recording_of(workspace::Workspace, x::String, run::RunKey, recorders::Vector{Recorder}; asked::Bool)::Union{Nothing,Recording}
+    views = workspace.views
+    function latest()
+        found = @lock views.lock get(views.watched.recordings, run, nothing)
+        return found !== nothing && all(recorder -> covers(found, recorder), recorders) && is_latest(workspace, x, run, found) ? found : nothing
+    end
+    holds_back(workspace, x, run; asked) && return latest()
+    ## The run of a script has a lock of its own.
+    run == x && (latest() === nothing && run_script!(workspace, x); return something(latest(), Recording()))
+    failure = nothing
+    @lock code_runs!(workspace, x).run_lock try
+        ## Without a window, a read of the output runs the view when something changed.
+        run isa String && !draws_itself(workspace, run) && is_outdated(workspace, run) && compute(workspace, run, @lock views.lock view_for_output(views, run))
+        ## The code of the project runs on a default thread, which holds up no client.
+        latest() === nothing && fetch(Threads.@spawn :default run_again!(workspace, x, run, latest))
+    catch error
+        ## An error of the code itself is in the recording of the run. This one is for a run that ended before its code began.
+        failure = sprint(showerror, error)
+    end
+    return something(latest(), Recording(failure))
+end
+
+# Whether the user holds back the run `run`, so that the code view `x` can't start it: the view that runs is in the mode `single`, or this code view is.
+holds_back(workspace::Workspace, x::String, run::RunKey; asked::Bool)::Bool = @lock workspace.views.lock begin
+    views = workspace.views
+    !asked && is_single(views, x) || run isa String && single_runs(views, run) !== nothing
+end
+
+is_latest(::Workspace, _, _, ::Recording) = true
+# A run for a code view alone follows the output of the view, and the items and the code of the code view.
+is_latest(workspace::Workspace, x::String, run::OwnRun, found::Recording) = found.stamp == own_stamp(workspace, x, run)
+function own_stamp(workspace::Workspace, x::String, run::OwnRun)
+    views = workspace.views
+    view, revisions = @lock views.lock (views.views[x], map(address -> get(views.revisions, address, 0), ("view/$(run.view)/output", "view/$x/input/items")))
+    return revisions, code_revision(Any[place for place in methods_to_show(workspace, taken_view(workspace, run.view, view.items)) if place isa Method]).hash
+end
+
+# Run the output of a view again. A window draws its plot again at the new revision, and else this computes the output.
+function run_again!(workspace::Workspace, _, run::String, latest)
+    @lock workspace.views.lock raise_output!(workspace, run)
+    notify(workspace.views.event)
+    waited(() -> latest() !== nothing || !draws_itself(workspace, run), workspace)
+    latest() === nothing && compute(workspace, run, @lock workspace.views.lock view_for_output(workspace.views, run))
+end
+# The call of an item runs again, and its result is left out: the workspace has it already.
+function run_again!(workspace::Workspace, _, run::ComputationKey, _)
+    job = onbookkeeper(() -> Job(workspace, run, workspace.catalog.kind[run], nothing), workspace)
+    arguments = fetch_arguments(workspace, job.arguments)
+    recorded(() -> call_job(job, arguments), workspace, run)
+end
+function run_again!(workspace::Workspace, x::String, run::OwnRun, _)
+    stamp = own_stamp(workspace, x, run)
+    view = @lock workspace.views.lock workspace.views.views[x]
+    try
+        recorded(() -> run_once(workspace, taken_view(workspace, run.view, view.items)), workspace, run)
+    finally
+        @lock workspace.views.lock haskey(workspace.views.watched.recordings, run) && (workspace.views.watched.recordings[run].stamp = stamp)
+    end
+end
+# A data view shows each of its items with a call of its own. The code runs on the first item that did not fail, once its data is computed.
+run_once(workspace::Workspace, view::AbstractView) = Base.invokelatest(output, workspace, view)
+function run_once(workspace::Workspace, x::OnItems)
+    followed_value(workspace, x.items) === nothing || return Base.invokelatest(output, workspace[x.items], x.view)
+    ids = items(workspace, x.items)
+    for id in ids[within(x.range, length(ids))]
+        processed(workspace, [id]) || return nothing
+        readiness(workspace, id) == FAILED || return Base.invokelatest(output, data(only(workspace[[id]])), x.view)
+    end
+    return nothing
+end
+
+# Whether the view `x` has a host part that calls `output` itself at each new revision, as a plot has while a window of it is open. A code view then waits for it instead of running the code once more.
+draws_itself(workspace::Workspace, x::String)::Bool = @lock workspace.views.lock haskey(workspace.views.hosts, x)
+# Whether a read of the output of the view `x` would run its code because something changed since it ran.
+is_outdated(workspace::Workspace, x::String)::Bool = @lock workspace.views.lock first(get(workspace.views.made, x, (-1, nothing))) != output_revision(workspace.views, x)
+
+# ## Run in a code view
+
+# The view whose code the code view `x` shows, if it is in the mode `single`: `Run` and `Stop` of the code view are those of this view.
+function stopped_view(views::Views, x::String)::Union{Nothing,String}
+    shown = shown_view(views.views[x])
+    return shown !== nothing && single_runs(views, shown) !== nothing ? shown : nothing
+end
+
+# Run each function whose values the code view `x` shows once more.
+function run_values!(workspace::Workspace, x::String)::Nothing
+    views, watched = workspace.views, workspace.views.watched
+    mine = code_runs!(workspace, x)
+    stopped, functions, number = @lock views.lock begin
+        change_run!(() -> mine.computing += 1, views, x)
+        stopped_view(views, x), haskey(watched.wanted, x) ? collect(watched.wanted[x].functions) : [], mine.run_number
+    end
+    notify(views.event)
+    try
+        if stopped !== nothing
+            wait(start_run!(workspace, stopped))
+        else
+            for run in unique!(RunKey[run for (_, function_) in functions for run in function_.runs])
+                @lock views.lock delete!(watched.recordings, run)
+            end
+            view = current_view(workspace, x)
+            foreach(((key, _),) -> function_values(workspace, x, view, key; asked=true), functions)
+        end
+    finally
+        @lock views.lock begin
+            haskey(views.views, x) && mine.run_number == number && change_run!(() -> mine.computing -= 1, views, x)
+            raise!(views, string(ViewAddress(x, :output)))
+        end
+        notify(views.event)
+    end
+    return nothing
+end

@@ -243,7 +243,7 @@ gives `item/<id>` a new revision, so a client that subscribes to it reads again:
 ```text
     {"op":"read","id":8,"address":"item/<item id>/subitems"}   ─▶
                                 ◀─ 8: {"kind":"subitems","revision":14,"working":false,
-                                    "subitems":[{"id":"view/<view id>/selection/<item id>","indices":[[[2,5,1]],[[0,2,1]]]}]}
+                                    "subitems":[{"id":"view/<view id>/output/selection/<item id>","indices":[[[2,5,1]],[[0,2,1]]]}]}
 ```
 
 Here the subitem holds the rows 3 to 5 and both columns, after a write of
@@ -273,7 +273,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | an input, at `view/<view id>/input/<field>` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the output of a view, at `view/<view id>/output` | `output` | `output`, what the view shows, whose tables `tables` lists as for any reply. See [The output of a view](#The-output-of-a-view) |
 | the code of a view, at `view/<view id>/code` | `table` | one row for each piece of the code of the project that makes what the view shows: `file`, the path of its file, from the folder of `databrowser.toml` when it is in there, or an empty text; `line`, the line where it starts; and `text`. A view that comes with DataBrowser has no rows |
-| when the code of a view runs, at `view/<view id>/run` | `run` | `mode`, which is `continuous` when the code runs at each change, or `single` when it runs only at the message `Run`; and `state`: `current`, `behind` when something changed since the last run, or `running`. The messages `Start` and `Stop` change the mode |
+| when the code of a view runs, at `view/<view id>/run` | `run` | `mode`, which is `continuous` when the code runs at each change, or `single` when it runs only at the message `Run`; and `state`: `current`, `behind` when something changed since the last run, or `running`. The messages `Start` and `Stop` change the mode. The mode of a code view says when a value of a variable may start a run, and `behind` means that a value waits for one. |
 | an item, at `item/<item id>` | `structure` | `data` and `metadata` of the latest version of the item |
 | the data of an item, at `item/<item id>/data`, or a piece of it | the kind of the data | a part of the data; for an item that failed, the kind `failure`, with `message`, the text of the error |
 | the subitems of an item, at `item/<item id>/subitems` | `subitems` | one entry for each subitem |
@@ -290,10 +290,10 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
     label     tree
     kind      tree
     inputs    {}
-    outputs   {"selection":"view/tree/selection"}
+    outputs   {"selection":"view/tree/output/selection"}
     state     {"expanded":"view/tree/state/expanded","failed":"view/tree/state/failed","range":"view/tree/state/range","columns":"view/tree/state/columns","group":"view/tree/state/group","groupby":"view/tree/state/groupby","sort":"view/tree/state/sort","filter":"view/tree/state/filter","search":"view/tree/state/search","collapsed":"view/tree/state/collapsed"}
     follows   {}
-    selects   {"selection":{"id":"view/tree/selection","of":"items"}}
+    selects   {"selection":{"id":"view/tree/output/selection","of":"items"}}
 ```
 
 ### The output of a view
@@ -312,7 +312,7 @@ the part on screen, for this read alone. Each other state, such as the sort, has
 | --- | --- |
 | `tree` | `total`, the number of items that the tree shows, and the table `items`, one row for each item in `range`, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`. With `group`, the id of a group, the items are its members |
 | `metadata` | `total`, the number of items; `names`, the names of all the columns; and the table `cells`, one row for each item in `range`, with the columns asked for in `columns` |
-| `code` | `pieces`, a list of pieces of code, each with its `file`, `line`, `text` and `variables`, as at the address `view/<view id>/code`, and with `colors`, which characters are a keyword, a string and so on |
+| `code` | `pieces`, a list of pieces of code, each with its `file`, `line`, `text` and `variables`, as at the address `view/<view id>/code`, and with `colors`, which characters are a keyword, a string and so on. For a script, a Julia file that no other code loads, `script` has the `message` and the `line` of the `error` that ended its last run |
 
 The read fails when the view has no state of a name in the request. The address gets a new revision when the items of
 an input of the view change, or any item for a view without inputs, and when a state of the view is written.
@@ -433,7 +433,7 @@ The docstring of the package `TerminalServer` describes the server and its files
 
 The Julia host uses `terminal.attach` for `terminal/main`, the REPL of the terminal where Julia
 started, once `open_browser` runs in such a REPL. That terminal and the windows
-show the same text and both take keys. The size of the terminal is the one of the side that a person
+show the same text and both take keys. The size of the terminal is the one of the side that the user
 uses: a client writes `terminal/main/size` only while its window has the keyboard focus, and the
 terminal where Julia started takes the size back when it gets the focus. That terminal also answers
 the questions of the process, such as the place of the cursor. `terminal.start` and `terminal.stop`
@@ -477,12 +477,12 @@ A client adds a view to the workspace, as `visualize!` does in Julia, and remove
 | `view.add` | `views` | adds the view `view`, in the form that a read of `view/<view id>` gives, with its label and values, under the id `id`, with `replace` as above | `{"id": ID}` |
 | `view.remove` | `view/<view id>` | removes the view `id`, with its values | the view as a read of `view/<view id>` gave it |
 | `viewtype.describe` | `viewtypes` | adds the view type `type`, which has no Julia code, as `describe_view!` does: `state` gives the starting value of each state by its name, `kind` the kind of its views, which is `type` when not given, and `file` the path of the file of the project that draws them, whose code a code view can show. `viewtypes` lists it from then on, and `view.add` adds views of it | `{"type": TYPE}` |
-| `part.change` | `file/<path>` | changes the part of the code that a view in a code view stands for. `first` and `last` are its first and last character in the file, counted from 1, and `version` the version of the file in which the client counted them, as the piece in the output of the code view gives it. `state` has the new values of the states of the view, or `new` the new code of the part. With `trial` true, the views run with the new code and the file stays as it is. If Julia has not loaded the file, a trial changes the file too. The request fails if the file has another version now | `{"text": TEXT, "sample": SAMPLE, "version": VERSION}`: the new code of the part, what stands after it, such as a color, and the version of the file after the change |
+| `part.change` | `file/<path>` | changes the part of the code that a view in a code view stands for. `first` and `last` are its first and last character in the file, counted from 1, and `version` the version of the file in which the client counted them, as the piece in the output of the code view gives it. `state` has the new values of the states of the view, or `new` the new code of the part. With `trial` true, the views run with the new code and the file stays as it is. The request fails if the file has another version now | `{"text": TEXT, "sample": SAMPLE, "version": VERSION}`: the new code of the part, what stands after it, such as a color, and the version of the file after the change |
 
 ```text
     {"op":"request","id":5,"address":"views",
      "name":"view.add","arguments":{"type":"DataBrowserPlots.MakieView","id":"makie1",
-                                   "selection":"view/<view id>/selection"}}  ─▶
+                                   "selection":"view/<view id>/output/selection"}}  ─▶
                                                       ◀─ 5: {"result":{"id":"makie1"}}
 ```
 
@@ -670,7 +670,7 @@ when the rows change. The renderer also follows it, with `view.follow(['selectio
 view can write it too.
 
 The renderer follows each state in the same way. For
-example, when a person moves a column, the renderer writes the new order with
+example, when the user moves a column, the renderer writes the new order with
 `view.write({ order })`: the workspace keeps it, and every window of the view shows
 it. The host sorts the items, so after a click on the name of a column, the renderer writes the state
 `sort`, which gives the output a new revision, and reads the items on screen again.
@@ -730,7 +730,7 @@ choice is a write to the piece of the state `views` for the type of the value, s
 The state `expanded` of a `StructureView` holds the keys of the open fields. In a `SmartView`, it is
 part of the data view that the state `views` keeps for the type of the value.
 
-`rows.ts` selects rows. A person selects the rows of a table with the mouse, and the view writes
+`rows.ts` selects rows. The user selects the rows of a table with the mouse, and the view writes
 them to its output `selection` once, at the release of the mouse: `{"<item id>":[[3,4,5],":"]}` for rows
 3 to 5 with every column, counted from 1, `{"<item id>":[":",":"]}` for every row, and `{}` for none. A
 view without this output selects no rows, and neither does a table that is a cast of the data or a

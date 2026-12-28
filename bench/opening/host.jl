@@ -9,7 +9,7 @@ using Revise
 using DataBrowser
 using DataBrowser: JSON, visualize!, selection, TreeView, MetadataTable, SmartView, MakieView
 import Profile, Libdl
-const Workspace = DataBrowser.DataBrowserCore.Workspace
+using DataBrowser: DataBrowserCore
 const CLOCK = Libdl.dlopen(LIBRARY)
 # The share of the allocations to record, such as 0.0002, in place of the samples of the threads.
 const ALLOCS = parse(Float64, get(ENV, "PROBE_ALLOCS", "0"))
@@ -40,8 +40,8 @@ say("opened")
 # The views that `open_browser` adds to a workspace without views; a project that keeps others gets the missing ones.
 const VIEWS = read(workspace, "views").table.id
 "tree" in VIEWS || visualize!(workspace, TreeView(); id="tree")
-"metadata" in VIEWS || visualize!(workspace, MetadataTable(; selection=selection(Workspace.ViewHandle(workspace, "tree"))); id="metadata")
-"data" in VIEWS || visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
+"metadata" in VIEWS || visualize!(workspace, MetadataTable(; selection=selection(DataBrowserCore.ViewHandle(workspace, "tree"))); id="metadata")
+"data" in VIEWS || visualize!(workspace, SmartView(); items="view/tree/output/selection", id="data")
 const server = DataBrowser.serve(workspace)
 say("served", JSON.json((; address=DataBrowser.address(server), threads=(Threads.nthreads(:default), Threads.nthreads(:interactive)), gcthreads=Threads.ngcthreads())))
 

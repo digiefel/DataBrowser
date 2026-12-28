@@ -46,7 +46,7 @@ function draw_between!(core::At{Core}, first::Int, second::Int, moment::Float32,
     return draw_figure!(core, core.between.figure, width, height, px)
 end
 # Give the figure between the two states its values at the moment.
-function find_moment!(core::At{Core}, first::Int, second::Int, moment::Float32)
+@noinline function find_moment!(core::At{Core}, first::Int, second::Int, moment::Float32)
     between = core.between
     versions = (state_of(core, first).version, state_of(core, second).version)
     if (between.first, between.second) != (first, second) || between.versions != versions
@@ -353,8 +353,7 @@ function add_plot!(core::At{Core}, between::At{Between}, i::Int, k::Int, change:
     plot.scene = (k == 0 ? a : b).scenes[from.scene].place_between
     ## At the same height, what disappears lies below what appears.
     plot.order = 2from.order - (k == 0)
-    plot.overdraw = from.overdraw
-    plot.see_through = from.see_through
+    plot.overdraw, plot.transparency = from.overdraw, from.transparency
     plot.opaque = i != 0 && k != 0 && from.opaque && a.plots[i].opaque
     plot.plane = from.plane
     ## For a new transition that begins at a moment of this one.
@@ -544,7 +543,7 @@ const STEP_ATTRIBUTES = 6
 const STEP_WORDS = 2 * 16 + 2 + 4 * STEP_ATTRIBUTES
 
 # The fields come in this order: `attributes`, `first`, `second`, `writes`, `parameters` and `text`.
-function read_step!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, r::At{Reader})
+@noinline function read_step!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, r::At{Reader})
     step = plot.step
     empty!(step.attributes)
     map!(r)

@@ -211,8 +211,8 @@ Base.@constprop :aggressive cell(workspace::Workspace, x::AbstractString, name::
 
 The ids of the items of the workspace, in no particular order: the ids for which `haskey` is true.
 Groups are items too, such as the group of everything that a source gives. So is
-what the user selects in a view: the list has its id, `"view/<view id>/selection"`, and
-`workspace["view/<view id>/selection"]` gives that [`Selection`](@ref). To
+what the user selects in a view: the list has its id, `"view/<view id>/output/selection"`, and
+`workspace["view/<view id>/output/selection"]` gives that [`Selection`](@ref). To
 read the labels, tags and metadata of many items, use [`query`](@ref).
 """
 function items(workspace::Workspace)::Vector{String}

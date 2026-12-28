@@ -89,11 +89,19 @@ function file_path(workspace::Workspace, address::AbstractString)::Union{Nothing
     return path
 end
 
+# How long to wait for the text of a file that an editor writes in several steps, in seconds.
+const FILE_SETTLES = 0.1
+
 # The text of the file at `address`, or the part of it that `range` gives, as a read returns it.
 function read_file(workspace::Workspace, address::AbstractString, at::Int; range=nothing, _...)
     path = file_path(workspace, address)
     path === nothing && error("'$address' names no file of the project")
     text = isfile(path) ? Base.read(path, String) : ""
+    ## Many text editors empty a file before they write its new text. A client that saw the empty file would close the widgets in the code.
+    if isempty(text) && isfile(path)
+        sleep(FILE_SETTLES)
+        isfile(path) && (text = Base.read(path, String))
+    end
     return (; part(text, Val(:text); range)..., version=text_version(text), revision=at, working=false)
 end
 # Another text has another version. Text and not a number, since a client in JavaScript would round a number of this size.
@@ -109,6 +117,7 @@ function write_file(workspace::Workspace, address::AbstractString, value::Abstra
     temporary = tempname(dirname(path))
     Base.write(temporary, value)
     mv(temporary, path; force=true)
+    end_trials!(workspace, address)
     return nothing
 end
 
@@ -121,7 +130,8 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
     folder === nothing && return nothing
     views = workspace.views
     monitor = @lock views.lock begin
-        (haskey(views.monitors, folder) || !isdir(folder)) && return nothing
+        ## `unfollow_files` takes this lock after the workspace closed, so it finds each monitor made before.
+        ((@atomic views.closed) || haskey(views.monitors, folder) || !isdir(folder)) && return nothing
         views.monitors[folder] = FileWatching.FolderMonitor(folder)
     end
     errormonitor(Threads.@spawn try
@@ -142,6 +152,7 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
             end
             notify(views.event)
             is_code && check_outputs!(workspace)
+            module_saved!(workspace, joinpath(folder, name))
         end
     catch error
         ## `close` ends the wait with an `EOFError`.
@@ -150,5 +161,5 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
     return nothing
 end
 
-# Stop following the files, as the workspace closes.
-unfollow_files(views::Views) = foreach(close, @lock(views.lock, collect(values(views.monitors))))
+# Stop following the files, as the workspace closes or stops for a rebuild.
+unfollow_files(views::Views)::Nothing = @lock views.lock (foreach(close, values(views.monitors)); empty!(views.monitors); nothing)

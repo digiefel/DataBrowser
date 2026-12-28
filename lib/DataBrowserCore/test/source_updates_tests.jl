@@ -6,7 +6,7 @@ import DataBrowserAPI
 include("scanned_folder.jl")
 
 # The ids of the items of `ws`, besides the group of its whole source.
-items_of(ws) = setdiff(sort!(DataBrowserCore.Workspace.items(ws)), [API.id(opened.source) for opened in ws.sources])
+items_of(ws) = setdiff(sort!(DataBrowserCore.items(ws)), [API.id(opened.source) for opened in ws.sources])
 
 struct FileProject <: API.AbstractProject
     source::ScannedFolder
@@ -82,7 +82,7 @@ function failed_status(project)
     try
         while true
             take!(revisions)
-            status = DataBrowserCore.Workspace.JSON.parse(read(ws, "status").text)
+            status = DataBrowserCore.JSON.parse(read(ws, "status").text)
             status.level == "error" && return status
         end
     finally
@@ -188,7 +188,7 @@ end
             # The tree shows each file in place of the item in conflict.
             @test Set(first.(workspace_status(ws).errors)) == Set(["files/a.dat", "files/b.dat"])
             # A client reads the count of the errors in the status.
-            status = DataBrowserCore.Workspace.JSON.parse(read(ws, "status").text)
+            status = DataBrowserCore.JSON.parse(read(ws, "status").text)
             @test (status["label"], status["errors"]) == ("Errors", 2)
             @test items_of(ws) == ["files/a.dat", "files/b.dat"]
             rm(b)
@@ -221,7 +221,7 @@ end
             changed()
             @test items_of(ws) == ["a", "b"]
             @test isempty(workspace_status(ws).errors)
-            @test DataBrowserCore.Workspace.metadata(ws, "a")[:temperature] === 4
+            @test DataBrowserCore.metadata(ws, "a")[:temperature] === 4
             @test query(ws, "SELECT id FROM items WHERE temperature = 4").id == ["a"]
             # When the values of the type of the column go, the column takes the other type.
             write(c, "c 4.5")

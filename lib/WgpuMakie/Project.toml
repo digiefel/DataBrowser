@@ -1,6 +1,6 @@
 name = "WgpuMakie"
 uuid = "7c8e2f1a-4b6d-4e9a-8c3f-1d5e7a9b2c4d"
-version = "0.9.0"
+version = "0.10.0"
 authors = ["Davide Lombardo <dlombardo32@gmail.com>"]
 
 [deps]
@@ -25,6 +25,7 @@ PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
 Scratch = "6c6a2e73-6563-6170-7368-637461726353"
 ShaderAbstractions = "65257c39-d410-5151-9873-9b3e5be5013e"
+p7zip_jll = "3f19e933-33d8-53b3-aaab-bd5110c3b7a0"
 wgpu_native_jll = "161b41f7-ee2f-590d-9572-510c935f4ac1"
 
 [weakdeps]
@@ -49,6 +50,7 @@ PrecompileTools = "1"
 Scratch = "1"
 WebGPU = "~0.1.1"
 julia = "1.12"
+p7zip_jll = "17"
 wgpu_native_jll = "~29.0.101"
 
 [extras]

@@ -5,6 +5,7 @@ The widgets for a number, such as `width = 9` or `1.5e-9`: a slider, and a field
 """
 module Numbers
 
+import DataBrowserAPI
 import DataBrowserCore
 import ..DataBrowserWidgets: widget
 using DataBrowserAPI: AbstractView
@@ -15,6 +16,7 @@ struct NumberView <: AbstractView
     name::String
 end
 DataBrowserCore.as_code(view::NumberView) = view.text
+DataBrowserAPI.output(_, view::NumberView) = Meta.parse(view.text)
 ## A number such as `0x1f` is mostly a code, and seldom a quantity, so it has no widget.
 widget(::Union{AbstractFloat,Signed,Rational}) = NumberView
 

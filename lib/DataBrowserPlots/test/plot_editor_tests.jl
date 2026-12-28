@@ -61,7 +61,7 @@ end
     file() = @lock workspace.views.lock workspace.views.values["view/plot/state/file"]
     code() = read(joinpath(project.folder, file()), String)
     try
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        DataBrowserCore.wait_workspace_idle!(workspace)
         workspace["shown"] = Selection(["a", "b"])
         visualize!(workspace, GraficoView(; items="item/shown"); id="plot")
         window = open_window(workspace)
@@ -110,6 +110,21 @@ end
         drawn = window.figure
         DataBrowserPlots.write_plot_file(workspace, file(), @plot mapping(:data.x, :data.y) begin visual(Lines) end)
         @test timedwait(() -> window.figure != drawn && state(window) == "drawn", 60) === :ok
+        ## The plot shows a value that the user tries, and the file gets it once the user saves it.
+        drawn, before = window.figure, code()
+        place = findfirst("data.y", before)
+        change = (; read(workspace, "file/$(file())").version, first=length(before, 1, first(place)), last=length(before, 1, last(place)), new="data.x")
+        tried() = repr(DataBrowserPlots.read_plot_file(workspace, file()))
+        DataBrowserCore.write!(workspace, "file/$(file())", (; change..., trial=true))
+        @test timedwait(() -> window.figure != drawn && state(window) == "drawn", 60) === :ok
+        @test code() == before && !occursin("data.y", tried())
+        ## Trying the value of the file again brings its plot back.
+        drawn = window.figure
+        DataBrowserCore.write!(workspace, "file/$(file())", (; change..., new="data.y", trial=true))
+        @test timedwait(() -> window.figure != drawn && state(window) == "drawn", 60) === :ok
+        @test code() == before && occursin("data.y", tried())
+        DataBrowserCore.write!(workspace, "file/$(file())", change)
+        @test code() != before && !occursin("data.y", tried())
         ## Code that fails shows its error in the status.
         write(joinpath(project.folder, file()), "@plot mapping(:data.x) begin")
         @test timedwait(() -> state(window) == "failed", 60) === :ok
@@ -124,7 +139,7 @@ end
     workspace = open_workspace(project)
     try
         @test file() == "plots/plot.jl"
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        DataBrowserCore.wait_workspace_idle!(workspace)
         workspace["shown"] = Selection(["a"])
         window = open_window(workspace)
         @test timedwait(() -> state(window) == "drawn", 60) === :ok
@@ -146,7 +161,7 @@ end
     waits(f) = timedwait(f, 60; pollint=0.01) === :ok
     add_layer(window, type) = editor_command(window, Dict("cmd" => "add_layer", "plottype_expr" => type))
     try
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        DataBrowserCore.wait_workspace_idle!(workspace)
         workspace["shown"] = Selection(["a"])
         plot = @plot mapping(:data.x, :data.y) begin visual(Lines) end
         view = visualize!(workspace, GraficoView(plot; items="item/shown"); id="plot")
@@ -205,7 +220,7 @@ end
     workspace = open_workspace(EditorTestProject(EditorTestSource(sweeps), folder, false))
     plot() = @lock workspace.views.lock get(workspace.views.values, "view/plot/state/plot", nothing)
     try
-        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        DataBrowserCore.wait_workspace_idle!(workspace)
         visualize!(workspace, GraficoView(; items=["item/a"]); id="plot")
         window = open_window(workspace)
         @test timedwait(() -> state(window) == "drawn", 60) === :ok
@@ -251,7 +266,7 @@ end
         plot = @plot mapping([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) begin visual(Lines) end
         visualize!(workspace, GraficoView(; plot); id="plot")
         open_window(workspace; each=scroll_at_once)
-        @test timedwait(() -> !isempty(DataBrowserCore.Workspace.current_view(workspace, "plot").limits), 60) === :ok
+        @test timedwait(() -> !isempty(DataBrowserCore.current_view(workspace, "plot").limits), 60) === :ok
     finally
         close_workspace!(workspace)
     end
@@ -310,7 +325,7 @@ end
         editor_command(window, Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "color", "value_expr" => "[1.0, 2.0, 3.0]"))
         @test editor_command(window, Dict("cmd" => "read_state"))["error"] === nothing
         @test any(block -> block isa Colorbar, blocks(window))
-        limits() = DataBrowserCore.Workspace.current_view(workspace, "plot").limits
+        limits() = DataBrowserCore.current_view(workspace, "plot").limits
         @test isempty(limits())
         axis = only(block for block in blocks(window) if block isa Axis)
         @lock WgpuMakie.FIGURE_LOCK axis.targetlimits[] = Rect2d(1, 2, 1, 3)

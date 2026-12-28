@@ -1,7 +1,7 @@
 using DataBrowserAPI
 using DataBrowserCache: MemoryCache, DuckDBStore
 import DataBrowserAPI as API
-import DataBrowserCore.Workspace as Workspace
+import DataBrowserCore
 using Statistics: cov, median, var
 using TOML
 import Dates
@@ -173,8 +173,8 @@ end
 
 """Wait for engine completion and reject timeouts/errors. Close separately waits for disk writes."""
 function settle!(ws)
-    Workspace.wait_workspace_idle!(ws; timeout=BENCH_TIMEOUT)
-    status = Workspace.workspace_status(ws)
+    DataBrowserCore.wait_workspace_idle!(ws; timeout=BENCH_TIMEOUT)
+    status = DataBrowserCore.workspace_status(ws)
     status.busy && error("Benchmark workspace timed out")
     status.level === :error && error("Benchmark workspace failed: $status")
     isempty(status.errors) || error("Benchmark failures: $(status.errors)")
@@ -183,7 +183,7 @@ end
 
 """Materialize exact public IDs; check data outside the timed call."""
 function materialize(ws, ids)
-    return Workspace.materialize_items(ws, ids)
+    return DataBrowserCore.materialize_items(ws, ids)
 end
 function validate_items(items, ids, rows)
     API.id.(items) == ids || error("Materialization lost or reordered items")
@@ -236,29 +236,29 @@ function measure_scaling(sources, store::Symbol)
                 allocated = Base.gc_bytes()
                 scan = span("scaling $store", "open $(length(ids))") do
                     @elapsed begin
-                        ws = Workspace.open_workspace(project)
+                        ws = DataBrowserCore.open_workspace(project)
                         settle!(ws)
                     end
                 end
                 push!(scan_s, scan)
                 push!(scan_bytes, Base.gc_bytes() - allocated)
-                sort(setdiff(Workspace.items(ws), [id(source)])) == ids || error("Incorrect indexed items")
-                push!(close_s, span(() -> @elapsed(Workspace.close_workspace!(ws)), "scaling $store", "close $(length(ids))"))
+                sort(setdiff(DataBrowserCore.items(ws), [id(source)])) == ids || error("Incorrect indexed items")
+                push!(close_s, span(() -> @elapsed(DataBrowserCore.close_workspace!(ws)), "scaling $store", "close $(length(ids))"))
                 callback_counts(project) == (length(ids), length(ids)) || error("Unexpected scan callbacks")
                 project = BenchProject(; source, values=file, eager=true)
                 allocated = Base.gc_bytes()
                 reopen = span("scaling $store", "reopen $(length(ids))") do
                     @elapsed begin
-                        ws = Workspace.open_workspace(project)
+                        ws = DataBrowserCore.open_workspace(project)
                         settle!(ws)
                     end
                 end
                 push!(reopen_s, reopen)
                 push!(reopen_bytes, Base.gc_bytes() - allocated)
-                sort(setdiff(Workspace.items(ws), [id(source)])) == ids || error("Reopen lost items")
+                sort(setdiff(DataBrowserCore.items(ws), [id(source)])) == ids || error("Reopen lost items")
                 callback_counts(project) == (0, 0) || error("Reopen reran user callbacks")
             finally
-                ws === nothing || Workspace.close_workspace!(ws)
+                ws === nothing || DataBrowserCore.close_workspace!(ws)
             end
         end
     end
@@ -292,14 +292,14 @@ function measure_work(source, ns)
         try
             scan = span(row, "scan $calls") do
                 @elapsed begin
-                    ws = Workspace.open_workspace(project)
+                    ws = DataBrowserCore.open_workspace(project)
                     settle!(ws)
                 end
             end
             callback_counts(project) == (length(source.items), length(source.items)) || error("Unexpected work callbacks")
             return (; loop, scan)
         finally
-            ws === nothing || Workspace.close_workspace!(ws)
+            ws === nothing || DataBrowserCore.close_workspace!(ws)
         end
     end
 end
@@ -364,12 +364,12 @@ function measure_memory()
             sleep(0.05)
         end
         try
-            ws = Workspace.open_workspace(BenchProject(; source, values=joinpath(dirname(Base.active_project()), "values.duckdb"), eager=true))
+            ws = DataBrowserCore.open_workspace(BenchProject(; source, values=joinpath(dirname(Base.active_project()), "values.duckdb"), eager=true))
             settle!(ws)
         finally
             idle[] = true
             wait(sampler)
-            ws === nothing || Workspace.close_workspace!(ws)
+            ws === nothing || DataBrowserCore.close_workspace!(ws)
         end
         return Dict{String,Any}("process0_memory_bytes_per_item" => (peak - before) / MEMORY_ITEMS)
     end
@@ -412,16 +412,16 @@ function measure_cache(source)
         bulk = nothing
         try
             # Persist the selected items before the write probe, so concurrent reads are cache hits.
-            ws = Workspace.open_workspace(project)
+            ws = DataBrowserCore.open_workspace(project)
             settle!(ws)
             timed_materialize(ws, selected, PAYLOAD_ROWS)
             settle!(ws)
-            Workspace.close_workspace!(ws)
-            ws = Workspace.open_workspace(project)
+            DataBrowserCore.close_workspace!(ws)
+            ws = DataBrowserCore.open_workspace(project)
             settle!(ws)
             started = time_ns()
             bulk = Threads.@spawn begin
-                result = Workspace.materialize_items(ws, remaining)
+                result = DataBrowserCore.materialize_items(ws, remaining)
                 settle!(ws)
                 result
             end
@@ -430,7 +430,7 @@ function measure_cache(source)
             written_items = fetch(bulk)
             bulk = nothing
             project.processes[] == length(ids) || error("Expected $(length(ids)) process calls, got $(project.processes[])")
-            Workspace.close_workspace!(ws)
+            DataBrowserCore.close_workspace!(ws)
             ws = nothing
             write_s = (time_ns() - started) / 1e9
             validate_items(written_items, remaining, PAYLOAD_ROWS)
@@ -438,10 +438,10 @@ function measure_cache(source)
 
             saved_counts = callback_counts(project)
             reopen_s = @elapsed begin
-                ws = Workspace.open_workspace(project)
+                ws = DataBrowserCore.open_workspace(project)
                 settle!(ws)
             end
-            sort(setdiff(Workspace.items(ws), [id(source)])) == sort(ids) || error("Restore lost items")
+            sort(setdiff(DataBrowserCore.items(ws), [id(source)])) == sort(ids) || error("Restore lost items")
             read_s = timed_materialize(ws, ids, PAYLOAD_ROWS)
             cached_samples = [timed_materialize(ws, selected, PAYLOAD_ROWS) for _ in 1:SELECTION_REPEATS]
             settle!(ws)
@@ -453,7 +453,7 @@ function measure_cache(source)
                 read_mib_s=length(ids) * bytes_per_item / 1024^2 / read_s,
                 cached_materialize_ms=median(cached_samples) * 1e3)
         finally
-            ws === nothing || Workspace.close_workspace!(ws)
+            ws === nothing || DataBrowserCore.close_workspace!(ws)
             bulk === nothing || wait(bulk; throw=false)
         end
     end
@@ -467,17 +467,17 @@ tags and the metadata keys; the failed items and the inbox; and the values that 
 the data of the selected items and the metadata of the fixed ones.
 """
 function client!(ws, selected, fixed)
-    foreach(address -> Workspace.read(ws, address), ("client/DataBrowserLive/layout", "views", "status"))
-    Workspace.read(ws, "view/tree/output"; range=1:TREE_ROWS)
+    foreach(address -> DataBrowserCore.read(ws, address), ("client/DataBrowserLive/layout", "views", "status"))
+    DataBrowserCore.read(ws, "view/tree/output"; range=1:TREE_ROWS)
     for state in ("range", "expanded", "failed", "collapsed", "sort", "groupby", "filter", "search")
-        Workspace.read(ws, "view/tree/state/$state")
+        DataBrowserCore.read(ws, "view/tree/state/$state")
     end
-    Workspace.read(ws, "view/tree/selection")
-    foreach(address -> Workspace.read(ws, address), ("grouptypes", "tags", "metadata"))
-    Workspace.read(ws, "failed"; range=1:0)
-    Workspace.read(ws, "inbox"; range=1:TREE_ROWS)
+    DataBrowserCore.read(ws, "view/tree/output/selection")
+    foreach(address -> DataBrowserCore.read(ws, address), ("grouptypes", "tags", "metadata"))
+    DataBrowserCore.read(ws, "failed"; range=1:0)
+    DataBrowserCore.read(ws, "inbox"; range=1:TREE_ROWS)
     ## The two plots of the selected items, and the plot of the metadata of the fixed items.
-    foreach(API.data, Workspace.materialize_items(ws, selected))
+    foreach(API.data, DataBrowserCore.materialize_items(ws, selected))
     ws[fixed]
     return nothing
 end
@@ -489,16 +489,16 @@ end
 # value that a function got alive until the function returns, even after its variable changes.
 @noinline function first_opening(source, file, selected)
     started = time()
-    ws = Workspace.open_workspace(BenchProject(; source, values=file, eager=true))
+    ws = DataBrowserCore.open_workspace(BenchProject(; source, values=file, eager=true))
     local listed
     try
         settle!(ws)
-        Workspace.visualize!(ws, Workspace.TreeView(; selection=API.Selection(selected)); id="tree", replace=true)
-        Workspace.read(ws, "view/tree/output"; range=1:TREE_ROWS)
+        DataBrowserCore.visualize!(ws, DataBrowserCore.TreeView(; selection=API.Selection(selected)); id="tree", replace=true)
+        DataBrowserCore.read(ws, "view/tree/output"; range=1:TREE_ROWS)
         settle!(ws)
-        listed = length(Workspace.items(ws))
+        listed = length(DataBrowserCore.items(ws))
     finally
-        Workspace.close_workspace!(ws)
+        DataBrowserCore.close_workspace!(ws)
     end
     return listed, time() - started
 end
@@ -519,10 +519,10 @@ function measure_reopen(n=REOPEN_ITEMS)
         listed, scan_s = first_opening(source, file, selected)
         project = BenchProject(; source, values=file, eager=true)
         started = time()
-        ws = Workspace.open_workspace(project)
+        ws = DataBrowserCore.open_workspace(project)
         try
             open_s = time() - started
-            length(Workspace.items(ws)) == listed || error("The reopened workspace does not list every item")
+            length(DataBrowserCore.items(ws)) == listed || error("The reopened workspace does not list every item")
             client!(ws, selected, fixed)
             usable_s = time() - started
             settle!(ws)
@@ -530,7 +530,7 @@ function measure_reopen(n=REOPEN_ITEMS)
             callback_counts(project) == (0, 0) || error("Reopen reran user callbacks")
             return (reopen_scan_s=scan_s, reopen_open_s=open_s, reopen_usable_s=usable_s, reopen_idle_s=idle_s)
         finally
-            Workspace.close_workspace!(ws)
+            DataBrowserCore.close_workspace!(ws)
         end
     end
 end

@@ -200,13 +200,13 @@ workloads, completed disk writes, cache reads and process memory measurements.
   layers live in one place: the catalog.
 
 - [x] Run the workspace on one bookkeeper task, the only writer of its tables, with workers that
-  take jobs through queues without a lock; save the catalog in `catalog.lmdb` when the workspace closes.
+  take jobs through queues without a lock; save the catalog in `catalog.lmdb` while the workspace runs.
   The cache records of each computation (`CacheDB`) are gone.
-- [ ] Open a workspace with no work per item: the tree, the selection and the values come from
-  `catalog.lmdb` when they are shown. The check for source items and code that changed while the workspace
-  was closed runs after the open, in the background, and only the computations that take them run
-  again.
-  Delayed; the [catalog plan](plans/catalog.md) has the work that is left.
+- [x] Open a workspace with no work per item: the tree, the selection and the values come from the
+  catalog and the stores when they are shown. The check for source items and code that changed while the
+  workspace was closed runs after the open, in the background, and only the computations that take them
+  run again.
+- [ ] Reach the opening times that the [catalog plan](plans/catalog.md) sets, and finish its other work.
 - [ ] One status model: `scan.state`, `cache_state` and `cache.operation` collapse into one enum and
   one `busy` derivation, and `source_scan_running` and `cache_work_running` become one function.
 
@@ -225,7 +225,7 @@ workloads, completed disk writes, cache reads and process memory measurements.
   each member is the data of the collection, and a member `process` takes its own part.
 - [x] Every version of a value gets the calls of `process` that a method takes, in place of fixed
   stages: a chain of calls ends at a value that no method takes, or at a result `isequal` to the
-  version that it took, and fails after a chain of 100 calls. In DataBrowserRecipes, each
+  version that it took, and fails when it never converges. In DataBrowserRecipes, each
   collection runs the callbacks of its level in its own group `process`.
 - [x] Items carry all their metadata: they no longer inherit the metadata of their collections. A
   member `process` method copies it when needed; the Recipes one does.
@@ -346,10 +346,7 @@ workloads, completed disk writes, cache reads and process memory measurements.
 - [ ] Review the remaining public docstrings: explain observable behavior, link shared types,
   retain generic worked examples, and remove implementation details callers do not need.
 
-- [ ] `ARCHITECTURE.md` promises two diagrams per package and has them for Sources only. Add Core
-  and Cache after Phases 1–2.
 - [ ] `docs/api.md`: the two tiers from Phase 3, one line per name.
-- [ ] `AGENTS.md`: require a bench smoke before committing engine changes.
 
 ## 0.3.0 — Tags
 
@@ -410,7 +407,7 @@ selection model.
 - [x] Move only the items that changed, in a view with a filter too.
 - [x] Show the metadata of every item in one table, `MetadataTable`, with one column for each metadata
   key.
-  A person sorts the table, and resizes, moves and hides its columns, and the workspace keeps
+  The user sorts the table, and resizes, moves and hides its columns, and the workspace keeps
   these choices.
 
 - [ ] Define one query model over metadata and tags, with live results for views. Its conditions
@@ -520,8 +517,8 @@ Add figure annotations as `DataBrowserPlots`-owned, editable objects inside comp
 describe a figure rather than an item: arrows, text, regions, fit labels, and other axis-relative
 additions.
 
-- [ ] Define figure-annotation objects and their coordinate systems: figure annotations become
-  marks, as [marks](plans/graphics-grammar.md#marks) proposes.
+- [x] Define figure annotations as marks of Grafico, `annotate(...)`, whose coordinates are values on
+  the axes, pixels or fractions of the panel.
 - [ ] Add, select, edit, move, style, and remove figure annotations through Julia and a client.
 - [ ] Attach annotations to axes, data coordinates, or layout coordinates as appropriate.
 - [ ] Integrate fit results and region selections without coupling them to item tags or notes.
@@ -535,13 +532,13 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 
 - [x] Declare a view as a struct with inputs, outputs and state, and add it to a workspace with
   `visualize!`. An input takes the address of what the view shows, such as the selection of another view
-  (`"view/<view id>/selection"`) or an item (`"item/<item id>"`), or a list of such addresses.
+  (`"view/<view id>/output/selection"`) or an item (`"item/<item id>"`), or a list of such addresses.
 - [x] Give each input, output and state an address and revisions, and read and write them with
   `subscribe`, `read` and `write!`. The workspace keeps the views and their values between
   sessions.
 - [x] The first kinds of view: the metadata table (`MetadataTable`), the tree (`TreeView`) and the plot
   (`MakieView`, `GraficoView`).
-- [x] `serve(workspace)` offers the runtime interface on a Unix domain socket.
+- [x] `serve(workspace)` offers the runtime interface on a WebSocket.
 - [x] What a view selects is an item: a `Selection` of the selected items, or of one `SubItem` for
   each item whose part is selected, which other views follow or share
   ([selections](plans/selections.md)). The catalog keeps it.
@@ -565,10 +562,14 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
   across sessions.
 - [x] Open the client as a page in a browser, which reaches the workspace over the same WebSocket
   as the desktop client.
-- [ ] Serve the files of that page from the Julia host, without Vite.
+- [x] Serve the web client from the Julia host, so that a browser needs only its address.
 - [x] Show the tooltips and the editor panel of a plot in the client.
-- [ ] Let a client of another machine connect, with a token.
-- [ ] The code view, the terminal and the REPL as kinds of view.
+- [x] Let a phone or another device of the user connect through a private network, once the user pairs it:
+  `pair_device`.
+- [x] Show terminals and REPLs in windows of the client, and the code of a view or a file in a
+  `CodeView`, with the values of the variables in the code of a view.
+- [x] Change a value written in the code with a control below its line, such as a slider for a number or a
+  color picker for a color.
 - [ ] Give each output a type, which the workspace restores when it opens.
 - [ ] Give two windows of one view their own scroll position.
 - [ ] Detach a window into an OS window, and show a layout inside a window.
@@ -597,8 +598,8 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
   edits. Choose workloads from actual use; illustrative dataset sizes are not product requirements.
 - [ ] Review the standalone graphics grammar, statistical results, shared attribute schemas, and
   the proposal for editing in a client and in code in [Graphics grammar and plot builder](plans/graphics-grammar.md).
-- [ ] Inline controls on literal values, an inspector of the declaration, and fit results
-  ([plot-editor.md](plot-editor.md)).
+- [ ] An inspector of the declaration of a plot, and edits of a plot that keep the formatting and the
+  comments of its file ([plot-editor.md](plot-editor.md)).
 
 ## 0.12.0 — Array and image views
 
@@ -606,7 +607,7 @@ Add dedicated exploration for multidimensional data. These views use the plot bu
 figure composer where useful while retaining controls for dimensions, slicing, colour, and image
 presentation.
 
-- [ ] Add two-dimensional array and image views.
+- [x] Show an array as a table of its elements and as an image: `TableView` and `ImageView`.
 - [ ] Persist supported dense N-dimensional array payloads and verify warm delivery without rereading
   or reading their source items again.
 - [ ] Add heatmaps for gridded arrays and suitable tables.
@@ -663,7 +664,7 @@ payload they are given rather than learning special pipeline logic.
 
 ## 0.15.0 — Project configuration
 
-Consolidate the existing project-local state into `dbproject.toml`. Entry code remains responsible
+Consolidate the existing project-local state into `databrowser.toml`. Entry code remains responsible
 for starting the project: Julia or Python code loads or creates the config, defines the project, and
 opens the workspace. Reopening means rerunning the same entry code.
 
@@ -677,7 +678,7 @@ opens the workspace. Reopening means rerunning the same entry code.
 - [ ] Define the TOML schema for sources, cache settings, extension state, and reopening analysis
   tabs. Analysis definitions belong in ordinary tab files; the layout of a client is separate
   presentation state. The exact loading/persistence contract is open ([plans/tabs.md](plans/tabs.md)).
-- [ ] Only clients and commands write `dbproject.toml`; entry code reads it. A setting is set in
+- [ ] Only clients and commands write `databrowser.toml`; entry code reads it. A setting is set in
   code or in the file, never in both, so rerunning entry code never undoes changes made in a client.
 - [x] Keep the settings of a project in a `ProjectConfig` at `workspace.config`, saved in
   `databrowser.toml` and shown in the Status window. Its first setting is `cache_memory_limit`.
@@ -741,7 +742,7 @@ and the command line.
 - [ ] Pipeline results are inspectable through the API and a client using the project's own operation
   vocabulary.
 - [ ] Julia, client, Python, and CLI callers share the same application capabilities.
-- [ ] Entry code can create or reopen `dbproject.toml`, its project state, tags, notes, cache, and
+- [ ] Entry code can create or reopen `databrowser.toml`, its project state, tags, notes, cache, and
   saved views.
 - [ ] Installation, documentation, examples, diagnostics, and realistic performance checks support
   normal use of the application.

@@ -36,6 +36,9 @@
 #                ── gives `view/<view id>/output` a new revision ──▶ each window reads the output, which runs the code
 # ```
 #
+# A code view shows the latest code in both modes. Its runs give the values of its variables (see [`Variables.jl`](Variables.md)), or are those of a script (see
+# [`Scripts.jl`](Scripts.md)).
+#
 # TODO: an input that follows a value, such as the output of another view, has no frozen copy. A window that reads the view with other values of its
 # states than before, such as other rows, gets a result of the latest value.
 # TODO: a change of the tags of an item does not make a view behind.
@@ -43,13 +46,30 @@
 
 const MODES = ("continuous", "single")
 
-# What the workspace keeps of the view `x` in the mode `single`, or `nothing` in the mode `continuous`. The caller holds the lock of the views.
-single_runs(views::Views, x::AbstractString)::Union{Nothing,ViewRuns} = is_single(views, x) ? get!(ViewRuns, views.runs, String(x)) : nothing
-is_single(views::Views, x::AbstractString)::Bool = haskey(views.views, x) && get(views.values, string(ViewAddress(x, :run)), "") == "single"
+# What the workspace keeps of the view `x` in the mode `single`, or `nothing` in the mode `continuous` and for a code view, whose output is always the latest. The caller holds the lock of the views.
+single_runs(views::Views, x::AbstractString)::Union{Nothing,ViewRuns} =
+    is_single(views, x) && keeps_output(views.views[x]) ? get!(views.runs, String(x)) do
+        ## A view without a run is behind, as after the workspace opened again.
+        runs = ViewRuns()
+        runs.behind = true
+        runs
+    end : nothing
+# Whether the mode of the view holds back its output. That of a code view holds back only the values in it: the code is always the latest.
+keeps_output(::AbstractView) = true
+keeps_output(::CodeView) = false
+function is_single(views::Views, x::AbstractString)::Bool
+    mode, runs = get(views.values, string(ViewAddress(x, :run)), ""), get(views.runs, x, nothing)
+    ## A script runs at each save only when someone chose so.
+    return haskey(views.views, x) && (mode == "single" || mode != "continuous" && runs !== nothing && runs.script !== nothing)
+end
 
 run_state(::Nothing) = "current"
 run_state(runs::ViewRuns) = runs.waiting || runs.computing > 0 ? "running" : runs.behind ? "behind" : "current"
-run_status(views::Views, x::AbstractString) = (; mode=is_single(views, x) ? "single" : "continuous", state=run_state(single_runs(views, x)))
+run_status(views::Views, x::AbstractString) =
+    (; mode=is_single(views, x) ? "single" : "continuous", state=run_state(something(single_runs(views, x), get(views.runs, x, nothing), Some(nothing))))
+
+# Forget the runs of the view `x`, as when it leaves or shows something else. A script that runs ends before its next statement.
+end_runs!(views::Views, x::AbstractString)::Nothing = (haskey(views.runs, x) && (pop!(views.runs, x).run_number += 1); nothing)
 
 # Change what the view `x` keeps, and give `view/<x>/run` a new revision if it reads otherwise then. The caller holds the lock of the views.
 function change_run!(change, views::Views, x::AbstractString)
@@ -113,8 +133,9 @@ end
 # A code view follows the code that it shows as its input.
 made_from(::Workspace, ::CodeView) = nothing
 
+# The versions of the files whose code `view` runs, each with the value that the user tries in it.
 file_versions(workspace::Workspace, view::AbstractView) =
-    [read_file(workspace, file, 0).version for file in map(whole_file, DataBrowserAPI.code(workspace, view)) if file !== nothing]
+    [text_version(tried_text(workspace, file)) for file in map(whole_file, DataBrowserAPI.code(workspace, view)) if file !== nothing]
 
 # Code that fails gives its error, so that a repair counts as a change.
 code_now(workspace::Workspace, view::AbstractView) = try
@@ -178,29 +199,34 @@ function change_shown!(change, workspace::Workspace, x::AbstractString)::Pair{In
     end
 end
 
-# Write the mode of the view `x`.
-function write_mode!(workspace::Workspace, x::String, mode::String)::Nothing
-    views = workspace.views
+# Write the mode of the view `x`. A code view has a method of its own.
+write_mode!(workspace::Workspace, x::String, mode::String)::Nothing = write_mode!(workspace, declared(workspace, x), x, mode)
+function write_mode!(workspace::Workspace, ::AbstractView, x::String, mode::String)::Nothing
     ## Whether the items that a view shows when it stops are computed or failed. Otherwise the view is behind at once.
     ready = mode == "continuous" || all(is_settled(workspace), input_ids(workspace, current_view(workspace, x)))
     outputs, at = mode == "single" ? current_outputs(workspace, x) : (nothing, 0)
+    views = workspace.views
+    return change_mode!(workspace, x, mode) do address
+        if mode == "single"
+            views.values[address] = mode
+            runs = views.runs[x] = ViewRuns()
+            runs.last = LastRun(workspace, view_for_output(views, x))
+            get(views.revisions, string(ViewAddress(x, :output)), 0) == at && merge!(runs.last.outputs, outputs)
+            runs.needs_run = runs.behind = !ready
+        else
+            ## `continuous` is the default.
+            delete!(views.values, address)
+            delete!(views.runs, x)
+            raise_output!(workspace, x)
+        end
+    end
+end
+# Call `change` with the address of the mode of the view `x`, if the mode is another one than `mode`, and tell the windows and the file of the views.
+function change_mode!(change, workspace::Workspace, x::String, mode::String)::Nothing
+    views = workspace.views
     @lock views.lock begin
         run_status(views, x).mode == mode && return nothing
-        change_run!(views, x) do
-            address = string(ViewAddress(x, :run))
-            if mode == "single"
-                views.values[address] = mode
-                runs = views.runs[x] = ViewRuns()
-                runs.last = LastRun(workspace, view_for_output(views, x))
-                get(views.revisions, string(ViewAddress(x, :output)), 0) == at && merge!(runs.last.outputs, outputs)
-                runs.needs_run = runs.behind = !ready
-            else
-                ## `continuous` is the default.
-                delete!(views.values, address)
-                delete!(views.runs, x)
-                raise_output!(workspace, x)
-            end
-        end
+        change_run!(() -> change(string(ViewAddress(x, :run))), views, x)
         raise!(views, string(ViewAddress(x, :view)))
         views.unsaved = true
     end

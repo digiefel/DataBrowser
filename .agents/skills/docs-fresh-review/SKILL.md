@@ -29,8 +29,7 @@ docstrings carry the page, and the prose leads from one to the next.
    `~/.claude/CLAUDE.md`, which holds style rules only.
 4. **Check** each claim of a report against the code before acting on it. Reviewers misread, and
    a page can be right where a reviewer says it contradicts itself.
-5. **Apply** what holds. A finding that shows that the docs and the code disagree on what the
-   program should do goes to Davide as a question instead.
+5. **Apply** what holds. When a finding shows that the docs and the code disagree, fix the docs.
 6. **Rebuild** the site with `julia --project=docs docs/make.jl`, check that the pages give no
    warnings, and commit. Comments and docstrings only: no test run.
 
@@ -143,7 +142,7 @@ rule justifies a sentence that sounds unnatural.
    - `monday.csv`, a file made up for the example → "an item", or `<item id>`
    - "a plot shows the items selected in the tree", for what any two views can do → "a view shows
      what is selected in another view", with `view/<view id>/input/items` for the first view and
-     `view/<id of the view to follow>/selection` for the second
+     `view/<id of the view to follow>/output/selection` for the second
    - `data(workspace["stars/Star 04.csv"])` → `data(item)`, or `data(workspace["<item id>"])`
    - `save("one-orbit.svg", …)` → `save("<file name>.svg", …)`
    - `"view/data1/input/items/map 3/data"` → `"view/<view id>/input/items/<item id>/data"`

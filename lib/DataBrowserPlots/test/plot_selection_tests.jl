@@ -51,7 +51,7 @@ end
 @testitem "the rectangle in a plot selects data for other views, in every window and for new items" setup=[PlotWindows] begin
     import DataBrowserAPI, DataBrowserCore, DataBrowserRecipes
     using DataBrowserCore: close_workspace!, items, open_workspace, visualize!, wait_workspace_idle!, write!
-    using DataBrowserCore.Workspace: Selection, current_view, select!, selection
+    using DataBrowserCore: Selection, current_view, select!, selection
     using DataBrowserPlots, Makie, WgpuMakie
     folder = mktempdir()
     write(joinpath(folder, "a.txt"), "1.5")
@@ -90,12 +90,12 @@ end
 
         ## The mean of the items is in no item, so its points are the selection.
         write!(workspace, "view/plot/state/plot", "Mean")
-        @test waits(() -> selection(view).members == ["view/plot/selection/points"])
+        @test waits(() -> selection(view).members == ["view/plot/output/selection/points"])
         @test DataBrowserAPI.data(only(chosen())) == (x=[2.0], y=[12.0])
         ## The end of the selection.
         @lock WgpuMakie.FIGURE_LOCK rectangle(one)[] = nothing
         @test waits(() -> isempty(selection(view).members))
-        @test !haskey(workspace, "view/plot/selection/points")
+        @test !haskey(workspace, "view/plot/output/selection/points")
     finally
         close_workspace!(workspace)
     end

@@ -10,8 +10,8 @@ and how to plot them. DataBrowser scans the data source, runs those functions on
 keeps results in memory or on disk, and updates affected results automatically when source data or
 project code changes.
 
-A project also declares *views*, descriptions of tables, trees, and plots that expose
-workspace data. A *client*, a program that draws views on screen, connects to the workspace over a
+The workspace also holds *views*, descriptions in Julia of tables, trees, and plots that show
+its data, which a script adds or the user opens. A *client*, a program that draws views on screen, connects to the workspace over a
 WebSocket; `DataBrowserLive` is the desktop client, while scripts and the Julia REPL call workspace
 functions directly.
 
@@ -21,7 +21,7 @@ A solid arrow from A to B means A depends on B to build, and an arrow to a box a
 package inside it. A dotted arrow from A to B means A calls generic functions whose methods B
 defines. A double arrow joins two programs communicating over a WebSocket. Edge labels name key types
 and functions, `@timed_dbg` marks instrumentation hooks for `DataBrowserProfiling`, and 🦆 marks
-DuckDB. Grafico and WgpuMakie are packages that people can also install without DataBrowser: this repository
+DuckDB. Grafico and WgpuMakie are packages that also work without DataBrowser: this repository
 holds a full copy of each in `lib`, so one change can span all three. DataBrowserLive and the viewers of WgpuMakie, programs
 written in Julia and TypeScript, come prebuilt: GitHub Actions builds them for each version of
 their package, and Pkg installs them as artifacts, files that a package lists in its
@@ -32,7 +32,7 @@ flowchart TB
     live["<b>DataBrowserLive</b><br/>desktop client, a web page in a NativeWebViews window<br/>windows, commands, renderers"]
     db["<b>DataBrowser</b><br/>install target<br/>re-exports the public API<br/>serve: the runtime interface"]
     prof["<b>DataBrowserProfiling</b><br/>internal tooling"]
-    grafico["<b>Grafico</b>, also a package of its own<br/>the grammar of @plot<br/>least-squares solver of fit"]
+    grafico["<b>Grafico</b>, also a package of its own<br/>the grammar of @plot<br/>the plot editor"]
     wgpu["<b>WgpuMakie</b>, also a package of its own<br/>Makie backend drawn with wgpu<br/>viewer for windows and web pages"]
 
     subgraph projects["Project code"]
@@ -150,7 +150,7 @@ operating system releases the lock when a process ends in any way. Each source h
 task, complete batches and error, kept in an `OpenSource`, so one failed source leaves the others
 running. `close_workspace!` finishes in-flight worker jobs and store deletions, writes the last changes
 to `catalog.lmdb`, closes the stores and the sources, and releases the lock; an `atexit` hook closes
-any workspace still open when Julia exits. Inside `DataBrowserCore.Workspace`, `modify_workspace!`
+any workspace still open when Julia exits. Inside `DataBrowserCore`, `modify_workspace!`
 asks for `sources(project)` again and replaces the catalog, and `rebuild_cache!` rebuilds the
 workspace after emptying the tables of `catalog.lmdb` for its project, all but its selections. Both keep the
 selections, tags, views, folder and lock.
@@ -263,8 +263,7 @@ tables run a short closure via `onbookkeeper`.
 
 `start_workers!` spawns the bookkeeper on Julia's `:interactive` thread pool when Julia has one
 (such as `--threads=auto,1`), leaving worker tasks on `:default` threads so long project calls keep
-bookkeeping and client subscriptions responsive. It spawns `max(1, nthreads(:default) - !interactive)`
-workers on `:default` threads; between jobs, each worker yields often so plot tasks
+bookkeeping and client subscriptions responsive. Between jobs, each worker yields often so plot tasks
 and filter tasks on `:default` threads continue running.
 
 Each worker communicates with the bookkeeper through three single-producer, single-consumer `Ring`
@@ -285,17 +284,16 @@ others sleep. A worker that has no job left steals one that waits in the queue o
 the schedulers of Go, Tokio and Rayon do. So a long `process` call, or a visualizer that waits for
 another computation, holds up no job behind it: a free worker takes that job.
 
-Every job has a *priority*, a number. A free worker takes the waiting job with the highest one.
-What a view shows or a script asks for has the highest, `INTERACTIVE`. Background work has lower
-numbers: 2 for the reads of source items, which all other work needs, and 1 for the `process` calls
-of [`eager`](api.md) items. Each worker also has a lowest priority that it accepts: `INTERACTIVE` for
-the first worker, 1 for the others. So what a person selects starts at once, whatever background
-calls run:
+Every job has a *priority*, and a free worker takes the waiting job with the highest one.
+What a view shows or a script asks for has the highest, `INTERACTIVE`. Below it come the reads of
+source items, which all other work needs, and last the `process` calls of [`eager`](api.md) items. The
+first worker accepts only `INTERACTIVE` jobs, and the others accept any job. So what the user
+selects starts at once, whatever background calls run:
 
 ```text
-  worker 1, from INTERACTIVE           ▐ what a person selected ▌
-  worker 2, from 1     ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
-  worker 3, from 1     ▐ read ▌▐ long process ────────────────────▌
+  worker 1, only INTERACTIVE           ▐ what the user selected ▌
+  worker 2, any job    ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
+  worker 3, any job    ▐ read ▌▐ long process ────────────────────▌
 ```
 
 The first worker runs on Julia's interactive thread, where no background call runs. The other
@@ -398,7 +396,7 @@ other)` returns `false` in constant time whenever `height[c] <= height[other]`:
   unwanted processing. Any member lacking a version of type `<: T` is omitted unless that member is
   itself a group, in which case `sync_group_call_member!` expands it into its own members
   recursively so a top-level group reaches nested items at any depth. Workers receive the `members`
-  argument as a `Members{T}` vector (`Evaluate.jl`), which loads at most `MEMBER_BATCH` (256) items
+  argument as a `Members{T}` vector (`Evaluate.jl`), which loads a few items
   at a time from their stores so a group `process` holds in memory only what its
   own code retains.
 - **Member `process` (`MEMBER`).** For each group holding item `x` and each version `v` of `x`,
@@ -511,12 +509,12 @@ read from `catalog.value[x]` (the deepest version that already has a result):
 
 ### Priorities, edges, and `propagate!`
 
-The engine schedules `MISSING` and `STALE` computations across three priority levels in
+The engine schedules `MISSING` and `STALE` computations by priority in
 `catalog.queue` (`PriorityQueue`), popped highest-priority first and LIFO within each level:
 
-1. `INTERACTIVE` (`0x03`): computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, a view loading item data (`loaded`), or the output of a view;
-2. `0x02`: all `READ` computations, including the read of the whole source;
-3. `0x01`: `PROCESS`, `GROUP`, and `MEMBER` computations that take an
+1. `INTERACTIVE`: computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, a view loading item data (`loaded`), or the output of a view;
+2. all `READ` computations, including the read of the whole source;
+3. `PROCESS`, `GROUP`, and `MEMBER` computations that take an
    `eager` value, enabled once the initial source scan finishes.
 
 The workspace *wants* background work permanently for the session (`want!`), whereas a script or
@@ -691,19 +689,6 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
   from the store while the computation remains `COMPUTED` in the catalog, recomputing via
   `recompute_unstored!` only if a reader later requests the value.
 
-| Page | Contents |
-| --- | --- |
-| [`Engine.jl`](code/lib/DataBrowserCore/src/Workspace/Engine.md) | Bookkeeper loop, worker loop, ring queues, stealing, edges, `propagate!`, `demand!`, `decide!`, `prepare_job!`, `apply_done!`, `fail_computation!`, and the `delete_from_stores!` task |
-| [`Consumers.jl`](code/lib/DataBrowserCore/src/Workspace/Consumers.md) | What stays in the cache: `needs_inputs`, `consumed`, `drop_unneeded!`, `hold!`, `release!`, and `shows!` for views |
-| [`Config.jl`](code/lib/DataBrowserCore/src/Workspace/Config.md) | How the workspace reads the `ProjectConfig` of a project and saves its changes in `databrowser.toml` |
-| [`Tables.jl`](code/lib/DataBrowserCore/src/Workspace/Tables.md) | `Column`, `Links`, `Chain`, `IdTable`, `VersionTable`, `PriorityQueue`, `Stores`, `ComputationKey`, `ItemKey`, `State`, `Readiness`, `Job`, `Done`, `Out`, and `Catalog` |
-| [`Pipeline.jl`](code/lib/DataBrowserCore/src/Workspace/Pipeline.md) | Source items, `SourceGroup`, versions, group member resolution, conflict detection, and metadata columns |
-| [`Evaluate.jl`](code/lib/DataBrowserCore/src/Workspace/Evaluate.md) | Revisions, `reuse_if_unchanged!`, `DESCRIBE` jobs, `Stored`, `Members`, `recompute_unstored!`, stores, `check_code!`, and `evaluate` |
-| [`Catalog.jl`](code/lib/DataBrowserCore/src/Workspace/Catalog.md) | Saving the catalog to `catalog.lmdb` after each pass, loading them on opening, the selections, and `query` |
-| [`Lists.jl`](code/lib/DataBrowserCore/src/Workspace/Lists.md) | The SQL that finds the items of each list of a view: the filter, and the groups and their members as `catalog.duckdb` has them |
-| [`Orders.jl`](code/lib/DataBrowserCore/src/Workspace/Orders.md) | `page`, the one call that gives a view its items, from the order of the view: sorting it, moving the items that changed, and saving it to `catalog.lmdb` |
-| [`CodeRevisions.jl`](code/lib/DataBrowserCore/src/CodeRevisions.md) | Reachable-code hashing and untracked-code warnings |
-
 ## Stores, saving, and reopening
 
 ### Where state lives
@@ -803,8 +788,7 @@ gives it out. `safe_copy` gives the value itself when its type holds nothing tha
 as undefined behavior. Otherwise it copies the value by following the types of its fields, with code
 compiled once for each type: arrays element by element, a `Dict` value by value, and a struct field
 by field. A type whose values refer to themselves defines its own method of `safe_copy`. So no computation, and no script, can change a value that another one
-receives. `native_storage_tests.jl` checks this for both stores, and `computations_tests.jl` for a
-chain of computations whose functions change what they take and what they return.
+receives.
 
 - **`MemoryCache` (`MemoryCache.jl`).** Wraps `KeyedValues{Tuple{Type,UInt64},Any}`, a hash table
   that no task ever waits for: a write changes one slot or one entry with a compare-and-swap, and a
@@ -864,7 +848,7 @@ Julia: the stores then go over every value to delete the old versions that the k
 
 The catalog holds only what the engine can compute again, and the stores keep the values. So when a
 catalog cannot be read, as after an update of DataBrowser, the workspace empties it and runs every
-computation again. The selections are the exception, since they record what a person did: emptying
+computation again. The selections are the exception, since they record what the user did: emptying
 the catalog keeps them.
 
 Opening reads nothing for each item. The catalog stays in its file, and a task reads a page of it
@@ -894,9 +878,6 @@ the two files can lag behind the other, and the next session writes to `catalog.
 items that it may lack. Opening with `rebuild=true` empties the catalog of the project, except the
 selections, and runs everything again.
 
-The code pages of `DataBrowserCore` describe the databases of each file, their entries, and when
-each writer commits.
-
 ## How scripts and clients read the workspace
 
 ### Publishing `Version`s and shared state
@@ -908,9 +889,8 @@ columns (`Items.jl`, `Operations.jl`):
   `latest`, `type`, `value`, `GroupIds`, `SourceIds`), the `PersistentDict` of `errors`, `WorkspaceCounts`, and the
   publish `generation`. `publish!` installs a new `Version` when items, errors, or active-work
   status changed together with one of three timing conditions: work just started, work just ended,
-  or at least `PUBLISH_INTERVAL` (`0.05` s) has elapsed since the previous publish (if changes are
-  still waiting to publish when the bookkeeper sleeps during a long worker job, `bookkeep!` wakes
-  after `0.05` s to publish them). Direct lookup functions (`items`, `haskey`, `label`, `valuetype`,
+  or some time has passed since the previous publish, so that a scan does not publish once for each
+  item (`bookkeep!` also wakes to publish changes that wait during a long worker job). Direct lookup functions (`items`, `haskey`, `label`, `valuetype`,
   `source_item_id`, `metadata`, `readiness`, `failure`, and `workspace_status`) read
   `@atomic workspace.items.version` without waiting.
 - **`catalog.assigned`.** A `Base.PersistentDict` from the id of each assigned item, such as a
@@ -973,8 +953,8 @@ sequenceDiagram
   `assign!` adds an `ASSIGNED` computation for `id`, whose data item arguments stand for the latest
   version of their ids (`catalog.followers`), so the item gets a new version when its parent does,
   and when `id` gets another computation, which takes the rows of the one before. A view with a
-  `SelectionOutput` has a `Selection` under the address of the output, such as
-  `"view/<view id>/selection"`, or under the id of the selection that it shares. `select!`, which
+  field `selection` has a `Selection` under the address of that part of its output,
+  `"view/<view id>/output/selection"`, or under the id of the selection that it shares. `select!`, which
   waits for the bookkeeper, and `write!`, which does not, assign this `Selection` and one `SubItem`
   `"<selection id>/<item id>"` for each item with a selected part. The `Selection` is the only copy
   of what is selected: outputs and inputs hold its id and read its members from
@@ -985,7 +965,7 @@ sequenceDiagram
   `INTERACTIVE`; the worker that makes it describes its `parent` and `parentindices`, which
   `set_parent!` keeps in the `subitems` of the parent, and the address of the parent gets a new revision,
   while the views that show the parent keep their output, since its data is the same. A read of `[id, "subitems"]` gives them to a
-  client, and requests the subitems that are stale ([selections](plans/selections.md#Highlighting-the-subitems-of-an-item)).
+  client, and requests the subitems that are stale.
 - **Waiting for idle (`wait_workspace_idle!`).** Blocks until a bookkeeper pass completes with zero
   running jobs, zero queued computations, zero pending or active `delete_from_stores!` tasks,
   and no running source scan, throwing on timeout.
@@ -1005,30 +985,21 @@ over user-chosen items — with `evaluate(workspace, Computation(f, args...; set
    of the result (or throws the error). Calling `evaluate(c)` without a workspace invokes `f`
    directly without caching.
 
-For provenance and inspection (`Calls.jl`, `Evaluate.jl`), `computation(workspace, id)` reconstructs
+For provenance and inspection (`Evaluate.jl`), `computation(workspace, id)` reconstructs
 the public `Computation` that produces an item's latest version (using `Computation(pick, c, id)`
 for pipeline outputs and `MemberValues{T}(group_id)` for group `process` arguments), `inputs(c)`
-returns direct upstream `Computation`s without loading data, `calls(workspace, ids)` groups items
-sharing the same method chain into a `Call` graph with source locations for `InteractiveUtils.edit`,
+returns direct upstream `Computation`s without loading data,
 `last_execution(workspace, c)` returns the `ComputationExecution` from the current session (or
 `nothing` when restored via `reuse_if_unchanged!` from `catalog.lmdb`), and `cache_info(workspace, c)`
 reports whether every part of a `COMPUTED` result currently resides in its store along with its
 byte size.
 
-| Page | Contents |
-| --- | --- |
-| [`Items.jl`](code/lib/DataBrowserCore/src/Workspace/Items.md) | `publish!`, `Version`, and single-item lookups |
-| [`Reading.jl`](code/lib/DataBrowserCore/src/Workspace/Reading.md) | `workspace[id]` and `workspace[ids]` |
-| [`Operations.jl`](code/lib/DataBrowserCore/src/Workspace/Operations.md) | `open_workspace`, `modify_workspace!`, `rebuild_cache!`, `close_workspace!`, `share!`, and `watch_code` |
-| [`Status.jl`](code/lib/DataBrowserCore/src/Workspace/Status.md) | `workspace_status` and `WorkspaceStatus` snapshots |
-| [`Calls.jl`](code/lib/DataBrowserCore/src/Workspace/Calls.md) | `Call` provenance graphs and `edit(call)` |
-
 ### Views and the runtime interface
 
 A view (`AbstractView`) is a Julia struct whose fields declare its `ViewInput` inputs, which hold
-the addresses of what they follow, such as a selection, an item or the output of another view, its `SelectionOutput` output, which holds what is selected in it, and
+the addresses of what they follow, such as a selection, an item or the output of another view, its `Selection`, the part of its output that holds what is selected in it, and
 its persisted state fields (such as `sort` or `expanded`). `visualize!(workspace, view; id)` registers the view in
-the workspace, which keeps it across sessions in `databrowser.toml` even while zero clients are
+the workspace, which keeps it across sessions in `databrowser.toml` even while no client is
 connected ([Views](views.md)). `output(workspace, view)` returns what a view shows: each type of view that lists items
 has a method of it, which takes its items from one internal function, `page`.
 
@@ -1079,23 +1050,6 @@ without the desktop app, and through a private network a phone does too, once th
 on screens that the user swipes through, in a layout of the phone's own. While a window shows a view, the host part of the view, in Julia, and the renderer send each other messages: what the user does goes
 to Julia, and what changed comes back, all of it in order. The output of a plot is a figure, which all windows of the view show together, at the size of the window that the user works in. A rectangle that the user draws in it selects the data inside, for other views to show. WgpuMakie turns the figure into such messages for each window. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
 editor of Grafico is a figure too, so the client draws it in the same way, beside the plot of a `GraficoView`.
-
-| Page | Contents |
-| --- | --- |
-| [Views](views.md) | Declaring views, inputs, chains of views, addresses, and `subscribe`, `read`, and `write!` |
-| [The runtime interface](runtime-interface.md) | WebSocket messages, MessagePack, Arrow tables, terminals, and writing renderers |
-| [`view_contract.jl`](code/lib/DataBrowserAPI/src/view_contract.md) | `AbstractView`, `ViewInput`, and `SelectionOutput` |
-| [`Views.jl`](code/lib/DataBrowserCore/src/Workspace/Views.md) | `MetadataTable`, `visualize!`, `tell!`, addresses, `read`, `write!`, and `databrowser.toml` |
-| [`DataViews.jl`](code/lib/DataBrowserCore/src/Workspace/DataViews.md) | the data views, which follow a selection, and `SmartView`, which routes each value to one of them |
-| [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
-| [`Code.jl`](code/lib/DataBrowserCore/src/Workspace/Code.md) | the code of a view, and `CodeView`, which shows it |
-| [`Messages.jl`](code/lib/DataBrowserCore/src/Workspace/Messages.md) | the messages between the host part of a view and the windows that show it |
-| [`Runs.jl`](code/lib/DataBrowserCore/src/Workspace/Runs.md) | when a view runs: at each change, or at a click on Run |
-| [`Previews.jl`](code/lib/DataBrowserCore/src/Workspace/Previews.md) | the values at the end of a line of code, as text or a small drawing |
-| [`Constants.jl`](code/lib/DataBrowserCore/src/Workspace/Constants.md) | how a client tries many values for a part of the code, and saves the last one |
-| [`Parts.jl`](code/lib/DataBrowserCore/src/Workspace/Parts.md) | `code_parts` and `CodePart`, through which a package puts views into the code |
-| [`Modules.jl`](code/lib/DataBrowserCore/src/Workspace/Modules.md) | the modules that the user switches off and on |
-| [`RuntimeInterface.jl`](code/src/RuntimeInterface.md) | `serve` and the answers to each WebSocket client |
 
 ## Subpackages
 

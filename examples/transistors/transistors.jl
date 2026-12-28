@@ -188,12 +188,12 @@ workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
 gate_sweeps = sort(filter(endswith("IDVG).mdm"), items(workspace)))
 
-# The tree lists the gate sweeps first, from the shortest channel to the longest. `"view/tree/selection"`
+# The tree lists the gate sweeps first, from the shortest channel to the longest. `"view/tree/output/selection"`
 # is the address of the files selected in it, so the plot of the curves follows the tree. The table
 # selects together with the tree, and its filter leaves out the folder `data`.
 tree = visualize!(workspace, TreeView(; selection=Selection(gate_sweeps[[1, end]]), sort="sweep DESC, length, width");
     id="tree", replace=true, label="Files")
-visualize!(workspace, MakieView(; items="view/tree/selection"); id="curves", replace=true)
+visualize!(workspace, MakieView(; items="view/tree/output/selection"); id="curves", replace=true)
 visualize!(workspace, GraficoView(thresholds; items=item_address.(gate_sweeps)); id="thresholds", replace=true, label="Threshold voltage")
 visualize!(workspace, MetadataTable(; selection=selection(tree), filter="length > 0", sort="sweep DESC, length, width",
     order=["label", "length", "width", "threshold", "current_per_width"], widths=Dict("label" => 260.0),
