@@ -37,11 +37,8 @@ mutable struct Drawing
     # The number of the figure in its messages, 0 without one. It is random, so that a message for a figure that is gone, also in a host that ended, reaches no other one.
     number::Int
     screen::Union{Nothing,WgpuMakie.Screen}
-    # The input for the figure that came before `screen` was set (see `accept_input!`), and the number of its messages that the window has drawn.
-    const early_input::Vector{Vector{UInt8}}
-    drawn::Int
 end
-Drawing() = Drawing(0, nothing, Vector{UInt8}[], 0)
+Drawing() = Drawing(0, nothing)
 
 # The plot of a view with at least one open window.
 mutable struct OpenPlot
@@ -78,17 +75,16 @@ mutable struct PlotWindow
     const window::ViewWindow
     const plot::OpenPlot
     const figure::Drawing
-    # The plot editor of a `GraficoView`, while the client shows it, and its size in logical pixels.
-    editor::Union{Nothing,Drawing}
-    editor_size::Tuple{Int,Int}
+    # The plot editor of a `GraficoView`, its size in logical pixels while the client shows it, and the figure that it edits.
+    const editor::Drawing
+    editor_size::Union{Nothing,Tuple{Int,Int}}
+    edited::Union{Nothing,Makie.Figure}
     # Whether the client should show the plot editor. The next figure, such as for other items, keeps it as the user left it.
     editing::Bool
     # What the last message `Status` said.
     told::Any
-    # For the task of the plot: the drawing that shows the plot editor, and the figure that it edits.
-    edited::Union{Nothing,Tuple{Drawing,Makie.Figure}}
 end
-PlotWindow(window::ViewWindow, plot::OpenPlot) = PlotWindow(window, plot, Drawing(), nothing, (0, 0), false, nothing, nothing)
+PlotWindow(window::ViewWindow, plot::OpenPlot) = PlotWindow(window, plot, Drawing(), Drawing(), nothing, nothing, false, nothing)
 isclosed(window::PlotWindow) = @atomic window.window.closed
 
 const PlotView = Union{MakieView,GraficoView}
@@ -117,66 +113,32 @@ function Base.close(window::PlotWindow)
 end
 
 function DataBrowserAPI.receive(::Workspace, ::GraficoView, window::ViewWindow, (; width, height)::ResizeEditor)
-    shown = window.host
-    @lock shown.plot.lock begin
-        shown.editor_size = (max(1, width), max(1, height))
-        ## The viewer itself tells an open plot editor its size, as input.
-        shown.editor === nothing && (shown.editor = Drawing())
-    end
-    notify(shown.plot.wake)
+    ## The viewer itself tells an open plot editor its size, as input.
+    window.host.editor_size = (max(1, width), max(1, height))
+    notify(window.host.plot.wake)
 end
 
 function DataBrowserAPI.receive(::Workspace, ::GraficoView, window::ViewWindow, (; shown)::ShowEditor)
     (; plot) = window.host
     @lock plot.lock begin
         window.host.editing = shown
-        shown || (window.host.editor = nothing)
+        shown || (window.host.editor_size = window.host.edited = nothing)
     end
     notify(plot.wake)
     tell_status!(window.host)
 end
 
 function DataBrowserAPI.receive(::Workspace, ::PlotView, window::ViewWindow, (; figure, bytes)::Input)
-    drawing = numbered(window.host, figure)
-    drawing === nothing && return
-    ## The client shows a figure from its first messages, while the task of the plot still
-    ## prepares its axes, so the input waits for `accept_input!`.
-    screen = @lock window.host.plot.lock begin
-        drawing.screen === nothing && push!(drawing.early_input, bytes)
-        drawing.screen
-    end
+    screen = numbered(window.host, figure)
     screen === nothing || WgpuMakie.receive!(screen, bytes)
 end
-
 function DataBrowserAPI.receive(::Workspace, ::PlotView, window::ViewWindow, (; figure, count)::Drawn)
-    drawing = numbered(window.host, figure)
-    drawing === nothing && return
-    screen = @lock window.host.plot.lock (drawing.drawn = count; drawing.screen)
+    screen = numbered(window.host, figure)
     screen === nothing || WgpuMakie.confirm!(screen, count)
 end
-
-# The figure or the plot editor of the window, whichever has this number.
-function numbered(window::PlotWindow, number::Int)::Union{Nothing,Drawing}
-    @lock window.plot.lock begin
-        window.figure.number == number && return window.figure
-        return window.editor !== nothing && window.editor.number == number ? window.editor : nothing
-    end
-end
-
-# Give the drawing its `screen`, whose figure is ready for the input of the client, after the input
-# that came while the plot prepared the figure, such as a zoom of a plot that had just appeared.
-function accept_input!(window::PlotWindow, drawing::Drawing, screen::WgpuMakie.Screen)
-    (; lock) = window.plot
-    while true
-        input = @lock lock begin
-            isempty(drawing.early_input) && (drawing.screen = screen; break)
-            popfirst!(drawing.early_input)
-        end
-        WgpuMakie.receive!(screen, input)
-    end
-    ## The client can have drawn messages before the drawing had its screen.
-    WgpuMakie.confirm!(screen, @lock lock drawing.drawn)
-end
+# The screen of the figure or of the plot editor, whichever has this number.
+numbered(window::PlotWindow, number::Int)::Union{Nothing,WgpuMakie.Screen} =
+    @lock window.plot.lock window.figure.number == number ? window.figure.screen : window.editor.number == number ? window.editor.screen : nothing
 
 # Make the figure of the plot now, and again at each change until its last window closes.
 function start!(plot::OpenPlot)::Nothing
@@ -219,7 +181,7 @@ function keep_open!(plot::OpenPlot)::Bool
     end
     for window in closed
         clear!(plot, window.figure)
-        window.edited === nothing || clear!(plot, first(window.edited))
+        clear!(plot, window.editor)
     end
     return is_open
 end
@@ -258,9 +220,8 @@ shows(window::PlotWindow, figure)::Bool = figure !== nothing && window.figure.sc
 # Take the figure out of the drawing.
 function clear!(plot::OpenPlot, drawing::Drawing)
     screen = @lock plot.lock begin
-        screen, drawing.screen = drawing.screen, nothing
-        drawing.number = drawing.drawn = 0
-        empty!(drawing.early_input)
+        (; screen) = drawing
+        drawing.number, drawing.screen = 0, nothing
         screen
     end
     screen === nothing && return
@@ -345,46 +306,50 @@ is_empty(figure::Makie.Figure)::Bool = (source = graphic(figure); source !== not
 # Show the figure of the plot in `window`, and its plot editor if the client asks for it. The figure and the editor from before close.
 function show!(window::PlotWindow)
     (; plot) = window
+    isclosed(window) && return
     figure = @lock plot.lock plot.figure
-    if figure !== nothing && !shows(window, figure) && !isclosed(window)
-        clear!(plot, window.figure)
-        screen = @lock WgpuMakie.FIGURE_LOCK begin
-            ## A figure that opens in a window gets the limits that Makie computes from the data. The axes then take the zoom again.
-            plot.takes_limits = true
-            screen = try
-                display!(window, window.figure, figure, size(figure.scene))
-            finally
-                plot.takes_limits = false
-            end
+    if figure !== nothing && !shows(window, figure)
+        display!(window, window.figure, figure, size(figure.scene)) do
+            ## A figure that opens in a window has the limits that Makie computes from the data. The axes take the zoom again.
             follow_limits!(plot, figure)
             plot.limits = Dict{String,Vector{Float64}}()
             take_limits!(plot)
-            screen
         end
-        accept_input!(window, window.figure, screen)
     end
     tell_status!(window)
-    drawing = @lock plot.lock window.editor
-    wanted = drawing === nothing || figure === nothing || isclosed(window) ? nothing : (drawing, figure)
-    window.edited == wanted && return
-    window.edited === nothing || clear!(plot, first(window.edited))
-    window.edited = wanted
+    edited, size_of_editor = @lock plot.lock window.edited, window.editor_size
+    wanted = size_of_editor === nothing ? nothing : figure
+    wanted === edited && (wanted !== nothing || window.editor.screen === nothing) && return
+    clear!(plot, window.editor)
+    @lock plot.lock window.edited = wanted
     wanted === nothing && return
-    @lock WgpuMakie.FIGURE_LOCK begin
-        controls = plot_editor(figure).figure
-        accept_input!(window, drawing, display!(window, drawing, controls, window.editor_size; toolbar=false))
-    end
+    display!(Returns(nothing), window, window.editor, @lock(WgpuMakie.FIGURE_LOCK, plot_editor(figure).figure), size_of_editor; toolbar=false)
 end
 
-# Show `figure` in the drawing: WgpuMakie gives the messages that draw it, which go to the client.
-function display!(window::PlotWindow, drawing::Drawing, figure, size; options...)::WgpuMakie.Screen
-    number, editor, (; lock) = Int(rand(UInt32)), drawing !== window.figure, window.plot
-    @lock lock drawing.number = number
-    return WgpuMakie.display_in_client(figure; size, options...) do bytes
-        ## A figure that was replaced sends nothing more.
-        @lock lock drawing.number == number && send(window.window, Draw(number, editor, bytes))
-        editor || tell_status!(window)
+# Show `figure` in the drawing: WgpuMakie gives the messages that draw it, which go to the client. The first ones wait until
+# `prepare()` has ended, so that everything that the user does reaches a figure that is ready.
+function display!(prepare, window::PlotWindow, drawing::Drawing, figure, size; options...)::Nothing
+    (; plot) = window
+    clear!(plot, drawing)
+    number, editor, first_ones = Int(rand(UInt32)), drawing === window.editor, Vector{UInt8}[]
+    @lock WgpuMakie.FIGURE_LOCK begin
+        plot.takes_limits = true
+        screen = try
+            WgpuMakie.display_in_client(figure; size, options...) do bytes
+                ## A figure that was replaced sends nothing more.
+                @lock plot.lock drawing.number == number ? send(window.window, Draw(number, editor, bytes)) : push!(first_ones, bytes)
+                editor || tell_status!(window)
+            end
+        finally
+            plot.takes_limits = false
+        end
+        prepare()
+        @lock plot.lock begin
+            drawing.number, drawing.screen = number, screen
+            foreach(bytes -> send(window.window, Draw(number, editor, bytes)), first_ones)
+        end
     end
+    return nothing
 end
 
 # ## The size
