@@ -95,9 +95,6 @@ Workspace.stored(::Graphic) = nothing
 # line, and `mapping()` alone fails to draw.
 const EMPTY_PLOT = Graphic(Grafico.PlotLine[]; header=Grafico.mapping())
 
-# A plot has the Run button, and one run of it is a call of `output`.
-DataBrowserAPI.receive(workspace::Workspace.Workspace, ::Union{MakieView,GraficoView}, window, message::Union{DataBrowserAPI.Start,DataBrowserAPI.Stop}) = Workspace.run_output!(workspace, message)
-
 # The messages between a window that shows a plot and its figure in Julia. The methods of `receive` are in the extension for WgpuMakie, which draws the figures.
 
 "The window has this size, in logical pixels: the part with the figure or, with `editor`, the part with the plot editor. The first message of each part, which makes the figure."

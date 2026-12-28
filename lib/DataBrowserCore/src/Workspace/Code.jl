@@ -38,7 +38,7 @@ A view of kind `:code`, which shows code. Its input `code` follows the address o
 The values of the variables come from the last run of the code (see [`Variables.jl`](Variables.md)). For a view, that is the run that made what
 the view shows. With the input `items`, the code runs for this code view alone, on these items. For a file, `items` holds one item, and
 the functions in the file show the values from the calls of `read` and `process` that made it.
-When no Julia code has loaded the file, it is a *script*, which the message `Start` runs as a whole (see [`Scripts.jl`](Scripts.md)).
+When no Julia code has loaded the file, it is a *script*, which the message `Run` runs as a whole (see [`Scripts.jl`](Scripts.md)).
 
 The state `views` says which variables show their value in the code. It holds a data view for each of
 them, by the path of the variable, such as `"1/total"` for the variable `total` of the first

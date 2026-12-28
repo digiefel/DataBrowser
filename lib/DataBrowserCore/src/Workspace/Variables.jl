@@ -43,8 +43,8 @@
 # ```text
 #     plot          code view     after a click on a variable
 #     continuous    continuous    the plot runs once, and gives the value
-#     continuous    single        the value comes with the next run of the plot, or with `Start` to the code view
-#     single        any           the value comes with `Start` to the plot or to the code view, which are the same then
+#     continuous    single        the value comes with the next run of the plot, or with `Run` to the code view
+#     single        any           the value comes with `Run` to the plot or to the code view, which are the same then
 # ```
 #
 # TODO: when a run calls a function several times, as `process` can call a helper, the values are those of the call that began last, and a loop leaves those of its last pass.
@@ -60,7 +60,7 @@ struct OwnRun
 end
 # What a run made: the output of a view, by its id, the result of a computation, or the values of a code view alone. The id of a code view stands for the run of its script.
 const RunKey = Union{String,ComputationKey,OwnRun}
-# The code view that got the message `Start`: its values may start a run in the mode `single` too.
+# The code view that got the message `Run`: its values may start a run in the mode `single` too.
 const STARTED = ScopedValue("")
 
 """
@@ -421,7 +421,7 @@ draws_itself(workspace::Workspace, x::String)::Bool = @lock workspace.views.lock
 
 # ## Run in a code view
 
-# The view whose code the code view `x` shows, if it is in the mode `single`: `Start` and `Stop` of the code view are those of this view.
+# The view whose code the code view `x` shows, if it is in the mode `single`: `Run` and `Stop` of the code view are those of this view.
 function held_view(views::Views, x::String)::Union{Nothing,String}
     shown = shown_view(views.views[x])
     return shown !== nothing && holding(views, shown) !== nothing ? shown : nothing

@@ -13,11 +13,11 @@
 # The mode of a code view (see [`Runs.jl`](Runs.md)) says when its script runs:
 #
 # ```text
-#     single        at each message `Start`, such as a click on Run. Every script starts in this mode, so to look at a file never runs it
+#     single        at each message `Run`. Every script starts in this mode, so to look at a file never runs it
 #     continuous    at once, and again after each save, while a window shows the code view
 # ```
 #
-# When the code view shows another file, the mode is `single` again.
+# `Start` and `Stop` change the mode. When the code view shows another file, the mode is `single` again.
 #
 # A script runs in `Main`, as with `include` in the REPL, so it sees the variables of the REPL, such as the one that holds the open workspace, and the REPL sees those of the script afterwards. One
 # statement of the file runs after another. For the values, each statement gets the same recorder as a function (see [`Recorders.jl`](Recorders.md)).
@@ -83,16 +83,17 @@ function follow_code!(workspace::Workspace, x::AbstractString; start::Bool=false
     return held
 end
 
-function receive(workspace::Workspace, ::CodeView, window, ::Start)
-    x = READ_VIEW[]
-    runs! = follow_code!(workspace, x).script === nothing ? run_values! : run_script!
-    return errormonitor(Threads.@spawn runs!(workspace, x))
+# The continuous run of a code view gives the values at each change, or runs its script at each save.
+function receive(workspace, ::CodeView, window, ::Run)
+    runs! = follow_code!(workspace, window.view).script === nothing ? run_values! : run_script!
+    return errormonitor(Threads.@spawn runs!(workspace, window.view))
 end
-function receive(workspace::Workspace, ::CodeView, window, ::Stop)
-    x = READ_VIEW[]
-    held, views = follow_code!(workspace, x), workspace.views
+receive(workspace, ::CodeView, window, ::Start) = write_code_mode!(workspace, window.view, "continuous")
+function receive(workspace, ::CodeView, window, ::Stop)
+    x, views = window.view, workspace.views
+    held = follow_code!(workspace, x)
     shown = @lock views.lock held_view(views, x)
-    shown === nothing || return stop_run!(workspace, shown)
+    shown !== nothing && @lock(views.lock, run_state(views.held[shown])) == "running" && return stop_run!(workspace, shown)
     @lock views.lock held.script === nothing || run_state(held) != "running" || change_run!(views, x) do
         held.number += 1
         held.working, held.other, held.behind = 0, true, true
@@ -100,7 +101,20 @@ function receive(workspace::Workspace, ::CodeView, window, ::Stop)
         raise!(views, string(ViewAddress(x, :output)))
     end
     notify(views.event)
-    return nothing
+    return write_code_mode!(workspace, x, "single")
+end
+# Write the mode of the code view `x`.
+function write_code_mode!(workspace::Workspace, x::String, mode::String)::Nothing
+    views, held = workspace.views, follow_code!(workspace, x)
+    return change_mode!(workspace, x, mode) do address
+        ## `continuous` is the default, except for a script.
+        mode == "single" || held.script !== nothing ? (views.values[address] = mode) : delete!(views.values, address)
+        mode == "single" && return
+        ## A value that waits is asked for again, and a script that `Stop` ended runs again.
+        held.script !== nothing && held.other && (held.script = Script(held.script.path))
+        held.other = held.behind = false
+        raise_output!(workspace, x)
+    end
 end
 
 # Run the script of the code view `x`, after its run before has ended.

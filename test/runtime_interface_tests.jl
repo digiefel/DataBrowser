@@ -155,7 +155,7 @@ end
             @eval visualize!($workspace, Later(); id="later")
             @test ask(Dict("op" => "read", "id" => 2, "address" => "view/later/output", "part" => Dict("count" => 4)))["output"]["twice"] == 8
             ## A window sends the view a message with a value, and gets one back.
-            found = only(messages(views(workspace)["later"]))
+            found = only(message for message in messages(views(workspace)["later"]) if nameof(message.type) == :Add)
             @test found.fields == (; amount=Int) && found.help == "Add an amount to the count."
             HTTP.WebSockets.send(socket, MsgPack.pack(Dict("op" => "subscribe", "id" => 3, "address" => "view/later/messages")))
             add = Dict("type" => "Add", "fields" => Dict("amount" => 2))

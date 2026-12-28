@@ -132,33 +132,33 @@ end
 DataBrowserAPI.receive(workspace, view::<type of the view>, window, message::MoveTo) = <move the stage to message.position>
 ```
 
-A view takes the messages for which its type has a method, and `messages(view)` lists them with their fields and documentation. `window` is the window of the client that sent the message, and
-`send(window, message)` sends one back to the part of the view that draws there. A script sends a message with `send(view, MoveTo(2.5))`, and `window` is then `nothing`.
+`window` is the window of the client that sent the message: `window.view` is the id of the view, and `send(window, message)` sends a message back to the part of the view that draws there.
+`messages(view)` lists the messages that a view takes, with their fields and documentation. A script sends one with `send(view, MoveTo(2.5))`; what the view sends back then goes to no window.
 
 The messages of a client wait for each other, so a method that takes long starts a task with `Threads.@spawn` and returns.
 
-DataBrowser defines two messages, for views that run something: [`Start`](@ref) and [`Stop`](@ref).
+DataBrowser has methods for three messages: [`Run`](@ref), [`Start`](@ref) and [`Stop`](@ref).
 """
 function receive end
 
 """
+    Run()
+
+The message that computes the output of a view once, with its present items and states.
+"""
+struct Run end
+
+"""
     Start()
 
-The message that starts a run of a view. A view whose type has methods of [`receive`](@ref) for `Start` and [`Stop`](@ref) has a Run button, and a mode
-that says whether the view follows each change by itself, or waits for `Start`. A view without them always follows each change.
-
-If a run computes the output of the view once more, the method is one line:
-
-```julia
-DataBrowserAPI.receive(workspace, view::<type of the view>, window, message::Union{Start,Stop}) = DataBrowserCore.run_output!(workspace, message)
-```
+The message that starts the continuous run of a view: from then on, its output is computed again at each change of its code, its items or its states. Every view starts so.
 """
 struct Start end
 
 """
     Stop()
 
-The message that ends the run that [`Start`](@ref) started. The view keeps the result that it had before.
+The message that ends what a view runs: the continuous run, or the one that [`Run`](@ref) began. The view keeps the result that it has, whatever changes, until it gets `Run` or [`Start`](@ref).
 """
 struct Stop end
 

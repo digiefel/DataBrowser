@@ -8,7 +8,7 @@ module DataBrowserCore
 using DataBrowserAPI
 using DataBrowserAPI: @timed_dbg
 using DataBrowserAPI: ProjectConfig
-import DataBrowserAPI: Command, commands, Start, Stop, Computation, computation, inputs, evaluate, last_execution
+import DataBrowserAPI: Command, commands, Run, Start, Stop, Computation, computation, inputs, evaluate, last_execution
 
 include("Computation.jl")
 include("CodeRevisions.jl")
@@ -49,7 +49,6 @@ using .Workspace:
     describe_view!,
     send,
     messages,
-    run_output!,
     run_command,
     subscribe,
     request,
@@ -57,6 +56,7 @@ using .Workspace:
     item_address
 
 export Command,
+    Run,
     Start,
     Stop,
     commands,
@@ -98,7 +98,6 @@ export Command,
     describe_view!,
     send,
     messages,
-    run_output!,
     run_command,
     subscribe,
     write!,

@@ -213,9 +213,9 @@ end
     end
 end
 
-@testitem "a plot in the mode single keeps its figure until it runs, and when the user stops the run" setup=[RegisteredPlotTests, PlotWindows] begin
+@testitem "a plot that is stopped keeps its figure until it runs, and when the user stops the run" setup=[RegisteredPlotTests, PlotWindows] begin
     using WgpuMakie
-    using DataBrowserCore.Workspace: Selection, Start, Stop, send, visualize!, write!
+    using DataBrowserCore.Workspace: Selection, Run, Stop, send, visualize!
     reset(GATE)
     traces = [PlotTestTrace(name, device, [1.0, 2.0]) for (name, device) in ("a" => "D1", "b" => "D2", "slow" => "slow")]
     workspace = open_workspace(PlotTestProject(PlotTestSource(traces)))
@@ -228,27 +228,25 @@ end
         view = visualize!(workspace, MakieView(; items="item/shown"); id="plot")
         window = open_window(workspace)
         @test waits(() -> figure(window) !== nothing)
-        first = window.figure
-        ## The first run of the mode draws once.
-        write!(workspace, "view/plot/run", "single")
-        @test waits(() -> !in(figure(window), (first, nothing)) && run_is("current"))
         kept = window.figure
+        send(view, Stop())
+        @test run_is("current")
 
         show!("b")
         @test waits(() -> run_is("behind"))
         sleep(0.5)
         @test figure(window) == kept
-        wait(send(view, Start()))
+        send(view, Run())
         @test waits(() -> !in(figure(window), (kept, nothing)) && run_is("current"))
         kept = window.figure
 
         show!("slow")
-        wait(send(view, Start()))
+        send(view, Run())
         @test waits(() -> run_is("running"))
         send(view, Stop())
         notify(GATE)
         @test waits(() -> figure(window) == kept && run_is("behind"))
-        wait(send(view, Start()))
+        send(view, Run())
         @test waits(() -> !in(figure(window), (kept, nothing)) && run_is("current"))
     finally
         notify(GATE)
@@ -258,7 +256,7 @@ end
 
 @testitem "a code view gives the values of the variables from the run that draws the plot" setup=[RegisteredPlotTests, PlotWindows] begin
     using WgpuMakie
-    using DataBrowserCore.Workspace: CodeView, Selection, Start, send, subscribe, visualize!, write!
+    using DataBrowserCore.Workspace: CodeView, Selection, Run, Stop, send, visualize!
     import DataBrowserAPI
     path = joinpath(mktempdir(), "drawing.jl")
     write(path, """
@@ -292,14 +290,13 @@ end
         workspace["shown"] = Selection(["b"])
         @test waits(() -> values()["peak"] == 5.0) && RUNS[] == runs + 2
 
-        ## A plot in the mode single gives the values of its last run, and `Start` to the code view runs the plot.
-        write!(workspace, "view/plot/run", "single")
-        @test waits(() -> RUNS[] == runs + 3)
+        ## A plot that is stopped gives the values of its last run, and `Run` to the code view runs the plot.
+        send(plot, Stop())
         workspace["shown"] = Selection(["a"])
         @test waits(() -> read(workspace, "view/plot/run").state == "behind")
-        @test values()["peak"] == 5.0 && RUNS[] == runs + 3
-        wait(send(code, Start()))
-        @test waits(() -> values()["peak"] == 2.0) && RUNS[] == runs + 4
+        @test values()["peak"] == 5.0 && RUNS[] == runs + 2
+        wait(send(code, Run()))
+        @test waits(() -> values()["peak"] == 2.0) && RUNS[] == runs + 3
         @test read(workspace, "view/plot/run").state == "current"
     finally
         close_workspace!(workspace)

@@ -205,14 +205,14 @@ the variables show the values from before the error.
 ### Run a script
 
 A *script* is a Julia file of the project that no other code loads, for example one that exports a figure. A code view can run it as a whole. When you open a script,
-it waits for a click on Run, or for the message `Start`. The button with two arrows, or the mode `continuous`, runs it at once and again after each save, while a window shows it:
+it waits for a click on Run, or for the message `Run`. The button with two arrows, or the message `Start`, runs it at once and again after each save, while a window shows it:
 
 ```julia
 view = visualize!(workspace, CodeView(; code="file/export.jl"); id="script")
-send(view, Start())                                       # run the whole file
+send(view, Run())                                         # run the whole file
 output(view).variables["script"]["total"]                 # the value of a variable outside its functions
 output(view).script.error                                 # the error that ended it, with its line, or `nothing`
-write!(workspace, "view/script/run", "continuous")        # run it again after each save
+send(view, Start())                                       # run it again after each save
 ```
 
 A script runs in `Main`, as with `include` in the REPL. So it uses the variable that holds the workspace there, and the REPL has the variables of the script afterwards:
@@ -459,7 +459,7 @@ struct Moved
 end
 function DataBrowserAPI.receive(workspace, view::<type of the view>, window, message::MoveTo)
     <move the stage to message.position>
-    window === nothing || send(window, Moved(message.position))
+    send(window, Moved(message.position))
 end
 ```
 
@@ -472,19 +472,22 @@ const window = rt.open(view.id, ({ type, fields }) => {
 button.onclick = () => window.send('MoveTo', { position: 2.5 })
 ```
 
-A script sends a message without a window: `send(views(workspace)["<view id>"], MoveTo(2.5))`. For example, `Start()` starts a run.
+A script sends the same message with `send(views(workspace)["<view id>"], MoveTo(2.5))`.
 
-A view that takes `Start` and `Stop`, such as a plot, runs at each change of its code, its items and its states. To keep a result while you change these, let the view run
-only when you say so. In DataBrowserLive, the same is the button with two arrows in the title bar, which shows the button Run:
+The output of a view is computed again at each change of its code, its items and its states. To keep a result while you change these, stop the view, and let it run
+only when you say so:
 
 ```julia
-write!(workspace, "view/<view id>/run", "single")       # the view keeps its result from now on
-send(views(workspace)["<view id>"], Start())            # one run, with the present code, items and states
-write!(workspace, "view/<view id>/run", "continuous")   # run at each change again
+view = views(workspace)["<view id>"]
+send(view, Stop())     # keep what it shows
+send(view, Run())      # compute the output once, with the present code, items and states
+send(view, Start())    # compute at each change again
 ```
 
-The values of the variables in a code view wait too while their plot waits, and `Start` to either view runs the code for both. A code view also has this choice for itself: with
-`single`, a click on a variable starts no run, and its value comes with the next run of the plot or with `Start` to the code view.
+In DataBrowserLive, the button with two arrows in the title bar sends `Stop` and `Start`, and a view that is stopped has a button for `Run`. Trees and tables have neither, since they always show the latest items.
+
+The values of the variables in a code view wait too while their plot is stopped, and `Run` to either view runs the code for both. You can also stop only the code view:
+a click on a variable then starts no run, and its value comes with the next run of the plot or with `Run` to the code view.
 
 `unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as it
 was saved in `databrowser.toml`. The selection of the view also leaves the workspace, unless another
@@ -677,7 +680,7 @@ For the view `metadata` of the example:
 | `modules` | which modules are on | a client or a script switches one |
 | `view/metadata/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
 | `view/metadata/output` | what the view shows | an input of the view gets a new revision, or one of its states is written, except its `client_states`; for a view without inputs, any item of the workspace changes |
-| `view/<id>/run`, for a view that takes `Start` and `Stop` | when the code runs, and whether the view is behind | a client or a script chooses when, a run starts or ends, or something changes after the last run |
+| `view/<id>/run`, for a view that takes `Run`, `Start` and `Stop` | when the code runs, and whether the view is behind | a client or a script chooses when, a run starts or ends, or something changes after the last run |
 | `view/metadata/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
 | `view/metadata/state/range` | the value that the view wrote last, `1:100` at first | the view writes it |
 | `view/metadata/output/total` | one field of the output, and likewise any piece of a value | it has the revision of the output, and a subscriber is called only when the piece changed |

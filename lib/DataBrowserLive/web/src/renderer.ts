@@ -19,7 +19,7 @@ export type DeclaredView = {
   addresses: Record<string, string>
   follows: Record<string, string>
   selects: Record<string, { id: string; of: 'items' | 'parts' }>
-  /** Whether the view takes the messages `Start` and `Stop`, and so has the address `view/<id>/run`, which says when it runs. */
+  /** Whether the view takes the messages `Run`, `Start` and `Stop`, and so has the address `view/<id>/run`, which says when it runs. */
   runs?: boolean
 }
 

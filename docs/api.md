@@ -211,7 +211,7 @@ DataBrowserAPI.ProjectConfig
 ### Views
 
 `visualize!` adds a view to a workspace, and `unvisualize!` removes it. `selection` gives what is
-selected in a view, and `select!` changes it. `send` sends a view a message, such as `Start()`, which runs it once, and `messages` lists those that it takes. `output` gives what a view shows. `subscribe`, `read` and `write!` read and write the
+selected in a view, and `select!` changes it. `send` sends a view a message, such as `Run()`, which computes its output once, and `messages` lists those that it takes. `output` gives what a view shows. `subscribe`, `read` and `write!` read and write the
 values of the inputs, outputs and state of a view by their addresses, as [Views](views.md) explains.
 
 ```@docs
@@ -225,8 +225,8 @@ DataBrowserCore.selection(::DataBrowserCore.ViewHandle)
 DataBrowserCore.select!(::DataBrowserCore.ViewHandle, ::AbstractVector{<:AbstractString})
 DataBrowserCore.send
 DataBrowserCore.messages
-DataBrowserCore.run_output!
 DataBrowserAPI.receive
+DataBrowserAPI.Run
 DataBrowserAPI.Start
 DataBrowserAPI.Stop
 DataBrowserCore.subscribe

@@ -221,16 +221,16 @@ end
         workspace["selected"] = W.Selection(["broken one"])
         @test seen(10, "top") && occursin("no signal", value("total").message)
 
-        # In the mode single, an item that has no values yet waits for `Start`.
-        W.write!(workspace, "view/code/run", "single")
+        # In the mode single, an item that has no values yet waits for `Run`.
+        W.send(view, W.Stop())
         workspace["selected"] = W.Selection(["abc"])
         @test timedwait(() -> value("total") === W.WAITS, 20; pollint=0.02) === :ok
         @test read(workspace, "view/code/run").state == "behind"
-        wait(W.send(view, W.Start()))
+        wait(W.send(view, W.Run()))
         @test value("total") == 4 && read(workspace, "view/code/run").state == "current"
 
         # After an edit, `process` runs for the item anyway, and that run gives the values.
-        W.write!(workspace, "view/code/run", "continuous")
+        W.send(view, W.Start())
         before = RUNS[]
         write(path, replace(code, "total = sum(numbers)" => "total = 10sum(numbers)"))
         @test seen(40, "total")
