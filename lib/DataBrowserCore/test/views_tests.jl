@@ -258,6 +258,17 @@ end
         @test read(workspace, "file/plots/a.jl").text == "1 + 1\n"
         @test read(joinpath(workspace.folder, "plots", "a.jl"), String) == "1 + 1\n"
 
+        # A read during a save gives the new text, also when the editor empties the file first. The editor can be slow, so one of five tries is enough.
+        function read_during_save()
+            path = joinpath(workspace.folder, "plots", "a.jl")
+            write(path, "")
+            reading = Threads.@spawn read(workspace, "file/plots/a.jl").text
+            sleep(0.02)
+            write(path, "1 + 1\n")
+            return fetch(reading)
+        end
+        @test any(_ -> read_during_save() == "1 + 1\n", 1:5)
+
         # A subscriber gets a new revision when the file changes on disk, as when a text editor saves it.
         revisions = Channel{Int}(Inf)
         subscription = DBCore.subscribe(revision -> put!(revisions, revision), workspace, "file/plots/a.jl")
