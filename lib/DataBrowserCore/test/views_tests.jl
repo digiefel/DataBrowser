@@ -161,6 +161,10 @@ end
         @test sort(read(workspace, "view/linked/input/items").table.id) == ["w1", "w2"]
         W.write!(workspace, "view/linked/input/items", ["item/w2"])
         @test isempty(read(workspace, "views").table.follows[3])
+        # A list can name a selection beside an item, and gives the items of both.
+        W.write!(workspace, "view/linked/input/items", ["view/table/selection", "item/w2"])
+        @test read(workspace, "view/linked/input/items").table.id == ["w1", "w2"]
+        W.write!(workspace, "view/linked/input/items", ["item/w2"])
         W.select!(tree, ["w1"])
         @test read(workspace, "view/linked/input/items").table.id == ["w2"]
         @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", "view/nowhere/output")
@@ -199,8 +203,8 @@ end
         @test read(workspace, "view/metadata7/output/total").value == all_items.total
         @test read(workspace, "view/metadata7/output/names/2").text == "label"
         @test W.split_address("item/lab%2Frun 1/data/x") == ("item/lab%2Frun 1", ["data", "x"])
-        @test timedwait(() -> !read(workspace, "item/w1/data").working, 20) === :ok
-        @test read(workspace, "item/w1/data").text == "w1"
+        ## The data stays in memory only until a read takes it, so the same read has to give it.
+        @test timedwait(() -> get(read(workspace, "item/w1/data"), :text, "") == "w1", 20) === :ok
         @test read(workspace, "item/w1/metadata/lot").text == "Lw1"
         @test read(workspace, "view/linked/input/items/w1/metadata/lot").text == "Lw1"
         @test_throws Exception read(workspace, "item/w9")
@@ -260,6 +264,7 @@ end
         close(subscription)
 
         # An address in another form names the same file, and its subscriber hears of a change.
+        revisions = Channel{Int}(Inf)
         subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots//./a.jl")
         first = take!(revisions)
         write(joinpath(workspace.folder, "plots", "a.jl"), "3 + 3\n")
@@ -280,6 +285,7 @@ end
         write(joinpath(workspace.folder, "plots", ".hidden"), "")
         @test read(workspace, "file/plots/").values == ["a.jl", "b.jl", "folder/"]
         @test read(workspace, "file/plots//./").values == ["a.jl", "b.jl", "folder/"]
+        revisions = Channel{Int}(Inf)
         subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots/")
         first = take!(revisions)
         write(joinpath(workspace.folder, "plots", "c.jl"), "")

@@ -127,7 +127,7 @@ A field keeps the meaning it has today:
   for a tree, a region for a plot. Core keeps it at `view/<id>/selection`. A view without this field
   has an empty selection. A selection field that gets the selection of another view, as in
   `GraphView(; selection=selection(tree))`, shares it: both views write the same selection.
-  `SelectionOutput` and `ViewOutput` go away.
+  `SelectionOutput` goes away.
 - Every other field is *state*, such as the sort order or the range on screen. All fields of a data
   view are state; Core gives every data view its input `items` and its `selection`.
 
@@ -858,7 +858,7 @@ DBLive. Signing in to the site happens in the web view, whose profile keeps it.
 
 | Where | Change | Deleted |
 | --- | --- | --- |
-| DataBrowserAPI | | `kind`, `cast`, `ViewInput`, `SelectionOutput`, `ViewOutput` |
+| DataBrowserAPI | | `kind`, `cast`, `ViewInput`, `SelectionOutput` |
 | Core | state for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input |
 | the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any output | |
 | DataBrowserPlots and Grafico | the state `mime` of `MakieView` and `GraficoView`; `results` | the state field `plots` |

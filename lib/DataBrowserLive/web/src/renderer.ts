@@ -6,7 +6,7 @@ import type { Runtime } from './runtime'
  * A view as the workspace declares it. The declaration is in the project; `inputs`, `outputs` and
  * `addresses` map each input, output and state to its address, for example `view.inputs.items`, and `output` is the
  * address of what the view shows. `follows` maps
- * each input that follows a value to the id of the selection or the item that it follows, or to the
+ * each input with one address to the id of the selection there, or to the
  * address of another value, such as the output of a view, and `selects` maps
  * each output that holds a selection to its id and to what it holds: items, or parts of their data.
  */

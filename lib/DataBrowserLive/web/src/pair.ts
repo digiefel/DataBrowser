@@ -9,6 +9,7 @@
 
 import { renderSVG } from 'uqr'
 import { commands } from './commands'
+import { element } from './data'
 import type { Runtime } from './runtime'
 import { whole } from './runtime'
 
@@ -22,13 +23,6 @@ type Pairing = {
 
 // The host looks at Tailscale again this often, in milliseconds, while the panel is open.
 const CHECK_EVERY = 2000
-
-const element = (tag: string, className: string, ...children: (string | Node)[]) => {
-  const made = document.createElement(tag)
-  if (className) made.className = className
-  made.append(...children)
-  return made
-}
 
 /** Add the command of the button "Pair device", and show on the button whether the workspace is paired. */
 export function followPairing(rt: Runtime) {

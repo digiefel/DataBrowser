@@ -107,46 +107,72 @@ const IID_WEB_MESSAGE_RECEIVED = GUID(0x57213F19, 0x00E6, 0x49FA, (0x8E, 0x07, 0
 
 const IID_DEVTOOLS_COMPLETED = GUID(0x5C4889F0, 0x5EF6, 0x4C5A, (0x95, 0x2C, 0xD8, 0xF1, 0xB9, 0x2D, 0x05, 0x74))
 
-"""A COM object of this program: its vtable, then the identifier of the one interface it has."""
+"""
+A COM object of this program, in memory of its own outside Julia's: the address of its vtable, the
+identifier of the one interface it has, the number of *references*, the holders that still use it,
+and the function pointers of the vtable.
+"""
 struct ComObject
     vtable::Ptr{Ptr{Cvoid}}
     interface::GUID
+    references::UInt32
+    methods::NTuple{4, Ptr{Cvoid}}
 end
 
-# The three methods that every COM object has. The objects of this program live as long as the
-# process, so they count no references. An object gives itself for IUnknown and for its own
+# The three methods that every COM object has. WebView2 calls them on the main thread, as it does
+# every handler, so the count needs no lock. An object gives itself for IUnknown and for its own
 # interface, and refuses every other one with E_NOINTERFACE.
 function query_interface(object::Ptr{ComObject}, interface::Ptr{GUID}, result::Ptr{Ptr{Cvoid}})::HRESULT
     asked = unsafe_load(interface)
     if asked == IID_IUNKNOWN || asked == unsafe_load(object).interface
+        add_reference(object)
         unsafe_store!(result, Ptr{Cvoid}(object))
         return 0
     end
     unsafe_store!(result, C_NULL)
     return reinterpret(Int32, 0x80004002)
 end
-add_reference(object::Ptr{Cvoid})::UInt32 = 1
-release(object::Ptr{Cvoid})::UInt32 = 1
 
-const COM_VTABLES = Vector{Vector{Ptr{Cvoid}}}()
-const COM_OBJECTS = Vector{Vector{ComObject}}()
+# The address of the count of references of `object`.
+references(object::Ptr{ComObject}) = Ptr{UInt32}(object + fieldoffset(ComObject, 3))
+
+function add_reference(object::Ptr{ComObject})::UInt32
+    count = unsafe_load(references(object)) + UInt32(1)
+    unsafe_store!(references(object), count)
+    return count
+end
+
+# The last holder that releases an object frees its memory.
+function release(object::Ptr{ComObject})::UInt32
+    count = unsafe_load(references(object)) - UInt32(1)
+    count == 0 ? Libc.free(object) : unsafe_store!(references(object), count)
+    return count
+end
 
 """
     com_object(interface::GUID, invoke::Ptr{Cvoid}) -> Ptr{Cvoid}
 
 A COM object with the interface `interface`, which has one method beyond the first three,
-`Invoke`, as every WebView2 handler has.
+`Invoke`, as every WebView2 handler has. The caller holds one reference to it, and gives it back with
+[`release_object`](@ref).
 """
 function com_object(interface::GUID, invoke::Ptr{Cvoid})::Ptr{Cvoid}
-    vtable = Ptr{Cvoid}[@cfunction(query_interface, HRESULT, (Ptr{ComObject}, Ptr{GUID}, Ptr{Ptr{Cvoid}})),
-                        @cfunction(add_reference, UInt32, (Ptr{Cvoid},)),
-                        @cfunction(release, UInt32, (Ptr{Cvoid},)),
-                        invoke]
-    object = [ComObject(pointer(vtable), interface)]
-    push!(COM_VTABLES, vtable)
-    push!(COM_OBJECTS, object)
-    return Ptr{Cvoid}(pointer(object))
+    object = Ptr{ComObject}(Libc.malloc(sizeof(ComObject)))
+    methods = (@cfunction(query_interface, HRESULT, (Ptr{ComObject}, Ptr{GUID}, Ptr{Ptr{Cvoid}})),
+               @cfunction(add_reference, UInt32, (Ptr{ComObject},)),
+               @cfunction(release, UInt32, (Ptr{ComObject},)),
+               invoke)
+    unsafe_store!(object, ComObject(Ptr{Ptr{Cvoid}}(object + fieldoffset(ComObject, 4)), interface, 1, methods))
+    return Ptr{Cvoid}(object)
 end
+
+"""
+    release_object(object::Ptr{Cvoid}) -> UInt32
+
+Give back one reference to the COM object `object`, of WebView2 or of this program, and return how
+many are left.
+"""
+release_object(object::Ptr{Cvoid})::UInt32 = ccall(method(object, 2), UInt32, (Ptr{Cvoid},), object)
 
 """
     trace(text::String)
@@ -205,8 +231,9 @@ function window_procedure(handle::Ptr{Cvoid}, message::UInt32, wparam::UInt, lpa
             native = pop!(WINDOWS, window)
             if native.controller != C_NULL
                 ccall(method(native.controller, 24), HRESULT, (Ptr{Cvoid},), native.controller)  # Close
-                ccall(method(native.controller, 2), UInt32, (Ptr{Cvoid},), native.controller)  # Release
+                release_object(native.controller)
             end
+            foreach(release_object, (native.controller_handler, native.message_handler, native.resource_handler))
             window_closed(window)
         end
     end
@@ -259,7 +286,7 @@ function requested_web_resource(handler::Ptr{Cvoid}, sender::Ptr{Cvoid}, argumen
     ccall(method(request[], 3), HRESULT, (Ptr{Cvoid}, Ref{Ptr{UInt16}}), request[], uri)  # get_Uri
     address = from_wide(uri[])
     ccall((:CoTaskMemFree, "ole32"), Cvoid, (Ptr{UInt16},), uri[])
-    ccall(method(request[], 2), UInt32, (Ptr{Cvoid},), request[])  # Release
+    release_object(request[])
 
     window = window_of(handler)
     file = window == 0 ? nothing : served_file(WINDOWS[window].options, request_path(address))
@@ -271,8 +298,8 @@ function requested_web_resource(handler::Ptr{Cvoid}, sender::Ptr{Cvoid}, argumen
           ENVIRONMENT[], stream, status, wide(status == 200 ? "OK" : "Not Found"),
           wide("Content-Type: " * type * "\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *"), response)
     ccall(method(arguments, 5), HRESULT, (Ptr{Cvoid}, Ptr{Cvoid}), arguments, response[])  # put_Response
-    ccall(method(response[], 2), UInt32, (Ptr{Cvoid},), response[])  # Release
-    ccall(method(stream, 2), UInt32, (Ptr{Cvoid},), stream)  # Release
+    release_object(response[])
+    release_object(stream)
     return 0
 end
 
@@ -318,6 +345,8 @@ function created_controller(handler::Ptr{Cvoid}, result::HRESULT, controller::Pt
     end
     fit_webview(native)
     navigated = ccall(method(webview[], 5), HRESULT, (Ptr{Cvoid}, Ptr{UInt16}), webview[], wide(url))  # Navigate
+    release_object(settings[])
+    release_object(webview[])
     trace("navigated to " * url * ": HRESULT " * string(navigated))
     return 0
 end
@@ -355,8 +384,9 @@ function start_environment()
     trace("library handle " * string(UInt(handle)) * ", function " * string(UInt(create)))
     # Arguments: check for a running instance, runtime type 0 (installed), the profile folder, no
     # options, and the handler that receives the environment.
-    started = ccall(create, HRESULT, (Bool, Cint, Ptr{UInt16}, Ptr{Cvoid}, Ptr{Cvoid}), true, 0, wide(data), C_NULL,
-          com_object(IID_ENVIRONMENT_COMPLETED, @cfunction(created_environment, HRESULT, (Ptr{Cvoid}, HRESULT, Ptr{Cvoid}))))
+    handler = com_object(IID_ENVIRONMENT_COMPLETED, @cfunction(created_environment, HRESULT, (Ptr{Cvoid}, HRESULT, Ptr{Cvoid})))
+    started = ccall(create, HRESULT, (Bool, Cint, Ptr{UInt16}, Ptr{Cvoid}, Ptr{Cvoid}), true, 0, wide(data), C_NULL, handler)
+    release_object(handler)
     trace("started the environment: HRESULT " * string(started))
     return nothing
 end
@@ -428,9 +458,11 @@ function take_native_picture(window::Int, picture::Int, area::Area)
     clip = "{\"x\":" * string(area.x) * ",\"y\":" * string(area.y) * ",\"width\":" * string(area.width) * ",\"height\":" * string(area.height) * ",\"scale\":1}"
     asked = ccall(method(webview[], 36), HRESULT, (Ptr{Cvoid}, Ptr{UInt16}, Ptr{UInt16}, Ptr{Cvoid}),  # CallDevToolsProtocolMethod
                   webview[], wide("Page.captureScreenshot"), wide("{\"format\":\"png\",\"clip\":" * clip * "}"), handler)
-    ccall(method(webview[], 2), UInt32, (Ptr{Cvoid},), webview[])  # Release
+    release_object(webview[])
     trace("asked for a picture: HRESULT " * string(asked))
     asked == 0 || took_screenshot(handler, asked, Ptr{UInt16}(C_NULL))
+    ## WebView2 holds the handler until it has called it.
+    release_object(handler)
     return nothing
 end
 

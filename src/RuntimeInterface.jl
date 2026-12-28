@@ -37,17 +37,17 @@
 # `REPLs.jl` describes. Every other address names a value
 # of the workspace. A message with a field `window`, the id of a window of the client, goes to that
 # window: the host keeps a figure for each window that shows a `MakieView` or a `GraficoView`, as
-# `client_window` of DataBrowserPlots describes. Its subscription to `view/<id>/output`, whose
+# `client_window` of DataBrowserPlots describes. Its subscription to `view/<view id>/output`, whose
 # `part` holds the size of the window, opens the window, and the end of the subscription closes it.
 # DEPRECATED: plot views are the only views with a protocol of their own; they will get an output
 # as every other view has, and the field `window` then goes away. The request `view.add` at `views` adds a view of a
 # type that `viewtypes` lists, or a view as saved in `databrowser.toml`, and `view.remove` at
-# `view/<id>` removes the view `id`. The request `command.run` at `commands` runs a command of the
+# `view/<view id>` removes the view `id`. The request `command.run` at `commands` runs a command of the
 # project.
 #
-# An *address* names a value of the workspace, such as `views`, `view/metadata1/output` or
-# `item/a.csv`, and continues into the value, as a path continues into a folder:
-# `view/data/output/a.csv` is a piece of the output of the view `data`. A *revision* is a
+# An *address* names a value of the workspace, such as `views`, `view/<view id>/output` or
+# `item/<item id>`, and continues into the value, as a path continues into a folder:
+# `view/<view id>/output/<field>` is one field of the output of a view. A *revision* is a
 # number that increases each time the value changes: see `subscribe`, `read` and `write!` of
 # DataBrowserCore, which answer these messages. A subscription to a piece hears of a revision only
 # when that piece changed. The address `client/<client name>/<setting>` holds a
@@ -60,7 +60,7 @@
 # `sort`, `ranges`, `fields`, `mime` and `as`. A list, such as `errors` or the inbox, takes `range`, and a
 # table that is the data of an item takes `rows`. The answer is an open map too: beside `revision`
 # and `working`, it holds `kind`, the kind of the value, and the fields that `read` returns for that
-# kind. For the whole output of a view, at `view/<id>/output`, the other fields of `part` are values of
+# kind. For the whole output of a view, at `view/<view id>/output`, the other fields of `part` are values of
 # its states, such as `range`, for this read alone. Four things differ from Julia:
 #
 # - A range is `[first, last]`, where `first` counts from 0 and `last` is left out, or
@@ -299,8 +299,7 @@ connection. `serve` opens no window: `open_browser` does. The server also gives 
 ```julia
 using DataBrowser, DataBrowserCore
 workspace = open_workspace(project)
-tree = visualize!(workspace, TreeView(); id="tree")
-visualize!(workspace, MetadataTable(; selection=selection(tree)); id="table")
+visualize!(workspace, view::AbstractView; id="<view id>")
 server = DataBrowser.serve(workspace)
 DataBrowser.address(server)  # "ws://127.0.0.1:40123/3f9c…"
 # ...
@@ -464,7 +463,7 @@ end
 # Add a view, as `visualize!` adds it, or remove one. `view.add` at `views` makes the view type named
 # `type`, which `viewtypes` lists, as `linked` makes it with the selection whose id is `selection`,
 # or the view `view` as saved in `databrowser.toml`, under the id `id`, which the client chooses;
-# with `replace` true, it replaces the view with that id. It gives the id of the view. `view.remove` at `view/<id>` removes the view `id`, and gives it as it was saved in `databrowser.toml`.
+# with `replace` true, it replaces the view with that id. It gives the id of the view. `view.remove` at `view/<view id>` removes the view `id`, and gives it as it was saved in `databrowser.toml`.
 # `viewtype.describe` at `viewtypes` adds the view type that a client describes, as `describe_view!`
 # adds it, with `type`, its name, `kind`, which is the name when not given, `state`, the starting
 # value of each state by its name, and `file`, the path of the file that draws the views.
