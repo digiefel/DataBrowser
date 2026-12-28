@@ -57,7 +57,7 @@ DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestOther}) =
 DataBrowserPlots.item_plots(::PlotTestProject, ::Type{PlotTestThird}) =
     [ItemPlot("Both", shared_setup, shared_draw), ItemPlot("Traces", shared_setup, (data, metadata, figure) -> 1)]
 
-export @plot, Axis, DataBrowserCore, Figure, FixedItems, GATE, Grafico, Graphic, Lines, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
+export @plot, Axis, DataBrowserCore, Figure, GATE, Grafico, Graphic, Lines, PlotTestOther, PlotTestProject, PlotTestSource, PlotTestThird, PlotTestTrace, T, close_workspace!, content, data, draw, items, label, mapping, metadata, open_workspace, output, plot, plots, visual, wait_workspace_idle!
 
 end
 
@@ -166,7 +166,7 @@ end
 
 @testitem "a plot registered with functions that exist already gives the output of an open view a new revision" setup=[RegisteredPlotTests] begin
     import DataBrowserAPI, DataBrowserRecipes
-    using DataBrowserCore: subscribe, visualize!
+    using DataBrowserCore: item_address, subscribe, visualize!
     folder = mktempdir()
     write(joinpath(folder, "a.txt"), "1")
     config = DataBrowserAPI.ProjectConfig(save=false)
@@ -177,7 +177,7 @@ end
     workspace = open_workspace(project)
     try
         wait_workspace_idle!(workspace)
-        view = visualize!(workspace, MakieView(; items=["item/$(last(items(workspace)))"]); id="plot")
+        view = visualize!(workspace, MakieView(; items=item_address(last(items(workspace)))); id="plot")
         labels = Channel{Vector{String}}(Inf)
         following = subscribe(_ -> put!(labels, output(view).labels), workspace, "view/plot/output")
         @test take!(labels) == ["A"]

@@ -70,7 +70,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, FollowedAddress, FollowedItem, FollowedValue, FixedItems, kind, client_states, output, code, receive, Run, Start, Stop,
+import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, SelectionOutput, kind, client_states, output, code, receive, Run, Start, Stop,
     escape_word, unescape_word
 
 
@@ -119,8 +119,6 @@ computed again only after the workspace changed.
 - `detail` is a sentence: the live activity while `busy`, otherwise the state. When a source failed,
   `tags.txt` could not be read or the engine stopped, it says why.
 - `busy` is true until each source reported every source item, and while any work runs.
-- `progress` is a determinate fraction when counts are known, or `nothing` for an indeterminate or
-  absent bar.
 - `counts` carries the numbers shown by status watchers.
 - `errors` lists failures as `failed => message`, streamed as they occur. `failed` is the id of the
   source item or item that failed, or else the name of the computation.
@@ -130,14 +128,13 @@ struct WorkspaceStatus
     label::String
     detail::String
     busy::Bool
-    progress::Union{Nothing,Float32}
     counts::WorkspaceCounts
     errors::Vector{Pair{String,String}}
 end
 
 WorkspaceStatus() =
     WorkspaceStatus(
-        :none, "Opening", "Opening the project…", true, nothing,
+        :none, "Opening", "Opening the project…", true,
         WorkspaceCounts(), Pair{String,String}[])
 
 include("Workspace/Config.jl")
@@ -433,13 +430,11 @@ end
 
 # What the workspace keeps of the last run of a view in the mode `single`, under the lock of the views (see `Runs.jl`).
 mutable struct Held
-    ## The view as it was at its last run, with the items that its inputs held then, a number for these and the data of the items, and the latest results of its code, each with the
-    ## form of the view that a reader asked for.
+    ## The view as it was at its last run, with the items that its inputs held then, a number for these and the data of the items, and what its code gave, for each form of
+    ## the view that a reader asked for.
     last::Union{Nothing,AbstractView}
     stamp::UInt
-    const results::Vector{Pair{String,Any}}
-    ## Whether a window may show a result of this run.
-    shown::Bool
+    results::Dict{String,Any}
     ## How many runs started or were stopped: a run whose number is another one now has no effect.
     number::Int
     ## Whether the last run waits for its items, and how many calls of its code run.
@@ -450,7 +445,7 @@ mutable struct Held
     other::Bool
 end
 # A view without a run is behind, as after the workspace opened again.
-Held() = Held(nothing, 0, [], false, 0, false, 0, true, false)
+Held() = Held(nothing, 0, Dict(), 0, false, 0, true, false)
 
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the

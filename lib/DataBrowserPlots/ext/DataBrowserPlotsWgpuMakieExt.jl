@@ -28,7 +28,7 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: send, subscribe, views, write!
 using DataBrowserCore.Workspace: RunStopped, ViewWindow, Workspace, change_shown!, current_view, label, revision, saves, shows!, start_run!
-using DataBrowserPlots: Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, faithful_code, item_error, place, unused_plot_file
+using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, faithful_code, item_error, place, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
 
@@ -87,9 +87,7 @@ end
 PlotWindow(window::ViewWindow, plot::OpenPlot) = PlotWindow(window, plot, Drawing(), Drawing(), nothing, nothing, false, nothing)
 isclosed(window::PlotWindow) = @atomic window.window.closed
 
-const PlotView = Union{MakieView,GraficoView}
-
-function DataBrowserAPI.receive(workspace::Workspace, ::PlotView, window::ViewWindow, ::Open)
+function DataBrowserAPI.receive(workspace::Workspace, ::AbstractPlotView, window::ViewWindow, ::Open)
     (; lock, hosts) = workspace.views
     plot, is_new = @lock lock begin
         is_new = !haskey(hosts, window.view)
@@ -128,11 +126,11 @@ function DataBrowserAPI.receive(::Workspace, ::GraficoView, window::ViewWindow, 
     tell_status!(window.host)
 end
 
-function DataBrowserAPI.receive(::Workspace, ::PlotView, window::ViewWindow, (; figure, bytes)::Input)
+function DataBrowserAPI.receive(::Workspace, ::AbstractPlotView, window::ViewWindow, (; figure, bytes)::Input)
     screen = numbered(window.host, figure)
     screen === nothing || WgpuMakie.receive!(screen, bytes)
 end
-function DataBrowserAPI.receive(::Workspace, ::PlotView, window::ViewWindow, (; figure, count)::Drawn)
+function DataBrowserAPI.receive(::Workspace, ::AbstractPlotView, window::ViewWindow, (; figure, count)::Drawn)
     screen = numbered(window.host, figure)
     screen === nothing || WgpuMakie.confirm!(screen, count)
 end

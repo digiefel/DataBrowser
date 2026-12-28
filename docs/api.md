@@ -145,7 +145,6 @@ DataBrowserAPI.client_states
 DataBrowserAPI.code
 DataBrowserAPI.ViewInput
 DataBrowserAPI.SelectionOutput
-DataBrowserAPI.ViewOutput
 DataBrowserAPI.cast
 ```
 
@@ -304,6 +303,7 @@ Grafico.@invisible
 DataBrowserPlots.ItemPlot
 DataBrowserPlots.item_plots
 DataBrowserPlots.Makie.Figure(::DataBrowserPlots.ItemPlot, ::DataBrowserCore.Workspace.Workspace, ::AbstractVector{<:AbstractString})
+DataBrowserPlots.AbstractPlotView
 DataBrowserPlots.MakieView
 DataBrowserPlots.GraficoView
 DataBrowserPlots.Open

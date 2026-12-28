@@ -1,4 +1,16 @@
-using DataBrowserAPI: AbstractGroup, AbstractView, ViewInput, label
+using DataBrowserAPI: AbstractGroup, AbstractView, Run, Start, Stop, ViewInput, label
+using DataBrowserCore.Workspace: start_run!, stop_run!, write_mode!
+
+"""
+    AbstractPlotView
+
+A view that shows a plot: a [`MakieView`](@ref) or a [`GraficoView`](@ref). The code of a plot can take long, and the user may be in the middle of an edit, so these views take the messages
+`Run`, `Start` and `Stop`.
+"""
+abstract type AbstractPlotView <: AbstractView end
+DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Run) = start_run!(workspace, window.view)
+DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Start) = write_mode!(workspace, window.view, "continuous")
+DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Stop) = stop_run!(workspace, window.view)
 
 """
     MakieView(; items=String[], plot="")
@@ -23,11 +35,11 @@ figure from a plot made by `@plot` and shows it the same way.
   writes its size here. While it is empty, the figure has the size that its code gives it.
 
 ```julia
-visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
-write!(workspace, "view/plot/state/plot", "X–Y")
+visualize!(workspace, MakieView(; items="view/<id of the view to follow>/selection"); id="<view id>")    # draws what is selected in another view
+write!(workspace, "view/<view id>/state/plot", "<label of a plot>")
 ```
 """
-struct MakieView <: AbstractView
+struct MakieView <: AbstractPlotView
     items::ViewInput
     plot::String
     plots::Vector{String}
@@ -60,18 +72,18 @@ A view of kind `:grafico`: a plot made by `@plot` of Grafico, drawn with the ite
   for the user to build in the plot editor.
 - The states `limits` and `size` hold the limits of each axis and the size of the figure, as those of a `MakieView` do.
 
-The plot below shows the columns `time` and `brightness` of the data of each item, with a color
-for each value of the metadata `star`. A plot with data of its own, such as `data(table)`, draws
+The plot below shows two columns of the data of each item, with a color
+for each value of a metadata key. A plot with data of its own, such as `data(table)`, draws
 that data in place of the items:
 
 ```julia
-plot = @plot mapping(:data.time, :data.brightness; color = binned(:star)) begin
+plot = @plot mapping(:data.<x column>, :data.<y column>; color = binned(:<metadata key>)) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, GraficoView(plot; items="view/tree/selection"); id="brightness")
+visualize!(workspace, GraficoView(plot; items="view/<id of the view to follow>/selection"); id="<view id>")
 ```
 """
-struct GraficoView <: AbstractView
+struct GraficoView <: AbstractPlotView
     items::ViewInput
     plot::Union{Nothing,Graphic}
     file::String
@@ -174,7 +186,7 @@ TODO: a plot with data of its own does not follow the items in that data.
 TODO: a plot made by `@plot` can hold functions, such as one in its mapping. An edit of such a function gives no new revision.
 
 ```julia
-output(workspace, MakieView(; items=["item/a.csv"])).figure
+output(workspace, MakieView(; items="item/<item id>")).figure
 ```
 """
 DataBrowserAPI.output(workspace::Workspace.Workspace, view::MakieView) =
@@ -186,7 +198,7 @@ function DataBrowserAPI.output(workspace::Workspace.Workspace, view::GraficoView
 end
 
 # Julia can't copy a figure.
-Workspace.shares_output(::Union{MakieView,GraficoView}) = false
+Workspace.shares_output(::AbstractPlotView) = false
 
 # The file of the plot alone stands for its code: an edit in the plot editor defines methods, and a walk of all the code that Grafico runs would delay each one.
 Workspace.made_from(workspace::Workspace.Workspace, view::GraficoView) = Workspace.file_versions(workspace, view)
@@ -229,7 +241,7 @@ function shown(workspace, view, found, files::Vector{String})
 end
 
 # Give `figure` the size and the zoom that the states of `view` hold.
-function lay_out!(figure::Makie.Figure, view::Union{MakieView,GraficoView})::Nothing
+function lay_out!(figure::Makie.Figure, view::AbstractPlotView)::Nothing
     isempty(view.size) || Makie.resize!(figure.scene, view.size...)
     for axis in figure.content
         axis isa Makie.Axis && haskey(view.limits, place(axis)) || continue

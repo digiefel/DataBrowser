@@ -24,7 +24,7 @@ it: every program of the computer reaches the port, but only the programs that t
 to can use the terminals.
 
 The server speaks the runtime interface of DataBrowser, as `docs/runtime-interface.md` describes
-it. A terminal with the id `x` has four addresses:
+it. A terminal with the id `x` has these addresses:
 
 | Address | Read | Write | Revision |
 | --- | --- | --- | --- |
@@ -520,13 +520,13 @@ end
 # vim, leaves the alternate screen and resets the modes and colors, then a new line starts.
 const BELOW_OLD_SCREEN = "\e[?1047l\e[!p\e[0m\r\n"
 
+# TODO: delete output that no terminal uses any more. After the server starts again, it holds no
+# terminal, so closing a window before its terminal starts again leaves the output on disk for ever.
 """
     remove(server::Server, id::String)
 
 Stop the process of the terminal `id`, forget the terminal and delete its output.
 """
-# TODO: delete output that no terminal uses any more. After the server starts again, it holds no
-# terminal, so closing a window before its terminal starts again leaves the output on disk for ever.
 function remove(server::Server, id::String)
     @lock server.lock begin
         terminal = get(server.terminals, id, nothing)

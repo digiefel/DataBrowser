@@ -1,5 +1,3 @@
-using CancellationTokens: CancellationToken
-
 """
 Supertype for sources: the origins of the source items of a project, such as a database, an
 instrument or a set of measurement files. A project gives its sources with `sources(project)`. A

@@ -250,3 +250,26 @@ end
         close_workspace!(workspace)
     end
 end
+
+@testitem "a workspace without views starts with those of the default config, and keeps its own later" begin
+    using DataBrowser
+    using DataBrowser: DataBrowserAPI
+
+    struct NewProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.project_name(::NewProject) = "new"
+    DataBrowserAPI.sources(::NewProject) = []
+    DataBrowserAPI.config(::NewProject) = DataBrowserAPI.ProjectConfig(save=false)
+
+    workspace = open_workspace(NewProject())
+    try
+        DataBrowser.setup_views!(workspace)
+        added = keys(views(workspace))
+        @test !isempty(added)
+        ## A view that the user removed stays away.
+        unvisualize!(workspace, "plot")
+        DataBrowser.setup_views!(workspace)
+        @test keys(views(workspace)) == setdiff(added, ["plot"])
+    finally
+        close_workspace!(workspace)
+    end
+end

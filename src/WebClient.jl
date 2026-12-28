@@ -18,7 +18,7 @@ const CONTENT_TYPES = Dict(
     ".html" => "text/html; charset=utf-8", ".js" => "text/javascript; charset=utf-8", ".mjs" => "text/javascript; charset=utf-8",
     ".css" => "text/css; charset=utf-8", ".json" => "application/json", ".wasm" => "application/wasm", ".svg" => "image/svg+xml",
     ".png" => "image/png", ".jpg" => "image/jpeg", ".jpeg" => "image/jpeg", ".gif" => "image/gif", ".webp" => "image/webp",
-    ".woff2" => "font/woff2",
+    ".woff2" => "font/woff2", ".ttf" => "font/ttf",
 )
 
 # The file of the web client that a browser asks for with the request path `target`, for the server whose token is `token`, or
