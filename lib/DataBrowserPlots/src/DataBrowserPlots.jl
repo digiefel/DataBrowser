@@ -171,11 +171,6 @@ end
 # made before.
 Base.isequal(a::Computation{<:GroupAnalysis}, b::Computation{<:GroupAnalysis}) = DataBrowserCore.id(a) == DataBrowserCore.id(b)
 Base.hash(value::Computation{<:GroupAnalysis}, h::UInt) = hash(DataBrowserCore.id(value), h)
-# The code of an `apply` is the function of its first computation.
-function Base.which(value::Computation{<:GroupAnalysis})
-    found = methods(parts(first(value.f.analysis.step.computations))[2])
-    return length(found) == 1 ? only(found) : nothing
-end
 
 # The symbols of Makie that a code view gives a control: each as it is written in the code, with a sample to draw (see `choices` in
 # DataBrowserCore). A symbol in two lists, such as `:gold`, belongs to the first. The words for alignment are left out, since `:left` and

@@ -403,11 +403,9 @@ end
     workspace = CW.open_workspace(project)
     try
         CW.wait_workspace_idle!(workspace)
-        process_step = computation(workspace, "sample")
         before = project.processes[]
-        calls = CW.calls(workspace, ["sample"])
+        process_step = computation(workspace, "sample")
         @test project.processes[] == before
-        @test only(values(only(calls).computations)) === process_step
         info = cache_info(workspace, process_step)
         @test info.cached
         @test info.bytes > 0
@@ -427,12 +425,11 @@ end
         workspace = CW.open_workspace(ReplayProject(root))
         try
             CW.wait_workspace_idle!(workspace)
-            history = CW.calls(workspace, ["vector"])
-            order = CW.Call[]
-            visit(call) = (foreach(visit, call.inputs); push!(order, call))
-            foreach(visit, history)
-            read_call = only(filter(call -> startswith(call.title, "read("), order))
-            step = only(values(read_call.computations))
+            step = computation(workspace, "vector")
+            while !isempty(inputs(step))
+                step = only(inputs(step))
+            end
+            @test step.f === read
             @test evaluate(workspace, step).data == [1.0, 2.0]
             write(path, "3 4")
             scan!(only(workspace.sources).source)

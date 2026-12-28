@@ -1000,11 +1000,10 @@ over user-chosen items — with `evaluate(workspace, Computation(f, args...; set
    of the result (or throws the error). Calling `evaluate(c)` without a workspace invokes `f`
    directly without caching.
 
-For provenance and inspection (`Calls.jl`, `Evaluate.jl`), `computation(workspace, id)` reconstructs
+For provenance and inspection (`Evaluate.jl`), `computation(workspace, id)` reconstructs
 the public `Computation` that produces an item's latest version (using `Computation(pick, c, id)`
 for pipeline outputs and `MemberValues{T}(group_id)` for group `process` arguments), `inputs(c)`
-returns direct upstream `Computation`s without loading data, `calls(workspace, ids)` groups items
-sharing the same method chain into a `Call` graph with source locations for `InteractiveUtils.edit`,
+returns direct upstream `Computation`s without loading data,
 `last_execution(workspace, c)` returns the `ComputationExecution` from the current session (or
 `nothing` when restored via `reuse_if_unchanged!` from `catalog.lmdb`), and `cache_info(workspace, c)`
 reports whether every part of a `COMPUTED` result currently resides in its store along with its
@@ -1016,7 +1015,6 @@ byte size.
 | [`Reading.jl`](code/lib/DataBrowserCore/src/Workspace/Reading.md) | `workspace[id]` and `workspace[ids]` |
 | [`Operations.jl`](code/lib/DataBrowserCore/src/Workspace/Operations.md) | `open_workspace`, `modify_workspace!`, `rebuild_cache!`, `close_workspace!`, `share!`, and `watch_code` |
 | [`Status.jl`](code/lib/DataBrowserCore/src/Workspace/Status.md) | `workspace_status` and `WorkspaceStatus` snapshots |
-| [`Calls.jl`](code/lib/DataBrowserCore/src/Workspace/Calls.md) | `Call` provenance graphs and `edit(call)` |
 
 ### Views and the runtime interface
 
