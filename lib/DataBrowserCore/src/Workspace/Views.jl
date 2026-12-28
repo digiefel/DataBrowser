@@ -811,9 +811,11 @@ end
 # The value at `address`, which an input follows.
 function value_at(workspace::Workspace, address::AbstractString)
     base, rest = split_address(address)
-    return foldl((value, name) -> resolved(workspace, field(value, name)), rest; init=followed_base(workspace, base))
+    return resolved(workspace, foldl((value, name) -> field(opened(workspace, value), name), rest; init=followed_base(workspace, base)))
 end
-# What an input takes for `value`, which its address reached: `value` itself, except for a view in the code (see [`Parts.jl`](Parts.md)).
+# The value whose parts an address names after `value`, and what an input takes for `value`, where its address ends: both are `value` itself,
+# except for a view in the code (see [`Parts.jl`](Parts.md)).
+opened(::Workspace, value) = value
 resolved(::Workspace, value) = value
 # The value at `base`, which an input follows: the item, the text of a file, or a value of a view, such as its output.
 followed_base(workspace::Workspace, base::AbstractString) =

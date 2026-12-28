@@ -171,8 +171,8 @@ struct PartView
     workspace::Workspace
     view::AbstractView
 end
-resolved(workspace::Workspace, x::CodePart) = PartView(workspace, x.view)
-reached(walk::Walk, x::CodePart) = Some(resolved(walk.workspace, x))
+opened(workspace::Workspace, x::CodePart) = PartView(workspace, x.view)
+reached(walk::Walk, x::CodePart) = Some(opened(walk.workspace, x))
 field(x::PartView, name::AbstractString) =
     name == "output" ? PartOutput(x.workspace, x.view) : error("A $(nameof(typeof(x.view))) in the code has no '$name'")
 
