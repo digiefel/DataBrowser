@@ -258,14 +258,16 @@ end
 #
 # A code view knows the variables of the functions that it shows, and runs these functions to get their
 # values, so that the user can look inside a computation. A click on a variable shows its value below
-# the line, and any other view can follow the address of the value:
+# the line, and any other view can follow the address of the value. For example, a plot draws a table `trace` and marks its
+# largest value, `peak`, and the code view `code` shows the code of that plot:
 #
 # ```text
-#     view/plot/code ──────┐
+#     the code of the plot, at view/<view id>/code ──────┐
+#                          ┌───────────────────────────┘
 #                          ▼
-#     items ──▶ view/code/output/variables ─── one run of `setup` and `draw` with these items
+#     items ──▶ view/code/output/variables ─── one run of the functions `setup` and `draw` of the plot with these items
 #                 ├─ 1/figure     Figure()
-#                 ├─ 2/trace      a DataFrame     ──▶ any view with an input: view/table/input/items
+#                 ├─ 2/trace      a DataFrame     ──▶ any other view, such as a table
 #                 └─ 2/peak       3.02            ──▶ below its line in the code view:
 #                                                     view/code/output/shown/2%2Fpeak
 # ```

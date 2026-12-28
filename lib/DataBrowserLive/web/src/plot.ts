@@ -11,15 +11,15 @@
 // beside the window.
 //
 // Each window that shows the view is a plot window of the host, with a figure of its own. The
-// window follows the output of the view, `view/<id>/output`, under an id of its own, and the host
+// window follows the output of the view, `view/<view id>/output`, under an id of its own, and the host
 // makes the messages that draw its figure, which the viewer of WgpuMakie draws:
 //
-//     read view/<id>/output    ──▶ viewer ──▶ canvas
-//     write view/<id>/output   ◀── viewer ◀── mouse, keyboard and fingers: the messages drawn,
+//     read view/<view id>/output    ──▶ viewer ──▶ canvas
+//     write view/<view id>/output   ◀── viewer ◀── mouse, keyboard and fingers: the messages drawn,
 //                                             and what the user did
 //
 // In a GraficoView, the button Edit shows the plot editor beside the figure. It is a figure too, with a viewer of its own at
-// the address `view/<id>/output/editor`. The user drags the line between the two to change the size of the editor, which every
+// the address `view/<view id>/output/editor`. The user drags the line between the two to change the size of the editor, which every
 // plot editor of this client then has: its width in pixels beside the figure, and its share of the height below it.
 
 import { device } from '../../../WgpuMakie/web/host.js'

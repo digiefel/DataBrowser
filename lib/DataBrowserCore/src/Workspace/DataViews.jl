@@ -9,10 +9,10 @@
 # more fields, which `visualize!` takes:
 #
 # ```text
-#     visualize!(workspace, TableView(); items="view/tree/selection", id="table")
+#     visualize!(workspace, TableView(); items="view/<view id>/selection", id="table")
 #
 #     view/table/output                  the items: (; total=2, items=[(id, label), …])
-#     view/table/output/{item}           output(data of the item, TableView()), read in parts
+#     view/table/output/<item id>        output(data of the item, TableView()), read in parts
 #     view/table/state/range             the positions of the items that the output holds
 #     view/table/selection               the parts of the data that the user selected
 # ```
@@ -22,7 +22,7 @@
 # at each read of the item, since most data views give the value itself, or a cast of it:
 #
 # ```text
-#     read view/table/output/{item}; rows=1:30
+#     read view/table/output/<item id>; rows=1:30
 #       └─▶ the output of the view (kept) ──▶ the item ──▶ loaded: its data
 #             └─▶ output(data, TableView()) ──▶ the first 30 rows
 # ```
@@ -40,7 +40,7 @@ view and the three fields that every data view has in the workspace. `items` is 
 items it shows, `selection` the output that holds the parts of their data that the user selected,
 as the [`SubItem`](@ref DataBrowserAPI.SubItem)s of a [`Selection`](@ref), and `range` the state that
 says which items the output holds: those at these positions of the input, counted from 1. The fields
-of `view` are the other states, at `view/<id>/state/<name>`.
+of `view` are the other states, at `view/<view id>/state/<name>`.
 
 Its kind is `:data` for every data view, and its output gives `(; total, items)`: `total` is the
 number of the items of the input, and `items` the `id` and the `label` of each item in `range`. The
@@ -83,9 +83,9 @@ Add the data view `view` to `workspace`, to show the data of the items of `items
 `OnItems`), and the fields of `view` are its states:
 
 ```julia
-visualize!(workspace, TableView(); items="view/tree/selection", id="table")
-visualize!(workspace, SmartView(); items="view/tree/selection", id="data")      # each value as fits it best
-read(workspace, "view/table/output/map 3"; ranges=[1:30, 1:8])           # a part of the data of `map 3`
+visualize!(workspace, TableView(); items="view/<view id>/selection", id="table")    # the items that the user selects in another view
+visualize!(workspace, SmartView(); items="view/<view id>/selection", id="data")     # each value as fits it best
+read(workspace, "view/table/output/<item id>"; ranges=[1:30, 1:8])                  # a part of the data of an item
 ```
 """
 visualize!(workspace::Workspace, view::AbstractDataView; id::AbstractString, label::Union{Nothing,AbstractString}=nothing,
@@ -103,7 +103,7 @@ for one type. The data view chosen for a type keeps its own state there, such as
 a [`StructureView`](@ref).
 
 ```julia
-visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
+visualize!(workspace, SmartView(); items="view/<view id>/selection", id="data")
 write!(workspace, "view/data/state/views/Matrix{Float64}", ImageView())
 ```
 """
@@ -385,7 +385,7 @@ output lists the fields as a read of a structure gives them, and the address of 
 into it: it gives the value of the field as the data view that `AbstractDataView` gives for it shows
 it (see `DataShown`), so a field that holds a structure opens to its own fields. The state `expanded`
 holds the open fields: each entry is the id of the item and the names that lead to the field, joined
-by `/`, such as `"map 3/points"`.
+by `/`, such as `"<item id>/points"`.
 """
 Base.@kwdef struct StructureView <: AbstractDataView
     expanded::Vector{String} = String[]

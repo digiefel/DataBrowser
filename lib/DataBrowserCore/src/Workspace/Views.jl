@@ -9,23 +9,23 @@
 # Besides, each client keeps settings of its own in the workspace, at the addresses
 # `client/<client name>/<setting>`. For example, the desktop client, DataBrowserLive, keeps its
 # *layout*, which windows it shows and where, at `client/DataBrowserLive/layout`. These are the
-# addresses of a workspace with one view, a `MetadataTable` added under the id `metadata1`:
+# addresses of a workspace with one view, a `MetadataTable`:
 #
 # ```text
 #     address                         value                                   new revision
 #     views                           the views                               visualize!
 #     client/<client name>/<setting>  what the client wrote last              write!
 #     status                          how far the workspace has got           a read, a process, a batch
-#     view/metadata1/output          what the view shows                     its items, tags, its states
-#     view/metadata1/selection what is selected in the view            select!, write!
-#     view/metadata1/code      the code that makes the output          the plot chosen, an edit
-#     view/metadata1/state/range      what the view wrote last                write!
+#     view/<view id>/output           what the view shows                     its items, tags, its states
+#     view/<view id>/selection        what is selected in the view            select!, write!
+#     view/<view id>/code             the code that makes the output          the plot chosen, an edit
+#     view/<view id>/state/range      what the view wrote last                write!
 # ```
 #
 # A value is any Julia value: a list of items, a number, a text, a table, an array or a struct.
 # [`Values.jl`](Values.md) describes the kinds of values and the part of each that a client can ask
 # for. An address continues into its value, as a path of a file system continues into a folder:
-# `view/metadata1/output/total` is one field of the output, and `item/{item}/data` is the data of an
+# `view/<view id>/output/total` is one field of the output, and `item/<item id>/data` is the data of an
 # item; see [The data of an item](#The-data-of-an-item).
 #
 # A client reads and writes these values with three functions. `subscribe` calls a function each
@@ -38,9 +38,9 @@
 # in it has its own code in its method of `output`:
 #
 # ```text
-#     view/tree/selection ──▶ view/merged/output ──▶ view/table/output
-#     the runs selected        `output` of Merged      the merged table, as a table
-#                              merges their data
+#     the user selects files         one view computes their       another view shows
+#     in a view                      average current               the average as a table
+#     view/<view id>/selection ────▶ view/<view id>/output ──────▶ view/<view id>/output
 # ```
 #
 # The workspace saves the views and the values written to them in the file
@@ -99,7 +99,7 @@ latest version that has a result, and an id that the workspace does not have has
 ```julia
 using DataBrowserCore: output, write!
 output(workspace, MetadataTable(; range=1:30, columns=["label", "pulse"], sort="pulse DESC, label")).cells
-visualize!(workspace, MetadataTable(; selection=selection(tree), hidden=["id", "groups"]); id="metadata", replace=true)
+visualize!(workspace, MetadataTable(; hidden=["id", "groups"]); id="metadata", replace=true)
 write!(workspace, "view/metadata/state/order", ["label", "device"])
 write!(workspace, "view/metadata/state/sort", "pulse DESC, label")
 ```
@@ -169,7 +169,7 @@ DataBrowserLive that keeps a file name: `ClientView("Typst", :Typst, [:file => "
 name that the client gives the type, `kind` the kind of its views, `states` the name and the
 starting value of each state, and `file` the path of the file that draws the view, such as
 `mods/typst.js`, from the folder of `databrowser.toml`. The workspace keeps such a view as it keeps a view of a Julia type:
-each state has its address `view/<id>/state/<name>`, the windows of the view share it, and
+each state has its address `view/<view id>/state/<name>`, the windows of the view share it, and
 `databrowser.toml` saves it. A client describes the type with [`describe_view!`](@ref). The view has
 no output of its own: its client draws it from its states.
 """
@@ -185,7 +185,7 @@ DataBrowserAPI.label(view::ClientView) = view.type
 
 # The role of a field of the type `T` in its view: `:input`, `:output` or `:state`.
 role(::Type{<:Union{Nothing,ViewInput}}) = :input
-role(::Type{<:Union{ViewOutput,SelectionOutput}}) = :output
+role(::Type{<:SelectionOutput}) = :output
 role(::Type) = :state
 
 """
@@ -231,13 +231,13 @@ Internal. An address of a value of the view with the id `view`. `string` writes 
 
 | `part` | `name` | address | the value |
 |:---|:---|:---|:---|
-| `:view` | none | `view/tree` | the view as saved in `databrowser.toml` |
-| `:label` | none | `view/tree/label` | its label |
-| `:output` | none | `view/tree/output` | what `output(workspace, view)` gives |
-| `:code` | none | `view/tree/code` | the code of the project that makes the output (see [`Code.jl`](Code.md)) |
-| `:output` | a field | `view/tree/selection` | an output field, such as the selection |
-| `:input` | a field | `view/plot/input/items` | an input |
-| `:state` | a field | `view/tree/state/sort` | a state |
+| `:view` | none | `view/<view id>` | the view as saved in `databrowser.toml` |
+| `:label` | none | `view/<view id>/label` | its label |
+| `:output` | none | `view/<view id>/output` | what `output(workspace, view)` gives |
+| `:code` | none | `view/<view id>/code` | the code of the project that makes the output (see [`Code.jl`](Code.md)) |
+| `:output` | a field | `view/<view id>/selection` | what is selected in the view |
+| `:input` | a field | `view/<view id>/input/<field>` | an input, such as `items` |
+| `:state` | a field | `view/<view id>/state/<field>` | a state, such as `sort` |
 """
 struct ViewAddress
     view::String
@@ -307,8 +307,8 @@ function setting_address(address::AbstractString)::Union{Nothing,String}
     return setting === nothing ? nothing : string(setting)
 end
 
-# The view and the name of the field at `address`, such as "view/metadata1/input/items" or
-# "view/tree/selection". A state can hold `nothing`, such as the state `plot` of a `GraficoView` whose plot
+# The view and the name of the field at `address`, such as "view/<view id>/input/items" or
+# "view/<view id>/selection". A state can hold `nothing`, such as the state `plot` of a `GraficoView` whose plot
 # is in a file, until something writes it. The caller holds the lock of the views.
 function located(views::Views, address::AbstractString)
     found = view_address(address)
@@ -319,8 +319,8 @@ function located(views::Views, address::AbstractString)
     return view, found.name
 end
 
-# The id of the view whose value `part` is at `address`, such as "view/metadata1" for `:view`, or
-# "view/metadata1/label" for `:label`, or `nothing`. The caller holds the lock of the views.
+# The id of the view whose value `part` is at `address`, such as "view/<view id>" for `:view`, or
+# "view/<view id>/label" for `:label`, or `nothing`. The caller holds the lock of the views.
 function viewed(views::Views, address::AbstractString, part::Symbol)
     found = view_address(address)
     return found !== nothing && found.part === part && found.name === Symbol("") && haskey(views.views, found.view) ? found.view : nothing
@@ -341,18 +341,18 @@ raise!(views::Views, address::AbstractString)::Int = views.revisions[address] = 
 # the same way:
 #
 # ```text
-#     view/tree/output                       (; total, items)       the output of a view
-#     view/tree/output/total                 1204                   a piece of it
-#     view/data/state/views/Matrix{Float64}  ImageView()            a piece of a state
-#     item/{item}                            (; data, metadata)     an item
-#     item/{item}/data/points/x              a column of the data   a piece of its data
-#     item/{item}/metadata/pulse             3                      a value of its metadata
-#     item/{item}/subitems                   the subitems of the item, with where each is in its data
+#     view/<view id>/output                  (; total, items)       the output of a view
+#     view/<view id>/output/total            1204                   a piece of it
+#     view/<view id>/state/limits/1,1        [0.0, 0.0, 5.0, 2.0]   a piece of a state
+#     item/<item id>                         (; data, metadata)     an item
+#     item/<item id>/data/points/x           a column of the data   a piece of its data
+#     item/<item id>/metadata/pulse          3                      a value of its metadata
+#     item/<item id>/subitems                the subitems of the item, with where each is in its data
 # ```
 #
 # The part of an address that Core keeps a revision for is its *base*: a fixed address such as
-# `errors`, the address of a file, the address of a value of a view, such as `view/tree/output` or
-# `view/tree/state/sort`, or the address of an item, `item/{item}`. The words that follow the base
+# `errors`, the address of a file, the address of a value of a view, such as `view/<view id>/output` or
+# `view/<view id>/state/<field>`, or the address of an item, `item/<item id>`. The words that follow the base
 # are the *rest*. A word that holds `/` or `%`, such as the id `lab/run 1`, writes them as `%2F` and
 # `%25`: `item/lab%2Frun 1/data`. A word may also write any other byte as `%XX`, as the function
 # `encodeURIComponent` of JavaScript does.
@@ -539,7 +539,7 @@ views(workspace::Workspace)::Dict{String,ViewHandle} =
 
 Add `view` to `workspace` under `id`, and return the view of the workspace. Whoever adds a view
 gives its id, a script as a client does, and the id names the view for as long as it exists: in
-the addresses of its values, such as `view/<id>/input/items`, and in `databrowser.toml`. An id
+the addresses of its values, such as `view/<view id>/input/items`, and in `databrowser.toml`. An id
 cannot hold a `/`. If the workspace already has a view with the id `id`, or keeps one whose type is
 not loaded, or another view still shares the selection of a view that had the id, the call fails,
 unless `replace` is true.
@@ -547,7 +547,7 @@ unless `replace` is true.
 As an item does, a view also has a *label*, the name that a client shows for it, such as in the
 title of its window. The label is `label`, or without it the name that `DataBrowserAPI.label` gives
 for the view, such as `"Plot"`, which follows the states of the view. A client renames a view by
-writing its label to the address `view/<id>/label`, and an empty label gives the view that name again.
+writing its label to the address `view/<view id>/label`, and an empty label gives the view that name again.
 
 The workspace holds the view from then on, whether or not a client shows it, and also after it
 closes and opens again. With `replace=true`, `view` replaces the view with the id `id`, and each
@@ -620,16 +620,16 @@ end
 Add the view that `stored` holds, with its label and the value of each of its outputs and states,
 under `id`, and return the view of the workspace. A selection that other views still use keeps
 what is selected now. `stored` is a view as saved in `databrowser.toml`, which
-[`unvisualize!`](@ref) returns and a read of the address `view/<id>` gives. `id` and `replace` are
+[`unvisualize!`](@ref) returns and a read of the address `view/<view id>` gives. `id` and `replace` are
 as for a view of a type.
 
 So a view that `unvisualize!` removed comes back as it was, and a view gets a copy:
 
 ```julia
-removed = unvisualize!(workspace, "table")
-visualize!(workspace, removed; id="table")                       # as it was
+removed = unvisualize!(workspace, "<view id>")
+visualize!(workspace, removed; id="<view id>")                   # as it was
 
-copy = visualize!(workspace, read(workspace, "view/plot").view; id="plot2")  # a second plot, with the same settings
+copy = visualize!(workspace, read(workspace, "view/<view id>").view; id="<id of the copy>")
 ```
 
 A setting that cannot be read takes its default, with a warning, as when the workspace opens.
@@ -742,8 +742,8 @@ item_ids(workspace::Workspace, x::String)::Vector{String} =
 is_selection(workspace::Workspace, x::String)::Bool =
     (found = get((@atomic workspace.catalog.assigned), x, nothing); found !== nothing && found.f === Selection)
 
-# The id of the item at `address`: of an item, such as "item/picked", or of the selection of a view. It is `nothing` for
-# another value. Views can share one selection, so the ids of "view/metadata/selection" and "view/tree/selection" can be
+# The id of the item at `address`: of an item, such as "item/<item id>", or of the selection of a view. It is `nothing` for
+# another value. Views can share one selection, so the ids at the addresses of two selections can be
 # the same. The selection of a view that left stays while another view uses it, under its address. The caller
 # holds the lock of the views.
 function followed_item(views::Views, address::AbstractString)::Union{Nothing,String}
@@ -772,7 +772,7 @@ view that follows the output of another view so runs the code of that view first
 result:
 
 ```julia
-DataBrowserAPI.output(workspace, view::Merged) = reduce(vcat, data.(workspace[view.runs]))
+DataBrowserAPI.output(workspace, view::<type of the view>) = length(workspace[view.items])    # the number of items
 ```
 """
 function Base.getindex(workspace::Workspace, input::ViewInput)
@@ -806,7 +806,7 @@ The revision of the value at `address`: a number that increases each time the va
   follows, and a new result, label, tags, metadata, readiness or subitems of one of its items. An
   input that follows another value, such as the output of a view, counts the revisions of that
   value. The task [`tell!`](@ref) counts them, shortly after each change.
-- An item, at `item/{item}`, counts the changes of the item while a function subscribes to it, and
+- An item, at `item/<item id>`, counts the changes of the item while a function subscribes to it, and
   each time its data, which a read asked for, is loaded.
 - An address that continues into a value has the revision of its base, the address of that value
   (see [`split_address`](@ref)).
@@ -837,8 +837,8 @@ that the call does not wait for the computations of the workspace. `f` should th
 quickly: for work that takes long, such as drawing a figure, start a task with `Threads.@spawn`.
 
 ```julia
-subscription = subscribe(workspace, "view/metadata1/output") do revision
-    (; output) = read(workspace, "view/metadata1/output"; range=1:30)
+subscription = subscribe(workspace, "view/<view id>/output") do revision
+    (; output) = read(workspace, "view/<view id>/output"; range=1:30)
     # draw output.cells
 end
 close(subscription)
@@ -852,7 +852,7 @@ subscribe(draw_again, workspace, "view/<view id>/output")
 subscribe(set_limits, workspace, "view/<view id>/state/limits")
 ```
 
-An address that continues into a value, such as `view/data/output/a.csv`, has the revision of
+An address that continues into a value, such as `view/<view id>/output/<item id>`, has the revision of
 the address of that value, but `f` is called only when the piece itself changed. At each new revision, the
 workspace reaches the piece as a read does, which computes the output of a view and loads the data of
 an item when needed, and compares it with the piece before. A piece that holds the data of an item
@@ -1146,7 +1146,7 @@ function unshow!(views::Views, workspace::Workspace, version::Version, told::Tol
     return nothing
 end
 # Whether a function subscribes to the data of the loaded item `kept`: at the address of the item, at what a view shows of it, such as
-# `view/table/output/a.csv`, or at the whole output of a view that shows it.
+# `view/<view id>/output/<item id>`, or at the whole output of a view that shows it.
 followed(views::Views, kept)::Bool = any(values(views.subscriptions)) do list
     (; address, base) = first(list)
     kept.key in get(Set{IdKey}, views.shown, base) || return false
@@ -1158,15 +1158,15 @@ showing(address::AbstractString)::Bool = view_address(address) !== nothing || is
 
 # ## The data of an item
 #
-# The address `item/{item}` holds the item with that id, with its data, which is what `data(item)`
+# The address `item/<item id>` holds the item with that id, with its data, which is what `data(item)`
 # returns and can be of any type, and its metadata. The address continues into them:
 #
 # ```text
-#     read(workspace, "item/map 3")                             the item: data, metadata
-#     read(workspace, "item/map 3/data"; ranges=[1:30])         the first 30 rows of its data, a matrix
-#     read(workspace, "item/map 3/metadata/pulse")              a value of its metadata
-#     read(workspace, "view/data1/input/items")                 the items of an input, with their metadata
-#     read(workspace, "view/table1/output/map 3")               what a data view shows of the item
+#     read(workspace, "item/<item id>")                          the item: data, metadata
+#     read(workspace, "item/<item id>/data"; ranges=[1:30])      the first 30 rows of its data, a matrix
+#     read(workspace, "item/<item id>/metadata/pulse")           a value of its metadata
+#     read(workspace, "view/<view id>/input/items")              the items of an input, with their metadata
+#     read(workspace, "view/<view id>/output/<item id>")         what a data view shows of the item
 # ```
 #
 # The workspace keeps the data that a read loaded while a client follows it: while the output of a
@@ -1262,15 +1262,15 @@ end
 # A window that shows the data of an item highlights the parts that its subitems hold: the subitems
 # that a view makes of the item when a person selects a part of its data (see
 # [Outputs that hold a selection](#Outputs-that-hold-a-selection)), and those that a script
-# assigns, as `workspace["peak"] = view(a, 3:5, :)`. A read of `item/{item}/subitems` gives, for
+# assigns, as `workspace["peak"] = view(a, 3:5, :)`. A read of `item/<item id>/subitems` gives, for
 # each subitem, its id and where it is in the data of the item, as its value gives it with
 # `parentindices`: for each dimension, the positions as sorted ranges.
 #
 # ```text
-#     write!(workspace, "view/data/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
+#     write!(workspace, "view/<view id>/selection", Dict("<item id>" => [[3, 4, 5], ":"]))
 #
-#     read(workspace, "item/a.csv/subitems").subitems
-#         [(id = "view/data/selection/a.csv", indices = [[3:1:5], [1:1:2]])]
+#     read(workspace, "item/<item id>/subitems").subitems
+#         [(id = "view/<view id>/selection/<item id>", indices = [[3:1:5], [1:1:2]])]
 # ```
 #
 # A worker finds these positions once, when it describes the value of the subitem, and the catalog
@@ -1297,7 +1297,7 @@ entered(walk::Walk, x::ItemOf, name::AbstractString) = name == "subitems" ? Some
 """
     subitems(workspace, id) -> NamedTuple
 
-Internal. The reply to a read of `item/{id}/subitems`: of the kind `:subitems`, with `subitems`, one
+Internal. The reply to a read of `item/<item id>/subitems`: of the kind `:subitems`, with `subitems`, one
 entry for each subitem of the item `id`, its `id` and its `indices`, for each dimension of the data
 the positions of the subitem as sorted ranges. The read asks for the subitems whose value is stale
 ahead of background work, as after a new version of the item; until then, they keep the positions
@@ -1331,13 +1331,13 @@ whether a later value is on its way.
 
 | Address | Value | `kind` |
 |:---|:---|:---|
-| `item/{item}` | the item with the id `{item}`: its `data` and its `metadata` | `:structure` |
-| `item/{item}/subitems` | the subitems of the item, with where each is in its data | `:subitems` |
+| `item/<item id>` | an item: its `data` and its `metadata` | `:structure` |
+| `item/<item id>/subitems` | the subitems of the item, with where each is in its data | `:subitems` |
 | an input of items | the items, each with its metadata | `:items` |
 | an input that follows another value, such as the output of a view | that value | the kind of the value |
-| `view/{view}/output` | what [`output(workspace, view)`](@ref DataBrowserAPI.output) gives | `:output` |
+| `view/<view id>/output` | what [`output(workspace, view)`](@ref DataBrowserAPI.output) gives | `:output` |
 | an output that holds a selection | the ids of the selected items, or for parts of data, the indices for the id of each item, as [`write!`](@ref) takes them | `:array` or `:structure` |
-| any other output, or a state | what was written last, or `missing` for an output that was never written | the kind of that value |
+| a state | what was written last | the kind of that value |
 | `views` | the views of the workspace | `:views` |
 | `client/<client name>/<setting>` | a setting of a client: what was written last, as JSON text, or `missing` before the first write | `:text` |
 | `config` | the settings of the project (see [`ProjectConfig`](@ref)), as JSON text | `:text` |
@@ -1361,11 +1361,11 @@ number of an element of an array. An input continues by the id of one of its ite
 and gives that piece alone:
 
 ```julia
-read(workspace, "item/map 3/data"; ranges=[1:30, 1:8])        # a part of the data of the item `map 3`
-read(workspace, "item/map 3/metadata/pulse").value            # one value of its metadata
+read(workspace, "item/<item id>/data"; ranges=[1:30, 1:8])    # a part of the data of an item
+read(workspace, "item/<item id>/metadata/pulse").value        # one value of its metadata
 read(workspace, "item/lab%2Frun 1/data/points/x")             # the column `x` of the field `points`
-read(workspace, "view/tree/output/total").value               # one field of the output of a view
-read(workspace, "view/data1/input/items/map 3/data")          # the data of an item of an input
+read(workspace, "view/<view id>/output/total").value          # one field of the output of a view
+read(workspace, "view/<view id>/input/items/<item id>/data")  # the data of an item of an input
 ```
 
 A read of a piece of the output of a view computes the output with the states written last, and
@@ -1406,7 +1406,7 @@ function, still shows as text and through its fields.
 value cannot be cast. `type` and `representations` still describe the value itself:
 
 ```julia
-read(workspace, "item/map 3/data"; as="table", rows=1:30)
+read(workspace, "item/<item id>/data"; as="table", rows=1:30)
 ```
 
 **The items of an input.** A reply of the kind `:items` holds `table`, a [`TablePart`](@ref) with
@@ -1421,20 +1421,20 @@ themselves are reached by their ids. `read` never waits for an item: an item tha
 yet shows the label and metadata of its latest version that has a result, and an id that the
 workspace does not have shows empty cells.
 
-**The output of a view.** The address `view/{view}/output` gives what the view shows, with the kind `:output`:
+**The output of a view.** The address `view/<view id>/output` gives what the view shows, with the kind `:output`:
 `output` is what [`output(workspace, view)`](@ref DataBrowserAPI.output) returns for the type of the view. `asked` gives
 values to the states of the view, for this read alone, and each other state has the value written last:
 
 ```julia
-read(workspace, "view/metadata/output"; range=1:30, columns=["label", "pulse"], sort="pulse DESC, label").output.cells
+read(workspace, "view/<view id>/output"; range=1:30, columns=["label", "pulse"], sort="pulse DESC, label").output.cells
 ```
 
 The address gets a new revision when an item of an input of the view changes, or when any item of the workspace changes for a
 view without inputs, and when a state of the view is written. A data view, such as a [`TableView`](@ref), shows the
 data of items: its output lists them, and continues by the id of an item into what the data view shows of its data, at
-`view/{view}/output/{item}`.
+`view/<view id>/output/<item id>`.
 
-**The data of an item.** The address `item/{item}/data` gives the [`data`](@ref) of the latest
+**The data of an item.** The address `item/<item id>/data` gives the [`data`](@ref) of the latest
 version of the item, which is the result of the project's `read` or of the last
 `process` method. The data is a value of any type, and the address continues into it.
 
@@ -1444,7 +1444,7 @@ item, of an input or of an output, gets a new revision when the data is there. T
 computes the item ahead of background work, and keeps its data while a function subscribes to it;
 see [`loaded`](@ref).
 
-**The subitems of an item.** The address `item/{item}/subitems` gives the subitems of the item,
+**The subitems of an item.** The address `item/<item id>/subitems` gives the subitems of the item,
 whose parts of its data a window highlights: a reply of the kind `:subitems`, which holds
 `subitems`, one entry for each subitem, with its `id` and its `indices`. `indices` holds, for each
 dimension of the data, the positions of the subitem as sorted ranges, from `parentindices` of its
@@ -1453,9 +1453,9 @@ or by a script, as `workspace["peak"] = view(item, 3:5, :)`. A subitem whose dat
 of `parentindices` is left out. A read of the subitems loads no data:
 
 ```julia
-write!(workspace, "view/data1/selection", Dict("map 3" => [[3, 4, 5], ":"]))
-read(workspace, "item/map 3/subitems").subitems
-# [(id = "view/data1/selection/map 3", indices = [[3:1:5], [1:1:8]])]
+write!(workspace, "view/<view id>/selection", Dict("<item id>" => [[3, 4, 5], ":"]))
+read(workspace, "item/<item id>/subitems").subitems
+# [(id = "view/<view id>/selection/<item id>", indices = [[3:1:5], [1:1:8]])]
 ```
 
 **An item that failed.** When the computation of the latest version of the item failed, as its
@@ -1491,7 +1491,7 @@ of the list, of the length of the list.
 in which they were added: its `id`, its `kind`, and `inputs`, `outputs` and `state`, each a
 dictionary from the name of a field to its address; and `total`, the number of views.
 
-**A view.** The address `view/{view}` gives the view as saved in `databrowser.toml`, with the
+**A view.** The address `view/<view id>` gives the view as saved in `databrowser.toml`, with the
 kind `:view`: `view` is a dictionary with the view as it was declared under `"view"`, its label,
 and the value of each output and state that was written, under `"output"` and `"state"`.
 [`visualize!`](@ref) takes this dictionary to add the view again, or a copy of it. The address
@@ -1796,7 +1796,7 @@ tree = visualize!(workspace, TreeView(); id="tree")
 output(tree; range=101:150)                                             # with the sort and the filter of the window
 ```
 
-A window reads the same output at the address `view/<id>/output`, and gives its states in the same way.
+A window reads the same output at the address `view/<view id>/output`, and gives its states in the same way.
 """
 DataBrowserAPI.output(view::ViewHandle; state...) = compute_output(view.workspace, view.id, (; state...))
 
@@ -1970,9 +1970,9 @@ type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? Strin
 # address of the output, or for a view that shares a selection, the id of that selection:
 #
 # ```text
-#     a click in the tree ──▶ write! ─┐                                      ┌─▶ the output of each view that shares it
+#     a click in a view ────▶ write! ─┐                                      ┌─▶ the output of each view that shares it
 #                                     ├─▶ Selection                          │
-#     select!(tree, ids) ─────────────┤   "view/tree/selection" ──────┤
+#     select!(view, ids) ─────────────┤   "view/<view id>/selection" ────────┤
 #                                     │                                      │
 #     workspace[id] = Selection(ids) ─┘                                      └─▶ each input that follows it
 # ```
@@ -1980,18 +1980,18 @@ type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? Strin
 # A client writes the selection in one of two forms:
 #
 # - for a `SelectionOutput{AbstractDataItem}`, as of a tree or a table, the ids of the items:
-#   `["a.csv", "b.csv"]`;
+#   `["<item id>", "<item id>"]`;
 # - for a `SelectionOutput{SubItem}`, as of a table view, the indices of the part of the data of each
-#   item, one for each dimension, by the id of the item: `{"a.csv": [[3, 4, 5], ":"]}`. Each index is
+#   item, one for each dimension, by the id of the item: `{"<item id>": [[3, 4, 5], ":"]}`. Each index is
 #   a list of positions, `":"` for all of them, or a value with the name of its type under `type`,
 #   such as `{"type": "Grafico.Within", "x": "V", "from": 0.2, "to": 0.5}`, built as `rebuilt`
 #   builds it. The members of the selection are then one `SubItem` for each item:
 #
 # ```text
-#     write!(workspace, "view/data/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
+#     write!(workspace, "view/<view id>/selection", Dict("<item id>" => [[3, 4, 5], ":"]))
 #
-#     item "view/data/selection"          Selection, members: ["view/data/selection/a.csv"]
-#     item "view/data/selection/a.csv"    SubItem of a.csv at ([3, 4, 5], :), which follows a.csv
+#     item "view/<view id>/selection"              Selection, members: ["view/<view id>/selection/<item id>"]
+#     item "view/<view id>/selection/<item id>"    SubItem of the item at ([3, 4, 5], :), which follows the item
 # ```
 #
 # The bookkeeper assigns these items, and a read of the output makes the written form from them
@@ -2039,7 +2039,7 @@ end
 function check_input(views::Views, input::ViewInput)::Nothing
     for address in input.addresses
         followed_item(views, address) === nothing || continue
-        length(input.addresses) == 1 || throw(ArgumentError("An input with several addresses follows items, and '$address' is none"))
+        length(input.addresses) == 1 || throw(ArgumentError("'$address' is not the address of an item or of a selection, and a list takes only these"))
         base, rest = split_address(address)
         file_address(base) === nothing || isempty(rest) && continue
         ## An input holds addresses, which a view follows itself, so no input follows another one.
@@ -2048,7 +2048,7 @@ function check_input(views::Views, input::ViewInput)::Nothing
         view = at === nothing || at.part === :input ? nothing : get(views.views, at.view, nothing)
         field = view === nothing ? nothing : view_field(view, at.name)
         is_item_address(base) || whole || field !== nothing && field.role === at.part ||
-            throw(ArgumentError("A view follows an item or a value of a view, such as 'view/tree/selection' or 'view/merged/output', or a file, such as 'file/plots/plot.jl', and '$address' is none"))
+            throw(ArgumentError("'$address' is not the address of an item, of a value of a view, or of a file"))
     end
     return nothing
 end
@@ -2232,7 +2232,7 @@ it, as its own selection:
 
 ```julia
 tree = visualize!(workspace, TreeView(); id="tree")
-visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")                 # shows what is selected in the tree
+visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")          # shows what is selected in the tree
 visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata")    # selects together with the tree
 ```
 
@@ -2253,8 +2253,8 @@ selects parts of the data of items, such as a [`TableView`](@ref), the `parts`, 
 or follows it changes too.
 
 ```julia
-select!(tree, ["a.csv", "b.csv"])
-select!(value, [view(workspace["a.csv"], 3:5, :)])
+select!(views(workspace)["<view id>"], ["<item id>", "<item id>"])
+select!(views(workspace)["<view id>"], [view(workspace["<item id>"], 3:5, :)])    # rows 3 to 5 of a table
 ```
 
 When `select!` returns, [`selection`](@ref) gives what it selected.
@@ -2289,41 +2289,38 @@ end
 """
     write!(workspace, address, value)
 
-Make `value` the value of the output or the state at `address`, with a new revision. `write!`
+Make `value` the value of the selection or the state at `address`, with a new revision. `write!`
 returns at once: the subscribers of the address, and of each input that follows it, are called
 afterwards, and the value reaches the file `databrowser.toml` within about a second. A state takes
 `value` made into the type of its field, as `StructUtils.make` makes it, with a pair as a list of
 its two values: `["label", false]` for `:label => false`.
 
-An output takes `value` as it is. However, an output that holds what is selected in the view, a
-[`SelectionOutput`](@ref), takes the ids of the selected items, or for parts of their data, a list
+The selection of a view, a [`SelectionOutput`](@ref), takes the ids of the selected items, or for parts of their data, a list
 of indices for the id of each item:
 
 ```julia
-write!(workspace, "view/table/selection", ["a.csv", "b.csv"])
-write!(workspace, "view/data/selection", Dict("a.csv" => [[3, 4, 5], ":"]))
+write!(workspace, "view/<view id>/selection", ["<item id>", "<item id>"])
+write!(workspace, "view/<view id>/selection", Dict("<item id>" => [[3, 4, 5], ":"]))    # rows 3 to 5 of a table
 ```
 
 An index is a list of positions, `":"` for all of them, or a value with the name of its type under
-`type`. Each part becomes a subitem, `view(workspace["a.csv"], [3, 4, 5], :)` here, which follows
+`type`. Each part becomes a subitem, `view(workspace["<item id>"], [3, 4, 5], :)` here, which follows
 the latest version of its item. The workspace makes the change of the selection shortly after
 `write!` returns. In a script, [`select!`](@ref) waits for it.
 
-A write to an input chooses where the view takes its items from: the address of the selection of
-another view, which the input then follows as it changes, or a list of the addresses of items, which
-the input keeps, with their latest data, whatever the selections do:
+A write to an input chooses what the view shows, by its address (see [`ViewInput`](@ref)):
 
 ```julia
-write!(workspace, "view/table/input/items", "view/tree/selection")
-write!(workspace, "view/table/input/items", ["item/a.csv", "item/b.csv"])
+write!(workspace, "view/<view id>/input/items", "view/<another view id>/selection")    # what the user selects there
+write!(workspace, "view/<view id>/input/items", ["item/<item id>", "item/<item id>"])   # always these two items
 ```
 
 A write to an address that continues into a state, by a key of a dictionary, changes that entry
 alone, and `nothing` removes it:
 
 ```julia
-write!(workspace, "view/data/state/views/Matrix{Float64}", ImageView())
-write!(workspace, "view/data/state/views/Matrix{Float64}", nothing)
+write!(workspace, "view/<view id>/state/views/Matrix{Float64}", ImageView())    # a `SmartView` shows each matrix as an image
+write!(workspace, "view/<view id>/state/views/Matrix{Float64}", nothing)
 ```
 
     write!(workspace, "client/<client name>/<setting>", value)
@@ -2389,11 +2386,9 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
             view, name = located(views, address)
             field, x = view_field(view, name), view_address(address).view
             before = label_from(views, x)
-            views.values[address] = field.type === ViewOutput ? value : taken_state(field.type, value)
-            if field.type !== ViewOutput
-                stated, relabeled = view, (x, before, label_from(views, x))
-                is_client_state(view, name) || raise!(views, string(ViewAddress(x, :output)))
-            end
+            views.values[address] = taken_state(field.type, value)
+            stated, relabeled = view, (x, before, label_from(views, x))
+            is_client_state(view, name) || raise!(views, string(ViewAddress(x, :output)))
         end
         raise!(views, address)
         ## The view as a whole changes with each of its values.
