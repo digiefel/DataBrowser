@@ -307,16 +307,16 @@ A Julia file in the folder `mods` of the project holds one module, such as `mods
 off and on while the workspace is open, and also each group of widgets:
 
 ```julia
-modules(workspace)                                      # "Colors" => true, "Numbers" => true, "pulse" => true, ...
-write!(workspace, "modules", Dict("pulse" => false))    # Pulse(2, 0.8) has two numbers with a slider each now
-write!(workspace, "modules", Dict("pulse" => true))     # and the drawing again
+modules(workspace)                                      # "Colors" => true, "Numbers" => true, "pulse.jl" => true, ...
+write!(workspace, "modules", Dict("pulse.jl" => false))    # Pulse(2, 0.8) has two numbers with a slider each now
+write!(workspace, "modules", Dict("pulse.jl" => true))     # and the drawing again
 ```
 
 `databrowser.toml` keeps what is off:
 
 ```toml
 [Filters.modules]
-pulse = false
+"pulse.jl" = false
 ```
 
 A module that is off stays in memory, and none of the methods that it adds to DataBrowser run. A change of the file while the module is off counts once it is on again.

@@ -38,6 +38,7 @@ function open_workspace(project::AbstractProject; rebuild::Bool=false)::Workspac
     workspace = try
         open_sources(opened -> Workspace(project, opened, config, folder, saved, locked; rebuild), project)
     catch
+        close_modules!(folder)
         leave_folder(saved, folder, locked)
         rethrow()
     end
@@ -166,6 +167,7 @@ function close_workspace!(workspace::Workspace)::Nothing
         try
             stop!(workspace)
         finally
+            close_modules!(workspace.folder)
             leave_folder(workspace.saved_folder, workspace.folder, workspace.locked)
         end
         return nothing

@@ -173,7 +173,7 @@ export default {
 ```
 
 During a drag, the plot follows `view.write`, and the file changes when the user lets go. If you add `mods/pulse.jl` while the workspace is open, load it with
-`write!(workspace, "modules", Dict("pulse" => true))`. The docstring of `DataBrowserWidgets.widget` shows the methods for
+`write!(workspace, "modules", Dict("pulse.jl" => true))`. The docstring of `DataBrowserWidgets.widget` shows the methods for
 other code, such as a tuple. This opens the code of a plot, where the user finds the value:
 
 ```julia

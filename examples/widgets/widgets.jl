@@ -8,7 +8,7 @@
 #
 # The drag changes `response.jl`. Save a change of any of these files while the window is open, and the window shows it. In the terminal in the window,
 #
-#     write!(workspace, "modules", Dict("pulse" => false))
+#     write!(workspace, "modules", Dict("pulse.jl" => false))
 #
 # switches the module in `pulse.jl` off, and then the two numbers of the pulse have a slider each. `modules(workspace)` lists all modules.
 using DataBrowser, Revise

@@ -430,23 +430,23 @@ end
     workspace = W.open_workspace(LoudProject())
     try
         # The file loads with the workspace, and `false` takes its methods away.
-        @test W.modules(workspace)["loud"] && label() == "LOUD"
+        @test W.modules(workspace)["loud.jl"] && label() == "LOUD"
         for _ in 1:2
-            W.write!(workspace, "modules", Dict("loud" => false))
-            @test !W.modules(workspace)["loud"] && label() == ""
-            W.write!(workspace, "modules", Dict("loud" => true))
-            @test W.modules(workspace)["loud"] && label() == "LOUD"
+            W.write!(workspace, "modules", Dict("loud.jl" => false))
+            @test !W.modules(workspace)["loud.jl"] && label() == ""
+            W.write!(workspace, "modules", Dict("loud.jl" => true))
+            @test W.modules(workspace)["loud.jl"] && label() == "LOUD"
         end
         # An edit of the file counts, whether the module is on or off, and no older version of a method returns.
         for (on, word) in ((true, "LOUDER"), (false, "LOUDEST"))
-            W.write!(workspace, "modules", Dict("loud" => on))
+            W.write!(workspace, "modules", Dict("loud.jl" => on))
             write(path, replace(read(path, String), r"\"LOUD.*\"" => "\"$word\""))
             ## Revise finds the saved file within this time, or later, when the module is on again.
             sleep(1)
             on || @test label() == ""
-            W.write!(workspace, "modules", Dict("loud" => true))
+            W.write!(workspace, "modules", Dict("loud.jl" => true))
             @test timedwait(() -> label() == word, 20) === :ok
-            W.write!(workspace, "modules", Dict("loud" => false))
+            W.write!(workspace, "modules", Dict("loud.jl" => false))
             @test label() == ""
         end
         @test_throws "no module 'quiet'" W.write!(workspace, "modules", Dict("quiet" => false))
@@ -455,9 +455,38 @@ end
     end
     workspace = W.open_workspace(LoudProject())
     try
-        @test !W.modules(workspace)["loud"] && label() == ""
+        @test !W.modules(workspace)["loud.jl"] && label() == ""
     finally
         W.close_workspace!(workspace)
+    end
+end
+
+@testitem "views: each project has the modules of its own mods, only while it is open" setup=[ViewTests] begin
+    struct ToolsProject <: DataBrowserAPI.AbstractProject
+        folder::String
+    end
+    DataBrowserAPI.sources(::ToolsProject) = []
+    DataBrowserAPI.project_folder(project::ToolsProject) = project.folder
+    # Both projects have a file `mods/tools.jl`, which adds a method to `label`.
+    projects = map(("One", "Two")) do name
+        folder = mktempdir()
+        write(joinpath(mkpath(joinpath(folder, "mods")), "tools.jl"), """
+            module Tools$name
+            import DataBrowserAPI
+            DataBrowserAPI.label(::Val{:$name}) = "$name"
+            end
+            """)
+        ToolsProject(folder)
+    end
+    labels() = [name for name in (:One, :Two) if Base.invokelatest(hasmethod, DataBrowserAPI.label, Tuple{Val{name}})]
+    for (project, name) in zip((projects..., projects[1]), (:One, :Two, :One))
+        workspace = W.open_workspace(project)
+        try
+            @test W.modules(workspace)["tools.jl"] && labels() == [name]
+        finally
+            W.close_workspace!(workspace)
+        end
+        @test labels() == []
     end
 end
 

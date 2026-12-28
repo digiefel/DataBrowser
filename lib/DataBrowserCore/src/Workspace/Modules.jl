@@ -5,7 +5,7 @@
 #
 # ```text
 #     a package gives some of its modules a switch      add_module!("Colors", Colors)          loads with the package
-#     a file of the project in the folder `mods`        mods/pulse.jl, the module "pulse"      loads when it is first on
+#     a file of the project in the folder `mods`        mods/pulse.jl, with this file name     loads when it is first on
 # ```
 #
 # `databrowser.toml` keeps which ones are off:
@@ -28,7 +28,9 @@
 #
 # A task or a timer that the module started goes on while the module is off, and its data stays in memory.
 #
-# TODO: methods belong to the whole Julia process. If two workspaces of one process want different modules, the last switch counts for both.
+# When a workspace closes, the files in its `mods` switch off, so that the next project of this Julia runs without their methods.
+#
+# TODO: methods belong to the whole Julia process. If two open workspaces want different modules, the last switch counts for both.
 
 # A module with a switch. `mod` is `nothing` for a file that was not loaded yet, `file` is `nothing` for a module of a package, and `deleted` has the methods
 # that return when the user switches the module on.
@@ -38,7 +40,7 @@ mutable struct Switchable
     deleted::Vector{Method}
     on::Bool
 end
-# The modules by their names, for all workspaces of this Julia.
+# The modules for all workspaces of this Julia: those of packages by their names, and those of projects by the paths of their files.
 const MODULES = Base.Lockable(Dict{String,Switchable}())
 
 """
@@ -51,7 +53,8 @@ add_module!(name::AbstractString, mod::Module)::Nothing = (@lock MODULES get!(()
 """
     modules(workspace) -> Dict{String,Bool}
 
-The modules that a user can switch off, each with whether it is on: those of the loaded packages, and each Julia file in the folder `mods` of the project.
+The modules that a user can switch off, each with whether it is on: those of the loaded packages by their
+names, and each Julia file in the folder `mods` of the project by its file name, such as `"pulse.jl"`.
 
 ```julia
 modules(workspace)                                      # "Colors" => true, "Numbers" => true, ...
@@ -62,10 +65,10 @@ modules(workspace::Workspace)::Dict{String,Bool} = modules(workspace.folder)
 function modules(folder::String)::Dict{String,Bool}
     mods = joinpath(folder, "mods")
     return @lock MODULES begin
-        for name in (isdir(mods) ? readdir(mods) : [])
-            endswith(name, ".jl") && get!(() -> Switchable(nothing, joinpath(mods, name), [], false), MODULES[], chopsuffix(name, ".jl"))
+        for file in (isdir(mods) ? readdir(mods; join=true) : [])
+            endswith(file, ".jl") && get!(() -> Switchable(nothing, file, [], false), MODULES[], file)
         end
-        Dict(name => found.on for (name, found) in MODULES[] if found.file === nothing || dirname(found.file) == mods)
+        Dict(basename(key) => found.on for (key, found) in MODULES[] if found.file === nothing || dirname(found.file) == mods)
     end
 end
 
@@ -73,7 +76,7 @@ end
 function open_modules!(folder::String, saved)::Nothing
     for name in sort!(collect(keys(modules(folder))))
         try
-            switch!(name, get(saved, name, true))
+            switch!(folder, name, get(saved, name, true))
         catch error
             @error "The module $name of $folder failed to load" exception = (error, catch_backtrace())
         end
@@ -81,12 +84,15 @@ function open_modules!(folder::String, saved)::Nothing
     return nothing
 end
 
+# Switch the files in `mods` off when the workspace of `folder` closes. The settings stay, so they are on again in the next session.
+close_modules!(folder::String)::Nothing = foreach(name -> endswith(name, ".jl") && switch!(folder, name, false), keys(modules(folder)))
+
 # Switch modules on or off, as the user or a client asks, and keep it for the next session.
 function write_modules!(workspace::Workspace, wanted)::Nothing
     known = modules(workspace)
     for (name, on) in pairs(wanted)
         haskey(known, String(name)) || error("The workspace has no module '$name'")
-        switch!(String(name), on)
+        switch!(workspace.folder, String(name), on)
         @lock workspace.views.lock begin
             on ? delete!(workspace.views.modules, String(name)) : (workspace.views.modules[String(name)] = false)
             workspace.views.unsaved = true
@@ -98,10 +104,10 @@ function write_modules!(workspace::Workspace, wanted)::Nothing
     return nothing
 end
 
-# Switch the module `name` on or off.
-function switch!(name::String, on::Bool)::Nothing
+# Switch the module `name` of the project in `folder` on or off.
+function switch!(folder::String, name::String, on::Bool)::Nothing
     @lock MODULES begin
-        found = MODULES[][name]
+        found = MODULES[][endswith(name, ".jl") ? joinpath(folder, "mods", name) : name]
         found.on == on && return nothing
         if on && found.mod === nothing
             found.mod = load_module(found.file)
@@ -170,9 +176,9 @@ end
 
 # Load the module in `file`. Revise then follows the file, so a saved edit counts at once.
 function load_module(file::String)::Module
-    before = modules_in(Main)
+    ## A function sees the modules that other files define only in a new call.
+    before = Base.invokelatest(modules_in, Main)
     Revise.includet(Main, file)
-    ## A function sees what a file defines only in a new call.
     found = setdiff(Base.invokelatest(modules_in, Main), before)
     length(found) == 1 || error("$file has $(length(found)) new modules, and a file in `mods` holds one")
     return only(found)
