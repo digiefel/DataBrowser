@@ -476,6 +476,37 @@ end
     end
 end
 
+@testitem "views: a new Julia file in the folder `mods` loads when it is saved" setup=[ViewTests] begin
+    folder = mktempdir()
+    struct FreshProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.sources(::FreshProject) = []
+    DataBrowserAPI.project_folder(::FreshProject) = folder
+    save(name, text) = write(joinpath(mkpath(joinpath(folder, "mods")), name), text)
+    code(name, label) = "module $name\nimport DataBrowserAPI\nDataBrowserAPI.label(::Val{:$name}) = \"$label\"\nend\n"
+    label(name) = try Base.invokelatest(DataBrowserAPI.label, Val(name)) catch; "" end
+    becomes(name, expected) = timedwait(() -> label(name) == expected, 20) === :ok
+    workspace = W.open_workspace(FreshProject())
+    try
+        # The project has no folder `mods` yet.
+        save("first.jl", code("FreshFirst", "one"))
+        @test becomes(:FreshFirst, "one") && W.modules(workspace)["first.jl"]
+        # A file with an error loads once it is repaired.
+        save("second.jl", replace(code("FreshSecond", "early"), "end\n" => "error(\"not yet\")\nend\n"))
+        sleep(2)
+        @test !W.modules(workspace)["second.jl"] && (label(:FreshFirst), label(:FreshSecond)) == ("one", "")
+        save("second.jl", code("FreshSecond", "two"))
+        @test becomes(:FreshSecond, "two") && W.modules(workspace)["second.jl"]
+        # Later saves count too, and a module that the user switched off stays off.
+        save("second.jl", code("FreshSecond", "three"))
+        @test becomes(:FreshSecond, "three")
+        W.write!(workspace, "modules", Dict("first.jl" => false))
+        save("third.jl", code("FreshThird", "four"))
+        @test becomes(:FreshThird, "four") && label(:FreshFirst) == ""
+    finally
+        W.close_workspace!(workspace)
+    end
+end
+
 @testitem "views: each project has the modules of its own mods, only while it is open" setup=[ViewTests] begin
     struct ToolsProject <: DataBrowserAPI.AbstractProject
         folder::String

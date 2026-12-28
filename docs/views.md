@@ -327,7 +327,7 @@ write!(workspace, "modules", Dict("pulse.jl" => false))    # Pulse(2, 0.8) has t
 write!(workspace, "modules", Dict("pulse.jl" => true))     # and the drawing again
 ```
 
-A file that you add to `mods` while the workspace is open is off at first. Switch it on in the same way, or open the workspace again.
+A Julia file that you add to `mods` while the workspace is open loads when you save it. If it fails to load, DataBrowser prints the error, and tries again at the next save.
 
 `databrowser.toml` keeps what is off:
 
