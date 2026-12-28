@@ -471,10 +471,8 @@ struct WatchedRuns
     wanted::Dict{String,WantedValues}
     runs::Set{Any}
     recordings::Dict{Any,Any}
-    ## For each view, how many windows run its code themselves, as those of a plot do.
-    drawing_windows::Dict{String,Int}
 end
-WatchedRuns() = WatchedRuns(Dict(), Set(), Dict(), Dict())
+WatchedRuns() = WatchedRuns(Dict(), Set(), Dict())
 
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
@@ -495,7 +493,7 @@ mutable struct Views
     const subscriptions::Dict{String,Vector{Subscription}}
     ## The items whose data a read loaded and a function follows; see `loaded`.
     const loaded::Vector{Any}
-    ## The items whose data each place shows, such as a window or an input of a view; see `shows!`.
+    ## The items whose data each place shows, such as the output or an input of a view; see `shows!`.
     const shown::Dict{String,Set{IdKey}}
     const lost::Vector{Pair{String,Any}}
     unsaved::Bool
@@ -526,6 +524,8 @@ mutable struct Views
     const thrown::Dict{String,Pair{String,Any}}
     ## Under `lock`: for each view whose code was read, the addresses of the files that are that code; see `view_code`.
     const code_files::Dict{String,Vector{String}}
+    ## Under `lock`: for each view that ran, the revision of its output and the code that made it; see `check_outputs!`.
+    const made::Dict{String,Tuple{Int,Any}}
     ## Under `lock`: for the address of each file with a value that the user tries, the text of the file, the text with
     ## that value, and the time of the last try; see `tried_text`.
     const trials::Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}
@@ -533,6 +533,8 @@ mutable struct Views
     const modules_off::Set{String}
     ## Under `lock`: what the workspace keeps of the runs of the views in the mode `single` and of the code views; see `Runs.jl`.
     const runs::Dict{String,ViewRuns}
+    ## Under `lock`: what the host part of a view keeps for all windows of the view together, while one is open, such as the figure of a plot.
+    const hosts::Dict{String,Any}
     const watched::WatchedRuns
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
@@ -896,7 +898,7 @@ Base.propertynames(::Workspace, private::Bool=false) = private ?
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
 public project, saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
-    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, add_module!, add_renderers!
+    label, processed, current_view, shows!, revision, made_from, file_versions, shares_output, change_shown!, start_run!, RunStopped, stored, function_name, id, add_module!, add_renderers!
 
 """
     project(workspace) -> AbstractProject

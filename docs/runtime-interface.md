@@ -574,9 +574,10 @@ is a turn of the mouse wheel over a plot:
 The column `messages` of `views` lists the types that each view takes. A `write` without `window` sends the view a message that belongs to no window, such as `Run`, which computes its output once.
 When a client disconnects, the host closes its windows, so a client that connects again sends the first messages of each window again.
 
-A window of a `MakieView` or a `GraficoView` has a figure of its own in the host, so each window has its own size. WgpuMakie turns the figure into the
-messages `Draw`, and the client gives their bytes to `openViewer` in `web/page.js` of WgpuMakie, which draws them on a canvas and turns the mouse, the keyboard and the fingers of the user
-into the bytes of `Input`. The API describes each message of a plot, from [`Resize`](@ref DataBrowserPlots.Resize), with which a window starts, to [`Status`](@ref DataBrowserPlots.Status).
+The host has one figure for all windows of a `MakieView` or a `GraficoView`, with the width and the height of the state `size`. A client writes the size of its window there when the window
+opens, when the user starts to work in it, and when it changes its size while the user works there. In a window of another size, the client scales the figure. WgpuMakie turns the figure into the
+messages `Draw` for each window, and the client gives their bytes to `openViewer` in `web/page.js` of WgpuMakie, which draws them on a canvas and turns the mouse, the keyboard and the fingers of the user
+into the bytes of `Input`. The API describes each message of a plot, from [`Open`](@ref DataBrowserPlots.Open), with which a window starts, to [`Status`](@ref DataBrowserPlots.Status).
 
 ## Writing a renderer
 
@@ -616,7 +617,8 @@ export default renderer('note', (el, rt, view) => {
 `view.follow` calls the function once it has the value of each named state, and again after each change, whether
 this window, another one or a script made it. `view.write({ text: 'New' })` changes the state in this window at once and
 in the workspace. Both also take `selection`, what is selected in the view. The file `src/state.ts` explains how they keep
-several windows the same.
+several windows the same. If the view has a state `size`, `sized(el, view, ready)` of `src/size.ts` gives an element with that size, scaled to fit the window, and
+writes the state while the user works in this window.
 
 The file of a renderer goes in `lib/DataBrowserLive/web/src`, and `src/main.ts` imports it, as it
 imports `./metadata`. From then on, the client draws every view of that kind with it, and the command

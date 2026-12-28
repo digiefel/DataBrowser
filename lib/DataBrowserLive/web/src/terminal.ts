@@ -37,6 +37,7 @@ import { bound, keyName, run } from './commands'
 import { BOLD, Emulator, FAINT, INVERSE, INVISIBLE, ITALIC, load, STRIKETHROUGH, UNDERLINE } from './ghostty'
 import { renderer } from './renderer'
 import { whole } from './runtime'
+import { SharedSize } from './size'
 
 // The bytes of the output that a window reads when it opens, and the bytes that one read asks for.
 const TAIL = 1 << 20
@@ -157,10 +158,7 @@ export default renderer('terminal', async (el, rt, view) => {
   // The title that the program set last.
   let title = ''
   let size = fit()
-  // The size that this window gave the terminal last.
-  let wanted = size
-  // The sizes that this window gave, until the terminal gets one from elsewhere.
-  const asked = new Set<string>()
+  const shared = new SharedSize(el, () => [fit().rows, fit().columns], () => [size.rows, size.columns], ([rows, columns]) => rt.write(`${address}/size`, { rows, columns }))
   // Start the emulator again to read the output from the position `from`: empty, or with the
   // screen of `snapshot`, which ends at `from`.
   let snapshotted = false
@@ -261,7 +259,7 @@ export default renderer('terminal', async (el, rt, view) => {
       const { rows = size.rows, columns = size.columns } = reply
       if (rows !== size.rows || columns !== size.columns) {
         size = { rows, columns }
-        if (!asked.has(`${rows} ${columns}`)) asked.clear()
+        shared.changed([rows, columns])
         emulator.resize(columns, rows)
         all = true
       }
@@ -278,17 +276,8 @@ export default renderer('terminal', async (el, rt, view) => {
   }
   rt.subscribe(`${address}/output`, () => queue(read))
 
-  // A window gives the terminal the size that fits it when it opens and when the user starts to use
-  // it, and again when the window changes its size, as long as no other window gave another one.
-  const resize = (opened = false) => {
-    const { rows, columns } = fit()
-    const using = document.hasFocus() && document.activeElement === input
-    const current = asked.size ? wanted : size
-    if (state === 'running' && (opened || ((using || asked.size) && (rows !== current.rows || columns !== current.columns)))) {
-      wanted = { rows, columns }
-      asked.add(`${rows} ${columns}`)
-      rt.write(`${address}/size`, wanted)
-    }
+  const resize = () => {
+    if (state === 'running') shared.update()
     draw()
   }
 
@@ -314,7 +303,7 @@ export default renderer('terminal', async (el, rt, view) => {
     if (state === 'ended' && position < 0) queue(read)
     if (state === 'exited') return void el.dispatchEvent(new CustomEvent('db-exited', { bubbles: true }))
     if (state === 'absent') await start('terminal.open')
-    if (state === 'running') resize(true)
+    if (state === 'running') shared.open()
     typeEarly()
     draw()
   })

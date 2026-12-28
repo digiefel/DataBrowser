@@ -674,6 +674,26 @@ end
     end
 end
 
+@testitem "views: an edit of the code of a view reaches a window that shows it" setup=[ViewTests] begin
+    using DataBrowserCore: subscribe
+    @eval ViewTests lots(wafers, picked) = (; lot=["before"])
+    workspace = DBCore.open_workspace(WafersProject())
+    try
+        DBCore.wait_workspace_idle!(workspace)
+        DBCore.visualize!(workspace, DBCore.MetadataTable(); id="table")
+        view = DBCore.visualize!(workspace, Lots(); id="lots")
+        shown = Channel{Vector{String}}(Inf)
+        window = subscribe(_ -> put!(shown, DBCore.output(view).lot), workspace, "view/lots/output")
+        @test take!(shown) == ["before"]
+        @eval ViewTests lots(wafers, picked) = (; lot=["after"])
+        @test take!(shown) == ["after"]
+        close(window)
+    finally
+        DBCore.close_workspace!(workspace)
+        rm(joinpath(FOLDER, "databrowser.toml"))
+    end
+end
+
 @testitem "views: a view that leaves during reads of its output" setup=[ViewTests] begin
     workspace = DBCore.open_workspace(WafersProject())
     try

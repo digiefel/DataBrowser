@@ -26,11 +26,13 @@ figure from a plot made by `@plot` and shows it the same way.
 - The state `limits` holds the limits of each axis that the user zoomed or panned, as
   `[xmin, ymin, xmax, ymax]`. Its key is the place of the axis in the grid of the figure: `"1,2"`
   for `fig[1, 2]`, and `"1,1/2,1"` for the place `[2, 1]` of a layout at `fig[1, 1]`. An axis
-  without a key has its automatic limits, and a reset of its zoom removes its key. All windows that
-  show the view follow the limits, for example on a phone and on a computer. A new figure,
+  without a key has its automatic limits, and a reset of its zoom removes its key. A new figure,
   such as after a change of the items, keeps them.
   TODO: when a plot has an axis for each group, a change of the items can move a zoom to the
   axis of another group.
+- The state `size` holds the width and the height of the figure, in logical pixels. All windows of the view
+  show one figure, for example on a phone and on a computer, and the window that the user works in
+  writes its size here. While it is empty, the figure has the size that its code gives it.
 
 ```julia
 visualize!(workspace, MakieView(; items="view/<id of the view to follow>/selection"); id="<view id>")    # draws what is selected in another view
@@ -42,11 +44,12 @@ struct MakieView <: AbstractPlotView
     plot::String
     plots::Vector{String}
     limits::Dict{String,Vector{Float64}}
+    size::Vector{Int}
 end
-MakieView(; items=String[], plot::AbstractString="", limits=Dict{String,Vector{Float64}}()) =
-    MakieView(items, plot, String[], limits)
+MakieView(; items=String[], plot::AbstractString="", limits=Dict{String,Vector{Float64}}(), size=Int[]) =
+    MakieView(items, plot, String[], limits, size)
 DataBrowserAPI.kind(::Type{MakieView}) = :makie
-DataBrowserAPI.client_states(::MakieView) = (:plots, :limits)
+DataBrowserAPI.client_states(::MakieView) = (:plots, :limits, :size)
 # The label of the plot that the view draws.
 DataBrowserAPI.label(view::MakieView)::String =
     !isempty(view.plot) ? view.plot : !isempty(view.plots) ? first(view.plots) : "Plot"
@@ -67,7 +70,7 @@ A view of kind `:grafico`: a plot made by `@plot` of Grafico, drawn with the ite
   the workspace saves no such plot in `databrowser.toml`, since it can hold functions and data, so a script that adds
   the view adds it again at each start. A view with neither a file nor a plot draws an empty plot,
   for the user to build in the plot editor.
-- The state `limits` holds the limits of each axis, as the state `limits` of a `MakieView` does.
+- The states `limits` and `size` hold the limits of each axis and the size of the figure, as those of a `MakieView` do.
 
 The plot below shows two columns of the data of each item, with a color
 for each value of a metadata key. A plot with data of its own, such as `data(table)`, draws
@@ -85,12 +88,13 @@ struct GraficoView <: AbstractPlotView
     plot::Union{Nothing,Graphic}
     file::String
     limits::Dict{String,Vector{Float64}}
+    size::Vector{Int}
 end
-GraficoView(; items=String[], plot::Union{Nothing,Graphic}=nothing, file::AbstractString="", limits=Dict{String,Vector{Float64}}()) =
-    GraficoView(items, plot, file, limits)
+GraficoView(; items=String[], plot::Union{Nothing,Graphic}=nothing, file::AbstractString="", limits=Dict{String,Vector{Float64}}(), size=Int[]) =
+    GraficoView(items, plot, file, limits, size)
 GraficoView(plot::Graphic; items=String[]) = GraficoView(; items, plot)
 DataBrowserAPI.kind(::Type{GraficoView}) = :grafico
-DataBrowserAPI.client_states(::GraficoView) = (:limits,)
+DataBrowserAPI.client_states(::GraficoView) = (:limits, :size)
 # TODO: the title of the figure.
 DataBrowserAPI.label(::GraficoView)::String = "Plot"
 
@@ -109,9 +113,10 @@ const EMPTY_PLOT = Graphic(Grafico.PlotLine[]; header=Grafico.mapping())
 
 # The messages between a window that shows a plot and its figure in Julia. The methods of `receive` are in the extension for WgpuMakie, which draws the figures.
 
-"From the window: it has this size, in logical pixels: the part with the figure or, with `editor`, the part with the plot editor. The first message of each part, which makes the figure."
-struct Resize
-    editor::Bool
+"From the window, as its first message: show the figure of the view there. The figure has the size of the state `size` of the view."
+struct Open end
+"From the window: its part with the plot editor has this size, in logical pixels. The first of these messages makes the plot editor."
+struct ResizeEditor
     width::Int
     height::Int
 end
@@ -174,21 +179,36 @@ A `MakieView` draws the plot of `item_plots` with the label of its state `plot`,
 A `GraficoView` draws the plot of its file, or else the plot that a script gave it, or else an
 empty plot for the plot editor. A plot made by `@plot` with data of its own draws no items.
 
-As for every view, the workspace keeps the output of a view that it holds, at the address
-`view/<view id>/output`. However, it computes that output again only when the items or the states of the
-view change. TODO: follow the file of the plot and the code of `item_plots` as well; a plot window
-follows them already, and makes its own figure.
+As for every view, a view that the workspace holds has its output at the address `view/<view id>/output`, which gets a new revision when the items, the
+states or the code of the view change. The figure has the size and the zoom of the windows of the view, from the states `size` and `limits`. Each call of `output` runs the code of
+the plot and returns a new `Figure`, so a script can change the one that it gets. The windows of the view show one figure together, which they get from one call.
+TODO: a plot with data of its own does not follow the items in that data.
+TODO: a plot made by `@plot` can hold functions, such as one in its mapping. An edit of such a function gives no new revision.
 
 ```julia
 output(workspace, MakieView(; items="item/<item id>")).figure
 ```
 """
 DataBrowserAPI.output(workspace::Workspace, view::MakieView) =
-    shown(workspace, fitting(workspace, DataBrowserCore.items(workspace, view.items), view.plot), String[])
+    shown(workspace, view, fitting(workspace, DataBrowserCore.items(workspace, view.items), view.plot), String[])
 function DataBrowserAPI.output(workspace::Workspace, view::GraficoView)
     plot = isempty(view.file) ? something(view.plot, EMPTY_PLOT) : read_plot_file(workspace, view.file)
     ids = reads_items(plot) ? DataBrowserCore.items(workspace, view.items) : String[]
-    return shown(workspace, fitting(workspace, ids, plot), isempty(view.file) ? String[] : [view.file])
+    return shown(workspace, view, fitting(workspace, ids, plot), isempty(view.file) ? String[] : [view.file])
+end
+
+# Julia can't copy a figure.
+DataBrowserCore.shares_output(::AbstractPlotView) = false
+
+# The file of the plot alone stands for its code: an edit in the plot editor defines methods, and a walk of all the code that Grafico runs would delay each one.
+DataBrowserCore.made_from(workspace::Workspace, view::GraficoView) = DataBrowserCore.file_versions(workspace, view)
+
+# The project can also give another plot under the same label, or one more plot for the same items.
+function DataBrowserCore.made_from(workspace::Workspace, view::MakieView)
+    (; plot, labels) = fitting(workspace, DataBrowserCore.items(workspace, view.items), view.plot)
+    plot === nothing && return labels
+    (; hash, objects) = code_revision(Any[plot.setup, plot.draw])
+    return hash, objects, labels
 end
 
 # The code of the plot: the functions that draw it, or for a plot made by `@plot`, its file or the
@@ -200,15 +220,40 @@ end
 DataBrowserAPI.code(::Workspace, view::GraficoView) =
     isempty(view.file) ? [(; text=repr(something(view.plot, EMPTY_PLOT)))] : [(; view.file)]
 
-# What a plot view shows for `found`, the answer of `fitting`, and the files of its plot. A plot made
+# What `view` shows for `found`, the answer of `fitting`, and the files of its plot. A plot made
 # by `@plot` that reads nothing yet draws even without items, so that the user can start it in the
 # plot editor.
-function shown(workspace, found, files::Vector{String})
+function shown(workspace, view, found, files::Vector{String})
     isempty(found.waiting) || DataBrowserCore.processed(workspace, found.waiting)
     ready = isempty(found.waiting) && found.plot !== nothing && (!isempty(found.drawn) || draws_without_items(found.chosen))
     made = ready ? Makie.Figure(found.plot, workspace, found.drawn) : nothing
+    made === nothing || lay_out!(made, view)
     message = made === nothing && isempty(found.waiting) ? missing_figure(workspace, found) : ""
     return (; figure=made, message, found.plot, found.drawn, found.waiting, found.failed, found.labels, files)
+end
+
+# Give `figure` the size and the zoom that the states of `view` hold.
+function lay_out!(figure::Makie.Figure, view::AbstractPlotView)::Nothing
+    isempty(view.size) || Makie.resize!(figure.scene, view.size...)
+    for axis in figure.content
+        axis isa Makie.Axis && haskey(view.limits, place(axis)) || continue
+        x0, y0, x1, y1 = view.limits[place(axis)]
+        ## Makie computes the limits of an axis again when it saves the figure, except for these.
+        axis.limits[] = ((x0, x1), (y0, y1))
+    end
+    return nothing
+end
+
+# The place of `axis` in the grid of its figure, the key of the state `limits` of a view:
+# `"1,2"` for `fig[1, 2]`, and `"1,1/2,1"` for the place `[2, 1]` of a layout at `fig[1, 1]`.
+function place(axis::Makie.Axis)::String
+    places = String[]
+    content = Makie.GridLayoutBase.gridcontent(axis)
+    while content !== nothing
+        pushfirst!(places, "$(first(content.span.rows)),$(first(content.span.cols))")
+        content = content.parent === nothing ? nothing : Makie.GridLayoutBase.gridcontent(content.parent)
+    end
+    return join(places, "/")
 end
 
 # Why a view whose items are all computed has no figure, for `found`, the answer of `fitting`. A view

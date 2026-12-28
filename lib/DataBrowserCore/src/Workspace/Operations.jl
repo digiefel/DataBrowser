@@ -603,19 +603,6 @@ const FILE_LOADS = Threads.Atomic{Int}(0)
 const LOADING = Threads.Atomic{Bool}(false)
 
 """
-    CODE_CHANGED
-
-A condition that each workspace notifies when a method was defined since it last looked, after it
-loaded the saved edits of code and checked its own code (see [`watch_code`](@ref)). A task that
-follows code outside the computations of a workspace, such as the plot of a plot view, waits for it:
-
-```julia
-@lock CODE_CHANGED wait(CODE_CHANGED)
-```
-"""
-const CODE_CHANGED = Threads.Condition()
-
-"""
 Load the edits of code that the user saves, and check the project's code for changes, until the
 workspace stops: see [`check_code!`](@ref). The task looks for saved files 50 times a second. It
 checks the code at once after a load, and twice a second otherwise, for code that changes without
@@ -663,7 +650,7 @@ function watch_code(workspace::Workspace)::Task
                     ## A method was defined, or a constant tuned, since the last look.
                     if age != code_age()
                         age = code_age()
-                        @lock CODE_CHANGED notify(CODE_CHANGED)
+                        Base.invokelatest(check_outputs!, workspace)
                         ## The view types and the commands of the project can be others now.
                         notify(workspace.views.event)
                     end

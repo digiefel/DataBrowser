@@ -237,8 +237,6 @@ computations, single items or whole collections.
 - Core keeps the last outputs of each view, a fixed number of them. Instead, it should keep an
   output while a subscription follows it, and drop it afterwards, as the cache drops a value when
   no computation needs it any longer.
-- An edit to `output` computes only the affected outputs again, but their address gets no new
-  revision, so a window shows the new output only at its next read.
 
 ### 3.3 Computations that a client adds
 
@@ -728,9 +726,8 @@ their own language, and a Julia client gets the output itself.
 
 ### 7.3 Makie and other clients
 
-Any view whose output is a Makie figure, or has one under `figure`, is shown as a plot window shows
-a `MakieView`: the host keeps a
-figure for each window and sends it the messages of WgpuMakie, and the viewer of WgpuMakie in
+Any view whose output is a Makie figure, or has one under `figure`, is shown as
+a `MakieView` is: the host keeps one figure for all windows of the view and sends each window the messages of WgpuMakie, and the viewer of WgpuMakie in
 DBLive draws the figure and handles zooming and panning itself. Such a view needs no mod. A Julia
 client shows the figure in its own Makie backend.
 
@@ -879,7 +876,7 @@ These smaller variants of the proposed model were also considered:
    ```
 
    A view drawn by the host is one Julia function, but every interaction that changes it waits for
-   the host, and each window needs a figure of its own in the host. A
+   the host, and all windows show it at one size. A
    view drawn by the client answers at once, but its author writes it in the client's language, for
    each client, and the host has to send it its values in a form that client reads. Neither fits
    every view: an I–V plot with fits wants Julia, a table of a million rows wants to scroll in the

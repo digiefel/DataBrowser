@@ -342,7 +342,7 @@ function recording_of(workspace::Workspace, x::String, run::RunKey, recorders::V
     failure = nothing
     @lock code_runs!(workspace, x).run_lock try
         ## Without a window, a read of the output runs the view when something changed.
-        run isa String && !draws_itself(workspace, run) && compute(workspace, run, @lock views.lock view_for_output(views, run))
+        run isa String && !draws_itself(workspace, run) && is_outdated(workspace, run) && compute(workspace, run, @lock views.lock view_for_output(views, run))
         ## The code of the project runs on a default thread, which holds up no client.
         latest() === nothing && fetch(Threads.@spawn :default run_again!(workspace, x, run, latest))
     catch error
@@ -401,22 +401,10 @@ function run_once(workspace::Workspace, x::OnItems)
     return nothing
 end
 
-"""
-    draws!(workspace, x, windows)
-
-Internal. `windows` more windows, or fewer, run the code of the view `x` themselves at each new revision of its output, as a plot window does. While there is one, a code view waits for it instead of running
-the code once more.
-"""
-function draws!(workspace::Workspace, x::AbstractString, windows::Int)::Nothing
-    views = workspace.views
-    @lock views.lock begin
-        count = get(views.watched.drawing_windows, x, 0) + windows
-        count == 0 ? delete!(views.watched.drawing_windows, String(x)) : (views.watched.drawing_windows[String(x)] = count)
-    end
-    @lock workspace.items.lock notify(workspace.items.published)
-    return nothing
-end
-draws_itself(workspace::Workspace, x::String)::Bool = @lock workspace.views.lock haskey(workspace.views.watched.drawing_windows, x)
+# Whether the view `x` has a host part that calls `output` itself at each new revision, as a plot has while a window of it is open. A code view then waits for it instead of running the code once more.
+draws_itself(workspace::Workspace, x::String)::Bool = @lock workspace.views.lock haskey(workspace.views.hosts, x)
+# Whether a read of the output of the view `x` would run its code because something changed since it ran.
+is_outdated(workspace::Workspace, x::String)::Bool = @lock workspace.views.lock first(get(workspace.views.made, x, (-1, nothing))) != output_revision(workspace.views, x)
 
 # ## Run in a code view
 

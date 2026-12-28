@@ -110,7 +110,21 @@ keeps its revision, so the windows need no new one. A change of any other state 
 The default is `()`: `output` may use every state. A state that is missing here only costs reads
 that bring nothing new. A state that is here although `output` uses it leaves the windows with an old
 output. To make this mistake show at once, `output` gets the value that the view was declared with for each of these
-states, unless a read gives another one.
+states, unless a read gives another one. A plot is the exception: its windows change the zoom and the size of the open figure
+themselves, and a script that calls `output` gets a figure with both.
+
+## The size of a view
+
+The browser lays out most views, such as a table, for the size of each window. A view whose output has a size of its own, such as a
+figure or an image, needs a state `size`, a `Vector{Int}` with the width and the height in logical pixels. The view has this one size, whatever the
+number of its windows, and the window that the user works in writes it. A window of another size shows the output scaled to fit:
+
+```text
+    window on a computer, in use:   900 × 600 ──▶ view/<view id>/state/size = [900, 600] ──▶ the output is 900 × 600
+    window on a phone:              380 × 600 ◀── shows it as 380 × 253, with empty space above and below
+```
+
+If `size` is no client state, each new size gives the output a new revision, and `output` finds the size in `view.size`.
 """
 client_states(::AbstractView)::Tuple = ()
 

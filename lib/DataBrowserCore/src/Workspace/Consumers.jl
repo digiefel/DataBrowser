@@ -158,7 +158,7 @@ end
 """
     shows!(workspace, place, ids)
 
-Say that `place`, a window or the address of an input of a view, shows the data of the items `ids`,
+Say that `place`, the address of an input or of the output of a view, shows the data of the items `ids`,
 in place of the items that it showed before. Their data stays in the cache until `place` shows
 other items. A place that closes shows none: `shows!(workspace, place, String[])`.
 """

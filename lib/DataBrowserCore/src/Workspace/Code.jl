@@ -163,13 +163,19 @@ data_view_code(::Union{SmartView,TableView,ImageView,TextView,PageView,Structure
 # A view with no Julia code, such as that of a mod, has the file that its client gave.
 DataBrowserAPI.code(::Workspace, view::ClientView) = isempty(view.file) ? Method[] : [(; view.file)]
 
-# The value at `view/<x>/code`. The project may have defined a method after this task started. The
-# files that hold the code are kept, since a change of one of them changes the value (see `follow_file`).
-function view_code(workspace::Workspace, x::AbstractString)::Vector{CodePiece}
-    places = Base.invokelatest(DataBrowserAPI.code, workspace, current_view(workspace, x))
+# What `DataBrowserAPI.code` gives for `view`, the view `x`. The project may have defined a method after this task started. The
+# files that hold the code are kept, since a change of one of them changes the code and the output (see `follow_file`).
+function code_places(workspace::Workspace, x::AbstractString, view::AbstractView)::Vector
+    places = Base.invokelatest(DataBrowserAPI.code, workspace, view)
     files = String[file for file in map(whole_file, places) if file !== nothing]
     @lock workspace.views.lock workspace.views.code_files[x] = files
     foreach(file -> follow_file(workspace, file), files)
+    return places
+end
+
+# The value at `view/<x>/code`.
+function view_code(workspace::Workspace, x::AbstractString)::Vector{CodePiece}
+    places = code_places(workspace, x, current_view(workspace, x))
     pieces = CodePiece[]
     for (number, place) in enumerate(places)
         piece = code_piece(workspace, place, number)

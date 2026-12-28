@@ -86,7 +86,7 @@ function try_text!(workspace::Workspace, address::AbstractString, text::String, 
         views.trials[file] = (; text, tried, used=time())
         raise!(views, file)
     end
-    notify(views.event)
+    check_outputs!(workspace)
     return nothing
 end
 
@@ -100,7 +100,7 @@ function end_trials!(ends, workspace::Workspace)::Nothing
         isempty(ended) && return nothing
         foreach(file -> (delete!(views.trials, file); raise!(views, file)), ended)
     end
-    notify(views.event)
+    check_outputs!(workspace)
     return nothing
 end
 

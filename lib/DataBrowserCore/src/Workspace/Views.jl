@@ -685,6 +685,7 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         removed = stored(workspace, id)
         delete!(views.views, id)
         delete!(views.code_files, id)
+        delete!(views.made, id)
         delete!(views.thrown, id)
         filter!(!=(id), views.order)
         delete!(views.values, string(ViewAddress(id, :label)))
@@ -1839,7 +1840,7 @@ DataBrowserAPI.output(view::ViewHandle; state...) = compute_output(view.workspac
 # the same revision of the address takes the result that the workspace keeps, and calls nothing.
 #
 # The workspace keeps the last `KEPT_OUTPUTS` outputs of each view, and forgets the older ones and
-# those of the views that left.
+# those of the views that left. If [`shares_output`](@ref) is `false` for a view, as for a plot, each read calls `output` instead.
 const KEPT_OUTPUTS = 8
 
 """
@@ -1891,6 +1892,15 @@ function view_output(x::OutputRead)
     end
 end
 
+"""
+    shares_output(view::AbstractView) -> Bool
+
+Whether the workspace keeps the output of `view` and gives each reader a copy of it. The default is `true`. It is `false` for a view whose output Julia can't copy, as the figure of a plot: each call
+of `output(view)` then runs the code of the view, with the present values of its [`client_states`](@ref DataBrowserAPI.client_states) too, and the host part of the view keeps the
+output that its windows show (see [`Messages.jl`](Messages.md)).
+"""
+shares_output(::AbstractView)::Bool = true
+
 # The code that an output runs: the type of the view and the methods of `output` that it can call.
 code_roots(::AbstractProject, ::Type{<:Tuple{typeof(view_output),OutputOf{V}}}, f) where {V} =
     Any[V; collect(methods(output, Tuple{Workspace,V}))]
@@ -1934,7 +1944,7 @@ end
 function compute_output(workspace::Workspace, x::AbstractString, given::NamedTuple)
     views = workspace.views
     taken(view) = with_states(view) do field
-        haskey(given, field.name) || return copy_state(field.value)
+        haskey(given, field.name) || return copy_state(shares_output(view) || !is_client_state(view, field.name) ? field.value : @lock views.lock views.values[field_address(x, field)])
         try
             taken_state(field.type, given[field.name])
         catch error
@@ -1960,6 +1970,8 @@ end
 # The output of `view`, whose states have their values, as a computation for the view `x` of `workspace`.
 function compute(workspace::Workspace, x::AbstractString, view::AbstractView)
     check_code!(workspace)
+    remember_code!(workspace, x, view)
+    shares_output(view) || return view_output(OutputRead(workspace, OutputOf(x, view)))
     views, catalog, value = workspace.views, workspace.catalog, Computation(view_output, OutputOf(x, view))
     while true
         c = onbookkeeper(workspace) do
@@ -2781,7 +2793,8 @@ end
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}(), Set{String}(), Dict{String,ViewRuns}(), WatchedRuns(), 0)
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Tuple{Int,Any}}(),
+        Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}(), Set{String}(), Dict{String,ViewRuns}(), Dict{String,Any}(), WatchedRuns(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing || union!(views.modules_off, (name for (name, on) in get(table, "modules", Dict()) if !on))

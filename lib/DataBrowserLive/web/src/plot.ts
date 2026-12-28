@@ -1,5 +1,5 @@
-// The declarations are in Julia: kind :makie, input items, state plot, plots and limits; kind
-// :grafico, input items, state plot, file and limits. Both views show a Makie figure.
+// The declarations are in Julia: kind :makie, input items, state plot, plots, limits and size; kind
+// :grafico, input items, state plot, file, limits and size. Both views show a Makie figure.
 //
 // A MakieView shows a plot that the project gives for the type of its items. Its state `plots`
 // holds the labels of the plots that fit the items, and the command `plot.choose` writes the one
@@ -10,13 +10,14 @@
 // `plots/grafico1.jl`, and the button with the name of the file opens a code view of the plot
 // beside the window.
 //
-// Each window that shows the view has a figure of its own in the host, which WgpuMakie turns into messages for the viewer in this
-// window. The messages are those of `plot_view.jl` in DataBrowserPlots:
+// The host has one figure for all windows that show the view, and WgpuMakie turns it into messages for the viewer in each
+// window. The figure has the size of the window that the user works in, and `size.ts` scales it to fit the others. The messages are those of `plot_view.jl` in DataBrowserPlots:
 //
-//     Status, Draw           ──▶ the text beside the figure, and its viewer
-//     Input, Drawn, Resize   ◀── what the user did, the number of messages drawn, and the size of the window
+//     Status, Draw         ──▶ the text beside the figure, and its viewer
+//     Open, Input, Drawn   ◀── the window opened, what the user did, and the number of messages drawn
 //
-// In a GraficoView, the button Edit shows the plot editor beside the figure, with the message ShowEditor. It is a figure too, with a viewer of its own.
+// In a GraficoView, the button Edit shows the plot editor beside the figure, with the message ShowEditor. It is a figure too, one for each window, with a viewer of its own,
+// which gets its size with the message ResizeEditor.
 // The user drags the line between the two to change the size of the editor, which every
 // plot editor of this client then has: its width in pixels beside the figure, and its share of the height below it.
 
@@ -26,6 +27,7 @@ import { commands } from './commands'
 import { pick } from './picker'
 import { renderer, type View } from './renderer'
 import { whole, type Message, type Runtime, type Window } from './runtime'
+import { sized } from './size'
 
 const SIZE = 'client/DataBrowserLive/editor'
 const MIN_WIDTH = 200
@@ -141,7 +143,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
     if (el.isConnected && !window) open()
   }
   const send: Window['send'] = async (type, fields) => window?.send(type, fields)
-  const plot = drawing(figure, send, lost)
+  const plot = drawing(sized(figure, view, () => open()), send, lost)
   const controls = drawing(editor, send, lost)
   const receive = async ({ type, fields }: Message) => {
     if (type === 'Draw') {
@@ -158,16 +160,16 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
     if (!editing) controls.clear()
     if (fields.state === 'no plot' || fields.state === 'failed') plot.clear()
   }
-  // The host makes each figure with its size. The viewer tells an open figure a new size too.
-  const tellSize = (to: Window | undefined, element: HTMLElement) => {
-    const { clientWidth: width, clientHeight: height } = element
-    if (width && height) to?.send('Resize', { editor: element === editor, width, height })
+  // The host makes the plot editor with its size. The viewer tells an open one a new size too.
+  const tellSize = (to: Window | undefined) => {
+    const { clientWidth: width, clientHeight: height } = editor
+    if (width && height) to?.send('ResizeEditor', { width, height })
   }
   const open = () => {
     window = rt.open(view.id, receive, window => {
-      tellSize(window, figure)
+      window.send('Open', {})
       if (editing) window.send('ShowEditor', { shown: true })
-      tellSize(window, editor)
+      tellSize(window)
     })
   }
   const close = () => {
@@ -177,13 +179,11 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
     controls.clear()
   }
 
-  // The window has its size, or closed. A window hidden by a zoomed one has no size.
-  const observer = new ResizeObserver(entries => {
-    if (!el.isConnected) {
-      observer.disconnect()
-      close()
-    } else if (window) for (const { target } of entries) tellSize(window, target as HTMLElement)
-    else if (figure.clientWidth && figure.clientHeight) open()
+  // The plot editor has its size, or the window closed.
+  const observer = new ResizeObserver(() => {
+    if (el.isConnected) return tellSize(window)
+    observer.disconnect()
+    close()
   })
   observer.observe(figure)
   observer.observe(editor)

@@ -115,7 +115,7 @@ function _precompile_plot(workspace)::Nothing
     given(message::DataBrowserPlots.Status) = state[] = message.state
     given((; editor, figure)::DataBrowserPlots.Draw) = drawn[editor] = (figure, first(get(drawn, editor, (0, 0))) == figure ? last(drawn[editor]) + 1 : 1)
     sends(window, message) = DataBrowserCore.write!(window, address,
-        Dict("type" => string(nameof(typeof(message))), "fields" => Dict(String(name) => getfield(message, name) for name in fieldnames(typeof(message)))))
+        Dict("type" => string(nameof(typeof(message))), "fields" => Dict{String,Any}(String(name) => getfield(message, name) for name in fieldnames(typeof(message)))))
     ## Wait for a message of the figure or of the plot editor, and confirm it.
     function receive(window, editor)
         before = get(drawn, editor, (0, 0))
@@ -135,20 +135,21 @@ function _precompile_plot(workspace)::Nothing
         visualize!(workspace, GraficoView(plot; items="view/tree/selection"); id="plot", replace=true)
         state[] = "loading"
         empty!(drawn)
+        DataBrowserCore.write!(workspace, "view/plot/state/size", [600, 400])
         window = DataBrowserCore.subscribe(given, workspace, address)
-        sends(window, DataBrowserPlots.Resize(false, 600, 400))
+        sends(window, DataBrowserPlots.Open())
         timedwait(() -> state[] != "loading", 120)
         state[] == "drawn" || error("The window of the precompile workload is '$(state[])'")
         sends(window, DataBrowserPlots.Drawn(drawn[false]...))
         sends(window, DataBrowserPlots.ShowEditor(true))
-        sends(window, DataBrowserPlots.Resize(true, 300, 400))
+        sends(window, DataBrowserPlots.ResizeEditor(300, 400))
         receive(window, true)
         ## The user moves the pointer over the figure and turns the wheel: see `web/page.js` of WgpuMakie.
         for event in ([2, 0, 300, 200], [9, 0, 0, 1])
             sends(window, DataBrowserPlots.Input(first(drawn[false]), collect(reinterpret(UInt8, Float64.(event)))))
         end
         receive(window, false)
-        figure = window.host.figure.screen.figure
+        figure = window.host.plot.figure
         for visible in (false, true)
             @lock WgpuMakie.FIGURE_LOCK editor(figure)(Dict{String,Any}("cmd" => "set_layer_visible", "layer_id" => 1, "visible" => visible))
             receive(window, false)

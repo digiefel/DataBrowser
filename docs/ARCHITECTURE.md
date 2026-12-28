@@ -756,8 +756,7 @@ the workspace closes, because a script asked the workspace to keep it.
 The items that one call gives stay or leave together. `Consumers.jl` counts the consumers of each
 computation: `needs[c]` says whether `c` needs its inputs, `consumers[c]` is the number of
 computations that need the data of `c`, and `held` counts the views and scripts that hold an item.
-`tell!` finds the items that a view no longer shows, and a plot window says which items it shows with
-`shows!`.
+`tell!` finds the items that a view no longer shows, and `shows!` says which items the output of a plot shows.
 
 The setting `cache_memory_limit` says how much data the cache holds at most. It
 matters only when the consumers together need more, such as 100 selected items of 50 MB: the
@@ -1049,7 +1048,7 @@ each *renderer* draws one view kind (such as `:tree`, `:makie` or `:table`), or 
 the client runs itself. The Julia host also gives this web client over HTTP, so a browser shows a workspace
 without the desktop app, and through a private network a phone does too, once the user or an agent pairs it. On a phone, the same windows lie
 on screens that the user swipes through, in a layout of the phone's own. While a window shows a view, the host part of the view, in Julia, and the renderer send each other messages: what the user does goes
-to Julia, and what changed comes back, all of it in order. The host gives each window of a plot a figure, and WgpuMakie turns it into such messages. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
+to Julia, and what changed comes back, all of it in order. The output of a plot is a figure, which all windows of the view show together, at the size of the window that the user works in. WgpuMakie turns the figure into such messages for each window. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
 editor of Grafico is a figure too, so the client draws it in the same way, beside the plot of a `GraficoView`.
 
 ## Subpackages
