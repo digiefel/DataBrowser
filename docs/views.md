@@ -209,7 +209,8 @@ the variables show the values from before the error.
 ### Run a script
 
 A *script* is a Julia file of the project that no other code loads, for example one that exports a figure. A code view can run it as a whole. When you open a script,
-it waits for a click on Run, or for the message `Run`. The button with two arrows, or the message `Start`, runs it at once and again after each save, while a window shows it:
+it waits for a click on Run, or for the message `Run`. The button with two arrows, or the message `Start`, runs it at once and again after each save, while a window shows it. The project saves this choice, so the script
+also runs when you open the project again with its code view:
 
 ```julia
 view = visualize!(workspace, CodeView(; code="file/export.jl"); id="<view id>")

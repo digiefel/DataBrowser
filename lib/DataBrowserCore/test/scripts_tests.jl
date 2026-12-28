@@ -88,4 +88,22 @@
     finally
         close_workspace!(workspace)
     end
+
+    ## A script that runs after each save also runs when the project opens again with its code view.
+    save("a = 5 + 1\n")
+    workspace = open_workspace(ScriptsProject())
+    try
+        send(visualize!(workspace, CodeView(; code="file/total.jl"); id="again"), Start())
+    finally
+        close_workspace!(workspace)
+    end
+    save("a = 6 + 1\n")
+    workspace = open_workspace(ScriptsProject())
+    try
+        view = DataBrowserCore.Workspace.views(workspace)["again"]
+        @test read(workspace, "view/again/run").mode == "continuous"
+        @test waits(() -> output(view).variables["top-level"]["a"] == 7)
+    finally
+        close_workspace!(workspace)
+    end
 end

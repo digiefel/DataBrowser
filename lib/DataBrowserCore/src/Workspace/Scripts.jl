@@ -17,6 +17,8 @@
 #     continuous    at once, and again after each save, while a window shows the code view
 # ```
 #
+# The workspace saves the mode. So when the project opens again with the code view of a script in the mode `continuous`, the script runs once.
+#
 # `Start` and `Stop` change the mode. When the code view shows another file, the mode is `single` again.
 #
 # A script runs in `Main`, as with `include` in the REPL, so it sees the variables of the REPL, such as the one that holds the open workspace, and the REPL sees those of the script afterwards. One
