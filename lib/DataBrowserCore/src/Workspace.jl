@@ -428,7 +428,6 @@ mutable struct Subscription
     const event::Wake
 end
 
-# What the workspace keeps of the last run of a view in the mode `single`, under the lock of the views (see `Runs.jl`).
 # The last run of a view: the view as it was then, with the items that its inputs held; a number for these items, their data and
 # the states; and the outputs of the view, by the values of the states that each was read with.
 struct LastRun
@@ -437,8 +436,8 @@ struct LastRun
     outputs::Dict{Vector{Any},Any}
 end
 
-# What the workspace keeps of a view in the mode `single`; see `Runs.jl`.
-mutable struct SingleRun
+# What the workspace keeps of the runs of a view in the mode `single`, under the lock of the views; see `Runs.jl`.
+mutable struct ViewRuns
     ## `nothing` until the first run has its items.
     last::Union{Nothing,LastRun}
     ## How many runs started or were stopped. A run that finds a higher number than its own at its end has no effect.
@@ -451,7 +450,7 @@ mutable struct SingleRun
     behind::Bool
     needs_run::Bool
 end
-SingleRun() = SingleRun(nothing, 0, false, 0, false, false)
+ViewRuns() = ViewRuns(nothing, 0, false, 0, false, false)
 
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
@@ -506,7 +505,7 @@ mutable struct Views
     ## Under `lock`: the names of the modules that the user switched off (see `Modules.jl`).
     const modules_off::Set{String}
     ## Under `lock`: what the views in the mode `single` keep of their runs; see `Runs.jl`.
-    const single_runs::Dict{String,SingleRun}
+    const runs::Dict{String,ViewRuns}
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int

@@ -591,7 +591,7 @@ function visualize!(workspace::Workspace, view::AbstractView; id::AbstractString
         end
         views.views[id] = view
         ## A view of another type has a result and a mode of its own.
-        before === nothing || typeof(before) == typeof(view) || (delete!(views.single_runs, id); delete!(views.values, string(ViewAddress(id, :run))))
+        before === nothing || typeof(before) == typeof(view) || (delete!(views.runs, id); delete!(views.values, string(ViewAddress(id, :run))))
         filter!(kept -> kept.first != id, views.lost)
         label === nothing || isempty(label) || get!(views.values, string(ViewAddress(id, :label)), String(label))
         ## Each state starts with the value of its field. A state that has a value of its type
@@ -688,7 +688,7 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         filter!(!=(id), views.order)
         delete!(views.values, string(ViewAddress(id, :label)))
         delete!(views.values, string(ViewAddress(id, :run)))
-        delete!(views.single_runs, id)
+        delete!(views.runs, id)
         ## The revisions stay, so that a view added later under the same id counts on from them.
         foreach(field -> delete!(views.values, field_address(id, field)), view_fields(view))
         raise!(views, "views")
@@ -1937,13 +1937,13 @@ function compute_output(workspace::Workspace, x::AbstractString, given::NamedTup
             throw(ArgumentError("The state '$(field.name)' of the view '$x' takes a value of the type $(field.type), not $(repr(given[field.name])): $(sprint(showerror, error))"))
         end
     end
-    view, run = @lock views.lock begin
+    view, runs = @lock views.lock begin
         haskey(views.views, x) || error("The workspace has no view '$x'")
         view = view_for_output(views, x)
         check_states(view, keys(given))
-        view, single_run(views, x)
+        view, single_runs(views, x)
     end
-    return run === nothing ? compute(workspace, x, taken(view)) : last_output(taken, workspace, x, run)
+    return runs === nothing ? compute(workspace, x, taken(view)) : last_output(taken, workspace, x, runs)
 end
 
 # The view `x` with its present states. The output uses no client state, so each of these has its declared value, and every value of it shares one computation.
@@ -2777,7 +2777,7 @@ end
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Set{String}(), Dict{String,SingleRun}(), 0)
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Set{String}(), Dict{String,ViewRuns}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing || union!(views.modules_off, (name for (name, on) in get(table, "modules", Dict()) if !on))
