@@ -5,7 +5,7 @@
 #
 # ```text
 #     a package gives some of its modules a switch      add_module!("Colors", Colors)          loads with the package
-#     a file of the project in the folder `mods`        mods/pulse.jl, with this file name     loads when it is first on
+#     a file of the project in the folder `mods`        mods/pulse.jl, with this file name     loads when the workspace opens, or when it is saved for the first time
 # ```
 #
 # `databrowser.toml` keeps which ones are off:
@@ -69,6 +69,8 @@ modules(workspace::Workspace)::Dict{String,Bool} = modules(workspace.folder)
 function modules(folder::String)::Dict{String,Bool}
     mods = joinpath(folder, "mods")
     return @lock MODULES begin
+        ## A file that went away before it loaded.
+        filter!(((_, found),) -> found.mod !== nothing || isfile(found.file), MODULES[])
         for file in (isdir(mods) ? readdir(mods; join=true) : [])
             endswith(file, ".jl") && get!(() -> Switchable(nothing, file, [], false), MODULES[], file)
         end
@@ -104,13 +106,41 @@ function write_modules!(workspace::Workspace, wanted)::Nothing
             end
         end
     finally
-        ## A file that fails to load ends the loop, and the modules before it are switched already. A module can hold the kind and the label of a view.
-        @lock views.lock foreach(address -> raise!(views, address), ("modules", "views"))
-        notify(views.event)
+        ## A file that fails to load ends the loop, and the modules before it are switched already.
+        modules_changed!(views)
         notify(views.changed)
     end
     return nothing
 end
+
+# A module can hold the kind and the label of a view, so the table `views` can read otherwise too.
+modules_changed!(views::Views)::Nothing = (@lock(views.lock, foreach(address -> raise!(views, address), ("modules", "views"))); notify(views.event); nothing)
+
+# Follow the folder `mods`, so that a new Julia file in it loads when it is saved. Until this folder exists, follow the folder of the project, where it can appear.
+follow_modules(workspace::Workspace)::Nothing = follow_file(workspace, isdir(joinpath(workspace.folder, "mods")) ? "file/mods/" : "file/")
+
+# The file or the folder at `path` changed. If it is the folder `mods` or a Julia file in it, load the files that did not load yet, except those that the user switched off.
+# Revise loads a later change of a file.
+function module_saved!(workspace::Workspace, path::String)::Nothing
+    views, mods = workspace.views, joinpath(workspace.folder, "mods")
+    if path == mods && isdir(mods)
+        follow_modules(workspace)
+        @lock views.lock raise!(views, "file/mods/")
+        notify(views.event)
+    elseif dirname(path) != mods || !endswith(path, ".jl")
+        return nothing
+    end
+    is_new((name, on)) = !on && endswith(name, ".jl") && !(name in views.modules_off)
+    @lock(views.lock, any(is_new, modules(workspace))) || return nothing
+    ## A text editor can write a file in several steps.
+    sleep(FILE_SETTLES)
+    @lock(workspace.items.lock, workspace.items.closed) && return nothing
+    Base.invokelatest(open_modules!, workspace.folder, @lock(views.lock, copy(views.modules_off)))
+    modules_changed!(views)
+    return nothing
+end
+# How long to wait after a new file appears before it loads, in seconds.
+const FILE_SETTLES = 0.1
 
 # Switch the module `name` of the project in `folder` on or off.
 function switch!(folder::String, name::String, on::Bool)::Nothing
@@ -186,10 +216,19 @@ end
 function load_module(file::String)::Module
     ## A function sees the modules that other files define only in a new call.
     before = Base.invokelatest(modules_in, Main)
-    Revise.includet(Main, file)
-    found = setdiff(Base.invokelatest(modules_in, Main), before)
-    length(found) == 1 || error("$file has $(length(found)) new modules, and a file in `mods` holds one")
-    return only(found)
+    added() = setdiff(Base.invokelatest(modules_in, Main), before)
+    try
+        ## `includet` of Revise prints an error of the file instead of throwing it.
+        Base.include(Main, file)
+        found = added()
+        length(found) == 1 || error("$file has $(length(found)) new modules, and a file in `mods` holds one")
+        Revise.track(Main, file)
+        return only(found)
+    catch
+        ## The methods from before the error go away again. The next save loads the whole file.
+        foreach(take_methods!, added())
+        rethrow()
+    end
 end
 modules_in(mod::Module) = Module[x for name in names(mod; all=true) if isdefined(mod, name) for x in (getglobal(mod, name),) if x isa Module && x !== mod && parentmodule(x) === mod]
 
