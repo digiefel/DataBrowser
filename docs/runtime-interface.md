@@ -273,7 +273,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | an input, such as `view/metadata/input/items` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the output of a view, such as `view/tree/output` | `output` | `output`, what the view shows, whose tables `tables` lists as for any reply. See [The output of a view](#The-output-of-a-view) |
 | the code of a view, such as `view/plot/code` | `table` | one row for each piece of the code of the project that makes what the view shows: `file`, the path of its file, from the folder of `databrowser.toml` when it is in there, or an empty text; `line`, the line where it starts; and `text`. A view that comes with DataBrowser has no rows |
-| when the code of a view runs, such as `view/plot/run` | `run` | `mode`, which is `continuous` when the code runs at each change, or `single` when it runs only at the message `Start`; and `state`: `current`, `behind` when something changed since the last run, or `running`. A write of a mode chooses it. Only the views whose column `messages` in `views` has `Start` and `Stop` have this address |
+| when the code of a view runs, such as `view/plot/run` | `run` | `mode`, which is `continuous` when the code runs at each change, or `single` when it runs only at the message `Run`; and `state`: `current`, `behind` when something changed since the last run, or `running`. A write of a mode chooses it. Only the views whose column `messages` in `views` has `Start` and `Stop` have this address |
 | an item, such as `item/a.csv` | `structure` | `data` and `metadata` of the latest version of the item |
 | the data of an item, such as `item/a.csv/data`, or a piece of it | the kind of the data | a part of the data; for an item that failed, the kind `failure`, with `message`, the text of the error |
 | the subitems of an item, such as `item/a.csv/subitems` | `subitems` | one entry for each subitem |
@@ -571,7 +571,7 @@ is a turn of the mouse wheel over a plot:
                                                                     "fields":{"figure":F,"editor":false,"bytes":...}}
 ```
 
-The column `messages` of `views` lists the types that each view takes. A `write` without `window` sends the view a message that belongs to no window, such as `Start`, which runs the view once.
+The column `messages` of `views` lists the types that each view takes. A `write` without `window` sends the view a message that belongs to no window, such as `Run`, which computes its output once.
 When a client disconnects, the host closes its windows, so a client that connects again sends the first messages of each window again.
 
 A window of a `MakieView` or a `GraficoView` has a figure of its own in the host, so each window has its own size. WgpuMakie turns the figure into the

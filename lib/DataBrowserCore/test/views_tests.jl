@@ -68,8 +68,6 @@ end
 DataBrowserAPI.kind(::Type{Lots}) = :lots
 DataBrowserAPI.output(workspace::W.Workspace, view::Lots) = lots(workspace[view.wafers], W.items(workspace, view.picked))
 
-DataBrowserAPI.receive(workspace::W.Workspace, ::Lots, _, message::Union{W.Start,W.Stop}) = W.run_output!(workspace, message)
-
 # A view whose code takes longer than the time between two changes of its input.
 Base.@kwdef struct SlowCount <: AbstractView
     picked::ViewInput = "view/table/selection"
@@ -548,7 +546,7 @@ end
     end
 end
 
-@testitem "views: a view in the mode single keeps its result until the message Start" setup=[ViewTests] begin
+@testitem "views: a view that is stopped keeps its result until the message Run" setup=[ViewTests] begin
     mode(workspace) = read(workspace, "view/lots/run").mode
     state(workspace) = read(workspace, "view/lots/run").state
     is(workspace, expected) = timedwait(() -> state(workspace) == expected, 30) === :ok
@@ -560,11 +558,11 @@ end
         W.wait_workspace_idle!(workspace)
         table = W.visualize!(workspace, W.MetadataTable(); id="table")
         view = W.visualize!(workspace, Lots(); id="lots")
-        @test mode(workspace) == "continuous" && [found.type for found in W.messages(view)] == [W.Start, W.Stop] && isempty(W.messages(table))
+        @test mode(workspace) == "continuous" && [found.type for found in W.messages(view)] == [W.Run, W.Start, W.Stop] && isempty(W.messages(table))
         W.select!(table, ["w1"])
         @test shown(view) == ["Lw1"]
 
-        W.write!(workspace, "view/lots/run", "single")
+        W.send(view, W.Stop())
         @test timedwait(() -> shown(view) == ["Lw1"] && state(workspace) == "current", 30) === :ok
         W.select!(table, ["w1", "w2"])
         @test is(workspace, "behind")
@@ -576,11 +574,10 @@ end
         @eval ViewTests lots(wafers, picked) = (; lot=["new"])
         @test is(workspace, "behind")
         @test shown(view) == ["Lw1"]
-        wait(W.send(view, W.Start()))
+        wait(W.send(view, W.Run()))
         @test shown(view) == ["new"]
         @test is(workspace, "current")
-        @test_throws ErrorException W.send(table, W.Start())
-        @test_throws ErrorException W.write!(workspace, "view/table/run", "single")
+        @test_throws ErrorException W.send(table, W.Run())
     finally
         W.close_workspace!(workspace)
     end
@@ -591,7 +588,7 @@ end
         view = W.views(workspace)["lots"]
         @test mode(workspace) == "single"
         @test shown(view) == ["new"]
-        W.write!(workspace, "view/lots/run", "continuous")
+        W.send(view, W.Start())
         W.select!(W.views(workspace)["table"], ["w1", "w2"])
         @eval ViewTests lots(wafers, picked) = (; lot=[picked...])
         @test timedwait(() -> shown(view) == ["w1", "w2"], 30) === :ok

@@ -481,11 +481,11 @@ class DBTiling extends HTMLElement {
     }
     commands.set('view.run', {
       title: 'Run view once',
-      run: running((view, { state }) => rt.write(`view/${view}/messages`, { type: state === 'running' ? 'Stop' : 'Start', fields: {} })),
+      run: running((view, { state }) => rt.write(`view/${view}/messages`, { type: state === 'running' ? 'Stop' : 'Run', fields: {} })),
     })
     commands.set('view.continuous', {
       title: 'Run view at each change',
-      run: running((view, { mode }) => rt.write(`view/${view}/run`, mode === 'single' ? 'continuous' : 'single')),
+      run: running((view, { mode }) => rt.write(`view/${view}/messages`, { type: mode === 'single' ? 'Start' : 'Stop', fields: {} })),
     })
 
     // The other side of the split takes the place of the closed window, and the view of the window goes

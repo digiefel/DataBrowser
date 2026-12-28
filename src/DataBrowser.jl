@@ -78,7 +78,7 @@ export items, query
 # The type of a workspace, its background work, its views and its tags
 const Workspace = DataBrowserCore.Workspace.Workspace
 export Workspace, workspace_status, wait_workspace_idle!
-export views, visualize!, unvisualize!, selection, send, messages, Start, Stop
+export views, visualize!, unvisualize!, selection, send, messages, Run, Start, Stop
 export TreeView, MetadataTable, SmartView, TableView, ImageView, TextView, PageView, StructureView, CodeView, MakieView
 export Tag, tags, tag!, untag!
 # The data of items

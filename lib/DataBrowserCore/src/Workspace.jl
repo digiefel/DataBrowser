@@ -70,7 +70,7 @@ import DataBrowserAPI:
     select!,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, FollowedAddress, FollowedItem, FollowedValue, FixedItems, kind, client_states, output, code, receive, Start, Stop,
+import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, ViewOutput, SelectionOutput, FollowedAddress, FollowedItem, FollowedValue, FixedItems, kind, client_states, output, code, receive, Run, Start, Stop,
     escape_word, unescape_word
 
 
@@ -818,7 +818,7 @@ The other fields are internal, and can change in any version.
 | [`workspace_status`](@ref) | The work in progress, the number of items and the errors. |
 | [`wait_workspace_idle!`](@ref) | Returns when the background work is done. |
 | [`views`](@ref), [`visualize!`](@ref), [`unvisualize!`](@ref) | Get, add and remove views. |
-| [`send`](@ref), [`messages`](@ref) | Send a message to a view, such as `Start()`, which runs it once, and list those that it takes. |
+| [`send`](@ref), [`messages`](@ref) | Send a message to a view, such as `Run()`, which computes its output once, and list those that it takes. |
 | [`tags`](@ref), [`tag!`](@ref), [`untag!`](@ref) | Get, add and remove the tags of items. |
 """
 mutable struct Workspace

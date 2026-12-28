@@ -19,7 +19,7 @@
 #     view/metadata1/output          what the view shows                     its items, tags, its states
 #     view/metadata1/selection what is selected in the view            select!, write!
 #     view/metadata1/code      the code that makes the output          the plot chosen, an edit
-#     view/metadata1/run       when the code runs, for a view with some  write!, Start, a change after the last run
+#     view/metadata1/run       when the output is computed              Run, Start, Stop, a change after the last run
 #     view/metadata1/state/range      what the view wrote last                write!
 # ```
 #
@@ -2337,13 +2337,9 @@ For example, DataBrowserLive keeps its layout, which windows it shows and where,
 write!(workspace, "client/DataBrowserLive/layout", (; id="w-<view id>", view="<view id>"))
 ```
 
-    write!(workspace, "view/<id>/run", mode)
-
-Choose when the code of the view `<id>` runs: at each change, with the mode `"continuous"`, or when the view gets the message `Start` (see [`send`](@ref)), with the mode `"single"`.
-
     write!(workspace, "view/<id>/messages", Dict("type" => type, "fields" => fields))
 
-Send the view `<id>` a message, as [`send`](@ref) does: with the type `"Start"` and an empty dictionary, it is `Start()`.
+Send the view `<id>` a message, as [`send`](@ref) does: with the type `"Run"` and an empty dictionary, it is `Run()`.
 
     write!(workspace, "file/<path>", text)
     write!(workspace, "file/<path>", (; version, first, last, new, trial=false))
@@ -2373,9 +2369,7 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     isempty(rest) || return write_piece!(workspace, base, rest, value)
     views = workspace.views
     found = @lock views.lock viewed(views, address, :messages)
-    found === nothing || return (deliver(workspace, found, nothing, taken_message(workspace, found, value)); nothing)
-    run = @lock views.lock viewed(views, address, :run)
-    run === nothing || return write_mode!(workspace, run, value)
+    found === nothing || return (without_client(window -> write!(window, address, value), workspace, found); nothing)
     ## The bookkeeper changes a selection, and gives its outputs their revisions. The value is
     ## checked first.
     found = @lock views.lock selection_at(views, address)

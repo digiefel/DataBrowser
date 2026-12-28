@@ -152,10 +152,9 @@ end
         view = visualize!(workspace, GraficoView(plot; items="item/shown"); id="plot")
         window = open_window(workspace)
         @test waits(() -> figure(window) !== nothing)
-        first = window.figure
-        DataBrowserCore.write!(workspace, "view/plot/run", "single")
-        @test waits(() -> !in(figure(window), (first, nothing)) && run_is("current"))
         kept = window.figure
+        DataBrowserCore.send(view, DataBrowserCore.Stop())
+        @test run_is("current")
 
         add_layer(window, "Scatter")
         @test waits(() -> occursin("Scatter", join(readlines(joinpath(workspace.folder, "plots", "plot.jl")))))
@@ -169,7 +168,7 @@ end
         sleep(1)
         @test run_is("behind")
         @test figure(window) == kept
-        DataBrowserCore.send(view, DataBrowserCore.Start())
+        DataBrowserCore.send(view, DataBrowserCore.Run())
         @test waits(() -> !in(figure(window), (kept, nothing)) && run_is("current"))
     finally
         close_workspace!(workspace)

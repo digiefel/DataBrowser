@@ -1,23 +1,23 @@
 # # When a view runs
 #
-# A view whose type takes the messages `Start` and `Stop` (see [`Messages.jl`](Messages.md)) has a *mode*, which says when it runs:
+# Three messages say when the output of a view is computed (see [`Messages.jl`](Messages.md)). `Start` and `Stop` change its *mode*:
 #
 # ```text
+#     mode
 #     continuous    a change ──▶ the view runs ──▶ it shows the new result
-#     single        a change ──▶ the view is behind ──▶ send(view, Start()) ──▶ the view runs ──▶ it shows the new result
+#        │  ▲
+#   Stop │  │ Start
+#        ▼  │
+#     single        a change ──▶ the view is behind ──▶ send(view, Run()) ──▶ the view runs ──▶ it shows the new result
 # ```
 #
-# A plot takes them. A tree and a table do not, and always show the latest items.
-#
 # A change is anything that the result comes from: the code, the items selected, their data, or a state of the view. A view in the
-# mode `single` keeps all of them as they were at its last run, so its result stays whole: the figure never shows new items with old code.
+# mode `single` keeps all of them as they were at its last run, or when it stopped, so its result stays whole: a plot never shows new items with old code.
 #
 # The mode and how far the view is have the address `view/<view id>/run`:
 #
 # ```text
-#     read(workspace, "view/<view id>/run")               (; mode = "single", state = "behind")
-#     write!(workspace, "view/<view id>/run", "single")   waits for `Start` from now on
-#     write!(workspace, "view/<view id>/run", "continuous")
+#     read(workspace, "view/<view id>/run")    (; mode = "single", state = "behind")
 #
 #     state    current    the result has everything that changed
 #              behind     something changed since the last run
@@ -26,10 +26,10 @@
 #
 # The state follows the values themselves. If the user selects other items and then the earlier ones again, the view is current again.
 #
-# ## What one run of a plot does
+# ## What one run does
 #
 # ```text
-#     Start ──────── takes the ids of the items and the states of the view
+#     Run ────────── takes the ids of the items and the states of the view
 #                ── waits until each of these items is computed, or failed          the view shows its old result
 #                ── keeps them as those of the last run
 #                ── gives `view/<view id>/output` a new revision ──▶ each window reads the output, which runs the code
@@ -40,8 +40,10 @@
 # TODO: a change of the tags of an item does not make a view behind.
 # TODO: when the workspace opens again, a view in the mode `single` runs once for its first window, because its last result is not saved.
 
-# Whether `view` runs something, and so has a mode and the address `view/<view id>/run`.
-is_run(view::AbstractView)::Bool = Start in (types = message_types(view)) && Stop in types
+# Whether `view` takes `Run`, `Start` and `Stop`, and so has the address `view/<view id>/run`. A client reads a tree, a table or data in parts, as the user scrolls, so these views
+# have no whole result to keep, and always show the latest items. A code view always shows the latest code, and a `ClientView` computes nothing in Julia.
+is_run(::AbstractView)::Bool = true
+is_run(::Union{TreeView,MetadataTable,OnItems,CodeView,ClientView})::Bool = false
 
 const MODES = ("continuous", "single")
 
@@ -113,41 +115,41 @@ function change_shown!(change, workspace::Workspace, x::AbstractString)::Nothing
     return nothing
 end
 
-# Write the mode of the view `x`. A view that gets the mode `single` runs once, so that it has a result to keep.
-function write_mode!(workspace::Workspace, x::String, mode)::Nothing
-    mode in MODES || throw(ArgumentError("The mode of a view is one of $(join(MODES, " and ")), not $(repr(mode))"))
+# The three messages that say when a view runs. A type of view can have methods of its own for them.
+receive(workspace, ::AbstractView, window, ::Run) = start_run!(workspace, window.view)
+receive(workspace, ::AbstractView, window, ::Start) = write_mode!(workspace, window.view, "continuous")
+receive(workspace, ::AbstractView, window, ::Stop) = stop_run!(workspace, window.view)
+
+# Write the mode of the view `x`.
+function write_mode!(workspace::Workspace, x::String, mode::String)::Nothing
     views = workspace.views
+    ## Whether the items that a view shows when it stops are computed or failed. Otherwise the view is behind at once.
+    ready = mode == "continuous" || all(is_settled(workspace), input_ids(workspace, current_view(workspace, x)))
     @lock views.lock begin
         run_part(views, x).mode == mode && return nothing
         change_run!(views, x) do
-            ## `continuous` is the default.
             address = string(ViewAddress(x, :run))
-            mode == "single" ? (views.values[address] = mode) : (delete!(views.values, address); delete!(views.held, x); raise_output!(workspace, x))
+            if mode == "single"
+                views.values[address] = mode
+                held = views.held[x] = Held()
+                keep_run!(workspace, held, plain_view(views, x))
+                held.other = held.behind = !ready
+            else
+                ## `continuous` is the default.
+                delete!(views.values, address)
+                delete!(views.held, x)
+                raise_output!(workspace, x)
+            end
         end
         raise!(views, string(ViewAddress(x, :view)))
         views.unsaved = true
     end
     notify(views.event)
     notify(views.changed)
-    mode == "single" && start_run!(workspace, x)
     return nothing
 end
 
-"""
-    run_output!(workspace, message)
-
-Compute the output of the view that got `message` once more, with its present items and states, if the message is `Start()`, or end that run, if it is `Stop()`. With this method of
-[`receive`](@ref DataBrowserAPI.receive), a type of view gets a Run button:
-
-```julia
-DataBrowserAPI.receive(workspace, view::<type of the view>, window, message::Union{Start,Stop}) = run_output!(workspace, message)
-```
-
-In the mode `continuous`, the output follows each change, and `Start()` gives one more run. It gives a task, which ends when the items have their data and the windows show the new output.
-"""
-run_output!(workspace::Workspace, ::Start)::Task = start_run!(workspace, READ_VIEW[])
-run_output!(workspace::Workspace, ::Stop)::Nothing = stop_run!(workspace, READ_VIEW[])
-
+# Compute the output of the view `x` once. The task that it gives ends when the items have their data and the windows show the new output.
 function start_run!(workspace::Workspace, x::AbstractString)::Task
     views = workspace.views
     held, number, taken = @lock views.lock begin
@@ -160,7 +162,7 @@ function start_run!(workspace::Workspace, x::AbstractString)::Task
         ready = false
         try
             check_code!(workspace)
-            wait_settled(workspace, String[id for (; value) in view_fields(taken) if value isa ViewInput for id in items(workspace, value)])
+            wait_settled(workspace, input_ids(workspace, taken))
             ready = true
         finally
             @lock views.lock held.number == number && holding(views, x) === held && change_run!(views, x) do
@@ -178,9 +180,12 @@ function start_run!(workspace::Workspace, x::AbstractString)::Task
     end)
 end
 
+input_ids(workspace::Workspace, view::AbstractView)::Vector{String} = String[id for (; value) in view_fields(view) if value isa ViewInput for id in items(workspace, value)]
+is_settled(workspace::Workspace) = id -> !haskey(workspace, id) || readiness(workspace, id) in (CURRENT, FAILED)
+
 # Wait until each of the items `ids` is computed or failed.
 function wait_settled(workspace::Workspace, ids::Vector{String})::Nothing
-    settled(id) = !haskey(workspace, id) || readiness(workspace, id) in (CURRENT, FAILED)
+    settled = is_settled(workspace)
     while !all(settled, ids)
         try
             wait_processed(workspace, filter(!settled, ids))
@@ -192,10 +197,11 @@ function wait_settled(workspace::Workspace, ids::Vector{String})::Nothing
     return nothing
 end
 
-# End the run of the view `x`. The window keeps what it shows, and the view is behind.
+# End what the view `x` runs. After the continuous run, its windows keep what they show. After a single run that has not ended, they keep the result before it, and the view is behind.
 # TODO: Julia can't end a function that computes without a pause. If the code of the view already runs, it runs to its end, and its result is left out.
-function stop_run!(workspace::Workspace, x::AbstractString)::Nothing
+function stop_run!(workspace::Workspace, x::String)::Nothing
     views = workspace.views
+    @lock(views.lock, is_single(views, x)) || return write_mode!(workspace, x, "single")
     @lock views.lock begin
         held = holding(views, x)
         held === nothing || run_state(held) != "running" || change_run!(views, x) do
@@ -211,7 +217,7 @@ end
     run_code(f, workspace, x) -> Union{Nothing,Some}
 
 Internal. Call `f()`, which runs the code of the view `x`, and give its result, or `nothing` if a `Stop` or another run came in the meantime.
-A view in the mode `single` is `running` meanwhile. A plot window draws its figure so.
+A view in the mode `single` is `running` meanwhile.
 """
 function run_code(f, workspace::Workspace, x::AbstractString)
     views = workspace.views

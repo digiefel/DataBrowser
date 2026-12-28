@@ -213,9 +213,9 @@ end
     end
 end
 
-@testitem "a plot in the mode single keeps its figure until it runs, and when the user stops the run" setup=[RegisteredPlotTests, PlotWindows] begin
+@testitem "a plot that is stopped keeps its figure until it runs, and when the user stops the run" setup=[RegisteredPlotTests, PlotWindows] begin
     using WgpuMakie
-    using DataBrowserCore.Workspace: Selection, Start, Stop, send, visualize!, write!
+    using DataBrowserCore.Workspace: Selection, Run, Stop, send, visualize!
     reset(GATE)
     traces = [PlotTestTrace(name, device, [1.0, 2.0]) for (name, device) in ("a" => "D1", "b" => "D2", "slow" => "slow")]
     workspace = open_workspace(PlotTestProject(PlotTestSource(traces)))
@@ -228,27 +228,25 @@ end
         view = visualize!(workspace, MakieView(; items="item/shown"); id="plot")
         window = open_window(workspace)
         @test waits(() -> figure(window) !== nothing)
-        first = window.figure
-        ## The first run of the mode draws once.
-        write!(workspace, "view/plot/run", "single")
-        @test waits(() -> !in(figure(window), (first, nothing)) && run_is("current"))
         kept = window.figure
+        send(view, Stop())
+        @test run_is("current")
 
         show!("b")
         @test waits(() -> run_is("behind"))
         sleep(0.5)
         @test figure(window) == kept
-        send(view, Start())
+        send(view, Run())
         @test waits(() -> !in(figure(window), (kept, nothing)) && run_is("current"))
         kept = window.figure
 
         show!("slow")
-        send(view, Start())
+        send(view, Run())
         @test waits(() -> run_is("running"))
         send(view, Stop())
         notify(GATE)
         @test waits(() -> figure(window) == kept && run_is("behind"))
-        send(view, Start())
+        send(view, Run())
         @test waits(() -> !in(figure(window), (kept, nothing)) && run_is("current"))
     finally
         notify(GATE)
