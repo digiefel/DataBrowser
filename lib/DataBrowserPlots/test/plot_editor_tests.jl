@@ -175,6 +175,28 @@ end
     end
 end
 
+@testitem "an edit in the plot editor of one window reaches the other windows, and keeps its own figure" setup=[PlotEditorTests, PlotWindows] begin
+    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir()))
+    waits(f) = timedwait(f, 60; pollint=0.01) === :ok
+    lines(window) = length(Grafico.graphic(window.window.host.figure.screen.figure)[].lines)
+    try
+        visualize!(workspace, GraficoView(@plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end); id="plot")
+        edited, other = open_window(workspace), open_window(workspace)
+        @test waits(() -> figure(edited) !== nothing && figure(other) !== nothing)
+        kept = edited.figure
+        ## The first edit makes the file of the plot, and the second one changes it.
+        for (count, type) in ((2, "Scatter"), (3, "Lines"))
+            drawn = other.figure
+            editor_command(edited, Dict("cmd" => "add_layer", "plottype_expr" => type))
+            @test waits(() -> !in(figure(other), (drawn, nothing)) && lines(other) == count)
+        end
+        sleep(1)
+        @test figure(edited) == kept
+    finally
+        close_workspace!(workspace)
+    end
+end
+
 @testitem "the plot editor writes no file for a project that saves nothing" setup=[PlotEditorTests, PlotWindows] begin
     sweeps = [EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0])]
     folder = mktempdir()

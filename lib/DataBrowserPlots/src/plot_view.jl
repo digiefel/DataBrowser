@@ -162,10 +162,10 @@ A `MakieView` draws the plot of `item_plots` with the label of its state `plot`,
 A `GraficoView` draws the plot of its file, or else the plot that a script gave it, or else an
 empty plot for the plot editor. A plot made by `@plot` with data of its own draws no items.
 
-As for every view, the workspace keeps the output of a view that it holds, at the address
-`view/<id>/output`. However, it computes that output again only when the items or the states of the
-view change. TODO: follow the file of the plot and the code of `item_plots` as well; a plot window
-follows them already, and makes its own figure.
+As for every view, a view that the workspace holds has its output at the address `view/<view id>/output`, which gets a new revision when the items, the
+states or the code of the view change. Each read makes a figure of its own, because the reader can change it, as a window does when the user zooms.
+TODO: a plot with data of its own does not follow the items in that data.
+TODO: a plot made by `@plot` can hold functions, such as one in its mapping. An edit of such a function gives no new revision.
 
 ```julia
 output(workspace, MakieView(; items=["item/a.csv"])).figure
@@ -177,6 +177,17 @@ function DataBrowserAPI.output(workspace::Workspace.Workspace, view::GraficoView
     plot = isempty(view.file) ? something(view.plot, EMPTY_PLOT) : read_plot_file(workspace, view.file)
     ids = reads_items(plot) ? Workspace.items(workspace, view.items) : String[]
     return shown(workspace, fitting(workspace, ids, plot), isempty(view.file) ? String[] : [view.file])
+end
+
+# The user zooms the figure of a window, and the plot editor changes it.
+Workspace.keeps_output(::Union{MakieView,GraficoView}) = false
+
+# The project can also give another plot under the same label, or one more plot for the same items.
+function Workspace.made_from(workspace::Workspace.Workspace, view::MakieView)
+    (; plot, labels) = fitting(workspace, Workspace.items(workspace, view.items), view.plot)
+    plot === nothing && return labels
+    (; hash, objects) = code_revision(Any[plot.setup, plot.draw])
+    return hash, objects, labels
 end
 
 # The code of the plot: the functions that draw it, or for a plot made by `@plot`, its file or the

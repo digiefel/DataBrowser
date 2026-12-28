@@ -300,8 +300,6 @@ with the priority of what a window shows (`outputs` in Core describes how). What
 - Core keeps the last outputs of each view, a fixed number of them. Instead, it should keep an
   output while a subscription follows it, and drop it afterwards, as the cache drops a value when
   no computation needs it any longer.
-- An edit to `output` computes only the affected outputs again, but their address gets no new
-  revision, so a window shows the new output only at its next read.
 
 ### 3.3 Computations that a client adds
 
@@ -613,11 +611,9 @@ values that it keeps by their total size in bytes. Today, it limits their number
 and their metadata, and runs its fits in the workspace, so it needs the workspace. Each view gains
 the state `mime`: with a MIME type, its `output` returns the bytes of a file instead of a figure.
 
-Its `output` does what a plot window does today. It finds the plot from the types of the items, without
-loading their data, calls the existing `Figure(plot, workspace, ids)`, and applies `limits`
-to the axes. Its output is `(; figure, plots, results)`: a Makie figure, or `nothing` when no plot
-takes the items; the labels of the plots that fit these items; and the result of each named line,
-such as `f = fit(...)`. This replaces the state field `plots`, which the host writes today. With a
+Its `output` also applies the state `limits` to the axes, and gains the field `results`, with the result of each named line,
+such as `f = fit(...)`. The labels of the plots that fit the items are in the output already, so clients read them there, and
+the state `plots`, which the host writes today, goes away. With a
 `mime`, its output is the bytes written by Julia's `show` for that type, which needs a Makie backend
 that can write it, such as CairoMakie for SVG.
 
@@ -819,9 +815,8 @@ their own language, and a Julia client gets the output itself.
 
 ### 7.3 Makie and other clients
 
-Any view whose output is a Makie figure, or has one under `figure`, is shown as a plot window shows
-a `MakieView`: the host keeps a
-figure for each window and sends it the messages of WgpuMakie, and the viewer of WgpuMakie in
+Any view whose output is a Makie figure, or has one under `figure`, is shown as
+a `MakieView` is: the host reads the output, a new figure, for each window and sends it the messages of WgpuMakie, and the viewer of WgpuMakie in
 DBLive draws the figure and handles zooming and panning itself. Such a view needs no mod. A Julia
 client shows the figure in its own Makie backend.
 

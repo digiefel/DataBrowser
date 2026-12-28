@@ -642,7 +642,7 @@ For the view `metadata` of the example:
 | `config` | the settings of the project | a client or a script changes one |
 | `modules` | which modules are on | a client or a script switches one |
 | `view/metadata/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
-| `view/metadata/output` | what the view shows | an input of the view gets a new revision, or one of its states is written, except its `client_states`; for a view without inputs, any item of the workspace changes |
+| `view/metadata/output` | what the view shows | an input of the view gets a new revision, its code changes, or one of its states is written, except its `client_states`; for a view without inputs, any item of the workspace changes |
 | `view/<id>/run`, for a view that takes `Run`, `Start` and `Stop` | when the code runs, and whether the view is behind | a client or a script chooses when, a run starts or ends, or something changes after the last run |
 | `view/metadata/selection` | the ids of the items selected in the table | the selection changes, in this view, another view that shares it, or a script |
 | `view/metadata/state/range` | the value that the view wrote last, `1:100` at first | the view writes it |
@@ -682,6 +682,8 @@ A window reads the same output at the address `view/<id>/output`. Each output is
 keeps, so two windows that read a view with the same states share one result, and a read after a change that the view
 does not depend on computes nothing. The workers compute it ahead of background work. If its `output` calls `evaluate`, or
 reads `workspace[ids]` of items that are not computed yet, it computes them on its own worker while it waits.
+
+The output of a plot is a figure, which changes when the user zooms it, so each read of a plot makes a new figure.
 
 When you declare a view type of your own that shows items, give it a method of `output`. The method returns any value:
 

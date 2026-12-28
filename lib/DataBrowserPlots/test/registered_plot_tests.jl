@@ -164,23 +164,42 @@ end
     @test only(DataBrowserPlots.item_plots(project, DataBrowserRecipes.RegisteredDataItem{:cv,DataBrowserRecipes.Read,Any})).draw === draw
 end
 
-@testitem "an open workspace looks for a plot registered with functions that exist already" setup=[RegisteredPlotTests] begin
+@testitem "a plot registered with functions that exist already gives the output of an open view a new revision" setup=[RegisteredPlotTests] begin
     import DataBrowserAPI, DataBrowserRecipes
-    using DataBrowserCore.Workspace: CODE_CHANGED
-    project = DataBrowserRecipes.define_project("plots registered late"; sources=String[], config=DataBrowserAPI.ProjectConfig(save=false))
+    using DataBrowserCore: subscribe, visualize!
+    folder = mktempdir()
+    write(joinpath(folder, "a.txt"), "1")
+    config = DataBrowserAPI.ProjectConfig(save=false)
+    project = DataBrowserRecipes.define_project("plots registered late"; sources=[folder], config)
     setup, draw = (data, metadata) -> Figure(), (data, metadata, figure) -> nothing
+    DataBrowserRecipes.register_item!(project, :iv; read=_ -> (; x=[1]))
+    DataBrowserRecipes.register_plot!(project, :iv; label="A", setup, draw)
     workspace = open_workspace(project)
     try
-        ## The plot windows wait for `CODE_CHANGED`. The first plots can still pass because of the
-        ## methods defined before them.
-        told = map(("First", "Second", "Third", "Fourth")) do label
-            sleep(1)
-            waiting = Threads.@spawn @lock CODE_CHANGED wait(CODE_CHANGED)
-            sleep(0.1)
-            DataBrowserRecipes.register_plot!(project, :iv; label, setup, draw)
-            timedwait(() -> istaskdone(waiting), 10) === :ok
+        wait_workspace_idle!(workspace)
+        view = visualize!(workspace, MakieView(; items=["item/$(last(items(workspace)))"]); id="plot")
+        labels = Channel{Vector{String}}(Inf)
+        following = subscribe(_ -> put!(labels, output(view).labels), workspace, "view/plot/output")
+        @test take!(labels) == ["A"]
+        DataBrowserRecipes.register_plot!(project, :iv; label="B", setup, draw)
+        @test timedwait(() -> isready(labels) && take!(labels) == ["A", "B"], 60) === :ok
+        close(following)
+    finally
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "each reader of a plot in the workspace gets a figure of its own" setup=[RegisteredPlotTests] begin
+    using DataBrowserCore: visualize!
+    workspace = open_workspace(PlotTestProject(PlotTestSource([PlotTestTrace("a", "D1", [1.0, 2.0])])))
+    try
+        wait_workspace_idle!(workspace)
+        own = @plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end
+        for (id, declared) in ("makie" => MakieView(; items=["item/a"]), "grafico" => GraficoView(own))
+            view = visualize!(workspace, declared; id)
+            figures = fetch.([Threads.@spawn(output(view).figure) for _ in 1:4])
+            @test allunique(objectid.(figures)) && all(figure -> figure isa Figure, figures)
         end
-        @test all(told)
     finally
         close_workspace!(workspace)
     end

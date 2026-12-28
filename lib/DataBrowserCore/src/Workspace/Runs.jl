@@ -53,7 +53,7 @@ is_single(views::Views, x::AbstractString)::Bool = haskey(views.views, x) && get
 
 run_state(::Nothing) = "current"
 run_state(held::Held) = held.waiting || held.working > 0 ? "running" : held.behind ? "behind" : "current"
-run_part(views::Views, x::AbstractString) = (; mode=is_single(views, x) ? "single" : "continuous", state=run_state(get(views.held, x, nothing)))
+run_part(views::Views, x::AbstractString) = (; mode=is_single(views, x) ? "single" : "continuous", state=run_state(holding(views, x)))
 
 # Change what the view `x` keeps, and give `view/<x>/run` a new revision if it reads otherwise then. The caller holds the lock of the views.
 function change_run!(change, views::Views, x::AbstractString)
@@ -77,13 +77,9 @@ function snapshot(workspace::Workspace, view::AbstractView)::Tuple{AbstractView,
 end
 keep_run!(workspace::Workspace, held::Held, view::AbstractView) = ((held.last, held.stamp) = snapshot(workspace, view); held.results = Dict())
 
-"""
-    raise_output!(workspace, x; other=false) -> Bool
-
-Internal. Something that the output of the view `x` comes from changed. A view in the mode `continuous` gets a new revision of its output, and the answer
-is `true`. In the mode `single`, the view compares its items and states with those of its last run, and is behind if one differs. `other` says that
-something else changed, such as the code or a file: a window that finds such a change itself, as that of a plot does, calls this function.
-"""
+# Something that the output of the view `x` comes from changed. A view in the mode `continuous` gets a new revision of its output, and the answer
+# is `true`. In the mode `single`, the view compares its items and states with those of its last run, and is behind if one differs. `other` says that
+# something else changed, such as the code (see `check_outputs!`).
 function raise_output!(workspace::Workspace, x::AbstractString; other::Bool=false)::Bool
     views = workspace.views
     @lock views.lock begin
@@ -99,20 +95,91 @@ function compare!(workspace::Workspace, x::AbstractString, held::Held; other::Bo
     return nothing
 end
 
-"""
-    change_shown!(change, workspace, x)
+# ## The code of a view
+#
+# The output of a view also follows its code: the methods and the files that `DataBrowserAPI.code` gives. Each run remembers what they were, and the workspace compares
+# them again after each new method and each change of such a file:
+#
+# ```text
+#     a run ──▶ made_from: the code now ──▶ views.made
+#     Revise loads an edit, a method in the REPL, a saved file ──▶ check_outputs!: made_from differs ──▶ a new revision of the output, or `behind`
+# ```
 
-Internal. Call `change()`, which changes states of the view `x` that its window shows already, as an edit in the plot editor does. So a view that was up to date stays so.
 """
-function change_shown!(change, workspace::Workspace, x::AbstractString)::Nothing
+    made_from(workspace, view::AbstractView)
+
+A value that is another one when `output` can give something else for `view`, although its items and states are the same. The default follows the methods and
+the files that [`DataBrowserAPI.code`](@ref) gives. A view type whose output depends on more than this code adds a method, as `MakieView` does for the plots of the project.
+"""
+function made_from(workspace::Workspace, view::AbstractView)
+    places = DataBrowserAPI.code(workspace, view)
+    methods = Any[place for place in places if place isa Method]
+    files = [read_file(workspace, file, 0).version for file in map(whole_file, places) if file !== nothing]
+    isempty(methods) && return files
+    (; hash, objects) = code_revision(methods)
+    return hash, objects, files
+end
+# Code that fails gives its error, so that a repair counts as a change.
+code_now(workspace::Workspace, view::AbstractView) = try
+    Base.invokelatest(made_from, workspace, view)
+catch error
+    sprint(showerror, error)
+end
+
+output_revision(views::Views, x::AbstractString)::Int = get(views.revisions, string(ViewAddress(x, :output)), 0)
+
+# Remember what the output of the view `x` is made from, as `view` runs. The first run at a revision counts: a later one could hide a change that the windows have not heard of.
+function remember_code!(workspace::Workspace, x::AbstractString, view::AbstractView)::Nothing
     views = workspace.views
-    @lock views.lock begin
-        held = holding(views, x)
-        current = held !== nothing && held.last !== nothing && run_state(held) == "current"
-        change()
-        current && change_run!(() -> (keep_run!(workspace, held, plain_view(views, x)); held.behind = false), views, x)
-    end
+    at = @lock views.lock output_revision(views, x)
+    is_run(view) && first(@lock views.lock get(views.made, x, (-1, nothing))) != at || return nothing
+    code_places(workspace, x, view)
+    now = code_now(workspace, view)
+    @lock views.lock haskey(views.views, x) && (views.made[x] = (at, now))
     return nothing
+end
+
+# Give the output of each view that a window shows a new revision if its code changed since it ran. A view in the mode `single` is behind then.
+function check_outputs!(workspace::Workspace)::Nothing
+    views = workspace.views
+    shown = @lock views.lock [(x, at, ran(views, x)) for (x, (at, _)) in views.made
+        if haskey(views.subscriptions, string(ViewAddress(x, :output))) && output_revision(views, x) == at]
+    for (x, at, view) in shown
+        now = code_now(workspace, view)
+        @lock views.lock begin
+            known = get(views.made, x, nothing)
+            known !== nothing && first(known) == at == output_revision(views, x) && !isequal(last(known), now) && raise_output!(workspace, x; other=true)
+        end
+    end
+    notify(views.event)
+    return nothing
+end
+# The view `x` as it last ran. The caller holds the lock of the views.
+function ran(views::Views, x::AbstractString)::AbstractView
+    held = holding(views, x)
+    return held === nothing || held.last === nothing ? plain_view(views, x) : held.last
+end
+
+"""
+    change_shown!(change, workspace, x) -> Pair{Int,Int}
+
+Call `change()`, which changes states or the code of the view `x` in a way that the window that calls it shows already, as an edit in the plot editor does. The answer holds the revision of
+the output before and after: a window that showed the first one shows the second one too, and the other windows read the output again. A view that is behind stays behind.
+"""
+function change_shown!(change, workspace::Workspace, x::AbstractString)::Pair{Int,Int}
+    views = workspace.views
+    return @lock views.lock begin
+        held, before = holding(views, x), output_revision(views, x)
+        current = held === nothing || held.last !== nothing && run_state(held) == "current"
+        change()
+        held !== nothing && current && change_run!(() -> (keep_run!(workspace, held, plain_view(views, x)); held.behind = false), views, x)
+        current && raise!(views, string(ViewAddress(x, :output)))
+        view = ran(views, x)
+        code_places(workspace, x, view)
+        views.made[x] = (output_revision(views, x), code_now(workspace, view))
+        notify(views.event)
+        before => output_revision(views, x)
+    end
 end
 
 # The three messages that say when a view runs. A type of view can have methods of its own for them.
@@ -214,11 +281,17 @@ function stop_run!(workspace::Workspace, x::String)::Nothing
 end
 
 """
-    run_code(f, workspace, x) -> Union{Nothing,Some}
+    RunStopped(view)
 
-Internal. Call `f()`, which runs the code of the view `x`, and give its result, or `nothing` if a `Stop` or another run came in the meantime.
-A view in the mode `single` is `running` meanwhile.
+The error of a read of the output of the view with the id `view` when a `Stop` came while its code ran.
 """
+struct RunStopped <: Exception
+    view::String
+end
+Base.showerror(io::IO, error::RunStopped) = print(io, "The view '", error.view, "' was stopped before it had a result")
+
+# Call `f()`, which runs the code of the view `x`, and give its result, or `nothing` if a `Stop` or another run came in the meantime.
+# A view in the mode `single` is `running` meanwhile.
 function run_code(f, workspace::Workspace, x::AbstractString)
     views = workspace.views
     held, number = @lock views.lock begin
@@ -269,9 +342,10 @@ function held_output(given, workspace::Workspace, x::AbstractString, held::Held)
     @lock views.lock haskey(results, key) && return safe_copy(results[key])
     found = run_code(() -> compute(workspace, x, view), workspace, x)
     if found === nothing
-        @lock(views.lock, held.last === last && !held.waiting) && error("The view '$x' was stopped before it had a result")
+        @lock(views.lock, held.last === last && !held.waiting) && throw(RunStopped(x))
         return held_output(given, workspace, x, held)
     end
+    keeps_output(view) || return something(found)
     @lock views.lock results[key] = something(found)
     return safe_copy(something(found))
 end

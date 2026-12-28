@@ -18,6 +18,7 @@ import DataBrowserAPI: @timed_dbg
 import DataBrowserCore
 import DataBrowserCore.Workspace
 using DataBrowserCore: Computation
+using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserAPI: AbstractDataItem
 using Base.ScopedValues: ScopedValue, with
 import Grafico

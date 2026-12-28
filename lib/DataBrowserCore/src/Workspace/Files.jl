@@ -130,7 +130,7 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
             ## An address separates folders with `/` on every platform, also where `relpath` gives `\`, as on Windows.
             changed = one_form("file/" * join(splitpath(relpath(joinpath(folder, name), workspace.folder)), "/"))
             listed = one_form("file/" * join(splitpath(relpath(folder, workspace.folder)), "/") * "/")
-            @lock views.lock begin
+            is_code = @lock views.lock begin
                 for address in (changed, listed)
                     (haskey(views.subscriptions, address) || any(view -> address in followed_files(view), values(views.views))) && raise!(views, address)
                 end
@@ -138,8 +138,10 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
                 for (x, files) in views.code_files
                     changed in files && raise!(views, string(ViewAddress(x, :code)))
                 end
+                any(files -> changed in files, values(views.code_files))
             end
             notify(views.event)
+            is_code && check_outputs!(workspace)
         end
     catch error
         ## `close` ends the wait with an `EOFError`.

@@ -685,6 +685,7 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         removed = stored(workspace, id)
         delete!(views.views, id)
         delete!(views.code_files, id)
+        delete!(views.made, id)
         delete!(views.thrown, id)
         filter!(!=(id), views.order)
         delete!(views.values, string(ViewAddress(id, :label)))
@@ -1811,7 +1812,7 @@ DataBrowserAPI.output(view::ViewHandle; state...) = compute_output(view.workspac
 # the same revision of the address takes the result that the workspace keeps, and calls nothing.
 #
 # The workspace keeps the last `KEPT_OUTPUTS` outputs of each view, and forgets the older ones and
-# those of the views that left.
+# those of the views that left. If [`keeps_output`](@ref) is `false` for a view, as for a plot, each read calls `output` instead.
 const KEPT_OUTPUTS = 8
 
 """
@@ -1861,6 +1862,14 @@ function view_output(x::OutputRead)
         rethrow()
     end
 end
+
+"""
+    keeps_output(view::AbstractView) -> Bool
+
+Whether the workspace keeps the output of `view` for every reader. The default is `true`. It is `false` for a view whose output changes in the hands of its reader, as
+the figure of a plot does when the user zooms it: each read then calls `output` again, on the task of the reader.
+"""
+keeps_output(::AbstractView)::Bool = true
 
 # The code that an output runs: the type of the view and the methods of `output` that it can call.
 code_roots(::AbstractProject, ::Type{<:Tuple{typeof(view_output),OutputOf{V}}}, f) where {V} =
@@ -1925,6 +1934,8 @@ end
 # The output of `view`, whose states have their values, as a computation for the view `x` of `workspace`.
 function compute(workspace::Workspace, x::AbstractString, view::AbstractView)
     check_code!(workspace)
+    remember_code!(workspace, x, view)
+    keeps_output(view) || return view_output(OutputRead(workspace, OutputOf(x, view)))
     views, catalog, value = workspace.views, workspace.catalog, Computation(view_output, OutputOf(x, view))
     while true
         c = onbookkeeper(workspace) do
@@ -2743,7 +2754,7 @@ end
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Bool}(), Dict{String,Held}(), 0)
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Tuple{Int,Any}}(), Dict{String,Bool}(), Dict{String,Held}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing || merge!(views.modules, get(table, "modules", Dict()))

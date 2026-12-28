@@ -447,7 +447,8 @@ mutable struct Held
     behind::Bool
     other::Bool
 end
-Held() = Held(nothing, 0, Dict(), 0, false, 0, false, false)
+# A view without a run is behind, as after the workspace opened again.
+Held() = Held(nothing, 0, Dict(), 0, false, 0, true, false)
 
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
@@ -468,7 +469,7 @@ mutable struct Views
     const subscriptions::Dict{String,Vector{Subscription}}
     ## The items whose data a read loaded and a function follows; see `loaded`.
     const loaded::Vector{Any}
-    ## The items whose data each place shows, such as a window or an input of a view; see `shows!`.
+    ## The items whose data each place shows, such as the output or an input of a view; see `shows!`.
     const shown::Dict{String,Set{IdKey}}
     const lost::Vector{Pair{String,Any}}
     unsaved::Bool
@@ -499,6 +500,8 @@ mutable struct Views
     const thrown::Dict{String,Pair{String,Any}}
     ## Under `lock`: for each view whose code was read, the addresses of the files that are that code; see `view_code`.
     const code_files::Dict{String,Vector{String}}
+    ## Under `lock`: for each view that ran, the revision of its output and the code that made it; see `check_outputs!`.
+    const made::Dict{String,Tuple{Int,Any}}
     ## The modules that the user switched off, each with `false` (see `Modules.jl`).
     const modules::Dict{String,Bool}
     ## Under `lock`: what the views in the mode `single` keep of their runs; see `Runs.jl`.
@@ -865,7 +868,7 @@ Base.propertynames(::Workspace, private::Bool=false) = private ?
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
 public project, saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
-    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, item_address, add_module!, add_mod!
+    label, processed, current_view, shows!, revision, made_from, keeps_output, change_shown!, start_run!, RunStopped, stored, function_name, id, item_address, add_module!, add_mod!
 
 """
     project(workspace) -> AbstractProject
