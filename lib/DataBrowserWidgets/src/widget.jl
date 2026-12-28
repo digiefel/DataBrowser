@@ -72,14 +72,15 @@ choice(::Val{list}, sample) where {list} = (text, _) -> ChoiceView(text, String(
 """
     ChoiceView(text, list)
 
-Internal. The widget that shows all symbols of a list, and chooses one. Its output is the list.
+Internal. The widget that shows all symbols of a list, and chooses one. Its output is the list, and its selection the chosen symbol.
 """
 struct ChoiceView <: AbstractView
     text::String
     list::String
 end
 DataBrowserCore.as_code(view::ChoiceView) = view.text
-DataBrowserAPI.output(::Workspace.Workspace, view::ChoiceView) = listed(Symbol(view.list))
+DataBrowserAPI.output(_, view::ChoiceView) = listed(Symbol(view.list))
+DataBrowserAPI.selection(_, view::ChoiceView) = Symbol(chopprefix(view.text, ":"))
 listed(list::Symbol) = [(; text=repr(symbol), sample) for (symbol, sample) in choices(Val(list))]
 
 """
@@ -111,3 +112,4 @@ click(::AbstractView) = nothing
 struct FailedView <: AbstractView
     message::String
 end
+DataBrowserAPI.output(_, view::FailedView) = error(view.message)

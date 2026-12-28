@@ -5,11 +5,11 @@
 order = ["tree", "metadata", "plot", "data"]
 
 [views.tree.view]
-type = "DataBrowserCore.Workspace.TreeView"
+type = "DataBrowserCore.TreeView"
 
 # The table of the metadata selects the same items as the tree.
 [views.metadata.view]
-type = "DataBrowserCore.Workspace.MetadataTable"
+type = "DataBrowserCore.MetadataTable"
 selection = "view/tree/output/selection"
 
 # The plot and the data show the items that the user selects in the tree.
@@ -18,5 +18,5 @@ type = "DataBrowserPlots.MakieView"
 items = "view/tree/output/selection"
 
 [views.data.view]
-type = "DataBrowserCore.Workspace.SmartView"
+type = "DataBrowserCore.SmartView"
 items = "view/tree/output/selection"

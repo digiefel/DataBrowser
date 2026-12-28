@@ -34,14 +34,20 @@ value(name) =
     name == "number" ? 42 :
     name == "page" ? Page() : UInt8[0x00:0x1f;]
 
-project = define_project("Features"; sources=[files])
-register_item!(project, :run;
-    detect=file -> endswith(file.filename, ".run"),
-    read=function (file)
+# A file of the project, which a code view can show.
+write(joinpath(folder, "reading.jl"), """
+    function read_run(file)
         pulse = parse(Int, read(file.filepath, String))
         time = 0.0:0.1:1.0
         return (data=DataFrame(time=time, signal=pulse .* time), metadata=(pulse=pulse, operator=isodd(pulse) ? "Ada" : "Bo"))
-    end,
+    end
+    """)
+include(joinpath(folder, "reading.jl"))
+
+project = define_project("Features"; sources=[files])
+register_item!(project, :run;
+    detect=file -> endswith(file.filename, ".run"),
+    read=read_run,
     label=(data, metadata) -> "run $(metadata[:pulse])",
 )
 register_item!(project, :value;

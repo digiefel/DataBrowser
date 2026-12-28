@@ -90,7 +90,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     $('.status-cache span').textContent = bytes(status.cache)
   }
 
-  // The setting `cache_memory_limit` of the project config: a size such as "1 GB", written when the person leaves the field
+  // The setting `cache_memory_limit` of the project config: a size such as "1 GB", written when the user leaves the field
   // or presses Enter. When the host refuses the text, the field is marked and shows why; Escape gives back the setting.
   const limit = $<HTMLInputElement>('.cache-limit')
   let saved = ''

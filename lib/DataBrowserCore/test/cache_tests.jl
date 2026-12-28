@@ -1,7 +1,7 @@
 @testsetup module CacheTests
 
 using Test, DataBrowserAPI, DataBrowserCore
-import DataBrowserCore.Workspace as W
+import DataBrowserCore as DBCore
 
 # A project without a store, whose items are in the cache while something takes their data: the read
 # of the source item "n" gives "a n" and "b n", and a `process` takes each of them. The reads and the
@@ -87,53 +87,53 @@ const ENVIRONMENT = Base.active_project()
 DataBrowserAPI.config(::Union{CacheProject, ChangingProject, LongProject}) =
     ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 
-export CHANGING_GOES_ON, ChangingProject, ENVIRONMENT, ITEM_CHANGED, CACHE_READS, CACHE_SOURCE_ITEMS, CacheProject, LONG_DONE, LONG_MOST, LONG_RUNNING, LongProject, REMADE, W, eager, running_at_least, id, items, remade
+export CHANGING_GOES_ON, ChangingProject, ENVIRONMENT, ITEM_CHANGED, CACHE_READS, CACHE_SOURCE_ITEMS, CacheProject, LONG_DONE, LONG_MOST, LONG_RUNNING, LongProject, REMADE, DBCore, eager, running_at_least, id, items, remade
 
 end
 
 @testitem "the cache keeps data only while something takes it" setup=[CacheTests] begin
     @testset "the cache keeps data only while something takes it (eager=$eager)" for eager in (true, false)
         CACHE_READS[] = 0
-        workspace = W.open_workspace(CacheProject(eager))
+        workspace = DBCore.open_workspace(CacheProject(eager))
         cached(x) = cache_info(workspace, computation(workspace, x)).cached
         try
-            W.wait_workspace_idle!(workspace)
+            DBCore.wait_workspace_idle!(workspace)
             # An eager `process` took the data of the read before it left the cache.
             @test CACHE_READS[] == CACHE_SOURCE_ITEMS
             @test !any(cached, ["$x $n" for x in ("a", "b") for n in 1:CACHE_SOURCE_ITEMS])
 
             @test workspace["a 1"].data == [10.0]
-            W.wait_workspace_idle!(workspace)
+            DBCore.wait_workspace_idle!(workspace)
             @test !cached("a 1")
 
             # A view keeps the data of the item that it shows, and only that one.
             address = "view/shown/output"
             visualize!(workspace, SmartView(); items=["item/a 1", "item/b 1"], id="shown", replace=true)
             revisions = Channel{Int}(Inf)
-            subscription = W.subscribe(revision -> put!(revisions, revision), workspace, address)
+            subscription = DBCore.subscribe(revision -> put!(revisions, revision), workspace, address)
             shown(x) = !read(workspace, "$address/$x").working
             # The first read asks for the data, and the address gets a new revision when it is there.
             while !shown("a 1")
                 take!(revisions)
             end
-            W.wait_workspace_idle!(workspace)
+            DBCore.wait_workspace_idle!(workspace)
             @test cached("a 1") && !cached("b 1")
             reads = CACHE_READS[]
             @test workspace["a 1"].data == [10.0]
             @test CACHE_READS[] == reads
 
             close(subscription)
-            W.wait_workspace_idle!(workspace)
+            DBCore.wait_workspace_idle!(workspace)
             @test !cached("a 1")
         finally
-            W.close_workspace!(workspace)
+            DBCore.close_workspace!(workspace)
         end
     end
 end
 
 @testitem "a process that changes its item in place changes nothing that others read" setup=[CacheTests] begin
     using DataBrowserCore: computation, evaluate, inputs
-    workspace = W.open_workspace(ChangingProject())
+    workspace = DBCore.open_workspace(ChangingProject())
     try
         # The `process` of "a 1" has changed its item and goes on running.
         wait(ITEM_CHANGED)
@@ -144,7 +144,7 @@ end
         @test evaluate(workspace, only(inputs(computation(workspace, "a 1")))).data == [1.0]
     finally
         notify(CHANGING_GOES_ON)
-        W.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
@@ -152,12 +152,12 @@ end
     mktempdir() do folder
         Base.set_active_project(joinpath(folder, "Project.toml"))
         try
-            workspace = W.open_workspace(CacheProject(false))
+            workspace = DBCore.open_workspace(CacheProject(false))
             # The workspace keeps these 20 results of 80 KB, which take more than the limit together.
             results = [Computation(fill, Float64(n), 10_000) for n in 1:20]
             held() = count(result -> cache_info(workspace, result).cached, results)
             try
-                W.wait_workspace_idle!(workspace)
+                DBCore.wait_workspace_idle!(workspace)
                 @test workspace.config.cache_memory_limit == "1 GB"
                 foreach(result -> evaluate(workspace, result), results)
                 @test held() == 20
@@ -168,31 +168,31 @@ end
                 @test workspace.config.cache_memory_limit == "1 GB"
                 @test_throws ArgumentError workspace.config.cache_limit = "800 KB"
                 workspace.config.cache_memory_limit = "800 KB"
-                W.wait_workspace_idle!(workspace)
+                DBCore.wait_workspace_idle!(workspace)
                 @test held() <= 10
                 @test all(n -> evaluate(workspace, results[n]) == fill(Float64(n), 10_000), 1:20)
             finally
-                W.close_workspace!(workspace)
+                DBCore.close_workspace!(workspace)
             end
-            workspace = W.open_workspace(CacheProject(false))
+            workspace = DBCore.open_workspace(CacheProject(false))
             try
                 @test workspace.config.cache_memory_limit == "800 KB"
                 # A client changes it at the address `config`.
-                W.write!(workspace, "config", Dict("cache_memory_limit" => "1 MB"))
+                DBCore.write!(workspace, "config", Dict("cache_memory_limit" => "1 MB"))
                 @test workspace.config.cache_memory_limit == "1 MB" && occursin("1 MB", read(workspace, "config").text)
                 # After a rebuild, a change of the config still reaches the clients and the file.
-                W.rebuild_cache!(workspace)
-                before = W.revision(workspace, "config")
-                W.write!(workspace, "config", Dict("cache_memory_limit" => "2 MB"))
-                @test W.revision(workspace, "config") > before
+                DBCore.rebuild_cache!(workspace)
+                before = DBCore.revision(workspace, "config")
+                DBCore.write!(workspace, "config", Dict("cache_memory_limit" => "2 MB"))
+                @test DBCore.revision(workspace, "config") > before
             finally
-                W.close_workspace!(workspace)
+                DBCore.close_workspace!(workspace)
             end
-            workspace = W.open_workspace(CacheProject(false))
+            workspace = DBCore.open_workspace(CacheProject(false))
             try
                 @test workspace.config.cache_memory_limit == "2 MB"
             finally
-                W.close_workspace!(workspace)
+                DBCore.close_workspace!(workspace)
             end
         finally
             Base.set_active_project(ENVIRONMENT)
@@ -201,44 +201,44 @@ end
 end
 
 @testitem "a script does not wait for background calls" setup=[CacheTests] begin
-    workspace = W.open_workspace(LongProject())
+    workspace = DBCore.open_workspace(LongProject())
     try
-        background = count(worker -> worker.lowest < W.INTERACTIVE, workspace.workers)
+        background = count(worker -> worker.lowest < DBCore.INTERACTIVE, workspace.workers)
         # The long calls fill every background worker.
         running_at_least(min(24, background))
         before = LONG_DONE[]
         @test [evaluate(workspace, Computation(+, n, 1)) for n in 1:5] == 2:6
         @test LONG_DONE[] - before <= background && LONG_DONE[] < 24
-        W.wait_workspace_idle!(workspace)
+        DBCore.wait_workspace_idle!(workspace)
         @test LONG_DONE[] == 24
         @test LONG_MOST[] <= background
     finally
-        W.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
 @testitem "several scripts that need the same dropped data have it made again once" setup=[CacheTests] begin
-    workspace = W.open_workspace(CacheProject(false))
+    workspace = DBCore.open_workspace(CacheProject(false))
     try
         result = Computation(remade, 1)
         evaluate(workspace, result)
-        c = W.key(workspace, result, nothing)
+        c = DBCore.key(workspace, result, nothing)
         delete!(workspace.stores.cache, Vector{Int}, workspace.catalog.result[c])
         REMADE[] = 0
         taken = fetch.([Threads.@spawn(evaluate(workspace, result)) for _ in 1:4])
         @test REMADE[] == 1
         @test all(==(fill(1, 10)), taken) && !any(x -> x === taken[1], taken[2:4])
     finally
-        W.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
 @testitem "a script gets dropped data also after the workspace closed" setup=[CacheTests] begin
-    workspace = W.open_workspace(CacheProject(false))
+    workspace = DBCore.open_workspace(CacheProject(false))
     result = Computation(remade, 1)
     evaluate(workspace, result)
-    c = W.key(workspace, result, nothing)
-    W.close_workspace!(workspace)
+    c = DBCore.key(workspace, result, nothing)
+    DBCore.close_workspace!(workspace)
     delete!(workspace.stores.cache, Vector{Int}, workspace.catalog.result[c])
     taken = Threads.@spawn evaluate(workspace, result)
     @test timedwait(() -> istaskdone(taken), 30) == :ok

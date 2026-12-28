@@ -170,8 +170,8 @@ Under one proposed design:
 
 ### Computations over parts of the rows
 
-`fit` and `aggregate` partition rows across multiple items by a grouping key (such as `Chip`) and
-create one computation per part while minimizing data movement:
+`apply` in `@plot` partitions rows across multiple items by a grouping key (such as `Chip`), and
+creates one computation per part. The target minimizes data movement:
 
 1. Each item is read once, taking only the columns named by the computation.
 2. One pass over the key column assigns row indices to each part without copying rows.
@@ -181,7 +181,7 @@ create one computation per part while minimizing data movement:
 
 Outputs always record whole items as their members and, for table-backed items, can also record the
 specific rows read; other data types expose whatever detail their type supports. `Result` is removed,
-with `fit` and `aggregate` returning their per-part computations as a `Selection`, and `@plot`
+with `apply` returning its per-part computations as a `Selection`, and `@plot`
 keeps only drawing specifications (mapping and plot type) while plotting code stays out of Core.
 
 ## Open

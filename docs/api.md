@@ -155,7 +155,7 @@ DataBrowserAPI.cast
 open. You use the workspace to select items and get their data.
 
 ```@docs
-DataBrowserCore.Workspace.Workspace
+DataBrowserCore.Workspace
 DataBrowserCore.open_workspace
 DataBrowserCore.close_workspace!
 DataBrowserCore.wait_workspace_idle!
@@ -165,9 +165,9 @@ DataBrowserCore.workspace_status
 #### Items
 
 ```@docs
-Base.getindex(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
+Base.getindex(::DataBrowserCore.Workspace, ::AbstractString)
 DataBrowserCore.query
-Base.haskey(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
+Base.haskey(::DataBrowserCore.Workspace, ::AbstractString)
 ```
 
 #### Computations
@@ -178,9 +178,9 @@ result it keeps.
 ```@docs
 DataBrowserAPI.Computation
 DataBrowserAPI.evaluate
-Base.setindex!(::DataBrowserCore.Workspace.Workspace, ::DataBrowserAPI.SubItem, ::AbstractString)
-Base.setindex!(::DataBrowserCore.Workspace.Workspace, ::DataBrowserAPI.Selection, ::AbstractString)
-Base.delete!(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
+Base.setindex!(::DataBrowserCore.Workspace, ::DataBrowserAPI.SubItem, ::AbstractString)
+Base.setindex!(::DataBrowserCore.Workspace, ::DataBrowserAPI.Selection, ::AbstractString)
+Base.delete!(::DataBrowserCore.Workspace, ::AbstractString)
 DataBrowserAPI.computation
 DataBrowserAPI.inputs
 DataBrowserAPI.last_execution
@@ -228,7 +228,7 @@ DataBrowserAPI.Run
 DataBrowserAPI.Start
 DataBrowserAPI.Stop
 DataBrowserCore.subscribe
-Base.read(::DataBrowserCore.Workspace.Workspace, ::AbstractString)
+Base.read(::DataBrowserCore.Workspace, ::AbstractString)
 DataBrowserCore.TablePart
 DataBrowserCore.write!
 DataBrowserCore.MetadataTable
@@ -301,7 +301,7 @@ Grafico.@plot
 Grafico.@invisible
 DataBrowserPlots.ItemPlot
 DataBrowserPlots.item_plots
-DataBrowserPlots.Makie.Figure(::DataBrowserPlots.ItemPlot, ::DataBrowserCore.Workspace.Workspace, ::AbstractVector{<:AbstractString})
+DataBrowserPlots.Makie.Figure(::DataBrowserPlots.ItemPlot, ::DataBrowserCore.Workspace, ::AbstractVector{<:AbstractString})
 DataBrowserPlots.AbstractPlotView
 DataBrowserPlots.MakieView
 DataBrowserPlots.GraficoView

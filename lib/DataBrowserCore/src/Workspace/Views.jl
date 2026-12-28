@@ -74,7 +74,7 @@ its readiness. A client shows the row of an item that failed as failed. A data v
 [`TableView`](@ref), shows the data of items. The output `selection` holds the ids of the items selected in the table,
 as a [`Selection`](@ref), which the table can share with a tree.
 
-The other fields are the state of the table. A client writes them as a person changes the table,
+The other fields are the state of the table. A client writes them as the user changes the table,
 and a script can write them too:
 
 - `range` says which part of the table to read: the items at these positions, counted from 1. A window
@@ -603,7 +603,8 @@ function visualize!(workspace::Workspace, view::AbstractView; id::AbstractString
         any(field -> field.value isa Selection && !isempty(field.value.id), view_fields(view)) && delete!(views.starts, id)
         views.views[id] = view
         ## A view of another type has a result and a mode of its own.
-        before === nothing || typeof(before) == typeof(view) || (delete!(views.runs, id); delete!(views.values, string(ViewAddress(id, :run))))
+        before === nothing || typeof(before) == typeof(view) || (end_runs!(views, id); delete!(views.values, string(ViewAddress(id, :run))))
+        before isa CodeView && view isa CodeView && repr(before.code) != repr(view.code) && leave_code!(views, id)
         filter!(kept -> kept.first != id, views.lost)
         label === nothing || isempty(label) || get!(views.values, string(ViewAddress(id, :label)), String(label))
         ## Each state starts with the value of its field. A state that has a value of its type
@@ -665,7 +666,7 @@ function visualize!(workspace::Workspace, stored::AbstractDict; id::AbstractStri
     for ((part, name), value) in values
         part === :run || (part, name) in kept || write!(workspace, string(ViewAddress(added.id, part, name)), value)
     end
-    write_mode!(workspace, added.id, get(values, (:run, Symbol("")), "continuous"))
+    haskey(values, (:run, Symbol(""))) && write_mode!(workspace, added.id, values[(:run, Symbol(""))])
     return added
 end
 
@@ -704,7 +705,7 @@ function unvisualize!(workspace::Workspace, id::AbstractString)::Dict{String,Any
         delete!(views.values, string(ViewAddress(id, :label)))
         delete!(views.starts, id)
         delete!(views.values, string(ViewAddress(id, :run)))
-        delete!(views.runs, id)
+        end_runs!(views, id)
         ## The revisions stay, so that a view added later under the same id counts on from them.
         foreach(field -> delete!(views.values, field_address(id, field)), view_fields(view))
         raise!(views, "views")
@@ -810,8 +811,10 @@ end
 # The value at `address`, which an input follows.
 function value_at(workspace::Workspace, address::AbstractString)
     base, rest = split_address(address)
-    return foldl(field, rest; init=followed_base(workspace, base))
+    return foldl((value, name) -> resolved(workspace, field(value, name)), rest; init=followed_base(workspace, base))
 end
+# What an input takes for `value`, which its address reached: `value` itself, except for a view in the code (see [`Parts.jl`](Parts.md)).
+resolved(::Workspace, value) = value
 # The value at `base`, which an input follows: the item, the text of a file, or a value of a view, such as its output.
 followed_base(workspace::Workspace, base::AbstractString) =
     is_item_address(base) ? workspace[item_id(base)] :
@@ -1289,7 +1292,7 @@ end
 # ## The subitems of an item
 #
 # A window that shows the data of an item highlights the parts that its subitems hold: the subitems
-# that a view makes of the item when a person selects a part of its data (see
+# that a view makes of the item when the user selects a part of its data (see
 # [Outputs that hold a selection](#Outputs-that-hold-a-selection)), and those that a script
 # assigns, as `workspace["peak"] = view(a, 3:5, :)`. A read of `item/<item id>/subitems` gives, for
 # each subitem, its id and where it is in the data of the item, as its value gives it with
@@ -1528,7 +1531,7 @@ gets a new revision when `visualize!` adds the view and when one of its values i
 
 **The view types.** The address `viewtypes` gives a table of the view types that a client can add
 to the workspace, with one row for each: `type`, its name with the modules that hold it, such as
-`"DataBrowserCore.Workspace.MetadataTable"`, and `kind`. These are the concrete subtypes of
+`"DataBrowserCore.MetadataTable"`, and `kind`. These are the concrete subtypes of
 `AbstractView`, in the loaded modules, that have a method of `kind` and that their keyword
 constructor makes with no arguments, sorted by kind. A read goes through the names of every loaded
 module, and the address gets a new revision when a method is defined.
@@ -1754,7 +1757,7 @@ function read_whole(workspace::Workspace, base::AbstractString, at::ViewAddress;
     if x !== nothing
         state = (; (found for found in pairs((; columns)) if found.second !== nothing)..., asked...)
         at.part === :code && return nothing
-        at.part === :run && return (; kind=:run, @lock(views.lock, run_status(views, x))...), false
+        at.part === :run && (code_runs!(workspace, x); return (; kind=:run, @lock(views.lock, run_status(views, x))...), false)
         at.part === :output && return (; kind=:output, output=compute_output(workspace, x, state)), false
         return read_view(workspace, x, Val(at.part); asked...), false
     end
@@ -1803,7 +1806,7 @@ function base_value(workspace::Workspace, base::AbstractString)
     if at.name === Symbol("")
         x = @lock views.lock viewed(views, base, at.part)
         x !== nothing && at.part === :code && return view_code(workspace, x), false
-        x !== nothing && at.part === :run && return @lock(views.lock, run_status(views, x)), false
+        x !== nothing && at.part === :run && (code_runs!(workspace, x); return @lock(views.lock, run_status(views, x)), false)
         x !== nothing && at.part === :output || error("The value at the address '$base' has no parts")
         return compute_output(workspace, x, (;)), false
     end
@@ -1896,7 +1899,8 @@ function view_output(x::OutputRead)
     Base.invokelatest(applicable, output, x.workspace, view) ||
         error("A view of the type $(typeof(view)) has no output: `output(workspace, view)` has no method for it")
     try
-        found = with(() -> Base.invokelatest(output, x.workspace, view), READ_VIEW => x.output.view_id)
+        run() = with(() -> Base.invokelatest(output, x.workspace, view), READ_VIEW => x.output.view_id)
+        found = view isa CodeView ? run() : recorded(run, x.workspace, x.output.view_id)
         ## The address of such a field would be that of the selection.
         hasproperty(found, :selection) && view_field(view, :selection) !== nothing &&
             error("The output of a $(type_name(view)) has a field 'selection', but the view has a selection of its own")
@@ -2624,7 +2628,7 @@ followed_files(view::AbstractView) = String[file for field in view_fields(view) 
 # label = "Wafers"
 #
 # [wafers.views.metadata1.view]
-# type = "DataBrowserCore.Workspace.MetadataTable"
+# type = "DataBrowserCore.MetadataTable"
 # columns = ["thickness", "date"]
 #
 # [wafers.views.metadata1.output]        # without a catalog, which otherwise keeps the selection
@@ -2661,7 +2665,7 @@ StructUtils.dictlike(::ViewStyle, ::Type{<:AbstractVector{<:Pair}}) = false
 StructUtils.make(::ViewStyle, ::Type{UnitRange{Int}}, x::AbstractVector) =
     (Int(x[1]) + 1):Int(x[2]), StructUtils.defaultstate(ViewStyle())
 
-# The name of a type or a function with the modules that hold it, such as "DataBrowserCore.Workspace.TableView",
+# The name of a type or a function with the modules that hold it, such as "DataBrowserCore.TableView",
 # which `named` finds again.
 qualified(x)::String = join((fullname(parentmodule(x))..., nameof(x)), '.')
 
@@ -2671,12 +2675,12 @@ qualified(x)::String = join((fullname(parentmodule(x))..., nameof(x)), '.')
 `value` as saved in `databrowser.toml`, made from what `StructUtils.lower` gives: numbers and
 strings as they are, a symbol as its text, a function as its name, a list element by element, a
 pair as a list of its two values, and a dictionary as a table. Any other value is a table of its
-fields with the name of its type under `type`, such as "DataBrowserCore.Workspace.TableView", so that the workspace
+fields with the name of its type under `type`, such as "DataBrowserCore.TableView", so that the workspace
 finds the type again when it opens. A field, a key or an element that `stored` gives as `nothing` is
 left out, so a type whose values are never saved in the file defines `stored` to give `nothing`:
 
 ```julia
-DataBrowserCore.Workspace.stored(::MyPlot) = nothing
+DataBrowserCore.stored(::MyPlot) = nothing
 ```
 """
 function stored(value)
@@ -2700,7 +2704,7 @@ stored(input::ViewInput) = length(input.addresses) == 1 ? only(input.addresses) 
 # A selection is its id: that of the selection that the view shares, or "" for its own.
 stored(selection::Selection) = selection.id
 
-# The type or the function with the name `name`, such as "DataBrowserCore.Workspace.TableView", searched in the
+# The type or the function with the name `name`, such as "DataBrowserCore.TableView", searched in the
 # loaded modules. A name that they do not define throws.
 # TODO: a view type with parameters is not found.
 function named(name::AbstractString)
@@ -2808,7 +2812,8 @@ end
 function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], Dict{String,String}(), false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
-        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Tuple{Int,Any}}(), Set{String}(), Dict{String,ViewRuns}(), Dict{String,Any}(), 0)
+        Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Tuple{Int,Any}}(),
+        Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}(), Set{String}(), Dict{String,ViewRuns}(), Dict{String,Any}(), WatchedRuns(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing || union!(views.modules_off, (name for (name, on) in get(table, "modules", Dict()) if !on))

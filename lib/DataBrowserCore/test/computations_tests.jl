@@ -3,7 +3,7 @@
 using Test, DataBrowserAPI, DataBrowserCore
 using DataBrowserAPI: data
 using DataBrowserCache: DuckDBStore, MemoryCache
-import DataBrowserCore.Workspace as CW
+import DataBrowserCore as DBCore
 
 struct ComputationProject <: AbstractProject
     processes::Base.RefValue{Int}
@@ -242,7 +242,7 @@ DataBrowserAPI.config(::Union{
         ReplayProject, KeptProject, SharingProject, RefusingProject, SlowStoreProject}) =
     ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 
-export model_calls, predict, ENVIRONMENT, CW, ComputationItem, ComputationProject, DataBrowserAPI, EQUAL_INPUTS, EQUAL_READERS, KEPT_CALLS, KeptProject, MemoryCache, PolicyProject, PolicySource, RETURNED_B, RefusingProject, RefusingStore, ReplayProject, SharingProject, SlowStore, SlowStoreProject, UncachedComputationProject, scan!, VectorValueItem, VectorValueProject, code_calls, code_increment, data, equal_input, equal_reader, failing_fit, id, kept_total, made_a, made_b, metadata, process, used_b
+export model_calls, predict, ENVIRONMENT, DBCore, ComputationItem, ComputationProject, DataBrowserAPI, EQUAL_INPUTS, EQUAL_READERS, KEPT_CALLS, KeptProject, MemoryCache, PolicyProject, PolicySource, RETURNED_B, RefusingProject, RefusingStore, ReplayProject, SharingProject, SlowStore, SlowStoreProject, UncachedComputationProject, scan!, VectorValueItem, VectorValueProject, code_calls, code_increment, data, equal_input, equal_reader, failing_fit, id, kept_total, made_a, made_b, metadata, process, used_b
 
 end
 
@@ -262,9 +262,9 @@ end
     for cached in (true, false)
         counter = ComputationProject()
         project = cached ? counter : UncachedComputationProject(counter)
-        workspace = CW.open_workspace(project)
+        workspace = DBCore.open_workspace(project)
         try
-            CW.wait_workspace_idle!(workspace)
+            DBCore.wait_workspace_idle!(workspace)
             step = computation(workspace, "sample")
             before = counter.processes[]
             previous_execution = last_execution(workspace, step)
@@ -294,7 +294,7 @@ end
             # Without a store, the value is made again, once for calls that follow each other at once.
             @test cached ? counter.processes[] == before : counter.processes[] > before
         finally
-            CW.close_workspace!(workspace)
+            DBCore.close_workspace!(workspace)
         end
     end
 end
@@ -308,18 +308,18 @@ end
             for retain in (true, false)
                 project.retain[] = retain
                 before = project.project.processes[]
-                workspace = CW.open_workspace(project)
+                workspace = DBCore.open_workspace(project)
                 try
-                    CW.wait_workspace_idle!(workspace)
+                    DBCore.wait_workspace_idle!(workspace)
                     @test workspace["sample"].data.signal == [2, 4, 6]
                     # Calls that follow each other at once share one computation, so wait for the
                     # workspace to drop the value first.
-                    CW.wait_workspace_idle!(workspace)
+                    DBCore.wait_workspace_idle!(workspace)
                     before = project.project.processes[]
                     workspace[["sample"]]
                     @test project.project.processes[] == before + (retain ? 0 : 1)
                 finally
-                    CW.close_workspace!(workspace)
+                    DBCore.close_workspace!(workspace)
                 end
             end
             @test source.scans[] == 2
@@ -330,23 +330,23 @@ end
 end
 
 @testitem "native vectors do not require a table payload encoding or reconstruction" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(VectorValueProject())
+    workspace = DBCore.open_workspace(VectorValueProject())
     try
-        CW.wait_workspace_idle!(workspace)
+        DBCore.wait_workspace_idle!(workspace)
         value = workspace["vector"]
         @test value isa VectorValueItem
         @test value.calibration == 2.5
         value.data[1] = 99
         @test workspace["vector"].data == [1.0, 2.0, 3.0]
     finally
-        CW.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
 @testitem "project and interactive work share traversable computations" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(ComputationProject())
+    workspace = DBCore.open_workspace(ComputationProject())
     try
-        CW.wait_workspace_idle!(workspace)
+        DBCore.wait_workspace_idle!(workspace)
         processed = computation(workspace, "sample")
         # The item's value is the processed item, and its graph reaches the read of its source item.
         @test processed.f === DataBrowserAPI.process
@@ -373,14 +373,14 @@ end
         raw.data.signal[1] = 99
         @test evaluate(workspace, processed).data.signal == [2, 4, 6]
     finally
-        CW.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
 @testitem "execution information includes failures without replaying them" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(ComputationProject())
+    workspace = DBCore.open_workspace(ComputationProject())
     try
-        CW.wait_workspace_idle!(workspace)
+        DBCore.wait_workspace_idle!(workspace)
         value = Computation(error, "deliberate execution failure")
         @test last_execution(workspace, value) === nothing
         @test_throws ErrorException evaluate(workspace, value)
@@ -394,20 +394,18 @@ end
         message = try evaluate(workspace, Computation(failing_fit, item)); "" catch error; sprint(showerror, error) end
         @test occursin("failing_fit(\"sample\")", message)
     finally
-        CW.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
 @testitem "pipeline computations compose without replaying retained inputs" setup=[ComputationTests] begin
     project = ComputationProject()
-    workspace = CW.open_workspace(project)
+    workspace = DBCore.open_workspace(project)
     try
-        CW.wait_workspace_idle!(workspace)
-        process_step = computation(workspace, "sample")
+        DBCore.wait_workspace_idle!(workspace)
         before = project.processes[]
-        calls = CW.calls(workspace, ["sample"])
+        process_step = computation(workspace, "sample")
         @test project.processes[] == before
-        @test only(values(only(calls).computations)) === process_step
         info = cache_info(workspace, process_step)
         @test info.cached
         @test info.bytes > 0
@@ -416,7 +414,7 @@ end
         @test project.processes[] == before
         @test cache_info(workspace, process_step) == info
     finally
-        CW.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
@@ -424,31 +422,30 @@ end
     mktempdir() do root
         path = joinpath(root, "signal.dat")
         write(path, "1 2")
-        workspace = CW.open_workspace(ReplayProject(root))
+        workspace = DBCore.open_workspace(ReplayProject(root))
         try
-            CW.wait_workspace_idle!(workspace)
-            history = CW.calls(workspace, ["vector"])
-            order = CW.Call[]
-            visit(call) = (foreach(visit, call.inputs); push!(order, call))
-            foreach(visit, history)
-            read_call = only(filter(call -> startswith(call.title, "read("), order))
-            step = only(values(read_call.computations))
+            DBCore.wait_workspace_idle!(workspace)
+            step = computation(workspace, "vector")
+            while !isempty(inputs(step))
+                step = only(inputs(step))
+            end
+            @test step.f === read
             @test evaluate(workspace, step).data == [1.0, 2.0]
             write(path, "3 4")
             scan!(only(workspace.sources).source)
-            CW.wait_workspace_idle!(workspace)
+            DBCore.wait_workspace_idle!(workspace)
             @test workspace["vector"].data == [6.0, 8.0]
             @test evaluate(workspace, step).data == [3.0, 4.0]
         finally
-            CW.close_workspace!(workspace)
+            DBCore.close_workspace!(workspace)
         end
     end
 end
 
 @testitem "evaluating a new computation caches its result" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(ComputationProject())
+    workspace = DBCore.open_workspace(ComputationProject())
     try
-        CW.wait_workspace_idle!(workspace)
+        DBCore.wait_workspace_idle!(workspace)
         count = Ref(0)
         increment = x -> (count[] += 1; only(x) + 1)
         value = Computation(increment, [4])
@@ -459,14 +456,14 @@ end
         @test cache_info(workspace, value).cached
         @test last_execution(workspace, value).succeeded
     finally
-        CW.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
 @testitem "a computation whose function evaluates others does not hold its worker while it waits" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(ComputationProject())
+    workspace = DBCore.open_workspace(ComputationProject())
     try
-        CW.wait_workspace_idle!(workspace)
+        DBCore.wait_workspace_idle!(workspace)
         # A chain of computations, each of which waits for the next, is longer than the number of
         # workers: each wait runs the next computation on its own task, as a recursive call.
         workers = length(workspace.workers)
@@ -478,23 +475,23 @@ end
         # No worker was added for the waits.
         @test length(workspace.workers) == workers
     finally
-        CW.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
 @testitem "the first call of a function leaves the interactive thread to the windows" setup=[ComputationTests] begin
-    using .ComputationTests: ComputationProject, CW
+    using .ComputationTests: ComputationProject, DBCore
     using DataBrowserCore
 
     ## The threads that called the function, which takes long to compile at its first call.
     const POOLS = Symbol[]
     pool(value::Int) = (push!(POOLS, Threads.threadpool()); value)
-    workspace = CW.open_workspace(ComputationProject())
+    workspace = DBCore.open_workspace(ComputationProject())
     try
         @test [evaluate(workspace, Computation(pool, n)) for n in 1:3] == [1, 2, 3]
         @test first(POOLS) == :default
     finally
-        CW.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
@@ -502,26 +499,26 @@ end
     mktempdir() do root
         path = joinpath(root, "signal.dat")
         write(path, "1 2")
-        workspace = CW.open_workspace(ReplayProject(root))
+        workspace = DBCore.open_workspace(ReplayProject(root))
         try
-            CW.wait_workspace_idle!(workspace)
+            DBCore.wait_workspace_idle!(workspace)
             source = computation(workspace, "vector")
             value = Computation(item -> sum(item.data), source)
             @test evaluate(workspace, value) == 6.0
             write(path, "3 4")
             scan!(only(workspace.sources).source)
-            CW.wait_workspace_idle!(workspace)
+            DBCore.wait_workspace_idle!(workspace)
             @test evaluate(workspace, value) == 14.0
         finally
-            CW.close_workspace!(workspace)
+            DBCore.close_workspace!(workspace)
         end
     end
 end
 
 @testitem "a computation is computed again when its code changes, and only then" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(ComputationProject())
+    workspace = DBCore.open_workspace(ComputationProject())
     try
-        CW.wait_workspace_idle!(workspace)
+        DBCore.wait_workspace_idle!(workspace)
         value = Computation(code_increment, 4)
         @test evaluate(workspace, value) == 5
         @eval ComputationTests unrelated_definition() = 1
@@ -530,14 +527,14 @@ end
         @eval ComputationTests code_increment(value) = (code_calls[] += 1; value + 2)
         @test evaluate(workspace, value) == 6
     finally
-        CW.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
 @testitem "a computation is computed again when a global model that it reads is defined again" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(ComputationProject())
+    workspace = DBCore.open_workspace(ComputationProject())
     try
-        CW.wait_workspace_idle!(workspace)
+        DBCore.wait_workspace_idle!(workspace)
         value = Computation(predict, 5)
         @test evaluate(workspace, value) == 10
         @eval ComputationTests another_definition() = 1
@@ -548,14 +545,14 @@ end
         @eval ComputationTests const MODEL = TestModel(4)
         @test evaluate(workspace, value) == 20
     finally
-        CW.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
 @testitem "a value that went through a store never changes" setup=[ComputationTests] begin
-    workspace = CW.open_workspace(ComputationProject())
+    workspace = DBCore.open_workspace(ComputationProject())
     try
-        CW.wait_workspace_idle!(workspace)
+        DBCore.wait_workspace_idle!(workspace)
         a = Computation(made_a)
         b = Computation(made_b, a)
         c = Computation(used_b, b)
@@ -576,7 +573,7 @@ end
         @test evaluate(workspace, c) == 3
         @test evaluate(workspace, Computation(copy, a)) == [1, 2, 3]
     finally
-        CW.close_workspace!(workspace)
+        DBCore.close_workspace!(workspace)
     end
 end
 
@@ -586,12 +583,12 @@ end
         try
             project = KeptProject(joinpath(depot, "values.duckdb"))
             for _ in 1:2
-                workspace = CW.open_workspace(project)
+                workspace = DBCore.open_workspace(project)
                 try
-                    CW.wait_workspace_idle!(workspace)
+                    DBCore.wait_workspace_idle!(workspace)
                     @test evaluate(workspace, Computation(kept_total, computation(workspace, "sample"))) == 12
                 finally
-                    CW.close_workspace!(workspace)
+                    DBCore.close_workspace!(workspace)
                 end
             end
             @test KEPT_CALLS[] == 1
@@ -606,12 +603,12 @@ end
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             for name in ("one", "three", "one")
-                workspace = CW.open_workspace(SharingProject(name, joinpath(depot, "values.duckdb")))
+                workspace = DBCore.open_workspace(SharingProject(name, joinpath(depot, "values.duckdb")))
                 try
-                    CW.wait_workspace_idle!(workspace)
+                    DBCore.wait_workspace_idle!(workspace)
                     @test workspace["sample"].data.signal == [length(name)]
                 finally
-                    CW.close_workspace!(workspace)
+                    DBCore.close_workspace!(workspace)
                 end
             end
         finally
@@ -626,15 +623,15 @@ end
         try
             project = KeptProject(joinpath(depot, "values.duckdb"))
             for _ in 1:2
-                workspace = CW.open_workspace(project)
+                workspace = DBCore.open_workspace(project)
                 try
-                    CW.wait_workspace_idle!(workspace)
+                    DBCore.wait_workspace_idle!(workspace)
                     value = Computation(equal_reader, Computation(equal_input, 4))
                     @test evaluate(workspace, value) == 8
                     @eval ComputationTests equal_input(value) = (Threads.atomic_add!(EQUAL_INPUTS, 1); value + 0)
                     @test evaluate(workspace, value) == 8
                 finally
-                    CW.close_workspace!(workspace)
+                    DBCore.close_workspace!(workspace)
                 end
             end
             # The input runs again after the code change, in the first session only.
@@ -651,20 +648,20 @@ end
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = RefusingProject(RefusingStore(Ref(true), MemoryCache()))
-            workspace = CW.open_workspace(project)
+            workspace = DBCore.open_workspace(project)
             try
-                CW.wait_workspace_idle!(workspace)
+                DBCore.wait_workspace_idle!(workspace)
                 @test_throws ErrorException workspace[["sample"]]
             finally
-                CW.close_workspace!(workspace)
+                DBCore.close_workspace!(workspace)
             end
             project.store.refuse[] = false
-            workspace = CW.open_workspace(project)
+            workspace = DBCore.open_workspace(project)
             try
-                CW.wait_workspace_idle!(workspace)
+                DBCore.wait_workspace_idle!(workspace)
                 @test workspace["sample"].data.signal == [2, 4, 6]
             finally
-                CW.close_workspace!(workspace)
+                DBCore.close_workspace!(workspace)
             end
         finally
             Base.set_active_project(ENVIRONMENT)
@@ -677,13 +674,13 @@ end
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             project = SlowStoreProject(SlowStore(Threads.Atomic{Int}(0), MemoryCache()), Threads.Atomic{Int}(0), Threads.Atomic{Int}(0))
-            workspace = CW.open_workspace(project)
+            workspace = DBCore.open_workspace(project)
             try
-                CW.wait_workspace_idle!(workspace; timeout=60)
+                DBCore.wait_workspace_idle!(workspace; timeout=60)
                 @test workspace["f2000"].data.signal == [2000]
                 @test project.ahead[] < 1000
             finally
-                CW.close_workspace!(workspace)
+                DBCore.close_workspace!(workspace)
             end
         finally
             Base.set_active_project(ENVIRONMENT)

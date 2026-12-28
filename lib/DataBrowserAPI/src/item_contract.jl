@@ -126,6 +126,12 @@ function select! end
     selection(view) -> Selection
 
 What is selected in `view`, a view of a workspace.
+
+    selection(workspace, view::AbstractView)
+
+The value that the user chose in `view`, one of those that its [`output`](@ref) gives. A view that opens below a value in
+the code, such as a list of line styles for `linestyle = :dash`, defines this method, since the code holds the chosen value. That list has all line styles as
+its output, and `:dash` as its selection.
 """
 function selection end
 
@@ -181,7 +187,7 @@ data(::Selection) = nothing
     view(item::AbstractDataItem, indices...) -> SubItem
 
 The data of `item` at `indices`, `view(data(item), indices...)`, as an item: a `SubItem`, such as
-some rows of a table that a person selects in a window. As `view(A, i)` gives a `SubArray` of the
+some rows of a table that the user selects in a window. As `view(A, i)` gives a `SubArray` of the
 array `A`, a `SubItem` is a view into its *parent*, `item`: `parent(sub)` gives the id of `item`,
 and `parentindices(sub)` where `sub` is in the data of `item`, as the data of `sub` gives it.
 

@@ -180,20 +180,27 @@ end
 #
 # The background workers run the code of the project on the default threads, and a job does not
 # stop for another task. So the tasks that a client waits for, `tell!` and the bookkeeper, run on the
-# interactive thread, with the worker of what a person selects: with one default thread, a client
-# still gets its revisions while a background job runs, and waits only while a job that a person
+# interactive thread, with the worker of what the user selects: with one default thread, a client
+# still gets its revisions while a background job runs, and waits only while a job that the user
 # asked for runs. With two interactive threads, as with `--threads=auto,2`, it never waits. Without
 # an interactive thread, as with `--threads=4,0`, Julia runs them on the default threads.
 function start!(workspace::Workspace)::Nothing
+    ## After a rebuild, the tasks of the views start again. The bookkeeper is not running yet, so if the workspace
+    ## closes while it opens, this comes before `stop!`.
+    @atomic workspace.views.closed = false
     start_workers!(workspace)
     return nothing
 end
 
 # Start the tasks that serve windows and scripts, and the one that watches the code of the project,
-# once the bookkeeper has finished opening (see `finish_opening!`).
+# once the bookkeeper has finished opening (see `finish_opening!`). If the workspace closes before that,
+# each of these tasks ends as soon as it starts.
 function start_tasks!(workspace::Workspace)::Nothing
-    @atomic workspace.views.closed = false
     track_task!(workspace, Threads.@spawn :interactive Base.disable_sigint(() -> tell!(workspace.views, workspace)))
+    follow_modules(workspace)
+    ## A rebuild stopped following the files that subscribers and the code of views need.
+    views = workspace.views
+    foreach(address -> follow_file(workspace, address), @lock views.lock union(keys(views.subscriptions), values(views.code_files)...))
     track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
     track_task!(workspace, Threads.@spawn :interactive Base.disable_sigint(() -> record!(workspace.timeline, workspace)))
     track_task!(workspace, watch_code(workspace))
@@ -210,6 +217,7 @@ function stop!(workspace::Workspace)::Nothing
     close(workspace.items)
     @atomic workspace.views.closed = true
     unfollow_files(workspace.views)
+    @lock workspace.views.lock (empty!(workspace.views.watched.wanted); forget_values!(workspace.views))
     notify(workspace.views.event)
     notify(workspace.views.changed)
     for task in lock(copy, workspace.background_tasks)
@@ -635,6 +643,8 @@ function watch_code(workspace::Workspace)::Task
                 if CODE_LOADS[] != loads || time() - checked >= 0.5
                     loads, checked = CODE_LOADS[], time()
                     Base.invokelatest(keep_off!)
+                    age == code_age() || Base.invokelatest(renew_recorders!, workspace)
+                    end_old_trials!(workspace)
                     ## The latest world, so the check sees methods defined after the workspace opened.
                     Base.invokelatest(check_code!, workspace)
                     ## A method was defined, or a constant tuned, since the last look.

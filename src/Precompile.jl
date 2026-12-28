@@ -33,7 +33,7 @@ end
 const PRECOMPILE_FIXTURES = joinpath(@__DIR__, "..", "test", "fixtures", "measurements")
 
 # Serve `workspace` with the views of `open_browser`, and send the server one message of each kind
-# that DataBrowserLive sends: when it opens, while the workspace works, and as a person selects,
+# that DataBrowserLive sends: when it opens, while the workspace works, and as the user selects,
 # expands, scrolls and sorts. So the first replies to the application come from compiled code.
 # `ids` are the items of the workspace.
 function _precompile_browser(workspace, ids)::Nothing
@@ -61,7 +61,7 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 99]),
         Dict("op" => "write", "address" => "view/tree/state/expanded", "value" => String[]),
         Dict("op" => "write", "address" => "view/tree/output/selection", "value" => first_ids),
-        ## A part of the data of an item that a person selects, which the other windows highlight.
+        ## A part of the data of an item that the user selects, which the other windows highlight.
         Dict("op" => "write", "address" => "view/data/output/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
         Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 2], "columns" => ["id"]),
         Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 20], "columns" => ["label"]),
@@ -73,10 +73,10 @@ function _precompile_browser(workspace, ids)::Nothing
         Dict("op" => "read", "address" => "view/metadata/output", "range" => [0, 50], "columns" => ["id", "readiness", "label"], "sort" => "label DESC"),
         ## The SmartView: its items, then what it shows of each item, whole and as no part.
         Dict("op" => "read", "address" => "view/data/output"),
-        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.Workspace.escape_word(id))") for id in first_ids)...,
-        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.Workspace.escape_word(id))", "rows" => [0, 0],
+        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.escape_word(id))") for id in first_ids)...,
+        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.escape_word(id))", "rows" => [0, 0],
             "ranges" => [[0, 0]], "range" => [0, 0], "fields" => [0, 0]) for id in first_ids)...,
-        Dict("op" => "read", "address" => DataBrowserCore.Workspace.item_address(first(filter(id -> endswith(id, ".csv"), ids))) * "/subitems"),
+        Dict("op" => "read", "address" => DataBrowserCore.item_address(first(filter(id -> endswith(id, ".csv"), ids))) * "/subitems"),
     ]
     ## A page gives each message a number, and a read the fields that name its part in `part`.
     for (id, message) in enumerate(messages)
@@ -159,8 +159,8 @@ function _precompile_plot(workspace)::Nothing
     return nothing
 end
 
-# Show the code of the plot of the selected items, and the value of a variable in it. The function runs in JuliaInterpreter, whose
-# compiled code Julia throws away when it loads Makie, so the workload of DataBrowserCore can't compile it for a session with plots.
+# Show the code of the plot of the selected items, and the value of a variable in it, so that the first click on a variable
+# of a plot does not wait for the compiler.
 function _precompile_code(workspace)::Nothing
     visualize!(workspace, MakieView(; items="view/tree/output/selection"); id="plot", replace=true)
     views = Dict{String,DataBrowserCore.AbstractDataView}("2/axis" => SmartView())

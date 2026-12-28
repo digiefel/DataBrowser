@@ -34,7 +34,7 @@ its own. The design is in
 | `web/src/plot.ts` | The renderer of the kind `plot`: it draws a plot and its plot editor from the messages of the host, with the web viewer of WgpuMakie, in `lib/WgpuMakie/web` |
 | `web/src/code.ts` | The renderer of the kind `code`: the code of a file of the project, with the number of each line, again each time the file changes, and the button that chooses the file |
 | `web/src/data.ts` | The renderer of the kind `data`, for every data view: one section for each item, which shows the output of the data view that shows its data, the button of a `SmartView` that chooses another data view for a type of value, and the list of displays, one for each data view |
-| `web/src/rows.ts` | The rows that a person selects in a table of data, and the cells that subitems hold |
+| `web/src/rows.ts` | The rows that the user selects in a table of data, and the cells that subitems hold |
 | `web/src/grid.ts`, `web/src/image.ts`, `web/src/text.ts`, `web/src/page.ts`, `web/src/structure.ts` | One display each, for the data views `TableView`, `ImageView`, `TextView`, `PageView` and `StructureView`: a table or a grid, an image, text, an HTML page, and the fields of a structure |
 | `web/src/terminal.ts` | The renderer of the kind `terminal`: it starts the process, draws what the process prints, and sends it the keys |
 | `web/src/ghostty.ts` | The terminal emulator: the program that turns the bytes printed by a process into a screen of cells with colors. It is libghostty-vt, the emulator of the terminal Ghostty, compiled to WebAssembly |
@@ -473,7 +473,7 @@ Revise loads the type.
 ### Widgets
 
 A *widget* is a view that opens below a line of a code view after a click on a value in the code, such as a slider for a number. A mod draws it as any other
-view, and the [page on views](../../docs/views.md#change-a-value-in-the-code) shows the two methods in Julia that connect it to the code. This one
+view, and the [page on views](../../docs/views.md#change-a-value-in-the-code) shows its methods in Julia. This one
 changes the width of `Pulse(2, 0.8)` with two buttons:
 
 ```js
@@ -491,7 +491,7 @@ export default {
 
 `view.state` has the values from the code, and `view.write` changes the code. While a mouse button or a finger is down in the widget, a write is only tried: the
 plot follows, and the file changes when the user lets go. For a value that the user only looks at, such as the one under the mouse in a list, use
-`view.write({ … }, { trial: true })`, and write the value from before when the user looks away. The file stays as it is if Julia has loaded it. The file of a plot from the plot editor changes with each trial. `rt.read(view.output)` gives what the method of `output` returns, if the view has one.
+`view.write({ … }, { trial: true })`, and write the value from before when the user looks away. The file stays as it is if Julia has loaded it. The file of a plot from the plot editor changes with each trial. `rt.read(view.output)` gives what the method of `output` returns.
 
 The widgets of DataBrowser are mods too, in the file `web/widgets.js` of the package DataBrowserWidgets. The file exports a list of mods, one for each of
 its views: `NumberView`, `IntervalView`, `ColorView`, `DateView`, `ChoiceView` and `FailedView`. A mod of the project for the same view takes its place.

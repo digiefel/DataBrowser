@@ -5,7 +5,7 @@
 #
 # ```text
 #     a package gives some of its modules a switch      add_module!("Colors", Colors)          loads with the package
-#     a file of the project in the folder `mods`        mods/pulse.jl, with this file name     loads when it is first on
+#     a file of the project in the folder `mods`        mods/pulse.jl, with this file name     loads when the workspace opens, or when it is saved for the first time
 # ```
 #
 # `databrowser.toml` keeps which ones are off:
@@ -33,12 +33,13 @@
 # TODO: methods belong to the whole Julia process. If two open workspaces want different modules, the last switch counts for both.
 
 # A module with a switch. `mod` is `nothing` for a file that was not loaded yet, `file` is `nothing` for a module of a package, and `deleted` has the methods
-# that return when the user switches the module on.
+# that return when the user switches the module on. `failed` is true after an error of the file, until a save of the file.
 mutable struct Switchable
     mod::Union{Nothing,Module}
     const file::Union{Nothing,String}
     deleted::Vector{Method}
     on::Bool
+    failed::Bool
 end
 # The modules for all workspaces of this Julia: those of packages by their names, and those of projects by the paths of their files.
 const MODULES = Base.Lockable(Dict{String,Switchable}())
@@ -49,7 +50,7 @@ const MODULES = Base.Lockable(Dict{String,Switchable}())
 Give the module `mod` of a package a switch with the name `name`. A package calls this in its `__init__`. The module is on until a workspace has it off.
 """
 function add_module!(name::AbstractString, mod::Module)::Nothing
-    found = @lock MODULES get!(() -> Switchable(mod, nothing, [], true), MODULES[], name)
+    found = @lock MODULES get!(() -> Switchable(mod, nothing, [], true, false), MODULES[], name)
     found.mod === mod || error("The package of $(found.mod) has a module with the name '$name' already")
     return nothing
 end
@@ -69,16 +70,18 @@ modules(workspace::Workspace)::Dict{String,Bool} = modules(workspace.folder)
 function modules(folder::String)::Dict{String,Bool}
     mods = joinpath(folder, "mods")
     return @lock MODULES begin
+        ## A file that went away before it loaded.
+        filter!(((_, found),) -> found.mod !== nothing || isfile(found.file), MODULES[])
         for file in (isdir(mods) ? readdir(mods; join=true) : [])
-            endswith(file, ".jl") && get!(() -> Switchable(nothing, file, [], false), MODULES[], file)
+            endswith(file, ".jl") && get!(() -> Switchable(nothing, file, [], false, false), MODULES[], file)
         end
         Dict(basename(key) => found.on for (key, found) in MODULES[] if found.file === nothing || dirname(found.file) == mods)
     end
 end
 
-# Switch off the modules of a project in `folder` whose names are in `off`, and the others on, which loads the files in `mods`.
-function open_modules!(folder::String, off::Set{String})::Nothing
-    for name in sort!(collect(keys(modules(folder))))
+# Switch off the modules of a project in `folder` whose names are in `off`, and the others of `names` on, which loads their files in `mods`.
+function open_modules!(folder::String, off::Set{String}, names=keys(modules(folder)))::Nothing
+    for name in sort!(collect(names))
         try
             switch!(folder, name, !(name in off))
         catch error
@@ -104,13 +107,57 @@ function write_modules!(workspace::Workspace, wanted)::Nothing
             end
         end
     finally
-        ## A file that fails to load ends the loop, and the modules before it are switched already. A module can hold the kind and the label of a view.
-        @lock views.lock foreach(address -> raise!(views, address), ("modules", "views"))
-        notify(views.event)
+        ## A file that fails to load ends the loop, and the modules before it are switched already.
+        modules_changed!(views)
         notify(views.changed)
     end
     return nothing
 end
+
+# A module can hold the kind and the label of a view, so the table `views` can read otherwise too.
+modules_changed!(views::Views)::Nothing = (@lock(views.lock, foreach(address -> raise!(views, address), ("modules", "views"))); notify(views.event); nothing)
+
+# Follow the folder `mods`, so that a new Julia file in it loads when it is saved. Until this folder exists, follow the folder of the project, where it can appear.
+function follow_modules(workspace::Workspace)::Nothing
+    mods = joinpath(workspace.folder, "mods")
+    isdir(mods) || follow_file(workspace, "file/")
+    isdir(mods) || return nothing
+    follow_file(workspace, "file/mods/")
+    ## These files can be older than the following, as when the user saves one while the workspace opens.
+    track_task!(workspace, Threads.@spawn load_new_modules!(workspace))
+    return nothing
+end
+
+# The file or the folder at `path` changed. If it is the folder `mods` or a Julia file in it, load the files that did not load yet. Revise loads a later change of a file.
+function module_saved!(workspace::Workspace, path::String)::Nothing
+    views, mods = workspace.views, joinpath(workspace.folder, "mods")
+    if path == mods && isdir(mods)
+        follow_modules(workspace)
+        @lock views.lock raise!(views, "file/mods/")
+        notify(views.event)
+    elseif dirname(path) == mods && endswith(path, ".jl")
+        @lock MODULES haskey(MODULES[], path) && (MODULES[][path].failed = false)
+        load_new_modules!(workspace)
+    end
+    return nothing
+end
+
+# Load the files in `mods` that did not load yet, except those that the user switched off and those that failed since their last save.
+function load_new_modules!(workspace::Workspace)::Nothing
+    views, folder = workspace.views, workspace.folder
+    off = @lock views.lock copy(views.modules_off)
+    is_new(name) = endswith(name, ".jl") && !(name in off) && !MODULES[][joinpath(folder, "mods", name)].failed
+    new = @lock MODULES String[name for (name, on) in modules(folder) if !on && is_new(name)]
+    isempty(new) && return nothing
+    ## A text editor can write a file in several steps.
+    sleep(FILE_SETTLES)
+    (@atomic views.closed) && return nothing
+    Base.invokelatest(open_modules!, folder, off, new)
+    modules_changed!(views)
+    return nothing
+end
+# How long to wait after a new file appears before it loads, in seconds.
+const FILE_SETTLES = 0.1
 
 # Switch the module `name` of the project in `folder` on or off.
 function switch!(folder::String, name::String, on::Bool)::Nothing
@@ -118,7 +165,9 @@ function switch!(folder::String, name::String, on::Bool)::Nothing
         found = MODULES[][endswith(name, ".jl") ? joinpath(folder, "mods", name) : name]
         found.on == on && return nothing
         if on && found.mod === nothing
+            found.failed = true
             found.mod = load_module(found.file)
+            found.failed = false
         elseif on
             keep_off!()
             ## Julia has no public function for this. The method keeps its compiled code.
@@ -186,10 +235,19 @@ end
 function load_module(file::String)::Module
     ## A function sees the modules that other files define only in a new call.
     before = Base.invokelatest(modules_in, Main)
-    Revise.includet(Main, file)
-    found = setdiff(Base.invokelatest(modules_in, Main), before)
-    length(found) == 1 || error("$file has $(length(found)) new modules, and a file in `mods` holds one")
-    return only(found)
+    added() = setdiff(Base.invokelatest(modules_in, Main), before)
+    try
+        ## `includet` of Revise prints an error of the file instead of throwing it.
+        Base.include(Main, file)
+        found = added()
+        length(found) == 1 || error("$file has $(length(found)) new modules, and a file in `mods` holds one")
+        Revise.track(Main, file)
+        return only(found)
+    catch
+        ## The methods from before the error go away again. The next save loads the whole file.
+        foreach(take_methods!, added())
+        rethrow()
+    end
 end
 modules_in(mod::Module) = Module[x for name in names(mod; all=true) if isdefined(mod, name) for x in (getglobal(mod, name),) if x isa Module && x !== mod && parentmodule(x) === mod]
 

@@ -666,7 +666,7 @@ function pass_keys(server::Server, terminal::Terminal, attached::Attached)
     end
 end
 
-# Give `terminal` the size of its outer terminal when a person changes it while using it.
+# Give `terminal` the size of its outer terminal when the user changes it while using it.
 function follow_size(server::Server, terminal::Terminal, attached::Attached)
     while !attached.detached
         Reseau.IOPoll.sleep(0.2)

@@ -56,16 +56,16 @@ view it is:
 states:
 
 ```julia
-struct MetadataTable <: AbstractView
-    items::Union{Nothing,ViewInput} # input: the items, one row for each; `nothing` for every item
-    selection::Selection{AbstractDataItem}    # output: the items selected in the table
-    range::UnitRange{Int}           # state: the positions of the items to read, such as 1:100
-    columns::Vector{String}         # state: the names of the columns to read, or empty for all
-    filter::String                  # state: which items to show, as a SQL condition, such as "pulse > 2"
-    widths::Dict{String,Float64}    # state: the width of each resized column, in pixels
-    order::Vector{String}           # state: the names of the columns, in the order to show them
-    hidden::Vector{String}          # state: the names of the columns that the table does not show
-    sort::String                    # state: the order of the rows, as a SQL ORDER BY, such as "pulse DESC"
+Base.@kwdef struct MetadataTable <: AbstractView
+    items::Union{Nothing,ViewInput} = nothing     # input: the items, one row for each; `nothing` for every item
+    selection::Selection{AbstractDataItem} = Selection{AbstractDataItem}()   # output: the items selected in the table
+    range::UnitRange{Int} = 1:100                 # state: the positions of the items to read, 1 for the top
+    columns::Vector{String} = String[]            # state: the names of the columns to read, or empty for all
+    filter::String = ""                           # state: which items to show, as a SQL condition, such as "pulse > 2"
+    sort::String = ""                             # state: the order of the rows, as a SQL ORDER BY, such as "pulse DESC"
+    widths::Dict{String,Float64} = Dict{String,Float64}()    # state: the width of each resized column, in pixels
+    order::Vector{String} = String[]              # state: the names of the columns, in the order to show them
+    hidden::Vector{String} = ["id", "readiness"]  # state: the names of the columns that the table does not show
 end
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 ```
@@ -114,7 +114,7 @@ DataBrowser provides these view types:
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
 | `MetadataTable` | `:metadata` | `items` | `selection` | `range`, `columns`, `filter`, `widths`, `order`, `hidden`, `sort` |
-| `TreeView` | `:tree` | | `selection` | `range`, `columns`, `group`, `expanded`, `failed`, `groupby`, `sort`, `filter`, `collapsed` |
+| `TreeView` | `:tree` | | `selection` | `range`, `columns`, `group`, `expanded`, `failed`, `groupby`, `sort`, `filter`, `search`, `collapsed` |
 | `MakieView` | `:makie` | `items` | | `plot`, `plots`, `limits` |
 | `GraficoView` | `:grafico` | `items` | | `plot`, `file`, `limits` |
 | `TableView`, `ImageView`, `TextView`, `PageView` | `:data` | `items` | `selection` | `range` |
@@ -169,15 +169,14 @@ each client can color them.
 A `CodeView` also shows what the code computes. In DataBrowserLive, each variable whose value it can show is underlined. A click on
 the variable shows its value, and another click hides it. A short value, such as a number or `(x = 1, y = 2)`, stands at the
 end of the line, and a larger one, such as a table, opens below. If the code gives a variable a value at several places, each place
-shows its own. To get the values, the workspace runs
-the functions again on the items of the view, or on those of the input `items`.
-
+shows its own. The values come from the run that made the plot, so the plot and the values always belong together.
 The value of each variable has an address, so another view can show it:
 
 ```text
-    the code of a view ──────────────────┐
-    view/<id of the view to follow>/code ├──▶ the code view runs the function ──▶ the value of each variable ──▶ any other view
-    the items ───────────────────────────┘    on these items                      view/<id of the code view>/output/variables/<function>/<variable>
+    the items of the plot ──▶ one run of `draw` ──┬──▶ the figure of the plot
+                                                  │
+                                                  └──▶ the value of each variable of `draw`, at
+                                                       view/<id of the code view>/output/variables/2/<variable> ──▶ any other view
 ```
 
 ```julia
@@ -187,7 +186,7 @@ view = visualize!(workspace, CodeView(; code="view/<id of the view to follow>/co
 output(view).variables[<function>]["<variable>"]
 # Show the value in the code, as a click does.
 write!(workspace, "view/<id of the code view>/state/views/<function>%2F<variable>", SmartView())
-# Run the code on the items selected in a view.
+# Get the values for the items selected in a view, from a run of their own.
 write!(workspace, "view/<id of the code view>/input/items", "view/<id of the view to follow>/output/selection")
 # Show the value in another view.
 visualize!(workspace, view::AbstractDataView; items="view/<id of the code view>/output/variables/<function>/<variable>", id="<view id>")
@@ -195,6 +194,43 @@ visualize!(workspace, view::AbstractDataView; items="view/<id of the code view>/
 
 `<function>` is the position of the function in the code view, counted from 1. The code of a plot has two functions, `setup`
 and `draw`.
+
+A code view that shows a file works in the same way for each function in the file that DataBrowser runs, such as `process`, and for the functions that these call. As `process` runs once for each item,
+the values are those for the item that the input `items` follows. In DataBrowserLive, this is the item selected last. In Julia:
+
+```julia
+view = visualize!(workspace, CodeView(; code="file/<path>", items="view/<id of the view to follow>/output/selection"); id="<view id>")
+output(view).variables["process"]["<variable>"]      # its value in the call of `process` for the item selected in the other view
+```
+
+If the item was processed before you ask for a value, its `process` runs once more, and the workspace leaves out the result of that call. When an item fails,
+the variables show the values from before the error.
+
+### Run a script
+
+A *script* is a Julia file of the project that no other code loads, for example one that exports a figure. A code view can run it as a whole. When you open a script,
+it waits for a click on Run, or for the message `Run`. The button with two arrows, or the message `Start`, runs it at once and again after each save, while a window shows it. The project saves this choice, so the script
+also runs when you open the project again with its code view:
+
+```julia
+view = visualize!(workspace, CodeView(; code="file/export.jl"); id="<view id>")
+wait(send(view, Run()))                                   # run the whole file
+output(view).variables["top-level"]["total"]              # the value of a variable outside its functions
+output(view).script.error                                 # the error that ended it, with its line, or `nothing`
+send(view, Start())                                       # run it again after each save
+```
+
+A script runs in `Main`, as with `include` in the REPL. So it uses the variable that holds the workspace there, and the REPL has the variables of the script afterwards:
+
+```julia
+using DataBrowser
+
+total = 0.0
+for item in workspace[["<item id>", "<item id>"]]
+    global total += maximum(data(item).signal)    # a click on `total` or `item` shows the last value
+end
+write(joinpath(@__DIR__, "total.txt"), string(total))
+```
 
 ### Change a value in the code
 
@@ -222,8 +258,19 @@ color = (:gray, alpha)               # one color, :gray
 limits = (0, 8)                      # two numbers, since this tuple has no widget of its own
 ```
 
+**Other views can follow a widget.** The output of a widget is its value: `9` for a slider, and a `Date` for a calendar. If the widget is a list of
+values, such as the line styles, its output is the whole list, and its selection is the chosen value. For the color picker, the output is the colors with a name, and the selection is the chosen color.
+
+This view shows the value of the third constant in the first piece of the code, and gets each new value once it is in the file:
+
+```julia
+visualize!(workspace, SmartView(); items="view/<id of the code view>/output/parts/1/3/output", id="<view id>")
+```
+
+For the chosen value of a list, the address ends in `/output/selection`.
+
 **A widget for a type of your own.** Take a project with pulses, written as `Pulse(2, 0.8)` in its code. The widget is a view, so you declare it like
-every other view: a struct whose fields are its states, and a mod that draws it. Two methods connect it to the code. `widget` gives the view for a
+every other view: a struct whose fields are its states, an `output`, and a mod that draws it. Two more methods connect it to the code. `widget` gives the view for a
 piece of code, and `as_code` gives the code for a view:
 
 ```text
@@ -242,7 +289,7 @@ piece of code, and `as_code` gives the code for a view:
 ```julia
 # mods/pulse.jl
 module PulseWidget
-using DataBrowser: AbstractView, DataBrowserCore, DataBrowserWidgets
+using DataBrowser: AbstractView, DataBrowserAPI, DataBrowserCore, DataBrowserWidgets
 using Main: Pulse                      # struct Pulse; width::Float64; height::Float64; end
 
 struct PulseView <: AbstractView
@@ -251,6 +298,7 @@ struct PulseView <: AbstractView
 end
 DataBrowserWidgets.widget(::Type{Pulse}, width::Real, height::Real) = PulseView(width, height)
 DataBrowserCore.as_code(view::PulseView) = :(Pulse($(view.width), $(view.height)))
+DataBrowserAPI.output(_, view::PulseView) = Pulse(view.width, view.height)
 end
 ```
 
@@ -270,7 +318,7 @@ export default {
 This widget has one slider. The example `examples/widgets` of the repository has the drawing.
 
 While the user holds the mouse button or a finger down, the code view only tries each new value, and it saves the last one when the user lets go. In a call,
-an argument with the same value keeps its text, and comments stay. If the view computes something in Julia, give it a method of `output`, as for other views.
+an argument with the same value keeps its text, and comments stay.
 
 A method of `widget` gets the function that the code calls, and then the arguments, for every way to write a value:
 
@@ -315,7 +363,7 @@ write!(workspace, "modules", Dict("pulse.jl" => false))    # Pulse(2, 0.8) has t
 write!(workspace, "modules", Dict("pulse.jl" => true))     # and the drawing again
 ```
 
-A file that you add to `mods` while the workspace is open is off at first. Switch it on in the same way, or open the workspace again.
+A Julia file that you add to `mods` while the workspace is open loads when you save it. If it fails to load, DataBrowser prints the error, and tries again at the next save.
 
 `databrowser.toml` keeps what is off:
 
@@ -343,7 +391,7 @@ write!(workspace, "file/<path>", change)                      # the file has 12
 belong to another part of the code then. Read the file again after each of your own changes too.
 
 A view type whose `output` calls functions that the user chooses says where their code is with a method of
-`DataBrowserAPI.code`, and how to call them with a method of `DataBrowserAPI.calls`.
+`DataBrowserAPI.code`.
 
 A *data view* shows the data of each of its items, which is a value of any type, through a method
 `output(value, view)` that turns one value into what a client draws. DataBrowser provides five data
@@ -459,7 +507,10 @@ wait(send(view, Run()))   # compute the output once, with the present code, item
 send(view, Start())       # compute at each change again
 ```
 
-In DataBrowserLive, the button with two arrows in the title bar sends `Stop` and `Start`, and a plot that is stopped has a button for `Run`.
+In DataBrowserLive, the button with two arrows in the title bar sends `Stop` and `Start`, and a plot or a code view that is stopped has a button for `Run`.
+
+The values of the variables in a code view wait too while their plot is stopped, and `Run` to either view runs the code for both. You can also stop only the code view:
+a click on a variable then starts no run, and its value comes with the next run of the plot or with `Run` to the code view.
 
 `unvisualize!(workspace, id)` removes the view `id`, with its values, and returns it as it
 was saved in `databrowser.toml`. The selection of the view also leaves the workspace, unless another
