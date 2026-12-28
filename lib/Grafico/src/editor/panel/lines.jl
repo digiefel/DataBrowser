@@ -8,88 +8,223 @@ same_blocks(a, b) = false
 subject(line) = nothing
 
 "The space between a line and the next one, in points."
-line_gap(line, next) = 5
+line_gap(line, next) = ROW_GAP
 
-## The message of an edit that failed.
-struct Failure
-    text::String
+"What a click on a word or a button does: it sends a command, or calls a function with the panel."
+act!(panel, command::AbstractDict) = send!(panel, command)
+act!(panel, action) = after_event(() -> action(panel), panel)
+
+content_width(place) = widths(place.page.area.parent.viewport[])[1] - 2SIDE - (place.row.edge === nothing ? 0 : INDENT)
+
+"""
+A line that belongs to an open item, such as a setting of a layer. It is indented, and a vertical line in the given color
+joins it to the title of the item.
+"""
+struct Inside
+    line::Any
+    color::RGBAf
 end
-same_blocks(::Failure, ::Failure) = true
+# The lines of an open item, the first of which is its title.
+with_edge(lines, color) = Any[first(lines); [Inside(line, color) for line in lines[2:end]]]
 
-content_width(place) = widths(place.page.area.parent.viewport[])[1] - 17
-
-function draw!(place::LinePlace, line::Failure)
-    message(line) = wrap(line.text, TEXT_FONT, 13, content_width(place); lines = 5)
-    label = add!(place, Label, 1:4; text = message(line), color = CORAL, font = TEXT_FONT,
-        fontsize = 13, justification = :left, halign = :left, tellwidth = false)
-    return line -> label.text[] = message(line)
-end
-
-"A sentence for the user."
+"A sentence for the user, such as the message of an edit that failed."
 struct Note
     text::String
+    is_error::Bool
 end
-same_blocks(::Note, ::Note) = true
+Note(text) = Note(text, false)
+Failure(text) = Note(text, true)
+same_blocks(a::Note, b::Note) = a.is_error == b.is_error
 
 function draw!(place::LinePlace, line::Note)
-    message(line) = wrap(line.text, TEXT_FONT, 12, content_width(place) - 20; lines = 5)
-    label = add!(place, Label, 1:4; text = message(line), color = MUTED_TEXT, font = TEXT_FONT, fontsize = 12,
-        justification = :left, halign = :left, tellwidth = false)
+    message(line) = wrap(line.text, TEXT_FONT, 12, content_width(place); lines = 5)
+    label = add!(place, Label, 1; text = message(line), color = line.is_error ? palette(place).error : palette(place).dim, font = TEXT_FONT,
+        fontsize = 12, justification = :left, halign = :left, tellwidth = false)
     return line -> set!(label.text, message(line))
 end
 
-"The title of a card, or of some of its lines, which folds what comes after it."
-struct Heading
-    key::Any
+"The name of an axis or of another part of the panel."
+struct Title
     text::String
-    ## The color of the mark before the title of a card, or `nothing` for a title inside a card.
-    accent::Union{Nothing, RGBAf}
-    open::Bool
 end
-same_blocks(a::Heading, b::Heading) = a.accent == b.accent
-subject(line::Heading) = line.key
-line_gap(::Heading, next) = 9
+same_blocks(::Title, ::Title) = true
+subject(line::Title) = line.text
+line_gap(line, ::Title) = 18
 
-arrow(open) = open ? DOWN_ARROW : SIDE_ARROW
-arrow!(place, column, open) = add!(place, Plate, column; width = 10, height = 18, tellwidth = true,
-    drawing = arrow(open), drawingcolor = [VALUE_TEXT])
+function draw!(place::LinePlace, line::Title)
+    text = plate!(place, 1; label = line.text, font = TITLE_FONT, align = :left, padding = 0)
+    return line -> set!(text.label, line.text)
+end
 
-function draw!(place::LinePlace, line::Heading)
-    (; panel, grid) = place
-    line.accent === nothing || add!(place, Box, 1; width = 3, height = 13, color = line.accent, strokewidth = 0, cornerradius = 1.5)
-    colsize!(grid, 1, Fixed(line.accent === nothing ? 0 : 3))
-    fold = arrow!(place, 2, line.open)
-    text = add!(place, Plate, 3:4; label = line.text, labelcolor = line.accent === nothing ? VALUE_TEXT : :white,
-        align = :left, padding = 0, height = 18)
-    colgap!(grid, 4)
-    for plate in (fold, text)
-        on_click(plate) do
-            (; key) = place.row.line
-            after_event(() -> key in panel.toggled ? delete!(panel.toggled, key) : push!(panel.toggled, key), panel)
+"A thin line between two parts of the panel."
+struct Rule end
+same_blocks(::Rule, ::Rule) = true
+line_gap(line, ::Rule) = 14
+line_gap(::Rule, line) = 14
+line_gap(::Rule, ::Title) = 14
+function draw!(place::LinePlace, ::Rule)
+    add!(place, Plate, 1; height = 1, color = palette(place).edge)
+    return identity
+end
+
+"Words that the user clicks, such as `+ color`, each with what a click does. `about` distinguishes the line from others."
+struct Actions
+    about::Any
+    items::Vector{Pair{String, Any}}
+end
+same_blocks(::Actions, ::Actions) = true
+subject(line::Actions) = (:actions, line.about)
+
+function draw!(place::LinePlace, line::Actions)
+    grid = quiet_grid(1, 1; alignmode = Outside(9, 0, 0, 0))
+    place.grid[1, 1] = grid
+    names(line) = first.(line.items)
+    height(line) = flow_height(names(line), 13, content_width(place) - 9)
+    links = add!(LinePlace(place.panel, place.page, place.row, grid), Links, 1; names = names(line), height = height(line), palette = palette(place))
+    on(clicked -> act!(place.panel, last(place.row.line.items[clicked[]])), links.blockscene, links.clicked)
+    return line -> (set!(links.names, names(line)); set!(links.height, height(line)))
+end
+
+# ## Dragging a line to another place
+
+"""
+The place of a line among its neighbors, and the places to which the user can drag it. For example, the second
+of three layers has the place 2 of `1:3`. `move(from, to)` returns the command that moves the line.
+"""
+struct Seat
+    at::Int
+    places::UnitRange{Int}
+    move::Any
+end
+alike(a::Seat, b::Seat) = same_values(a, b)
+is_movable(seat::Seat) = length(seat.places) > 1
+
+# While the user drags the grip of `handle`, the line follows the pointer, and its neighbors make room.
+function follow_drag!(place::LinePlace, handle)
+    (; panel, row) = place
+    step = ROW_HEIGHT + ROW_GAP
+    ## The page can give the line another row at each change, so find its row anew.
+    held() = panel.page.rows[findfirst(row -> isequal(subject(row.line), panel.moving.subject), panel.page.rows)]
+    from = Ref{Any}(nothing)
+    on(handle.blockscene, handle.dragged) do up
+        (; line) = row
+        from[] === nothing && (from[] = (line.seat, subject(line)))
+        seat, key = from[]
+        if up === nothing
+            from[] = nothing
+            after_event(panel) do
+                panel.moving === nothing && return
+                (; to) = panel.moving
+                lift!(held(), 0)
+                ## The panel keeps the line at its new place until the figure has changed.
+                seat.at == to ? (panel.moving = nothing) : send!(panel, seat.move(seat.at, to))
+            end
+            return
+        end
+        to = clamp(seat.at - round(Int, up / step), seat.places)
+        errormonitor(@async @lock figure_lock(panel) begin
+            if (panel.moving === nothing ? nothing : panel.moving.to) != to
+                panel.moving = (; subject = key, from = seat.at, to)
+                update!(panel)
+            end
+            highest, lowest = (seat.at - first(seat.places)) * step, (seat.at - last(seat.places)) * step
+            panel.moving === nothing || lift!(held(), clamp(up, lowest, highest) - (seat.at - to) * step)
+        end)
+    end
+    return
+end
+
+# The entries in the order that they have while the user drags one of them.
+function in_new_order(panel, entries, subjects)
+    (; moving) = panel
+    order = collect(eachindex(entries))
+    (moving === nothing || !any(isequal(moving.subject), subjects)) && return order
+    return insert!(order, moving.to, popat!(order, moving.from))
+end
+
+# ## Lines with a value
+
+"""
+An argument of a mapping. The handle at its left shows its role, or in a pale color what its position means to
+the plot type. The user drags the handle to change the order, and clicks it to choose a role.
+"""
+struct Argument
+    setting::Mapped
+    ## The role or the meaning, and whether it is a role.
+    name::String
+    has_role::Bool
+    ## The code of the value, or `nothing` until the user has chosen a column.
+    code::Union{Nothing, String}
+    typed::Bool
+    columns::Choice
+    ## The roles that the argument can get, and the command for each of them.
+    roles::Vector{String}
+    take_role::Any
+    seat::Seat
+end
+has_handle(line::Argument) = !isempty(line.roles)
+same_blocks(a::Argument, b::Argument) = (a.typed, has_handle(a)) == (b.typed, has_handle(b))
+subject(line::Argument) = name(line.setting)
+
+# The code that maps a column to `role`. Texts have no place on an axis or a scale, so they need bins there.
+function column_code(panel, role, name)
+    column = panel.state["columns"][findfirst(column -> column["name"] == name, panel.state["columns"])]
+    splits = role in PANEL_ROLES || role == "group"
+    ## A name such as `data.V` is the path to a column of an item.
+    code = all(Base.isidentifier, split(name, '.')) ? ":$name" : repr(Symbol(name))
+    return column["kind"] == "text" && !splits ? "binned($code)" : code
+end
+
+const BY_POSITION = "by position"
+
+function draw!(place::LinePlace, line::Argument)
+    (; panel, row) = place
+    p = palette(place)
+    place = aligned(place)
+    colors(line) = line.has_role ? (ROLE_COLOR, INK) : (p.place, p.place_text)
+    color, labelcolor = colors(line)
+    handle = if has_handle(line)
+        roles = dropdown!(role -> send!(panel, row.line.take_role(role == BY_POSITION ? nothing : role)), place, 1, Choice([BY_POSITION; line.roles]), line.name;
+            color, labelcolor, arrow = false, grip = true)
+        follow_drag!(place, roles)
+        roles
+    else
+        plate!(place, 1; label = line.name, color, labelcolor, align = :left)
+    end
+    edit(code) = isequal(code, row.line.code) || send!(panel, change(row.line.setting, code))
+    ## The list shows the name of a column, and a field its code.
+    shown(line) = line.code === nothing ? ("choose a column", p.warning) : (replace(line.code, r"^Symbol\(.(.*).\)$" => s"\1", r"^:" => ""), p.text)
+    show_value! = if line.typed
+        _, show_code! = field!(edit, place, 2:3, something(line.code, ""); hint = ":column")
+        line -> show_code!(something(line.code, ""))
+    else
+        text, textcolor = shown(line)
+        list = dropdown!(column -> edit(column_code(panel, row.line.setting.key, column)), place, 2:3, line.columns, text; labelcolor = textcolor)
+        function (line)
+            text, textcolor = shown(line)
+            show_options!(list, line.columns)
+            set!(list.label, text)
+            set!(list.labelcolor, textcolor)
         end
     end
-    return function (line)
-        set!(fold.drawing, arrow(line.open))
-        set!(text.label, line.text)
+    show_code_button! = code_button!(place, 4)
+    remove, show_remove! = remove_button!(place, 5)
+    ## An argument that the plot type needs stays when it has no column.
+    can_go(line) = line.code !== nothing || line.has_role
+    show_remove!(can_go(line))
+    on_click(remove) do
+        row.line.code === nothing ? after_event(() -> panel.asked = nothing, panel) : send!(panel, removal(row.line.setting))
     end
-end
-
-"A name with a rule after it."
-struct Rule
-    text::String
-end
-same_blocks(::Rule, ::Rule) = true
-subject(line::Rule) = line.text
-line_gap(line, ::Rule) = 11
-line_gap(::Heading, ::Rule) = 11
-
-function draw!(place::LinePlace, line::Rule)
-    label = add!(place, Label, 1; text = line.text, color = :white, font = TEXT_FONT, fontsize = 13)
-    add!(place, Box, 2:4; height = 1, color = BORDER_COLOR, strokewidth = 0)
-    colgap!(place.grid, 1, 5)
-    colgap!(place.grid, 2, 0)
-    colgap!(place.grid, 3, 0)
-    return line -> set!(label.text, line.text)
+    return function (line)
+        color, labelcolor = colors(line)
+        set!(handle.color, color)
+        set!(handle.labelcolor, labelcolor)
+        set!(handle.label, line.name)
+        has_handle(line) && set!(handle.options, [BY_POSITION; line.roles])
+        show_value!(line)
+        show_code_button!(line)
+        show_remove!(can_go(line))
+    end
 end
 
 "The name, the control and the value of one setting."
@@ -101,183 +236,223 @@ struct Property
     typed::Bool
     ## Whether the line has the button that removes the setting.
     removable::Bool
+    ## The columns that can give the setting its values.
+    columns::Choice
 end
+has_columns(line::Property) = !isempty(line.columns.options)
 ## `Segments` with another number of options need other blocks.
 blocks_of(control::Control) = typeof(control)
 blocks_of(control::Segments) = length(control.options)
 ## `removable` can change without new blocks: the first edit of a setting often gives it a value that
 ## the user can remove, and the user may still be dragging in the control.
-same_blocks(a::Property, b::Property) = (blocks_of(a.control), a.typed) == (blocks_of(b.control), b.typed)
+same_blocks(a::Property, b::Property) = (blocks_of(a.control), a.typed, has_columns(a)) == (blocks_of(b.control), b.typed, has_columns(b))
 subject(line::Property) = name(line.setting)
 
+# The setting that takes the typed `code`. An attribute of a layer, such as `color`, is an argument of the mapping once its code
+# reads a column or a role, as `log10.(:length)` and `scaled(:x)` do.
+setting_of(panel, setting, code) = setting
+function setting_of(panel, setting::Visual, code)
+    parsed = Meta.parse(code; raise = false)
+    reads = any(path -> join(path, '.') in columns_of(panel).options, Grafico.paths(parsed)) || Grafico.uses(parsed, :scaled)
+    return reads && setting.key in ATTRIBUTE_ROLES ? Mapped(setting.layer, setting.key) : setting
+end
+
 function draw!(place::LinePlace, line::Property)
-    (; panel, grid) = place
-    align_columns!(grid)
+    (; panel, row) = place
+    place = aligned(place; columns = has_columns(line) ? 24 : 0)
     label = name!(place, title(line.setting))
-    edit(code) = code == place.row.line.code || send!(panel, change(place.row.line.setting, code))
-    ## A click on `ƒ` changes between the control and a field with the code of the value.
-    function type_code(typed)
-        key = subject(place.row.line)
-        after_event(panel) do
-            typed ? push!(panel.typed, key) : delete!(panel.typed, key)
-            typed && (panel.focus = key)
-        end
-    end
-    has_toggle = takes_code(line.control)
+    edit(code) = code == row.line.code || send!(panel, change(row.line.setting, code))
     show_value! = if line.typed
-        _, show_code! = field!(edit, place, has_toggle ? 2 : 2:3, line.code; corners = has_toggle ? LEFT_CORNERS : (4, 4, 4, 4))
+        _, show_code! = field!(code -> send!(panel, change(setting_of(panel, row.line.setting, code), code)), place, 2, line.code)
         (_, code) -> show_code!(code)
     else
-        control!(edit, () -> type_code(true), place, line.control, line.code)
+        control!(edit, () -> type_code!(place, true), place, line.control, line.code)
     end
-    if has_toggle
-        color, labelcolor = line.typed ? (rgb(40, 96, 92), :white) : (rgb(52, 58, 70), TEAL)
-        toggle = button!(place, 3, "ƒ", TEAL; labelcolor, color, color_hover = mix(color, TEAL, 0.25), corners = RIGHT_CORNERS)
-        on_click(() -> type_code(!line.typed), toggle)
-    end
-    remove = remove!(place, 4)
-    colors = map(observable -> observable => observable[], (remove.color, remove.color_hover, remove.strokecolor, remove.strokecolor_hover, remove.labelcolor))
-    show_remove!(on) = foreach(((observable, color),) -> set!(observable, on ? color : HIDDEN), colors)
-    show_remove!(line.removable)
-    on_click(() -> place.row.line.removable && send!(panel, removal(place.row.line.setting)), remove)
-    return function (line)
-        show_remove!(line.removable)
-        set!(label.text, fit_name(title(line.setting)))
-        show_value!(line.control, line.code)
-    end
-end
-
-"One or two checkboxes, each with its text, its setting and whether it is on."
-struct Toggles
-    items::Vector{Tuple{String, Setting, Bool}}
-end
-same_blocks(a::Toggles, b::Toggles) = length(a.items) == length(b.items)
-subject(line::Toggles) = [name(setting) for (_, setting, _) in line.items]
-
-function draw!(place::LinePlace, line::Toggles)
-    inner = inside(place, 1:4, length(line.items))
-    shows = map(eachindex(line.items)) do i
-        text, _, on = line.items[i]
-        cell = inside(inner, i, 2; gap = 6)
-        box, show_check! = check!(cell, 1, on)
-        label = add!(cell, Plate, 2; label = text, align = :left, padding = 0, height = 18)
-        for plate in (box, label)
-            on_click(plate) do
-                _, setting, on = place.row.line.items[i]
-                send!(place.panel, change(setting, string(!on)))
-            end
+    show_columns! = identity
+    if has_columns(line)
+        list = dropdown!(place, 3, line.columns, "") do column
+            role = row.line.setting.key
+            send!(panel, change(Mapped(row.line.setting.layer, role), column_code(panel, role, column)))
         end
-        (text, on) -> (set!(label.label, text); show_check!(on))
+        show_columns! = line -> show_options!(list, line.columns)
     end
-    return line -> foreach((show!, (text, _, on)) -> show!(text, on), shows, line.items)
+    show_code_button! = takes_code(line.control) ? code_button!(place, 4) : identity
+    remove, show_remove! = remove_button!(place, 5)
+    show_remove!(line.removable)
+    on_click(() -> row.line.removable && send!(panel, removal(row.line.setting)), remove)
+    return function (line)
+        set!(label.label, title(line.setting))
+        show_value!(line.control, line.code)
+        show_columns!(line)
+        show_code_button!(line)
+        show_remove!(line.removable)
+    end
 end
 
-"The title of a layer or a plot, with its checkbox, and the button that removes it."
+# ## Titles
+
+"""
+The title of a layer, a plot or an annotation: its name, a summary of its settings, `ƒ` for its whole code, the button that
+hides it, and the button that removes it. A click on the name or the summary opens it, so that its settings show below, or
+closes it.
+"""
 struct ItemTitle
-    item::Union{LayerItem, PlotItem}
+    item::Union{LayerItem, PlotItem, AnnotationItem}
     text::String
+    summary::String
     visible::Bool
     open::Bool
-    ## Whether the figure draws the item. A named line of a plot, such as `f = fit(...)`, is not drawn.
-    drawn::Bool
-    ## Whether the user can remove the item, and drag it to another place.
+    ## The setting that holds the whole code, or `nothing` for a plot that has none.
+    setting::Union{Nothing, Setting}
+    code::String
+    typed::Bool
     removable::Bool
-    movable::Bool
+    seat::Union{Nothing, Seat}
 end
-same_blocks(a::ItemTitle, b::ItemTitle) = (a.drawn, a.removable, a.movable) == (b.drawn, b.removable, b.movable)
+can_move(line::ItemTitle) = line.seat !== nothing && is_movable(line.seat)
+same_blocks(a::ItemTitle, b::ItemTitle) = (typeof(a.setting), a.typed, can_move(a)) == (typeof(b.setting), b.typed, can_move(b))
 subject(line::ItemTitle) = line.item
-line_gap(::ItemTitle, next) = 9
+line_gap(line, ::ItemTitle) = 14
+line_gap(::ItemTitle, ::ItemTitle) = ROW_GAP
+line_gap(::Rule, ::ItemTitle) = 14
+
+moved(drawing, x) = Drawing([[p + Point2f(x, 0) for p in polygon] for polygon in drawing])
+# The arrow of a title that opens: it points right while the title is closed, and down while it is open.
+arrow_colors(open, color) = [fill(open ? CLEAR : color, length(RIGHT_ARROW)); fill(open ? color : CLEAR, length(DOWN_ARROW))]
 
 function draw!(place::LinePlace, line::ItemTitle)
-    (; panel, grid) = place
-    function fold()
-        (; line) = place.row
-        after_event(() -> panel.open_item = line.open ? nothing : line.item, panel)
-    end
-    show_check! = if line.drawn
-        inner = inside(place, 1, line.movable ? 2 : 1; gap = 7)
-        line.movable && grip!(inner)
-        box, show_check! = check!(inner, line.movable ? 2 : 1, line.visible)
-        on_click(box) do
-            (; item, visible) = place.row.line
-            send!(panel, visibility(item, !visible))
-        end
-        show_check!
-    else
-        identity
-    end
-    title = add!(place, Plate, 2; label = line.text, align = :left, height = 20)
-    side = arrow!(place, 3, line.open)
-    on_click(fold, title)
-    on_click(fold, side)
-    if line.removable
-        on_click(() -> send!(panel, removal(place.row.line.item)), remove!(place, 4))
-    end
-    colsize!(grid, 1, Fixed(line.movable ? 29 : line.drawn ? 14 : 0))
-    colsize!(grid, 3, Fixed(10))
-    colsize!(grid, 4, Fixed(line.removable ? 22 : 0))
-    colgap!(grid, 6)
-    return function (line)
-        set!(title.label, line.text)
-        set!(side.drawing, arrow(line.open))
-        show_check!(line.visible)
-    end
-end
-
-# The dots at the start of a layer's title, which the user drags to another layer to move the layer
-# there. A line shows where the layer will land.
-function grip!(place::LinePlace)
     (; panel, row) = place
-    grip = add!(place, Plate, 1; width = 8, height = 18, tellwidth = true, drawing = GRIP_DOTS, drawingcolor = fill(MUTED_TEXT, length(GRIP_DOTS)))
-    target = Observable{Any}(nothing)      # the card of the layer under the pointer
-    cards() = [card for card in panel.page.cards if card.key isa LayerItem && first(card.rows).line.movable]
-    place_of(key) = findfirst(card -> card.key == key, cards())
-    landing = lift(grip.blockscene, target) do target
-        target === nothing && return fill(Point2f(0), 2)
-        box = target.grid.layoutobservables.computedbbox[]
-        y = place_of(target.key) < place_of(row.line.item) ? maximum(box)[2] : minimum(box)[2]
-        [Point2f(minimum(box)[1], y), Point2f(maximum(box)[1], y)]
-    end
-    translate!(lines!(grip.blockscene, landing; color = TEAL, linewidth = 2, inspectable = false,
-        visible = lift(!isnothing, grip.blockscene, target)), 0, 0, 100)
-    mouse = Makie.addmouseevents!(grip.blockscene, grip.layoutobservables.computedbbox)
-    Makie.onmouseleftdrag(mouse) do event
-        found = findfirst(card -> Point2f(minimum(card.grid.layoutobservables.computedbbox[])[1] + 1, event.px[2]) in
-            card.grid.layoutobservables.computedbbox[], cards())
-        target[] = found === nothing || cards()[found].key == row.line.item ? nothing : cards()[found]
-        return Consume(true)
-    end
-    Makie.onmouseleftdragstop(mouse) do _
-        if target[] !== nothing
-            (; id) = row.line.item
-            order = [entry["id"] for entry in panel.state["layers"]]
-            delta = findfirst(==(target[].key.id), order) - findfirst(==(id), order)
-            target[] = nothing
-            send!(panel, command("move_layer"; layer_id = id, delta))
+    p = palette(place)
+    place = aligned(place; columns = line.setting === nothing ? 0 : CODE_WIDTH)
+    colgap!(place.grid, 3, 2)
+    show_title! = if line.typed
+        edit(code) = code == row.line.code || send!(panel, change(row.line.setting, code))
+        _, show_code! = field!(edit, place, 1:2, line.code)
+        line -> show_code!(line.code)
+    else
+        fold() = fold!(panel, row.line.item)
+        grip = can_move(line)
+        start = grip ? 32 : 13      # the middle of the arrow
+        dots = grip ? moved(GRIP_DOTS, 11) : Drawing()
+        name = plate!(place, 1; label = line.text, font = TITLE_FONT, align = :left, padding = start + 11, grip,
+            drawing = [dots; moved(RIGHT_ARROW, start); moved(DOWN_ARROW, start)], drawing_at = 0, drawingcolor = fill(CLEAR, length(dots) + length(RIGHT_ARROW) + length(DOWN_ARROW)))
+        summary = plate!(place, 2; label = line.summary * " ", fontsize = 12, align = :left)
+        foreach(plate -> on_click(fold, plate), (name, summary))
+        grip && follow_drag!(place, name)
+        function (line)
+            ground, text = line.open ? (LAYER_COLOR, INK) : (mix(p.ground, LAYER_COLOR, 0.25), p.text)
+            foreach(plate -> (set!(plate.color, ground); set!(plate.labelcolor, text)), (name, summary))
+            set!(name.label, line.text)
+            set!(name.drawingcolor, [fill(with_alpha(text, 0.55), length(dots)); arrow_colors(line.open, text)])
+            set!(summary.label, line.summary * " ")
+            colsize!(place.grid, 1, Fixed(min(ceil(start + 15 + text_width(line.text, TITLE_FONT, 13)), 170)))
         end
-        return Consume(true)
     end
-    return grip
+    eye = plate!(place, 4; color = p.field, color_hover = p.edge, drawing = [EYE; CLOSED_EYE])
+    on_click(() -> send!(panel, visibility(row.line.item, !row.line.visible)), eye)
+    show_code_button! = line.setting === nothing ? identity : code_button!(place, 3)
+    remove, show_remove! = remove_button!(place, 5)
+    on_click(() -> row.line.removable && send!(panel, removal(row.line.item)), remove)
+    function show!(line)
+        show_title!(line)
+        set!(eye.drawingcolor, [fill(line.visible ? p.text : CLEAR, length(EYE)); fill(line.visible ? CLEAR : p.dim, length(CLOSED_EYE))])
+        show_code_button!(line)
+        show_remove!(line.removable)
+    end
+    show!(line)
+    return show!
 end
 
-"Buttons side by side: the text of each one, and the command that it sends or the function of the panel that it calls."
-struct Buttons
-    items::Vector{Pair{String, Any}}
+## The code of a title belongs to its setting, so `ƒ` gives the item to `panel.typed`.
+fold!(panel, key) = after_event(() -> panel.open_item = isequal(panel.open_item, key) ? nothing : key, panel)
+
+"The name of a line of settings of the plot, such as `Axes`, with a summary of what it sets."
+struct SectionTitle
+    key::Any
+    text::String
+    summary::String
+    open::Bool
+    ## The command that removes all of it, or `nothing`.
+    remove::Any
 end
-same_blocks(a::Buttons, b::Buttons) = first.(a.items) == first.(b.items)
-subject(line::Buttons) = first.(line.items)
+same_blocks(::SectionTitle, ::SectionTitle) = true
+subject(line::SectionTitle) = line.key
 
-act!(panel, command::AbstractDict) = send!(panel, command)
-act!(panel, action) = action(panel)
-
-function draw!(place::LinePlace, line::Buttons)
-    inner = inside(place, 1:4, length(line.items) + 1; gap = 5)
-    for (i, (label, _)) in enumerate(line.items)
-        plate = add!(inner, Plate, i; label, color = CONTROL_COLOR, color_hover = HOVER_COLOR, height = 20,
-            width = text_width(label, TEXT_FONT, 13) + 14, tellwidth = true)
-        on_click(() -> act!(place.panel, last(place.row.line.items[i])), plate)
+function draw!(place::LinePlace, line::SectionTitle)
+    (; panel, row) = place
+    p = palette(place)
+    place = aligned(place)
+    is_set(line) = line.open || !isempty(line.summary)
+    name = plate!(place, 1; label = line.text, font = TITLE_FONT, align = :left, padding = 24, drawing = [RIGHT_ARROW; DOWN_ARROW], drawing_at = 13)
+    summary = plate!(place, 2:4; label = line.summary * " ", labelcolor = p.dim, fontsize = 12, align = :left)
+    foreach(plate -> on_click(() -> fold!(panel, row.line.key), plate), (name, summary))
+    remove, show_remove! = remove_button!(place, 5)
+    on_click(() -> row.line.remove === nothing || send!(panel, row.line.remove), remove)
+    function show!(line)
+        color = is_set(line) ? p.text : p.dim
+        set!(name.color, is_set(line) ? p.block : CLEAR)
+        set!(name.labelcolor, color)
+        set!(name.drawingcolor, arrow_colors(line.open, color))
+        set!(name.label, line.text)
+        set!(summary.label, line.summary * " ")
+        show_remove!(line.remove !== nothing)
     end
-    return identity
+    show!(line)
+    return show!
+end
+
+"The parts of a section, such as `x` and `y` of `Axes`. The user chooses the one whose settings show."
+struct Parts
+    section::Any
+    names::Vector{String}
+    chosen::String
+end
+same_blocks(a::Parts, b::Parts) = length(a.names) == length(b.names)
+subject(line::Parts) = (:parts, line.section)
+
+function draw!(place::LinePlace, line::Parts)
+    (; panel, row) = place
+    p = palette(place)
+    inner = inside(place, 1, length(line.names) + 1)
+    plates = map(enumerate(line.names)) do (i, name)
+        plate = plate!(inner, i; label = name, font = TITLE_FONT, fontsize = 12)
+        on_click(() -> after_event(() -> panel.parts[row.line.section] = row.line.names[i], panel), plate)
+        plate
+    end
+    function show!(line)
+        for (i, (plate, name)) in enumerate(zip(plates, line.names))
+            set!(plate.label, name)
+            set!(plate.labelcolor, name == line.chosen ? p.text : p.dim)
+            set!(plate.underline, name == line.chosen ? p.text : CLEAR)
+            colsize!(inner.grid, i, Fixed(text_width(name, TITLE_FONT, 12) + 18))
+        end
+    end
+    show!(line)
+    return show!
+end
+
+# ## Other lines
+
+"The line for an attribute that the panel does not list: the user types its name and its value."
+struct NewAttribute
+    layer::UInt32
+end
+same_blocks(::NewAttribute, ::NewAttribute) = true
+subject(line::NewAttribute) = (:new, line.layer)
+
+function draw!(place::LinePlace, line::NewAttribute)
+    (; panel, row) = place
+    place = aligned(place)
+    colgap!(place.grid, 1, 4)
+    name, show_name! = field!(identity, place, 1, ""; hint = "attribute")
+    value, show_value! = field!(place, 2:4, ""; hint = "value") do code
+        key = strip(name.text[])
+        isempty(key) && return
+        panel.asked = nothing
+        send!(panel, change(setting_of(panel, Visual(row.line.layer, String(key)), code), code))
+    end
+    on_click(() -> after_event(() -> panel.asked = nothing, panel), first(remove_button!(place, 5)))
+    return _ -> (show_name!(""); show_value!(""))
 end
 
 "A value that the panel shows with its name, such as a coordinate of the point that the user clicked."
@@ -287,13 +462,15 @@ struct Fact
 end
 same_blocks(::Fact, ::Fact) = true
 subject(line::Fact) = line.name
+line_gap(::Fact, ::Fact) = -6
 
 function draw!(place::LinePlace, line::Fact)
-    align_columns!(place.grid)
-    label = name!(place, line.name)
-    value = add!(place, Plate, 2:4; label = line.value, font = CODE_FONT, fontsize = 11, align = :left, height = 16)
+    inner = inside(place, 1, 2)
+    colsize!(inner.grid, 1, Fixed(NAME_WIDTH + 40))
+    name = name!(inner, line.name)
+    value = plate!(inner, 2; label = line.value, font = CODE_FONT, fontsize = 12, align = :left)
     return function (line)
-        set!(label.text, fit_name(line.name))
+        set!(name.label, line.name)
         set!(value.label, line.value)
     end
 end
@@ -319,9 +496,20 @@ function break_lines(text, count)
     return join((break_line(line, indent(line)) for line in split(text, '\n')), '\n')
 end
 
+# The code with the plot types, the columns and other symbols, and the texts in colors of their own.
+function colored_code(text, palette)
+    kinds = [r"^\"" => palette.code_text, r"^:" => mix(ROLE_COLOR, palette.text, 0.35), r"^[A-Z]" => palette.warning]
+    parts = map(eachmatch(r"\"(?:[^\"\\]|\\.)*\"|:[\p{L}_][\w.]*|[\p{L}_@][\w!.]*|\s+|.", text)) do found
+        i = findfirst(kind -> startswith(found.match, first(kind)), kinds)
+        i === nothing ? String(found.match) : rich(String(found.match); color = last(kinds[i]))
+    end
+    return rich(parts...)
+end
+
 function draw!(place::LinePlace, line::CodeText)
-    count = floor(Int, (content_width(place) - 18) / text_width("0", CODE_FONT, 11))
-    label = add!(place, Label, 1:4; text = break_lines(line.text, count), color = VALUE_TEXT, font = CODE_FONT, fontsize = 11,
+    count = floor(Int, content_width(place) / text_width("0", CODE_FONT, 12))
+    code(line) = colored_code(break_lines(line.text, count), palette(place))
+    label = add!(place, Label, 1; text = code(line), color = palette(place).text, font = CODE_FONT, fontsize = 12, lineheight = 1.25,
         justification = :left, halign = :left, tellwidth = false)
-    return line -> set!(label.text, break_lines(line.text, count))
+    return line -> set!(label.text, code(line))
 end

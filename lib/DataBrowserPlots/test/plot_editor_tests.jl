@@ -127,7 +127,7 @@ end
         ## has `using Makie`, else `Makie.Scatter`.
         @test timedwait(() -> file() == "plots/plot.jl" && occursin(r"visual\((Makie\.)?Scatter\)", code()), 60) === :ok
         @test DataBrowserPlots.read_plot_file(workspace, file()) isa Grafico.Graphic
-        @test occursin("mapping(x = :data.x, y = :data.y)", code())
+        @test occursin("mapping(:data.x, :data.y)", code())
         sleep(1)
         @test state() == "drawn"
         @test figure() == drawn

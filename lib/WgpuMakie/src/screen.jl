@@ -426,6 +426,7 @@ function find_movable!(screen::Screen)
     screen.description.steps = page.taken
     is_for_tools = !isnothing(tools) && (tools.selects || !isnothing(tools.adds))
     is_for_tools ? empty!(screen.description.movable) : find_movable!(screen.description, screen.figure)
+    find_scrolls!(empty!(screen.description.scrolls), screen.scene)
     return
 end
 
@@ -435,16 +436,18 @@ over(screen::Screen) = filter(!isnothing, (screen.tools, screen.rate))
 # Tell the library what changed in the figure. The library's thread then draws it.
 function tell_library!(screen::Screen)
     try
-        batch = screen.description.batch
+        batch, has_changed = screen.description.batch, @atomic screen.description.changed
         find_movable!(screen)
         describe!(screen.description, screen.scene; over = over(screen), screen.figure)
         ## Names and ticks cost time, and only a transition needs them.
         screen.description.transitions = time() < screen.plays_until
-        isempty(batch) && return
-        screen.changed = time()
-        Desktop.tell!(screen.drawing, batch.bytes, screen.description.new_arrays; last = batch.used)
-        empty!(screen.description.new_arrays)
-        screen.is_new = true
+        isempty(batch) && !has_changed && return
+        if !isempty(batch)
+            screen.changed = time()
+            Desktop.tell!(screen.drawing, batch.bytes, screen.description.new_arrays; last = batch.used)
+            empty!(screen.description.new_arrays)
+            screen.is_new = true
+        end
     catch
         ## An attribute can have a wrong value. By then the description counts changes as told that the library never got.
         start_drawing!(screen)
@@ -551,8 +554,18 @@ function take_events!(screen::Screen)
             ## Their scenes are new, so nothing else tells the description about them.
             mark!(screen.description)
         end
-        (!isnothing(screen.tools) && use!(screen.tools, screen, event)) && continue
-        take_event!(screen, Makie.events(screen.scene), event)
+        ## An event that fails must not stop those after it. If Makie doesn't hear that the user released a button, a drag never ends.
+        is_used = try
+            !isnothing(screen.tools) && use!(screen.tools, screen, event)
+        catch error
+            @error "A tool over the figure failed" exception = (error, catch_backtrace())
+            false
+        end
+        try
+            is_used || take_event!(screen, Makie.events(screen.scene), event)
+        catch error
+            @error "A listener of the figure's events failed" exception = (error, catch_backtrace())
+        end
     end
     return
 end
@@ -625,10 +638,16 @@ function take_event!(screen, events, event::Desktop.Pinched)
     held || press!(events, Keyboard.left_control, Keyboard.release)
     return
 end
-# Fingers on a touchscreen move an axis: see `FingerShift`.
+# Fingers on a touchscreen move an axis: see `FingerShift`. Over contents that scroll, the browser has already found where they stop, as for a touchpad.
 function take_event!(screen, events, event::Desktop.Shifted)
     ax = axis_with(screen, event.scene)
-    isnothing(ax) || Makie.process_axis_event(ax, FingerShift(Vec2d(event.x, -event.y) ./ screen.window.scale))
+    if isnothing(ax)
+        points = event.y / screen.window.scale
+        steps = (0.0, points / PIXELS_PER_SCROLL_STEP)
+        points == 0 || Base.ScopedValues.with(() -> give_scroll!(screen, events, steps), FINGERS => (; phase = :unknown, points))
+        return
+    end
+    Makie.process_axis_event(ax, FingerShift(Vec2d(event.x, -event.y) ./ screen.window.scale))
     return
 end
 function take_event!(screen, events, event::Desktop.Zoomed)
