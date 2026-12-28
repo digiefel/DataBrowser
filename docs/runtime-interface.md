@@ -273,7 +273,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | an input, at `view/<view id>/input/<field>` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the output of a view, at `view/<view id>/output` | `output` | `output`, what the view shows, whose tables `tables` lists as for any reply. See [The output of a view](#The-output-of-a-view) |
 | the code of a view, at `view/<view id>/code` | `table` | one row for each piece of the code of the project that makes what the view shows: `file`, the path of its file, from the folder of `databrowser.toml` when it is in there, or an empty text; `line`, the line where it starts; and `text`. A view that comes with DataBrowser has no rows |
-| when the code of a view runs, at `view/<view id>/run` | `run` | `mode`, which is `continuous` when the code runs at each change, or `single` when it runs only at the message `Run`; and `state`: `current`, `behind` when something changed since the last run, or `running`. The messages `Start` and `Stop` change the mode |
+| when the code of a view runs, at `view/<view id>/run` | `run` | `mode`, which is `continuous` when the code runs at each change, or `single` when it runs only at the message `Run`; and `state`: `current`, `behind` when something changed since the last run, or `running`. The messages `Start` and `Stop` change the mode. The mode of a code view says when a value of a variable may start a run, and `behind` means that a value waits for one. |
 | an item, at `item/<item id>` | `structure` | `data` and `metadata` of the latest version of the item |
 | the data of an item, at `item/<item id>/data`, or a piece of it | the kind of the data | a part of the data; for an item that failed, the kind `failure`, with `message`, the text of the error |
 | the subitems of an item, at `item/<item id>/subitems` | `subitems` | one entry for each subitem |
@@ -312,7 +312,7 @@ the part on screen, for this read alone. Each other state, such as the sort, has
 | --- | --- |
 | `tree` | `total`, the number of items that the tree shows, and the table `items`, one row for each item in `range`, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`. With `group`, the id of a group, the items are its members |
 | `metadata` | `total`, the number of items; `names`, the names of all the columns; and the table `cells`, one row for each item in `range`, with the columns asked for in `columns` |
-| `code` | `pieces`, a list of pieces of code, each with its `file`, `line`, `text` and `variables`, as at the address `view/<view id>/code`, and with `colors`, which characters are a keyword, a string and so on |
+| `code` | `pieces`, a list of pieces of code, each with its `file`, `line`, `text` and `variables`, as at the address `view/<view id>/code`, and with `colors`, which characters are a keyword, a string and so on. For a script, a Julia file that no other code loads, `script` has the `message` and the `line` of the `error` that ended its last run |
 
 The read fails when the view has no state of a name in the request. The address gets a new revision when the items of
 an input of the view change, or any item for a view without inputs, and when a state of the view is written.

@@ -158,8 +158,8 @@ function _precompile_plot(workspace)::Nothing
     return nothing
 end
 
-# Show the code of the plot of the selected items, and the value of a variable in it. The function runs in JuliaInterpreter, whose
-# compiled code Julia throws away when it loads Makie, so the workload of DataBrowserCore can't compile it for a session with plots.
+# Show the code of the plot of the selected items, and the value of a variable in it, so that the first click on a variable
+# of a plot does not wait for the compiler.
 function _precompile_code(workspace)::Nothing
     visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot", replace=true)
     views = Dict{String,DataBrowserCore.AbstractDataView}("2/axis" => SmartView())

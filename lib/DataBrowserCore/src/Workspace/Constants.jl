@@ -124,10 +124,10 @@ mutable struct Tuning
     const line::Int
     const before::String
     const after::String
-    ## The constant as the file has it now, the object in its place, and the world age of Julia since then.
+    ## The constant as the file has it now, the object in its place, and the methods that the statement defined with it.
     constant::String
     const tuned::Tuned
-    const world::UInt
+    const methods::Vector{Method}
     ## The text of the file as the workspace last read or wrote it, and the time of the last write.
     text::String
     used::Float64
@@ -137,8 +137,11 @@ const TUNING = Base.Lockable(Ref{Union{Nothing,Tuning}}(nothing))
 # How long after the last write a trial ends and Julia loads the function from the file again, in seconds.
 const TUNING_KEPT = 30.0
 
-is_at(tuning::Tuning, path, text, first, last) = tuning.path == path && tuning.text == text && tuning.world == Base.get_world_counter() &&
+is_at(tuning::Tuning, path, text, first, last) = tuning.path == path && tuning.text == text && all(is_live, tuning.methods) &&
     ((; before) = statement_around(text, first, last); before == tuning.before)
+
+# Whether no later definition took the place of `method`, as a load of its file makes one.
+is_live(method::Method)::Bool = any(found -> found.method === method, Base._methods_by_ftype(method.sig, -1, Base.get_world_counter()))
 
 """
     tune_constant!(path, text, first, last, new)
@@ -183,8 +186,9 @@ function started(path, text, first, last, new)::Union{Nothing,Tuning}
     tuned = value isa Number ? Tuned{typeof(value)}(value) : Tuned{Any}(value)
     placeholder = gensym("constant")
     code = Meta.parseall("$before(var\"$placeholder\")$after"; filename=path, lineno=line)
+    age = Base.get_world_counter()
     evaluate(mod, replaced(code, placeholder, Expr(:call, getindex, tuned)))
-    return Tuning(path, mod, line, before, after, constant, tuned, Base.get_world_counter(), text, time())
+    return Tuning(path, mod, line, before, after, constant, tuned, filter(method -> method.primary_world > age, methods_in(path)), text, time())
 end
 replaced(x, name, value) = x === name ? value : x isa Expr ? Expr(x.head, (replaced(arg, name, value) for arg in x.args)...) : x
 evaluate(mod::Module, code::Expr) = foreach(statement -> Core.eval(mod, statement), code.args)

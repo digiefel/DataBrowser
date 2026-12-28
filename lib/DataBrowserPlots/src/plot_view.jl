@@ -197,14 +197,6 @@ function DataBrowserAPI.code(workspace::Workspace, view::MakieView)
     (; plot) = fitting(workspace, DataBrowserCore.items(workspace, view.items), view.plot)
     return plot === nothing ? Method[] : [collect(methods(plot.setup)); collect(methods(plot.draw))]
 end
-# The same calls as in `Figure(plot, workspace, ids)`. No plot draws items that are still computing.
-function DataBrowserAPI.calls(workspace::Workspace, view::MakieView)
-    (; plot, drawn, waiting) = fitting(workspace, DataBrowserCore.items(workspace, view.items), view.plot)
-    (plot === nothing || isempty(drawn) || !isempty(waiting)) && return []
-    data = DataBrowserAPI.data.(workspace[drawn])
-    metadata = [DataBrowserAPI.metadata(workspace, x) for x in drawn]
-    return [(plot.setup, data, metadata), (plot.draw, data, metadata, plot.setup(data, metadata))]
-end
 DataBrowserAPI.code(::Workspace, view::GraficoView) =
     isempty(view.file) ? [(; text=repr(something(view.plot, EMPTY_PLOT)))] : [(; view.file)]
 

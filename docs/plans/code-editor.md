@@ -118,14 +118,23 @@ Several values that belong together need a widget of their own too: the two ends
 moves in the plot itself, the breakpoints of a curve, and a small matrix. Besides, a user who does not know which value to
 look for could see the plot for several of them side by side, and click the best one.
 
-A function that does more than compute, such as one that sends a command to an instrument, must not run again to show its variables.
-The host can only show values that it recorded the first time.
+### Loops and functions that run several times
+
+When a loop has several passes, or a run calls a function several times, the code view shows the values of the last pass or call. A widget at the line of the loop, such as a slider over
+its passes, would show those of any other pass from the same run:
+
+```text
+    for sweep in sweeps            ◀─ pass 3 of 12   ──●─────────
+        peak = maximum(sweep)         0.42
+    end
+```
 
 ## Open questions
 
 - Should the tolerant in-browser parser adapt tylr's method to Julia or wrap an existing Julia
   grammar, staying responsive on files of thousands of lines?
-- Which pass of a loop, and which of several calls, do the views in the code show?
+- Can the widget of a loop also choose among the calls of a function that runs several times or calls itself? How many passes does a run keep?
+- Should a script also run in parts, as from the line that changed?
 - How does the user look at a value that the code changes in place, such as a vector before and after `push!`? A copy
   after each assignment would cost much memory for large data.
 - How does a view in the code stay with its line when the user edits the text around it?

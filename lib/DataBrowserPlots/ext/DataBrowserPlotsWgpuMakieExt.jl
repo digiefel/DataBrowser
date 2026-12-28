@@ -23,7 +23,7 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: send, subscribe, write!
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserCore: CODE_CHANGED, ViewWindow, Workspace, change_shown!, current_view, items, label, raise_output!, revision, run_code, saves, shows!, start_run!, tried_text, view_to_run
+using DataBrowserCore: CODE_CHANGED, ViewWindow, Workspace, change_shown!, current_view, draws!, items, label, raise_output!, recorded, revision, run_code, saves, shows!, start_run!, tried_text, view_to_run
 using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, ItemPlot, MakieView, Resize, ShowEditor, Status, faithful_code, fitting, item_error, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
@@ -175,6 +175,7 @@ function open!(window::PlotWindow)::PlotWindow
     ## messages of the clients. The windows make and change their figures one at a time, so a plot
     ## that takes long to make delays the updates of the others. The task draws
     ## again each time it is woken, with the latest values, until the window closes.
+    draws!(workspace, view, 1)
     errormonitor(Threads.@spawn begin
         while true
             wait(window.wake)
@@ -195,6 +196,7 @@ function open!(window::PlotWindow)::PlotWindow
         clear!(window, window.figure)
         window.edited === nothing || clear!(window, first(window.edited))
         window.following === nothing || close(window.following)
+        draws!(workspace, view, -1)
         shows!(workspace, place(window), String[])
     end)
     ## The workspace says so after each definition of a method, such as an edit of the
@@ -325,7 +327,7 @@ function draw!(window::PlotWindow)
     ## The first run of the view waits for its items, and wakes the window at its end.
     viewed === nothing && return
     found = try
-        run_code(() -> @lock(WgpuMakie.FIGURE_LOCK, DataBrowserAPI.output(workspace, viewed)), workspace, view)
+        run_code(() -> recorded(() -> @lock(WgpuMakie.FIGURE_LOCK, DataBrowserAPI.output(workspace, viewed)), workspace, view), workspace, view)
     catch error
         isclosed(window) && return
         @error "Failed to draw the view '$view'" exception = (error, catch_backtrace())
