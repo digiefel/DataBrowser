@@ -1103,7 +1103,7 @@ Make the part of the data of `item` at `indices` an item of `workspace` with the
 the rows of a table that a person selects:
 
 ```julia
-measurement = workspace["a.csv"]
+measurement = workspace["<item id>"]
 workspace["peak"] = view(measurement, 3:5, :)
 data(workspace["peak"])                    # view(data(measurement), 3:5, :)
 workspace["peak"] = view(measurement, 8:9, :)
@@ -1138,12 +1138,12 @@ take `workspace[id]` as their selection, or as an input, share it and follow it.
 belongs to no group of its members.
 
 ```julia
-workspace["picked"] = Selection(["a.csv", "b.csv"])
-visualize!(workspace, TreeView(; selection=workspace["picked"]); id="tree")
-visualize!(workspace, MakieView(; items="item/picked"); id="plot")
-workspace["picked"] = Selection(["c.csv"])       # both views show it
-members(workspace["picked"])                     # ["c.csv"]
-delete!(workspace, "picked")
+workspace["<selection id>"] = Selection(["<item id>"])
+visualize!(workspace, <view type>(; selection=workspace["<selection id>"]); id="<view id>")    # shares the selection
+visualize!(workspace, <view type>(; items="item/<selection id>"); id="<id of another view>")   # follows it
+workspace["<selection id>"] = Selection(["<another item id>"])    # both views show it
+members(workspace["<selection id>"])                              # ["<another item id>"]
+delete!(workspace, "<selection id>")
 ```
 
 The workspace keeps the item until `delete!(workspace, id)`, also in the next session.

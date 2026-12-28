@@ -1,24 +1,24 @@
 # The plot windows of the clients: each window of a client that shows a `MakieView` or a
 # `GraficoView` has a figure of its own here, and the client draws it with the viewer of WgpuMakie.
-# A window reads, follows and writes the address of the output of its view, `view/<id>/output`,
+# A window reads, follows and writes the address of the output of its view, `view/<view id>/output`,
 # and names itself with an id of its own choice, such as `w`:
 #
-#     subscribe view/<id>/output as w, with its size  ──▶ opens the window, with a figure of its own, and then
-#                                                          gives the status and the new messages at each change
-#     read view/<id>/output as w, from N               ──▶ the status, and the messages from the Nth
-#     write view/<id>/output as w: confirmed, input
-#       or the size                                    ◀── what the viewer has drawn, a message of
-#                                                          the viewer, or the new size of the window
+#     subscribe view/<view id>/output as w, with its size ──▶ opens the window, with a figure of its own, and then
+#                                                         gives the status and the new messages at each change
+#     read view/<view id>/output as w, from N             ──▶ the status, and the messages from the Nth
+#     write view/<view id>/output as w: confirmed, input
+#       or the size                                       ◀── what the viewer has drawn, a message of
+#                                                             the viewer, or the new size of the window
 #     unsubscribe                                      ──▶ closes the window, and deletes its figure
 #
 # A window of a `GraficoView` also has a plot editor, a second figure whose controls Grafico draws with Makie. The client
 # shows it beside the first one while the status of the window says `editing`, and uses it with the same
-# messages, at the address `view/<id>/output/editor`:
+# messages, at the address `view/<view id>/output/editor`:
 #
-#     ┌──────────────────────┬─────────────┐
-#     │ view/<id>/output     │ …/editor    │
-#     │ figure of the plot   │ plot editor │
-#     └──────────────────────┴─────────────┘
+#     ┌───────────────────────┬─────────────┐
+#     │ view/<view id>/output │ …/editor    │
+#     │ figure of the plot    │ plot editor │
+#     └───────────────────────┴─────────────┘
 #
 # A window of a `GraficoView` that has no plot yet draws an empty one, with the plot editor open,
 # for the user to build. The first edit writes the code to a new file, such as `plots/grafico1.jl`,
@@ -31,7 +31,7 @@
 # and sends it when the client can keep up.
 #
 # DEPRECATED: a plot window is the one place where a view has an address protocol of its own. Every
-# other view gives its output at `view/<id>/output`, and a client reads that output, and any piece of
+# other view gives its output at `view/<view id>/output`, and a client reads that output, and any piece of
 # it at the address that continues into it, with the same `read`, `subscribe` and `write!` as any
 # value of the workspace. A plot window instead names itself with `window`, opens with a subscription
 # whose `part` holds its size, and reads and writes messages that only this file understands.
@@ -155,11 +155,11 @@ struct ClientWindow
 end
 DataBrowserPlots.client_window(windows::PlotWindows, id::AbstractString) = ClientWindow(windows, String(id))
 
-# The id of the view whose output is at `address`, such as `plot` for `view/plot/output`, and whether the
-# address is the one of its plot editor, such as `view/plot/output/editor`.
+# The id of the view whose output is at `address`, for an address `view/<view id>/output`, and whether the
+# address is the one of its plot editor, `view/<view id>/output/editor`.
 function viewed(address::AbstractString)::Tuple{String,Bool}
     found = match(r"^view/(.+)/output(/editor)?$", address)
-    found === nothing && error("A plot window shows the output of a view, at `view/<id>/output`, and not '$address'")
+    found === nothing && error("A plot window shows the output of a view, at `view/<view id>/output`, and not '$address'")
     return String(found[1]), found[2] !== nothing
 end
 
@@ -446,7 +446,7 @@ function draw!(windows::PlotWindows, window::PlotWindow)
     ## Each window makes a figure of its own, laid out for its size, which the viewer then
     ## zooms and the plot editor changes. So the window calls `output` of the view itself, with
     ## the current states, and leaves alone the output that the workspace keeps for scripts at
-    ## `view/<id>/output`: that output is one figure for every reader, and kept unchanged.
+    ## `view/<view id>/output`: that output is one figure for every reader, and kept unchanged.
     ## Meanwhile, the client shows that the window loads. A figure that is there stays until the next one is ready,
     ## and a message about the items before goes away: it says nothing about these.
     status!(windows, window, "loading")

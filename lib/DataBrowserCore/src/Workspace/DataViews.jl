@@ -9,12 +9,12 @@
 # more fields, which `visualize!` takes:
 #
 # ```text
-#     visualize!(workspace, TableView(); items="view/tree/selection", id="table")
+#     visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/selection", id="<view id>")
 #
-#     view/table/output                  the items: (; total=2, items=[(id, label), …])
-#     view/table/output/{item}           output(data of the item, TableView()), read in parts
-#     view/table/state/range             the positions of the items that the output holds
-#     view/table/selection               the parts of the data that the user selected
+#     view/<view id>/output              the items: (; total=2, items=[(id, label), …])
+#     view/<view id>/output/<item id>    output(data of the item, view), read in parts
+#     view/<view id>/state/range         the positions of the items that the output holds
+#     view/<view id>/selection           the parts of the data that the user selected
 # ```
 #
 # The output of the view holds no data: its computation lists the items, and a read that reaches an
@@ -22,9 +22,9 @@
 # at each read of the item, since most data views give the value itself, or a cast of it:
 #
 # ```text
-#     read view/table/output/{item}; rows=1:30
+#     read view/<view id>/output/<item id>; rows=1:30
 #       └─▶ the output of the view (kept) ──▶ the item ──▶ loaded: its data
-#             └─▶ output(data, TableView()) ──▶ the first 30 rows
+#             └─▶ output(data, view) ──▶ the first 30 rows
 # ```
 #
 # A [`SmartView`](@ref) is a data view that routes: for each value, it gives the output of the data
@@ -40,7 +40,7 @@ view and the three fields that every data view has in the workspace. `items` is 
 items it shows, `selection` the output that holds the parts of their data that the user selected,
 as the [`SubItem`](@ref DataBrowserAPI.SubItem)s of a [`Selection`](@ref), and `range` the state that
 says which items the output holds: those at these positions of the input, counted from 1. The fields
-of `view` are the other states, at `view/<id>/state/<name>`.
+of `view` are the other states, at `view/<view id>/state/<name>`.
 
 Its kind is `:data` for every data view, and its output gives `(; total, items)`: `total` is the
 number of the items of the input, and `items` the `id` and the `label` of each item in `range`. The
@@ -83,9 +83,10 @@ Add the data view `view` to `workspace`, to show the data of the items of `items
 `OnItems`), and the fields of `view` are its states:
 
 ```julia
-visualize!(workspace, TableView(); items="view/tree/selection", id="table")
-visualize!(workspace, SmartView(); items="view/tree/selection", id="data")      # each value as fits it best
-read(workspace, "view/table/output/map 3"; ranges=[1:30, 1:8])           # a part of the data of `map 3`
+# Show the data of the items that the user selects in another view.
+visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/selection", id="<view id>")
+# Read a part of the data of one of these items.
+read(workspace, "view/<view id>/output/<item id>"; ranges=[1:30, 1:8])
 ```
 """
 visualize!(workspace::Workspace, view::AbstractDataView; id::AbstractString, label::Union{Nothing,AbstractString}=nothing,
@@ -103,7 +104,7 @@ for one type. The data view chosen for a type keeps its own state there, such as
 a [`StructureView`](@ref).
 
 ```julia
-visualize!(workspace, SmartView(); items="view/tree/selection", id="data")
+visualize!(workspace, SmartView(); items="view/<id of the view to follow>/selection", id="<view id>")
 write!(workspace, "view/data/state/views/Matrix{Float64}", ImageView())
 ```
 """
@@ -127,10 +128,11 @@ end
 # The number of the items of `input`, and the entries of those in the range of `x`, each of which a
 # read reaches as `reached` gives it.
 function shown_entries(workspace::Workspace, input::ViewInput, x::OnItems)
+    address = followed_value(workspace, input)
+    address === nothing || return 1, Any[ValueShown("value", address, x.view)]
     ids = items(workspace, input)
     return length(ids), Any[ItemShown(id, label(workspace, id), x.view) for id in ids[within(x.range, length(ids))]]
 end
-shown_entries(::Workspace, input::FollowedValue, x::OnItems) = 1, Any[ValueShown("value", input, x.view)]
 
 """
     ItemShown(id, label, view)
@@ -145,11 +147,11 @@ struct ItemShown
     view::AbstractDataView
 end
 
-# The entry `id` of the output of a data view for the value that the input `input` follows, such as
+# The entry `id` of the output of a data view for the value at `address`, which its input follows, such as
 # the output of another view.
 struct ValueShown
     id::String
-    input::FollowedValue
+    address::String
     view::AbstractDataView
 end
 
@@ -188,14 +190,16 @@ function reached(walk::Walk, x::ItemShown)
     push!(walk.pinned, (x.id, at, repr(view)))
     return Some(shown(value, view, x.view))
 end
-# The value that the input of `x` follows, as its data view shows it. A read of it computes the value,
+# The value at the address of `x`, as its data view shows it. A read of it computes the value,
 # such as the output of the view that it follows, and waits for it.
 function reached(walk::Walk, x::ValueShown)
-    value = followed(walk.workspace, x.input)
+    value = value_or_failure(walk.workspace, x.address)
     return Some(shown(value, Base.invokelatest(routed, x.view, value), x.view))
 end
-followed(workspace::Workspace, input::FollowedValue) = try
-    workspace[input]
+
+# The value at `address`, or the error of its computation.
+value_or_failure(workspace::Workspace, address::AbstractString) = try
+    value_at(workspace, address)
 catch error
     Failure(sprint(showerror, error))
 end
@@ -382,7 +386,7 @@ output lists the fields as a read of a structure gives them, and the address of 
 into it: it gives the value of the field as the data view that `AbstractDataView` gives for it shows
 it (see `DataShown`), so a field that holds a structure opens to its own fields. The state `expanded`
 holds the open fields: each entry is the id of the item and the names that lead to the field, joined
-by `/`, such as `"map 3/points"`.
+by `/`, such as `"<item id>/points"`.
 """
 Base.@kwdef struct StructureView <: AbstractDataView
     expanded::Vector{String} = String[]

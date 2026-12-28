@@ -12,11 +12,11 @@
 //     StructureView   the fields of a structure, each of which opens to its value
 //
 // `display(name, …)` adds a display for the data view with that name. The renderer reads the output
-// of the view, `view/{view}/output`, for the list of its items, and what the view shows of each
+// of the view, `view/<view id>/output`, for the list of its items, and what the view shows of each
 // item at the address that continues into the output by the id of the item:
 //
-//     view/{view}/output          { total, items: [{ id, label }, …] }
-//     view/{view}/output/{item}   what the display draws, read in parts, with `shown` beside each part
+//     view/<view id>/output             { total, items: [{ id, label }, …] }
+//     view/<view id>/output/<item id>   what the display draws, read in parts, with `shown` beside each part
 //
 // A field of a structure continues the address by the name of the field. Each title of a SmartView
 // has a button with the name of the data view, which picks another one among those that can show

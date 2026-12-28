@@ -161,6 +161,10 @@ end
         @test sort(read(workspace, "view/linked/input/items").table.id) == ["w1", "w2"]
         W.write!(workspace, "view/linked/input/items", ["item/w2"])
         @test isempty(read(workspace, "views").table.follows[3])
+        # A list can name a selection beside an item, and gives the items of both.
+        W.write!(workspace, "view/linked/input/items", ["view/table/selection", "item/w2"])
+        @test read(workspace, "view/linked/input/items").table.id == ["w1", "w2"]
+        W.write!(workspace, "view/linked/input/items", ["item/w2"])
         W.select!(tree, ["w1"])
         @test read(workspace, "view/linked/input/items").table.id == ["w2"]
         @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", "view/nowhere/output")

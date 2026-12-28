@@ -22,8 +22,8 @@ figure from a plot made by `@plot` and shows it the same way.
   axis of another group.
 
 ```julia
-visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
-write!(workspace, "view/plot/state/plot", "X–Y")
+visualize!(workspace, MakieView(; items="view/<id of the view to follow>/selection"); id="<view id>")    # draws what is selected in another view
+write!(workspace, "view/<view id>/state/plot", "<label of a plot>")
 ```
 """
 struct MakieView <: AbstractView
@@ -58,15 +58,15 @@ A view of kind `:grafico`: a plot made by `@plot` of Grafico, drawn with the ite
   for the user to build in the plot editor.
 - The state `limits` holds the limits of each axis, as the state `limits` of a `MakieView` does.
 
-The plot below shows the columns `time` and `brightness` of the data of each item, with a color
-for each value of the metadata `star`. A plot with data of its own, such as `data(table)`, draws
+The plot below shows two columns of the data of each item, with a color
+for each value of a metadata key. A plot with data of its own, such as `data(table)`, draws
 that data in place of the items:
 
 ```julia
-plot = @plot mapping(:data.time, :data.brightness; color = binned(:star)) begin
+plot = @plot mapping(:data.<x column>, :data.<y column>; color = binned(:<metadata key>)) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, GraficoView(plot; items="view/tree/selection"); id="brightness")
+visualize!(workspace, GraficoView(plot; items="view/<id of the view to follow>/selection"); id="<view id>")
 ```
 """
 struct GraficoView <: AbstractView
@@ -115,12 +115,12 @@ A `GraficoView` draws the plot of its file, or else the plot that a script gave 
 empty plot for the plot editor. A plot made by `@plot` with data of its own draws no items.
 
 As for every view, the workspace keeps the output of a view that it holds, at the address
-`view/<id>/output`. However, it computes that output again only when the items or the states of the
+`view/<view id>/output`. However, it computes that output again only when the items or the states of the
 view change. TODO: follow the file of the plot and the code of `item_plots` as well; a plot window
 follows them already, and makes its own figure.
 
 ```julia
-output(workspace, MakieView(; items=["item/a.csv"])).figure
+output(workspace, MakieView(; items="item/<item id>")).figure
 ```
 """
 DataBrowserAPI.output(workspace::Workspace.Workspace, view::MakieView) =
@@ -271,7 +271,7 @@ The window first finds the plot from the types of the items, which the workspace
 their data (see [`fitting`](@ref)), so a selection that no plot draws computes and loads nothing.
 
 A client window reaches its figure through [`client_window`](@ref), at the address of the output of
-the view, `view/<id>/output`, and its plot editor at `view/<id>/output/editor`.
+the view, `view/<view id>/output`, and its plot editor at `view/<view id>/output/editor`.
 
 ```julia
 windows = plot_windows(workspace)
@@ -288,8 +288,8 @@ function plot_windows end
 
 The window `id` of a client, among the plot windows `windows` that [`plot_windows`](@ref) gives,
 as the target of `subscribe`, `read` and `write!` of DataBrowserCore at the address of the output
-of a [`MakieView`](@ref) or a [`GraficoView`](@ref), such as `view/plot/output`, or, for a `GraficoView`, at the address of its
-plot editor, `view/plot/output/editor`. The client chooses the id. The guide to the runtime interface describes the messages:
+of a [`MakieView`](@ref) or a [`GraficoView`](@ref), at `view/<view id>/output`, or, for a `GraficoView`, at the address of its
+plot editor, `view/<view id>/output/editor`. The client chooses the id. The guide to the runtime interface describes the messages:
 
 - `subscribe(f, window, address; width, height)` opens the window with that size, in logical
   pixels, and a figure of its own. At each new revision of the window, `f` gets what `read` gives, with

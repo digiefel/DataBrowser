@@ -15,7 +15,7 @@ DataBrowser and all its parts, for a project described with the functions of Dat
   DataBrowserCore: `workspace_status` and `wait_workspace_idle!` for its background work, `views`,
   `visualize!`, `unvisualize!` and `selection` for its views, with the types of the views, such as
   `TreeView`, and `tags`, `tag!` and `untag!` for the tags of items;
-- `data` of DataBrowserAPI, the data of an item, as in `data(workspace["data/a.csv"])`.
+- `data` of DataBrowserAPI, the data of an item, as in `data(workspace["<item id>"])`.
 
 Grafico also exports a function `data`, which starts a plot declaration. A script that loads
 DataBrowser and Grafico picks one `data` by name, and writes the other with its package:
@@ -23,7 +23,7 @@ DataBrowser and Grafico picks one `data` by name, and writes the other with its 
 ```julia
 using DataBrowser, Grafico
 using DataBrowser: data
-data(workspace["data/a.csv"])              # the data of an item
+data(workspace["<item id>"])              # the data of an item
 Grafico.data(rows) * mapping(:V)           # a plot declaration
 ```
 
