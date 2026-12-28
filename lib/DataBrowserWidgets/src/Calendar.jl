@@ -5,6 +5,7 @@ The widget for a date or a time, such as `Date(2026, 12, 20)` or `Time("14:30")`
 """
 module Calendar
 
+import DataBrowserAPI
 import DataBrowserCore
 import ..DataBrowserWidgets: widget
 using DataBrowserAPI: AbstractView
@@ -16,6 +17,8 @@ struct DateView <: AbstractView
     value::String
 end
 DataBrowserCore.as_code(view::DateView) = view.text
+## Only a `DateTime` has the `T` of ISO 8601, and a `Time` has no hyphen.
+DataBrowserAPI.output(_, view::DateView) = (occursin('T', view.value) ? DateTime : occursin('-', view.value) ? Date : Time)(view.value)
 widget(::Type{T}, parts::Union{Integer,AbstractString}...) where {T<:Union{Date,DateTime,Time}} = (value = string(T(parts...)); (text, _) -> DateView(text, value))
 
 end

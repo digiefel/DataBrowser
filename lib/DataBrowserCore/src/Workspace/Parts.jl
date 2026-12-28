@@ -16,8 +16,27 @@
 #     width = 12                                      the code view tries this while the user moves, and then saves it
 # ```
 #
-# These views are like all others: a struct with states, an `output` if it computes something in Julia, and a renderer or a mod that draws it.
+# These views are like all others: a struct with states, an `output`, and a renderer or a mod that draws it.
 # However, their states are in the code, so the workspace keeps nothing about them.
+#
+# The output of such a view is the value that the user sets with it, and any other view can follow it. If the user chooses among values,
+# the output is all of them, and the selection the chosen one:
+#
+# ```text
+#     code                  output                                 selection
+#     width = 9             9                                      none
+#     linestyle = :dash     :solid, :dash, :dot, … with samples    :dash
+# ```
+#
+# Their addresses follow that of the code view. `<piece>` and `<part>` are the positions of the piece in the code view and of the part in the
+# piece, counted from 1:
+#
+# ```text
+#     view/<id of the code view>/output/parts/<piece>/<part>/output
+#     view/<id of the code view>/output/parts/<piece>/<part>/selection
+# ```
+#
+# TODO: after an edit that adds a part above, the same address belongs to another part.
 
 """
     CodePart(first, last, view; name="", sample="", click=nothing)
@@ -140,22 +159,33 @@ function rewritten(old::AbstractString, new::Expr, mod::Module)::String
     return text
 end
 
-# The parts of the code that a code view shows, for the outputs of their views: `view/<view id>/output/parts/1/3` is the output of the
-# view of the third part of the first piece. A read gives it for other values of the states too, since the user can have moved the view on.
+# The parts of the code that a code view shows, for the outputs and selections of their views.
 struct CodeParts
     pieces::Vector{Vector{CodePart}}
 end
 CodeParts(pieces::Vector{<:NamedTuple}) = CodeParts([piece.parts for piece in pieces])
 field(x::CodeParts, piece::AbstractString) = x.pieces[parse(Int, piece)]
 field(x::Vector{CodePart}, number::AbstractString) = x[parse(Int, number)]
-# The workspace is in here only during a read. In the output of the code view, it would make the code revision follow all of its code.
+# A view in the code. The workspace is in here only during a read. In the output of the code view, it would make the code revision follow all of its code.
+struct PartView
+    workspace::Workspace
+    view::AbstractView
+end
+with_workspace(workspace::Workspace, x::CodePart) = PartView(workspace, x.view)
+reached(walk::Walk, x::CodePart) = Some(with_workspace(walk.workspace, x))
+field(x::PartView, name::AbstractString) = name == "output" ? PartOutput(x.workspace, x.view) :
+    name == "selection" ? Base.invokelatest(selection, x.workspace, x.view) : error("A view in the code has an output and a selection, and no '$name'")
+
+# The output of a view in the code. A client can read it for other values of the states too, since the user can have moved the view on.
 struct PartOutput
     workspace::Workspace
     view::AbstractView
 end
-reached(walk::Walk, x::CodePart) = Some(PartOutput(walk.workspace, x.view))
+output_of(x::PartOutput; asked...) = Base.invokelatest(output, x.workspace, with_values(x.view, symbol_keys(asked)))
+with_workspace(::Workspace, x::PartOutput) = output_of(x)
+field(x::PartOutput, name::AbstractString) = field(output_of(x), name)
 kindof(::PartOutput) = :output
-part(x::PartOutput; asked...) = (; kind=:output, output=Base.invokelatest(DataBrowserAPI.output, x.workspace, with_values(x.view, symbol_keys(asked))))
+part(x::PartOutput; asked...) = (; kind=:output, output=output_of(x; asked...))
 
 # A new method of these makes no item compute again.
 __init__() = CodeRevisions.leave_out!(code_parts, as_code)

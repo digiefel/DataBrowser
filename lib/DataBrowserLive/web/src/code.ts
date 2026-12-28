@@ -277,7 +277,7 @@ export default renderer('code', (el, rt, view) => {
       end?.()
       const followers: { names: string[]; f: () => unknown }[] = []
       const inner: View = {
-        ...view, id: `${view.id}${path}`, kind: part.kind, output: at(view.output, 'parts', String(number + 1), String(i + 1)), inputs: {}, outputs: {}, addresses: {}, follows: {}, selects: {}, state,
+        ...view, id: `${view.id}${path}`, kind: part.kind, output: at(view.output, 'parts', String(number + 1), String(i + 1), 'output'), inputs: {}, outputs: {}, addresses: {}, follows: {}, selects: {}, state,
         write(values, { trial = false } = {}) {
           if (ended) return
           Object.assign(state, values)

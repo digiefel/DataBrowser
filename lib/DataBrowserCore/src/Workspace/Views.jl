@@ -783,8 +783,10 @@ end
 # The value at `address`, which an input follows.
 function value_at(workspace::Workspace, address::AbstractString)
     base, rest = split_address(address)
-    return foldl(field, rest; init=followed_base(workspace, base))
+    return foldl((value, name) -> with_workspace(workspace, field(value, name)), rest; init=followed_base(workspace, base))
 end
+# `value`, which an address reached, together with the workspace if it needs one to give its parts (see [`Parts.jl`](Parts.md)).
+with_workspace(::Workspace, value) = value
 # The value at `base`, which an input follows: the item, the text of a file, or a value of a view, such as its output.
 followed_base(workspace::Workspace, base::AbstractString) =
     is_item_address(base) ? workspace[item_id(base)] :

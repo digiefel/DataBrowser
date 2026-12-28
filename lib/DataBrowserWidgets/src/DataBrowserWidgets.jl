@@ -8,10 +8,10 @@ The package stands on top of the code view and uses only what any mod can use: `
 the view into code again, and `web/widgets.js` draws the views as a mod does. Each group of widgets is a module that the user can switch off, as
 `modules(workspace)` shows.
 
-A project adds a widget for a type of its own with two methods, and a mod that draws it:
+A project adds a widget for a type of its own with three methods, and a mod that draws it:
 
 ```julia
-using DataBrowser: AbstractView, DataBrowserCore, DataBrowserWidgets
+using DataBrowser: AbstractView, DataBrowserAPI, DataBrowserCore, DataBrowserWidgets
 
 struct Pulse
     width::Float64
@@ -24,6 +24,7 @@ struct PulseView <: AbstractView
 end
 DataBrowserWidgets.widget(::Type{Pulse}, width::Real, height::Real) = PulseView(width, height)
 DataBrowserCore.as_code(view::PulseView) = :(Pulse(\$(view.width), \$(view.height)))
+DataBrowserAPI.output(_, view::PulseView) = Pulse(view.width, view.height)
 ```
 """
 module DataBrowserWidgets
