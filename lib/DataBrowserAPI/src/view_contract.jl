@@ -137,7 +137,8 @@ DataBrowserAPI.receive(workspace, view::<type of the view>, window, message::Mov
 
 The messages of a client wait for each other, so a method that takes long starts a task with `Threads.@spawn` and returns.
 
-DataBrowser has methods for three messages: [`Run`](@ref), [`Start`](@ref) and [`Stop`](@ref).
+Three messages say when a view computes its output: [`Run`](@ref), [`Start`](@ref) and [`Stop`](@ref). Only a view whose type has methods for them takes them, such as a plot, and a client shows
+the buttons for them only at such a view.
 """
 function receive end
 
@@ -151,7 +152,7 @@ struct Run end
 """
     Start()
 
-The message that starts the continuous run of a view: from then on, its output is computed again at each change of its code, its items or its states. Every view starts so.
+The message that starts the continuous run of a view: from then on, its output is computed again at each change of its code, its items or its states. Every view is in the continuous run at first.
 """
 struct Start end
 

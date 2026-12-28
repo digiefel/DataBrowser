@@ -24,7 +24,7 @@ import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: send, subscribe, write!
 using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserCore.Workspace: CODE_CHANGED, ViewWindow, Workspace, change_shown!, current_view, draws!, items, label, raise_output!, recorded, revision, run_code, saves, shows!, start_run!, view_to_run
-using DataBrowserPlots: Draw, Drawn, GraficoView, Input, ItemPlot, MakieView, Resize, ShowEditor, Status, faithful_code, fitting, item_error, unused_plot_file
+using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, ItemPlot, MakieView, Resize, ShowEditor, Status, faithful_code, fitting, item_error, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
 
@@ -98,9 +98,7 @@ PlotWindow(window::ViewWindow, size::Tuple{Int,Int}) = PlotWindow(window, window
     nothing, ReentrantLock(), nothing, nothing, "", nothing, Dict{String,Vector{Float64}}(), IdDict{Makie.Axis,Makie.Rect2d}(), false)
 isclosed(window::PlotWindow) = @atomic window.window.closed
 
-const PlotView = Union{MakieView,GraficoView}
-
-function DataBrowserAPI.receive(::Workspace, ::PlotView, window::ViewWindow, (; editor, width, height)::Resize)
+function DataBrowserAPI.receive(::Workspace, ::AbstractPlotView, window::ViewWindow, (; editor, width, height)::Resize)
     size = (max(1, width), max(1, height))
     shown = window.host
     shown === nothing && return editor ? nothing : (window.host = open!(PlotWindow(window, size)))
@@ -123,7 +121,7 @@ function DataBrowserAPI.receive(::Workspace, ::GraficoView, window::ViewWindow, 
     tell_status!(plot)
 end
 
-function DataBrowserAPI.receive(::Workspace, ::PlotView, window::ViewWindow, (; figure, bytes)::Input)
+function DataBrowserAPI.receive(::Workspace, ::AbstractPlotView, window::ViewWindow, (; figure, bytes)::Input)
     drawing = numbered(window.host, figure)
     drawing === nothing && return
     ## The client shows a figure from its first messages, while the task of the window still
@@ -135,7 +133,7 @@ function DataBrowserAPI.receive(::Workspace, ::PlotView, window::ViewWindow, (; 
     screen === nothing || WgpuMakie.receive!(screen, bytes)
 end
 
-function DataBrowserAPI.receive(::Workspace, ::PlotView, window::ViewWindow, (; figure, count)::Drawn)
+function DataBrowserAPI.receive(::Workspace, ::AbstractPlotView, window::ViewWindow, (; figure, count)::Drawn)
     drawing = numbered(window.host, figure)
     drawing === nothing && return
     screen = @lock window.host.lock (drawing.drawn = count; drawing.screen)
