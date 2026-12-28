@@ -1,7 +1,7 @@
 # The widgets for the code of plots: Makie's colors, and the symbols that have a meaning in Makie, such as `:dash` and `:viridis`.
 module DataBrowserWidgetsMakieExt
 
-using DataBrowserCore: Workspace
+import DataBrowserCore
 
 """
     Colors
