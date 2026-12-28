@@ -315,10 +315,12 @@ write!(workspace, "modules", Dict("pulse.jl" => false))    # Pulse(2, 0.8) has t
 write!(workspace, "modules", Dict("pulse.jl" => true))     # and the drawing again
 ```
 
+A file that you add to `mods` while the workspace is open is off at first. Switch it on in the same way, or open the workspace again.
+
 `databrowser.toml` keeps what is off:
 
 ```toml
-[Filters.modules]
+[<name of the project>.modules]
 "pulse.jl" = false
 ```
 

@@ -411,7 +411,7 @@ end
             @test_throws "has changed" W.change_part!(workspace, "file/points.jl", (; place..., state=Dict("x" => 9), trial))
         end
         @test read(path, String) == swapped
-        @test length(DataBrowserCore.Workspace.code_parts("whole Point(1, 2)", @__MODULE__)) == 1
+        @test length(DataBrowserCore.Workspace.all_code_parts("whole Point(1, 2)", @__MODULE__)) == 1
     finally
         W.close_workspace!(workspace)
     end
@@ -424,6 +424,7 @@ end
         module Loud
         import DataBrowserAPI
         struct LoudView <: DataBrowserAPI.AbstractView end
+        DataBrowserAPI.kind(::Type{LoudView}) = :loud
         DataBrowserAPI.label(::LoudView) = "LOUD"
         end
         """)
@@ -435,13 +436,16 @@ end
     label() = try Base.invokelatest(() -> DataBrowserAPI.label(Main.Loud.LoudView())) catch; "" end
     workspace = W.open_workspace(LoudProject())
     try
+        # An open view stays in the list of views while its module is off.
+        Base.invokelatest(() -> W.visualize!(workspace, Main.Loud.LoudView(); id="loud"))
+        kinds() = read(workspace, "views").table.kind
         # The file loads with the workspace, and `false` takes its methods away.
         @test W.modules(workspace)["loud.jl"] && label() == "LOUD"
         for _ in 1:2
             W.write!(workspace, "modules", Dict("loud.jl" => false))
-            @test !W.modules(workspace)["loud.jl"] && label() == ""
+            @test !W.modules(workspace)["loud.jl"] && label() == "" && "LoudView" in kinds()
             W.write!(workspace, "modules", Dict("loud.jl" => true))
-            @test W.modules(workspace)["loud.jl"] && label() == "LOUD"
+            @test W.modules(workspace)["loud.jl"] && label() == "LOUD" && "loud" in kinds()
         end
         # An edit of the file counts, whether the module is on or off, and no older version of a method returns.
         for (on, word) in ((true, "LOUDER"), (false, "LOUDEST"))

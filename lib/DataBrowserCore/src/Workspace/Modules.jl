@@ -11,7 +11,7 @@
 # `databrowser.toml` keeps which ones are off:
 #
 # ```toml
-# [Filters.modules]
+# [<name of the project>.modules]
 # Colors = false
 # ```
 #
@@ -48,7 +48,11 @@ const MODULES = Base.Lockable(Dict{String,Switchable}())
 
 Give the module `mod` of a package a switch with the name `name`. A package calls this in its `__init__`. The module is on until a workspace has it off.
 """
-add_module!(name::AbstractString, mod::Module)::Nothing = (@lock MODULES get!(() -> Switchable(mod, nothing, [], true), MODULES[], name); nothing)
+function add_module!(name::AbstractString, mod::Module)::Nothing
+    found = @lock MODULES get!(() -> Switchable(mod, nothing, [], true), MODULES[], name)
+    found.mod === mod || error("The package of $(found.mod) has a module with the name '$name' already")
+    return nothing
+end
 
 """
     modules(workspace) -> Dict{String,Bool}
@@ -72,11 +76,11 @@ function modules(folder::String)::Dict{String,Bool}
     end
 end
 
-# Switch the modules of a project in `folder` as its `databrowser.toml` has them in `saved`, and load the files in `mods`. A module without an entry is on.
-function open_modules!(folder::String, saved)::Nothing
+# Switch off the modules of a project in `folder` whose names are in `off`, and the others on, which loads the files in `mods`.
+function open_modules!(folder::String, off::Set{String})::Nothing
     for name in sort!(collect(keys(modules(folder))))
         try
-            switch!(folder, name, get(saved, name, true))
+            switch!(folder, name, !(name in off))
         catch error
             @error "The module $name of $folder failed to load" exception = (error, catch_backtrace())
         end
@@ -89,18 +93,22 @@ close_modules!(folder::String)::Nothing = foreach(name -> endswith(name, ".jl") 
 
 # Switch modules on or off, as the user or a client asks, and keep it for the next session.
 function write_modules!(workspace::Workspace, wanted)::Nothing
-    known = modules(workspace)
-    for (name, on) in pairs(wanted)
-        haskey(known, String(name)) || error("The workspace has no module '$name'")
-        switch!(workspace.folder, String(name), on)
-        @lock workspace.views.lock begin
-            on ? delete!(workspace.views.modules, String(name)) : (workspace.views.modules[String(name)] = false)
-            workspace.views.unsaved = true
+    known, views = modules(workspace), workspace.views
+    foreach(name -> haskey(known, String(name)) || error("The workspace has no module '$name'"), keys(wanted))
+    try
+        for (name, on) in pairs(wanted)
+            switch!(workspace.folder, String(name), on)
+            @lock views.lock begin
+                on ? delete!(views.modules_off, String(name)) : push!(views.modules_off, String(name))
+                views.unsaved = true
+            end
         end
+    finally
+        ## A file that fails to load ends the loop, and the modules before it are switched already. A module can hold the kind and the label of a view.
+        @lock views.lock foreach(address -> raise!(views, address), ("modules", "views"))
+        notify(views.event)
+        notify(views.changed)
     end
-    @lock workspace.views.lock raise!(workspace.views, "modules")
-    notify(workspace.views.event)
-    notify(workspace.views.changed)
     return nothing
 end
 
@@ -141,7 +149,7 @@ function keep_off!()::Nothing
     end
     return nothing
 end
-# The world age of Julia at the last call of `keep_off!`: a new method raises it.
+# The world age of Julia at the last call of `keep_off!`: a new method raises it. The lock of `MODULES` guards it.
 const OFF_CHECKED = Ref{UInt}(0)
 
 # Delete the methods that `mod` added to functions of other modules, and return the newest one of each signature. After an
@@ -192,16 +200,17 @@ read_address(workspace::Workspace, ::Val{:modules}; columns=nothing, asked...) =
 # The views of a package have renderers in JavaScript, as a mod in the folder `mods` has. The package gives its file here, and each client loads it as such a mod.
 
 # The path of the file of each package, by the name of the package.
-const PACKAGE_MODS = Base.Lockable(Dict{String,String}())
-"""
-    add_mod!(name, path)
+const PACKAGE_RENDERERS = Base.Lockable(Dict{String,String}())
 
-Let every client load the JavaScript file at `path` as a mod, one that draws the views of the package `name`. A package calls this in its `__init__`. The
+"""
+    add_renderers!(name, path)
+
+Let every client load the JavaScript file at `path`, which draws the views of the package `name`, as it loads a mod of the project. A package calls this in its `__init__`. The
 default export of the file is a mod, or a list of mods.
 """
-add_mod!(name::AbstractString, path::AbstractString)::Nothing = (@lock PACKAGE_MODS PACKAGE_MODS[][name] = path; nothing)
+add_renderers!(name::AbstractString, path::AbstractString)::Nothing = (@lock PACKAGE_RENDERERS PACKAGE_RENDERERS[][name] = path; nothing)
 
 function read_address(::Workspace, ::Val{:mods}; range=nothing, columns=nothing, _...)
-    mods = @lock PACKAGE_MODS sort!(collect(PACKAGE_MODS[]))
+    mods = @lock PACKAGE_RENDERERS sort!(collect(PACKAGE_RENDERERS[]))
     return part((; name=String[name for (name, _) in mods], source=String[Base.read(path, String) for (_, path) in mods]); rows=range, columns)
 end

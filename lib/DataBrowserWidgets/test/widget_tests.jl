@@ -7,7 +7,7 @@ using DataBrowserWidgets.Switches: SwitchView
 using DataBrowserWidgets.Calendar: DateView
 export DataBrowserAPI, DataBrowserCore, DataBrowserWidgets, W, ChoiceView, NumberView, SwitchView, DateView, widget, choices, parts, views
 # The text of each part of `text` with a widget, its name and its view.
-parts(text, mod) = [(join(collect(text)[part.first:part.last]), part.name, part.view) for part in W.code_parts(text, mod)]
+parts(text, mod) = [(join(collect(text)[part.first:part.last]), part.name, part.view) for part in W.all_code_parts(text, mod)]
 views(text, mod) = last.(parts(text, mod))
 end
 
@@ -26,7 +26,7 @@ end
     @test isempty(found("")) && found("f(3") == [number("3")]
     # The code of a view that nobody changed is the code that it came from, and a click on `true` writes `false`.
     @test all(((text, _, view),) -> DataBrowserCore.as_code(view) == text, found("a = 1.50e-9; b = true; c = Date(2026, 12, 20)"))
-    @test only(W.code_parts("on = true", @__MODULE__)).click == "false"
+    @test only(W.all_code_parts("on = true", @__MODULE__)).click == "false"
 end
 
 @testitem "a project adds widgets for its types" setup=[WidgetTests] begin
@@ -66,7 +66,7 @@ end
     @test isempty(found("[fire()]; Pulse(fire(), fire())"))
     # A symbol of a list has the widget that chooses another one.
     @test found("shape = :sine; other = :cosine") == [(":sine", "shape", ChoiceView(":sine", "waveform"))]
-    @test only(W.code_parts("shape = :sine", @__MODULE__)).sample == "∿"
+    @test only(W.all_code_parts("shape = :sine", @__MODULE__)).sample == "∿"
     # The error of a method shows at the constant.
     DataBrowserWidgets.widget(::Type{Pulse}, width::Integer, height::Integer) = error("too high")
     @test [view.message for view in views("Pulse(2, 8), Date(2026, 2, 31)", @__MODULE__)] == ["too high", "ArgumentError: Day: 31 out of range (1:28)"]
