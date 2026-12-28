@@ -252,10 +252,11 @@ draws_without_items(::AbstractString) = false
 
 The plot that the code of `file` makes, as the state `file` of a [`GraficoView`](@ref) names it: a
 path from the folder of `databrowser.toml`, such as `plots/grafico1.jl`. The code runs as
-`Grafico.evaluate_code` runs it, so it can call the functions of the project.
+`Grafico.evaluate_code` runs it, so it can call the functions of the project. While the user tries a value in
+the code, the plot has that value and the file does not.
 """
 function read_plot_file(workspace, file::AbstractString)::Graphic
-    code = read(workspace, "file/$file").text
+    code = Workspace.tried_text(workspace, "file/$file")
     kept = @lock PLOT_FILES_LOCK get(get(PLOT_FILES, workspace, Dict()), file, nothing)
     kept !== nothing && first(kept) == code && return last(kept)
     plot = plot_of_code(code, file)

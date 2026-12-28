@@ -502,6 +502,9 @@ mutable struct Views
     const thrown::Dict{String,Pair{String,Any}}
     ## Under `lock`: for each view whose code was read, the addresses of the files that are that code; see `view_code`.
     const code_files::Dict{String,Vector{String}}
+    ## Under `lock`: for the address of each file with a value that the user tries, the text of the file, the text with
+    ## that value, and the time of the last try; see `tried_text`.
+    const trials::Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}
     ## Under `lock`: the names of the modules that the user switched off (see `Modules.jl`).
     const modules_off::Set{String}
     ## Under `lock`: what the views in the mode `single` keep of their runs; see `Runs.jl`.

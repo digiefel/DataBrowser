@@ -23,7 +23,7 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: send, subscribe, write!
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserCore.Workspace: CODE_CHANGED, ViewWindow, Workspace, change_shown!, current_view, items, label, raise_output!, revision, run_code, saves, shows!, start_run!, view_to_run
+using DataBrowserCore.Workspace: CODE_CHANGED, ViewWindow, Workspace, change_shown!, current_view, items, label, raise_output!, revision, run_code, saves, shows!, start_run!, tried_text, view_to_run
 using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, ItemPlot, MakieView, Resize, ShowEditor, Status, faithful_code, fitting, item_error, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
@@ -260,7 +260,7 @@ function stamp(workspace, window::PlotWindow)::Tuple{Int,UInt,String}
     file, viewed = window.followed, something(view_to_run(workspace, window.view), current_view(workspace, window.view))
     plot, labels = window.plot, String[]
     viewed isa MakieView && ((; plot, labels) = fitting(workspace, items(workspace, viewed.items), viewed.plot))
-    return (revision(workspace, "view/$(window.view)/output"), isempty(file) ? UInt(0) : hash(read(workspace, "file/$file").text),
+    return (revision(workspace, "view/$(window.view)/output"), isempty(file) ? UInt(0) : hash(tried_text(workspace, "file/$file")),
         join([drawing_code(plot); labels], '\n'))
 end
 
@@ -302,7 +302,7 @@ end
 function draw!(window::PlotWindow)
     (; workspace, view) = window
     @lock(window.owning, stamp(workspace, window) == window.read_at) && return take_limits!(workspace, window)
-    at = stamp(workspace, window)
+    at, followed = stamp(workspace, window), window.followed
     single = read(workspace, "view/$view/run").mode == "single"
     if single && window.read_at !== nothing && first(at) == first(window.read_at)
         raise_output!(workspace, view; needs_run=true)
@@ -343,7 +343,9 @@ function draw!(window::PlotWindow)
     found = something(found)
     window.plot = found.plot
     follow!(workspace, window, isempty(found.files) ? "" : only(found.files))
-    window.read_at = (at[1], stamp(workspace, window)[2:3]...)
+    (_, text, plot_code) = stamp(workspace, window)
+    ## A change of the file since `at` can be missing from the figure, so the window then draws again.
+    window.read_at = (at[1], window.followed == followed ? at[2] : text, plot_code)
     ## The data of the items of the plot stays in the cache while the window shows them.
     shows!(workspace, place(window), [found.drawn; found.waiting])
     offer!(workspace, window, viewed, found.labels)
