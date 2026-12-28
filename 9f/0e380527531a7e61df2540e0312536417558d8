@@ -1,0 +1,33 @@
+# Julia 1.13.5; 4 threads; graniterapids; Linux/x86_64
+# engine: 2026-12-28T19:13:12.574; commit 9f0e380
+concurrent_materialize_ms            9.1678
+write_mib_s                        122.9710
+reopen_ms                           26.0882
+read_mib_s                         591.8060
+cached_materialize_ms                3.9204
+process0_exponent_memory             1.0404   limit 1.3
+process0_us_per_item_memory         31.6366   limit 80.0
+process0_bytes_per_item_memory   18124.5362   limit 30000.0
+close_s_memory                       0.5741   limit 5.0
+reopen_exponent_memory               0.0765
+reopen_us_per_item_memory            0.7822
+reopen_bytes_per_item_memory       994.9776
+process0_exponent_duckdb             1.0363   limit 1.3
+process0_us_per_item_duckdb         50.1683   limit 80.0
+process0_bytes_per_item_duckdb   23758.8084   limit 30000.0
+close_s_duckdb                       0.4757   limit 5.0
+reopen_exponent_duckdb               0.0615
+reopen_us_per_item_duckdb            0.8011
+reopen_bytes_per_item_duckdb       994.7436
+reopen_scan_s                       99.8946
+reopen_open_s                        0.0318   limit 1.0
+reopen_usable_s                      1.1512   limit 3.0
+reopen_idle_s                        1.1513
+process100ms_ratio_4t                1.0337   limit 1.2
+process100us_us_per_item_4t         49.8529   limit 80.0
+process100ms_ratio_1t                1.0380   limit 1.2
+process0_memory_bytes_per_item    9371.1360
+open_compile_s                       5.0307
+reopen_compile_s                     3.5596
+benchmark_s                        255.9878
+peak_memory_mib                   9013.4727
