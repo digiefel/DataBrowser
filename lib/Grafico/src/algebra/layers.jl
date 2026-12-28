@@ -252,7 +252,7 @@ function hardcoded_or_mapped_channel(processedlayer, key::Union{Int, Symbol}, ma
     hardcoded !== nothing && return hardcoded
     if !haskey(mapped_channels, key)
         sym = Makie.plotsym(processedlayer.plottype)
-        throw(ArgumentError("ProcessedLayer with plot type `$sym` contains mapped attribute `$key` which is not part of the channel mapping for `$sym`. Run `show_channels($sym)` to check which channel mappings it supports.\n\nNote: If a plot attribute is not part of the channel mapping for a given plot type, Grafico does not know how to handle this attribute in its scale system, therefore that attribute cannot be used in `mapping`, only in `visual`. The exception is if you bypass the scale system using the `=> verbatim` helper. `verbatim` allows you to use array-valued attributes in `mapping` which are also sliced according to each layer's grouping structure (unlike `visual` which passes attributes to each group unmodified)."))
+        throw(ArgumentError("`$sym` has no role `$key`"))
     end
     return mapped_channels[key]
 end
@@ -514,7 +514,7 @@ function to_entry(P::Type{<:Makie.Hist}, p::ProcessedLayer, categoricalscales::A
         push!(get!(() -> Int[], rows_of, group), row)
     end
     all(rows -> allequal(view(color, rows)), values(rows_of)) ||
-        error("The bars of a histogram with `dodge` or `stack` have one color for each group: map `color` to the same column.")
+        error("A bar of the histogram has several colors")
     bins = get(entry.named, :bins, Makie.default_theme(nothing, P)[:bins][])
     bars = length(Makie.pick_hist_edges(only(entry.positional), bins)) - 1
     entry.named[:color] = [color[first(rows)] for rows in values(rows_of) for _ in 1:bars]
@@ -699,7 +699,7 @@ function reroute_generic_dodge(p::ProcessedLayer)
         channel === native_dodge_channel || continue
 
         if has_native_dodge
-            error("Layer with plot type `$(Makie.plotsym(p.plottype))` received both `$key` and `dodge` mappings, which both target the $channel channel. Use only one.")
+            error("`$(Makie.plotsym(p.plottype))` got both `$key` and `dodge`")
         end
 
         store!(primary, :dodge, primary[key])
@@ -728,7 +728,7 @@ function compute_dodge(data, key::Symbol, dodgevalues, scale_mapping, categorica
     width = if scale.settings[:width] !== nothing
         scale.settings[:width]::Float64
     else
-        error("Tried to compute dodging offsets but the `width` attribute of the dodging scale was `nothing`. This happens if only plots participate in the dodge that do not have an inherent width. For example, a scatter plot has no width but a barplot does. You can pass a width manually like `Scales($(scale_setting_name(scale_id, dodge_channel)) = (; width = 0.6))`.")
+        error("The width of `dodge` is unknown")
     end
     # scale to 0-1, center around 0, shrink to width (like centers of bins that added together result in width)
     offsets = ((indices .- 1) ./ (n - 1) .- 0.5) .* width * (n - 1) / n
@@ -748,7 +748,7 @@ function set_dodge_width_default!(categoricalscales, processedlayers)
                 if width === nothing
                     width = _width
                 elseif _width !== nothing
-                    width == _width || error("Determined at least two different auto-widths for the `$(scale_setting_name(scale_id, dodgetype))` scale, $width and $_width. Grafico tried to determine dodge with because you specified that a width-less plot type such as Scatter or Errorbars should be dodged. Some plot types like Barplot may have an inherent width for dodging which can often be auto-determined, so Grafico looked for such widths in all other plot types in this plot. Because multiple such widths were detected, Grafico gives up and you have to specify the dodge width for your width-less plots manually, like `Scales($(scale_setting_name(scale_id, dodgetype)) = (; width = 0.5))`")
+                    width == _width || error("The layers of `dodge` have different widths: $width and $_width")
                 end
             end
             if width !== nothing

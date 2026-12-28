@@ -3,7 +3,7 @@
 // the terminals. `route` sends each address to the one that owns it:
 //
 //     renderers ── rt.subscribe, rt.read, ──▶ route ──┬──▶ WebSocket ──▶ Julia host
-//                  rt.write, rt.request               └──▶ WebSocket ──▶ desktop app (terminal/…)
+//                  rt.write, rt.request, rt.open      └──▶ WebSocket ──▶ desktop app (terminal/…)
 //
 // `docs/runtime-interface.md` describes the messages. A reply is the MessagePack map that the
 // host or the desktop app sent.
@@ -32,9 +32,6 @@ export type Part = {
   /** For a structure: a range of its fields. */
   fields?: Span
   mime?: string
-  /** For a plot window: the number of messages that its viewer has got, and the opening of the window that they came from. */
-  from?: number
-  opened?: number
   /** The kind to cast the value to before the part is taken, such as `table` or `array`. */
   as?: string
 }
@@ -79,26 +76,6 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
   | { kind: 'bytes'; bytes: Uint8Array; range: [number, number]; total: number; start?: number; rows?: number; columns?: number; resized?: boolean }
   /** The state of a terminal emulator that libghostty-vt saved, which ends at the position `position` of the output. */
   | { kind: 'snapshot'; bytes: Uint8Array; position: number }
-  /**
-   * The status of a plot window, and messages for its viewer. `start` is the number of messages
-   * that came before the current figure, and `opened` changes when the host opens the window again,
-   * as after a restart of the host. `failed` holds the label and the error of the items that
-   * failed, 100 at most, and `failures` counts them all. `editing` tells whether the window shows its
-   * plot editor.
-   */
-  | {
-      kind: 'messages'
-      messages: Uint8Array[]
-      range: [number, number]
-      total: number
-      start: number
-      opened: number
-      state: 'loading' | 'no plot' | 'failed' | 'drawn'
-      message: string
-      failed: [string, string][]
-      failures: number
-      editing: boolean
-    }
   | { kind: 'scalar'; value: unknown }
   | { kind: 'failure'; message: string }
   | { kind: 'structure'; fields: Field[]; total: number }
@@ -154,15 +131,14 @@ export function whole(reply: Reply): any {
   return undefined
 }
 
-/**
- * A window of this client that follows an address with a value of its own in the host, such as a
- * plot window, which has a figure of its own: `id` is chosen by the client, and `part` holds what
- * the host needs to open the window, such as its size. A read or a write with the same id reaches
- * that window, and the end of the subscription closes it.
- */
+/** A message between the host part of a view and a window that shows it: the name of its type in Julia, and its fields. */
+export type Message = { type: string; fields: any }
+
+/** A window of this client in the host. */
 export interface Window {
-  id: string
-  part: Record<string, unknown>
+  /** Send the host part of the view a message. The promise gives the error of the host, or `undefined` once the host has handled it. */
+  send(type: string, fields?: Record<string, unknown>): Promise<string | undefined>
+  close(): void
 }
 
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
@@ -171,18 +147,23 @@ const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms
 export interface Runtime {
   /**
    * Call `f` when `address` has a new revision. `f` gets the newest revision only, and is not
-   * called again until its previous call returned. A plot window also gives `f` a reply with its new messages. The
+   * called again until its previous call returned. The
    * function returned stops the calls. If the host refuses the address, `refused` gets its message.
    */
-  subscribe(address: string, f: (revision: number, reply?: Reply) => unknown, window?: Window, refused?: (message: string) => void): () => void
+  subscribe(address: string, f: (revision: number) => unknown, refused?: (message: string) => void): () => void
   /** Ask for a part of the value at `address`. */
-  read(address: string, part?: Part, window?: string): Promise<Reply>
+  read(address: string, part?: Part): Promise<Reply>
   /**
    * Make a new revision of `address` with `value`. The promise gives the message of the host when it
    * refuses the value, such as a setting that is no size, and `undefined` once it has it. A view
    * that ignores the promise does not wait for the host.
    */
-  write(address: string, value: unknown, window?: string): Promise<string | undefined>
+  write(address: string, value: unknown): Promise<string | undefined>
+  /**
+   * Open a window on the view `view`. `receive` gets each message of the host part of the view, in order, and the next one once its call has ended. `begin` sends the first messages of the
+   * window, and runs again after a lost connection, because the host closes the windows of a client that left.
+   */
+  open(view: string, receive: (message: Message) => unknown, begin: (window: Window) => void): Window
   /** Ask the host that owns `address` to do what `name` names, such as `terminal.start`, and give its result. */
   request(address: string, name: string, args?: Record<string, unknown>): Promise<any>
 }
@@ -220,7 +201,7 @@ export function connect(url: string, answers?: (now: boolean) => void): Runtime 
   let count = 0
   // Each subscription, read and request without a reply, by its number: its message, and the
   // function that takes each answer.
-  const open = new Map<number, { message: Uint8Array<ArrayBuffer>; answer: (reply: any) => void }>()
+  const open = new Map<number, { message: Uint8Array<ArrayBuffer>; answer: (reply: any) => void; begin?: () => void }>()
   // Each write without an answer, by its number. A write made while the host is away is lost, so
   // it is not sent again.
   const writes = new Map<number, (refused: string | undefined) => void>()
@@ -230,10 +211,10 @@ export function connect(url: string, answers?: (now: boolean) => void): Runtime 
   const send = (message: Uint8Array<ArrayBuffer>) => {
     if (socket.readyState === WebSocket.OPEN) socket.send(message)
   }
-  const start = (message: Record<string, unknown>, answer: (reply: any) => void) => {
+  const start = (message: Record<string, unknown>, answer: (reply: any) => void, begin?: () => void) => {
     const id = ++count
     const bytes = pack({ ...message, id }, { ignoreUndefined: true })
-    open.set(id, { message: bytes, answer })
+    open.set(id, { message: bytes, answer, begin })
     send(bytes)
     return id
   }
@@ -262,7 +243,10 @@ export function connect(url: string, answers?: (now: boolean) => void): Runtime 
     parts.clear()
     for (const settle of writes.values()) settle('The connection to the host closed before it answered')
     writes.clear()
-    for (const { message } of open.values()) socket.send(message)
+    for (const { message, begin } of open.values()) {
+      socket.send(message)
+      begin?.()
+    }
   }
   const join = () => {
     const next = (socket = new WebSocket(url))
@@ -296,6 +280,18 @@ export function connect(url: string, answers?: (now: boolean) => void): Runtime 
   }
   join()
 
+  // TODO: a write made while the host or the desktop app is away is lost.
+  // TODO: keep the capabilities of the `hello` reply, so that a view can disable what the host lacks.
+  const write = (address: string, value: unknown, window?: number) =>
+    new Promise<string | undefined>(settle => {
+      const id = ++count
+      writes.set(id, settle)
+      send(pack({ op: 'write', address, value, id, window }, { ignoreUndefined: true }))
+    })
+  const stop = (id: number) => {
+    if (open.delete(id)) send(pack({ op: 'unsubscribe', id }))
+  }
+
   // Whether a check of the connection runs.
   let checking = false
   const check = async () => {
@@ -328,11 +324,11 @@ export function connect(url: string, answers?: (now: boolean) => void): Runtime 
   }
 
   return {
-    subscribe(address, f, window, refused) {
+    subscribe(address, f, refused) {
       // The answer that waits for a call of `f`; answers that arrive during a call replace each other.
       let waiting: any
       let running = false
-      const id = start({ op: 'subscribe', address, window: window?.id, part: window?.part }, async answer => {
+      const id = start({ op: 'subscribe', address }, async answer => {
         if (answer.op === 'error') {
           console.error(answer.message)
           return refused?.(answer.message)
@@ -345,26 +341,29 @@ export function connect(url: string, answers?: (now: boolean) => void): Runtime 
           const newest = waiting
           waiting = undefined
           try {
-            await f(newest.revision, newest.kind && decode(newest))
+            await f(newest.revision)
           } catch (error) {
             console.error(error)
           }
         }
         running = false
       })
-      return () => {
-        if (open.delete(id)) send(pack({ op: 'unsubscribe', id }))
-      }
+      return () => stop(id)
     },
-    read: async (address, part = {}, window) => decode(await ask({ op: 'read', address, part, window })),
-    // TODO: a write made while the host or the desktop app is away is lost.
-    // TODO: keep the capabilities of the `hello` reply, so that a view can disable what the host lacks.
-    write: (address, value, window) =>
-      new Promise(settle => {
-        const id = ++count
-        writes.set(id, settle)
-        send(pack({ op: 'write', address, value, id, window }, { ignoreUndefined: true }))
-      }),
+    open(view, receive, begin) {
+      const address = `view/${view}/messages`
+      const window: Window = { send: (type, fields = {}) => write(address, { type, fields }, id), close: () => stop(id) }
+      let last: Promise<unknown> = Promise.resolve()
+      const id = start({ op: 'subscribe', address }, answer => {
+        if (answer.op === 'error') return console.error(answer.message)
+        // A message that arrives after the end of the window is for nobody.
+        last = last.then(() => open.has(id) && receive(decode(answer) as unknown as Message)).catch(console.error)
+      }, () => begin(window))
+      if (socket.readyState === WebSocket.OPEN) begin(window)
+      return window
+    },
+    read: async (address, part = {}) => decode(await ask({ op: 'read', address, part })),
+    write: (address, value) => write(address, value),
     request: async (address, name, args = {}) => (await ask({ op: 'request', address, name, arguments: args })).result,
   }
 }
@@ -377,9 +376,10 @@ export function connect(url: string, answers?: (now: boolean) => void): Runtime 
 export function route(host: Runtime, terminals: Runtime): Runtime {
   const of = (address: string) => (address.startsWith('terminal/') ? terminals : host)
   return {
-    subscribe: (address, f, window, refused) => of(address).subscribe(address, f, window, refused),
-    read: (address, part, window) => of(address).read(address, part, window),
-    write: (address, value, window) => of(address).write(address, value, window),
+    subscribe: (address, f, refused) => of(address).subscribe(address, f, refused),
+    open: (view, receive, begin) => host.open(view, receive, begin),
+    read: (address, part) => of(address).read(address, part),
+    write: (address, value) => of(address).write(address, value),
     request: (address, name, args) => of(address).request(address, name, args),
   }
 }

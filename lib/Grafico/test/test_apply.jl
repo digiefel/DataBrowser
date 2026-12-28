@@ -256,3 +256,12 @@ end
     @test last.(only(_plots(fig, Scatter))[1][]) == [5.0, 12.5]
     @test only(_axes(fig)).limits[][2] == (1, 15)
 end
+
+@testset "A formula reads a column of the input that nothing else maps" begin
+    items = (x = [1.0, 1.0, 2.0], y = [1.0, 2.0, 3.0], width = [2.0, 4.0, 7.0])
+    plot = @plot mapping(:x, :y) begin
+        visual(Scatter)
+        mapping(x = binned(:x), y = mean(:width)) * visual(Lines)
+    end
+    @test only(plots_of(Figure(plot, items), Lines))[1][] == [Point2(1, 3), Point2(2, 7)]
+end

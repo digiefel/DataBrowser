@@ -142,7 +142,7 @@ end
         struct Add
             amount::Int
         end
-        DataBrowserAPI.receive(workspace, view::Later, message::Add) = view.count + message.amount
+        DataBrowserAPI.receive(workspace, view::Later, window, message::Add) = send(window, Add(view.count + message.amount))
         """)
     workspace = open_workspace(NoItems())
     server = DataBrowser.serve(workspace)
@@ -154,10 +154,12 @@ end
             include(joinpath(folder, "later.jl"))
             @eval visualize!($workspace, Later(); id="later")
             @test ask(Dict("op" => "read", "id" => 2, "address" => "view/later/output", "part" => Dict("count" => 4)))["output"]["twice"] == 8
-            ## A message to the view, with a value and an answer.
+            ## A window sends the view a message with a value, and gets one back.
             found = only(messages(views(workspace)["later"]))
             @test found.fields == (; amount=Int) && found.help == "Add an amount to the count."
-            @test ask(Dict("op" => "request", "id" => 3, "address" => "view/later", "name" => "Add", "arguments" => Dict("amount" => 2)))["result"] == 3
+            HTTP.WebSockets.send(socket, MsgPack.pack(Dict("op" => "subscribe", "id" => 3, "address" => "view/later/messages")))
+            add = Dict("type" => "Add", "fields" => Dict("amount" => 2))
+            @test ask(Dict("op" => "write", "id" => 4, "address" => "view/later/messages", "window" => 3, "value" => add)) == Dict("type" => "Add", "fields" => Dict("amount" => 3), "tables" => [])
         end
     finally
         close(server)

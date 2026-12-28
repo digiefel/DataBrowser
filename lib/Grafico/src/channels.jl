@@ -82,7 +82,7 @@ function channel_mapping(plottype, attributes, scitypes::Vector{ScientificType})
         if value isa Pair
             attrkey, dict = value
             if !haskey(attributes, attrkey)
-                error("Channel mapping lookup for $plottype failed with key $(repr(key)), could not find $(repr(attrkey)) in plot attributes. Consider adding `mandatory_attributes(::$plottype)` to define a default for $(repr(attrkey)).")
+                error("Channel mapping lookup for $plottype failed with key $(repr(key)), could not find $(repr(attrkey)) in plot attributes.")
             end
             attrvalue = attributes[attrkey]
             if !haskey(dict, attrvalue)

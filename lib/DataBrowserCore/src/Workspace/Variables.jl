@@ -127,7 +127,7 @@ function runs_of(workspace::Workspace, x::String, view::CodeView, methods::Vecto
 end
 methods_to_show(workspace::Workspace, view::AbstractView) = Base.invokelatest(DataBrowserAPI.code, workspace, view)
 # The view `x` as its last run took it, or with other items.
-taken_view(workspace::Workspace, x::String, ::Nothing) = something(run_view(workspace, x), current_view(workspace, x))
+taken_view(workspace::Workspace, x::String, ::Nothing) = something(view_to_run(workspace, x), current_view(workspace, x))
 taken_view(workspace::Workspace, x::String, items::ViewInput) = run_on(current_view(workspace, x), items)
 # `view` with the items `items` in its first input.
 function run_on(view::AbstractView, items::ViewInput)
@@ -142,7 +142,7 @@ calls_method(code::CodeRevision, method::Method)::Bool = (name = content(code_me
 # The computations that made the first of the items `ids` and that can call `method`, the last one first. A failed one counts too, so that the user sees the values before the error.
 function behind(workspace::Workspace, ids::Vector{String}, method::Method)::Vector{ComputationKey}
     (isempty(ids) || !haskey(workspace, first(ids))) && return ComputationKey[]
-    wait_settled(() -> true, workspace, [first(ids)])
+    wait_settled(workspace, [first(ids)])
     return onbookkeeper(workspace) do
         catalog, found = workspace.catalog, ComputationKey[]
         c = catalog.versions.latest[catalog.ids[first(ids)]]
@@ -438,7 +438,7 @@ function run_values!(workspace::Workspace, x::String)::Nothing
     notify(views.event)
     try
         if held !== nothing
-            run_output!(workspace, held)
+            wait(start_run!(workspace, held))
         else
             for run in unique!(RunKey[run for (_, function_) in functions for run in function_.runs])
                 @lock views.lock delete!(watched.recordings, run)

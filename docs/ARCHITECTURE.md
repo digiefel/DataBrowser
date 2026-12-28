@@ -365,8 +365,11 @@ When a `process` call returns an item with the same id as the item `taken` that 
 `isequal(x, taken)` holds, the worker omits `x` from `outs`. On the bookkeeper, `replace_outputs!`
 removes that computation from `catalog.versions[x]` and adds no further `process` calls below it,
 ending the chain at `taken`. Thus a `process` method that returns the same Julia type it accepts
-runs repeatedly until two consecutive versions are `isequal`. `DataBrowserAPI` defines default
-`isequal` and `hash` methods for `AbstractDataItem` from `typeof(x)`, `data(x)`, and `metadata(x)`
+runs repeatedly until two consecutive versions are `isequal`. Each repetition is a new computation,
+one level deeper than the one before, so a `process` that never converges shows as a depth that
+keeps growing. When a computation is too deep, the bookkeeper fails it instead of sending it to a
+worker, and the chain ends there. `DataBrowserAPI` defines default `isequal`
+and `hash` methods for `AbstractDataItem` from `typeof(x)`, `data(x)`, and `metadata(x)`
 (plus `members(x)` for `AbstractGroup`); projects can override both for custom equality such as
 numerical tolerances.
 
@@ -404,8 +407,8 @@ other)` returns `false` in constant time whenever `height[c] <= height[other]`:
   single group, `sync_member_call!` skips adding a `MEMBER` call for `group` when `v` already came
   from a `MEMBER` call of `group`. Likewise, if a `GROUP` call on `g` would take a member version
   whose upstream chain includes a `MEMBER` call for `g`, `Members` throws an error and fails the
-  `GROUP` call, preventing the group and member from triggering new versions of each other without
-  end.
+  `GROUP` call: the value of the group would depend on itself, and its final value on the order in
+  which the source items arrive.
 
 ### Order-independent conflicts
 
@@ -1075,8 +1078,8 @@ are, which the workspace saves with the settings of this client), commands, and 
 each *renderer* draws one view kind (such as `:tree`, `:makie` or `:table`), or a terminal, which
 the client runs itself. The Julia host also gives this web client over HTTP, so a browser shows a workspace
 without the desktop app, and through a private network a phone does too, once the user or an agent pairs it. On a phone, the same windows lie
-on screens that the user swipes through, in a layout of the phone's own. The host gives each plot window a figure, and sends it as the messages of
-WgpuMakie. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
+on screens that the user swipes through, in a layout of the phone's own. While a window shows a view, the host part of the view, in Julia, and the renderer send each other messages: what the user does goes
+to Julia, and what changed comes back, all of it in order. The host gives each window of a plot a figure, and WgpuMakie turns it into such messages. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
 editor of Grafico is a figure too, so the client draws it in the same way, beside the plot of a `GraficoView`.
 
 | Page | Contents |
@@ -1088,7 +1091,8 @@ editor of Grafico is a figure too, so the client draws it in the same way, besid
 | [`DataViews.jl`](code/lib/DataBrowserCore/src/Workspace/DataViews.md) | the data views, which follow a selection, and `SmartView`, which routes each value to one of them |
 | [`Tree.jl`](code/lib/DataBrowserCore/src/Workspace/Tree.md) | `TreeView`, the inbox and the failed reads, and where an item shows in a tree: its nearest groups and their kinds, which the bookkeeper writes to `catalog.duckdb` |
 | [`Code.jl`](code/lib/DataBrowserCore/src/Workspace/Code.md) | the code of a view, and `CodeView`, which shows it |
-| [`Runs.jl`](code/lib/DataBrowserCore/src/Workspace/Runs.md) | the messages to a view, and when it runs: at each change, or at a click on Run |
+| [`Messages.jl`](code/lib/DataBrowserCore/src/Workspace/Messages.md) | the messages between the host part of a view and the windows that show it |
+| [`Runs.jl`](code/lib/DataBrowserCore/src/Workspace/Runs.md) | when a view runs: at each change, or at a click on Run |
 | [`Variables.jl`](code/lib/DataBrowserCore/src/Workspace/Variables.md) | which run gives the values of the variables in a code view |
 | [`Recorders.jl`](code/lib/DataBrowserCore/src/Workspace/Recorders.md) | how a function keeps the values of its variables while it runs |
 | [`Scripts.jl`](code/lib/DataBrowserCore/src/Workspace/Scripts.md) | how a code view runs a script, a file that no other code loads |

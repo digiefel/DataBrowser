@@ -83,12 +83,16 @@ function follow_code!(workspace::Workspace, x::AbstractString; start::Bool=false
     return held
 end
 
-receive(workspace::Workspace, ::CodeView, ::Start) = follow_code!(workspace, READ_VIEW[]).script === nothing ? run_values!(workspace, READ_VIEW[]) : run_script!(workspace, READ_VIEW[])
-function receive(workspace::Workspace, ::CodeView, ::Stop)
+function receive(workspace::Workspace, ::CodeView, window, ::Start)
+    x = READ_VIEW[]
+    runs! = follow_code!(workspace, x).script === nothing ? run_values! : run_script!
+    return errormonitor(Threads.@spawn runs!(workspace, x))
+end
+function receive(workspace::Workspace, ::CodeView, window, ::Stop)
     x = READ_VIEW[]
     held, views = follow_code!(workspace, x), workspace.views
     shown = @lock views.lock held_view(views, x)
-    shown === nothing || return stop_output!(workspace, shown)
+    shown === nothing || return stop_run!(workspace, shown)
     @lock views.lock held.script === nothing || run_state(held) != "running" || change_run!(views, x) do
         held.number += 1
         held.working, held.other, held.behind = 0, true, true

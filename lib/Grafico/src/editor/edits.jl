@@ -65,7 +65,7 @@ const SETTING_OF_COMMAND = Dict(
     "set_axis_attr" => ("axis_id", "key"),
     "set_theme" => ("key",),
     "set_legend" => ("key",),
-    "set_coord" => ("key",),
+    "set_axes" => ("key",),
     "set_scale" => ("role", "key"),
     "set_mark" => ("id",),
     "move_mark" => ("id", "handle"),
@@ -137,13 +137,17 @@ function edit!(editor::FigureEditor, kind::String, command::Dict{String, Any})
             save_edit!(editor, source, edited_setting(command); joins)
         end
     catch err
-        editor.error = sprint(showerror, err)
+        editor.error = error_text(err)
     finally
         editor.is_editing = false
         update_state!(editor)
     end
     return
 end
+
+# The text of an error, for the panel. Julia lists other methods below a `MethodError`, for which the panel has no room.
+error_text(err) = sprint(showerror, err)
+error_text(err::MethodError) = String(first(eachsplit(sprint(showerror, err), '\n')))
 
 # Move to `seconds`, or stay if the figure fails to draw there.
 function seek_or_return!(timeline, seconds)
@@ -279,6 +283,17 @@ _set_legend(plot, key::Symbol, value) =
     key in (:color, :marker, :linestyle, :markersize, :linewidth) ? Grafico.set_scale(plot, key, :labels, value) :
         Grafico.set_theme(plot, :Legend, key, value)
 
+# The plot with the arguments of the mapping of `line` in the given order. Each entry of `order` is the key
+# of an argument, its position or its role, and the role that it gets, or `nothing` to count by its position.
+function _arrange_mapping(plot, line, order)
+    return Grafico._with_own(plot, line) do layer
+        value(key) = key isa Integer ? layer.positional[key] : layer.named[Symbol(key)]
+        positional = Any[value(key) for (key, role) in order if role === nothing]
+        named = Grafico.NamedArguments(Symbol(role) => value(key) for (key, role) in order if role !== nothing)
+        Grafico.Layer(layer.steps, layer.data, positional, named)
+    end
+end
+
 # The plot after the editor command `cmd`, such as `{"cmd": "set_visual", "layer_id": 2, "key":
 # "color", "expr": ":red"}`. A `layer_id` or an `id` is the place of a line among the lines of the
 # plot, a `layer_id` after them is a named line, such as `f = fit(...)`, and a `layer_id` of `nothing`
@@ -312,16 +327,24 @@ function _edited_graphic(editor::FigureEditor, plot, kind::String, cmd::Dict{Str
         isempty(parts) || get(cmd, "transform_expr", nothing) === nothing || push!(parts, string(cmd["transform_expr"]))
         isempty(parts) || get(cmd, "label", nothing) === nothing || push!(parts, repr(string(cmd["label"])))
         mapped = isempty(parts) ? nothing : _eval_mapped(join(parts, " => "))
-        return Grafico.set_mapping(plot, line(), Symbol(cmd["role"]), mapped)
+        key = cmd["role"]
+        key isa Integer && return Grafico.set_mapping(plot, line(), Int(key), mapped)
+        plot = Grafico.set_mapping(plot, line(), Symbol(key), mapped)
+        ## A column takes the place of the fixed value that the layer had, such as `color = :red`.
+        layer = line() isa Int ? plot.lines[line()].layers.layer : nothing
+        has_value = layer isa Grafico.Layer && any(step -> step isa Grafico.Visual && haskey(step.attributes, Symbol(key)), layer.steps)
+        return mapped !== nothing && has_value ? Grafico.set_visual(plot, line(), Symbol(key), nothing) : plot
+    elseif kind == "arrange_mapping"
+        return _arrange_mapping(plot, line(), cmd["order"])
+    elseif kind == "set_computation"
+        ## A value of `nothing` removes the step.
+        i = Int(cmd["step"])
+        new = cmd["expr"] === nothing ? nothing : value("expr")
+        new = new === nothing ? Any[] : new isa Grafico.Layer ? new.steps : Any[new]
+        return Grafico._with_own(layer -> Grafico._with_steps(steps -> [steps[1:(i - 1)]; new; steps[(i + 1):end]], layer), plot, line())
     elseif kind == "set_scale"
-        return _set_scale(plot, Symbol(cmd["role"]), key(), value("expr"))
-    elseif kind == "remove_scale"
-        role = Symbol(cmd["role"])
-        cmd["key"] === nothing || return _set_scale(plot, role, key(), nothing)
-        role in (:x, :y, :z) && return Grafico.set_axes(plot, role, nothing)
-        keys = [k for (r, settings) in plot.scales if r === role for k in Base.keys(settings)]
-        return foldl((p, k) -> Grafico.set_scale(p, role, k, nothing), keys; init = plot)
-    elseif kind == "set_coord"
+        return Grafico.set_scale(plot, Symbol(cmd["role"]), key(), value("expr"))
+    elseif kind == "set_axes"
         return Grafico.set_axes(plot, key(), value("expr"))
     elseif kind == "set_legend"
         return _set_legend(plot, key(), value("expr"))

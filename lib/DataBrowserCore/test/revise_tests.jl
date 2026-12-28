@@ -226,7 +226,7 @@ end
         workspace["selected"] = W.Selection(["abc"])
         @test timedwait(() -> value("total") === W.WAITS, 20; pollint=0.02) === :ok
         @test read(workspace, "view/code/run").state == "behind"
-        W.send(view, W.Start())
+        wait(W.send(view, W.Start()))
         @test value("total") == 4 && read(workspace, "view/code/run").state == "current"
 
         # After an edit, `process` runs for the item anyway, and that run gives the values.

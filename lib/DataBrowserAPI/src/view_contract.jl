@@ -60,7 +60,7 @@ items of the workspace defines a method, such as a list of the items whose id co
 @kwdef struct Matching <: AbstractView
     text::String = ""
 end
-DataBrowserAPI.output(workspace, view::Matching) = filter(x -> occursin(view.text, id(x)), items(workspace))
+DataBrowserAPI.output(workspace, view::Matching) = filter(x -> occursin(view.text, x), items(workspace))
 ```
 
 The fields of `view` hold the values of its states, so the method takes no other arguments. The
@@ -120,21 +120,22 @@ states, unless a read gives another one.
 client_states(::AbstractView)::Tuple = ()
 
 """
-    receive(workspace, view, message)
+    receive(workspace, view, window, message)
 
-What `view` does when it gets `message`, and its answer. A *message* asks a view to do something once, and its fields hold the values for it. The type of the message says
-what to do:
+What the host part of `view`, its Julia code, does when it gets `message`. A *message* says one thing that happened, and its fields hold the values for it. The type of the message says what it is:
 
 ```julia
 "Move the stage to a position in mm."
 struct MoveTo
     position::Float64
 end
-DataBrowserAPI.receive(workspace, view::<type of the view>, message::MoveTo) = <move the stage to message.position>
+DataBrowserAPI.receive(workspace, view::<type of the view>, window, message::MoveTo) = <move the stage to message.position>
 ```
 
-A view takes the messages for which its type has a method, and `messages(view)` lists them with their fields and documentation. A button, a script and an agent send the same ones:
-`send(view, MoveTo(2.5))` in Julia, and in a client a request at `view/<view id>` with the name `MoveTo` and the arguments `{position: 2.5}`. The answer is what the method returns.
+A view takes the messages for which its type has a method, and `messages(view)` lists them with their fields and documentation. `window` is the window of the client that sent the message, and
+`send(window, message)` sends one back to the part of the view that draws there. A script sends a message with `send(view, MoveTo(2.5))`, and `window` is then `nothing`.
+
+The messages of a client wait for each other, so a method that takes long starts a task with `Threads.@spawn` and returns.
 
 DataBrowser defines two messages, for views that run something: [`Start`](@ref) and [`Stop`](@ref).
 """
@@ -146,11 +147,10 @@ function receive end
 The message that starts a run of a view. A view whose type has methods of [`receive`](@ref) for `Start` and [`Stop`](@ref) has a Run button, and a mode
 that says whether the view follows each change by itself, or waits for `Start`. A view without them always follows each change.
 
-If the run is a new call of `output`, as for a view that computes for a long time, the two methods are:
+If a run computes the output of the view once more, the method is one line:
 
 ```julia
-DataBrowserAPI.receive(workspace, ::<type of the view>, ::Start) = DataBrowserCore.run_output!(workspace)
-DataBrowserAPI.receive(workspace, ::<type of the view>, ::Stop) = DataBrowserCore.stop_output!(workspace)
+DataBrowserAPI.receive(workspace, view::<type of the view>, window, message::Union{Start,Stop}) = DataBrowserCore.run_output!(workspace, message)
 ```
 """
 struct Start end

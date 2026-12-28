@@ -207,26 +207,32 @@ class DBWindow extends HTMLElement {
     // since the view may be gone.
     let drawn = true
     this.stops.push(() => (drawn = false))
-    const subscribe: Runtime['subscribe'] = (address, f, window, refused = message => failed(address, message)) => {
+    const subscribe: Runtime['subscribe'] = (address, f, refused = message => failed(address, message)) => {
       if (!drawn) return () => {}
-      const follow: typeof f = async (revision, reply) => {
+      const follow: typeof f = async revision => {
         try {
-          await f(revision, reply)
+          await f(revision)
           failed(address)
         } catch (error) {
           failed(address, String((error as Error)?.message ?? error))
           throw error
         }
       }
-      const stop = this.rt.subscribe(address, follow, window, refused)
+      const stop = this.rt.subscribe(address, follow, refused)
       this.stops.push(stop)
       return stop
     }
-    const read: Runtime['read'] = (address, part, window) =>
-      new Promise((resolve, reject) => this.rt.read(address, part, window).then(reply => drawn && resolve(reply), error => drawn && reject(error)))
+    const read: Runtime['read'] = (address, part) =>
+      new Promise((resolve, reject) => this.rt.read(address, part).then(reply => drawn && resolve(reply), error => drawn && reject(error)))
+    const open: Runtime['open'] = (...given) => {
+      const window = this.rt.open(...given)
+      this.stops.push(window.close)
+      if (!drawn) window.close()
+      return window
+    }
     // A renderer that fails leaves the other windows alone.
     try {
-      const reached = { subscribe, read, write: this.rt.write, request: this.rt.request }
+      const reached = { subscribe, read, open, write: this.rt.write, request: this.rt.request }
       this.drawing = draw(body, reached, withState(reached, view))
       if (typeof this.drawing === 'function') this.stops.push(this.drawing as () => void)
     } catch (error) {
@@ -476,7 +482,7 @@ class DBTiling extends HTMLElement {
     }
     commands.set('view.run', {
       title: 'Run view once',
-      run: running((view, { state }) => rt.request(`view/${view}`, state === 'running' ? 'Stop' : 'Start', {})),
+      run: running((view, { state }) => rt.write(`view/${view}/messages`, { type: state === 'running' ? 'Stop' : 'Start', fields: {} })),
     })
     commands.set('view.continuous', {
       title: 'Run view at each change',

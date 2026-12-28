@@ -47,6 +47,9 @@ function map_mapped(f, expression; chosen=value -> !isempty(paths(value)))
                 arg_b(a) = Meta.isexpr(a, :parameters) ? Expr(:parameters, map(kw_by, a.args)...) :
                     Meta.isexpr(a, :kw) ? kw_by(a) : mapped(a)
                 return Expr(:call, :binned, map(arg_b, value.args[2:end])...)
+            elseif Meta.isexpr(value, :call) && value.args[1] in (:scaled, :pixels)
+                ## These take the name of a role, such as `:x`, which is no column.
+                return value
             else
                 return chosen(value) ? f(value) : value
             end
@@ -144,8 +147,7 @@ end
 
 function _declare_scale_entry(key::Symbol, value)
     if haskey(_DISALLOWED_SCALE_ROLES, key) || occursin(r"^y[1-9]\d*$", String(key))
-        owner = get(_DISALLOWED_SCALE_ROLES, key, "Axes")
-        throw(ArgumentError("Set `$key` on $owner(...), not Scales(...)."))
+        throw(ArgumentError("`$key` is not a setting of Scales"))
     end
     return key => _normalize_scale_value(key, value)
 end
@@ -168,7 +170,7 @@ function declare_settings(settings, header, header_value::Symbol, names::Vector{
     end
     for line in filter(line -> line.args[1] === :Axes, settings)
         positional, named = call_arguments(line)
-        length(positional) <= 1 || error("Axes takes one function of the points, such as `Axes((x, y) -> (y, x))`, or one axis type, such as `Axes(PolarAxis)`")
+        length(positional) <= 1 || error("Axes got $(length(positional)) arguments, not one")
         call = Expr(:call, GlobalRef(@__MODULE__, :_axes_step), Expr(:parameters, (Expr(:kw, k, v) for (k, v) in named)...), positional...)
         push!(axes_exprs, call)
     end
@@ -197,7 +199,7 @@ function declare_settings(settings, header, header_value::Symbol, names::Vector{
         replace_reads(template, names; onpath=p -> (any(r -> isequal(r, p), reads) || push!(reads, p)), onname=identity)
     end
     has_data(header) && any(p -> length(path(p)) > 1, reads) &&
-        error("A legend label template of a plot of data(...) reads its columns by name, such as :Wafer")
+        error("`$(first(p for p in reads if length(path(p)) > 1))` of a legend label not found in the data")
     ## The texts share the header with the paths they read, which the plot reads once when drawn.
     rows_of = isempty(reads) ? nothing : :($inherit($header_value, mapping($(map(path_value, reads)...))))
     shared = gensym("rows")
@@ -348,17 +350,28 @@ reads_input(_) = false
 # `name => value`; or `nothing` if the mapping reads no paths.
 function tabulate(layer::Union{Layer,Layers}, items)
     found, order = Dict{String,Any}(), String[]
+    ## The formulas of the mapping, such as `mean(:air)`: their results are no paths, but the columns that they read are.
+    formulas = [parts(computation) for l in (layer isa Layers ? layer.layers : [layer]) for step in l.steps
+        if step isa Apply && step.rows for computation in step.computations]
+    computed = Set(name for (_, _, name) in formulas)
+    is_computed(value) = value isa Path && length(value.names) == 1 && only(value.names) in computed
     map_paths(layer) do value
+        is_computed(value) && return value
         text = string(value)
         haskey(found, text) || (found[text] = value; push!(order, text))
         return value
+    end
+    for (source, _, _) in formulas, name in (source isa AbstractVector ? source : (source,))
+        any(value -> value isa Path && last(value.names) === name, values(found)) && continue
+        found[string(Path([name]))] = Path([name])
+        push!(order, string(Path([name])))
     end
     isempty(order) && return nothing
     ## A path's column is named after its last part, unless another column has that name too.
     short(t) = found[t] isa Path ? String(last(found[t].names)) : t
     names = Dict(t => Symbol(count(==(short(t)), map(short, order)) == 1 ? short(t) : lstrip(t, ':')) for t in order)
     columns = Pair{Symbol,Any}[Pair{Symbol,Any}(names[t], found[t]) for t in order]
-    rewritten = map_paths(value -> names[string(value)], layer)
+    rewritten = map_paths(value -> is_computed(value) ? only(value.names) : names[string(value)], layer)
     without_data(l) = Layer(l.steps, nothing, l.positional, l.named, l.inherited)
     rewritten = rewritten isa Layers ? Layers(map(without_data, rewritten.layers)) : without_data(rewritten)
     return Points(columns)(items), rewritten, columns
@@ -366,8 +379,8 @@ end
 
 # The column of a table that a path names, such as `:Wafer`.
 column_name(path::Path) = length(path.names) == 1 ? only(path.names) :
-    error("A plot of data(...) reads its columns by name, such as :Wafer, not $path")
-column_name(formula::Formula) = error("A plot of data(...) reads its columns by name, such as :Wafer, not $formula")
+    error("`$path` not found in the data")
+column_name(formula::Formula) = error("`$formula` is not a column")
 
 function _push_faceted_mark!(out::Vector{Layer}, val, ftable::NamedTuple, facet_named::Vector{Pair{Symbol,Any}})
     shape_obj = val isa AbstractMark ? val : (val isa Layer ? fixed_shape(val) : nothing)
@@ -475,7 +488,7 @@ function joined(header::Layer, line::Layer, result::Result, input)::Layer
     map_paths(value -> (value isa Path && push!(reads, column_name(value)); value), line)
     count = isempty(base) ? 0 : length(first(base))
     added = map(unique(reads)) do name
-        haskey(table, name) || error("The result has no column $name; its columns are $(join(keys(table), ", "))")
+        haskey(table, name) || no_column(name)
         values = map(1:count) do row
             found = unique([table[name][r] for r in 1:length(result) if all(k -> isequal(table[k][r], base[k][row]), keyed)])
             length(found) == 1 || error("A row of the header takes one value of $name from the result, the value of its " *

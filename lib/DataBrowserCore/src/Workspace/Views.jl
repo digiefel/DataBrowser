@@ -237,6 +237,7 @@ Internal. An address of a value of the view with the id `view`. `string` writes 
 | `:output` | none | `view/tree/output` | what `output(workspace, view)` gives |
 | `:code` | none | `view/tree/code` | the code of the project that makes the output (see [`Code.jl`](Code.md)) |
 | `:run` | none | `view/plot/run` | when that code runs, and whether the output is up to date (see [`Runs.jl`](Runs.md)) |
+| `:messages` | none | `view/plot/messages` | the messages between the host part and the client part of the view (see [`Messages.jl`](Messages.md)) |
 | `:output` | a field | `view/tree/selection` | an output field, such as the selection |
 | `:input` | a field | `view/plot/input/items` | an input |
 | `:state` | a field | `view/tree/state/sort` | a state |
@@ -250,7 +251,7 @@ ViewAddress(view::AbstractString, part::Symbol) = ViewAddress(String(view), part
 ViewAddress(view::AbstractString, field::ViewField) = ViewAddress(String(view), field.role, field.name)
 Base.string(a::ViewAddress) =
     a.part === :view ? "view/$(a.view)" :
-    a.part in (:label, :code, :run) ? "view/$(a.view)/$(a.part)" :
+    a.part in (:label, :code, :run, :messages) ? "view/$(a.view)/$(a.part)" :
     a.part === :output ? (a.name === Symbol("") ? "view/$(a.view)/output" : "view/$(a.view)/$(a.name)") :
     "view/$(a.view)/$(a.part)/$(a.name)"
 Base.print(io::IO, a::ViewAddress) = print(io, string(a))
@@ -274,6 +275,7 @@ function view_address(address::AbstractString)::Union{Nothing,ViewAddress}
         words[3] == "output" && return ViewAddress(x, :output)
         words[3] == "code" && return ViewAddress(x, :code)
         words[3] == "run" && return ViewAddress(x, :run)
+        words[3] == "messages" && return ViewAddress(x, :messages)
         return ViewAddress(x, :output, Symbol(words[3]))
     end
     return words[3] in ("input", "state") ? ViewAddress(x, Symbol(words[3]), Symbol(words[4])) : nothing
@@ -829,6 +831,8 @@ end
 close(subscription)
 ```
 
+At the address `view/<view id>/messages`, `f` gets each message that the view sends to its window, in order (see [`send`](@ref)), and `write!` on the result sends the view a message from that window.
+
 A client that draws a view follows its output and its states, each at its own address. A zoom of a plot
 changes the state `limits` alone, because it is one of the [`client_states`](@ref DataBrowserAPI.client_states) of the view:
 
@@ -844,8 +848,10 @@ an item when needed, and compares it with the piece before. A piece that holds t
 counts as changed when the item, or the data view that shows it, changed, and any other piece when it
 is no longer `isequal` to the piece before.
 """
-function subscribe(f, workspace::Workspace, address::AbstractString)::Subscription
+function subscribe(f, workspace::Workspace, address::AbstractString)::Union{Subscription,ViewWindow}
     views, address = workspace.views, one_form(address)
+    shown = @lock views.lock viewed(views, address, :messages)
+    shown === nothing || return ViewWindow(f, workspace, shown, nothing, false)
     ## An address without a value throws here.
     revision(workspace, address)
     base, rest = split_address(address)
@@ -2338,6 +2344,10 @@ write!(workspace, "client/DataBrowserLive/layout", (; id="w-<view id>", view="<v
 
 Choose when the code of the view `<id>` runs: at each change, with the mode `"continuous"`, or when the view gets the message `Start` (see [`send`](@ref)), with the mode `"single"`.
 
+    write!(workspace, "view/<id>/messages", Dict("type" => type, "fields" => fields))
+
+Send the view `<id>` a message, as [`send`](@ref) does: with the type `"Start"` and an empty dictionary, it is `Start()`.
+
     write!(workspace, "file/<path>", text)
     write!(workspace, "file/<path>", (; version, first, last, new, trial=false))
 
@@ -2365,6 +2375,8 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     base, rest = split_address(address)
     isempty(rest) || return write_piece!(workspace, base, rest, value)
     views = workspace.views
+    found = @lock views.lock viewed(views, address, :messages)
+    found === nothing || return (deliver(workspace, found, nothing, taken_message(workspace, found, value)); nothing)
     run = @lock views.lock viewed(views, address, :run)
     run === nothing || return write_mode!(workspace, run, value)
     ## The bookkeeper changes a selection, and gives its outputs their revisions. The value is

@@ -5,7 +5,7 @@
 # Both share the memory of the core with the program that uses it, so that no command is copied:
 #
 #     program                                      core
-#        │ viewer_open(1000000000, 1) ─────────────▶ │     make a core for a graphics card that allows so many bytes in a buffer and can mix values, and return its address
+#        │ viewer_open(1000000000, 1, 1) ──────────▶ │     make a core for the first figure, for a graphics card that allows so many bytes in a buffer and can mix values, and return its address
 #        │ viewer_reserve_memory(core, 5000) ──────▶ │     reserve 5000 bytes of the core's memory for a message, and return their address
 #        │ write the message there                   │
 #        │ viewer_read(core, 5000, 1) ─────────────▶ │     read it as figure 1, and return an answer
@@ -32,9 +32,9 @@ end
 
 """
 Make a core for one figure, or for several between which it moves. The graphics card allows `largest_buffer` bytes in a buffer, and `mixes_values`
-tells whether it has the feature `float32-filterable` of WebGPU. Returns the address by which the other functions know the core.
+tells whether it has the feature `float32-filterable` of WebGPU, and `is_first` whether the host has no other figure yet: see `open_core`. Returns the address by which the other functions know the core.
 """
-viewer_open(largest_buffer::UInt32, mixes_values::UInt32) = address(open_core(largest_buffer % Int, mixes_values != 0))
+viewer_open(largest_buffer::UInt32, mixes_values::UInt32, is_first::UInt32) = address(open_core(largest_buffer % Int, mixes_values != 0, is_first != 0))
 
 "Give the memory of the core back."
 viewer_close(core::Address) = close_core!(At{Core}(core))
@@ -123,16 +123,19 @@ The number of the scene that the user can move at a place of the last frame of `
 viewer_movable(core::Address, x::Float64, y::Float64) = movable_scene(At{Core}(core), x, y) % UInt32
 "Move what the scene `number` shows by `x` pixels to the right and `y` pixels down, before Makie does. `step` is the number of this step: see `move.jl`."
 viewer_shift(core::Address, step::UInt32, number::UInt32, x::Float64, y::Float64) = shift_scene!(At{Core}(core), step % Int, number % Int, x, y)
+"How long the contents of the scene `number` move on after a finger lifts, in seconds, or 0 if they are no contents that scroll."
+viewer_coast_time(core::Address, number::UInt32) = coast_time(At{Core}(core), number % Int)
 "Show `x_step` times the width and `y_step` times the height of the scene `number`, before Makie does. The point at (`x`, `y`) stays where it is."
 viewer_zoom(core::Address, step::UInt32, number::UInt32, x_step::Float64, y_step::Float64, x::Float64, y::Float64) =
     zoom_scene!(At{Core}(core), step % Int, number % Int, x_step, y_step, x, y)
 
 # The functions with the types of their arguments, for the compiler.
 const LIBRARY = [
-    (viewer_open, (UInt32, UInt32)), (viewer_close, (Address,)), (viewer_reserve_memory, (Address, UInt32)), (viewer_read, (Address, UInt32, UInt32)), (viewer_ready, (Address,)),
+    (viewer_open, (UInt32, UInt32, UInt32)), (viewer_close, (Address,)), (viewer_reserve_memory, (Address, UInt32)), (viewer_read, (Address, UInt32, UInt32)), (viewer_ready, (Address,)),
     (viewer_draw, (Address, Float64, UInt32, UInt32, Float32, UInt32, UInt32)), (viewer_draw_now, (Address, Float64, UInt32, UInt32, Float32)),
     (viewer_draw_numbers, (Address, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32)), (viewer_array, (Address, UInt32, UInt32)),
     (viewer_share, (Address, UInt32, UInt32, UInt32, UInt32)), (viewer_limits, (Address, UInt32, UInt32, Float32, Float32, UInt32, UInt32)),
     (viewer_movable, (Address, Float64, Float64)), (viewer_shift, (Address, UInt32, UInt32, Float64, Float64)),
+    (viewer_coast_time, (Address, UInt32)),
     (viewer_zoom, (Address, UInt32, UInt32, Float64, Float64, Float64, Float64)),
 ]
