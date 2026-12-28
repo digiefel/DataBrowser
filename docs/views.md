@@ -683,7 +683,7 @@ keeps, so two windows that read a view with the same states share one result, an
 does not depend on computes nothing. The workers compute it ahead of background work. If its `output` calls `evaluate`, or
 reads `workspace[ids]` of items that are not computed yet, it computes them on its own worker while it waits.
 
-The output of a plot is a figure, which has one size. A plot can be open in windows of different sizes, so each call of `output(view)` draws a new figure. A plot window calls it too, and gives its figure the size of the window and the zoom that all windows of the view share.
+The output of a plot is a Makie `Figure`, which has one size. A plot can be open in windows of different sizes, so each call of `output(view)` runs the code of the plot and returns a new `Figure`. A plot window calls it too, and gives its figure the size of the window and the zoom that all windows of the view share.
 
 When you declare a view type of your own that shows items, give it a method of `output`. The method returns any value:
 

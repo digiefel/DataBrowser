@@ -163,7 +163,7 @@ A `GraficoView` draws the plot of its file, or else the plot that a script gave 
 empty plot for the plot editor. A plot made by `@plot` with data of its own draws no items.
 
 As for every view, a view that the workspace holds has its output at the address `view/<view id>/output`, which gets a new revision when the items, the
-states or the code of the view change. Each call of `output` draws a new figure, because a figure has one size, and each window needs its own. A plot window calls `output` too, and then applies the
+states or the code of the view change. Each call of `output` runs the code of the plot and returns a new Makie `Figure`, because a figure has one size, and each window needs its own. A plot window calls `output` too, and then applies the
 size of the window and the state `limits`. TODO: apply `limits` here, so that a script gets the zoom as well.
 TODO: a plot with data of its own does not follow the items in that data.
 TODO: a plot made by `@plot` can hold functions, such as one in its mapping. An edit of such a function gives no new revision.
