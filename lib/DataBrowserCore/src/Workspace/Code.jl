@@ -90,7 +90,7 @@ CodePiece(file, line, text) = CodePiece((file, text_version(text), line, 1, text
 # The parts of `piece` with a view: only in a Julia file of the project, since a view changes the file, and not in one of a package elsewhere.
 function parts_of(workspace::Workspace, piece)::Vector{CodePart}
     path = endswith(piece.file, ".jl") ? file_path(workspace, "file/" * piece.file) : nothing
-    return path === nothing || !isfile(path) ? CodePart[] : code_parts(piece.text, module_of(path, piece.line, piece.text))
+    return path === nothing || !isfile(path) ? CodePart[] : all_code_parts(piece.text, module_of(path, piece.line, piece.text))
 end
 code_pieces(::Workspace, ::Nothing) = CodePiece[]
 code_pieces(workspace::Workspace, address::String) = code_pieces(workspace[ViewInput(address)], address)

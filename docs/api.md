@@ -324,6 +324,8 @@ of DataBrowserCore that other packages can use too.
 DataBrowserWidgets
 DataBrowserWidgets.widget
 DataBrowserWidgets.choices
+DataBrowserWidgets.sample
+DataBrowserWidgets.click
 DataBrowserCore.CodePart
 DataBrowserCore.code_parts
 DataBrowserCore.as_code

@@ -90,8 +90,8 @@ isclosed(window::PlotWindow) = @atomic window.window.closed
 function DataBrowserAPI.receive(workspace::Workspace, ::AbstractPlotView, window::ViewWindow, ::Open)
     (; lock, hosts) = workspace.views
     plot, is_new = @lock lock begin
-        is_new = !haskey(hosts, window.view)
-        plot = get!(() -> OpenPlot(workspace, window.view), hosts, window.view)
+        is_new = !haskey(hosts, window.view_id)
+        plot = get!(() -> OpenPlot(workspace, window.view_id), hosts, window.view_id)
         shown = window.host = PlotWindow(window, plot)
         @lock plot.lock begin
             ## A plot without lines opens the plot editor in the windows that come later too.
@@ -117,6 +117,7 @@ function DataBrowserAPI.receive(::Workspace, ::GraficoView, window::ViewWindow, 
 end
 
 function DataBrowserAPI.receive(::Workspace, ::GraficoView, window::ViewWindow, (; shown)::ShowEditor)
+    window.host === nothing && return
     (; plot) = window.host
     @lock plot.lock begin
         window.host.editing = shown
@@ -135,6 +136,7 @@ function DataBrowserAPI.receive(::Workspace, ::AbstractPlotView, window::ViewWin
     screen === nothing || WgpuMakie.confirm!(screen, count)
 end
 # The screen of the figure or of the plot editor, whichever has this number.
+numbered(::Nothing, ::Int) = nothing
 numbered(window::PlotWindow, number::Int)::Union{Nothing,WgpuMakie.Screen} =
     @lock window.plot.lock window.figure.number == number ? window.figure.screen : window.editor.number == number ? window.editor.screen : nothing
 

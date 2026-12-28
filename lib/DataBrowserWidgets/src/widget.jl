@@ -82,9 +82,29 @@ DataBrowserCore.as_code(view::ChoiceView) = view.text
 DataBrowserAPI.output(::Workspace.Workspace, view::ChoiceView) = listed(Symbol(view.list))
 listed(list::Symbol) = [(; text=repr(symbol), sample) for (symbol, sample) in choices(Val(list))]
 
-# What the code shows after the part that `view` stands for (see `CodePart`), and the text that a click writes in place of the part.
+"""
+    sample(view) -> String
+
+What the code shows after the value that `view` stands for: a character, a color such as `"#dc143c"`, or one of the other texts that
+[`choices`](@ref) can give. The default is `""`, for nothing. This one puts a square with the color after each color:
+
+```julia
+DataBrowserWidgets.sample(view::ColorView) = view.color[1:7]
+```
+"""
 sample(::AbstractView) = ""
 sample(view::ChoiceView) = (found = filter(choice -> choice.text == view.text, listed(Symbol(view.list))); isempty(found) ? "" : only(found).sample)
+
+"""
+    click(view) -> String or nothing
+
+The code that a click writes in place of the value that `view` stands for. The default is `nothing`: a click opens the view instead. This one
+changes `true` to `false` and back:
+
+```julia
+DataBrowserWidgets.click(view::SwitchView) = string(!view.on)
+```
+"""
 click(::AbstractView) = nothing
 
 # The error of a method of `widget`, in place of its view.

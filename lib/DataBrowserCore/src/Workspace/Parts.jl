@@ -61,11 +61,10 @@ code replaces the part. If it is a call of the same function as before, each arg
 function as_code end
 
 # The parts of `text` from all extensions. A project can define an extension after the code view started to run.
-function code_parts(text::AbstractString, mod::Module)::Vector{CodePart}
+function all_code_parts(text::AbstractString, mod::Module)::Vector{CodePart}
     found = CodePart[]
     for method in methods(code_parts)
         extension = Base.unwrap_unionall(method.sig).parameters[2]
-        extension isa DataType && extension <: Val && isconcretetype(extension) || continue
         try
             append!(found, Base.invokelatest(code_parts, extension(), text, mod))
         catch error
@@ -79,12 +78,13 @@ end
 
 # What a client gets of a part.
 described_part((; first, last, view, name, sample, click)::CodePart) = (; first, last, name, sample, click,
-    type=qualified(typeof(view)), kind=part_kind(view), state=Dict{String,Any}(String(field.name) => stored(field.value) for field in view_fields(view)))
-# A view that only stands in the code needs no method of `kind`: its type is its kind.
-part_kind(view::AbstractView) = hasmethod(DataBrowserAPI.kind, Tuple{Type{typeof(view)}}) ? String(DataBrowserAPI.kind(view)) : String(nameof(typeof(view)))
+    type=qualified(typeof(view)), kind=kind_name(view), state=Dict{String,Any}(String(field.name) => stored(field.value) for field in view_fields(view)))
 
 # The view `view` with the values `given` in place of those of its states.
-with_values(view::AbstractView, given) = with_fields(view, [haskey(given, field.name) ? taken_state(field.type, given[field.name]) : field.value for field in view_fields(view)])
+function with_values(view::AbstractView, given)
+    check_states(view, keys(given))
+    return with_fields(view, [haskey(given, field.name) ? taken_state(field.type, given[field.name]) : field.value for field in view_fields(view)])
+end
 symbol_keys(given) = Dict{Symbol,Any}(Symbol(name) => value for (name, value) in pairs(given))
 # A client sends `3` as a `UInt8`, which Julia would write into the code as `0x03`.
 sent(value) = value
@@ -108,7 +108,7 @@ function change_part!(workspace::Workspace, address::AbstractString, change)
     old = String(constant)
     mod = module_of(path, line, before * old * after)
     function part_of(code)
-        found = code_parts(before * code * after, mod)
+        found = all_code_parts(before * code * after, mod)
         at = findfirst(part -> (part.first, part.last) == length(before) .+ (1, length(code)), found)
         return at === nothing ? nothing : found[at]
     end
