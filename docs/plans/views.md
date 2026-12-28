@@ -18,8 +18,6 @@ from a script. This page makes the computation the one way in which Core works o
 - A view is a Julia struct, with a method of `output` that returns what a window needs to draw,
   the *output* of the view. Today the output of a workspace view is already the result of a
   computation that Core keeps and computes again, as it does for `process`.
-- A plot view gets a *selection*, as a tree and a table have today: the region that the person drew
-  on the plot, at the address `view/<id>/selection`.
 - A *workspace view* reads the workspace. A *data view* reads one value, such as a table, an image or
   a signal, for each of the items that a person selects; the data view `SmartView` routes each value
   to the data view that fits it.
@@ -124,7 +122,7 @@ A field keeps the meaning it has today:
 - In a workspace view, an *input* is a field that says which items the view is about. It holds
   either a list of ids or a `Computation` whose result is the items (section 3.1).
 - The field `selection` holds the selection of the view, of any type that the view chooses: ids
-  for a tree, a region for a plot. Core keeps it at `view/<id>/selection`. A view without this field
+  for a tree, parts of data for a table or a plot. Core keeps it at `view/<id>/selection`. A view without this field
   has an empty selection. A selection field that gets the selection of another view, as in
   `GraphView(; selection=selection(tree))`, shares it: both views write the same selection.
   `SelectionOutput` goes away.

@@ -50,7 +50,7 @@
 #
 # One task of the workspace, `tell!`, gives each input its revisions and calls the functions given
 # to `subscribe`. An input gets a new revision when it holds other ids, or when one of its items
-# gets a new result, label, tags, metadata, readiness or subitems, so a change of an item wakes only the subscribers of
+# gets a new result, label, tags, metadata or readiness, so a change of an item wakes only the subscribers of
 # the inputs that hold it. The task sleeps until a value may have changed: `select!` and `tag!` wake it when they publish the shared state,
 # the bookkeeper wakes it after each pass in which `publish!` ([`Items.jl`](Items.md)) publishes a
 # version of the table `items`, which also follows a change of the project's code, and `write!` and
@@ -815,10 +815,10 @@ The revision of the value at `address`: a number that increases each time the va
   of the workspace: a read, a `process` or a batch of source items.
 - `timeline` counts its windows, one each second.
 - An input counts its changes: other ids, as after `select!` in the view whose selection it
-  follows, and a new result, label, tags, metadata, readiness or subitems of one of its items. An
+  follows, and a new result, label, tags, metadata or readiness of one of its items. An
   input that follows another value, such as the output of a view, counts the revisions of that
   value. The task [`tell!`](@ref) counts them, shortly after each change.
-- An item, at `item/<item id>`, counts the changes of the item while a function subscribes to it, and
+- An item, at `item/<item id>`, counts the changes of the item, also of its subitems, while a function subscribes to it, and
   each time its data, which a read asked for, is loaded.
 - An address that continues into a value has the revision of its base, the address of that value
   (see [`split_address`](@ref)).
@@ -954,8 +954,9 @@ given to [`subscribe`](@ref), until the workspace stops. The workspace starts th
 opens. The task sleeps until `views.event` wakes it, and then
 
 1. takes the items that changed since it last woke: the items that `publish!` gave it, which were
-   added or removed, or got a new result, label, groups, metadata, readiness or subitems (see
-   [The subitems of an item](#The-subitems-of-an-item)); and the items whose tags changed;
+   added or removed, or got a new result, label, groups, metadata or readiness; the items
+   whose tags changed; and the items whose subitems changed, which gives only their own addresses a new revision (see
+   [The subitems of an item](#The-subitems-of-an-item));
 2. gives a new revision to each input that holds one of these items, and to each input whose value
    changed: other members of the selection that it follows, or a new revision of the value that it
    follows, such as the output of another view; and to the output of each view with such an input;
@@ -979,12 +980,12 @@ function tell!(views::Views, workspace::Workspace)::Nothing
     while true
         taken = wait(views.event)
         (@atomic views.closed) && return nothing
-        version, changed = changed_items!(told, workspace)
+        version, changed, parts = changed_items!(told, workspace)
         inputs = declared_inputs(views, workspace)
         moved = moved_inputs!(told, workspace, inputs, changed)
         @lock views.lock begin
             ## The next pass gives the inputs that follow a raised value their new revisions.
-            outputs, codes = raise_revisions!(views, workspace, inputs, moved, changed), raise_code!(views, told, inputs)
+            outputs, codes = raise_revisions!(views, workspace, inputs, moved, changed, parts), raise_code!(views, told, inputs)
             (outputs || codes) && notify(views.event)
             closed = call_subscribers!(views)
             unshow!(views, workspace, version, told, inputs, moved, closed)
@@ -1012,9 +1013,10 @@ end
 # changes: the items that `publish!` gave, and those whose tags changed.
 function changed_items!(told::Told, workspace::Workspace)
     table = workspace.items
-    version, idkeys = @lock table.lock begin
+    version, idkeys, parts = @lock table.lock begin
         idkeys, table.untold = table.untold, Set{IdKey}()
-        (@atomic table.version), idkeys
+        parts, table.untold_parts = table.untold_parts, Set{IdKey}()
+        (@atomic table.version), idkeys, parts
     end
     shared = @atomic workspace.shared
     changed = String[version.columns.id[n] for n in idkeys]
@@ -1024,7 +1026,7 @@ function changed_items!(told::Told, workspace::Workspace)
             if !(defined && isequal(get(before, x, nothing), get(after, x, nothing))))
     end
     told.tagged = shared.tags
-    return version, changed
+    return version, changed, String[version.columns.id[n] for n in parts]
 end
 
 # The inputs of the views: `declared`, each input with its address and its origin; and `every`, the
@@ -1063,7 +1065,7 @@ viewtypes_revision(views::Views)::Int = Int(Base.get_world_counter()) + views.de
 # Give a new revision to each input that moved, to the output of each view that follows it, and to
 # the addresses that follow the whole workspace. Return whether a value that an input follows got a
 # new revision, so that the next pass gives that input its own. The caller holds the lock of the views.
-function raise_revisions!(views::Views, workspace::Workspace, inputs, moved::Set{ViewInput}, changed::Vector{String})::Bool
+function raise_revisions!(views::Views, workspace::Workspace, inputs, moved::Set{ViewInput}, changed::Vector{String}, parts::Vector{String})::Bool
     for address in ("status", "types", "errors", "inbox", "failed", "tags", "metadata", "grouptypes")
         views.revisions[address] = generation(workspace)
     end
@@ -1082,10 +1084,10 @@ function raise_revisions!(views::Views, workspace::Workspace, inputs, moved::Set
     end
     ## An item that a function subscribes to, or that an input follows a piece of, follows its changes.
     values_followed = Set{String}(first(split_address(address)) for address in (followed_value(views, input) for (_, input, _) in inputs.declared) if address !== nothing)
-    if !isempty(changed)
+    if !isempty(changed) || !isempty(parts)
         followed = union(Set{String}(first(list).base for list in values(views.subscriptions) if is_item_address(first(list).base)),
             filter(is_item_address, values_followed))
-        changed_ids = Set{String}(changed)
+        changed_ids = union!(Set{String}(changed), parts)
         for base in followed
             item_id(base) in changed_ids && (raise!(views, base); push!(raised, base))
         end
@@ -1291,8 +1293,8 @@ end
 # keeps them with the value, and the values of the subitems of each item (see `set_parent!`). A read
 # takes them from there, without the data of the item, so it takes the time of the number of
 # subitems and of their ranges, whatever the size of the data; an item without subitems costs one
-# cell of a column. A change of the subitems of an item is a change of the item, which gives the
-# item and the inputs that hold it a new revision (see [`tell!`](@ref)).
+# cell of a column. A change of the subitems of an item gives the address of the item a new revision (see [`tell!`](@ref)).
+# The inputs that hold the item keep theirs, so a selection never draws a plot of the same data again.
 
 # The subitems of the item `id`, which a read reaches without the data of the item.
 struct SubitemsOf
@@ -2193,14 +2195,15 @@ function assign_selection!(workspace::Workspace, x::String, members::Vector{Stri
     reselected!(workspace, x)
     return nothing
 end
-function assign_selection!(workspace::Workspace, x::String, parts::Dict{String,Tuple})::Nothing
-    ## Each subitem is made ahead of background work, so that the windows that show its parent
-    ## highlight it.
-    for (parent, indices) in parts
-        sub = "$x/$parent"
-        request!(workspace.catalog, assign!(workspace, sub, Computation(SubItem, sub, Latest(parent), indices)), INTERACTIVE)
+assign_selection!(workspace::Workspace, x::String, parts::Dict{String,Tuple})::Nothing =
+    assign_selection!(workspace, x, Dict{String,Computation}("$x/$parent" => Computation(SubItem, "$x/$parent", Latest(parent), indices) for (parent, indices) in parts))
+# The computations give the members, by their ids.
+function assign_selection!(workspace::Workspace, x::String, made::Dict{String,Computation})::Nothing
+    ## Each member is made ahead of background work, so that the windows that show the parent of a subitem highlight it.
+    for (member, value) in made
+        request!(workspace.catalog, assign!(workspace, member, value), INTERACTIVE)
     end
-    return assign_selection!(workspace, x, String["$x/$parent" for parent in keys(parts)])
+    return assign_selection!(workspace, x, collect(String, keys(made)))
 end
 
 # Remove the assigned item `x`, and the subitems that `assign_selection!` made for it. The
@@ -2276,7 +2279,7 @@ visualize!(workspace, <view type>(; items="view/<view id>/selection"); id="<id o
 visualize!(workspace, <view type>(; selection=selection(view)); id="<id of another view>")           # selects together with `view`
 ```
 
-It throws when nothing can be selected in the view, as in a plot.
+It throws when nothing can be selected in the view, as in a code view.
 """
 function selection(view::ViewHandle)::Selection
     x = selection_of(view).id
@@ -2286,11 +2289,13 @@ end
 """
     select!(view::ViewHandle, ids)
     select!(view::ViewHandle, parts)
+    select!(view::ViewHandle, items)
 
 Select the items with the ids `ids` in `view`, in place of what was selected, or in a view that
 selects parts of the data of items, such as a [`TableView`](@ref), the `parts`, each made by
-`view(item, indices...)`. An empty list clears the selection. Every view that shares the selection
-or follows it changes too.
+`view(item, indices...)`. Such a view can also select `items` that it made itself, such as a table of the points in a plot. The workspace then keeps a copy of each
+one as `<selection id>/<item id>`, which [`reconstruct`](@ref DataBrowserAPI.reconstruct) makes, for as long as it is selected. An empty list clears the
+selection. Every view that shares the selection or follows it changes too.
 
 ```julia
 select!(views(workspace)["<view id>"], ["<item id>", "<item id>"])
@@ -2313,6 +2318,20 @@ function select!(view::ViewHandle, parts::AbstractVector{<:SubItem})::Nothing
     onbookkeeper(() -> assign_selection!(workspace, found.id, Dict{String,Tuple}(parent(sub) => sub.indices for sub in parts)), workspace)
     return nothing
 end
+function select!(view::ViewHandle, items::AbstractVector{<:AbstractDataItem})::Nothing
+    (; workspace), found = view, selection_of(view)
+    found.type === SubItem || error("The view '$(view.id)' selects items: give their ids")
+    allunique(id.(items)) || error("Two of the items have the same id")
+    made = Dict{String,Computation}()
+    for item in items
+        x = "$(found.id)/$(id(item))"
+        made[x] = Computation(copy_item, x, item)
+    end
+    onbookkeeper(() -> assign_selection!(workspace, found.id, made), workspace)
+    return nothing
+end
+
+copy_item(x::String, item::AbstractDataItem) = reconstruct(typeof(item), x, data(item), Dict{Symbol,Any}(metadata(item)))
 
 # The selection of `view`, as `selections` gives it.
 # TODO: name the output, for a view with two selections.

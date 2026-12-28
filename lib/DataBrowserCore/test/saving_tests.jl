@@ -102,6 +102,49 @@ end
     end
 end
 
+@testitem "a selected part of an item gives the item a new revision, and leaves the output of the views that show it" setup=[SavingTests] begin
+    mktempdir() do folder
+        in_workspace(SavingProject(folder, false)) do workspace
+            foreach(id -> visualize!(workspace, W.SmartView(); items="item/a", id), ["one", "other"])
+            told = Threads.Atomic{Int}(0)
+            subscribe(_ -> Threads.atomic_add!(told, 1), workspace, "item/a")
+            W.wait_workspace_idle!(workspace)
+            before = told[], W.revision(workspace, "view/other/output")
+            select!(views(workspace)["one"], [view(workspace["a"], [2], :)])
+            W.wait_workspace_idle!(workspace)
+            @test told[] > first(before)
+            @test W.revision(workspace, "view/other/output") == last(before)
+            @test only(read(workspace, "item/a/subitems").subitems).indices[1] == [2:1:2]
+        end
+    end
+end
+
+@testitem "an item that a view made to select it is there after a restart, until the view selects something else" setup=[SavingTests] begin
+    import DataBrowserAPI
+    struct MadeByView <: DataBrowserAPI.AbstractDataItem
+        id::String
+        x::Vector{Float64}
+    end
+    DataBrowserAPI.id(item::MadeByView) = item.id
+    DataBrowserAPI.data(item::MadeByView) = (; item.x)
+    DataBrowserAPI.reconstruct(::Type{MadeByView}, id::AbstractString, data, ::Dict) = MadeByView(id, data.x)
+    chosen(workspace) = [workspace[x] for x in members(selection(views(workspace)["table"]))]
+    mktempdir() do folder
+        in_workspace(SavingProject(folder, true)) do workspace
+            table = visualize!(workspace, W.SmartView(); items="item/a", id="table")
+            select!(table, [MadeByView("points", [1.5, 2.5])])
+            @test only(chosen(workspace)).x == [1.5, 2.5]
+        end
+        in_workspace(SavingProject(folder, true)) do workspace
+            @test members(selection(views(workspace)["table"])) == ["view/table/selection/points"]
+            @test only(chosen(workspace)).x == [1.5, 2.5]
+            select!(views(workspace)["table"], [view(workspace["a"], [2], :)])
+            @test only(chosen(workspace)).data.x == [2]
+            @test !haskey(workspace, "view/table/selection/points")
+        end
+    end
+end
+
 @testitem "a change of the setting `save` counts from then on, and at the next opening" setup=[SavingTests] begin
     mktempdir() do folder
         project = SavingProject(folder, false)

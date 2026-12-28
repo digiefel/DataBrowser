@@ -4,7 +4,7 @@
 #     output(view) ──▶ OpenPlot: one figure ──┬──▶ PlotWindow on a computer: a screen of WgpuMakie ──▶ viewer
 #                                             └──▶ PlotWindow on a phone:    a screen of WgpuMakie ──▶ viewer
 #
-# An `OpenPlot` exists while a window of its view is open. It calls `output` again at each new revision of the output, and gives the open figure the states `limits` and `size`
+# An `OpenPlot` exists while a window of its view is open. It calls `output` again at each new revision of the output, and gives the open figure the states `limits`, `size` and `rectangle`
 # of the view when they change. A figure has one size, so the window that the user works in writes the state `size`, and the other windows scale the figure.
 #
 # The two parts of a view send each other the messages of `plot_view.jl`:
@@ -27,8 +27,8 @@ module DataBrowserPlotsWgpuMakieExt
 
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: send, subscribe, views, write!
-using DataBrowserCore.Workspace: RunStopped, ViewWindow, Workspace, change_shown!, current_view, label, revision, saves, shows!, start_run!
-using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, faithful_code, item_error, place, unused_plot_file
+using DataBrowserCore.Workspace: RunStopped, ViewWindow, Workspace, change_shown!, current_view, label, revision, saves, select!, selection, shows!, start_run!
+using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, faithful_code, item_error, place, selected_data, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
 
@@ -66,10 +66,13 @@ mutable struct OpenPlot
     limits::Dict{String,Vector{Float64}}
     const automatic::IdDict{Makie.Axis,Makie.Rect2d}
     takes_limits::Bool
+    # The items that the figure draws, and the figure and the state `rectangle` for which the view selected its data last.
+    drawn::Vector{String}
+    selected_in::Tuple{Union{Nothing,Makie.Figure},Dict{String,Vector{Float64}}}
 end
 OpenPlot(workspace::Workspace, view::String) = OpenPlot(workspace, view, ReentrantLock(), [], nothing,
     (; state="loading", message="", failed=Tuple{String,String}[], failures=0), Base.Event(true),
-    nothing, ReentrantLock(), nothing, Dict{String,Vector{Float64}}(), IdDict{Makie.Axis,Makie.Rect2d}(), false)
+    nothing, ReentrantLock(), nothing, Dict{String,Vector{Float64}}(), IdDict{Makie.Axis,Makie.Rect2d}(), false, String[], (nothing, Dict{String,Vector{Float64}}()))
 
 mutable struct PlotWindow
     const window::ViewWindow
@@ -143,9 +146,9 @@ numbered(window::PlotWindow, number::Int)::Union{Nothing,WgpuMakie.Screen} =
 # Make the figure of the plot now, and again at each change until its last window closes.
 function start!(plot::OpenPlot)::Nothing
     (; workspace, view) = plot
-    ## The plot makes a new figure when the output of the view changes, and gives new limits and a new size to the
-    ## open figure (see `take_limits!` and `take_size!`).
-    subscriptions = [subscribe(_ -> notify(plot.wake), workspace, "view/$view/$part") for part in ("output", "state/limits", "state/size")]
+    ## The plot makes a new figure when the output of the view changes, and gives new limits, a new size and a new rectangle to the
+    ## open figure (see `take_limits!`, `take_size!` and `take_rectangle!`).
+    subscriptions = [subscribe(_ -> notify(plot.wake), workspace, "view/$view/$part") for part in ("output", "state/limits", "state/size", "state/rectangle")]
     ## The task runs on a default thread, so that the code of the plot does not hold up the
     ## messages of the clients. The plots make and change their figures one at a time, so a plot
     ## that takes long to make delays the updates of the others.
@@ -252,7 +255,7 @@ end
 function draw!(plot::OpenPlot)
     (; workspace, view) = plot
     address = "view/$view/output"
-    @lock(plot.owning, revision(workspace, address) == plot.read_at) && return (take_size!(plot); take_limits!(plot))
+    @lock(plot.owning, revision(workspace, address) == plot.read_at) && return (take_size!(plot); take_limits!(plot); take_rectangle!(plot))
     ## A view that is behind runs when its first window opens. The end of the run wakes the task.
     (; mode, state) = read(workspace, "view/$view/run")
     if mode == "single" && plot.read_at === nothing && state != "current"
@@ -298,8 +301,11 @@ function draw!(plot::OpenPlot)
     follow_size!(plot, found.figure)
     source = graphic(found.figure)
     source === nothing || save_edits!(plot, found.figure, source, found.files)
+    follow_rectangle!(plot, found.figure)
+    plot.drawn = found.drawn
     @lock plot.lock plot.figure = found.figure
     status!(plot, "drawn"; found.failed)
+    take_rectangle!(plot)
 end
 is_empty(figure::Makie.Figure)::Bool = (source = graphic(figure); source !== nothing && isempty(source[].lines))
 
@@ -418,7 +424,7 @@ function take_limits!(plot::OpenPlot)
         try
             for axis in figure.content
                 axis isa Makie.Axis || continue
-                target = haskey(limits, place(axis)) ? rectangle(limits[place(axis)]) : get(plot.automatic, axis, axis.targetlimits[])
+                target = haskey(limits, place(axis)) ? area(limits[place(axis)]) : get(plot.automatic, axis, axis.targetlimits[])
                 isapprox(target, axis.targetlimits[]) || (axis.targetlimits[] = target)
             end
         finally
@@ -427,7 +433,52 @@ function take_limits!(plot::OpenPlot)
     end
     return
 end
-rectangle((x0, y0, x1, y1)) = Makie.Rect2d(x0, y0, x1 - x0, y1 - y0)
+area((x0, y0, x1, y1)) = Makie.Rect2d(x0, y0, x1 - x0, y1 - y0)
+
+# ## The selection
+#
+# The user draws a rectangle with a tool of WgpuMakie, in any window. The state `rectangle` saves it, and the data in it becomes the selection of the view:
+#
+#     the user drags ──▶ WgpuMakie.selection(figure) ──▶ state `rectangle` ──▶ selected_data ──▶ view/<view id>/selection
+#                                      ▲                      │
+#                                      └── take_rectangle! ◀──┘    also for a new figure, after the items changed
+#
+# TODO: when a script or another view changes a selection that the plot shares, the figure keeps its rectangle.
+function follow_rectangle!(plot::OpenPlot, figure)
+    Makie.on(WgpuMakie.selection(figure)) do selected
+        saved = Dict{String,Vector{Float64}}()
+        selected === nothing || (saved[place(selected.axis)] = [minimum(selected.limits)..., maximum(selected.limits)...])
+        saved == current_view(plot.workspace, plot.view).rectangle || write!(plot.workspace, "view/$(plot.view)/state/rectangle", saved)
+    end
+end
+
+# Show the state `rectangle` in the figure, and select the data in it, if the figure or the state is another one than before.
+function take_rectangle!(plot::OpenPlot)
+    (; workspace, figure) = plot
+    figure === nothing && return
+    (; rectangle) = current_view(workspace, plot.view)
+    (before, taken) = plot.selected_in
+    before === figure && taken == rectangle && return
+    plot.selected_in = (figure, copy(rectangle))
+    ## Without a rectangle, the selection is the one that a script made.
+    isempty(rectangle) && isempty(taken) && return
+    axis = nothing
+    @lock WgpuMakie.FIGURE_LOCK begin
+        at = findfirst(block -> block isa Makie.Axis && haskey(rectangle, place(block)), figure.content)
+        at === nothing || (axis = figure.content[at])
+        shown = WgpuMakie.selection(figure)
+        limits = axis === nothing ? nothing : area(rectangle[place(axis)])
+        wanted = limits === nothing ? nothing : (; axis, limits)
+        shown[] == wanted || (shown[] = wanted)
+    end
+    view = views(workspace)[plot.view]
+    ## A plot that draws its own selection would select again, without end.
+    own = selection(view).id
+    any(x -> x == own || startswith(x, "$own/"), plot.drawn) && return
+    axis === nothing && return select!(view, String[])
+    items = [workspace[x] for x in plot.drawn]
+    return select!(view, @lock(WgpuMakie.FIGURE_LOCK, selected_data(axis, area(rectangle[place(axis)]), items)))
+end
 
 # An edit in the plot editor draws a new plot in the figure, and the view keeps its code in the file
 # of its state `file`, so that a new figure, such as for other items, draws it too. `source` holds the

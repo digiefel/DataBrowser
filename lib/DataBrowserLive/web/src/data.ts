@@ -189,8 +189,6 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
       section.append(title, body)
       const address = at(view.output, item.id)
       const redraw = async () => {
-        // The subitems first, so that the cells on screen show them before the data is read again.
-        await window.rows.readSubitems(item.id)
         const drawn = await show(body, address, [item.id], item.id)
         shows?.(drawn)
         const found = drawn?.failed ? undefined : drawn
@@ -198,7 +196,13 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
         type.textContent = found ? `${found.type}${found.size}` : ''
         picker(title, found)
       }
-      return { id: item.id, section, redraw, stop: rt.subscribe(address, redraw) }
+      const stops = [
+        rt.subscribe(address, redraw),
+        // The parts of the data that any view selects, such as a plot, come and go while the data stays the same. The values of variables that a code view
+        // gives in `known` are no items.
+        ...(known ? [] : [rt.subscribe(at('item', item.id), () => window.rows.readSubitems(item.id))]),
+      ]
+      return { id: item.id, section, redraw, stop: () => stops.forEach(stop => stop()) }
     })
     sections = drawnSections
     el.replaceChildren(...drawnSections.map(item => item.section))

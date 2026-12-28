@@ -154,6 +154,12 @@ function _precompile_plot(workspace)::Nothing
             @lock WgpuMakie.FIGURE_LOCK editor(figure)(Dict{String,Any}("cmd" => "set_layer_visible", "layer_id" => 1, "visible" => visible))
             receive(window, false)
         end
+        ## The user drags a rectangle over the left half of a 2D plot, which selects rows of the items.
+        for axis in filter(block -> block isa Axis, figure.content)
+            (x, y), (width, height) = axis.finallimits[].origin, axis.finallimits[].widths
+            DataBrowserCore.write!(workspace, "view/plot/state/rectangle", Dict(DataBrowserPlots.place(axis) => [x, y, x + width / 2, y + height]))
+            timedwait(() -> !isempty(members(selection(views(workspace)["plot"]))), 60) === :ok || error("The rectangle of the precompile workload selects nothing")
+        end
         close(window)
     end
     return nothing
