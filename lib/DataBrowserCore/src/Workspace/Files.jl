@@ -140,6 +140,7 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
                 end
             end
             notify(views.event)
+            module_saved!(workspace, joinpath(folder, name))
         end
     catch error
         ## `close` ends the wait with an `EOFError`.
