@@ -433,11 +433,13 @@ end
 
 # What the workspace keeps of the last run of a view in the mode `single`, under the lock of the views (see `Runs.jl`).
 mutable struct Held
-    ## The view as it was at its last run, with the items that its inputs held then, a number for these and the data of the items, and what its code gave, for each form of
-    ## the view that a reader asked for.
+    ## The view as it was at its last run, with the items that its inputs held then, a number for these and the data of the items, and the latest results of its code, each with the
+    ## form of the view that a reader asked for.
     last::Union{Nothing,AbstractView}
     stamp::UInt
-    results::Dict{String,Any}
+    const results::Vector{Pair{String,Any}}
+    ## Whether a window may show a result of this run.
+    shown::Bool
     ## How many runs started or were stopped: a run whose number is another one now has no effect.
     number::Int
     ## Whether the last run waits for its items, and how many calls of its code run.
@@ -448,7 +450,7 @@ mutable struct Held
     other::Bool
 end
 # A view without a run is behind, as after the workspace opened again.
-Held() = Held(nothing, 0, Dict(), 0, false, 0, true, false)
+Held() = Held(nothing, 0, [], false, 0, false, 0, true, false)
 
 """
 The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
@@ -868,7 +870,7 @@ Base.propertynames(::Workspace, private::Bool=false) = private ?
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
 public project, saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
-    label, processed, current_view, shows!, revision, made_from, file_versions, keeps_output, change_shown!, start_run!, RunStopped, stored, function_name, id, item_address, add_module!, add_mod!
+    label, processed, current_view, shows!, revision, made_from, file_versions, shares_output, change_shown!, start_run!, RunStopped, stored, function_name, id, item_address, add_module!, add_mod!
 
 """
     project(workspace) -> AbstractProject

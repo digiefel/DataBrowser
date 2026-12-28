@@ -328,8 +328,7 @@ end
 # "view/metadata1/label" for `:label`, or `nothing`. The caller holds the lock of the views.
 function viewed(views::Views, address::AbstractString, part::Symbol)
     found = view_address(address)
-    return found !== nothing && found.part === part && found.name === Symbol("") && haskey(views.views, found.view) &&
-        (part !== :run || is_run(views.views[found.view])) ? found.view : nothing
+    return found !== nothing && found.part === part && found.name === Symbol("") && haskey(views.views, found.view) ? found.view : nothing
 end
 
 # Whether only the clients of `view` use its state `name`. The method can be newer than the task that asks.
@@ -498,7 +497,7 @@ function Base.show(io::IO, ::MIME"text/plain", handle::ViewHandle)
     print(io, type_name(view), " ", repr(x), " · ", view_label(from, x))
     rows = [(field.role, field_address(x, field), field.role === :output ? "" : field.role === :input && field.value === nothing ? "every item" : described(io, field.value)) for field in view_fields(view)]
     pushfirst!(rows, (:output, string(ViewAddress(x, :output)), ""))
-    is_run(view) && insert!(rows, 2, (:run, string(ViewAddress(x, :run)), join(@lock(views.lock, run_part(views, x)), ", ")))
+    insert!(rows, 2, (:run, string(ViewAddress(x, :run)), join(@lock(views.lock, run_part(views, x)), ", ")))
     width = maximum(row -> textwidth(row[2]), rows)
     for (role, address, value) in rows
         print(io, "\n  ", rpad(role, 8), isempty(value) ? address : rpad(address, width + 2) * value)
@@ -960,7 +959,7 @@ function tell!(views::Views, workspace::Workspace)::Nothing
         moved = moved_inputs!(told, workspace, inputs, changed)
         @lock views.lock begin
             ## The next pass gives the inputs that follow a raised value their new revisions.
-            outputs, codes = raise_revisions!(views, workspace, inputs, moved, changed), raise_code!(views, told, inputs)
+            outputs, codes = raise_revisions!(views, workspace, inputs, moved, changed), raise_code!(views, workspace, told, inputs)
             (outputs || codes) && notify(views.event)
             closed = call_subscribers!(views)
             unshow!(views, workspace, version, told, inputs, moved, closed)
@@ -1812,7 +1811,7 @@ DataBrowserAPI.output(view::ViewHandle; state...) = compute_output(view.workspac
 # the same revision of the address takes the result that the workspace keeps, and calls nothing.
 #
 # The workspace keeps the last `KEPT_OUTPUTS` outputs of each view, and forgets the older ones and
-# those of the views that left. If [`keeps_output`](@ref) is `false` for a view, as for a plot, each read calls `output` instead.
+# those of the views that left. If [`shares_output`](@ref) is `false` for a view, as for a plot, each read calls `output` instead.
 const KEPT_OUTPUTS = 8
 
 """
@@ -1864,12 +1863,12 @@ function view_output(x::OutputRead)
 end
 
 """
-    keeps_output(view::AbstractView) -> Bool
+    shares_output(view::AbstractView) -> Bool
 
 Whether the workspace keeps the output of `view` and gives the same one to every window and script. The default is `true`. It is `false` for a view whose windows change the output that they get, as
 the windows of a plot do when they give the figure their own size: each call of `output(view)`, from a window or a script, then computes a new one.
 """
-keeps_output(::AbstractView)::Bool = true
+shares_output(::AbstractView)::Bool = true
 
 # The code that an output runs: the type of the view and the methods of `output` that it can call.
 code_roots(::AbstractProject, ::Type{<:Tuple{typeof(view_output),OutputOf{V}}}, f) where {V} =
@@ -1935,7 +1934,7 @@ end
 function compute(workspace::Workspace, x::AbstractString, view::AbstractView)
     check_code!(workspace)
     remember_code!(workspace, x, view)
-    keeps_output(view) || return view_output(OutputRead(workspace, OutputOf(x, view)))
+    shares_output(view) || return view_output(OutputRead(workspace, OutputOf(x, view)))
     views, catalog, value = workspace.views, workspace.catalog, Computation(view_output, OutputOf(x, view))
     while true
         c = onbookkeeper(workspace) do
@@ -2727,7 +2726,7 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
         end
     end
     haskey(entry, "label") && (values[(:label, Symbol(""))] = entry["label"])
-    get(entry, "run", "") in MODES && is_run(view) && (values[(:run, Symbol(""))] = entry["run"])
+    get(entry, "run", "") in MODES && (values[(:run, Symbol(""))] = entry["run"])
     return view, values
 end
 
@@ -2742,6 +2741,7 @@ function restored_described(views::Views, entry::AbstractDict, type::AbstractStr
         values[(:state, name)] = get(written, String(name), value)
     end
     haskey(entry, "label") && (values[(:label, Symbol(""))] = entry["label"])
+    get(entry, "run", "") in MODES && (values[(:run, Symbol(""))] = entry["run"])
     return view, values
 end
 

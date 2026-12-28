@@ -104,5 +104,5 @@ declared(workspace::Workspace, x::AbstractString)::AbstractView = @lock workspac
 function message_types(view::AbstractView)::Vector{Type}
     receivers = Base.invokelatest(methods, receive, Tuple{Workspace,typeof(receiver_of(view)),Any,Any})
     types = unique!(Type[T for method in receivers for T in Base.uniontypes(fieldtype(Base.unwrap_unionall(method.sig), 5))])
-    return sort!(filter!(T -> is_run(view) || !(T in (Run, Start, Stop)), types); by=nameof)
+    return sort!(types; by=nameof)
 end
