@@ -442,11 +442,13 @@ Script(path) = Script(path, nothing, Dict{String,Any}(), nothing)
 
 # What the workspace keeps of the last run of a view in the mode `single`, under the lock of the views (see `Runs.jl`).
 mutable struct Held
-    ## The view as it was at its last run, with the items that its inputs held then, a number for these and the data of the items, and what its code gave, for each form of
-    ## the view that a reader asked for.
+    ## The view as it was at its last run, with the items that its inputs held then, a number for these and the data of the items, and the latest results of its code, each with the
+    ## form of the view that a reader asked for.
     last::Union{Nothing,AbstractView}
     stamp::UInt
-    results::Dict{String,Any}
+    const results::Vector{Pair{String,Any}}
+    ## Whether a window may show a result of this run.
+    shown::Bool
     ## How many runs started or were stopped: a run whose number is another one now has no effect.
     number::Int
     ## Whether the last run waits for its items, and how many calls of its code run.
@@ -460,7 +462,7 @@ mutable struct Held
     ## One run for this code view at a time.
     const turn::ReentrantLock
 end
-Held() = Held(nothing, 0, Dict(), 0, false, 0, false, false, nothing, ReentrantLock())
+Held() = Held(nothing, 0, [], false, 0, false, 0, false, false, nothing, ReentrantLock())
 
 # The values that one code view wants (see `Variables.jl`): the code that it shows, and for each of its functions the signatures of its methods and the runs that can give them.
 const WantedFunction = @NamedTuple{signatures::Vector{Any}, runs::Vector{Any}}

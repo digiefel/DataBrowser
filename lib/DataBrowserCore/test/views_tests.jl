@@ -105,10 +105,24 @@ DataBrowserAPI.sources(::ManyWafersProject) = [ManyWafers()]
 DataBrowserAPI.read(::ManyWafersProject, ::ManyWafers, file::WaferFile) = Wafer(file.name)
 DataBrowserAPI.process(::ManyWafersProject, wafer::Wafer) = MeasuredWafer(wafer.name)
 
+# A project whose source lists `b1`, `b2` and `b3`, and later what a test gives to `LISTED`.
+struct GrowingProject <: AbstractProject end
+struct GrowingSource <: AbstractDataSource end
+const LISTED = Channel{Vector{WaferFile}}(1)
+DataBrowserAPI.id(::GrowingSource) = "growing"
+DataBrowserAPI.label(::GrowingSource) = "growing"
+function DataBrowserAPI.watch_source(::GrowingSource, on_change; cancel_token)
+    on_change(DataBrowserAPI.SourceChanges(WaferFile.(["b1", "b2", "b3"]); complete=true))
+    on_change(DataBrowserAPI.SourceChanges(take!(LISTED); complete=true))
+end
+DataBrowserAPI.project_name(::GrowingProject) = "growing"
+DataBrowserAPI.sources(::GrowingProject) = [GrowingSource()]
+DataBrowserAPI.read(::GrowingProject, ::GrowingSource, file::WaferFile) = Wafer(file.name)
+
 # The workspace keeps its views in `databrowser.toml`, in the folder of its project: a temporary one
 # for these tests.
 const FOLDER = mktempdir()
-DataBrowserAPI.project_folder(::Union{WafersProject,FlakyProject,ManyWafersProject}) = FOLDER
+DataBrowserAPI.project_folder(::Union{WafersProject,FlakyProject,ManyWafersProject,GrowingProject}) = FOLDER
 
 struct NotesProject <: AbstractProject
     folder::String
@@ -121,7 +135,7 @@ DataBrowserAPI.sources(::NotesProject) = AbstractDataSource[]
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export Drawing, Mark, ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, ManyWafersProject, JSON, Lots, NotesProject, READ_WORKSPACE, ReadingView, SlowCount, W, WafersProject, id
+export Drawing, Mark, ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, GrowingProject, LISTED, ManyWafersProject, JSON, Lots, NotesProject, READ_WORKSPACE, ReadingView, SlowCount, W, WaferFile, WafersProject, id
 
 end
 
@@ -260,6 +274,7 @@ end
         close(subscription)
 
         # An address in another form names the same file, and its subscriber hears of a change.
+        revisions = Channel{Int}(Inf)
         subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots//./a.jl")
         first = take!(revisions)
         write(joinpath(workspace.folder, "plots", "a.jl"), "3 + 3\n")
@@ -280,6 +295,7 @@ end
         write(joinpath(workspace.folder, "plots", ".hidden"), "")
         @test read(workspace, "file/plots/").values == ["a.jl", "b.jl", "folder/"]
         @test read(workspace, "file/plots//./").values == ["a.jl", "b.jl", "folder/"]
+        revisions = Channel{Int}(Inf)
         subscription = W.subscribe(revision -> put!(revisions, revision), workspace, "file/plots/")
         first = take!(revisions)
         write(joinpath(workspace.folder, "plots", "c.jl"), "")
@@ -558,7 +574,7 @@ end
         W.wait_workspace_idle!(workspace)
         table = W.visualize!(workspace, W.MetadataTable(); id="table")
         view = W.visualize!(workspace, Lots(); id="lots")
-        @test mode(workspace) == "continuous" && [found.type for found in W.messages(view)] == [W.Run, W.Start, W.Stop] && isempty(W.messages(table))
+        @test mode(workspace) == "continuous" && [found.type for found in W.messages(view)] == [W.Run, W.Start, W.Stop]
         W.select!(table, ["w1"])
         @test shown(view) == ["Lw1"]
 
@@ -577,7 +593,6 @@ end
         wait(W.send(view, W.Run()))
         @test shown(view) == ["new"]
         @test is(workspace, "current")
-        @test_throws ErrorException W.send(table, W.Run())
     finally
         W.close_workspace!(workspace)
     end
@@ -592,6 +607,42 @@ end
         W.select!(W.views(workspace)["table"], ["w1", "w2"])
         @eval ViewTests lots(wafers, picked) = (; lot=[picked...])
         @test timedwait(() -> shown(view) == ["w1", "w2"], 30) === :ok
+    finally
+        W.close_workspace!(workspace)
+        rm(joinpath(FOLDER, "databrowser.toml"))
+    end
+end
+
+@testitem "views: a view that is stopped never shows old items next to new ones" setup=[ViewTests] begin
+    workspace = W.open_workspace(GrowingProject())
+    try
+        ## The source waits for the list, so the workspace is never idle.
+        @test timedwait(() -> length(W.items(workspace)) == 3, 30) === :ok
+        for (id, view) in ("tree" => W.TreeView(), "table" => W.MetadataTable(; sort="id"))
+            W.visualize!(workspace, view; id)
+        end
+        W.visualize!(workspace, W.TableView(); items=["item/b1"], id="data")
+        @test all(view -> [found.type for found in W.messages(view)] == [W.Run, W.Start, W.Stop], values(W.views(workspace)))
+        W.unvisualize!(workspace, "data")
+        shown(view::W.ViewHandle, range) = (found = W.output(view; range); String.((hasproperty(found, :items) ? found.items : found.cells).id))
+        state(view) = read(workspace, "view/$(id(view))/run").state
+        stopped = collect(values(W.views(workspace)))
+        for view in stopped
+            @test shown(view, 1:1) == ["b1"]
+            W.send(view, W.Stop())
+            ## Nothing changed, so the next items belong to those that the view shows.
+            @test shown(view, 2:3) == ["b2", "b3"]
+            @test state(view) == "current"
+        end
+        put!(LISTED, WaferFile.(["a1", "b1", "b2", "b3"]))
+        for view in stopped
+            @test timedwait(() -> state(view) == "behind", 30) === :ok
+            @test shown(view, 2:3) == ["b2", "b3"]
+            ## The view does not show this item yet, so it runs, and the items before are those of the same run.
+            @test shown(view, 4:4) == ["b3"]
+            @test shown(view, 1:2) == ["a1", "b1"]
+            @test state(view) == "current" && read(workspace, "view/$(id(view))/run").mode == "single"
+        end
     finally
         W.close_workspace!(workspace)
         rm(joinpath(FOLDER, "databrowser.toml"))

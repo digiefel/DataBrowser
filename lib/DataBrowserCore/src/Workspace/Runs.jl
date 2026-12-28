@@ -35,18 +35,21 @@
 #                ── gives `view/<view id>/output` a new revision ──▶ each window reads the output, which runs the code
 # ```
 #
+# ## When a window asks for more
+#
+# A window can ask for a part of the output that the last run did not give, such as the next items of a tree when the user scrolls. The view keeps the ids of its items and not their data,
+# so it can compute that part only from the present data. If the data or the code changed since the last run, the view runs once more, so that no window shows old items next to new ones:
+#
+# ```text
+#     a stopped tree shows items 1 to 40 ──▶ the user scrolls to 41 to 80 ──┬── nothing changed ──▶ computes 41 to 80
+#                                                                           └── an item changed ──▶ runs, and the windows read the output again
+# ```
+#
 # A code view shows the latest code in both modes. Its runs give the values of its variables (see [`Variables.jl`](Variables.md)), or are those of a script (see
 # [`Scripts.jl`](Scripts.md)).
 #
-# TODO: an input that follows a value, such as the output of another view, has no frozen copy. A window that reads the view with other values of its
-# states than before, such as other rows, gets a result of the latest value.
 # TODO: a change of the tags of an item does not make a view behind.
 # TODO: when the workspace opens again, a view in the mode `single` runs once for its first window, because its last result is not saved.
-
-# Whether `view` takes `Run`, `Start` and `Stop`, and so has the address `view/<view id>/run`. A client reads a tree, a table or data in parts, as the user scrolls, so these views
-# have no whole result to keep, and always show the latest items. A `ClientView` computes nothing in Julia.
-is_run(::AbstractView)::Bool = true
-is_run(::Union{TreeView,MetadataTable,OnItems,ClientView})::Bool = false
 
 const MODES = ("continuous", "single")
 
@@ -59,7 +62,7 @@ keeps_output(::CodeView) = false
 function is_single(views::Views, x::AbstractString)::Bool
     mode, held = get(views.values, string(ViewAddress(x, :run)), ""), get(views.held, x, nothing)
     ## A script runs at each save only when someone chose so.
-    return haskey(views.views, x) && (mode == "single" ? is_run(views.views[x]) : mode != "continuous" && held !== nothing && held.script !== nothing)
+    return haskey(views.views, x) && (mode == "single" || mode != "continuous" && held !== nothing && held.script !== nothing)
 end
 
 run_state(::Nothing) = "current"
@@ -86,7 +89,7 @@ function snapshot(workspace::Workspace, view::AbstractView)::Tuple{AbstractView,
     taken = with_fields(view, values)
     return taken, hash(repr(taken), stamp)
 end
-keep_run!(workspace::Workspace, held::Held, view::AbstractView) = ((held.last, held.stamp) = snapshot(workspace, view); held.results = Dict())
+keep_run!(workspace::Workspace, held::Held, view::AbstractView) = ((held.last, held.stamp) = snapshot(workspace, view); held.shown = false; empty!(held.results))
 
 """
     raise_output!(workspace, x; other=false) -> Bool
@@ -127,9 +130,9 @@ function change_shown!(change, workspace::Workspace, x::AbstractString)::Nothing
 end
 
 # The three messages that say when a view runs. A type of view can have methods of its own for them.
-receive(workspace, ::AbstractView, window, ::Run) = start_run!(workspace, window.view)
-receive(workspace, ::AbstractView, window, ::Start) = write_mode!(workspace, window.view, "continuous")
-receive(workspace, ::AbstractView, window, ::Stop) = stop_run!(workspace, window.view)
+receive(workspace, ::Union{AbstractView,AbstractDataView}, window, ::Run) = start_run!(workspace, window.view)
+receive(workspace, ::Union{AbstractView,AbstractDataView}, window, ::Start) = write_mode!(workspace, window.view, "continuous")
+receive(workspace, ::Union{AbstractView,AbstractDataView}, window, ::Stop) = stop_run!(workspace, window.view)
 
 # Write the mode of the view `x`.
 function write_mode!(workspace::Workspace, x::String, mode::String)::Nothing
@@ -141,6 +144,8 @@ function write_mode!(workspace::Workspace, x::String, mode::String)::Nothing
             views.values[address] = mode
             held = views.held[x] = Held()
             keep_run!(workspace, held, plain_view(views, x))
+            ## The windows show the result of the continuous run.
+            held.shown = true
             held.other = held.behind = !ready
         else
             ## `continuous` is the default.
@@ -270,23 +275,40 @@ function view_to_run(workspace::Workspace, x::AbstractString)::Union{Nothing,Abs
     return nothing
 end
 
-# The output of a view in the mode `single`, from its last run: `given` makes the view with the values of the states that the reader gives.
-function held_output(given, workspace::Workspace, x::AbstractString, held::Held)
+# Whether the windows show a result of the last run, and another part of it computed now would come from other data or code. The caller holds the lock of the views.
+is_mixed(workspace::Workspace, held::Held)::Bool = held.shown && (held.other || last(snapshot(workspace, held.last)) != held.stamp)
+
+# The output of a view in the mode `single`, from its last run: `given` makes the view with the values of the states that the reader gives. If that part would not
+# match what the windows show, the view runs first, unless `renew` is false.
+function held_output(given, workspace::Workspace, x::AbstractString, held::Held; renew::Bool=true)
     views = workspace.views
     if held.last === nothing
         @lock(views.lock, held.waiting) || start_run!(workspace, x)
         waited(() -> held.last !== nothing || !held.waiting, workspace)
     end
-    last, results = @lock views.lock (held.last, held.results)
-    last === nothing && error("The view '$x' has not run yet")
-    view = given(last)
+    ran, results = @lock views.lock (held.last, held.results)
+    ran === nothing && error("The view '$x' has not run yet")
+    view = given(ran)
     key = repr(view)
-    @lock views.lock haskey(results, key) && return safe_copy(results[key])
+    @lock views.lock begin
+        at = findfirst(found -> first(found) == key, results)
+        at === nothing || return safe_copy(last(results[at]))
+    end
+    if renew && @lock views.lock held.last === ran && is_mixed(workspace, held)
+        @lock(views.lock, held.waiting) || start_run!(workspace, x)
+        waited(() -> !held.waiting, workspace)
+        return held_output(given, workspace, x, held; renew=false)
+    end
     found = run_code(() -> compute(workspace, x, view), workspace, x)
     if found === nothing
-        @lock(views.lock, held.last === last && !held.waiting) && error("The view '$x' was stopped before it had a result")
-        return held_output(given, workspace, x, held)
+        @lock(views.lock, held.last === ran && !held.waiting) && error("The view '$x' was stopped before it had a result")
+        return held_output(given, workspace, x, held; renew)
     end
-    @lock views.lock results[key] = something(found)
+    ## The result of an earlier run does not belong to the present one.
+    @lock views.lock if held.last === ran
+        held.shown = true
+        push!(results, key => something(found))
+        length(results) > KEPT_OUTPUTS && popfirst!(results)
+    end
     return safe_copy(something(found))
 end
