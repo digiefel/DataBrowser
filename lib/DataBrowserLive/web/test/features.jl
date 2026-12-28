@@ -73,7 +73,8 @@ visualize!(workspace, MakieView(; items="view/tree/selection"); id="plot")
 
 # The desktop app DataBrowserLive gives each REPL its terminal. Here it runs from its source, so the
 # checks need no build of it.
-DataBrowser.desktop_command() = `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$(joinpath(@__DIR__, "..", "..")) -m DataBrowserLive`
+include("../../test/from_source.jl")
+DataBrowser.desktop_command() = APP_FROM_SOURCE
 DataBrowser.desktop_depot() = join(DEPOT_PATH, Sys.iswindows() ? ';' : ':')
 println("Terminals at ", DataBrowser.desktop_app().address)
 

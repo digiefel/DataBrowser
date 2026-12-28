@@ -1206,7 +1206,7 @@ class DBTiling extends HTMLElement {
       this.screen.append(border)
     })
 
-    if (phone) this.renderPages(areas)
+    if (phone) this.renderScreens(areas)
     // The status bar shows the work of the workspace and opens the command palette.
     else {
       this.status.innerHTML = `<button data-command="device.pair">${DEVICE} Pair device</button><button data-command="palette.open">Commands</button>`
@@ -1227,7 +1227,7 @@ class DBTiling extends HTMLElement {
   }
 
   // On a phone, draw the bar with a tab for each screen of `all`, and show the screen of the focused window.
-  renderPages(all: Layout[]) {
+  renderScreens(all: Layout[]) {
     const shown = Math.max(0, all.findIndex(area => leaves(area).some(leaf => leaf.id === this.focused)))
     // A tab that is replaced under a finger loses the tap, so the tabs stay as long as nothing changed.
     const tabs = all.map((area, index) => {

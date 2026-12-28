@@ -89,12 +89,12 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
 /**
  * The address that continues from `address` into its value by `words`, each a name of a field, a
  * key of a dictionary, a column, the number of an element or the id of an item, such as
- * `at('item/a.csv', 'data', 'x')`. A word may hold any character: `/` and `%` are written as `%2F`
+ * `at('item/<item id>', 'data', 'x')`. A word may hold any character: `/` and `%` are written as `%2F`
  * and `%25`, as `encodeURIComponent` writes them.
  */
 export const at = (address: string, ...words: string[]) => [address, ...words.map(encodeURIComponent)].join('/')
 
-/** What the view at `address` shows, such as `view/tree/output`, with the values `state` in place of those of its states. */
+/** What the view at `address` shows, `view/<view id>/output`, with the values `state` in place of those of its states. */
 export async function output(rt: Runtime, address: string, state: State): Promise<any> {
   const reply = await rt.read(address, state as Part)
   return reply.kind === 'output' ? reply.output : undefined

@@ -30,8 +30,8 @@ part(x::Previewed; asked...) = (given = part(x.found; asked...); merge(given, (;
 field(x::Previewed, name::AbstractString) = field(x.found, name)
 
 function reached(walk::Walk, x::VariableShown)
-    (; input, view) = x.shown
-    value = followed(walk.workspace, input)
+    (; address, view) = x.shown
+    value = value_or_failure(walk.workspace, address)
     chosen = Base.invokelatest(routed, view, value)
     found = shown(value, chosen, view)
     ## A value that the user gave a data view shows below the line, as an image and a page do.

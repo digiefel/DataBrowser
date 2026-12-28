@@ -317,7 +317,7 @@ function draw!(window::PlotWindow)
     ## Each window makes a figure of its own, laid out for its size, which the viewer then
     ## zooms and the plot editor changes. So the window calls `output` of the view itself, with
     ## the current states, and leaves alone the output that the workspace keeps for scripts at
-    ## `view/<id>/output`: that output is one figure for every reader, and kept unchanged.
+    ## `view/<view id>/output`: that output is one figure for every reader, and kept unchanged.
     ## Meanwhile, the client shows that the window loads. A figure that is there stays until the next one is ready,
     ## and a message about the items before goes away: it says nothing about these.
     status!(window, "loading")

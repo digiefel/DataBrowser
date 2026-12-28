@@ -4,12 +4,12 @@
 # value and the item, are two results of one run:
 #
 # ```text
-#     view/plot/code ──────┐                      a click on `peak`, or a read of view/code/output/variables/2/peak
-#                          ▼                        │
-#     view/code: the functions `setup` and `draw`   ▼
-#                                     `draw` gets a recorder ──▶ `draw` runs once more ──┬──▶ the figure in the plot window
-#                                                                                        └──▶ 2/trace   a DataFrame
-#                                                                                             2/peak    3.02
+#     view/<id of the plot>/code ──┐                a click on `peak`, or a read of view/<id of the code view>/output/variables/2/peak
+#                                  ▼                  │
+#     the code view: the functions `setup` and `draw`  ▼
+#                                       `draw` gets a recorder ──▶ `draw` runs once more ──┬──▶ the figure of the plot
+#                                                                                          └──▶ 2/trace   a DataFrame
+#                                                                                               2/peak    3.02
 # ```
 #
 # Each later run of the plot gives the figure and the values again. The functions with a *recorder*, which keeps the values, are in [`Recorders.jl`](Recorders.md).
@@ -98,8 +98,15 @@ end
 
 # The view whose code the code view `view` shows, or `nothing` for a file.
 function shown_view(view::CodeView)::Union{Nothing,String}
-    address = view.code isa FollowedValue ? view_address(view.code.address) : nothing
+    code = code_address(view)
+    address = code === nothing ? nothing : view_address(code)
     return address !== nothing && address.part === :code ? String(address.view) : nothing
+end
+
+# The path of the file at the address that `view` follows, or `nothing` when there is no file.
+function shown_path(workspace::Workspace, view::CodeView)::Union{Nothing,String}
+    code = code_address(view)
+    return code === nothing ? nothing : file_path(workspace, code)
 end
 
 # The functions of the code that `view` shows which run together with the function `key`, each with its methods, by their keys: `"2"` is the second function of the code of a view, and
@@ -110,7 +117,7 @@ function functions_with(workspace::Workspace, view::CodeView, key::String)::Dict
         code = methods_to_show(workspace, taken_view(workspace, shown, view.items))
         return Dict(string(number) => [place] for (number, place) in enumerate(code) if place isa Method)
     end
-    path = view.code isa FollowedValue ? file_path(workspace, view.code.address) : nothing
+    path = shown_path(workspace, view)
     path === nothing && return Dict{String,Vector{Method}}()
     return Dict(f.key => f.methods for f in file_functions(path, Base.read(path, String)) if f.key == key)
 end
@@ -393,7 +400,7 @@ end
 # A data view shows each of its items with a call of its own. The code runs on the first item that did not fail, once its data is computed.
 run_once(workspace::Workspace, view::AbstractView) = Base.invokelatest(output, workspace, view)
 function run_once(workspace::Workspace, x::OnItems)
-    x.items isa FollowedValue && return Base.invokelatest(output, workspace[x.items], x.view)
+    followed_value(workspace, x.items) === nothing || return Base.invokelatest(output, workspace[x.items], x.view)
     ids = items(workspace, x.items)
     for id in ids[within(x.range, length(ids))]
         processed(workspace, [id]) || return nothing

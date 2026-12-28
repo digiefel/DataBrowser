@@ -4,10 +4,9 @@ using DataBrowser
 
 # The app runs from its source, or from the folder that the variable LIVE_BUNDLE names, which holds the
 # compiled app.
-const LIVE = joinpath(pkgdir(DataBrowser), "lib", "DataBrowserLive")
+include("../../lib/DataBrowserLive/test/from_source.jl")
 const BUNDLE = get(ENV, "LIVE_BUNDLE", "")
-DataBrowser.desktop_command() = isempty(BUNDLE) ?
-    `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$LIVE -m DataBrowserLive` :
+DataBrowser.desktop_command() = isempty(BUNDLE) ? APP_FROM_SOURCE :
     `$(joinpath(BUNDLE, "bin", Sys.iswindows() ? "databrowser-live.exe" : "databrowser-live"))`
 DataBrowser.desktop_depot() = isempty(BUNDLE) ? join(DEPOT_PATH, Sys.iswindows() ? ';' : ':') : joinpath(BUNDLE, "share", "julia")
 

@@ -50,7 +50,7 @@ function follow_code!(workspace::Workspace, x::AbstractString; start::Bool=false
     views = workspace.views
     view, known = @lock views.lock (get(views.views, x, nothing), haskey(views.held, x) ? views.held[x].script : nothing)
     view isa CodeView || return nothing
-    path = view.code isa FollowedValue ? file_path(workspace, view.code.address) : nothing
+    path = shown_path(workspace, view)
     path === nothing || known !== nothing && known.path == path || is_script(workspace, path) || (path = nothing)
     text = path === nothing ? "" : Base.read(path, String)
     held, runs = @lock views.lock begin

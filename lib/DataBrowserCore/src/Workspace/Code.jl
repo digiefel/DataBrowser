@@ -63,13 +63,13 @@ The output is `(; pieces, variables, shown, script)`:
 The output gets a new revision when the code or the items change, also when a text editor saves the file of the code.
 
 ```julia
-view = visualize!(workspace, CodeView(; code="view/<view id>/code"); id="code")
-output(view).pieces[1].text                                           # the code, as text
-output(view).variables[1]["<name>"]                                   # the value of a variable
-write!(workspace, "view/code/state/views/1%2F<name>", SmartView())    # show it in the code
-write!(workspace, "view/code/input/code", "file/<path of a file>")    # show a file instead
-write!(workspace, "view/code/input/items", ["item/<item id>"])        # with the values for this item
-output(view).variables["process"]["<name>"]                           # of a variable in the function `process`
+view = visualize!(workspace, CodeView(; code="view/<id of the view to follow>/code"); id="<id of the code view>")
+output(view).pieces[1].text                                                          # the code, as text
+output(view).variables[1]["<name>"]                                                  # the value of a variable
+write!(workspace, "view/<id of the code view>/state/views/1%2F<name>", SmartView())  # show it in the code
+write!(workspace, "view/<id of the code view>/input/code", "file/<path>")            # show a file instead
+write!(workspace, "view/<id of the code view>/input/items", ["item/<item id>"])      # with the values for this item
+output(view).variables["process"]["<name>"]                                          # of a variable in the function `process`
 ```
 """
 struct CodeView <: AbstractView
@@ -80,12 +80,14 @@ end
 CodeView(; code=nothing, items=nothing, views=Dict{String,AbstractDataView}()) = CodeView(code, items, views)
 DataBrowserAPI.kind(::Type{CodeView}) = :code
 follows_workspace(::CodeView) = false
-DataBrowserAPI.label(view::CodeView) = code_label(view.code)
-code_label(_) = "Code"
-code_label(input::FollowedValue) = file_address(input.address) === nothing ? "Code" : basename(input.address)
+DataBrowserAPI.label(view::CodeView) = code_label(code_address(view))
+code_label(::Nothing) = "Code"
+code_label(address::String) = file_address(address) === nothing ? "Code" : basename(address)
+# The address of the code that `view` shows, or `nothing` when it shows none.
+code_address(view::CodeView)::Union{Nothing,String} = view.code === nothing || isempty(view.code.addresses) ? nothing : first(view.code.addresses)
 function DataBrowserAPI.output(workspace::Workspace, view::CodeView)
     pieces = [(; piece..., colors=code_colors(piece.file, piece.text), parts=parts_of(workspace, piece))
-              for piece in code_pieces(workspace, view.code)]
+              for piece in code_pieces(workspace, code_address(view))]
     x = READ_VIEW[]
     script = follow_code!(workspace, x; start=true).script
     script === nothing || foreach(piece -> sort!(prepend!(piece.variables, script_variables(piece.text))), pieces)
@@ -102,19 +104,17 @@ function parts_of(workspace::Workspace, piece)::Vector{CodePart}
     return path === nothing || !isfile(path) ? CodePart[] : code_parts(piece.text, module_of(path, piece.line, piece.text))
 end
 code_pieces(::Workspace, ::Nothing) = CodePiece[]
-code_pieces(workspace::Workspace, input::FollowedAddress) =
-    code_pieces(workspace, @lock workspace.views.lock taken_input(workspace.views, input.address))
 code_pieces(pieces::Vector{CodePiece}, _) = pieces
 code_pieces(text::AbstractString, address) =
     [CodePiece(file_address(address) === nothing ? "" : chopprefix(file_address(address), "file/"), 1, text)]
 # A Julia file that is loaded also has the variables of its functions.
-function code_pieces(workspace::Workspace, input::FollowedValue)
-    found = code_pieces(workspace[input], input.address)
-    path = endswith(input.address, ".jl") && file_address(input.address) !== nothing ? file_path(workspace, input.address) : nothing
+function code_pieces(workspace::Workspace, address::String)
+    found = code_pieces(workspace[ViewInput(address)], address)
+    path = endswith(address, ".jl") && file_address(address) !== nothing ? file_path(workspace, address) : nothing
     path === nothing || !isfile(path) || length(found) != 1 || append!(only(found).variables, file_variables(path, only(found).text))
     return found
 end
-code_pieces(_, address) = throw(ArgumentError("A code view shows the code of a view, such as 'view/plot/code', or a text, such as 'file/plots/plot.jl', and '$address' is none"))
+code_pieces(_, address) = throw(ArgumentError("A code view shows the code of a view, at 'view/<view id>/code', or a text, such as a file at 'file/<path>', and '$address' is none"))
 
 """
     code_colors(file, text) -> Vector{Tuple{Int,Int,Symbol}}
@@ -262,7 +262,7 @@ function raise_code!(views::Views, told::Told, inputs)::Bool
             raise!(views, string(ViewAddress(x, :output)))
             followed = true
         end
-        followed |= any(((_, input, _),) -> value_base(input) == address, inputs.declared)
+        followed |= any(((_, input, _),) -> address in input.addresses, inputs.declared)
     end
     filter!(found -> haskey(views.views, found.first), told.codes)
     all(x -> haskey(views.views, x), keys(views.watched.wanted)) || forget_values!(views)
@@ -438,7 +438,7 @@ struct ShownVariables
 end
 function field(x::ShownVariables, path::AbstractString)
     view = get(() -> error("The code view shows no variable '$path'"), x.views, path)
-    return VariableShown(ValueShown(path, FollowedValue("view/$(x.view_id)/output/variables/$path"), view))
+    return VariableShown(ValueShown(path, "view/$(x.view_id)/output/variables/$path", view))
 end
 
 """

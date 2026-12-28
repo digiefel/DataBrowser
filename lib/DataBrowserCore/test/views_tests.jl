@@ -164,6 +164,10 @@ end
         @test sort(read(workspace, "view/linked/input/items").table.id) == ["w1", "w2"]
         W.write!(workspace, "view/linked/input/items", ["item/w2"])
         @test isempty(read(workspace, "views").table.follows[3])
+        # A list can name a selection beside an item, and gives the items of both.
+        W.write!(workspace, "view/linked/input/items", ["view/table/selection", "item/w2"])
+        @test read(workspace, "view/linked/input/items").table.id == ["w1", "w2"]
+        W.write!(workspace, "view/linked/input/items", ["item/w2"])
         W.select!(tree, ["w1"])
         @test read(workspace, "view/linked/input/items").table.id == ["w2"]
         @test_throws ArgumentError W.write!(workspace, "view/linked/input/items", "view/nowhere/output")
@@ -202,10 +206,11 @@ end
         @test read(workspace, "view/metadata7/output/total").value == all_items.total
         @test read(workspace, "view/metadata7/output/names/2").text == "label"
         @test W.split_address("item/lab%2Frun 1/data/x") == ("item/lab%2Frun 1", ["data", "x"])
-        @test timedwait(() -> !read(workspace, "item/w1/data").working, 20) === :ok
-        @test read(workspace, "item/w1/data").text == "w1"
-        @test read(workspace, "item/w1/metadata/lot").text == "Lw1"
-        @test read(workspace, "view/linked/input/items/w1/metadata/lot").text == "Lw1"
+        ## The data stays in memory only until a read takes it, so a read may have to wait for it again.
+        reads(address, text) = timedwait(() -> get(read(workspace, address), :text, "") == text, 20) === :ok
+        @test reads("item/w1/data", "w1")
+        @test reads("item/w1/metadata/lot", "Lw1")
+        @test reads("view/linked/input/items/w1/metadata/lot", "Lw1")
         @test_throws Exception read(workspace, "item/w9")
         # A subscriber of a piece wakes only when the piece changes, not at each revision of the value.
         W.write!(workspace, "view/table/state/widths", Dict("lot" => 200))
