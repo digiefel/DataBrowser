@@ -63,7 +63,7 @@ mutable struct Recording
     ## What the run came from, for a run that a code view made for itself.
     stamp::Any
 end
-Recording() = Recording(Threads.SpinLock(), @lock(RECORDERS, Set{Recorder}(values(RECORDERS[]))), IdDict(), IdDict(), nothing, nothing)
+Recording(failure=nothing) = Recording(Threads.SpinLock(), recorders_in_use(), IdDict(), IdDict(), failure, nothing)
 
 # The recording of the run that calls the function, which the tasks that the run starts share.
 const RECORDING = ScopedValue{Union{Nothing,Recording}}(nothing)
@@ -147,8 +147,10 @@ end
 
 # ## Putting a recorder into a function
 
-# The recorders in use, by the signature of their function. An edit of the file replaces the method, and the signature stays.
-const RECORDERS = Base.Lockable(Dict{Any,Recorder}())
+# For all workspaces of this Julia: the recorders `in_use`, by the signature of their function, and the signatures of the functions whose values each workspace wants, by a number for the
+# workspace. Two workspaces can show the same function. An edit of the file replaces the method of a function, and the signature stays.
+const RECORDERS = Base.Lockable((; in_use=Dict{Any,Recorder}(), wanted=Dict{UInt,Set{Any}}()))
+recorders_in_use()::Set{Recorder} = @lock RECORDERS Set{Recorder}(values(RECORDERS[].in_use))
 
 """
     recorder!(method) -> Union{Nothing,Recorder}
@@ -160,10 +162,10 @@ function recorder!(method::Method)::Union{Nothing,Recorder}
     whole = whole_method(method)
     code = code_method(whole)
     @lock RECORDERS begin
-        known = get(RECORDERS[], code.sig, nothing)
+        known = get(RECORDERS[].in_use, code.sig, nothing)
         known !== nothing && known.method === code && return known
         made = make_recorder(code, whole)
-        made === nothing || (RECORDERS[][code.sig] = made)
+        made === nothing || (RECORDERS[].in_use[code.sig] = made)
         return made
     end
 end
@@ -192,15 +194,19 @@ function code_method(whole::Method)::Method
 end
 
 """
-    keep_recorders!(wanted)
+    want_recorders!(workspace_number, signatures)
 
-Internal. Take the recorders out of the functions whose signature is not in `wanted`.
+Internal. Say that a workspace wants the values of the functions with these `signatures` and of no others, and take the recorders out of the functions that no workspace wants.
 """
-function keep_recorders!(wanted)::Nothing
-    @lock RECORDERS for (signature, recorder) in collect(RECORDERS[])
-        signature in wanted && continue
-        delete!(RECORDERS[], signature)
-        set_code!(recorder.method, recorder.source, recorder.debuginfo)
+function want_recorders!(workspace_number::UInt, signatures::Set{Any})::Nothing
+    @lock RECORDERS begin
+        (; in_use, wanted) = RECORDERS[]
+        isempty(signatures) ? delete!(wanted, workspace_number) : (wanted[workspace_number] = signatures)
+        for (signature, recorder) in collect(in_use)
+            any(other -> signature in other, values(wanted)) && continue
+            delete!(in_use, signature)
+            set_code!(recorder.method, recorder.source, recorder.debuginfo)
+        end
     end
     return nothing
 end

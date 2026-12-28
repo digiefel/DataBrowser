@@ -428,6 +428,7 @@ scripts run:
 | `databrowser.read(address, part)` | a promise of the value at `address`, as `rt.read` gives it, where each Arrow table is a list of rows |
 | `databrowser.write(address, value)` | writes `value` to `address` |
 | `databrowser.subscribe(address, f)` | calls `f(revision)` at each new revision of `address`, and returns the function that stops it |
+| `databrowser.open(view, receive, begin)` | gets the messages of the view with the id `view`: calls `receive({ type, fields })` for each, and returns an object whose `send(type, fields)` sends the view one. `begin`, which can be left out, is called at the start and after a lost connection |
 | `databrowser.request(address, name, args)` | a promise of the result of the request `name` |
 
 When the window closes or draws the view again, the subscriptions of the page end.
@@ -489,7 +490,7 @@ export default {
 
 `view.state` has the values from the code, and `view.write` changes the code. While a mouse button or a finger is down in the widget, a write is only tried: the
 plot follows, and the file changes when the user lets go. For a value that the user only looks at, such as the one under the mouse in a list, use
-`view.write({ … }, { trial: true })`, which never changes the file. `rt.read(view.output)` gives what the method of `output` returns, if the view has one.
+`view.write({ … }, { trial: true })`, and write the value from before when the user looks away. The file stays as it is if Julia has loaded it. The file of a plot from the plot editor changes with each trial. `rt.read(view.output)` gives what the method of `output` returns, if the view has one.
 
 The widgets of DataBrowser are mods too, in the file `web/widgets.js` of the package DataBrowserWidgets. The file exports a list of mods, one for each of
 its views: `NumberView`, `IntervalView`, `ColorView`, `DateView`, `ChoiceView` and `FailedView`. A mod of the project for the same view takes its place.

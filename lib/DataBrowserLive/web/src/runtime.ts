@@ -62,11 +62,11 @@ export type Shown = { view: string; type: string; views: string[]; itself: boole
  */
 export type Reply = { revision: number; working: boolean; type?: string; representations?: string[]; shown?: Shown } & (
   | { kind: 'table' | 'items' | 'views'; table: Table; total: number; columns?: string[] }
-  /** The elements in `values`, the first dimension running fastest; `shape` is the size of the part, and `size` of the whole array. With `json`, each element is JSON text. */
   /** When the code of a view runs, `continuous` or `single`, and whether the view shows everything that changed: `current`, `behind` or `running`. */
   | { kind: 'run'; mode: string; state: string }
   /** What the view shows, as the method `output(workspace, view)` of its type returns it. */
   | { kind: 'output'; output: any }
+  /** The elements in `values`, the first dimension running fastest; `shape` is the size of the part, and `size` of the whole array. With `json`, each element is JSON text. */
   | { kind: 'array'; values: ArrayLike<unknown>; json: boolean; shape: number[]; size: number[]; ranges: number[][] }
   | { kind: 'text'; text: string; range: [number, number]; total: number }
   /**
@@ -160,10 +160,10 @@ export interface Runtime {
    */
   write(address: string, value: unknown): Promise<string | undefined>
   /**
-   * Open a window on the view `view`. `receive` gets each message of the host part of the view, in order, and the next one once its call has ended. `begin` sends the first messages of the
+   * Open a window on the view `view`. `receive` gets each message of the host part of the view, in order, and the next one once its call has ended. `begin`, if given, sends the first messages of the
    * window, and runs again after a lost connection, because the host closes the windows of a client that left.
    */
-  open(view: string, receive: (message: Message) => unknown, begin: (window: Window) => void): Window
+  open(view: string, receive: (message: Message) => unknown, begin?: (window: Window) => void): Window
   /** Ask the host that owns `address` to do what `name` names, such as `terminal.start`, and give its result. */
   request(address: string, name: string, args?: Record<string, unknown>): Promise<any>
 }
@@ -358,8 +358,8 @@ export function connect(url: string, answers?: (now: boolean) => void): Runtime 
         if (answer.op === 'error') return console.error(answer.message)
         // A message that arrives after the end of the window is for nobody.
         last = last.then(() => open.has(id) && receive(decode(answer) as unknown as Message)).catch(console.error)
-      }, () => begin(window))
-      if (socket.readyState === WebSocket.OPEN) begin(window)
+      }, () => begin?.(window))
+      if (socket.readyState === WebSocket.OPEN) begin?.(window)
       return window
     },
     read: async (address, part = {}) => decode(await ask({ op: 'read', address, part })),

@@ -437,27 +437,32 @@ struct Script
 end
 Script(path) = Script(path, nothing, Dict{String,Any}(), nothing)
 
-# What the workspace keeps of the last run of a view in the mode `single`, under the lock of the views (see `Runs.jl`).
-mutable struct Held
-    ## The view as it was at its last run, with the items that its inputs held then, a number for these and the data of the items, and what its code gave, for each form of
-    ## the view that a reader asked for.
-    last::Union{Nothing,AbstractView}
+# The last run of a view: the view as it was then, with the items that its inputs held; a number for these items, their data and
+# the states; and the outputs of the view, by the values of the states that each was read with.
+struct LastRun
+    view::AbstractView
     stamp::UInt
-    results::Dict{String,Any}
-    ## How many runs started or were stopped: a run whose number is another one now has no effect.
-    number::Int
-    ## Whether the last run waits for its items, and how many calls of its code run.
-    waiting::Bool
-    working::Int
-    ## Whether the view is behind, and whether something other than its items and states changed, such as its code.
-    behind::Bool
-    other::Bool
-    ## The script that a code view shows (see `Scripts.jl`).
-    script::Union{Nothing,Script}
-    ## One run for this code view at a time.
-    const turn::ReentrantLock
+    outputs::Dict{Vector{Any},Any}
 end
-Held() = Held(nothing, 0, Dict(), 0, false, 0, false, false, nothing, ReentrantLock())
+
+# What the workspace keeps of the runs of a view in the mode `single`, and of a code view in both modes, under the lock of the views; see `Runs.jl`.
+mutable struct ViewRuns
+    ## `nothing` until the first run has its items.
+    last::Union{Nothing,LastRun}
+    ## How many runs started or were stopped. A run that finds a higher number than its own at its end has no effect.
+    run_number::Int
+    ## Whether a run waits for its items, and how many calls of the code of the view run.
+    waiting::Bool
+    computing::Int
+    ## Whether something changed since the last run. With `needs_run`, only a run ends that, as after a change of the code. Otherwise, the
+    ## view is up to date again when its items and states are those of the last run again.
+    behind::Bool
+    needs_run::Bool
+    ## The script that a code view shows (see `Scripts.jl`), and a lock for one run of the code view at a time.
+    script::Union{Nothing,Script}
+    const run_lock::ReentrantLock
+end
+ViewRuns() = ViewRuns(nothing, 0, false, 0, false, false, nothing, ReentrantLock())
 
 # The values that one code view wants (see `Variables.jl`): the code that it shows, and for each of its functions the signatures of its methods and the runs that can give them.
 const WantedFunction = @NamedTuple{signatures::Vector{Any}, runs::Vector{Any}}
@@ -471,8 +476,8 @@ struct WatchedRuns
     wanted::Dict{String,WantedValues}
     runs::Set{Any}
     recordings::Dict{Any,Any}
-    ## How many windows run the code of each view themselves.
-    drawers::Dict{String,Int}
+    ## For each view, how many windows run its code themselves, as those of a plot do.
+    drawing_windows::Dict{String,Int}
 end
 WatchedRuns() = WatchedRuns(Dict(), Set(), Dict(), Dict())
 
@@ -526,10 +531,10 @@ mutable struct Views
     const thrown::Dict{String,Pair{String,Any}}
     ## Under `lock`: for each view whose code was read, the addresses of the files that are that code; see `view_code`.
     const code_files::Dict{String,Vector{String}}
-    ## The modules that the user switched off, each with `false` (see `Modules.jl`).
-    const modules::Dict{String,Bool}
-    ## Under `lock`: what the views in the mode `single` and the code views keep of their runs; see `Runs.jl`.
-    const held::Dict{String,Held}
+    ## Under `lock`: the names of the modules that the user switched off (see `Modules.jl`).
+    const modules_off::Set{String}
+    ## Under `lock`: what the workspace keeps of the runs of the views in the mode `single` and of the code views; see `Runs.jl`.
+    const runs::Dict{String,ViewRuns}
     const watched::WatchedRuns
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
@@ -893,7 +898,7 @@ Base.propertynames(::Workspace, private::Bool=false) = private ?
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
 public project, saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
-    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, item_address, add_module!, add_mod!
+    label, processed, current_view, shows!, revision, CODE_CHANGED, stored, function_name, id, item_address, add_module!, add_renderers!
 
 """
     project(workspace) -> AbstractProject

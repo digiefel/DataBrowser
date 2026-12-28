@@ -26,122 +26,144 @@
 # TODO: what the script prints goes to the terminal where Julia started.
 # TODO: in the mode `continuous`, a change of a file that the script includes, or of an item that it reads, starts no run.
 
-# The key of the values outside the functions of a script: `variables["script"]["ids"]`.
-const SCRIPT = "script"
+# The key of the values outside the functions of a script: `variables["top-level"]["ids"]`. No function can have this name.
+const TOP_LEVEL = "top-level"
 
 # The scripts that ran in this Julia. Their functions are loaded since, and they still count as scripts.
 const SCRIPTS = Base.Lockable(Set{String}())
 
-# Whether the Julia file at `path` is a script: Julia and Revise have not loaded it, no function comes from it, and no view has it as its code.
+# Whether the Julia file at `path` is a script: Julia and Revise have not loaded it, no function comes from it, no view has it as its code, and it is no module of the folder `mods`,
+# which the user can have switched off.
 function is_script(workspace::Workspace, path::AbstractString)::Bool
     endswith(path, ".jl") && isfile(path) || return false
     @lock(SCRIPTS, path in SCRIPTS[]) && return true
+    startswith(path, joinpath(workspace.folder, "mods", "")) && return false
+    views = @lock workspace.views.lock [x for (x, view) in workspace.views.views if !(view isa CodeView) && !haskey(workspace.views.code_files, x)]
+    for x in views
+        try
+            ## This finds the files of the code of the view.
+            view_code(workspace, x)
+        catch error
+            ## The view left, or its method `code` failed, which says nothing about this file.
+            error isa InterruptException && rethrow()
+        end
+    end
     code = [file_path(workspace, file) for files in @lock(workspace.views.lock, collect(values(workspace.views.code_files))) for file in files]
     return !any(file -> file !== nothing && samefile_as(path, file), [CodeRevisions.loaded_files(); code]) && isempty(methods_in(path))
 end
 
 """
-    follow_code!(workspace, x; start=false) -> Union{Nothing,Held}
+    code_runs!(workspace, x) -> Union{Nothing,ViewRuns}
 
-Internal. What the code view `x` keeps of its runs, or `nothing` for another view. If it shows a script, this compares the file with the text of the last run, so a script that changed is behind,
-and with `start`, runs it again in the mode `continuous`.
+Internal. What the workspace keeps of the runs of the code view `x`, or `nothing` for another view. If the code view shows a script, this compares the file with the text of the last run, so
+a script that changed is behind.
 """
-function follow_code!(workspace::Workspace, x::AbstractString; start::Bool=false)::Union{Nothing,Held}
+code_runs!(workspace::Workspace, x::AbstractString) = code_runs!(workspace, declared(workspace, x), String(x))
+code_runs!(::Workspace, ::AbstractView, _) = nothing
+function code_runs!(workspace::Workspace, view::CodeView, x::String)::ViewRuns
     views = workspace.views
-    view, known = @lock views.lock (get(views.views, x, nothing), haskey(views.held, x) ? views.held[x].script : nothing)
-    view isa CodeView || return nothing
-    path = shown_path(workspace, view)
-    path === nothing || known !== nothing && known.path == path || is_script(workspace, path) || (path = nothing)
-    text = path === nothing ? "" : Base.read(path, String)
-    held, runs = @lock views.lock begin
-        held = get!(Held, views.held, String(x))
-        script = held.script
+    script = @lock views.lock haskey(views.runs, x) ? views.runs[x].script : nothing
+    path = script === nothing ? shown_path(workspace, view) : script.path
+    script === nothing && path !== nothing && !is_script(workspace, path) && (path = nothing)
+    ## A script that was deleted has no text, and its next run fails.
+    text = path === nothing || !isfile(path) ? "" : Base.read(path, String)
+    return @lock views.lock begin
+        haskey(views.views, x) || error("The workspace has no view '$x'")
+        runs = get!(ViewRuns, views.runs, x)
         change_run!(views, x) do
-            if script === nothing ? path !== nothing : script.path != path
-                ## The run that goes on ends before its next statement.
-                held.number += 1
-                held.working, held.other, held.behind = 0, false, false
-                mode = string(ViewAddress(x, :run))
-                script === nothing || get(views.values, mode, "") != "continuous" || delete!(views.values, mode)
-                script = held.script = path === nothing ? nothing : Script(path)
-            end
-            script === nothing && return
+            runs.script === nothing && path !== nothing && (runs.script = Script(path))
+            runs.script === nothing && return
             ## The values of the last run now read "Waits for Run".
-            script.text != text && !held.behind && raise!(views, string(ViewAddress(x, :output)))
-            held.behind = held.other || script.text != text
+            runs.script.text != text && !runs.behind && raise!(views, string(ViewAddress(x, :output)))
+            runs.behind = runs.needs_run || runs.script.text != text
         end
-        held, start && script !== nothing && script.text != text && held.working == 0 && !is_single(views, x)
+        runs
     end
-    if runs
-        @atomic views.tasks += 1
-        errormonitor(Threads.@spawn try
-            run_script!(workspace, String(x))
-        finally
-            done_task!(views)
-        end)
+end
+
+# The code view `x` shows other code from now on. The mode `continuous` of a script holds for that script alone. The caller holds the lock of the views.
+function leave_code!(views::Views, x::AbstractString)::Nothing
+    mode = string(ViewAddress(x, :run))
+    return change_run!(views, x) do
+        end_runs!(views, x)
+        get(views.values, mode, "") == "continuous" && delete!(views.values, mode)
+        nothing
     end
-    return held
+end
+
+# Start the script of the code view `x` if it changed since its last run and the mode is `continuous`.
+function run_changed_script!(workspace::Workspace, x::String)::Nothing
+    views, runs = workspace.views, code_runs!(workspace, x)
+    @lock(views.lock, runs.script !== nothing && runs.behind && runs.computing == 0 && !is_single(views, x)) || return nothing
+    @atomic views.tasks += 1
+    errormonitor(Threads.@spawn try
+        run_script!(workspace, x)
+    finally
+        done_task!(views)
+    end)
+    return nothing
 end
 
 # The continuous run of a code view gives the values at each change, or runs its script at each save.
 function receive(workspace, ::CodeView, window, ::Run)
-    runs! = follow_code!(workspace, window.view).script === nothing ? run_values! : run_script!
-    return errormonitor(Threads.@spawn runs!(workspace, window.view))
+    runs! = code_runs!(workspace, window.view_id).script === nothing ? run_values! : run_script!
+    return errormonitor(Threads.@spawn runs!(workspace, window.view_id))
 end
-receive(workspace, ::CodeView, window, ::Start) = write_code_mode!(workspace, window.view, "continuous")
+receive(workspace, ::CodeView, window, ::Start) = write_mode!(workspace, window.view_id, "continuous")
 function receive(workspace, ::CodeView, window, ::Stop)
-    x, views = window.view, workspace.views
-    held = follow_code!(workspace, x)
-    shown = @lock views.lock held_view(views, x)
-    shown !== nothing && @lock(views.lock, run_state(views.held[shown])) == "running" && return stop_run!(workspace, shown)
-    @lock views.lock held.script === nothing || run_state(held) != "running" || change_run!(views, x) do
-        held.number += 1
-        held.working, held.other, held.behind = 0, true, true
-        held.script = Script(held.script.path, held.script.text, Dict{String,Any}(), nothing)
+    x, views = window.view_id, workspace.views
+    runs = code_runs!(workspace, x)
+    shown = @lock views.lock stopped_view(views, x)
+    shown !== nothing && @lock(views.lock, run_state(views.runs[shown])) == "running" && return stop_run!(workspace, shown)
+    @lock views.lock runs.script === nothing || run_state(runs) != "running" || change_run!(views, x) do
+        runs.run_number += 1
+        runs.computing, runs.needs_run, runs.behind = 0, true, true
+        runs.script = Script(runs.script.path, runs.script.text, Dict{String,Any}(), nothing)
         raise!(views, string(ViewAddress(x, :output)))
     end
     notify(views.event)
-    return write_code_mode!(workspace, x, "single")
+    return write_mode!(workspace, x, "single")
 end
 # Write the mode of the code view `x`.
-function write_code_mode!(workspace::Workspace, x::String, mode::String)::Nothing
-    views, held = workspace.views, follow_code!(workspace, x)
+function write_mode!(workspace::Workspace, ::CodeView, x::String, mode::String)::Nothing
+    views, runs = workspace.views, code_runs!(workspace, x)
     return change_mode!(workspace, x, mode) do address
         ## `continuous` is the default, except for a script.
-        mode == "single" || held.script !== nothing ? (views.values[address] = mode) : delete!(views.values, address)
+        mode == "single" || runs.script !== nothing ? (views.values[address] = mode) : delete!(views.values, address)
         mode == "single" && return
         ## A value that waits is asked for again, and a script that `Stop` ended runs again.
-        held.script !== nothing && held.other && (held.script = Script(held.script.path))
-        held.other = held.behind = false
+        runs.script !== nothing && runs.needs_run && (runs.script = Script(runs.script.path))
+        runs.needs_run = runs.behind = false
         raise_output!(workspace, x)
     end
 end
 
 # Run the script of the code view `x`, after its run before has ended.
 function run_script!(workspace::Workspace, x::String)::Nothing
-    views, held = workspace.views, follow_code!(workspace, x)
+    views, runs = workspace.views, code_runs!(workspace, x)
     path, number = @lock views.lock begin
-        held.script === nothing && return nothing
-        change_run!(() -> (held.working = 1; held.other = false; held.number += 1), views, x)
-        held.script.path, held.number
+        runs.script === nothing && return nothing
+        change_run!(() -> (runs.computing = 1; runs.needs_run = false; runs.run_number += 1), views, x)
+        runs.script.path, runs.run_number
     end
     notify(views.event)
-    goes_on() = @lock views.lock held.number == number
-    @lock held.turn begin
+    goes_on() = @lock views.lock runs.run_number == number
+    @lock runs.run_lock begin
         goes_on() || return nothing
-        text, values, failure = Base.read(path, String), Dict{String,Any}(), nothing
+        text, values, failure = isfile(path) ? Base.read(path, String) : "", Dict{String,Any}(), nothing
         ## A save during the run makes the script behind.
-        @lock views.lock held.script = Script(path, text, held.script.values, held.script.failure)
+        @lock views.lock runs.script = Script(path, text, runs.script.values, runs.script.failure)
         @lock SCRIPTS push!(SCRIPTS[], path)
         try
+            isfile(path) || error("The file $path does not exist")
             recording(kept -> @lock(views.lock, goes_on() && x in views.watched.runs && keep_recording!(views, x, kept)), () ->
                 task_local_storage(() -> run_statements!(goes_on, values, workspace, x, path, text), :SOURCE_PATH, path))
         catch error
             failure = script_failure(error, catch_backtrace(), path)
         end
         @lock views.lock goes_on() && change_run!(views, x) do
-            held.script = Script(path, text, values, failure)
-            held.working, held.other, held.behind = 0, false, false
+            runs.script = Script(path, text, values, failure)
+            runs.computing, runs.needs_run, runs.behind = 0, false, false
             raise!(views, string(ViewAddress(x, :output)))
         end
     end
@@ -178,7 +200,7 @@ statements(node)::Vector{Any} = reduce(vcat, (kind_of(child) == "toplevel" ? sta
 # The variables outside the functions of the script `text`, each with the byte where its name starts (see `variable_places`).
 function script_places(parsed, text::AbstractString)
     byte = [i for i in 1:ncodeunits(text) if isvalid(text, i)]
-    return [byte[place.first] => place for place in places_in(parsed.source, characters(text), ([], parsed), 0, SCRIPT; globals=true)]
+    return [byte[place.first] => place for place in places_in(parsed.source, characters(text), ([], parsed), 0, TOP_LEVEL; globals=true)]
 end
 
 # The same of a text that can have errors, as while the user writes it, and those of them that a click can show, as in `code_variables`.
@@ -195,8 +217,7 @@ function record_new_functions!(workspace::Workspace, x::String)::Nothing
     @lock(workspace.views.lock, x in workspace.views.watched.runs) || return nothing
     Base.invokelatest(renew_recorders!, workspace)
     recording = RECORDING[]
-    recorders = @lock RECORDERS collect(values(RECORDERS[]))
-    @lock recording.lock union!(recording.recorders, recorders)
+    @lock recording.lock union!(recording.recorders, recorders_in_use())
     return nothing
 end
 
@@ -241,7 +262,7 @@ end
 
 # The values of the variables outside the functions of the script that the code view `x` shows.
 function script_values(workspace::Workspace, x::String)::Dict{String,Any}
-    script = follow_code!(workspace, x).script
+    script = code_runs!(workspace, x).script
     script === nothing && error("The code view '$x' shows no script")
     text = Base.read(script.path, String)
     names = value_names(script_places(text))

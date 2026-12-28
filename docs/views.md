@@ -212,9 +212,9 @@ A *script* is a Julia file of the project that no other code loads, for example 
 it waits for a click on Run, or for the message `Run`. The button with two arrows, or the message `Start`, runs it at once and again after each save, while a window shows it:
 
 ```julia
-view = visualize!(workspace, CodeView(; code="file/export.jl"); id="script")
-send(view, Run())                                         # run the whole file
-output(view).variables["script"]["total"]                 # the value of a variable outside its functions
+view = visualize!(workspace, CodeView(; code="file/export.jl"); id="<view id>")
+wait(send(view, Run()))                                   # run the whole file
+output(view).variables["top-level"]["total"]              # the value of a variable outside its functions
 output(view).script.error                                 # the error that ended it, with its line, or `nothing`
 send(view, Start())                                       # run it again after each save
 ```
@@ -350,10 +350,12 @@ write!(workspace, "modules", Dict("pulse.jl" => false))    # Pulse(2, 0.8) has t
 write!(workspace, "modules", Dict("pulse.jl" => true))     # and the drawing again
 ```
 
+A file that you add to `mods` while the workspace is open is off at first. Switch it on in the same way, or open the workspace again.
+
 `databrowser.toml` keeps what is off:
 
 ```toml
-[Filters.modules]
+[<name of the project>.modules]
 "pulse.jl" = false
 ```
 
@@ -474,25 +476,25 @@ end
 The renderer of the view opens its window with `rt.open`, and gets the messages of the host part there:
 
 ```js
-const window = rt.open(view.id, ({ type, fields }) => {
+const host = rt.open(view.id, ({ type, fields }) => {
   if (type === 'Moved') text.textContent = `at ${fields.position} mm`
-}, () => {})
-button.onclick = () => window.send('MoveTo', { position: 2.5 })
+})
+button.onclick = () => host.send('MoveTo', { position: 2.5 })
 ```
 
-A script sends the same message with `send(views(workspace)["<view id>"], MoveTo(2.5))`.
+A script sends the same message with `send(views(workspace)["<view id>"], MoveTo(2.5))`. A widget in the code view gets no messages: its renderer writes the states of the widget.
 
 The output of a view is computed again at each change of its code, its items and its states. A plot can take long to compute, and you may want to keep it while you edit its code. So you can
 stop a plot, and let it run only when you say so:
 
 ```julia
 view = views(workspace)["<view id>"]
-send(view, Stop())     # keep what it shows
-send(view, Run())      # compute the output once, with the present code, items and states
-send(view, Start())    # compute at each change again
+send(view, Stop())        # keep what it shows
+wait(send(view, Run()))   # compute the output once, with the present code, items and states
+send(view, Start())       # compute at each change again
 ```
 
-In DataBrowserLive, the button with two arrows in the title bar sends `Stop` and `Start`, and a plot or a code view that is stopped has a button for `Run`. A view of your own gets these buttons if its type has methods of `receive` for the three messages.
+In DataBrowserLive, the button with two arrows in the title bar sends `Stop` and `Start`, and a plot or a code view that is stopped has a button for `Run`.
 
 The values of the variables in a code view wait too while their plot is stopped, and `Run` to either view runs the code for both. You can also stop only the code view:
 a click on a variable then starts no run, and its value comes with the next run of the plot or with `Run` to the code view.

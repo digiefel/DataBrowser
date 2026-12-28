@@ -67,9 +67,9 @@ Base.@kwdef struct Lots <: AbstractView
 end
 DataBrowserAPI.kind(::Type{Lots}) = :lots
 DataBrowserAPI.output(workspace::W.Workspace, view::Lots) = lots(workspace[view.wafers], W.items(workspace, view.picked))
-DataBrowserAPI.receive(workspace, ::Lots, window, ::W.Run) = W.start_run!(workspace, window.view)
-DataBrowserAPI.receive(workspace, ::Lots, window, ::W.Start) = W.write_mode!(workspace, window.view, "continuous")
-DataBrowserAPI.receive(workspace, ::Lots, window, ::W.Stop) = W.stop_run!(workspace, window.view)
+DataBrowserAPI.receive(workspace, ::Lots, window, ::W.Run) = W.start_run!(workspace, window.view_id)
+DataBrowserAPI.receive(workspace, ::Lots, window, ::W.Start) = W.write_mode!(workspace, window.view_id, "continuous")
+DataBrowserAPI.receive(workspace, ::Lots, window, ::W.Stop) = W.stop_run!(workspace, window.view_id)
 
 # A view whose code takes longer than the time between two changes of its input.
 Base.@kwdef struct SlowCount <: AbstractView
@@ -415,7 +415,7 @@ end
             @test_throws "has changed" W.change_part!(workspace, "file/points.jl", (; place..., state=Dict("x" => 9), trial))
         end
         @test read(path, String) == swapped
-        @test length(DataBrowserCore.Workspace.code_parts("whole Point(1, 2)", @__MODULE__)) == 1
+        @test length(DataBrowserCore.Workspace.all_code_parts("whole Point(1, 2)", @__MODULE__)) == 1
     finally
         W.close_workspace!(workspace)
     end
@@ -428,6 +428,7 @@ end
         module Loud
         import DataBrowserAPI
         struct LoudView <: DataBrowserAPI.AbstractView end
+        DataBrowserAPI.kind(::Type{LoudView}) = :loud
         DataBrowserAPI.label(::LoudView) = "LOUD"
         end
         """)
@@ -439,13 +440,16 @@ end
     label() = try Base.invokelatest(() -> DataBrowserAPI.label(Main.Loud.LoudView())) catch; "" end
     workspace = W.open_workspace(LoudProject())
     try
+        # An open view stays in the list of views while its module is off.
+        Base.invokelatest(() -> W.visualize!(workspace, Main.Loud.LoudView(); id="loud"))
+        kinds() = read(workspace, "views").table.kind
         # The file loads with the workspace, and `false` takes its methods away.
         @test W.modules(workspace)["loud.jl"] && label() == "LOUD"
         for _ in 1:2
             W.write!(workspace, "modules", Dict("loud.jl" => false))
-            @test !W.modules(workspace)["loud.jl"] && label() == ""
+            @test !W.modules(workspace)["loud.jl"] && label() == "" && "LoudView" in kinds()
             W.write!(workspace, "modules", Dict("loud.jl" => true))
-            @test W.modules(workspace)["loud.jl"] && label() == "LOUD"
+            @test W.modules(workspace)["loud.jl"] && label() == "LOUD" && "loud" in kinds()
         end
         # An edit of the file counts, whether the module is on or off, and no older version of a method returns.
         for (on, word) in ((true, "LOUDER"), (false, "LOUDEST"))
@@ -588,6 +592,22 @@ end
         @test shown(view) == ["new"]
         @test is(workspace, "current")
         @test_throws ErrorException W.send(table, W.Run())
+
+        ## The code changes right after the stop, before anything reads the view again.
+        W.send(view, W.Start())
+        @test shown(view) == ["new"]
+        W.send(view, W.Stop())
+        @eval ViewTests lots(wafers, picked) = (; lot=["newer"])
+        @test is(workspace, "behind") && shown(view) == ["new"]
+
+        ## A stopped view comes back as stopped, and so does its copy. A view of another type starts in the continuous run.
+        view = W.visualize!(workspace, W.unvisualize!(workspace, "lots"); id="lots")
+        @test mode(workspace) == "single" && shown(view) == ["newer"]
+        W.visualize!(workspace, read(workspace, "view/lots").view; id="copy")
+        @test read(workspace, "view/copy/run").mode == "single"
+        W.visualize!(workspace, SlowCount(); id="copy", replace=true)
+        @test read(workspace, "view/copy/run").mode == "continuous"
+        W.unvisualize!(workspace, "copy")
     finally
         W.close_workspace!(workspace)
     end
@@ -597,7 +617,7 @@ end
         W.wait_workspace_idle!(workspace)
         view = W.views(workspace)["lots"]
         @test mode(workspace) == "single"
-        @test shown(view) == ["new"]
+        @test shown(view) == ["newer"]
         W.send(view, W.Start())
         W.select!(W.views(workspace)["table"], ["w1", "w2"])
         @eval ViewTests lots(wafers, picked) = (; lot=[picked...])

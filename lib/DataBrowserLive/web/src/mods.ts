@@ -254,7 +254,7 @@ window.databrowser = (() => {
         send: (type, fields = {}) => send({ op: 'send', type, fields, id }),
         close() { waiting.delete(id); send({ op: 'unsubscribe', id }) },
       }
-      waiting.set(id, ({ message }) => message ? receive(message) : begin(window))
+      waiting.set(id, ({ message }) => message ? receive(message) : begin?.(window))
       send({ op: 'open', view, id })
       return window
     },

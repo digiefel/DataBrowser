@@ -30,7 +30,7 @@
     state() = read(workspace, "view/code/run").state
     try
         view = visualize!(workspace, CodeView(; code="file/total.jl"); id="code")
-        value(name, f="script") = output(view).variables[f][name]
+        value(name, f="top-level") = output(view).variables[f][name]
         ## To show a script does not run it.
         output(view)
         @test read(workspace, "view/code/run").mode == "single" && state() == "behind" && !isfile(result)
@@ -66,6 +66,25 @@
         write!(workspace, "view/code/input/code", "file/other.jl")
         output(view)
         @test read(workspace, "view/code/run").mode == "single" && !isfile(joinpath(folder, "other.txt"))
+
+        ## The other file is shown before anything reads the code view, as after a restart of Julia.
+        write!(workspace, "view/code/input/code", "file/total.jl")
+        send(view, Start())
+        write!(workspace, "view/code/input/code", "file/other.jl")
+        @test read(workspace, "view/code/run").mode == "single"
+        ## A script that is gone says so, and stays readable.
+        wait(send(view, Run()))
+        rm(joinpath(folder, "other.jl"))
+        @test read(workspace, "view/code/run").state == "behind"
+        wait(send(view, Run()))
+        @test read(workspace, "view/code/run").state == "current"
+        ## A Julia file of the folder `mods` is no script, also when it is off.
+        mkpath(joinpath(folder, "mods"))
+        write(joinpath(folder, "mods", "part.jl"), "module Part end")
+        write!(workspace, "view/code/input/code", "file/mods/part.jl")
+        @test output(view).script === nothing
+        ## A code view outside the workspace has the code alone.
+        @test only(output(workspace, CodeView(; code="file/total.jl")).pieces).text == "a = 4 + 1\n"
     finally
         close_workspace!(workspace)
     end

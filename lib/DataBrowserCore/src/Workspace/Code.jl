@@ -58,7 +58,7 @@ The output is `(; pieces, variables, shown, script)`:
   the code runs once more, unless the mode of the view or of the code view is `single` (see [`send`](@ref)).
 - `shown` leads to what the data view of each variable in `views` shows.
 - `script` is `nothing` for other code than a script. For a script it is `(; error)`: the error that ended its last run, as
-  `(; message, line)`, or `nothing`. The variables outside its functions are in `variables["script"]`.
+  `(; message, line)`, or `nothing`. The variables outside its functions are in `variables["top-level"]`.
 
 The output gets a new revision when the code or the items change, also when a text editor saves the file of the code.
 
@@ -89,11 +89,13 @@ function DataBrowserAPI.output(workspace::Workspace, view::CodeView)
     pieces = [(; piece..., colors=code_colors(piece.file, piece.text), parts=parts_of(workspace, piece))
               for piece in code_pieces(workspace, code_address(view))]
     x = READ_VIEW[]
-    script = follow_code!(workspace, x; start=true).script
+    ## A code view that is not in the workspace has the code alone.
+    x == "" || run_changed_script!(workspace, x)
+    script = x == "" ? nothing : code_runs!(workspace, x).script
     script === nothing || foreach(piece -> sort!(prepend!(piece.variables, script_variables(piece.text))), pieces)
     functions = unique!(String[first(eachsplit(path, '/')) for piece in pieces for (_, _, path) in piece.variables])
-    return CodeOutput(pieces, Variables(key -> function_values(workspace, x, view, key), functions), ShownVariables(x, view.views), CodeParts(pieces),
-        script === nothing ? nothing : (; error=@lock(workspace.views.lock, run_part(workspace.views, x)).state == "current" ? script.failure : nothing))
+    return CodeOutput(pieces, Variables(key -> x == "" ? error("The workspace does not have this code view, so its variables have no values") : function_values(workspace, x, view, key), functions), ShownVariables(x, view.views), CodeParts(pieces),
+        script === nothing ? nothing : (; error=@lock(workspace.views.lock, run_status(workspace.views, x)).state == "current" ? script.failure : nothing))
 end
 
 const CodePiece = @NamedTuple{file::String, version::String, line::Int, start::Int, text::String, variables::Vector{Tuple{Int,Int,String}}}
@@ -101,7 +103,7 @@ CodePiece(file, line, text) = CodePiece((file, text_version(text), line, 1, text
 # The parts of `piece` with a view: only in a Julia file of the project, since a view changes the file, and not in one of a package elsewhere.
 function parts_of(workspace::Workspace, piece)::Vector{CodePart}
     path = endswith(piece.file, ".jl") ? file_path(workspace, "file/" * piece.file) : nothing
-    return path === nothing || !isfile(path) ? CodePart[] : code_parts(piece.text, module_of(path, piece.line, piece.text))
+    return path === nothing || !isfile(path) ? CodePart[] : all_code_parts(piece.text, module_of(path, piece.line, piece.text))
 end
 code_pieces(::Workspace, ::Nothing) = CodePiece[]
 code_pieces(pieces::Vector{CodePiece}, _) = pieces

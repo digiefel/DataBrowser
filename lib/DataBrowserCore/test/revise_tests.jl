@@ -237,7 +237,7 @@ end
         @test RUNS[] == before + 1
         # The functions are as before once no code view shows their values.
         W.unvisualize!(workspace, "code")
-        @test timedwait(() -> @lock(W.RECORDERS, isempty(W.RECORDERS[])), 20) === :ok
+        @test timedwait(() -> isempty(W.recorders_in_use()), 20) === :ok
     finally
         close_workspace!(workspace)
     end
@@ -301,6 +301,16 @@ end
         # A number of another type.
         W.write!(workspace, "file/scaled.jl", change("offset", "0.5"; trial=true))
         @test shows(3.0)
+
+        # The same while the code view shows the value of a variable, for which Julia compiles the function again.
+        ages() = Set(method.primary_world for method in W.methods_in(path))
+        key = Base.first(split(only(API.output(code_view).pieces).variables[1][3], '/'))
+        API.output(code_view).variables[key]
+        W.write!(workspace, "file/scaled.jl", change("offset", "1.5"; trial=true))
+        @test shows(5.0)
+        before = ages()
+        W.write!(workspace, "file/scaled.jl", change("offset", "2.5"; trial=true))
+        @test shows(7.0) && ages() == before
 
         # The last value goes to the file.
         W.write!(workspace, "file/scaled.jl", change("offset", "20"))
