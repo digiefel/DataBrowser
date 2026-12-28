@@ -96,6 +96,10 @@ Workspace.stored(::Graphic) = nothing
 # line, and `mapping()` alone fails to draw.
 const EMPTY_PLOT = Graphic(Grafico.PlotLine[]; header=Grafico.mapping())
 
+# A plot has the Run button, and one run of it is a call of `output`.
+DataBrowserAPI.receive(workspace::Workspace.Workspace, ::Union{MakieView,GraficoView}, ::DataBrowserAPI.Start) = Workspace.run_output!(workspace)
+DataBrowserAPI.receive(workspace::Workspace.Workspace, ::Union{MakieView,GraficoView}, ::DataBrowserAPI.Stop) = Workspace.stop_output!(workspace)
+
 """
     output(workspace, view::MakieView) -> NamedTuple
     output(workspace, view::GraficoView) -> NamedTuple

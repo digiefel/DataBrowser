@@ -75,6 +75,10 @@ window.addEventListener(RENDERER_CHANGED, event => {
 const icon = (path: string) => `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor">${path}</svg>`
 // The button of a window whose view takes items: drag it to another window to follow that window's selection.
 const plug = icon('<circle cx="3" cy="6" r="1.5"/><path d="M4.5 6h3M7.5 3.5v5M7.5 4.5h3M7.5 7.5h3"/>')
+// The buttons of a view that runs code of the project: one runs it, or ends the run, and one says whether it runs at each change.
+const RUN = icon('<path fill="currentColor" d="M3.5 2.5v7l6-3.5z"/>')
+const STOP = icon('<rect fill="currentColor" x="3" y="3" width="6" height="6" rx="1"/>')
+const REPEAT = icon('<path d="M2 6V5a2 2 0 0 1 2-2h5M7.5 1.2 9.3 3 7.5 4.8M10 6v1a2 2 0 0 1-2 2H3M4.5 7.2 2.7 9l1.8 1.8"/>')
 // The button that pairs a device: a phone.
 const DEVICE = icon('<rect x="3" y="1" width="6" height="10" rx="1.2"/><path d="M5.3 9.2h1.4"/>')
 const buttons = Object.entries<string>(phone ? {
@@ -100,6 +104,8 @@ class DBWindow extends HTMLElement {
   declared = ''
   id = ''
   view: DeclaredView | undefined
+  // Of a view that runs code: whether the code runs at each change, and whether the view is up to date.
+  run: { mode: string; state: string } | undefined
   // The title that the program of a terminal sets.
   programTitle = ''
 
@@ -159,6 +165,26 @@ class DBWindow extends HTMLElement {
     const notice = document.createElement('span')
     notice.className = 'notice'
     title.querySelector('.kind')!.after(notice)
+    if (view?.runs) {
+      const once = document.createElement('button')
+      once.className = 'run'
+      once.dataset.command = 'view.run'
+      const repeat = document.createElement('button')
+      repeat.dataset.command = 'view.continuous'
+      repeat.innerHTML = REPEAT
+      notice.after(once, repeat)
+      const address = `view/${view.id}/run`
+      this.stops.push(this.rt.subscribe(address, async () => {
+        // The view can be gone before its answer comes, as when an undo removes it.
+        const reply = await this.rt.read(address).catch(() => undefined)
+        if (reply?.kind !== 'run') return
+        this.run = reply
+        repeat.ariaPressed = String(reply.mode === 'continuous')
+        once.hidden = reply.mode === 'continuous' && reply.state === 'current'
+        once.classList.toggle('behind', reply.state === 'behind')
+        once.innerHTML = `${reply.state === 'running' ? STOP : RUN}<span>${reply.state === 'running' ? 'Stop' : 'Run'}</span>`
+      }))
+    }
     // The last error by the address that the renderer followed, or '' for the renderer itself.
     const failures = new Map<string, string>()
     const failed = (address: string, message?: string) => {
@@ -235,7 +261,7 @@ const LAYOUT = `client/DataBrowserLive${phone ? 'Phone' : ''}/layout`
 async function readViews(rt: Runtime): Promise<{ view: DeclaredView; label: string }[]> {
   const reply = await rt.read('views')
   return (reply.kind === 'views' ? reply.table.toArray() : []).map(row => ({
-    view: { id: row.id, kind: row.kind, output: `view/${row.id}/output`, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), addresses: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects) },
+    view: { id: row.id, kind: row.kind, output: `view/${row.id}/output`, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), addresses: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects), runs: row.messages.includes('Start') && row.messages.includes('Stop') },
     label: row.label,
   }))
 }
@@ -440,6 +466,20 @@ class DBTiling extends HTMLElement {
           this.zoomed = ''
           return beside(root, leaf, second, 'right')
         }),
+    })
+
+    // Run the code of the focused view once, or end that run; and let it run at each change, or only then.
+    const running = (run: (view: string, now: { mode: string; state: string }) => unknown) => () => {
+      const window = this.windows.get(this.focused)
+      if (window?.run) run(window.view!.id, window.run)
+    }
+    commands.set('view.run', {
+      title: 'Run view once',
+      run: running((view, { state }) => rt.request(`view/${view}`, state === 'running' ? 'Stop' : 'Start', {})),
+    })
+    commands.set('view.continuous', {
+      title: 'Run view at each change',
+      run: running((view, { mode }) => rt.write(`view/${view}/run`, mode === 'single' ? 'continuous' : 'single')),
     })
 
     // The other side of the split takes the place of the closed window, and the view of the window goes

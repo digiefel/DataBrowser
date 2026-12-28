@@ -136,6 +136,49 @@ states, unless a read gives another one.
 client_states(::AbstractView)::Tuple = ()
 
 """
+    receive(workspace, view, message)
+
+What `view` does when it gets `message`, and its answer. A *message* asks a view to do something once, and its fields hold the values for it. The type of the message says
+what to do:
+
+```julia
+"Move the stage to a position in mm."
+struct MoveTo
+    position::Float64
+end
+DataBrowserAPI.receive(workspace, view::<type of the view>, message::MoveTo) = <move the stage to message.position>
+```
+
+A view takes the messages for which its type has a method, and `messages(view)` lists them with their fields and documentation. A button, a script and an agent send the same ones:
+`send(view, MoveTo(2.5))` in Julia, and in a client a request at `view/<view id>` with the name `MoveTo` and the arguments `{position: 2.5}`. The answer is what the method returns.
+
+DataBrowser defines two messages, for views that run something: [`Start`](@ref) and [`Stop`](@ref).
+"""
+function receive end
+
+"""
+    Start()
+
+The message that starts a run of a view. A view whose type has methods of [`receive`](@ref) for `Start` and [`Stop`](@ref) has a Run button, and a mode
+that says whether the view follows each change by itself, or waits for `Start`. A view without them always follows each change.
+
+If the run is a new call of `output`, as for a view that computes for a long time, the two methods are:
+
+```julia
+DataBrowserAPI.receive(workspace, ::<type of the view>, ::Start) = DataBrowserCore.run_output!(workspace)
+DataBrowserAPI.receive(workspace, ::<type of the view>, ::Stop) = DataBrowserCore.stop_output!(workspace)
+```
+"""
+struct Start end
+
+"""
+    Stop()
+
+The message that ends the run that [`Start`](@ref) started. The view keeps the result that it had before.
+"""
+struct Stop end
+
+"""
 Supertype for data views. A *data view* shows one value, such as the data of an item: a table, an
 image, a text. It defines `output(value, view)`, what a window needs to draw `value`, and its fields
 are its state:

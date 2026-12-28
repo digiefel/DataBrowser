@@ -25,6 +25,7 @@
 // `read`, `write`, `subscribe` and `request` as `rt` has them, over messages between the frame and
 // DataBrowserLive.
 
+import { Table, Vector } from 'apache-arrow'
 import { renderers, type Renderer, type View } from './renderer'
 import type { Reply, Runtime } from './runtime'
 
@@ -174,10 +175,11 @@ function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
   return stop
 }
 
-/** A value that can pass to the frame: each table of Arrow becomes a list of rows, each row an object. */
+/** A value that can pass to the frame: each table of Arrow becomes a list of rows, each row an object, and a list in a cell an array. */
 function plain(value: unknown): unknown {
   if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value)) return value
-  if ('schema' in value && typeof (value as any).toArray === 'function') return (value as any).toArray().map((row: any) => row.toJSON())
+  if (value instanceof Table) return value.toArray().map(row => plain(row.toJSON()))
+  if (value instanceof Vector) return [...value].map(plain)
   if (Array.isArray(value)) return value.map(plain)
   return Object.fromEntries(Object.entries(value).map(([name, field]) => [name, plain(field)]))
 }

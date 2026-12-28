@@ -420,8 +420,8 @@ function answer(workspace, repls::REPLs, pictures, windows, socket)::Nothing
                 end))
                 continue
             end
-            if op == "request" && address in ("commands", "pairing")
-                ## A command is code of the project and can compute for long, and Tailscale can take seconds, so
+            if op == "request" && (address in ("commands", "pairing") || startswith(address, "view/") && message["name"] != "view.remove")
+                ## A command and what a view does with a message are code of the project and can compute for long, and Tailscale can take seconds, so
                 ## they run on another thread than the answers.
                 errormonitor(Threads.@spawn answered(() -> (; result=request(target, address, message["name"], message["arguments"])), id))
                 continue
@@ -469,6 +469,7 @@ end
 # adds it, with `type`, its name, `kind`, which is the name when not given, `state`, the starting
 # value of each state by its name, and `file`, the path of the file that draws the views.
 # `part.change` at `file/<path>` changes the part of a code that a view in the code stands for, as `change_part!` does.
+# Any other name at `view/<id>` is a message for the view `id`: `MoveTo` with the arguments `{position: 2.5}` sends it `MoveTo(2.5)`, as `send` does, and gives the answer.
 # `command.run` at `commands` runs the command `name` of the project on the view with the id `view`, or
 # on no view. It gives nothing back, since a command can return any Julia value.
 function request(workspace, address::AbstractString, name::AbstractString, arguments)
@@ -498,6 +499,9 @@ function request(workspace, address::AbstractString, name::AbstractString, argum
         return nothing
     elseif name == "view.remove" && startswith(address, "view/") && count('/', address) == 1
         return unvisualize!(workspace, chopprefix(address, "view/"))
+    elseif startswith(address, "view/") && count('/', address) == 1
+        view = views(workspace)[chopprefix(address, "view/")]
+        return send(view, DataBrowserCore.Workspace.message_of(view, name, arguments))
     end
     error("The host has no request '$name' at '$address'")
 end

@@ -169,6 +169,47 @@ end
     end
 end
 
+@testitem "an edit in the plot editor of a plot that waits for a run is part of its figure" setup=[PlotEditorTests] begin
+    sweeps = [EditorTestSweep(name, "D1", [0.0, 1.0], [1.0, 2.0]) for name in ("a", "b")]
+    workspace = open_workspace(EditorTestProject(EditorTestSource(sweeps), mktempdir()))
+    windows = DataBrowserPlots.plot_windows(workspace)
+    window = DataBrowserPlots.client_window(windows, "w")
+    figure() = (now = read(window, OUTPUT); now.state == "drawn" ? now.start : -1)
+    state() = read(workspace, "view/plot/run").state
+    waits(f) = timedwait(f, 60; pollint=0.01) === :ok
+    add_layer(type) = editor_command(windows, Dict("cmd" => "add_layer", "plottype_expr" => type))
+    try
+        DataBrowserCore.Workspace.wait_workspace_idle!(workspace)
+        workspace["shown"] = Selection(["a"])
+        plot = @plot mapping(:data.x, :data.y) begin visual(Lines) end
+        view = visualize!(workspace, GraficoView(plot; items="item/shown"); id="plot")
+        DataBrowserCore.subscribe(_ -> nothing, window, OUTPUT; width=400, height=300)
+        @test waits(() -> figure() >= 0)
+        first = figure()
+        DataBrowserCore.write!(workspace, "view/plot/run", "single")
+        @test waits(() -> figure() > first && state() == "current")
+        kept = figure()
+
+        add_layer("Scatter")
+        @test waits(() -> occursin("Scatter", join(readlines(joinpath(workspace.folder, "plots", "plot.jl")))))
+        sleep(1)
+        @test state() == "current"
+        @test figure() == kept
+        ## The edit says nothing about other items that the user selected before it.
+        workspace["shown"] = Selection(["b"])
+        @test waits(() -> state() == "behind")
+        add_layer("Lines")
+        sleep(1)
+        @test state() == "behind"
+        @test figure() == kept
+        DataBrowserCore.send(view, DataBrowserCore.Start())
+        @test waits(() -> figure() > kept && state() == "current")
+    finally
+        close(windows)
+        close_workspace!(workspace)
+    end
+end
+
 @testitem "the plot editor writes no file for a project that saves nothing" setup=[PlotEditorTests] begin
     sweeps = [EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0])]
     folder = mktempdir()

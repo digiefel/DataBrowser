@@ -138,6 +138,11 @@ end
         Later() = Later(1)
         DataBrowserAPI.kind(::Type{Later}) = :later
         DataBrowserAPI.output(workspace, view::Later) = (; twice=2view.count)
+        "Add an amount to the count."
+        struct Add
+            amount::Int
+        end
+        DataBrowserAPI.receive(workspace, view::Later, message::Add) = view.count + message.amount
         """)
     workspace = open_workspace(NoItems())
     server = DataBrowser.serve(workspace)
@@ -149,6 +154,10 @@ end
             include(joinpath(folder, "later.jl"))
             @eval visualize!($workspace, Later(); id="later")
             @test ask(Dict("op" => "read", "id" => 2, "address" => "view/later/output", "part" => Dict("count" => 4)))["output"]["twice"] == 8
+            ## A message to the view, with a value and an answer.
+            found = only(messages(views(workspace)["later"]))
+            @test found.fields == (; amount=Int) && found.help == "Add an amount to the count."
+            @test ask(Dict("op" => "request", "id" => 3, "address" => "view/later", "name" => "Add", "arguments" => Dict("amount" => 2)))["result"] == 3
         end
     finally
         close(server)
