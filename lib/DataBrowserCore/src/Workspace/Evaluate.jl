@@ -1100,7 +1100,7 @@ end
     workspace[id] = view(item, indices...)
 
 Make the part of the data of `item` at `indices` an item of `workspace` with the id `id`, such as
-the rows of a table that a person selects:
+the rows of a table that the user selects:
 
 ```julia
 measurement = workspace["<item id>"]

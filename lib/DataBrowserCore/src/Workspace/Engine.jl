@@ -3,7 +3,7 @@
 # - the *bookkeeper*, one task, the only one that writes the tables of the workspace
 #   ([`Tables.jl`](Tables.md)): it decides which computations run, gives them to the workers as
 #   jobs, and applies their results;
-# - the *workers*, one for each Julia thread that runs project code, which run the code of the
+# - the *workers*, several for each Julia thread that runs project code, which run the code of the
 #   project. A worker never reads or writes the tables.
 #
 # ```text
@@ -37,7 +37,7 @@
 #
 # Each worker also has a lowest priority that it accepts: `INTERACTIVE` for the first worker, 1 for
 # the others. The first worker runs on Julia's interactive thread, with the bookkeeper, where no
-# background call runs, so what a person selects starts at once, whatever background calls run.
+# background call runs, so what the user selects starts at once, whatever background calls run.
 # However, Julia compiles a function at its first call, which can take seconds, and the interactive
 # thread also answers the windows. So the first worker makes the first call of each function on the
 # threads for project code (see `do_job!`), and waits for it while the interactive thread goes on.
@@ -49,7 +49,7 @@
 # waits, the other background work waits too.
 #
 # ```text
-#   worker 1, from INTERACTIVE           ▐ what a person selected ▌
+#   worker 1, from INTERACTIVE           ▐ what the user selected ▌
 #   worker 2, from 1     ▐ read ▌▐ read ▌▐ process ▌▐ process ▌▐ process ▌
 #   worker 3, from 1     ▐ read ▌▐ long process ────────────────────▌
 # ```
@@ -239,7 +239,7 @@ end
 Start the bookkeeper and the workers of the workspace: one worker that accepts only `INTERACTIVE`
 jobs, and `WORKERS_PER_THREAD` background workers for each Julia thread that runs project code. The
 bookkeeper and the first worker run on the interactive thread when Julia has one, where no
-background call runs, so that a long background job never holds up what a person selects or the
+background call runs, so that a long background job never holds up what the user selects or the
 results of the others.
 """
 function start_workers!(workspace::Workspace)::Nothing
@@ -311,7 +311,7 @@ function work!(workspace::Workspace, worker::Worker)::Nothing
         ## The other tasks of the default threads, such as `answer!` and the task that draws a
         ## plot, run between two jobs, every 10 ms at most.
         time_ns() - yielded >= 10_000_000 && (yield(); yielded = time_ns())
-        ## A first call that a person waits for gets a thread before the next background job.
+        ## A first call that the user waits for gets a thread before the next background job.
         first_call = @atomic workspace.first_call
         first_call === nothing || worker.lowest == INTERACTIVE || wait(first_call)
         (@atomic worker.stop) && return nothing
@@ -370,7 +370,7 @@ end
 
 Take a job that waits in the queue of another worker, the one that waited longest, or `NO_JOB`. When it
 finds one, it wakes another worker that sleeps, which looks for the next. The first worker,
-which runs only what a person asks for, steals nothing; and a worker whose queue of jobs given
+which runs only what the user asks for, steals nothing; and a worker whose queue of jobs given
 back is half full steals nothing either, until the bookkeeper empties it.
 """
 function steal!(workspace::Workspace, worker::Worker)::Job

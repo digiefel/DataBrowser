@@ -487,10 +487,14 @@ end
 # Show `figure` in the drawing: WgpuMakie gives the messages that draw it, which the drawing keeps for the client.
 function display!(windows::PlotWindows, window::PlotWindow, drawing::Drawing, figure; options...)::WgpuMakie.Screen
     start = drawing.start
-    return WgpuMakie.display_in_client(figure; size=drawing.size, options...) do bytes
+    screen = WgpuMakie.Screen(; options...) do bytes
         ## A figure that was replaced sends nothing more.
         added = @lock windows.lock drawing.start == start && !(@atomic window.closed) && (push!(drawing.messages, bytes); true)
         added && changed(windows, window, drawing)
+    end
+    return @lock WgpuMakie.FIGURE_LOCK begin
+        Makie.resize!(figure.scene, drawing.size...)
+        display(screen, figure)
     end
 end
 

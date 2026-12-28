@@ -110,7 +110,7 @@ shows collapsed inside itself.
   also below a group that passes. `NOT contains(wafer, 'w1')` hides the items without a `wafer` too,
   as SQL does for a missing value, and `contains(wafer, 'w1') IS NOT TRUE` keeps them. DuckDB reads
   `NOT pulse < 3` as `pulse >= 3`, which looks for items; `(pulse < 3) IS NOT TRUE` hides them.
-- The state `search` holds words separated by commas, as a person types them, such as `"run, -old"`.
+- The state `search` holds words separated by commas, as the user types them, such as `"run, -old"`.
   An item passes when its label or the name of its kind contains one of the words, and the words
   that start with `-` hide the items that contain them. Case does not matter. With both `filter`
   and `search`, an item has to meet both.
