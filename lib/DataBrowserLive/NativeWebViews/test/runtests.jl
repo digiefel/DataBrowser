@@ -25,6 +25,7 @@ using Test
     end
     @test mime_type("a/module.wasm") == "application/wasm"
     @test startswith(mime_type("index.JS"), "text/javascript")
+    @test mime_type("photo.jpg") == "image/jpeg"
     @test startswith(mime_type("index.html"), "text/html")
     @test mime_type("data.bin") == "application/octet-stream"
 end

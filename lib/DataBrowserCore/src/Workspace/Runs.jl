@@ -64,9 +64,9 @@ function snapshot(workspace::Workspace, view::AbstractView)::Tuple{AbstractView,
     stamp = UInt(0)
     values = map(view_fields(view)) do (; value)
         value isa ViewInput || return value
-        follows = value isa FollowedValue
+        follows = followed_value(workspace.views, value) !== nothing
         stamp = hash(follows ? origin(workspace.views, workspace, value) : revision(workspace, items(workspace, value)), stamp)
-        return follows ? value : convert(ViewInput, item_address.(items(workspace, value)))
+        return follows ? value : ViewInput(item_address.(items(workspace, value)))
     end
     taken = with_fields(view, values)
     return taken, hash(repr(taken), stamp)

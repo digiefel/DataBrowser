@@ -73,12 +73,14 @@ end
 CodeView(; code=nothing, items=nothing, views=Dict{String,AbstractDataView}()) = CodeView(code, items, views)
 DataBrowserAPI.kind(::Type{CodeView}) = :code
 follows_workspace(::CodeView) = false
-DataBrowserAPI.label(view::CodeView) = code_label(view.code)
-code_label(_) = "Code"
-code_label(input::FollowedValue) = file_address(input.address) === nothing ? "Code" : basename(input.address)
+DataBrowserAPI.label(view::CodeView) = code_label(code_address(view))
+code_label(::Nothing) = "Code"
+code_label(address::String) = file_address(address) === nothing ? "Code" : basename(address)
+# The address of the code that `view` shows, or `nothing` when it shows none.
+code_address(view::CodeView)::Union{Nothing,String} = view.code === nothing || isempty(view.code.addresses) ? nothing : first(view.code.addresses)
 function DataBrowserAPI.output(workspace::Workspace, view::CodeView)
     pieces = [(; piece..., colors=code_colors(piece.file, piece.text), parts=parts_of(workspace, piece))
-              for piece in code_pieces(workspace, view.code)]
+              for piece in code_pieces(workspace, code_address(view))]
     x = READ_VIEW[]
     return CodeOutput(pieces, Variables(() -> run_code(workspace, x, view)), ShownVariables(x, view.views), CodeParts(pieces))
 end
@@ -91,9 +93,7 @@ function parts_of(workspace::Workspace, piece)::Vector{CodePart}
     return path === nothing || !isfile(path) ? CodePart[] : code_parts(piece.text, module_of(path, piece.line, piece.text))
 end
 code_pieces(::Workspace, ::Nothing) = CodePiece[]
-code_pieces(workspace::Workspace, input::FollowedAddress) =
-    code_pieces(workspace, @lock workspace.views.lock taken_input(workspace.views, input.address))
-code_pieces(workspace::Workspace, input::FollowedValue) = code_pieces(workspace[input], input.address)
+code_pieces(workspace::Workspace, address::String) = code_pieces(workspace[ViewInput(address)], address)
 code_pieces(pieces::Vector{CodePiece}, _) = pieces
 code_pieces(text::AbstractString, address) =
     [CodePiece(file_address(address) === nothing ? "" : chopprefix(file_address(address), "file/"), 1, text)]
@@ -144,7 +144,7 @@ data_view_code(::Union{SmartView,TableView,ImageView,TextView,PageView,Structure
 # A data view shows each of its items with a call of its own. The code runs on the first item that did not fail,
 # once its data is computed.
 function DataBrowserAPI.calls(workspace::Workspace, x::OnItems)
-    x.items isa FollowedValue && return [(output, workspace[x.items], x.view)]
+    followed_value(workspace, x.items) === nothing || return [(output, workspace[x.items], x.view)]
     ids = items(workspace, x.items)
     for id in ids[within(x.range, length(ids))]
         processed(workspace, [id]) || return []
@@ -256,7 +256,7 @@ function raise_code!(views::Views, told::Told, inputs)::Bool
             raise!(views, string(ViewAddress(x, :output)))
             followed = true
         end
-        followed |= any(((_, input, _),) -> value_base(input) == address, inputs.declared)
+        followed |= any(((_, input, _),) -> address in input.addresses, inputs.declared)
     end
     filter!(found -> haskey(views.views, found.first), told.codes)
     return followed
@@ -266,16 +266,17 @@ end
 #
 # A code view knows the variables of the functions that it shows, and runs these functions to get their
 # values, so that the user can look inside a computation. A click on a variable shows its value below
-# the line, and any other view can follow the address of the value:
+# the line, and any other view can follow the address of the value. For the code of a plot:
 #
 # ```text
-#     view/plot/code ──────┐
+#     the code of the plot, at view/<view id>/code ──────┐
+#                          ┌───────────────────────────┘
 #                          ▼
-#     items ──▶ view/code/output/variables ─── one run of `setup` and `draw` with these items
-#                 ├─ 1/figure     Figure()
-#                 ├─ 2/trace      a DataFrame     ──▶ any view with an input: view/table/input/items
-#                 └─ 2/peak       3.02            ──▶ below its line in the code view:
-#                                                     view/code/output/shown/2%2Fpeak
+#     items ──▶ view/<id of the code view>/output/variables ─── one run of the functions `setup` and `draw` of the plot with these items
+#                 ├─ 1/<variable>    of the first function, `setup`
+#                 └─ 2/<variable>    of the second function, `draw`
+#                        ├──▶ any other view that follows this address
+#                        └──▶ below its line in the code view, at view/<id of the code view>/output/shown/2%2F<variable>
 # ```
 #
 # The function `DataBrowserAPI.calls` of the view gives the calls to run. One run serves every variable,
@@ -429,7 +430,7 @@ struct ShownVariables
 end
 function field(x::ShownVariables, path::AbstractString)
     view = get(() -> error("The code view shows no variable '$path'"), x.views, path)
-    return VariableShown(ValueShown(path, FollowedValue("view/$(x.view_id)/output/variables/$path"), view))
+    return VariableShown(ValueShown(path, "view/$(x.view_id)/output/variables/$path", view))
 end
 
 """
@@ -455,7 +456,8 @@ end
 
 # The values of the variables of the code that the code view `view`, with the id `x`, shows.
 function run_code(workspace::Workspace, x::AbstractString, view::CodeView)::Vector{Dict{String,Any}}
-    address = view.code isa FollowedValue ? view_address(view.code.address) : nothing
+    found = code_address(view)
+    address = found === nothing ? nothing : view_address(found)
     address !== nothing && address.part === :code || return []
     places = Base.invokelatest(DataBrowserAPI.code, workspace, run_on(current_view(workspace, address.view), view.items))
     return compute(workspace, x, CodeRun(x, address.view, view.items, code_version(filter(place -> place isa Method, places)))).values
