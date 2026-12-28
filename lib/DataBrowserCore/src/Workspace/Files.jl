@@ -89,11 +89,19 @@ function file_path(workspace::Workspace, address::AbstractString)::Union{Nothing
     return path
 end
 
+# How long to wait for the text of a file that an editor writes in several steps, in seconds.
+const FILE_SETTLES = 0.1
+
 # The text of the file at `address`, or the part of it that `range` gives, as a read returns it.
 function read_file(workspace::Workspace, address::AbstractString, at::Int; range=nothing, _...)
     path = file_path(workspace, address)
     path === nothing && error("'$address' names no file of the project")
     text = isfile(path) ? Base.read(path, String) : ""
+    ## Many text editors empty a file before they write its new text. A client that saw the empty file would close the widgets in the code.
+    if isempty(text) && isfile(path)
+        sleep(FILE_SETTLES)
+        isfile(path) && (text = Base.read(path, String))
+    end
     return (; part(text, Val(:text); range)..., version=text_version(text), revision=at, working=false)
 end
 # Another text has another version. Text and not a number, since a client in JavaScript would round a number of this size.
