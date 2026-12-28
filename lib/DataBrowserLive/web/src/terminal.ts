@@ -22,7 +22,7 @@
 // the text area that takes the keys, where the system copies it, as with Cmd+C.
 //
 // Several windows can show one terminal, which has one size, as its process lays out the text for it:
-// the size of the window that a person uses.
+// the size of the window that the user uses.
 //
 // The terminal `terminal/main` shows the REPL of the terminal where Julia started, which shows the
 // same text at the same time and answers the questions of the process. A window never starts it.
@@ -278,7 +278,7 @@ export default renderer('terminal', async (el, rt, view) => {
   }
   rt.subscribe(`${address}/output`, () => queue(read))
 
-  // A window gives the terminal the size that fits it when it opens and when a person starts to use
+  // A window gives the terminal the size that fits it when it opens and when the user starts to use
   // it, and again when the window changes its size, as long as no other window gave another one.
   const resize = (opened = false) => {
     const { rows, columns } = fit()

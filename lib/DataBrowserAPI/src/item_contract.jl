@@ -172,7 +172,7 @@ data(::Selection) = nothing
     view(item::AbstractDataItem, indices...) -> SubItem
 
 The data of `item` at `indices`, `view(data(item), indices...)`, as an item: a `SubItem`, such as
-some rows of a table that a person selects in a window. As `view(A, i)` gives a `SubArray` of the
+some rows of a table that the user selects in a window. As `view(A, i)` gives a `SubArray` of the
 array `A`, a `SubItem` is a view into its *parent*, `item`: `parent(sub)` gives the id of `item`,
 and `parentindices(sub)` where `sub` is in the data of `item`, as the data of `sub` gives it.
 

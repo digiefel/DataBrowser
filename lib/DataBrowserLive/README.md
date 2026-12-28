@@ -34,7 +34,7 @@ its own. The design is in
 | `web/src/plot.ts` | The renderer of the kind `plot`: it opens a plot window of the host, and draws the plot and its plot editor with the web viewer of WgpuMakie, in `lib/WgpuMakie/web` |
 | `web/src/code.ts` | The renderer of the kind `code`: the code of a file of the project, with the number of each line, again each time the file changes, and the button that chooses the file |
 | `web/src/data.ts` | The renderer of the kind `data`, for every data view: one section for each item, which shows the output of the data view that shows its data, the button of a `SmartView` that chooses another data view for a type of value, and the list of displays, one for each data view |
-| `web/src/rows.ts` | The rows that a person selects in a table of data, and the cells that subitems hold |
+| `web/src/rows.ts` | The rows that the user selects in a table of data, and the cells that subitems hold |
 | `web/src/grid.ts`, `web/src/image.ts`, `web/src/text.ts`, `web/src/page.ts`, `web/src/structure.ts` | One display each, for the data views `TableView`, `ImageView`, `TextView`, `PageView` and `StructureView`: a table or a grid, an image, text, an HTML page, and the fields of a structure |
 | `web/src/terminal.ts` | The renderer of the kind `terminal`: it starts the process, draws what the process prints, and sends it the keys |
 | `web/src/ghostty.ts` | The terminal emulator: the program that turns the bytes printed by a process into a screen of cells with colors. It is libghostty-vt, the emulator of the terminal Ghostty, compiled to WebAssembly |

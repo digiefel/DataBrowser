@@ -1,4 +1,4 @@
-// The rows that a person selects in the tables of a data view, and the cells that subitems hold.
+// The rows that the user selects in the tables of a data view, and the cells that subitems hold.
 //
 // In the table of an item, a click selects a row, a drag selects the rows that it crosses, a
 // click with Shift every row from the last one clicked, and a click with Cmd or Ctrl adds rows to
@@ -39,7 +39,7 @@ export function rowSelection(el: HTMLElement, rt: Runtime, view: View) {
   let chosen = new Map<string, Set<number> | 'all'>()
   let dragging: { id: string; from: number; to: number; adding: boolean } | undefined
   let anchor: { id: string; row: number } | undefined // the row where a selection with Shift starts
-  // Each table or grid on screen, by its element: the item whose data it shows, whether a person
+  // Each table or grid on screen, by its element: the item whose data it shows, whether the user
   // selects its rows, and the function that marks its rows and cells again.
   const grids = new Map<HTMLElement, { id: string; selectable: boolean; mark: () => void }>()
   // For each item on screen, whether a subitem holds the cell at a row and a column, counted from 0.
@@ -130,7 +130,7 @@ export function rowSelection(el: HTMLElement, rt: Runtime, view: View) {
       markAll()
     },
 
-    /** Let a person select rows in `rows`, the rows of the table in `body`. `rowAt(y)` gives the row at a height of the page, also above or below the rows drawn. */
+    /** Let the user select rows in `rows`, the rows of the table in `body`. `rowAt(y)` gives the row at a height of the page, also above or below the rows drawn. */
     follow: (body: HTMLElement, rows: HTMLElement, rowAt: (y: number) => number) => {
       const grid = grids.get(body)
       if (!grid?.selectable) return
