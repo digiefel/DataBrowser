@@ -166,8 +166,8 @@ access to its data. One file or acquisition chunk may produce many items, and on
 large array or table; the project chooses that granularity. The toolkit tracks every item in the
 index, summarizes it, and exposes actions even when the payload type is opaque.
 
-A **Core-supported data shape** is a type the toolkit handles out of the box — tables and vectors
-of numbers today, with arrays and image-like values later — so caching, summaries, and default
+A **Core-supported data shape** is a type the toolkit handles out of the box — tables,
+arrays and images — so caching, summaries, and default
 views work without custom code. A payload's shape comes directly from its Julia type without
 a separate declaration step, and shapes overlap freely: every view whose inputs accept the payload
 is offered, so one matrix can open as a grid, an image, or a heatmap depending on the chosen view.
