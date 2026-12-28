@@ -30,7 +30,7 @@
 # The file holds only what the engine computes again at a loss: a file that cannot be read, as after
 # an update of DataBrowser, is emptied, and every computation runs again.
 #
-# The *selections* are the exception: what a person did, which nothing computes again. For each
+# The *selections* are the exception: what the user did, which nothing computes again. For each
 # item that `workspace[id] = view(item, indices...)` gives, its computation is saved in a
 # database of its own, `selections`, under the id: the function and the arguments, each with the
 # name of its type (see `encode_call`). The rest of the computation is saved as for any other.
@@ -1256,14 +1256,23 @@ end
 
 # ## Queries
 #
-# Everything that a person sees of the items, and queries over every item, come from a second file,
+# Everything that the user sees of the items, and queries over every item, come from a second file,
 # `catalog.duckdb`, next to `catalog.lmdb`: a DuckDB database with a row for each item whose latest
 # value has a result, with the label and the metadata of that value, and tables of the states of the items, of the members of
 # each group, of the inputs of each item and of the tags (see `ItemDatabase`). The catalog keeps no
 # labels and no metadata: the bookkeeper hands those of each value that a worker described to the
 # task `write_items!` (see `hand_rows!`), which writes them once. DuckDB answers a query over every
 # item in milliseconds, while it reads one entry by its key about a thousand times slower than
-# LMDB. `write_items!` also writes the states of the items that each publish changed, as the
+# LMDB. On a synthetic catalog, with 4 threads for Julia and 4 for DuckDB:
+#
+# ```text
+#                                                 73,000 items    1,000,000 items
+#   read one computation, LMDB                    1.3–1.5 µs      2.0–2.2 µs
+#   read one item with all its metadata, DuckDB   0.6 ms          0.9 ms
+#   count the items by type and state, DuckDB     0.3–0.5 ms      1.5–1.7 ms
+# ```
+#
+# `write_items!` also writes the states of the items that each publish changed, as the
 # version of the table published last gives them, in one transaction, while queries read the last
 # commit, with the groups and the inputs of an item only when they changed; and the tags, each time
 # they change. `tags.txt` keeps the tags, and the table is a copy.
@@ -1287,8 +1296,8 @@ end
 # session (see `base` of `Items`). `catalog.duckdb` has the generation of its last one, and
 # in `recent`, the items of each. `catalog.lmdb` has the last generation whose changes it has, and in
 # `unwritten`, the items of each batch, with the generation from which `catalog.duckdb` shows them.
-# The two files belong together when they have the same random *stamp*; otherwise, as when a
-# person deleted one of them, opening writes every item, and every value is described again.
+# The two files belong together when they have the same random *stamp*; otherwise, as when the
+# user deleted one of them, opening writes every item, and every value is described again.
 
 const QUERY_FILENAME = "catalog.duckdb"
 

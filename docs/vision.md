@@ -44,9 +44,9 @@ projects, workspaces, sources, items, and public operations across every interfa
 The system supports both exploratory and repeatable work, so a user can click around interactively
 and also replay, script, inspect, export, and automate what happened. The workspace already holds
 its source items, the function calls it ran with their argument types, and its views. The goal
-is for it to retain the local values inside those calls as well, so neither a scientist nor an agent
-writes code blind: from any visual they can jump to the code that produced it and inspect the local
-variables held during that run ([code editor](plans/code-editor.md)).
+is that neither a scientist nor an agent writes code blind: from any visual they can jump to the code
+that produced it, and see there the values that its local variables had during that run
+([code editor](plans/code-editor.md)).
 
 The toolkit also aims to make open, modifiable analysis packages easy to distribute. These packages
 may include loaders, processors, views, renderers, examples, documentation, and
@@ -138,19 +138,17 @@ The model rests on a small set of named concepts shared by every client and ever
 Keeping them distinct is what makes caching, reproducibility, and packaging coherent.
 
 **Project.** The durable entity the user means by "this analysis": data plus the code that
-interprets it. Normally a single editable project file records the entry code, data-source
-configuration, and generated-state paths such as the cache location. It can be opened, closed,
-edited, versioned, and reopened.
+interprets it. Ordinary Julia code defines it, and the settings and views that the user changes in a
+client stay in a small text file next to that code. It can be opened, closed, edited, versioned, and
+reopened.
 
 **Workspace.** One live opening of a project, holding the current index, loaded data, cache
 connection, background jobs, selections, generated figures, errors, logs, and attached clients.
 One Julia process runs one workspace at a time; closing a workspace ends the live session while
-leaving the project file, source configuration, and retained state on disk.
+leaving the code, the settings, and the retained state on disk.
 
 **Data source.** A configured origin opened by a project: a directory, database query, instrument
-run, stream, or remote dataset. Source configuration belongs to project state, so editing it
-updates the project file without rewriting the Julia script that defines callbacks and plots.
-Sources may be streaming or static and may also accept commands. Source implementations and the
+run, stream, or remote dataset. The project lists its sources in its code. Sources may be streaming or static and may also accept commands. Source implementations and the
 engine handle arrival, recovery, retention, and access, keeping downstream processing, analysis, and
 visualization independent of where the data came from. Multiple sources can feed one project, while
 their identities and origins remain distinguishable.
@@ -168,8 +166,8 @@ access to its data. One file or acquisition chunk may produce many items, and on
 large array or table; the project chooses that granularity. The toolkit tracks every item in the
 index, summarizes it, and exposes actions even when the payload type is opaque.
 
-A **Core-supported data shape** is a type the toolkit handles out of the box — tables and vectors
-of numbers today, with arrays and image-like values later — so caching, summaries, and default
+A **Core-supported data shape** is a type the toolkit handles out of the box — tables,
+arrays and images — so caching, summaries, and default
 views work without custom code. A payload's shape comes directly from its Julia type without
 a separate declaration step, and shapes overlap freely: every view whose inputs accept the payload
 is offered, so one matrix can open as a grid, an image, or a heatmap depending on the chosen view.
@@ -235,43 +233,41 @@ first) so common files load without setup; both paths drive the same workspace a
 ### Scriptable shape (illustrative)
 
 The Julia API reads like normal Julia composition rather than an app-control protocol. This snippet
-illustrates that style (the newer group, recipe, and tab signatures remain subject to their open
-plans):
+illustrates that style:
 
 ```julia
-sources   = [DirectorySource("data")]
-project   = define_project("ruo2"; sources)
-workspace = open_workspace(project)           # one live opening
+project = define_project("Capacitors"; sources=["measurements"])
+register_item!(project, :loop;
+    detect=file -> endswith(file.filename, ".csv"),
+    read=file -> (data=DataFrame(CSV.File(file.filepath)), metadata=read_header(file.filepath)))
+workspace = open_workspace(project)            # one live opening
 
-ids   = query(workspace, "SELECT id FROM items WHERE polarity = 'up'").id
-tree  = views(workspace)["tree"]
-select!(tree, ids)                             # every view that follows the tree updates
-items = workspace[ids]                         # the items, each as the project made it
+tree  = visualize!(workspace, TreeView(); id="tree")
+loops = @plot mapping(:data.voltage, :data.polarization; color=:device) * visual(Lines)
+visualize!(workspace, GraficoView(loops; items="view/tree/selection"); id="loops")
 
-fig = Figure(workspace)
-plot!(fig, items, X(:voltage_V), Y(:polarization_uCcm2); visualizer=LinePlot)
-fit = linear_fit!(fig, items, X(:voltage_V), Y(:current_A))
-annotate!(fig, Arrow(fit; label="linear region"))
-
-save_workspace("pund_review.jl")
+ids = query(workspace, "SELECT id FROM items WHERE polarity = 'up'").id
+select!(tree, ids)                             # the plot follows the tree, and draws these items
+measured = workspace[ids]                      # the items, each as the project made it
 ```
+
+Here `read_header` is a function of the user, which reads the metadata of a file.
 
 A client dispatches the same kinds of actions when users click, drag, or edit plot options, so saved
 workflows store actions in package-owned terms rather than private widget state.
 
-Each view in which a person can select something has a selection, which other views can follow or
+Each view in which the user can select something has a selection, which other views can follow or
 share. `select!(tree, ids)` changes the selection of the view `tree`, and works without a client.
 The views that follow or share it update after a change from either the REPL or a client, and the
 other selections stay as they are. Public operations name the view that they change, so they never
 depend on the focus of a client. `workspace[ids]`
-changes nothing and returns a table of the items; reading `data` of the table moves any unprocessed
-items ahead of other work, waits for them, and throws if an item failed. Because the workspace
+returns the items themselves, each as the project made it: it moves any unprocessed items ahead of
+other work, waits for them, and throws if an item failed. Because the workspace
 holds the views and their values, REPL code and the controls of a client share the live workspace
 instead of copying its state.
 
-Calling `define_project(project_file; config)` creates or reopens the project file before
-registering callbacks and plots. Rerunning the script points at the same project file; if an
-existing file disagrees with the passed config, `define_project` fails unless asked to overwrite.
+Rerunning the script opens the same project again, with the views and settings that the user changed
+since.
 
 ## 6. Near-Term Architecture: the DataBrowser package family
 
@@ -294,7 +290,7 @@ DataBrowserRecipes → API, Sources, Cache : the callback dialect (define_projec
                    as a client of the pipeline contract, plus premade recipes (CSV first)
 DataBrowserCache   → API : persistence (DuckDB where it fits); keyed by project
 DataBrowserCore    → API, Annotations, Cache : the workspace and its commands
-                   (open_workspace, getindex, filter, select!, tag!, …), the catalog, the views with
+                   (open_workspace, getindex, query, select!, tag!, …), the catalog, the views with
                    their values (visualize!, subscribe, read, write!),
                    background work, project save/load, provenance, REPL, and the runtime that
                    drives a project's callbacks through read → process; base support
@@ -302,15 +298,17 @@ DataBrowserCore    → API, Annotations, Cache : the workspace and its commands
                    needing heavy dependencies (audio, say) live in extension packages
 DataBrowserPlots   → API, Core, Grafico : plot registration, high-level plot APIs and the plot view.
                    Registering a plot needs no Makie backend
-Grafico            (+ NonlinearSolve) : the grammar of `@plot` and the least-squares solver of `fit`;
-                   people can install it without DataBrowser
+Grafico            the grammar of `@plot`, and the editor that changes such a plot by hand; it also
+                   works without DataBrowser
 WgpuMakie          the Makie backend that draws with wgpu, in a window or, compiled to WebAssembly,
-                   in a page of DataBrowserLive; people can install it without DataBrowser
+                   in DataBrowserLive; it also works without DataBrowser
 DataBrowserCLI     → API, Core : a command-line frontend over the same commands (may come later)
 DataBrowser        → the packages above : umbrella / install target for projects of the recipes
                    dialect; exports that dialect, opening a workspace and the browser, and plot
                    registration, and offers a workspace to clients with `serve`,
                    the runtime interface on a WebSocket
+RuntimeTransport   how the messages of the runtime interface travel over a WebSocket, and which clients
+                   may connect; shared by DataBrowser and DataBrowserLive
 DataBrowserLive    the desktop client, a web page in a NativeWebViews window: a window manager, commands and key bindings, and
                    renderers that draw the views declared in Julia
 ```

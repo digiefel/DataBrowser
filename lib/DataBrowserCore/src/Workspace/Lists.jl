@@ -227,7 +227,7 @@ end
 
 # The groups that have lists in the view `id`: the expanded ones, and with a filter that looks for items, those
 # that hold one. Each with its `position`, whether it has the variant `passed` (`whole`), and whether the
-# view shows its members (`opens`): it is expanded, or the person did not collapse it.
+# view shows its members (`opens`): it is expanded, or the user did not collapse it.
 function open_groups(run, id, asked::OrderRequest, filters::FilterParts)
     expanded = "s.id IN $(sql_list(asked.expanded))"
     holding = filters.seeks ? "s.id IN (SELECT id FROM $(view_table(id, "above")) WHERE holding)" : "false"

@@ -56,16 +56,16 @@ view it is:
 states:
 
 ```julia
-struct MetadataTable <: AbstractView
-    items::Union{Nothing,ViewInput} # input: the items, one row for each; `nothing` for every item
-    selection::SelectionOutput{AbstractDataItem}    # output: the items selected in the table
-    range::UnitRange{Int}           # state: the positions of the items to read, such as 1:100
-    columns::Vector{String}         # state: the names of the columns to read, or empty for all
-    filter::String                  # state: which items to show, as a SQL condition, such as "pulse > 2"
-    widths::Dict{String,Float64}    # state: the width of each resized column, in pixels
-    order::Vector{String}           # state: the names of the columns, in the order to show them
-    hidden::Vector{String}          # state: the names of the columns that the table does not show
-    sort::String                    # state: the order of the rows, as a SQL ORDER BY, such as "pulse DESC"
+Base.@kwdef struct MetadataTable <: AbstractView
+    items::Union{Nothing,ViewInput} = nothing     # input: the items, one row for each; `nothing` for every item
+    selection::SelectionOutput{AbstractDataItem} = SelectionOutput{AbstractDataItem}()   # output: the items selected in the table
+    range::UnitRange{Int} = 1:100                 # state: the positions of the items to read, 1 for the top
+    columns::Vector{String} = String[]            # state: the names of the columns to read, or empty for all
+    filter::String = ""                           # state: which items to show, as a SQL condition, such as "pulse > 2"
+    sort::String = ""                             # state: the order of the rows, as a SQL ORDER BY, such as "pulse DESC"
+    widths::Dict{String,Float64} = Dict{String,Float64}()    # state: the width of each resized column, in pixels
+    order::Vector{String} = String[]              # state: the names of the columns, in the order to show them
+    hidden::Vector{String} = ["id", "readiness"]  # state: the names of the columns that the table does not show
 end
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 ```
@@ -114,7 +114,7 @@ DataBrowser provides these view types:
 | View type | Kind | Input | Output | State |
 | --- | --- | --- | --- | --- |
 | `MetadataTable` | `:metadata` | `items` | `selection` | `range`, `columns`, `filter`, `widths`, `order`, `hidden`, `sort` |
-| `TreeView` | `:tree` | | `selection` | `range`, `columns`, `group`, `expanded`, `failed`, `groupby`, `sort`, `filter`, `collapsed` |
+| `TreeView` | `:tree` | | `selection` | `range`, `columns`, `group`, `expanded`, `failed`, `groupby`, `sort`, `filter`, `search`, `collapsed` |
 | `MakieView` | `:makie` | `items` | | `plot`, `plots`, `limits` |
 | `GraficoView` | `:grafico` | `items` | | `plot`, `file`, `limits` |
 | `TableView`, `ImageView`, `TextView`, `PageView` | `:data` | `items` | `selection` | `range` |

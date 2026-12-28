@@ -83,7 +83,9 @@ save("sky.html", sky; folder = "figures")
 save("diagram.html", diagram; folder = "figures")
 ```
 
-`save` puts the viewer into this folder, and the large arrays of the figures. Figures with equal arrays share their files, and on one canvas also
+`save` puts the viewer into this folder, and the large arrays of the figures. The viewer holds only the code that its figures need: about 50 kB for
+lines and text, and 90 kB for figures that together use everything. When you save another figure into the folder, `save` adds what that figure needs, so
+all of them keep sharing one viewer. Figures with equal arrays share their files, and on one canvas also
 the memory of the graphics card. Each of the two webpages still shows its figure, but needs a web server, because browsers load no files from the disk.
 Your webpage draws both on one canvas:
 
@@ -249,6 +251,14 @@ end
 ```
 
 <img src="docs/pictures/shader.png" alt="The moments 0.2, 0.5 and 0.8: markers with noise, then higher and bright red, then near a sine curve, while a pen writes the title Fitted over Measured" width="800">
+
+The next figure that you display can come in the same way. Without this setting, it shows at once:
+
+```julia
+WgpuMakie.activate!(transition = 0.3)
+display(fig)
+display(next_fig)
+```
 
 An `Animation` in place of the `Transition` moves a plot without end: see `examples/11_fluid.jl`. The docstrings of `WgpuMakie.Shader`,
 `WgpuMakie.Transition` and `WgpuMakie.Animation` say what the functions get and return.
