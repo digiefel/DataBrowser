@@ -31,7 +31,7 @@ using DataBrowserAPI: ComputationExecution
 import DataBrowserAPI: last_execution, cache_info
 using DataBrowserAPI: AbstractStore
 import DataBrowserAPI: computation, inputs, evaluate
-using DataBrowserAPI: ProjectConfig, settings, byte_count, seconds
+using DataBrowserAPI: ProjectConfig, settings, byte_count
 using DataBrowserAPI: Command, commands
 import DataBrowserAPI
 import DataBrowserAPI:

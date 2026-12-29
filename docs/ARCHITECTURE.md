@@ -771,7 +771,7 @@ cache_memory_limit = "2 GB"
 ```
 
 Three more settings say when a `DuckDBStore` writes the values that wait in memory to its file:
-`store_write_interval` after its last write, or as soon as `store_write_item_limit`
+`store_write_interval_s` seconds after its last write, or as soon as `store_write_item_limit`
 items wait, or `store_write_memory_limit` of data, or of metadata. While the
 items or the memory are at their limit, `process` waits for the write, so the values that wait to be written
 take bounded memory, however fast the workers are.
@@ -809,7 +809,7 @@ receives.
   locks, gives `read` the value or the deletion that waits. A `prepare!` task drains that
   ring, and saves the metadata of each item and its data in the tables of the file, or the whole
   value when it is not an item. Data larger than the memory of DuckDB is saved and read too. One `Writer` task per DuckDB file flushes queued table
-  mutations when one of its `WriteLimits` is reached: `store_write_interval` since the last write,
+  mutations when one of its `WriteLimits` is reached: `store_write_interval_s` seconds since the last write,
   `store_write_item_limit` items waiting in one queue, or `store_write_memory_limit`
   bytes waiting in one queue, three settings of the project config. Each queue is checked on
   its own, since every worker writes the counters of the queues at once. While a queue is at a limit, a task that adds a change to it waits for the write. It executes queries and commits on
