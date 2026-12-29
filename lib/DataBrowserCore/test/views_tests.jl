@@ -892,6 +892,9 @@ end
         @test !haskey(workspace.items, "views/whole/output/selection") && !any(startswith("views/"), keys(workspace.items))
         workspace["views/parts/state/selection"] = [view(workspace.items["w1"], 1:1)]
         @test parent(only(workspace.items[members(at("parts"))])) == "w1"
+        ## A client clears the selected parts with an object without items.
+        workspace["views/parts/state/selection"] = Dict{String,Any}()
+        @test isempty(members(at("parts")))
     finally
         DBCore.close_workspace!(workspace)
         rm(joinpath(FOLDER, "databrowser.toml"); force=true)

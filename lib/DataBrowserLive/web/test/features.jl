@@ -66,7 +66,8 @@ workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
 workspace.tags["check"] = Tag("check"; color="#d62728")
 workspace["tags/check/items"] = ["files/north/run 2.run"]
-workspace.views["tree"] = TreeView(; selection=Selection(["files/north/run 1.run"]))
+workspace.views["tree"] = TreeView()
+workspace["views/tree/state/selection"] = ["files/north/run 1.run"]
 workspace.views["table"] = MetadataTable()
 workspace["views/table/input/items"] = "views/tree/output/selection"
 workspace.views["data"] = SmartView()

@@ -2124,7 +2124,7 @@ written(x) = stored(x)
 picked(::Workspace, ::String, ::Nothing) = Pair{String,Nothing}[]
 picked(workspace::Workspace, x::String, value::Selection) = picked(workspace, x, value.members)
 picked(::Workspace, ::String, value::AbstractVector) = Pair{String,Nothing}[String(id) => nothing for id in convert(Vector{String}, value)]
-picked(::Workspace, x::String, value::AbstractDict) = [part_of(x, String(parent), Tuple(index.(indices))) for (parent, indices) in value]
+picked(::Workspace, x::String, value::AbstractDict) = Pair{String,Computation}[part_of(x, String(parent), Tuple(index.(indices))) for (parent, indices) in value]
 function picked(workspace::Workspace, x::String, value::AbstractVector{<:AbstractDataItem})
     found = Pair{String,Union{Nothing,Computation}}[picked_member(workspace, x, item) for item in value]
     return allunique(first.(found)) ? found : error("A view selects one part of each item")
@@ -2443,16 +2443,21 @@ function pick!(workspace::Workspace, x::String, value)::Nothing
     pick = is_pick(view, value)
     ## The windows of a plot find what is in the rectangle themselves, in the figure that they show.
     members = pick && draws_itself(workspace, x) ? nothing : picked(workspace, found, pick ? items_picked(workspace, x, view, value) : value)
-    @lock views.lock begin
-        address = state_address(found)
+    ## A new revision comes once the state reads as the new value: ids and parts are read from the items of the selection.
+    announce() = for (other, view) in views.views
+        selection_id(view, other) == found && foreach(address -> raise!(views, address), ("views/$other/state/selection", "views/$other"))
+    end
+    address = state_address(found)
+    replaces = @lock views.lock begin
+        replaces = !pick && haskey(views.values, address)
         pick ? (views.values[address] = value) : delete!(views.values, address)
         views.picked_at[x] = revision
-        for (other, view) in views.views
-            selection_id(view, other) == found && foreach(address -> raise!(views, address), ("views/$other/state/selection", "views/$other"))
-        end
+        pick && announce()
         views.unsaved = true
+        replaces
     end
     members === nothing || onbookkeeper(() -> assign_selection!(workspace, found, members), workspace)
+    replaces && @lock views.lock announce()
     notify(views.event)
     notify(views.changed)
     return nothing

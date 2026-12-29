@@ -39,7 +39,8 @@ wait_workspace_idle!(workspace)
 files = sort(filter(x -> endswith(x, ".csv"), keys(workspace.items)))
 # The tree shows every item under its groups, and the table and the plot show the items selected
 # in it.
-workspace.views["tree"] = TreeView(; selection=Selection(files))
+workspace.views["tree"] = TreeView()
+workspace["views/tree/state/selection"] = files
 workspace.views["table"] = MetadataTable()
 workspace["views/table/input/items"] = "views/tree/output/selection"
 workspace.views["plot"] = MakieView()
