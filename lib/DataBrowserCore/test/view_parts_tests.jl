@@ -214,9 +214,11 @@ end
 @testitem "a view shows each item on its own, or all items together" setup=[ViewPartsTests] begin
     Base.@kwdef struct Squares <: API.AbstractView
         together::Bool = false
+        copies::Int = 1
     end
     square(item) = id(item) == "c" ? error("no square") : API.data(item)^2
-    API.output(items, view::Squares) = view.together ? sum(item -> API.data(item)^2, items) : (square(item) for item in items)
+    API.output(items, view::Squares) = view.together ? sum(item -> API.data(item)^2, items) :
+        view.copies == 1 ? (square(item) for item in items) : (square(item) for item in items for _ in 1:view.copies)
     in_workspace() do workspace
         workspace.views["squares"] = Squares()
         workspace["views/squares/input/items"] = ["items/b", "items/c", "items/d"]
@@ -225,6 +227,11 @@ end
         ## The item that fails leaves the others.
         @test workspace["views/squares/output/b"] == 4 && workspace["views/squares/output/d"] == 16
         @test workspace["views/squares/output/c"] isa DBCore.Failure
+        ## With several entries for an item, all entries are one output.
+        workspace["views/squares/state/copies"] = 2
+        workspace["views/squares/input/items"] = ["items/b", "items/d"]
+        @test workspace["views/squares/output"] == [4, 4, 16, 16]
+        workspace["views/squares/input/items"] = ["items/b", "items/c", "items/d"]
         workspace["views/squares/state/together"] = true
         @test workspace["views/squares/output"] == 4 + 9 + 16
     end

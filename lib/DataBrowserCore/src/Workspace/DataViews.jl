@@ -65,6 +65,8 @@ struct GivenItems <: AbstractVector{AbstractDataItem}
     load::Function
     loaded::Ref{Union{Nothing,Vector}}
 end
+# An output can hold the items, for example in a function. A copy of `load` would copy the workspace.
+DataBrowserCache.safe_copy(x::GivenItems, ::Ref{Int}) = x
 Base.size(x::GivenItems) = size(x.ids)
 loaded_items(x::GivenItems)::Vector = x.loaded[] === nothing ? (x.loaded[] = x.load()) : x.loaded[]
 Base.getindex(x::GivenItems, n::Int) = loaded_items(x)[n]
@@ -75,10 +77,11 @@ function given_value(T::Type, workspace::Workspace, given::ViewInput)
     return GivenItems(items(workspace, given), () -> workspace[given], Ref{Union{Nothing,Vector}}(nothing))
 end
 
-# What the workspace keeps for `found`, what `output` gave: for a generator over the items, the entry of each item, and for the items themselves, a vector of them.
+# What the workspace keeps for `found`, what `output` gave: for a generator with one entry for each item, these entries, and for the items themselves, a vector of them. A generator with an
+# `if` or a second `for` gives a vector too, since its entries belong to no single item.
 listed(::Workspace, ::PlacedView, found) = found
 listed(::Workspace, ::PlacedView, found::GivenItems) = loaded_items(found)
-listed(::Workspace, ::PlacedView, found::Base.Generator) = collect(found)
+listed(::Workspace, ::PlacedView, found::Union{Base.Generator,Iterators.Flatten}) = collect(found)
 # TODO: this takes the label of every item, also of those beyond the screen.
 listed(workspace::Workspace, x::PlacedView, found::Base.Generator{GivenItems}) =
     ShownItems(length(found), Any[ItemShown(id, label(workspace, id), x.view, found.f) for id in found.iter.ids])
