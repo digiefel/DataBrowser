@@ -212,7 +212,7 @@ DataBrowserCore.Tag
 ### Project config
 
 A project gives its settings, and the workspace holds them at `workspace.config`, where the user
-changes them.
+changes them. The settings screen of DataBrowserLive shows each one with its explanation.
 
 ```@docs
 DataBrowserAPI.ProjectConfig

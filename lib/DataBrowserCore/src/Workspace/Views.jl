@@ -1499,8 +1499,14 @@ function read_setting(workspace::Workspace, setting::ClientSetting; columns=noth
     return merge(part(value === missing ? missing : JSON.json(value); asked...), (; revision=at, working=false))
 end
 
-read_address(workspace::Workspace, ::Val{:config}; columns=nothing, asked...) =
-    part(JSON.json(settings(workspace.config)); asked...)
+# One row for each setting of the project: its name, its value and the value that the code of the project gives, both as JSON
+# text, and its docstring.
+function read_address(workspace::Workspace, ::Val{:config}; range=nothing, columns=nothing, _...)
+    config, names = workspace.config, collect(propertynames(workspace.config))
+    given = settings(project_call(DataBrowserAPI.config, workspace.project))
+    return part((; name=String.(names), value=String[JSON.json(getproperty(config, name)) for name in names],
+        given=String[JSON.json(given[String(name)]) for name in names], about=String[explanation(config, name) for name in names]); rows=range, columns)
+end
 
 function read_address(workspace::Workspace, ::Val{:status}; columns=nothing, asked...)
     ## The errors are counted, not listed: the address `errors` lists them.
