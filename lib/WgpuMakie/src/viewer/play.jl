@@ -113,6 +113,7 @@ function copy_figure!(core::At{Core}, to::At{Figure}, from::At{Figure}, used::At
         copy.exists = plot.exists
         plot.exists || continue
         copy.name, copy.scene, copy.order, copy.visible, copy.overdraw = plot.name, plot.scene, plot.order, plot.visible, plot.overdraw
+        copy.fxaa, copy.saves_edges, copy.msaa = plot.fxaa, plot.saves_edges, plot.msaa
         copy.opaque, copy.transparency, copy.height, copy.is_flat, copy.plane = plot.opaque, plot.transparency, plot.height, plot.is_flat, plot.plane
         copy.letters, copy.strings, copy.change = plot.letters, plot.strings, plot.change
         copy_list!(copy.values, plot.values)
@@ -230,8 +231,7 @@ function eased(ease::List{Float32}, share::Float64)
 end
 
 function end_play!(core::At{Core})
-    empty_between!(core, core.between)
-    core.between.first = core.between.second = 0
+    forget_between!(core)
     foreach(id -> drop_buffer!(core.commands, id), core.play.buffers)
     foreach(array -> (array.is_kept = false), core.states[1].arrays)
     return forget_play!(core)
