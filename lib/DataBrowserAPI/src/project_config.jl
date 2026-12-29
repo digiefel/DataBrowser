@@ -23,7 +23,7 @@ ProjectConfig:
   store_write_interval = "0.5 s"
   store_write_item_limit = 10000
   store_write_memory_limit = "64 MB"
-  plot_transition = "0.25 s"
+  plot_transition_s = 0.25
 
 julia> workspace.config.cache_memory_limit = "2 GB"
 ```
@@ -35,7 +35,7 @@ julia> workspace.config.cache_memory_limit = "2 GB"
 | `store_write_interval` | `"0.5 s"` | The longest that a value waits in memory before its `DuckDBStore` writes it to its file. |
 | `store_write_item_limit` | `10000` | The most items whose values wait in memory to be written to the file of a `DuckDBStore`. When more come, the store writes them, and `process` waits meanwhile. |
 | `store_write_memory_limit` | `"64 MB"` | The most memory that the data waiting to be written to the file of a `DuckDBStore` takes, and also the most that the metadata waiting takes. When more come, the store writes them, and `process` waits meanwhile. The labels and the metadata waiting to be written to `catalog.duckdb` have the same limit; when they reach it, the workspace writes them, and the engine waits meanwhile. While writes fail, as on a full disk, a store at the limit drops new data, which is computed again when needed, and an engine at the limit computes only what windows and scripts ask for. |
-| `plot_transition` | `"0.25 s"` | How long a plot takes to turn into that of the next item that the user selects: its lines and axes move to their new places. With `"0 s"`, the next plot appears at once. |
+| `plot_transition_s` | `0.25` | How many seconds a plot takes to turn into that of the next item that the user selects: its lines and axes move to their new places. With 0, the next plot appears at once. |
 """
 mutable struct ProjectConfig
     save::Bool
@@ -43,29 +43,29 @@ mutable struct ProjectConfig
     store_write_interval::String
     store_write_item_limit::Int
     store_write_memory_limit::String
-    plot_transition::String
+    plot_transition_s::Float64
     ## The function that a workspace calls after each change.
     changed::Any
 end
 function ProjectConfig(; save=true, cache_memory_limit="1 GB", store_write_interval="0.5 s", store_write_item_limit=10_000,
-        store_write_memory_limit="64 MB", plot_transition="0.25 s")
+        store_write_memory_limit="64 MB", plot_transition_s=0.25)
     return ProjectConfig(checked(Val(:save), save), checked(Val(:cache_memory_limit), cache_memory_limit),
         checked(Val(:store_write_interval), store_write_interval),
         checked(Val(:store_write_item_limit), store_write_item_limit),
         checked(Val(:store_write_memory_limit), store_write_memory_limit),
-        checked(Val(:plot_transition), plot_transition), Returns(nothing))
+        checked(Val(:plot_transition_s), plot_transition_s), Returns(nothing))
 end
 
 # The value of a setting, or an error that says what it takes.
 checked(name::Val{:cache_memory_limit}, value) = (byte_count(value, name); String(value))
 checked(name::Val{:store_write_memory_limit}, value) = (byte_count(value, name); String(value))
-checked(name::Val{:plot_transition}, value) = (seconds(value, name); String(value))
-checked(name::Val{:store_write_interval}, value) = seconds(value, name) > 0 ? String(value) :
-    throw(ArgumentError("`store_write_interval` takes a time above zero, not $(repr(value))"))
+checked(::Val{:store_write_interval}, value) = (seconds(value); String(value))
 checked(::Val{:save}, value) = value isa Bool ? value :
     throw(ArgumentError("`save` takes `true` or `false`, not $(repr(value))"))
 checked(::Val{:store_write_item_limit}, value) = value isa Integer && value > 0 ? Int(value) :
     throw(ArgumentError("`store_write_item_limit` takes a positive whole number, not $(repr(value))"))
+checked(::Val{:plot_transition_s}, value) = value isa Real && !(value isa Bool) && 0 <= value < Inf ? Float64(value) :
+    throw(ArgumentError("`plot_transition_s` takes a number of seconds, 0 or more, not $(repr(value))"))
 checked(::Val{name}, _) where {name} =
     throw(ArgumentError("The config of a project has no setting `$name`. It has: $(join(fieldnames(ProjectConfig)[1:end-1], ", "))"))
 
@@ -109,9 +109,10 @@ function byte_count(text, ::Val{name}=Val(:cache_memory_limit))::Int where {name
     return bytes
 end
 
-# The seconds of a time such as "0.5 s" or "500 ms", the value of the setting `name`.
-function seconds(text, ::Val{name}=Val(:store_write_interval))::Float64 where {name}
+# The seconds of a time such as "0.5 s" or "500 ms".
+function seconds(text)::Float64
     found = text isa AbstractString ? match(r"^\s*(\d+(?:\.\d+)?)\s*(ms|s)\s*$", text) : nothing
-    found === nothing && throw(ArgumentError("`$name` takes a time such as \"0.5 s\" or \"200 ms\", not $(repr(text))"))
+    (found === nothing || parse(Float64, found[1]) <= 0) &&
+        throw(ArgumentError("`store_write_interval` takes a time such as \"0.5 s\" or \"200 ms\", not $(repr(text))"))
     return parse(Float64, found[1]) / (found[2] == "ms" ? 1000 : 1)
 end

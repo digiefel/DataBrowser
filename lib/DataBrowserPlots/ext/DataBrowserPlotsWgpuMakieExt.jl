@@ -343,11 +343,11 @@ function show!(window::PlotWindow)
 end
 
 # Show `figure` in the drawing: WgpuMakie gives the messages that draw it, which go to the client. The screen of the drawing stays from one figure to the next, so
-# WgpuMakie can turn the figure before into this one, which takes the time of the setting `plot_transition` of the project.
+# WgpuMakie can turn the figure before into this one, which takes the time of the setting `plot_transition_s` of the project.
 function display!(window::PlotWindow, drawing::Drawing, figure; toolbar=true)::Nothing
     @lock WgpuMakie.FIGURE_LOCK begin
         drawing.screen === nothing && open_screen!(window, drawing; toolbar)
-        drawing.screen.config.transition = DataBrowserAPI.seconds(window.plot.workspace.config.plot_transition, Val(:plot_transition))
+        drawing.screen.config.transition = window.plot.workspace.config.plot_transition_s
         ## The figure keeps its limits, which have the zoom of the view.
         display(drawing.screen, figure; update=false)
     end

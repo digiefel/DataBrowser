@@ -253,9 +253,9 @@ end
             @test waits(() -> !in(figure(window), (before, nothing)))
             return window.number == number && restarts[] == count
         end
-        workspace.config.plot_transition = "0 s"
+        workspace.config.plot_transition_s = 0
         @test !show_next("b")
-        workspace.config.plot_transition = "100 ms"
+        workspace.config.plot_transition_s = 0.1
         ## A figure that showed for less than this time gives way to the next one at once.
         sleep(0.2)
         @test show_next("c")
