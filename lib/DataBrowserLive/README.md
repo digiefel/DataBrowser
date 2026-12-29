@@ -395,7 +395,7 @@ project folder
 ├── databrowser.toml
 ├── views.jl              struct Counter <: AbstractView; count::Int end
 └── mods/
-    ├── note.js           a module:   export default { view: 'Note', state: { text: '' }, render(el, rt, view) }
+    ├── note.js           a module:   export default { view: 'Note', state: { text: '' }, render(el, view, rt) }
     ├── counter.html      a page:     <meta name="databrowser-view" content="Counter">
     └── typst/            a folder:   the page index.html, and the files that it loads
         ├── index.html                <meta name="databrowser-view" content="Typst"> <script src="editor.js">
@@ -407,7 +407,7 @@ A mod takes one of three forms.
 A *module* is a JavaScript file that exports one object, `{ view, state, render }`. `view` is the
 name of the type, such as `'Note'`, or for a Julia type also its full name, such as
 `'Main.Counter'`. `state`, which a mod for a Julia type leaves out, gives the starting value of each
-state. DataBrowserLive calls `render(el, rt, view)` to
+state. DataBrowserLive calls `render(el, view, rt)` to
 draw a view in the element `el`, as it calls its own renderers, which [Add a renderer](#add-a-renderer)
 describes. The module runs inside the web client, so it can use its styles. It can import other
 modules only by their full address, such as `https://esm.sh/d3`.
@@ -420,10 +420,10 @@ scripts run:
 
 | Name | What it is or does |
 | --- | --- |
-| `databrowser.view` | the view: its `id`, and the addresses of its states, in `addresses`, and of its `inputs` and `outputs` |
+| `databrowser.view` | the view: its `id`, and the addresses of its states, in `addresses`, of its `inputs`, and of its `output` |
 | `databrowser.view.state` | the values of the states that the page follows or has written, also after a change in another window |
 | `databrowser.view.write(values)` | gives states new values, such as `{ count: 3 }`, here at once and in the workspace |
-| `databrowser.view.follow(names, f)` | calls `f()` once the states `names` are known, and after each change of one |
+| `databrowser.view.follow(names, f)` | calls `f()` once the states `names` are known, and after each change of one. For the output, or a part of it such as `'output/counts'`, it calls `f(value)`, and `{ from, to }` as a third argument asks for these entries alone |
 | `databrowser.read(address, part)` | a promise of the value at `address`, as `rt.read` gives it, where each Arrow table is a list of rows |
 | `databrowser.write(address, value)` | writes `value` to `address` |
 | `databrowser.subscribe(address, f)` | calls `f(revision)` at each new revision of `address`, and returns the function that stops it |
@@ -477,7 +477,7 @@ changes the width of `Pulse(2, 0.8)` with two buttons:
 ```js
 export default {
   view: 'PulseView',
-  render(el, rt, view) {
+  render(el, view) {
     for (const factor of [0.5, 2]) {
       const button = el.appendChild(document.createElement('button'))
       button.textContent = `× ${factor}`
@@ -502,17 +502,14 @@ julia --project=bench --threads=auto -i examples/widgets/widgets.jl
 
 ## Add a renderer
 
-A renderer draws one kind of view into an element. `view.follow` and `view.write` keep the states of the view the
-same in all its windows, and `rt` reaches everything else in the workspace, such as an input:
+A renderer draws one kind of view into an element. `view.follow` gives it the output of the view, or a part of it, and `view.follow` and `view.write` keep the states of the view the
+same in all its windows. The third argument `rt`, which this renderer leaves out, reaches everything else in the workspace, such as another view:
 
 ```ts
 import { renderer } from './renderer'
-import { whole } from './runtime'
 
-export default renderer('text', (el, rt, view) => {
-  rt.subscribe(view.inputs.text, async () => {
-    el.textContent = String(whole(await rt.read(view.inputs.text)))
-  })
+export default renderer('text', (el, view) => {
+  view.follow('output/text', text => (el.textContent = text))
 })
 ```
 

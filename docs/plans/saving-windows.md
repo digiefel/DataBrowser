@@ -14,7 +14,7 @@ plot = @plot mapping(:data.time, :data.brightness; color = binned(:star)) begin
     visual(Scatter; markersize = 4)
 end
 workspace.views["time"] = GraficoView(plot)
-workspace["views/time/label"] = "Brightness"
+workspace["views/time/state/label"] = "Brightness"
 workspace["clients/DataBrowserLive/layout"] = (; id="w-time", view="time")
 open_browser(workspace)
 ```

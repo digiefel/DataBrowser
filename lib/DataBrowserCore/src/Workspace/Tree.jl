@@ -72,7 +72,7 @@
 
 """
     TreeView(; range=1:100, columns=String[], group="", groupby=Dict(), expanded=String[],
-        collapsed=String[], failed="hide", filter="", search="", sort="label", selection=Selection([]))
+        collapsed=String[], failed="hide", filter="", search="", sort="label")
 
 A view of kind `:tree`: a tree of every item that the sources and `process` give, in which a group holds
 its members, for the groups that the tree groups by. Items that a script or a view assigns, such as a
@@ -118,8 +118,6 @@ shows collapsed inside itself.
   leaves them out, `"show"` shows them under their groups, and `"only"` shows them alone, one on
   each line. The address `failed` lists them, and the address `inbox` lists the source items whose
   read has given no result yet, which no tree shows.
-- The output `selection` holds the ids of the items selected in the tree, as a [`Selection`](@ref).
-  `TreeView(; selection=Selection(ids))` gives the ids that are selected at first.
 
 `output(workspace, tree)` gives `(; total, items)`. `items` is a table of the items in `range`, from
 the top of the tree down: an item that shows under two groups is there twice. Its columns are

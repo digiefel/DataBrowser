@@ -1,5 +1,5 @@
 """
-Plots of selected items, as views of a workspace. As for every view, `output(workspace, view)` gives
+Plots of selected items, as views of a workspace. As for every view, `workspace["views/<view id>/output"]` gives
 what the view shows, here the Makie figure that `Figure(plot, workspace, ids)` makes from the plot of the view:
 
 ```text

@@ -274,7 +274,7 @@ end
 A data view: a value as a table. An array shows as a grid of its elements, and any other value is
 cast to a table (see [`cast`](@ref DataBrowserAPI.cast)): a structure, such as a struct or a
 dictionary, has one row for each field. A user can select rows of a table that is the value itself,
-which the output `selection` of the view then holds.
+which the selection of the view then holds.
 """
 struct TableView <: AbstractDataView end
 DataBrowserAPI.output(value, ::TableView) = table_output(Val(kindof(value)), value)

@@ -56,7 +56,7 @@ assignment changes it:
 
 ```julia
 workspace["views/<view id>/output/selection"]                     # what is selected in a view
-workspace["views/<view id>/output/selection"] = ["<item id>"]     # select one item there
+workspace["views/<view id>/state/selection"] = ["<item id>"]      # select one item there
 workspace["items/<item id>/failure"]                              # why one item failed
 ```
 
@@ -94,8 +94,7 @@ using DataBrowser: DataBrowserAPI
 Base.@kwdef struct WaveView <: DataBrowserAPI.AbstractView
     frequency::Float64 = 2.0                       # a state, with its starting value
 end
-DataBrowserAPI.kind(::Type{WaveView}) = :wave      # a name of its own for each type
-DataBrowserAPI.output(workspace, view::WaveView) = (; heights=[sin(view.frequency * x) for x in range(0, 2π, 200)])
+DataBrowserAPI.output(view::WaveView) = (; heights=[sin(view.frequency * x) for x in range(0, 2π, 200)])
 ```
 
 Its mod, `mods/wave.js`:
@@ -103,21 +102,27 @@ Its mod, `mods/wave.js`:
 ```js
 export default {
   view: 'WaveView',
-  render(el, view, rt) {
+  render(el, view) {
     el.innerHTML = '<input type="range" min="1" max="10" step="0.1"><br><canvas width="400" height="200"></canvas>'
     const [slider, canvas] = [el.querySelector('input'), el.querySelector('canvas')]
     slider.oninput = () => view.write({ frequency: Number(slider.value) })
     view.follow(['frequency'], () => (slider.value = view.state.frequency))
-    rt.subscribe(view.output, async () => {
-      const { values } = await rt.read(view.output + '/heights')     // one field of the output
+    view.follow('output/heights', heights => {       // one field of the output, at first and after each change
       const pen = canvas.getContext('2d')
       pen.clearRect(0, 0, 400, 200)
       pen.beginPath()
-      values.forEach((height, k) => pen.lineTo(2 * k, 100 - 90 * height))
+      heights.forEach((height, k) => pen.lineTo(2 * k, 100 - 90 * height))
       pen.stroke()
     })
   },
 }
+```
+
+If the view shows data, its method takes the data as an argument before the view, its *input*, and an assignment says where the input comes from:
+
+```julia
+DataBrowserAPI.output(items, view::<view type>) = <what the mod draws, computed from the items>
+workspace["views/<view id>/input/items"] = "views/<id of another view>/output/selection"    # the items selected in another view
 ```
 
 Include `wave.jl` in the file of the project, before `open_workspace`, so that the saved view comes back. Then load it now,
@@ -178,7 +183,7 @@ A mod draws it, as it draws any other view:
 // mods/pulse.js
 export default {
   view: 'PulseView',
-  render(el, view, rt) {
+  render(el, view) {
     const slider = Object.assign(document.createElement('input'), { type: 'range', max: 8, step: 0.1 })
     view.follow(['width'], () => (slider.value = view.state.width))
     slider.oninput = () => view.write({ width: Number(slider.value) })
@@ -193,7 +198,8 @@ other code, such as a tuple. This opens the code of a plot, where the user finds
 
 ```julia
 using DataBrowser: CodeView
-workspace.views["<id of the code view>"] = CodeView(; code="views/<view id>/code")
+workspace.views["<id of the code view>"] = CodeView()
+workspace["views/<id of the code view>/input/code"] = "views/<view id>/code"
 ```
 
 ## Pair a device

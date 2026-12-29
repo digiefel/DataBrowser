@@ -64,7 +64,7 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
   | { kind: 'table' | 'items' | 'views'; table: Table; total: number; columns?: string[] }
   /** When the code of a view runs, `continuous` or `single`, and whether the view shows everything that changed: `current`, `behind` or `running`. */
   | { kind: 'run'; mode: string; state: string }
-  /** What the view shows, as the method `output(workspace, view)` of its type returns it. */
+  /** What the view shows, as the method `output` of its type returns it. */
   | { kind: 'output'; output: any }
   /** The elements in `values`, the first dimension running fastest; `shape` is the size of the part, and `size` of the whole array. With `json`, each element is JSON text. */
   | { kind: 'array'; values: ArrayLike<unknown>; json: boolean; shape: number[]; size: number[]; ranges: number[][] }

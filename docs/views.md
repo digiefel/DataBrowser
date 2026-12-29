@@ -11,8 +11,7 @@ part of a client that draws one kind of view.
     ───────────                                ─────────────                        ────────
     workspace.views["<view id>"] = view   ──▶  the views, with the value     ◀──▶  one renderer for each
     workspace["views/<view id>/output"]   ◀──  and the revision of each of         kind of view: table,
-                                               their inputs, outputs and           tree, plot, value
-                                               states
+                                               input, state and output             tree, plot, value
                                                     │
                                                     ▼
                                                databrowser.toml
@@ -41,87 +40,97 @@ keys(workspace.items)    # the ids of the items, which the examples below write 
 
 ## Declaring a view
 
-A view is a struct whose supertype is `AbstractView`. The type of each field says which part of the
-view it is:
+A view has four parts. Its output is what its code computes from its input and its state:
 
-- A field of type `ViewInput` is an *input*: what the view shows. The field holds where that comes
-  from, for example the items that the user selects in another view.
-- The field `selection`, of type `Selection`, is a part of the *output*: what is selected in the view. Its type
-  says what that is: `Selection{AbstractDataItem}` for items, or `Selection{SubItem}` for parts of their
-  data, such as rows of a table.
-- A field of any other type is *state*: a value that the workspace keeps for the view, such as the
-  sort of a table or a range that the user draws in a plot. The field holds the first value of the state.
-
-`MetadataTable`, the table of metadata that DataBrowser provides, has one input, one output and these
-states:
-
-```julia
-Base.@kwdef struct MetadataTable <: AbstractView
-    items::Union{Nothing,ViewInput} = nothing     # input: the items, one row for each; `nothing` for every item
-    selection::Selection{AbstractDataItem} = Selection{AbstractDataItem}()   # output: the items selected in the table
-    range::UnitRange{Int} = 1:100                 # state: the positions of the items to read, 1 for the top
-    columns::Vector{String} = String[]            # state: the names of the columns to read, or empty for all
-    filter::String = ""                           # state: which items to show, as a SQL condition, such as "pulse > 2"
-    sort::String = ""                             # state: the order of the rows, as a SQL ORDER BY, such as "pulse DESC"
-    widths::Dict{String,Float64} = Dict{String,Float64}()    # state: the width of each resized column, in pixels
-    order::Vector{String} = String[]              # state: the names of the columns, in the order to show them
-    hidden::Vector{String} = ["id", "readiness"]  # state: the names of the columns that the table does not show
-end
-DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
+```text
+    input                                state
+    data from elsewhere, which           what changes as the user works in the view,
+    the view only reads                  with what the user selected
+      │                                    │
+      └────────────────┬───────────────────┘
+                       ▼
+                      code
+                       │
+                       ▼
+                     output
+                     what a client draws, with the items or the
+                     data that belong to what the user selected
 ```
 
-A client writes the states as the user scrolls the table, sorts it, or resizes, moves or hides a
-column.
+You declare a view with a struct, which holds the state, and a method of `output`, which is the code. The arguments of the method before the view
+are the input. This view shows a histogram of the numbers that its items hold, where `histogram(values, bins)` is a function of the project:
 
-The method of `kind` gives the *kind* of the view, a name such as `:metadata`. A client draws each
-view of a kind that it has a renderer for, so two view types of the same kind share a renderer.
-Every view type defines this method.
+```julia
+@kwdef struct HistogramView <: AbstractView
+    bins::Int = 20
+end
+DataBrowserAPI.output(items, view::HistogramView) = (; counts=histogram(reduce(vcat, data.(items)), view.bins))
 
-A new value of a state gives the view a new output, which every window then reads. Some states change only
-how a client draws the output, such as the width of a column. The view type names them, and a new width then
+workspace.views["<view id>"] = HistogramView()
+workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"    # shows what is selected in another view
+workspace["views/<view id>/state/bins"] = 40
+workspace["views/<view id>/output/counts"]                                                         # the 40 counts
+```
+
+Each part has an address, a text that says where in the workspace a value is. The word after `input` is the name of the argument, and the word after
+`state` is the name of the field. Each field needs a default, which `@kwdef` gives. When the input or the state changes, the workspace computes the
+output again, and each window that shows the view draws the new one. The workspace also gives every view a selection and a label, so the struct has no field for them.
+
+The input is a vector of items when it follows items. When it follows another value, such as the output of another view, the
+argument is that value. A method can take several inputs, as in `output(items, reference, view::<view type>)`, and a view without an input has the method `output(view::<view type>)`.
+
+A client draws the view with a *renderer*, a JavaScript function. In DataBrowserLive, a project gives it in a *mod*, a file in the project's folder `mods`:
+
+```js
+// mods/histogram.js
+export default {
+  view: 'HistogramView',
+  render(el, view) {
+    view.follow('output/counts', counts => drawBars(el, counts))
+    el.onwheel = event => view.write({ bins: view.state.bins + Math.sign(event.deltaY) })
+  },
+}
+```
+
+`view.follow` calls the function with the counts at first, and again each time they change. `view.write` changes a state for every window of the view. A renderer that shows
+only a part of a long output asks for this part, so the workspace sends nothing else:
+
+```js
+const show = view.follow('output/counts', counts => draw(el, counts), { from: 1, to: 100 })
+show({ from: 101, to: 200 })    // after a scroll
+```
+
+DataBrowserLive loads a mod again each time the file is saved. A mod can also replace the renderer of a view type that DataBrowser provides, or declare a view type with
+no Julia code: it gives the starting value of each state, and the workspace keeps such views as
+[`ClientView`](@ref)s. The [README of DataBrowserLive](../lib/DataBrowserLive/README.md#mods) describes the two forms of a mod, and
+[the runtime interface](runtime-interface.md#Writing-a-renderer) how a renderer works in any client.
+
+When a view was saved before its type got a new field, the workspace gives that field its default as it opens the view again.
+
+Some states change only how a client draws the output, such as the width of a column. The view type can name them, and a new width then
 reaches every window without a new output:
 
 ```julia
 DataBrowserAPI.client_states(::MetadataTable) = (:widths, :order, :hidden)
 ```
 
-You declare a view type of your own in the same way. The view below has an input and a state:
-
-```julia
-struct NoteView <: AbstractView
-    items::ViewInput
-    text::String
-end
-NoteView(; items=String[], text::AbstractString="") = NoteView(items, text)
-DataBrowserAPI.kind(::Type{NoteView}) = :note
-```
-
-The keyword constructor gives each field its default. It takes `items` of any type, because
-an *address*, a text such as `"views/<id of the view to follow>/output/selection"` that says where in the workspace a value is,
-becomes a `ViewInput` only in the field. When a view was saved before its type got a
-new field, the workspace gives that field the value of `NoteView()` as it opens the view again.
-
-A client shows a `NoteView` once it has a renderer for the kind `note`;
-[the runtime interface](runtime-interface.md#Writing-a-renderer) describes how to write one. In
-DataBrowserLive, a project gives that renderer as a *mod*, a file in the project's folder `mods` that
-names the view type it draws, and DataBrowserLive loads it again each time the file is saved. A mod
-can also replace the renderer of a view type that DataBrowser provides, or declare a view type with
-no Julia code: it gives the starting value of each state, and the workspace keeps such views as
-[`ClientView`](@ref)s. The
-[README of DataBrowserLive](../lib/DataBrowserLive/README.md#mods) describes its two forms.
+A client finds the renderer of a view by its *kind*, a name such as `:metadata`. The kind is the name of the view type, unless the type has a method of `kind`, with which several types
+can share a renderer.
 
 DataBrowser provides these view types:
 
-| View type | Kind | Input | Output | State |
-| --- | --- | --- | --- | --- |
-| `MetadataTable` | `:metadata` | `items` | `selection` | `range`, `columns`, `filter`, `widths`, `order`, `hidden`, `sort` |
-| `TreeView` | `:tree` | | `selection` | `range`, `columns`, `group`, `expanded`, `failed`, `groupby`, `sort`, `filter`, `search`, `collapsed` |
-| `MakieView` | `:makie` | `items` | `selection` | `plot`, `plots`, `limits`, `size`, `rectangle` |
-| `GraficoView` | `:grafico` | `items` | `selection` | `plot`, `file`, `limits`, `size`, `rectangle` |
-| `TableView`, `ImageView`, `TextView`, `PageView` | `:data` | `items` | `selection` | `range` |
-| `StructureView` | `:data` | `items` | `selection` | `range`, `expanded` |
-| `SmartView` | `:data` | `items` | `selection` | `range`, `views` |
-| `CodeView` | `:code` | `code`, `items` | | `views` |
+| View type | Kind | Input | State |
+| --- | --- | --- | --- |
+| `MetadataTable` | `:metadata` | `items` | `range`, `columns`, `filter`, `sort`, `widths`, `order`, `hidden` |
+| `TreeView` | `:tree` | | `range`, `columns`, `group`, `groupby`, `expanded`, `collapsed`, `failed`, `filter`, `search`, `sort` |
+| `MakieView` | `:makie` | `items` | `plot`, `plots`, `limits`, `size` |
+| `GraficoView` | `:grafico` | `items` | `limits`, `size` |
+| `TableView`, `ImageView`, `TextView`, `PageView` | `:data` | `items` | `range` |
+| `StructureView` | `:data` | `items` | `range`, `expanded` |
+| `SmartView` | `:data` | `items` | `range`, `views` |
+| `CodeView` | `:code` | `code`, `items` | `views` |
+
+Each type chooses its own states. A table and a tree list items, so they have a filter and a sort, and a plot has the zoom of its axes.
 
 A `MetadataTable` shows one row for each item of the workspace, groups included, with the metadata
 of the item in the columns. With other `items`, it shows these. A `TreeView` shows items as a tree in which a group holds its members, for the kinds of
@@ -137,10 +146,16 @@ GraficoView  items ──▶ a plot made by @plot ──────────
 A `MakieView` shows a plot that the project gives for the type of the items, and a `GraficoView`
 a plot made by `@plot` of Grafico, which the user builds in the plot editor. The state `limits`
 of both keeps the zoom of each axis, so a new figure of other items, or of the same items after
-the workspace opens again, shows the same part of each axis. The state `file` of a `GraficoView`
-names a file of the project, such as `plots/grafico1.jl`, whose code makes the plot; the plot editor
-writes the code of the plot there after each edit. As for every view, `output(workspace, view)` gives what a plot
-view shows: its Makie figure, as `output(workspace, view).figure`.
+the workspace opens again, shows the same part of each axis. As for every view, `workspace["views/<view id>/output"]` gives what a plot view shows, here with its Makie figure in the field `figure`.
+
+The code of a `GraficoView` is its plot, and you can assign it, as a file of the project or as a plot:
+
+```julia
+workspace["views/<view id>/code"] = Address("files/plots/grafico1.jl")    # the code in this file makes the plot
+workspace["views/<view id>/code"] = @plot mapping(:data.<x column>, :data.<y column>)
+```
+
+The plot editor writes the code of the plot to the file after each edit. For a plot without a file, the first edit makes one.
 
 A `CodeView` shows the code of the project that makes what another view shows. Its input `code` follows the code
 of that view, at the address `views/<id of the view to follow>/code`, so it shows other code when the user chooses another
@@ -154,12 +169,13 @@ plot or edits the file:
 | a `GraficoView` | the file of its plot, or the plot printed as code until it has a file |
 | a view that comes with DataBrowser, such as a `TreeView` | none |
 
-The file of a `GraficoView` is both its code and what the view keeps of its plot, so an edit in the
+The code of a `GraficoView` is a file that the user can edit, so an edit in the
 plot editor shows in the code view, and an edit of the file shows in the plot. The input
 can also follow a file of the project, such as `files/plots/grafico1.jl`:
 
 ```julia
-workspace.views["<id of the code view>"] = CodeView(; code="views/<id of the view to follow>/code")
+workspace.views["<id of the code view>"] = CodeView()
+workspace["views/<id of the code view>/input/code"] = "views/<id of the view to follow>/code"
 workspace["views/<id of the view to follow>/code"]                      # the same code, without a code view
 workspace["views/<id of the code view>/input/code"] = "files/<path>"    # show a file instead
 ```
@@ -181,7 +197,8 @@ The value of each variable has an address, so another view can show it:
 ```
 
 ```julia
-workspace.views["<id of the code view>"] = CodeView(; code="views/<id of the view to follow>/code")
+workspace.views["<id of the code view>"] = CodeView()
+workspace["views/<id of the code view>/input/code"] = "views/<id of the view to follow>/code"
 
 # The value, in Julia.
 workspace["views/<id of the code view>/output/variables/<function>/<variable>"]
@@ -204,7 +221,9 @@ A code view that shows a file works in the same way for each function in the fil
 the values are those for the item that the input `items` follows. In DataBrowserLive, this is the item selected last. In Julia:
 
 ```julia
-workspace.views["<view id>"] = CodeView(; code="files/<path>", items="views/<id of the view to follow>/output/selection")
+workspace.views["<view id>"] = CodeView()
+workspace["views/<view id>/input/code"] = "files/<path>"
+workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
 workspace["views/<view id>/output/variables/process/<variable>"]    # its value in the call of `process` for the item selected in the other view
 ```
 
@@ -218,7 +237,8 @@ it waits for a click on Run, or for the message `Run`. The button with two arrow
 also runs when you open the project again with its code view:
 
 ```julia
-workspace.views["<view id>"] = CodeView(; code="files/export.jl")
+workspace.views["<view id>"] = CodeView()
+workspace["views/<view id>/input/code"] = "files/export.jl"
 view = workspace.views["<view id>"]
 wait(send(view, Run()))                                        # run the whole file
 workspace["views/<view id>/output/variables/top-level/total"]  # the value of a variable outside its functions
@@ -313,7 +333,7 @@ end
 // mods/pulse.js
 export default {
   view: 'PulseView',
-  render(el, view, rt) {
+  render(el, view) {
     const slider = Object.assign(document.createElement('input'), { type: 'range', max: 8, step: 0.1 })
     view.follow(['width'], () => (slider.value = view.state.width))
     slider.oninput = () => view.write({ width: Number(slider.value) })
@@ -405,8 +425,8 @@ A *data view* shows the data of each of its items, which is a value of any type,
 `output(value, view)` that turns one value into what a client draws. DataBrowser provides five data
 views: a `TableView` shows a value as a table, or an array as a grid, an `ImageView` as an image, a
 `TextView` as text, a `PageView` as an HTML page, and a `StructureView` as a list of fields. Like
-any view, a data view follows a selection, and the workspace gives every data view its input
-`items`, its state `range` and its output `selection`, the rows that a user selects. The author of a
+any view, a data view has the input `items` and a selection, here the rows that a user selects. The workspace calls `output` for each item, and it
+also gives every data view the state `range`. The author of a
 data view writes only its own state, such as `expanded` of a `StructureView`.
 
 A `SmartView` is a data view that routes each value to another data view: the one that the user
@@ -423,8 +443,6 @@ workspace.views["<view id>"] = view::AbstractDataView    # shows every item in t
 workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
 ```
 
-A data view shows no items until you assign its input `items`, which the workspace gives to every data view.
-
 `SmartView(view)` starts with `view` chosen for every type of value. The
 section [Showing data as another kind](#Showing-data-as-another-kind) says what happens when a value
 does not suit a data view.
@@ -435,16 +453,17 @@ does not suit a data view.
 
 ```julia
 workspace.views["<view id>"] = view::AbstractView
-workspace.views["<view id>"]    # the view in the workspace, with the present values of its inputs and states
+workspace.views["<view id>"]    # the view in the workspace, with the present values of its states
 ```
 
-The arguments of the view type give the first value of each input, output and state:
+The arguments of the view type give the first value of its states. Assign its inputs after you add it, by their addresses:
 
 ```julia
-<view type>(; items="views/<id of the view to follow>/output/selection")    # an input: show what is selected in another view
-<view type>(; selection=Selection(["<item id>"]))                   # an output: this item is selected at first
-<view type>(; <state>=<value>)                                      # a state
+workspace.views["<view id>"] = <view type>(; <state>=<value>)
+workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"    # show what is selected in another view
 ```
+
+Most views show nothing until they have an input. A `MetadataTable` shows every item until then.
 
 A `MakieView` shows the plots that the project gives for the type of the items, with
 `item_plots` or `register_plot!`. A `GraficoView` shows a plot made by `@plot` instead. The plot below shows two columns of the data of
@@ -455,7 +474,8 @@ using Makie, Grafico
 plot = @plot mapping(:data.<x column>, :data.<y column>; color = binned(:<metadata key>)) begin
     visual(Scatter; markersize = 4)
 end
-workspace.views["<view id>"] = GraficoView(plot; items="views/<id of the view to follow>/output/selection")
+workspace.views["<view id>"] = GraficoView(plot)
+workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
 ```
 
 Whoever adds a view gives its id, a script as a client does. The id names the view for as long as
@@ -463,7 +483,7 @@ it exists, and it cannot hold a `/`. A client shows the *label* of the view, for
 window: a name that the view type gives, or the one that you assign.
 
 ```julia
-workspace["views/<view id>/label"] = "<label>"
+workspace["views/<view id>/state/label"] = "<label>"
 ```
 
 If the workspace already has a view with the same id, the new view takes its place, with the states, the
@@ -478,7 +498,7 @@ The workspace saves its views in the file `databrowser.toml`, but not a plot mad
 keeps such a view from the last session, it therefore assigns the plot again:
 
 ```julia
-workspace["views/<view id>/state/plot"] = plot
+workspace["views/<view id>/code"] = plot
 ```
 
 A view has a host part, its Julia code, and a client part, which draws it in each window. A *message* is a Julia object that one part sends to the other when something happens, such as a
@@ -542,10 +562,10 @@ workspace.views["<view id>"] = saved    # the view, with the values that it had
 
 A client adds and removes views in the same way, through the requests `view.add` and `view.remove`
 of [the runtime interface](runtime-interface.md#Adding-and-removing-views). It adds a view of any
-type that the address `viewtypes` lists: each type of the loaded code that has a method of `kind`
-and a keyword constructor that takes no arguments, such as `NoteView` above. The new view takes
-the default of each field. When the client also names a selection, each input that has no items by
-default follows it, and a view of items shares it. The client gives the id of the new view, as a
+type that the address `viewtypes` lists: each type of the loaded code that has a constructor without arguments,
+such as `HistogramView` above. The new view takes
+the default of each field. When the client also names a selection, the input `items` of the new view
+follows it, and a view that lists items shares it. The client gives the id of the new view, as a
 script does.
 
 ## Where an input takes its value from
@@ -558,7 +578,7 @@ another view, the *view to follow*:
     the user selects items    the workspace keeps the                                        the view has this address in
     in the view to follow     selection at this address                                      its input, so it shows the items
     ┌──────────┐              ┌───────────────────────────────────────────────────┐          ┌─────────────────────────────────────────────────────────────┐
-    │ ☑ item 1 │              │ views/<id of the view to follow>/output/selection │          │ items = "views/<id of the view to follow>/output/selection" │
+    │ ☑ item 1 │              │ views/<id of the view to follow>/output/selection │          │ "views/<id of the view to follow>/output/selection"         │
     │ ☑ item 2 │ ───────────▶ │   item 1, item 2                                  │ ───────▶ │   shows item 1 and item 2                                   │
     │ ☐ item 3 │              │                                                   │          │                                                             │
     └──────────┘              └───────────────────────────────────────────────────┘          └─────────────────────────────────────────────────────────────┘
@@ -580,20 +600,14 @@ address:
 A list shows each item once, even if two of its addresses lead to that item. It holds only addresses of items and of
 selections. When an item gets new data, the view shows the new data.
 
-You give the input when you add the view, and you can change it later:
+You can change the input at any time:
 
 ```julia
-# Add a view that shows what is selected in another view.
-workspace.views["<view id>"] = <view type>(; items="views/<id of the view to follow>/output/selection")
-
-# Change what the view shows.
 workspace["views/<view id>/input/items"] = [
     "items/<item id>",                                     # an item that the view always shows
     "views/<id of the view to follow>/output/selection",   # and what is selected in the other view
 ]
 ```
-
-`databrowser.toml` has the input in the same form, as `items = "views/<id of the view to follow>/output/selection"` or as a list.
 
 `item_address(id)` gives the address of the item with that id, with `%2F` for each `/` in the id: the item
 `lab/run 1` has the address `items/lab%2Frun 1`.
@@ -606,23 +620,31 @@ A view can compute a value from its items, and another view can show that value:
     the items ──▶ a view that computes a value ──▶ views/<id of the first view>/output ──▶ a view that shows it
 ```
 
-The first view has a type of your own, with a method of `output` that computes the value. In that method,
-`workspace[view.items]` gives the items of the input. The second view can be any data view:
+The first view has a type of your own, with a method of `output` that computes the value from the items. The second view can be any data view:
 
 ```julia
-@kwdef struct <view type> <: AbstractView
-    items::ViewInput = String[]
-end
-DataBrowserAPI.kind(::Type{<view type>}) = :<kind>
-DataBrowserAPI.output(workspace, view::<view type>) = <a value computed from workspace[view.items]>
+struct <view type> <: AbstractView end
+DataBrowserAPI.output(items, view::<view type>) = <a value computed from items>
 
-workspace.views["<id of the first view>"] = <view type>(; items="views/<id of the view to follow>/output/selection")
+workspace.views["<id of the first view>"] = <view type>()
+workspace["views/<id of the first view>/input/items"] = "views/<id of the view to follow>/output/selection"
 workspace.views["<id of the second view>"] = view::AbstractDataView
 workspace["views/<id of the second view>/input/items"] = "views/<id of the first view>/output"
 ```
 
 When the selection changes, the workspace computes the value again, and the second view shows the new one. A view cannot
 follow its own output, directly or through other views.
+
+### Share a state between views
+
+A state can follow an address too, written as `Address("<address>")`, since a state can also be a plain text. Two views with the same address as a state share this state:
+
+```julia
+workspace["views/<id of another view>/state/sort"] = Address("views/<view id>/state/sort")
+```
+
+A new sort in either view then changes both. A state can also follow a value that no user changes, such as a field of the output of another view. It then changes with that value until
+the user or a script gives the state a value of its own. To end the following and keep the present value, assign `nothing`.
 
 ### The inputs of the views that come with DataBrowser
 
@@ -638,60 +660,50 @@ script or a view assigns, such as a selection.
 
 ## Selecting items
 
-Each view in which the user can select something has a *selection*: the items selected in it, or
-the selected parts of their data. The selection is a part of the output of the view, at the address
-`views/<view id>/output/selection`. The workspace computes the rest of the output, and stores the selection that the view
-or a script sends. A new selection therefore leaves the rest of the output as it is:
+Every view has a selection. It is a state, as it changes when the user works in the view, and it also has a result in the output, which other views follow:
 
 ```text
-    address                               where the value comes from               new revision
-    views/<view id>/output                output(workspace, view)                  its items or its states change
-    views/<view id>/output/selection      the user or a script selects             the selection changes
+    the user selects items ──┐                                          ┌──────────────────────────────────┐        ┌──▶ input of another view
+    in the view              ├──▶ views/<view id>/state/selection ─────▶│ views/<view id>/output/selection │ ───────┤
+    a script assigns ids ────┘    what the user selected                │ the items that belong to it      │        └──▶ workspace[<address>]
+                                                                        └──────────────────────────────────┘
 ```
 
-A script reads this address to get what is selected, and assigns ids to it to select these items:
+In a table, the user selects items, so both hold the same items. In a plot, the user draws a rectangle, so the state holds the rectangle, and the output the data in it.
+A script assigns the state and reads the output:
 
 ```julia
+workspace["views/<view id>/state/selection"] = ["<item id>"]       # selects one item
 picked = workspace["views/<view id>/output/selection"]             # Selection("views/<view id>/output/selection", ["<item id>"])
 members(picked)                                                    # the ids of the selected items
 workspace.items[members(picked)]                                   # the selected items, each with its data
-workspace["views/<view id>/output/selection"] = ["<item id>"]      # selects one item
 ```
 
-With `view = workspace.views["<view id>"]`, `selection(view)` gives the same.
+With `view = workspace.views["<view id>"]`, `selection(view)` gives the same as the second line. A new selection leaves the rest of the output as it is, so a click computes nothing again.
 
-What is selected is an item of the workspace, of type `Selection`, whose members are the selected
-ids. Another view can take it in two ways. If its input takes the selection, the other view *follows* it: it shows
-the selected items. If its output takes the selection, the two views *share* it: they select together.
-
-```text
-    the user selects items ──┐                                           ┌──▶ input `items` of another view: it shows the items
-    in the view              ├──▶ views/<view id>/output/selection ──────┤
-    a script assigns ids ────┘    a Selection                            └──▶ field `selection` of another view: the same
-                                                                              items are selected there
-```
+Another view can use the selection in two ways. With the selection as its input, the other view *follows* it: it shows the selected items. With the same selection as its state,
+the two views *share* it: they select together.
 
 ```julia
-workspace.views["<id of another view>"] = <view type>(; items="views/<view id>/output/selection")                    # follows the selection
-workspace.views["<id of another view>"] = <view type>(; selection=workspace["views/<view id>/output/selection"])    # shares the selection
+workspace["views/<id of another view>/input/items"] = "views/<view id>/output/selection"                  # follows the selection
+workspace["views/<id of another view>/state/selection"] = Address("views/<view id>/state/selection")      # shares the selection
 ```
 
-Views that select items can share a selection with each other, and so can views that select parts
-of data. If one view selects items and the other selects parts of data, the assignment fails. A
-shared selection stays in the workspace while any view uses it, including after the view that it
-came from is removed.
+A shared selection stays in the workspace while any view uses it, including after the view that it came from is removed. To give a view a selection of its own again, assign the address of
+its own state, `Address("views/<id of another view>/state/selection")`.
 
-A selection can also have an id of your own. The views that take it share it or follow it, and it
-stays until `delete!(workspace.items, "<selection id>")`:
+### Select something that is no item
+
+In a view type of your own, the user may pick something that is neither an item nor a part of its data, such as a bar of a histogram. The renderer writes what the user picked, for example the position of the
+bar, with `view.write({ selection: 3 })`. A method of `selected` then says which items, or which parts of their data, belong to it. It takes the same input as `output`:
 
 ```julia
-workspace.items["<selection id>"] = Selection(["<item id>"])
-workspace.views["<view id>"] = <view type>(; selection=workspace.items["<selection id>"])    # shares it
-workspace.views["<id of another view>"] = <view type>(; items="items/<selection id>")        # follows it
-workspace.items["<selection id>"] = Selection(["<another item id>"])                         # both views show the change
+function DataBrowserAPI.selected(items, view::HistogramView, bar::Int)
+    return [Base.view(item, in_bar(data(item), bar, view.bins)) for item in items]    # the values of each item in this bar
+end
 ```
 
-`Selection(ids)` has no id, so it only gives a view the ids that are selected at first.
+A view in which the user selects items or parts of their data needs no such method.
 
 ## Selecting parts of data
 
@@ -702,7 +714,7 @@ latest version of the parent. Here, rows 3 to 5 of the table of one item are sel
 columns:
 
 ```julia
-workspace["views/<id of the data view>/output/selection"] = [view(workspace.items["<item id>"], 3:5, :)]
+workspace["views/<id of the data view>/state/selection"] = [view(workspace.items["<item id>"], 3:5, :)]
 ```
 
 ```text
@@ -728,7 +740,7 @@ A view that follows this selection shows the subitems. A `TableView` shows their
 selected rows, a `MetadataTable` shows one row for each subitem, and a plot draws them with the plots registered for their parents:
 
 ```julia
-workspace.views["<view id>"] = <view type>(; items="views/<id of the data view>/output/selection")
+workspace["views/<view id>/input/items"] = "views/<id of the data view>/output/selection"
 ```
 
 Each change of the selected part gives its subitem a new version, so these views update. A subitem
@@ -753,18 +765,17 @@ of the data. An index is a list of positions, `":"` for all of them, or a value 
 type under `type`, such as `Dict("type" => "Grafico.Within", "x" => "V", "from" => 0.2, "to" => 0.5)`:
 
 ```julia
-workspace["views/<view id>/output/selection"] = ["<item id>", "<another item id>"]
-workspace["views/<id of the data view>/output/selection"] = Dict("<item id>" => [[3, 4, 5], ":"])
+workspace["views/<view id>/state/selection"] = ["<item id>", "<another item id>"]
+workspace["views/<id of the data view>/state/selection"] = Dict("<item id>" => [[3, 4, 5], ":"])
 ```
 
-[`read`](#Reading-and-writing-from-Julia), which clients call, gives the selection in the same form, whether a client or a script made it.
+The address `views/<view id>/state/selection` gives the selection in the same form, whether a client or a script made it.
 Each view that shares a selection gives the same value.
 
 ## Addresses and revisions
 
-Each input, output and state of a view is a value with an address, and
-a *revision*, a number that increases each time the value changes. The address is made of the id
-of the view, the part of the view and the name of the field. Besides, `views` is the address of the
+The input, the state, the code and the output of a view each have an address and
+a *revision*, a number that increases each time the value changes. The address `views` is the address of the
 list of the views, and each client keeps its own settings at the addresses
 `clients/<client name>/<setting>`. For example, DataBrowserLive keeps which windows it shows, and where,
 at `clients/DataBrowserLive/layout`.
@@ -781,35 +792,37 @@ The addresses of a view and of the workspace:
 | `config` | the settings of the project | a client or a script changes one |
 | `modules` | which modules are on | a client or a script switches one |
 | `views/<view id>/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
-| `views/<view id>/output` | what the view shows | an input of the view gets a new revision, its code changes, or one of its states is written, except its `client_states`; for a view without inputs, any item of the workspace changes |
+| `views/<view id>/output` | what the view shows | an input of the view gets a new revision, its code changes, or one of its states is written, except its selection, its label and its `client_states`; for a view of the whole workspace, such as a tree, any item of the workspace changes |
 | `views/<view id>/run`, for a view that takes `Run`, `Start` and `Stop` | when the code runs, and whether the view is behind | a client or a script chooses when, a run starts or ends, or something changes after the last run |
-| `views/<view id>/output/selection` | the ids of the items selected in the view | the selection changes, in this view, another view that shares it, or a script |
+| `views/<view id>/state/selection` | what the user selected in the view | the user or a script selects something, in this view or in another view that shares the selection |
+| `views/<view id>/output/selection` | the items, or the parts of their data, that belong to it | the selection changes, or other items belong to it |
+| `views/<view id>/code` | the code that makes the output | the code changes, or another one is assigned |
 | `views/<view id>/state/<state>` | the value written last, and at first the one that the view was declared with | the view writes it |
 | `views/<view id>/output/<field>` | one field of the output, and likewise any piece of a value | it has the revision of the output, and a subscriber is called only when the piece changed |
 | `items/<item id>` | an item, with its data and metadata | the item gets a new result, label, tags, metadata or subitems |
-| `views/<view id>/label` | the label of the view: the one written last, else the name that `DataBrowserAPI.label` gives for the view, such as `Items` or the name of the plot that a plot view draws | a client writes it, or the default name changes with a state |
+| `views/<view id>/state/label` | the label of the view: the one written last, else the name that `DataBrowserAPI.label` gives for the view, such as `Items` or the name of the plot that a plot view draws | a client writes it, or the default name changes with a state |
 
 A change of a selection also gives a new revision to each input that follows it.
 
 ## Reading what a view shows
 
-`output(workspace, view)` computes what a view shows, its *output*, from the items of the workspace. The states of the
-view say what to compute, so a script can get any part of a tree or a table, with no window:
+A script can call `output` itself, with the same arguments as the workspace does. A tree and a table take the workspace, and a table then its input, where `nothing` stands for every item. So a script can get
+any part of a tree or a table, with no window:
 
 ```julia
 found = output(workspace, TreeView(; range=1:50, sort="label DESC"))
 found.items.label    # the labels of the first 50 items of the tree, at most
 found.total          # the number of all the items that the tree shows
 
-output(workspace, MetadataTable(; range=1:30, columns=["id", "device"], sort="device, label DESC")).cells
-output(workspace, MetadataTable(; range=1:30, sort="lower(label)")).cells    # without regard to case
+output(workspace, nothing, MetadataTable(; range=1:30, columns=["id", "device"], sort="device, label DESC")).cells
+output(workspace, nothing, MetadataTable(; range=1:30, sort="lower(label)")).cells    # without regard to case
 ```
 
 `sort` is the text of a SQL `ORDER BY`, and `filter` a SQL condition, over a table of the items with the columns `id`, `label`
 and one for each metadata key. Any expression that DuckDB can run works, and DuckDB does the sorting.
 
 The output of a view of the workspace is at its address, where the windows read it too. Each state has the value written last. To use
-another value of a state for one call alone, call `output` with the view:
+another value of a state for one call alone, call `output` with the view of the workspace:
 
 ```julia
 workspace["views/<view id>/output"]                         # as the window shows the view now
@@ -832,12 +845,6 @@ workspace["views/<view id>/state/size"] = [900, 600]                   # another
 
 If the output of your own view type has a size, such as an image that `output` draws, give the type a field `size::Vector{Int}`. The windows then share it in the same way
 (see [`client_states`](@ref DataBrowserAPI.client_states)).
-
-When you declare a view type of your own that shows items, give it a method of `output`. The method returns any value:
-
-```julia
-DataBrowserAPI.output(workspace, view::NoteView) = (; view.text, labels=label.(workspace[view.items]))
-```
 
 ## Reading and writing from Julia
 
@@ -879,15 +886,15 @@ What `read` returns depends on the address:
 | Address | `kind` | The reply holds |
 | --- | --- | --- |
 | an input | `:items` | `table`, with one row for each item and the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness`, which is `"FAILED"` for an item that failed |
-| the output of a view | `:output` | `output`, what `output(workspace, view)` returns (see [Reading what a view shows](#Reading-what-a-view-shows)) |
+| the output of a view | `:output` | `output`, what the method of `output` returns (see [Reading what a view shows](#Reading-what-a-view-shows)) |
 | an item, at `items/<item id>` | `:structure` | `data` and `metadata` of its latest version |
 | the data of an item, at `items/<item id>/data` | the kind of the data | a part of the data; for an item that failed, the kind `:failure`, with `message`, the text of the error |
 | a piece of a value, such as `views/<view id>/output/total` | the kind of the piece | a part of that piece |
-| an output that holds a selection | `:array` or `:structure` | the ids of the selected items, or the indices of the selected part of each item, by its id |
+| the selection of a view, in its state or its output | `:array` or `:structure` | the ids of the selected items, or the indices of the selected part of each item, by its id; in the state, also anything else that the user picked |
 | a state | the kind of what was written | the value written last |
 | the label of a view | `:text` | `value`, the label |
-| a view, at `views/<view id>` | `:view` | `view`, the view as saved in `databrowser.toml`: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value of its selection and of each state under `"output"` and `"state"` |
-| `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, `inputs`, `outputs` and `state`, each a dictionary from the name of a field to its address, `follows`, from the name of each input that follows a value to the id of the selection or item, or to the address of any other value, and `selects`, from the name of each output that holds a selection to its `"id"` and to `"of"`, what it holds, `"items"` or `"parts"` |
+| a view, at `views/<view id>` | `:view` | `view`, the view as saved in `databrowser.toml`: a dictionary with the view as it was declared under `"view"`, its `"label"`, and the value of each input and state under `"input"` and `"state"` |
+| `views` | `:views` | `table`, with one row for each view, in the order in which they were added, and the columns `id`, `label`, `kind`, `inputs` and `state`, each a dictionary from the name of an input or a state to its address, `follows`, from the name of each input that follows a value to the id of the selection or item, or to the address of any other value, and `selects`, with the `"id"` of the selection of the view and `"of"`, what the user selects there, `"items"` or `"parts"` |
 | `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.MakieView"`, and `kind` |
 | `commands` | `:table` | `table`, with one row for each command of the project, and the columns `name` and `title` |
 | `clients/<client name>/<setting>` | `:text` | `text`, the setting as JSON text; `missing` before the first write |
@@ -1047,7 +1054,7 @@ file is in the folder of the Julia environment that is active when the workspace
 - the views in the order in which they were added, each with its id, its type and the fields
   that differ from the defaults of the type;
 - the value written last to each state whose value differs from the declared one;
-- the id of the selection of each view;
+- the address of each input, and of each state that follows an address;
 - the settings of the project that differ from those that its code gives;
 - for each client, a section with its own settings, such as its layout.
 

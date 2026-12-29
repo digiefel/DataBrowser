@@ -18,7 +18,7 @@ const STEP = 2                    # distance between two points of the grid in n
 end
 DataBrowserAPI.kind(::Type{FieldView}) = :field
 DataBrowserAPI.label(::FieldView) = "Field"
-DataBrowserAPI.output(workspace, view::FieldView) = (; potential=solve(view.shapes), step=STEP)
+DataBrowserAPI.output(view::FieldView) = (; potential=solve(view.shapes), step=STEP)
 
 inside((x, y, w, h), px, py) = x <= px <= x + w && y <= py <= y + h
 

@@ -220,7 +220,7 @@ Three parts work together, and each has one role:
   folder, a database or an instrument.
 - The *catalog* can be deleted at the cost of running everything again. A *store* keeps the results
   that the project wants to keep. Results without a store stay in memory only while something needs them.
-- A *view* is a Julia struct with inputs, outputs and state. It stays in the workspace, which saves it,
+- A *view* computes its output from its input and its state, with a method of `output` as its code. It stays in the workspace, which saves it,
   whether or not a client shows it. All clients share the views, and each client has its own layout.
 - The vision splits the workspace further, into DBCore, which holds the data, and a Julia host, which
   runs the project code. Today both run in one process.

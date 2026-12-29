@@ -477,7 +477,7 @@ WatchedRuns() = WatchedRuns(Dict(), Set(), Dict())
 
 """
 The views of a workspace, by their ids and in the order in which they were added, with the
-values written to their outputs and states. The workspace saves them in the file `databrowser.toml` between sessions. See
+addresses that their inputs follow and the values written to their states. The workspace saves them in the file `databrowser.toml` between sessions. See
 [`Views.jl`](Workspace/Views.md).
 """
 mutable struct Views
@@ -840,7 +840,7 @@ item = workspace.items["<item id>"]            # one item
 data(item)                                     # its data
 workspace["items/<item id>/data"]              # the same data, by its address
 workspace.views["<view id>"] = TreeView()      # adds a view
-workspace["views/<view id>/label"] = "Files"   # changes its label
+workspace["views/<view id>/state/label"] = "Files"   # changes its label
 delete!(workspace.views, "<view id>")          # removes it
 ```
 

@@ -947,17 +947,16 @@ sequenceDiagram
     W-->>C: Vector{IVCurve}
 ```
 
-- **Assigned items (`workspace.items[id] = view(item, indices...)`, `workspace.items[id] = Selection(ids)`).**
+- **Assigned items (`workspace.items[id] = view(item, indices...)`, and the selections of the views).**
   `assign!` adds an `ASSIGNED` computation for `id`, whose data item arguments stand for the latest
   version of their ids (`catalog.followers`), so the item gets a new version when its parent does,
-  and when `id` gets another computation, which takes the rows of the one before. A view with a
-  field `selection` has a `Selection` under the address of that part of its output,
-  `"views/<view id>/output/selection"`, or under the id of the selection that it shares. A new
-  selection at that address assigns this `Selection` and one `SubItem`
+  and when `id` gets another computation, which takes the rows of the one before. The items that are selected in
+  a view are the members of a `Selection`, under the address `"views/<view id>/output/selection"`, or under that of the view whose selection it shares. When the user
+  or a script selects something, the workspace assigns this `Selection` and one `SubItem`
   `"<selection id>/<item id>"` for each item with a selected part, and waits for the bookkeeper. The `Selection` is the only copy
   of what is selected: outputs and inputs hold its id and read its members from
   `catalog.assigned`. `reselected!` gives a new revision to every output and input that uses it, and
-  `release_selections!` removes one made for an output once no view uses it. `catalog.lmdb` keeps each assigned computation in its `selections`
+  `release_selections!` removes one once no view uses it. `catalog.lmdb` keeps each assigned computation in its `selections`
   database, which a rebuild and a new catalog version keep, and `restore_selections!` assigns them
   again when the workspace opens. A view or a script that assigns a `SubItem` requests it at
   `INTERACTIVE`; the worker that makes it describes its `parent` and `parentindices`, which
@@ -994,12 +993,21 @@ byte size.
 
 ### Views and the runtime interface
 
-A view (`AbstractView`) is a Julia struct whose fields declare its `ViewInput` inputs, which hold
-the addresses of what they follow, such as a selection, an item or the output of another view, its `Selection`, the part of its output that holds what is selected in it, and
-its persisted state fields (such as `sort` or `expanded`). An assignment to `workspace.views["<view id>"]` adds the view to
-the workspace, which keeps it across sessions in `databrowser.toml` even while no client is
-connected ([Views](views.md)). `output(workspace, view)` returns what a view shows: each type of view that lists items
-has a method of it, which takes its items from one internal function, `page`.
+A view (`AbstractView`) has four parts. The *input* is data from elsewhere that the view only reads, such as what is selected in another view. The *state* is what
+changes as the user works in the view, such as a sort and what the user selected. The *code* computes the *output* from both, and clients draw the output:
+
+```text
+    input ──┐
+            ├──▶ code ──▶ output ──▶ clients
+    state ──┘                        │
+      ▲                              │
+      └──── the user works in a view ┘
+```
+
+The Julia struct of a view holds its state, and its code is a method of `output`, whose arguments are the input. Each part has an address, and the input, a state and the code can also take the address of
+another value and follow it, so views use each other's selections and outputs. The workspace gives every view a selection and a label. An assignment to
+`workspace.views["<view id>"]` adds the view to the workspace, which keeps it across sessions in `databrowser.toml` even while no client is
+connected ([Views](views.md)).
 
 Everything that a workspace holds has an *address*, a text such as `views/<view id>/input/items`, and an address continues
 into its value, as the path of a file continues into a folder: `views/<view id>/output/total` is one

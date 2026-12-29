@@ -61,42 +61,18 @@ needs only its Julia code in a client that has a Makie backend (section 7).
 
 ## 2. The contract
 
-### 2.1 The four parts of a view
-
-The output of a view is what its code computes from its input and its state:
-
-```text
-input    state (with state/selection)
-   │       │
-   ▼       ▼
-     code
-       │
-       ▼
-output (with output/selection)
-```
-
-- The *input* is the data that the view gets from elsewhere, such as the items selected in another view. The view only reads it.
-- The *state* is what changes as the user works in the view, such as the sort of a table, the zoom of a plot, and the selection.
-- The *code* is the method of `output`.
-- The *output* is what the method gives. `output/selection` is the part of it that `state/selection` picks out, and other views follow it.
-
-The struct of a view holds its state, and the arguments of its method of `output` are its input. Every view has a selection and a label,
-which the struct does not declare. Each input, each state and the code take an address in place of a value. Then the view follows what is at
-the address, and two views whose states have the same address share this state.
-
-### 2.2 A new workspace view
+### 2.1 A new workspace view
 
 A graph shows how the selected items are linked, so it uses the groups and members of each item.
 Here is the whole Julia part of the view:
 
 ```julia
-Base.@kwdef struct GraphView <: AbstractView
-    selection::Vector{String} = String[]   # the ids of the selected items
+@kwdef struct GraphView <: AbstractView
     count::Int = 200                 # the largest number of links to return
 end
 
-function DataBrowserAPI.output(workspace, view::GraphView)
-    chosen = first(view.selection, view.count)
+function DataBrowserAPI.output(workspace::Workspace, items::ViewInput, view::GraphView)
+    chosen = first(DataBrowserAPI.items(workspace, items), view.count)    # the ids of the items of the input
     links = Tuple{String,String}[]   # from each group to one of its members
     for id in chosen
         append!(links, [(group, id) for group in workspace[item_address(id) * "/groups"]])
@@ -108,12 +84,19 @@ function DataBrowserAPI.output(workspace, view::GraphView)
 end
 ```
 
-A graph added with `workspace.views["graph"] = GraphView(; selection=workspace["views/tree/output/selection"])` shares the
-selection of the tree: a click on an item in the graph also selects it in the tree, and the graph
+The graph below follows the selection of the tree, and shares it:
+
+```julia
+workspace.views["graph"] = GraphView()
+workspace["views/graph/input/items"] = "views/tree/output/selection"
+workspace["views/graph/state/selection"] = Address("views/tree/state/selection")
+```
+
+A click on an item in the graph then also selects it in the tree, and the graph
 then shows the links of that item. The client calculates where the items go, so dragging one needs no
 call to Julia. `count` limits the size of the graph, even when a group has a million members.
 
-### 2.3 Data views with state
+### 2.2 Data views with state
 
 In this proposal, a data view has state that says which part of the value to return, such as its
 zoom, so its `output` does the slicing and the keywords of `read` that slice, such as `rows` and
@@ -186,7 +169,7 @@ keeps all of a mesh and turns it without a call to Julia. Rows and columns are p
 image views only. Each view decides which state describes the output that it needs, so the
 contract works for any data.
 
-### 2.4 New names
+### 2.3 New names
 
 The rest of this page also defines the conditions of a filter, `results`, and the names of
 computations (section 3), and section 7 lists the names used in JavaScript. These are all the other new Julia names:
@@ -590,19 +573,16 @@ With long signals, such a function would copy every value. The view below return
 screen, and shows each item in the color of its metadata:
 
 ```julia
-Base.@kwdef struct SignalsView <: AbstractView
-    items::Union{Vector{String},Computation} = String[]
+@kwdef struct SignalsView <: AbstractView
     color::Symbol = :label                      # the metadata key, or the column, of the colors
     from::Float64 = 1
     to::Float64 = Inf
     pieces::Int = 4000
 end
 
-function DataBrowserAPI.output(workspace, view::SignalsView)
-    table = workspace[view.items]
+function DataBrowserAPI.output(items, view::SignalsView)
     signal = SignalView(view.from, view.to, view.pieces)
-    return [(; label, color, output(values, signal)...)
-        for (label, color, values) in zip(table.label, getproperty(table, view.color), data(table))]
+    return [(; label=label(item), color=metadata(item)[view.color], output(data(item), signal)...) for item in items]
 end
 ```
 
@@ -792,7 +772,7 @@ The first step adds one new view and leaves every existing view as it is. It bui
 2. the address `items/<item id>/members`;
 3. `GraphView` and the mod of section 7.1.
 
-With a line such as `workspace.views["graph"] = GraphView(; selection=workspace["views/tree/output/selection"])`, the result can
+With the lines of section 2.1, the result can
 be seen beside the tree in `examples/planets.jl`. A click on a star in the tree shows its links in
 the graph, and a click in the graph selects an item in the tree. An edit to either file shows up
 without a restart.

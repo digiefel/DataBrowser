@@ -122,7 +122,7 @@ in either order:
 | `subscribe` | follows the value at `address` for this client | `{revision}`, at once and at each new revision |
 | `unsubscribe` | stops following the value of the subscription `id` | none |
 | `read` | reads the part `part` of the value at `address` | the kind of the value and the part |
-| `write` | gives the output, the state, the selection or the setting of a client at `address` the value `value` | `{}` once the host has the value, when the write has an `id`; none without one |
+| `write` | gives the input, the state, the code or the setting of a client at `address` the value `value` | `{}` once the host has the value, when the write has an `id`; none without one |
 | `request` | does what `name` names to what `address` names, with `arguments` | `{result}` |
 | `ping` | nothing | `{}`, which shows that the host answers and the connection works |
 
@@ -235,7 +235,7 @@ The address `items/<item id>/subitems` gives the subitems of the item, whose par
 highlights. The reply has the kind `subitems`, and holds `subitems`, one entry for each subitem: its
 `id`, and its `indices`, which hold for each dimension of the data the positions of the subitem, as
 a list of ranges `[first, last, step]` that are sorted and do not overlap. A subitem is made by the
-output of a view when a user selects a part of the data (see [Writing](#Writing)), or by a script,
+workspace when a user selects a part of the data (see [Writing](#Writing)), or by a script,
 as `workspace.items["<id of the subitem>"] = view(item, 3:5, :)` in Julia. The read takes the time of the number of
 subitems and of their ranges, whatever the size of the data. A change of the subitems of an item
 gives `items/<item id>` a new revision, so a client that subscribes to it reads again:
@@ -253,7 +253,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 
 | Address | `kind` | The value |
 | --- | --- | --- |
-| `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs`, `outputs` and `state`, each the JSON text of an object from the name of a field to its address; `follows`, the same from the name of each input with one address to the id of the selection there, or to the address of another value, such as the output of a view; `selects`, the same from the name of each output that holds a selection to an object with its `id` and with `of`, what it holds: `items`, or `parts` of their data; and `messages`, the names of the messages that the view takes |
+| `views` | `views` | one row for each view, with the columns `id`; `label`, the name that a client shows for the view; `kind`; `inputs` and `state`, each the JSON text of an object from the name of an input or a state to its address; `follows`, the same from the name of each input with one address to the id of the selection there, or to the address of another value, such as the output of a view; `selects`, the JSON text of an object with the `id` of the selection of the view and with `of`, what the user selects there: `items`, or `parts` of their data; and `messages`, the names of the messages that the view takes |
 | `viewtypes` | `table` | one row for each view type that `view.add` can add, sorted by kind, with the columns `type`, the name of the type with its modules, such as `DataBrowserPlots.MakieView`, and `kind`. It lists the view types of the code loaded in the host, so a type that a script defines joins it; it gets a new revision when a method is defined |
 | `commands` | `table` | one row for each command of the project, with the columns `name` and `title`; it gets a new revision when a method is defined in the host |
 | `clients/<client name>/<setting>` | `text` | a setting of a client, as JSON text; a scalar null before the first write |
@@ -269,7 +269,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | `failed` | `items` | one entry for each source item whose read failed, in the same form |
 | `tags` | `table` | one row for each tag, the highest priority first, with the columns `name`, `color`, as `"#rrggbb"`, and `priority` |
 | `metadata` | `table` | one row for each metadata key, in alphabetical order, with the columns `key`; `number`, whether its values are numbers; and `range`, whether Julia reads them from text and compares them, as numbers and dates |
-| a view, at `views/<view id>` | `view` | `view`, the view as saved in `databrowser.toml`: an object with the view as it was declared under `view`, with the name of its type under `type`; its `label`; and the value written to each output and state, under `output` and `state`. It gets a new revision when a value of the view is written |
+| a view, at `views/<view id>` | `view` | `view`, the view as saved in `databrowser.toml`: an object with the view as it was declared under `view`, with the name of its type under `type`; and the addresses of its inputs and the value written to each state, under `input` and `state`. It gets a new revision when a value of the view is written |
 | an input, at `views/<view id>/input/<field>` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the output of a view, at `views/<view id>/output` | `output` | `output`, what the view shows, whose tables `tables` lists as for any reply. See [The output of a view](#The-output-of-a-view) |
 | the code of a view, at `views/<view id>/code` | `table` | one row for each piece of the code of the project that makes what the view shows: `file`, the path of its file, from the folder of `databrowser.toml` when it is in there, or an empty text; `line`, the line where it starts; and `text`. A view that comes with DataBrowser has no rows |
@@ -278,9 +278,10 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | the data of an item, at `items/<item id>/data`, or a piece of it | the kind of the data | a part of the data; for an item that failed, the kind `failure`, with `message`, the text of the error |
 | the subitems of an item, at `items/<item id>/subitems` | `subitems` | one entry for each subitem |
 | a piece of a value, such as `views/<view id>/output/total` | the kind of the piece | the piece |
-| an output that holds a selection | `array` or `structure` | the ids of the selected items, as an array, or for parts, one field for each item with the indices of its part; empty when nothing is selected |
+| the selection of a view, at `views/<view id>/state/selection` | `array` or `structure`, or the kind of what was written | what the user selected: the ids of the selected items, as an array, or for parts, one field for each item with the indices of its part; empty when nothing is selected. A view type can also take something else, such as the number of a bar |
+| the items that belong to it, at `views/<view id>/output/selection` | `array` or `structure` | the same for items and parts, and for anything else the items or the parts that the view type gives for it |
 | a state | the kind of what was written | the value written last |
-| the label of a view, at `views/<view id>/label` | `text` | the label |
+| the label of a view, at `views/<view id>/state/label` | `text` | the label |
 | a file of the project, such as `files/plots/plot.jl` | `text` | the text of the file at that path from the folder of `databrowser.toml`; an empty text when the file does not exist. It gets a new revision each time the file changes on disk, also when a text editor saves it |
 
 For example, the row of a tree view with the id `tree` in a read of `views` holds:
@@ -290,15 +291,14 @@ For example, the row of a tree view with the id `tree` in a read of `views` hold
     label     tree
     kind      tree
     inputs    {}
-    outputs   {"selection":"views/tree/output/selection"}
-    state     {"expanded":"views/tree/state/expanded","failed":"views/tree/state/failed","range":"views/tree/state/range","columns":"views/tree/state/columns","group":"views/tree/state/group","groupby":"views/tree/state/groupby","sort":"views/tree/state/sort","filter":"views/tree/state/filter","search":"views/tree/state/search","collapsed":"views/tree/state/collapsed"}
+    state     {"expanded":"views/tree/state/expanded","failed":"views/tree/state/failed","range":"views/tree/state/range","columns":"views/tree/state/columns","group":"views/tree/state/group","groupby":"views/tree/state/groupby","sort":"views/tree/state/sort","filter":"views/tree/state/filter","search":"views/tree/state/search","collapsed":"views/tree/state/collapsed","selection":"views/tree/state/selection","label":"views/tree/state/label"}
     follows   {}
-    selects   {"selection":{"id":"views/tree/output/selection","of":"items"}}
+    selects   {"id":"views/tree/output/selection","of":"items"}
 ```
 
 ### The output of a view
 
-A read of `views/<view id>/output` gives what the view shows, as `output(workspace, view)` returns it in Julia (see
+A read of `views/<view id>/output` gives what the view shows, as `workspace["views/<view id>/output"]` gives it in Julia (see
 [Reading what a view shows](views.md#Reading-what-a-view-shows)). The request can give values to the states of the view, such as
 the part on screen, for this read alone. Each other state, such as the sort, has the value written last:
 
@@ -473,7 +473,7 @@ A client adds a view to the workspace, as `workspace.views["<view id>"] = view` 
 
 | `name` | `address` | What the host does | `result` |
 | --- | --- | --- | --- |
-| `view.add` | `views` | adds a view of the type `type`, one of those that `viewtypes` lists, made by its keyword constructor with no arguments. With `selection`, the id of a selection, each input that has no items by default follows it, and a view that selects items shares it, unless it is a selection of parts. The view gets the id `id`, which the client chooses; if a view has that id already, the request fails, unless `replace` is true | `{"id": ID}` |
+| `view.add` | `views` | adds a view of the type `type`, one of those that `viewtypes` lists, made by its keyword constructor with no arguments. With `selection`, the id of a selection, the input `items` of the view follows it, and a view that lists items shares it, unless it is a selection of parts. The view gets the id `id`, which the client chooses; if a view has that id already, the request fails, unless `replace` is true | `{"id": ID}` |
 | `view.add` | `views` | adds the view `view`, in the form that a read of `views/<view id>` gives, with its label and values, under the id `id`, with `replace` as above | `{"id": ID}` |
 | `view.remove` | `views/<view id>` | removes the view `id`, with its values | the view as a read of `views/<view id>` gave it |
 | `viewtype.describe` | `viewtypes` | adds the view type `type`, which has no Julia code, as `describe_view!` does: `state` gives the starting value of each state by its name, `kind` the kind of its views, which is `type` when not given, and `file` the path of the file of the project that draws them, whose code a code view can show. `viewtypes` lists it from then on, and `view.add` adds views of it | `{"type": TYPE}` |
@@ -585,14 +585,13 @@ DataBrowserLive draws each view with the renderer of its kind. A renderer is a f
 draws one view into an element of the page:
 
 ```ts
-type Renderer = (el: HTMLElement, rt: Runtime, view: View) => void
+type Renderer = (el: HTMLElement, view: View, rt: Runtime) => void
 ```
 
 - `el` is the element of the window that shows the view.
-- `view` holds the `id` and the `kind` of the view, and `inputs`, `outputs` and `state`, which map
-  the name of each field of the view to its address. For a `MetadataTable`, `view.inputs.items` is
-  the address of its input `items`.
-- `rt` is the *runtime client*, the object through which the renderer reaches the workspace. It
+- `view` is the view. It has the functions `follow` and `write`, described below, the values of its states in `state`, and its `id` and `kind`. Its addresses are in `inputs`, by the name of each input,
+  in `addresses`, by the name of each state, and in `output`.
+- `rt` is the *runtime client*, the object through which the renderer reaches the rest of the workspace. Most renderers don't need it. It
   has these functions:
 
 | Function | What it does |
@@ -609,14 +608,24 @@ kind `note` that has a state `text`:
 ```ts
 import { renderer } from './renderer'
 
-export default renderer('note', (el, rt, view) => {
+export default renderer('note', (el, view) => {
   view.follow(['text'], () => (el.textContent = view.state.text))
 })
 ```
 
 `view.follow` calls the function once it has the value of each named state, and again after each change, whether
 this window, another one or a script made it. `view.write({ text: 'New' })` changes the state in this window at once and
-in the workspace. Both also take `selection`, what is selected in the view. The file `src/state.ts` explains how they keep
+in the workspace. Both also take `selection`, what the user selected in the view.
+
+A name that begins with `output` follows the output, or a part of it, and the function gets its value. With `{ from, to }`, it gets these entries alone, so a renderer
+asks only for what it shows. `view.follow` then returns a function that asks for other entries, such as after a scroll:
+
+```ts
+const show = view.follow('output/counts', counts => draw(el, counts), { from: 1, to: 100 })
+show({ from: 101, to: 200 })
+```
+
+The file `src/state.ts` explains how they keep
 several windows the same. If the view has a state `size`, `sized(el, view, ready)` of `src/size.ts` gives an element with that size, scaled to fit the window, and
 writes the state while the user works in this window.
 
@@ -627,8 +636,8 @@ whose kind has no renderer shows the name of its kind in its window.
 
 ### The metadata table renderer
 
-`lib/DataBrowserLive/web/src/metadata.ts` draws the kind `metadata`, which is declared in Julia with the
-input `items`, the output `selection`, and states such as `range`, `order` and `sort`. The
+`lib/DataBrowserLive/web/src/metadata.ts` draws the kind `metadata`, which has in Julia the
+input `items`, and states such as `range`, `order` and `sort`. The
 renderer holds only the rows and the columns on screen, so a table of any size costs the same.
 It uses each part of the view in one place:
 
@@ -664,7 +673,7 @@ which the scroll bar needs, although the element holds only the read rows. The r
 `draw` after each new revision of `view.output`, after a scroll, and after a change of the
 size of the element.
 
-A click on a row writes the ids of the selected items to the output, with
+A click on a row writes the ids of the selected items to the state `selection`, with
 `view.write({ selection: ids })`. The selection holds ids, which keep their meaning
 when the rows change. The renderer also follows it, with `view.follow(['selection'], draw)`, because the host or another
 view can write it too.
@@ -731,10 +740,9 @@ The state `expanded` of a `StructureView` holds the keys of the open fields. In 
 part of the data view that the state `views` keeps for the type of the value.
 
 `rows.ts` selects rows. The user selects the rows of a table with the mouse, and the view writes
-them to its output `selection` once, at the release of the mouse: `{"<item id>":[[3,4,5],":"]}` for rows
+them to its state `selection` once, at the release of the mouse: `{"<item id>":[[3,4,5],":"]}` for rows
 3 to 5 with every column, counted from 1, `{"<item id>":[":",":"]}` for every row, and `{}` for none. A
-view without this output selects no rows, and neither does a table that is a cast of the data or a
-field of it. In each table and grid that shows the data of an item, the view also tints the cells of
+table that is a cast of the data or a field of it selects no rows, and neither does a value in the code of a code view. In each table and grid that shows the data of an item, the view also tints the cells of
 the subitems of the item: those that a view selected, in this window or another one, and those that
 a script made. It reads `items/<item id>/subitems` once for each revision of `items/<item id>`, and looks up the
 cells on screen in the ranges of each subitem.

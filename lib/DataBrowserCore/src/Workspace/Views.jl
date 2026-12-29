@@ -1,9 +1,9 @@
 # A workspace holds *views*: declarations of what a client can show, such as a table of the selected
-# items. A view is a struct whose fields are its inputs, its outputs and its state (see
+# items. A view computes its output from its input and its state, with a method of `output` as its code (see
 # `AbstractView`), and `workspace.views["<view id>"] = view` adds it to the workspace. The workspace holds a view
 # whether or not a client shows it.
 #
-# Each input, output and state of a view is a value with an *address*, a string that names it, and a
+# Each input, each state, the code and the output of a view has an *address*, a string that names it, and a
 # *revision*, a number that increases each time the value changes. The list of the views has the
 # address `views`, and the address `status` holds the [`WorkspaceStatus`](@ref) of the workspace.
 # Besides, each client keeps settings of its own in the workspace, at the addresses
@@ -17,7 +17,8 @@
 #     clients/<client name>/<setting>   what the client wrote last      an assignment
 #     status                            how far the workspace has got   a read, a process, a batch
 #     views/<view id>/output            what the view shows             its items, tags, its states
-#     views/<view id>/output/selection  what is selected in the view    an assignment, by the user or a script
+#     views/<view id>/state/selection   what the user selected          an assignment, by the user or a script
+#     views/<view id>/output/selection  the items that belong to it     another selection, or other items
 #     views/<view id>/code              the code that makes the output  the plot chosen, an edit
 #     views/<view id>/run               when the output is computed     Run, Start, Stop, a change after the last run
 #     views/<view id>/state/range       what the view wrote last        an assignment
@@ -64,17 +65,17 @@
 # ```
 
 """
-    MetadataTable(; items=nothing, range=1:100, columns=String[], filter="", sort="",
-        widths=Dict(), order=String[], hidden=["id", "readiness"], selection=Selection([]))
+    MetadataTable(; range=1:100, columns=String[], filter="", sort="",
+        widths=Dict(), order=String[], hidden=["id", "readiness"])
 
-A view of kind `:metadata`: one table of the metadata of every item of the workspace, or with the input
-`items`, of these items alone. It has one row for each item, groups included,
+A view of kind `:metadata`: one table of the metadata of the items of its input `items`, or of every item of the
+workspace while nothing is assigned to that input. It has one row for each item, groups included,
 and one column for its id, its label, its groups, its tags, each metadata key of the workspace and
 its readiness. A client shows the row of an item that failed as failed. A data view, such as a
-[`TableView`](@ref), shows the data of items. The output `selection` holds the ids of the items selected in the table,
-as a [`Selection`](@ref), which the table can share with a tree.
+[`TableView`](@ref), shows the data of items. The user selects items in the table, and the table can share this
+selection with a tree.
 
-The other fields are the state of the table. A client writes them as the user changes the table,
+The fields are the state of the table. A client writes them as the user changes the table,
 and a script can write them too:
 
 - `range` says which part of the table to read: the items at these positions, counted from 1. A window
@@ -92,14 +93,14 @@ and a script can write them too:
   `"pulse DESC, label"` (see [`query`](@ref)). With `sort=""`, the rows have the order of
   the input.
 
-`output(workspace, table)` gives `(; total, names, cells)`: `cells` is the table of the items in `range`
+`output(workspace, items, table)`, where `nothing` as `items` stands for every item, gives `(; total, names, cells)`: `cells` is the table of the items in `range`
 with the columns asked for, `names` holds the names of all the columns, and `total` is the number of all the
 items. A read takes the time of the cells that it gives. An item that is not computed yet has the label and the metadata of its
 latest version that has a result, and an id that the workspace does not have has empty cells.
 
 ```julia
 using DataBrowserCore: output
-output(workspace, MetadataTable(; range=1:30, columns=["label", "pulse"], sort="pulse DESC, label")).cells
+output(workspace, nothing, MetadataTable(; range=1:30, columns=["label", "pulse"], sort="pulse DESC, label")).cells
 workspace.views["<view id>"] = MetadataTable(; hidden=["id", "groups"])
 workspace["views/<view id>/state/order"] = ["label", "device"]
 workspace["views/<view id>/state/sort"] = "pulse DESC, label"
@@ -1259,13 +1260,13 @@ end
 #
 # A window that shows the data of an item highlights the parts that its subitems hold: the subitems
 # that a view makes of the item when the user selects a part of its data (see
-# [Outputs that hold a selection](#Outputs-that-hold-a-selection)), and those that a script
+# [The selection](#The-selection)), and those that a script
 # assigns, as `workspace.items["peak"] = view(item, 3:5, :)`. A read of `items/<item id>/subitems` gives, for
 # each subitem, its id and where it is in the data of the item, as its value gives it with
 # `parentindices`: for each dimension, the positions as sorted ranges.
 #
 # ```text
-#     workspace["views/<view id>/output/selection"] = Dict("<item id>" => [[3, 4, 5], ":"])
+#     workspace["views/<view id>/state/selection"] = Dict("<item id>" => [[3, 4, 5], ":"])
 #
 #     read(workspace, "items/<item id>/subitems").subitems
 #         [(id = "views/<view id>/output/selection/<item id>", indices = [[3:1:5], [1:1:2]])]
@@ -1325,7 +1326,7 @@ whether a later value is on its way.
 | `items/<item id>/subitems` | the subitems of the item, with where each is in its data | `:subitems` |
 | an input of items | the items, each with its metadata | `:items` |
 | an input that follows another value, such as the output of a view | that value | the kind of the value |
-| `views/<view id>/output` | what [`output(workspace, view)`](@ref DataBrowserAPI.output) gives | `:output` |
+| `views/<view id>/output` | what the method of [`output`](@ref DataBrowserAPI.output) gives | `:output` |
 | an output that holds a selection | the ids of the selected items, or for parts of data, the indices for the id of each item, as a client writes them | `:array` or `:structure` |
 | a state | what was written last | the kind of that value |
 | `views` | the views of the workspace | `:views` |
@@ -1412,7 +1413,7 @@ yet shows the label and metadata of its latest version that has a result, and an
 workspace does not have shows empty cells.
 
 **The output of a view.** The address `views/<view id>/output` gives what the view shows, with the kind `:output`:
-`output` is what [`output(workspace, view)`](@ref DataBrowserAPI.output) returns for the type of the view. `asked` gives
+`output` is what the method of [`output`](@ref DataBrowserAPI.output) returns for the type of the view. `asked` gives
 values to the states of the view, for this read alone, and each other state has the value written last:
 
 ```julia
@@ -1443,7 +1444,7 @@ or by a script, as `workspace.items["peak"] = view(item, 3:5, :)`. A subitem who
 of `parentindices` is left out. A read of the subitems loads no data:
 
 ```julia
-workspace["views/<view id>/output/selection"] = Dict("<item id>" => [[3, 4, 5], ":"])
+workspace["views/<view id>/state/selection"] = Dict("<item id>" => [[3, 4, 5], ":"])
 read(workspace, "items/<item id>/subitems").subitems
 # [(id = "views/<view id>/output/selection/<item id>", indices = [[3:1:5], [1:1:8]])]
 ```

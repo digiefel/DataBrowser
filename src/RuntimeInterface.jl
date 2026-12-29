@@ -65,7 +65,7 @@
 # - `table` is a MessagePack binary field that holds the rows as an Arrow IPC stream. A column
 #   whose cells have several types, such as numbers and strings, holds the JSON text of each cell,
 #   and its Arrow field has the metadata `json`.
-# - `output`, what `output(workspace, view)` returns, is a map for a named tuple. `tables` names the fields of this
+# - `output`, what the view shows, is a map for a named tuple. `tables` names the fields of this
 #   map that hold a table, each an Arrow IPC stream as above. The output of a data view, which
 #   holds the data of an item only when a read reaches it, is a map of `total` and `items`, the `id`
 #   and the `label` of each item.
