@@ -582,7 +582,8 @@ each value of `brightness` gets its item's value of `star`:
 together(stars) = flatten(DataFrame(star = [metadata(x)[:star] for x in stars],
                                      brightness = [data(x).brightness for x in stars]), :brightness)
 stars = Computation(together, workspace["views/tree/output/selection"])
-workspace.views["stars"] = OnItems(TableView(); items=stars)
+workspace.views["stars"] = TableView()
+workspace["views/stars/input/items"] = stars
 ```
 
 `together` runs on a worker. The workspace updates and keeps its result, which has no metadata of

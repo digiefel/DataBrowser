@@ -480,16 +480,27 @@ end
 # *label*, the name that a client shows for it, such as in the title of its window: the text assigned to `views/<view id>/label`, or
 # else what `DataBrowserAPI.label` gives for the view, which can follow its states.
 #
-# A view as saved in `databrowser.toml`, a dictionary, brings the values of its states, its label and its selection along. So does
-# another view of the workspace, which makes a copy:
+# A view as saved in `databrowser.toml`, a dictionary, brings the values of its states, its label and its selection along. Another view
+# of the workspace gives a copy, with the same inputs, present states, label and selection:
 #
 # ```julia
 # workspace.views["<id of the copy>"] = workspace.views["<view id>"]
 # ```
 
 change!(workspace::Workspace, ::Contents{:views}, id::AbstractString, view::AbstractView)::Nothing = add_view!(workspace, String(id), view, Dict{Tuple{Symbol,Symbol},Any}())
-change!(workspace::Workspace, views_of::Contents{:views}, id::AbstractString, view::ViewHandle)::Nothing =
-    change!(workspace, views_of, id, @lock(view.workspace.view_table.lock, stored(view.workspace, view.id)))
+function change!(workspace::Workspace, ::Contents{:views}, id::AbstractString, view::ViewHandle)::Nothing
+    views, from = view.workspace.view_table, view.id
+    copied, values = @lock views.lock begin
+        ## The states are copies, as a later write can change the same vector.
+        copied = with_states(field -> copy_state(views.values[field_address(from, field)]), views.views[from])
+        kept = Dict{Tuple{Symbol,Symbol},Any}((part, Symbol("")) => views.values[string(ViewAddress(from, part))]
+            for part in (:label, :run) if haskey(views.values, string(ViewAddress(from, part))))
+        selection(copied, from) === nothing ||
+            (kept[(:output, :selection)] = address_value(view.workspace, string(ViewAddress(from, :output, :selection))))
+        copied, kept
+    end
+    return add_view!(workspace, String(id), copied, values)
+end
 function change!(workspace::Workspace, ::Contents{:views}, id::AbstractString, saved::AbstractDict)::Nothing
     found = @lock workspace.view_table.lock restored(workspace.view_table, saved, "the view '$id'")
     found === nothing && error("The workspace has no view type $(repr(get(get(saved, "view", Dict()), "type", nothing)))")
@@ -524,7 +535,8 @@ function add_view!(workspace::Workspace, id::String, view::AbstractView, values:
     found = selection(view, id)
     picks = found === nothing || !isempty(own.value.id) ? nothing : picked(found, get(values, (:output, :selection), own.value.members))
     onbookkeeper(workspace) do
-        picks === nothing || assign_selection!(workspace, found.id, picks)
+        ## An empty selection becomes an item only once something was selected.
+        picks === nothing || isempty(picks) && !haskey((@atomic workspace.catalog.assigned), found.id) || assign_selection!(workspace, found.id, picks)
         release_selections!(workspace)
     end
     haskey(values, (:run, Symbol(""))) && write_mode!(workspace, id, values[(:run, Symbol(""))])

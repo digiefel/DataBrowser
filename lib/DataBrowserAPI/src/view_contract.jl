@@ -185,9 +185,14 @@ output(value, view::AbstractDataView)   # a data view needs no workspace
 ```
 
 In a workspace, a data view follows a selection as any view does, and shows the data of each of
-its items: `workspace.views["<view id>"] = OnItems(view; items="views/<id of the view to follow>/output/selection")`. The workspace
-gives every data view the fields for its items, so its author writes only its state and `output`. A
-`SmartView` of DataBrowserCore is a data view that shows each value through the data view that the
+its items. The workspace gives every data view the input `items`, so its author writes only its state and `output`:
+
+```julia
+workspace.views["<view id>"] = view::AbstractDataView
+workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
+```
+
+A `SmartView` of DataBrowserCore is a data view that shows each value through the data view that the
 user chose for its type, or else the one that `AbstractDataView(value)` gives. A data view can show
 every value for which `output` has a method, so the methods say which data views a user can choose
 for a value.

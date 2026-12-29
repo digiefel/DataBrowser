@@ -9,7 +9,6 @@
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
 using DataBrowser: wait_workspace_idle!, Selection, TreeView, MetadataTable, MakieView, SmartView, serve, Tag
-using DataBrowser.DataBrowserCore: OnItems
 using DataFrames: DataFrame
 using Makie
 
@@ -69,7 +68,8 @@ workspace.tags["check"] = Tag("check"; color="#d62728")
 workspace["tags/check/items"] = ["files/north/run 2.run"]
 workspace.views["tree"] = TreeView(; selection=Selection(["files/north/run 1.run"]))
 workspace.views["table"] = MetadataTable(; items="views/tree/output/selection")
-workspace.views["data"] = OnItems(SmartView(); items="views/tree/output/selection")
+workspace.views["data"] = SmartView()
+workspace["views/data/input/items"] = "views/tree/output/selection"
 workspace.views["plot"] = MakieView(; items="views/tree/output/selection")
 
 # The desktop app DataBrowserLive gives each REPL its terminal. Here it runs from its source, so the

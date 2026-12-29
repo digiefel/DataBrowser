@@ -43,7 +43,8 @@ figure from a plot made by `@plot` and shows it the same way.
 workspace.views["<view id>"] = MakieView(; items="views/<id of the view to follow>/output/selection")    # draws what is selected in another view
 workspace["views/<view id>/state/plot"] = "<label of a plot>"
 workspace["views/<view id>/state/rectangle"] = Dict("1,1" => [0.1, 0.0, 0.3, 5.0])    # select x from 0.1 to 0.3 and y from 0 to 5
-workspace.views["<id of another view>"] = OnItems(SmartView(); items="views/<view id>/output/selection")    # shows the selected data
+workspace.views["<id of another view>"] = SmartView()    # shows the selected data
+workspace["views/<id of another view>/input/items"] = "views/<view id>/output/selection"
 ```
 """
 struct MakieView <: AbstractPlotView

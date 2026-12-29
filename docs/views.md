@@ -190,7 +190,8 @@ workspace["views/<id of the code view>/state/views/<function>%2F<variable>"] = S
 # Get the values for the items selected in a view, from a run of their own.
 workspace["views/<id of the code view>/input/items"] = "views/<id of the view to follow>/output/selection"
 # Show the value in another view.
-workspace.views["<view id>"] = OnItems(view::AbstractDataView; items="views/<id of the code view>/output/variables/<function>/<variable>")
+workspace.views["<view id>"] = view::AbstractDataView
+workspace["views/<view id>/input/items"] = "views/<id of the code view>/output/variables/<function>/<variable>"
 ```
 
 `<function>` is the position of the function in the code view, counted from 1. The code of a plot has two functions, `setup`
@@ -269,7 +270,8 @@ values, such as the line styles, its output is the whole list, and its selection
 This view shows the value of the third constant in the first piece of the code, and gets each new value once it is in the file:
 
 ```julia
-workspace.views["<view id>"] = OnItems(SmartView(); items="views/<id of the code view>/output/parts/1/3/output")
+workspace.views["<view id>"] = SmartView()
+workspace["views/<view id>/input/items"] = "views/<id of the code view>/output/parts/1/3/output"
 ```
 
 For the chosen value of a list, the address ends in `/output/selection`.
@@ -417,12 +419,11 @@ struct <data view type> <: AbstractDataView end
 DataBrowserAPI.output(value::<type of the data>, ::<data view type>) = <what the client draws>
 DataBrowserAPI.AbstractDataView(::<type of the data>) = <data view type>()    # a `SmartView` then chooses it for this type
 
-workspace.views["<view id>"] = OnItems(view::AbstractDataView; items="views/<id of the view to follow>/output/selection")    # every item in this data view
-workspace.views["<view id>"] = OnItems(SmartView(); items="views/<id of the view to follow>/output/selection")               # each item in the one that fits it
+workspace.views["<view id>"] = view::AbstractDataView    # shows every item in this data view, and `SmartView()` each item in the one that fits it
+workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
 ```
 
-`OnItems` gives a data view the items to show. A data view assigned without it, as in `workspace.views["<view id>"] = SmartView()`, has
-no items until you assign its input.
+A data view shows no items until you assign its input `items`, which the workspace gives to every data view.
 
 `SmartView(view)` starts with `view` chosen for every type of value. The
 section [Showing data as another kind](#Showing-data-as-another-kind) says what happens when a value
@@ -616,7 +617,8 @@ DataBrowserAPI.kind(::Type{<view type>}) = :<kind>
 DataBrowserAPI.output(workspace, view::<view type>) = <a value computed from workspace[view.items]>
 
 workspace.views["<id of the first view>"] = <view type>(; items="views/<id of the view to follow>/output/selection")
-workspace.views["<id of the second view>"] = OnItems(view::AbstractDataView; items="views/<id of the first view>/output")
+workspace.views["<id of the second view>"] = view::AbstractDataView
+workspace["views/<id of the second view>/input/items"] = "views/<id of the first view>/output"
 ```
 
 When the selection changes, the workspace computes the value again, and the second view shows the new one. A view cannot

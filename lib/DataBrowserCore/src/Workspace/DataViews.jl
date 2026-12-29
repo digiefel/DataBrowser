@@ -6,10 +6,11 @@
 # workspace, a data view is a view as any other: it follows a selection, and its output holds one
 # value for each item, the output of the data view for the data of that item. The author of the data
 # view writes only its own state and `output`, and the workspace gives every data view the same three
-# more fields with [`OnItems`](@ref):
+# more fields with the struct `OnItems`:
 #
 # ```text
-#     workspace.views["<view id>"] = OnItems(view::AbstractDataView; items="views/<id of the view to follow>/output/selection")
+#     workspace.views["<view id>"] = view::AbstractDataView
+#     workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
 #
 #     views/<view id>/output              the items: (; total=2, items=[(id, label), …])
 #     views/<view id>/output/<item id>    output(data of the item, view), read in parts
@@ -35,13 +36,8 @@
 """
     OnItems(view; items=String[], selection=Selection{SubItem}(), range=1:20)
 
-The data view `view` with the items that it shows, as a view of a workspace:
-
-```julia
-workspace.views["<view id>"] = OnItems(SmartView(); items="views/<id of the view to follow>/output/selection")
-```
-
-`workspace.views["<view id>"] = view` adds `OnItems(view)`, which shows no items until its input `items` gets an address.
+Internal. The data view `view` with the items that it shows, as the workspace holds it: `workspace.views["<view id>"] = view` adds
+`OnItems(view)`, which shows no items until its input `items` gets an address.
 
 `items` is the input whose items it shows, `selection` the output that holds the parts of their data that the user selected,
 as the [`SubItem`](@ref DataBrowserAPI.SubItem)s of a [`Selection`](@ref), and `range` the state that
@@ -94,7 +90,8 @@ for one type. The data view chosen for a type keeps its own state there, such as
 a [`StructureView`](@ref).
 
 ```julia
-workspace.views["<view id>"] = OnItems(SmartView(); items="views/<id of the view to follow>/output/selection")
+workspace.views["<view id>"] = SmartView()
+workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
 workspace["views/<view id>/state/views/Matrix{Float64}"] = ImageView()
 ```
 """

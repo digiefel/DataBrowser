@@ -108,7 +108,8 @@ end
 
             # A view keeps the data of the item that it shows, and only that one.
             address = "views/shown/output"
-            workspace.views["shown"] = DBCore.OnItems(SmartView(); items=["items/a 1", "items/b 1"])
+            workspace.views["shown"] = SmartView()
+            workspace["views/shown/input/items"] = ["items/a 1", "items/b 1"]
             revisions = Channel{Int}(Inf)
             subscription = DBCore.subscribe(revision -> put!(revisions, revision), workspace, address)
             shown(x) = !read(workspace, "$address/$x").working

@@ -239,7 +239,6 @@ DataBrowserAPI.Stop
 DataBrowserCore.subscribe
 Base.read(::DataBrowserCore.Workspace, ::AbstractString)
 DataBrowserCore.TablePart
-DataBrowserCore.OnItems
 DataBrowserCore.MetadataTable
 DataBrowserCore.TreeView
 DataBrowserCore.SmartView

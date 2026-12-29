@@ -215,6 +215,21 @@ end
     end
 end
 
+@testitem "a copy of a view keeps the plot that a script made" setup=[PlotEditorTests] begin
+    workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir()))
+    try
+        workspace.views["plot"] = GraficoView(@plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end)
+        workspace["views/plot/label"] = "Line"
+        workspace.views["copy"] = workspace.views["plot"]
+        @test workspace["views/copy/state/plot"] === workspace["views/plot/state/plot"] !== nothing
+        @test workspace["views/copy/label"] == "Line"
+        workspace["views/copy/state/limits"] = Dict("1,1" => [0.0, 0.0, 1.0, 1.0])
+        @test isempty(workspace["views/plot/state/limits"])
+    finally
+        close_workspace!(workspace)
+    end
+end
+
 @testitem "the plot editor writes no file for a project that saves nothing" setup=[PlotEditorTests, PlotWindows] begin
     sweeps = [EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0])]
     folder = mktempdir()

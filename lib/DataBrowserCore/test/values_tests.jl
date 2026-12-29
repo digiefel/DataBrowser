@@ -98,7 +98,8 @@ end
         @test occursin("broken on purpose", ready("items/broken/data/x").message)
 
         # The SmartView lists its items, and gives the data of each through the data view that fits it.
-        workspace.views["data"] = DBCore.OnItems(DBCore.SmartView(); items=DBCore.item_address.(NAMES))
+        workspace.views["data"] = DBCore.SmartView()
+        workspace["views/data/input/items"] = DBCore.item_address.(NAMES)
         address = "views/data/input/items"
         @test read(workspace, address).kind == :items
         rows = read(workspace, address; columns=["id", "readiness"]).table
@@ -131,13 +132,15 @@ end
         @test shown("settings").view == "DataBrowserCore.StructureView"
 
         # Every data view follows its items, and shows each through itself.
-        workspace.views["table"] = DBCore.OnItems(DBCore.TableView(); items=["items/frame", "items/settings"])
+        workspace.views["table"] = DBCore.TableView()
+        workspace["views/table/input/items"] = ["items/frame", "items/settings"]
         @test ready("views/table/output").output.total == 2
         @test ready("views/table/output/settings"; rows=1:0).shown.view == "DataBrowserCore.TableView"
         @test isempty(ready("views/table/output/settings"; rows=1:0).shown.views)
 
         # A subscriber of the entry of an item wakes when its data is there, and not at a change of another item.
-        workspace.views["late"] = DBCore.OnItems(DBCore.SmartView(); items=["items/settings", "items/note"])
+        workspace.views["late"] = DBCore.SmartView()
+        workspace["views/late/input/items"] = ["items/settings", "items/note"]
         # The item is loaded already, as in a window that shows it.
         DBCore.subscribe(_ -> nothing, workspace, "items/settings/data")
         ready("items/settings/data")

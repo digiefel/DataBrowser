@@ -105,7 +105,10 @@ end
 @testitem "a selected part of an item gives the item a new revision, and leaves the output of the views that show it" setup=[SavingTests] begin
     mktempdir() do folder
         in_workspace(SavingProject(folder, false)) do workspace
-            foreach(id -> (workspace.views[id] = OnItems(DBCore.SmartView(); items="items/a")), ["one", "other"])
+            for id in ("one", "other")
+                workspace.views[id] = DBCore.SmartView()
+                workspace["views/$id/input/items"] = "items/a"
+            end
             told = Threads.Atomic{Int}(0)
             subscribe(_ -> Threads.atomic_add!(told, 1), workspace, "items/a")
             DBCore.wait_workspace_idle!(workspace)
@@ -131,7 +134,8 @@ end
     chosen(workspace) = workspace.items[members(workspace["views/table/output/selection"])]
     mktempdir() do folder
         in_workspace(SavingProject(folder, true)) do workspace
-            workspace.views["table"] = OnItems(DBCore.SmartView(); items="items/a")
+            workspace.views["table"] = DBCore.SmartView()
+            workspace["views/table/input/items"] = "items/a"
             workspace["views/table/output/selection"] = [MadeByView("points", [1.5, 2.5])]
             @test only(chosen(workspace)).x == [1.5, 2.5]
         end

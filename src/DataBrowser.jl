@@ -82,7 +82,7 @@ export query
 using DataBrowserCore: Workspace
 export Workspace, wait_workspace_idle!
 export Selection, selection, send, messages, Run, Start, Stop
-export TreeView, MetadataTable, SmartView, OnItems, TableView, ImageView, TextView, PageView, StructureView, CodeView, MakieView
+export TreeView, MetadataTable, SmartView, TableView, ImageView, TextView, PageView, StructureView, CodeView, MakieView
 export Tag
 # The data of items
 using DataBrowserAPI: data

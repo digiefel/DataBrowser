@@ -134,7 +134,8 @@ end
         @test value("last") == value("σ") == 5
 
         # A variable shows in the code as in any other view.
-        workspace.views["data"] = DBCore.OnItems(DBCore.SmartView(); items="views/code/output/variables/" * paths["lengths"])
+        workspace.views["data"] = DBCore.SmartView()
+        workspace["views/data/input/items"] = "views/code/output/variables/" * paths["lengths"]
         workspace["views/code/state/views/" * API.escape_word(paths["lengths"])] = DBCore.SmartView()
         inside = "views/code/output/shown/" * API.escape_word(paths["lengths"])
         @test read(workspace, inside).values == read(workspace, "views/data/output/value").values == [3, 5]
@@ -353,7 +354,8 @@ end
         DBCore.wait_workspace_idle!(workspace; timeout=20)
         item = only(setdiff(keys(workspace.items), ["saved code"]))
         for (id, input) in ("items" => ["items/$item"], "value" => "items/$item")
-            workspace.views[id] = DBCore.OnItems(Doubled(); items=input)
+            workspace.views[id] = Doubled()
+            workspace["views/$id/input/items"] = input
             workspace.views["code of $id"] = DBCore.CodeView(; code="views/$id/code")
             view = workspace.views["code of $id"]
             @test timedwait(() -> isequal(API.output(view).variables[1]["twice"], [2, 4]), 20; pollint=0.02) === :ok

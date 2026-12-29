@@ -40,7 +40,10 @@ say("opened")
 # The views that `open_browser` adds to a workspace without views; a project that keeps others gets the missing ones.
 haskey(workspace.views, "tree") || (workspace.views["tree"] = TreeView())
 haskey(workspace.views, "metadata") || (workspace.views["metadata"] = MetadataTable(; selection=selection(workspace.views["tree"])))
-haskey(workspace.views, "data") || (workspace.views["data"] = OnItems(SmartView(); items="views/tree/output/selection"))
+if !haskey(workspace.views, "data")
+    workspace.views["data"] = SmartView()
+    workspace["views/data/input/items"] = "views/tree/output/selection"
+end
 const server = DataBrowser.serve(workspace)
 say("served", JSON.json((; address=DataBrowser.address(server), threads=(Threads.nthreads(:default), Threads.nthreads(:interactive)), gcthreads=Threads.ngcthreads())))
 

@@ -152,6 +152,8 @@ end
         woken = Channel{Int}(Inf)
         DBCore.subscribe(revision -> put!(woken, revision), workspace, "views/linked/input/items")
         first = take!(woken)
+        # A view where nothing was selected yet adds no item.
+        @test !("views/table/output/selection" in keys(workspace.items))
         workspace["views/table/output/selection"] = ["w1"]
         @test take!(woken) > first
         @test read(workspace, "views/linked/input/items").table.id == ["w1"]
@@ -565,7 +567,8 @@ end
         DBCore.wait_workspace_idle!(workspace; timeout=20)
         workspace.views["table"] = DBCore.MetadataTable()
         workspace.views["lots"] = Lots()
-        workspace.views["data"] = DBCore.OnItems(DBCore.SmartView(); items="views/lots/output")
+        workspace.views["data"] = DBCore.SmartView()
+        workspace["views/data/input/items"] = "views/lots/output"
         workspace["views/table/output/selection"] = ["w1"]
         @test timedwait(() -> read(workspace, "views/lots/output").output == (; lot=["Lw1"]), 20) === :ok
         @test read(workspace, "views").table.follows[3] == Dict("items" => "views/lots/output")
@@ -585,7 +588,7 @@ end
         @test read(workspace, "views/data/output/value/lot").values == ["Lw1", "Lw2"]
 
         # A view cannot follow its own output, directly or through other views.
-        @test_throws ArgumentError workspace.views["data"] = DBCore.OnItems(DBCore.SmartView(); items="views/data/output")
+        @test_throws ArgumentError workspace["views/data/input/items"] = "views/data/output"
         @test_throws ArgumentError workspace.views["lots"] = Lots(; picked="views/data/output")
         @test read(workspace, "views/data/output/value/lot").values == ["Lw1", "Lw2"]
 
@@ -737,7 +740,8 @@ end
         DBCore.wait_workspace_idle!(workspace; timeout=20)
         wafers = ["w$n" for n in 1:24]
         workspace.views["tree"] = DBCore.TreeView()
-        workspace.views["data"] = DBCore.OnItems(DBCore.SmartView(); items="views/tree/output/selection")
+        workspace.views["data"] = DBCore.SmartView()
+        workspace["views/data/input/items"] = "views/tree/output/selection"
         workspace["views/data/state/range"] = 1:24
         # A client follows the data of each selected item. At each of its frames it reads the data of the
         # items with a new revision, and waits for the next revision of an item while the reply says that a
