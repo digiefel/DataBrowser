@@ -61,32 +61,28 @@ needs only its Julia code in a client that has a Makie backend (section 7).
 
 ## 2. The contract
 
-### 2.1 The fields of a view
+### 2.1 The four parts of a view
 
-The fields of a view have these roles:
+The output of a view is what its code computes from its input and its state:
 
-- In a workspace view, an *input* is a field that says which items the view is about. It holds
-  either a list of ids or a `Computation` whose result is the items (section 3.1).
-- The field `selection` can hold a selection of any type that the view chooses. A view without this field
-  has an empty selection.
-- Every other field is *state*, such as the sort order or the range on screen. All fields of a data
-  view are state; Core gives every data view its input `items` and its `selection`.
-
-The method `output` takes no keywords, because the state of a view already says what it returns. A
-renderer knows the size of its window and what is on screen, so it gives the values of some state
-fields with each request. Core puts them in a copy of the view, converts each one to the type of its
-field, and calls the author's method with the copy. The values of one request are never saved. To
-keep values, such as the last zoom, the renderer also *writes* them to the state, and the workspace
-saves them as it does today. A script can use the same fields to get exactly what the window shows:
-
-```julia
-output(workspace, TreeView(; range=101:150))         # 50 items through TreeView, from item 101
-output(signal, SignalView(; from=2e6, to=3e6))       # what a window zoomed to that range needs
+```text
+input    state (with state/selection)
+   │       │
+   ▼       ▼
+     code
+       │
+       ▼
+output (with output/selection)
 ```
 
-Each state field needs a default, which `Base.@kwdef` gives. The default is also the value in an
-older saved view that lacks the field. Core finds view types by their methods of `output`, and refers
-to each one by its name, such as `SignalView`. So the method of `kind` goes away.
+- The *input* is the data that the view gets from elsewhere, such as the items selected in another view. The view only reads it.
+- The *state* is what changes as the user works in the view, such as the sort of a table, the zoom of a plot, and the selection.
+- The *code* is the method of `output`.
+- The *output* is what the method gives. `output/selection` is the part of it that `state/selection` picks out, and other views follow it.
+
+The struct of a view holds its state, and the arguments of its method of `output` are its input. Every view has a selection and a label,
+which the struct does not declare. Each input, each state and the code take an address in place of a value. Then the view follows what is at
+the address, and two views whose states have the same address share this state.
 
 ### 2.2 A new workspace view
 
