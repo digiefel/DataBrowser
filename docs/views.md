@@ -305,7 +305,7 @@ struct PulseView <: AbstractView
 end
 DataBrowserWidgets.widget(::Type{Pulse}, width::Real, height::Real) = PulseView(width, height)
 DataBrowserCore.as_code(view::PulseView) = :(Pulse($(view.width), $(view.height)))
-DataBrowserAPI.output(_, view::PulseView) = Pulse(view.width, view.height)
+DataBrowserAPI.output(view::PulseView) = Pulse(view.width, view.height)
 end
 ```
 
@@ -313,7 +313,7 @@ end
 // mods/pulse.js
 export default {
   view: 'PulseView',
-  render(el, rt, view) {
+  render(el, view, rt) {
     const slider = Object.assign(document.createElement('input'), { type: 'range', max: 8, step: 0.1 })
     view.follow(['width'], () => (slider.value = view.state.width))
     slider.oninput = () => view.write({ width: Number(slider.value) })

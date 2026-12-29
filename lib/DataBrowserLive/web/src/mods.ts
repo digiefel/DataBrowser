@@ -16,7 +16,7 @@
 // loads. A mod for a type that the host does not have
 // yet waits for it: the host lists its view types again when Revise loads a new one.
 //
-// A JavaScript mod exports one object, `{ view, render }`, where `render(el, rt, view)` draws as a
+// A JavaScript mod exports one object, `{ view, render }`, where `render(el, view, rt)` draws as a
 // renderer does, or a list of such objects. A Julia package gives its JavaScript as such a mod too, at the address `mods`. A mod of the project
 // takes the place of one of a package. An HTML mod is a whole page, which names its view type in
 // `<meta name="databrowser-view" content="Note">`. It runs in a frame, and reaches the workspace
@@ -26,7 +26,7 @@
 // DataBrowserLive.
 
 import { Table, Vector } from 'apache-arrow'
-import { renderers, type Renderer, type View } from './renderer'
+import { renderers, type Entries, type Renderer, type View } from './renderer'
 import type { Reply, Runtime, Window } from './runtime'
 
 /** The event that DataBrowserLive fires on `window` when the renderer of a kind changes, with the kind as its detail. */
@@ -61,7 +61,7 @@ async function moduleMod(source: string, path: string): Promise<Loaded[]> {
     return [mod].flat().map(mod => {
       if (typeof mod?.view !== 'string' || typeof mod?.render !== 'function') throw new Error('a mod exports { view, render }, or a list of these')
       if (mod.state !== undefined && (typeof mod.state !== 'object' || mod.state === null)) throw new Error('the state of a mod is an object')
-      return { type: mod.view, state: mod.state, draw: (el, rt, view) => mod.render(el, rt, view) }
+      return { type: mod.view, state: mod.state, draw: (el, view, rt) => mod.render(el, view, rt) }
     })
   } finally {
     URL.revokeObjectURL(url)
@@ -77,7 +77,7 @@ function pageMod(source: string, base?: string): Loaded[] {
   const described = head.querySelector('meta[name="databrowser-state"]')?.getAttribute('content')
   const state = described ? JSON.parse(described) : undefined
   const page = base ? `<base href="${base}">` + source : source
-  return [{ type, state, draw: (el, rt, view) => frame(el, rt, view, page) }]
+  return [{ type, state, draw: (el, view, rt) => frame(el, rt, view, page) }]
 }
 
 // Follow each file in the folder at `folder`, such as `files/mods/typst/`, and in its folders, and call
@@ -130,6 +130,8 @@ function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
   // The subscriptions of the page, by the number that the bridge gives them.
   const stops = new Map<number, () => void>()
   const windows = new Map<number, Window>()
+  // For each output that the page follows, the function that asks for another part of it.
+  const parts = new Map<number, (part: Entries) => void>()
   // The functions that tell the page the states that it follows, and the number of its writes of states so far. The page
   // ignores the states that DataBrowserLive sent before it had the last of these writes.
   const follows: (() => void)[] = []
@@ -143,6 +145,8 @@ function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
     try {
       if (op === 'read') answer(id, { reply: plain(await rt.read(address, data.part)) })
       else if (op === 'write') rt.write(address, data.value)
+      else if (op === 'follow' && typeof data.names === 'string') parts.set(id, view.follow(data.names, value => answer(id, { value: plain(value) }), data.part))
+      else if (op === 'part') parts.get(id)?.(data.part)
       else if (op === 'follow') {
         const tell = () => answer(id, { written, state: Object.fromEntries(data.names.filter((name: string) => name in view.state).map((name: string) => [name, view.state[name]])) })
         follows.push(tell)
@@ -225,7 +229,14 @@ window.databrowser = (() => {
       send({ op: 'state', values, options })
       for (const tell of followers) tell()
     },
-    follow(names, f) {
+    follow(asked, f, part) {
+      const id = ++count
+      if (typeof asked === 'string' && asked.split('/')[0] === 'output') {
+        waiting.set(id, answer => (answer.error === undefined ? f(answer.value) : Promise.reject(new Error(answer.error))))
+        send({ op: 'follow', names: asked, part, id })
+        return part => send({ op: 'part', part, id })
+      }
+      const names = [asked].flat()
       let shown
       const tell = () => {
         const now = names.every(name => name in state) ? JSON.stringify(names.map(name => state[name])) : undefined
@@ -234,13 +245,13 @@ window.databrowser = (() => {
         f()
       }
       followers.push(tell)
-      const id = ++count
       waiting.set(id, answer => {
         if (answer.written !== written) return
         Object.assign(state, answer.state)
         tell()
       })
       send({ op: 'follow', names, id })
+      return () => {}
     },
   }
   return {

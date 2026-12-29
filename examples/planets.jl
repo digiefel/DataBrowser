@@ -13,7 +13,7 @@
 # The script ends when the window closes. With `julia -i`, the REPL stays open on `workspace`.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, Selection, item_address, GraficoView, TreeView
+using DataBrowser: wait_workspace_idle!, item_address, GraficoView, TreeView
 using CSV
 using DataFrames: DataFrame
 using Grafico, Makie
@@ -97,16 +97,20 @@ end
 planets = @plot mapping(:period => "Period (days)", :radius => "Radius of the planet / radius of the star") begin
     visual(Scatter; markersize = 14)
 end
-workspace.views["tree"] = TreeView(; expanded=[stars], selection=Selection(all_stars[1:2]))
-workspace.views["time"] = GraficoView(over_time; items="views/tree/output/selection")
-workspace.views["orbit"] = GraficoView(one_orbit; items="views/tree/output/selection")
-workspace.views["planets"] = GraficoView(planets; items=item_address.(all_stars))
+workspace.views["tree"] = TreeView(; expanded=[stars])
+workspace["views/tree/state/selection"] = all_stars[1:2]
+workspace.views["time"] = GraficoView(over_time)
+workspace["views/time/input/items"] = "views/tree/output/selection"
+workspace.views["orbit"] = GraficoView(one_orbit)
+workspace["views/orbit/input/items"] = "views/tree/output/selection"
+workspace.views["planets"] = GraficoView(planets)
+workspace["views/planets/input/items"] = item_address.(all_stars)
 
 # The names that the windows show.
-workspace["views/tree/label"] = "Stars"
-workspace["views/time/label"] = "Brightness over time"
-workspace["views/orbit/label"] = "One orbit"
-workspace["views/planets/label"] = "All planets"
+workspace["views/tree/state/label"] = "Stars"
+workspace["views/time/state/label"] = "Brightness over time"
+workspace["views/orbit/state/label"] = "One orbit"
+workspace["views/planets/state/label"] = "All planets"
 
 # How the windows of DataBrowserLive, the desktop client, divide the screen. Each window has an id
 # of its own, and `ratio` is the share of the first part of a split.

@@ -53,7 +53,7 @@ const LIGHT = [0x24292e, 0xd73a49, 0x22863a, 0xb08800, 0x0366d6, 0x6f42c1, 0x1b7
 
 const hex = (color: number) => `#${color.toString(16).padStart(6, '0')}`
 
-export default renderer('terminal', async (el, rt, view) => {
+export default renderer('terminal', async (el, view, rt) => {
   // The terminal of the window, also for the REPL `repl/<id>`.
   const repl = view.id.startsWith('repl/')
   const address = repl ? `terminal/${view.id.slice(5)}` : view.id

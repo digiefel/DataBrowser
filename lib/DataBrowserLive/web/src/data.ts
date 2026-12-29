@@ -214,6 +214,6 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
   return () => Promise.all(sections.map(item => item.redraw()))
 }
 
-export default renderer('data', (el, rt, view) => {
+export default renderer('data', (el, view, rt) => {
   dataView(el, rt, view)
 })

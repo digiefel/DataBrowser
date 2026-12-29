@@ -18,7 +18,7 @@ struct DateView <: AbstractView
 end
 DataBrowserCore.as_code(view::DateView) = view.text
 ## Only a `DateTime` has the `T` of ISO 8601, and a `Time` has no hyphen.
-DataBrowserAPI.output(_, view::DateView) = (occursin('T', view.value) ? DateTime : occursin('-', view.value) ? Date : Time)(view.value)
+DataBrowserAPI.output(view::DateView) = (occursin('T', view.value) ? DateTime : occursin('-', view.value) ? Date : Time)(view.value)
 widget(::Type{T}, parts::Union{Integer,AbstractString}...) where {T<:Union{Date,DateTime,Time}} = (value = string(T(parts...)); (text, _) -> DateView(text, value))
 
 end

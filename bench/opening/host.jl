@@ -7,7 +7,7 @@ say("started")
 const REAL = haskey(ENV, "SESSION_REAL")
 using Revise
 using DataBrowser
-using DataBrowser: JSON, selection, TreeView, MetadataTable, SmartView, MakieView
+using DataBrowser: Address, JSON, TreeView, MetadataTable, SmartView, MakieView
 import Profile, Libdl
 using DataBrowser: DataBrowserCore
 const CLOCK = Libdl.dlopen(LIBRARY)
@@ -39,7 +39,10 @@ end
 say("opened")
 # The views that `open_browser` adds to a workspace without views; a project that keeps others gets the missing ones.
 haskey(workspace.views, "tree") || (workspace.views["tree"] = TreeView())
-haskey(workspace.views, "metadata") || (workspace.views["metadata"] = MetadataTable(; selection=selection(workspace.views["tree"])))
+if !haskey(workspace.views, "metadata")
+    workspace.views["metadata"] = MetadataTable()
+    workspace["views/metadata/state/selection"] = Address("views/tree/state/selection")
+end
 if !haskey(workspace.views, "data")
     workspace.views["data"] = SmartView()
     workspace["views/data/input/items"] = "views/tree/output/selection"

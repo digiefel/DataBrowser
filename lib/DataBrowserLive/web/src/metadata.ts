@@ -29,7 +29,7 @@ commands.set('metadata.columns', {
   run: () => pickers.get(document.querySelector('db-window.focused .table') as Element)?.(),
 })
 
-export default renderer('metadata', (el, rt, view) => {
+export default renderer('metadata', (el, view, rt) => {
   // The header stays on top; the spacer has the height of the whole table, and holds only the visible rows.
   // TODO: a table of several million rows is taller than a browser allows an element to be.
   const header = document.createElement('div')

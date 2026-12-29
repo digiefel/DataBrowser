@@ -59,7 +59,7 @@ export type List = {
 
 /**
  * Make a scrolled list in `options.scroller`. The list starts from the scroll position kept in the
- * state `range` of the view, writes its own once a scroll stops, and follows the output `selection`,
+ * state `range` of the view, writes its own once a scroll stops, and follows the state `selection`,
  * which can also change in the host or in another view that shares it.
  */
 export function scrolledList(options: ListOptions): List {
@@ -76,7 +76,7 @@ export function scrolledList(options: ListOptions): List {
   let again = false
   let choosing: Promise<void> = Promise.resolve() // the last selection by a click or a key
 
-  // The ids of the selected lines. An output that was never written holds none.
+  // The ids of the selected lines. A view where nothing was selected yet holds none.
   const selected = (): string[] => (view.state.selection ?? []).map(String)
 
   const draw = async () => {

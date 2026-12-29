@@ -159,7 +159,7 @@ class DBWindow extends HTMLElement {
     title.innerHTML =
       `<button class="view" data-command="window.${phone ? 'menu' : 'open-view'}"></button>${wired}<span class="kind"></span>` +
       buttons.map(([name, drawing]) => `<button data-command="${name}">${drawing}</button>`).join('')
-    if (!Object.values(view?.selects ?? {}).some(({ of }) => of === 'items')) title.querySelector('[data-command="select.several"]')?.remove()
+    if (view?.selects.of !== 'items') title.querySelector('[data-command="select.several"]')?.remove()
     title.querySelector('.kind')!.textContent = view?.kind ?? 'Missing'
     // The error that stopped the view.
     const notice = document.createElement('span')
@@ -233,7 +233,7 @@ class DBWindow extends HTMLElement {
     // A renderer that fails leaves the other windows alone.
     try {
       const reached = { subscribe, read, open, write: this.rt.write, request: this.rt.request }
-      this.drawing = draw(body, reached, withState(reached, view))
+      this.drawing = draw(body, withState(reached, view), reached)
       if (typeof this.drawing === 'function') this.stops.push(this.drawing as () => void)
     } catch (error) {
       console.error(error)
@@ -268,7 +268,7 @@ const LAYOUT = `clients/DataBrowserLive${phone ? 'Phone' : ''}/layout`
 async function readViews(rt: Runtime): Promise<{ view: DeclaredView; label: string }[]> {
   const reply = await rt.read('views')
   return (reply.kind === 'views' ? reply.table.toArray() : []).map(row => ({
-    view: { id: row.id, kind: row.kind, output: `views/${row.id}/output`, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), addresses: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects), runs: row.messages.includes('Start') && row.messages.includes('Stop') },
+    view: { id: row.id, kind: row.kind, output: `views/${row.id}/output`, inputs: JSON.parse(row.inputs), addresses: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects), runs: row.messages.includes('Start') && row.messages.includes('Stop') },
     label: row.label,
   }))
 }
@@ -373,8 +373,7 @@ class DBTiling extends HTMLElement {
     // The status window selects an item in the window used last among those that select items.
     const selectItem = (id: string) => {
       for (const view of this.used()) {
-        const found = Object.entries(view.selects).find(([, { of }]) => of === 'items')
-        if (found) return rt.write(view.outputs[found[0]], [id])
+        if (view.selects.of === 'items') return rt.write(view.addresses.selection, [id])
       }
     }
     // Whether computations failed, which the list of errors in the status window shows.
@@ -449,9 +448,9 @@ class DBTiling extends HTMLElement {
         if (!terminal(leaf.view)) {
           const reply = await rt.read(`views/${leaf.view}`)
           if (reply.kind !== 'view') return root
-          delete reply.view.output
-          const declared = reply.view.view as Record<string, unknown>
-          for (const [name, { id, of }] of Object.entries(this.views.get(leaf.view)!.selects)) declared[name] = of === 'items' ? id : ''
+          const { id, of } = this.views.get(leaf.view)!.selects
+          const { selection: _, ...state } = (reply.view.state ?? {}) as Record<string, unknown>
+          reply.view.state = of === 'items' ? { ...state, selection: { address: id } } : state
           view = (await rt.request('views', 'view.add', { view: reply.view, id: this.newViewId(this.views.get(leaf.view)!.kind) })).id
           await this.list()
         }
@@ -615,7 +614,7 @@ class DBTiling extends HTMLElement {
           if (!terminal(view)) {
             if (label) this.labels.set(view, label)
             this.render()
-            return rt.write(`views/${view}/label`, label)
+            return rt.write(`views/${view}/state/label`, label)
           }
           change(root => {
             for (const leaf of leaves(root)) if (leaf.view === view) leaf.label = label || undefined
@@ -653,7 +652,7 @@ class DBTiling extends HTMLElement {
         if (!type) return root
         const { id: view } = await rt.request('views', 'view.add', { view: { view: { type } }, id: this.newViewId(kind) })
         for (const [name, address] of Object.entries(inputs)) await rt.write(`views/${view}/input/${name}`, address)
-        if (label) await rt.write(`views/${view}/label`, label)
+        if (label) await rt.write(`views/${view}/state/label`, label)
         await this.list()
         const second = { id: fresh(), view }
         this.focused = second.id
@@ -881,7 +880,7 @@ class DBTiling extends HTMLElement {
       const show = choices.map(choice => ({ ...choice, group: 'Show', value: () => this.wire(id, choice.value) }))
       const run = [...this.views.values()].filter(view => this.selectionOf(view.id)).map(view => ({
         group: 'Run it on', label: `Selection of ${this.labels.get(view.id) ?? view.id}`, detail: view.kind,
-        hint: items && Object.values(view.selects).some(found => found.id === items) ? '✓' : '',
+        hint: items && view.selects.id === items ? '✓' : '',
         value: () => rt.write(`views/${id}/input/items`, this.selectionOf(view.id)),
       }))
       const own = { group: 'Run it on', label: 'The items of its view', detail: '', hint: items ? '' : '✓', value: () => rt.write(`views/${id}/input/items`, null) }
@@ -1039,14 +1038,13 @@ class DBTiling extends HTMLElement {
     for (const view of this.used()) {
       const followed = Object.values(view.follows)[0]
       if (followed && this.selects(followed)) return followed
-      const items = Object.values(view.selects).find(({ of }) => of === 'items')
-      if (items && !(view.id === replaced && closing)) return items.id
+      if (view.selects.of === 'items' && !(view.id === replaced && closing)) return view.selects.id
     }
   }
 
   // Whether a view selects items in the selection with the id `id`.
   selects(id: string): boolean {
-    return [...this.views.values()].some(view => Object.values(view.selects).some(found => found.id === id && found.of === 'items'))
+    return [...this.views.values()].some(view => view.selects.id === id && view.selects.of === 'items')
   }
 
   // What the view `id` follows: the label of the view whose selection, output or code it follows, the
@@ -1055,7 +1053,7 @@ class DBTiling extends HTMLElement {
     const { kind, follows = {} } = this.views.get(id) ?? {}
     const followed = kind === 'code' ? follows.code : Object.values(follows)[0]
     if (followed === undefined) return kind === 'code' ? '' : 'fixed'
-    const views = [...this.views.values()].filter(view => Object.values(view.selects).some(found => found.id === followed && found.of === 'items'))
+    const views = [...this.views.values()].filter(view => view.selects.id === followed && view.selects.of === 'items')
     const owner = views.find(view => view.id === followed) ?? views[0] ?? this.views.get(/^views\/([^/]+)\//.exec(followed)?.[1] ?? '')
     return owner ? (this.labels.get(owner.id) ?? owner.id) : followed
   }
@@ -1063,8 +1061,7 @@ class DBTiling extends HTMLElement {
   // The address of the selection of items of the view `id`, or nothing when it selects no items.
   selectionOf(id: string): string | undefined {
     const view = this.views.get(id)
-    const name = Object.entries(view?.selects ?? {}).find(([, found]) => found.of === 'items')?.[0]
-    return name === undefined ? undefined : view!.outputs[name]
+    return view?.selects.of === 'items' ? `${view.output}/selection` : undefined
   }
 
   // The address in the view `target` that the wire of the view `id` can follow: its code for a code view, and
@@ -1176,7 +1173,7 @@ class DBTiling extends HTMLElement {
         this.screen.append(window)
       }
       // A window shows a view of the workspace, or a terminal or a REPL, which the terminal renderer draws.
-      window.show(leaf.view, terminal(leaf.view) ? { id: leaf.view, kind: 'terminal', output: '', inputs: {}, outputs: {}, addresses: {}, follows: {}, selects: {} } : this.views.get(leaf.view))
+      window.show(leaf.view, terminal(leaf.view) ? { id: leaf.view, kind: 'terminal', output: '', inputs: {}, addresses: {}, follows: {}, selects: { id: '', of: 'parts' } } : this.views.get(leaf.view))
       window.name(this.label(leaf))
       if (!terminal(leaf.view)) window.source(this.source(leaf.view))
       const { x, y, w, h } = this.zoomed === leaf.id ? { x: 0, y: 0, w: 1, h: 1 } : this.rects.get(leaf.id)!

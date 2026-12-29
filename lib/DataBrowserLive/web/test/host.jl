@@ -40,8 +40,10 @@ files = sort(filter(x -> endswith(x, ".csv"), keys(workspace.items)))
 # The tree shows every item under its groups, and the table and the plot show the items selected
 # in it.
 workspace.views["tree"] = TreeView(; selection=Selection(files))
-workspace.views["table"] = MetadataTable(; items="views/tree/output/selection")
-workspace.views["plot"] = MakieView(; items="views/tree/output/selection")
+workspace.views["table"] = MetadataTable()
+workspace["views/table/input/items"] = "views/tree/output/selection"
+workspace.views["plot"] = MakieView()
+workspace["views/plot/input/items"] = "views/tree/output/selection"
 
 # The checks draw the pictures of agents in a page of their own, so no hidden window opens.
 DataBrowser.window_open(::Nothing) = true

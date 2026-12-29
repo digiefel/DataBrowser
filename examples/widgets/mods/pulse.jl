@@ -13,7 +13,7 @@ DataBrowserWidgets.widget(::Type{Pulse}, width::Real, height::Real) = PulseView(
 # The code of the view, once the user changed it.
 DataBrowserCore.as_code(view::PulseView) = :(Pulse($(view.width), $(view.height)))
 # The value of the view, for other views that follow it.
-DataBrowserAPI.output(_, view::PulseView) = Pulse(view.width, view.height)
+DataBrowserAPI.output(view::PulseView) = Pulse(view.width, view.height)
 
 DataBrowserWidgets.choices(::Val{:shape}) = [:square => "⊓", :triangle => "∧", :halfsine => "∩"]
 

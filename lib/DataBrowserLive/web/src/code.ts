@@ -42,6 +42,7 @@ import { sketch } from './sketch'
 import { pick } from './picker'
 import { RENDERER_CHANGED } from './mods'
 import { renderer, renderers, type View } from './renderer'
+import { followOutput } from './state'
 import { at, output, whole } from './runtime'
 import type { Runtime } from './runtime'
 
@@ -169,7 +170,7 @@ function show(el: HTMLElement, pieces: Piece[], open: (path: string) => boolean,
   )
 }
 
-export default renderer('code', (el, rt, view) => {
+export default renderer('code', (el, view, rt) => {
   el.classList.add('code')
   const followed = view.follows.code ?? ''
   const file = document.createElement('button')
@@ -289,7 +290,7 @@ export default renderer('code', (el, rt, view) => {
       end()
       const followers: { names: string[]; f: () => unknown }[] = []
       const inner: View = {
-        ...view, id: `${view.id}${path}`, kind: part.kind, output: at(view.output, 'parts', String(number + 1), String(i + 1), 'output'), inputs: {}, outputs: {}, addresses: {}, follows: {}, selects: {}, state,
+        ...view, id: `${view.id}${path}`, kind: part.kind, output: at(view.output, 'parts', String(number + 1), String(i + 1), 'output'), inputs: {}, addresses: {}, follows: {}, selects: { id: '', of: 'parts' }, state,
         write(values, { trial = false } = {}) {
           if (ended) return
           Object.assign(state, values)
@@ -299,16 +300,19 @@ export default renderer('code', (el, rt, view) => {
           shownOnly = true
           send(path, { state: { ...state }, trial: true })
         },
-        follow(names, f) {
-          followers.push({ names, f })
+        follow(names, f, part) {
+          // The output is that of the values in the code, for the states that the user has moved on to.
+          if (typeof names === 'string' && names.split('/')[0] === 'output') return followOutput(collecting, inner, names, f, part)
+          followers.push({ names: [names].flat(), f })
           f()
+          return () => {}
         },
       }
       const drawn = document.createElement('div')
       if (back.isConnected) back.previousElementSibling!.replaceWith(drawn)
       else box.append(drawn, back)
       try {
-        const stop = renderers.get(part.kind)!(drawn, collecting, inner)
+        const stop = renderers.get(part.kind)!(drawn, inner, collecting)
         if (typeof stop === 'function') stops.push(stop as () => void)
       } catch (error: any) {
         drawn.replaceChildren(element('p', 'refused', String(error.message ?? error)))
@@ -351,7 +355,7 @@ export default renderer('code', (el, rt, view) => {
     const stops: (() => void)[] = []
     // The host gives the value of the variable as it gives an item in the output of a data view.
     const views = at(view.addresses.views, path, 'views')
-    dataView(body, { ...rt, subscribe: (address, f) => (stops.push(rt.subscribe(address, f)), stops.at(-1)!) }, { ...view, output: at(view.output, 'shown'), outputs: {}, addresses: { views } }, [{ id: path, label: name }], shown => {
+    dataView(body, { ...rt, subscribe: (address, f) => (stops.push(rt.subscribe(address, f)), stops.at(-1)!) }, { ...view, output: at(view.output, 'shown'), addresses: { views } }, [{ id: path, label: name }], shown => {
       const text = shown?.line ?? null
       const drawing = shown?.sketch
       line.hidden = text === null && !drawing

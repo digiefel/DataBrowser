@@ -140,7 +140,7 @@ const button = (text: string, f: (event: MouseEvent) => void, className = 'tree-
   return b
 }
 
-export default renderer('tree', (el, rt, view) => {
+export default renderer('tree', (el, view, rt) => {
   // The spacer has the height of the whole tree, and holds only the visible lines.
   // TODO: a tree of several million lines is taller than a browser allows an element to be.
   const main = document.createElement('div')

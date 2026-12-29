@@ -70,23 +70,25 @@ function makie(el: HTMLElement, view: View): HTMLElement {
 
 // The button with the name of the file of a GraficoView, which opens the code of the file beside
 // the window. A view gets its file at the first edit in the plot editor.
-function grafico(el: HTMLElement, view: View): HTMLElement {
+function grafico(el: HTMLElement, rt: Runtime, view: View): HTMLElement {
   const code = document.createElement('button')
   code.title = 'Show the code of the plot'
-  view.follow(['file'], () => {
-    const file: string = view.state.file ?? ''
+  const address = `views/${view.id}/code`
+  rt.subscribe(address, async () => {
+    const reply = await rt.read(address, { columns: ['file'] })
+    const file = String((reply.kind === 'table' && reply.table.get(0)?.file) || '')
     code.textContent = file.split('/').at(-1)!
     code.hidden = !file
   })
   code.onclick = event => {
     event.stopPropagation()
-    el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', inputs: { code: `views/${view.id}/code` } } }))
+    el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', inputs: { code: address } } }))
   }
   return code
 }
 
-renderer('makie', (el, rt, view) => draw(el, rt, view, makie(el, view)))
-renderer('grafico', (el, rt, view) => draw(el, rt, view, grafico(el, view), true))
+renderer('makie', (el, view, rt) => draw(el, rt, view, makie(el, view)))
+renderer('grafico', (el, view, rt) => draw(el, rt, view, grafico(el, rt, view), true))
 
 // Draw the figure of the view in `el`, below `button` and the status, with a spinner until it shows. If the
 // view is `editable`, the button Edit is there too.

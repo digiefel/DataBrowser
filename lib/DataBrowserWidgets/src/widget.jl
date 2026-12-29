@@ -79,8 +79,8 @@ struct ChoiceView <: AbstractView
     list::String
 end
 DataBrowserCore.as_code(view::ChoiceView) = view.text
-DataBrowserAPI.output(_, view::ChoiceView) = listed(Symbol(view.list))
-DataBrowserAPI.selection(_, view::ChoiceView) = Symbol(chopprefix(view.text, ":"))
+DataBrowserAPI.output(view::ChoiceView) = listed(Symbol(view.list))
+DataBrowserAPI.selection(view::ChoiceView) = Symbol(chopprefix(view.text, ":"))
 listed(list::Symbol) = [(; text=repr(symbol), sample) for (symbol, sample) in choices(Val(list))]
 
 """
@@ -112,4 +112,4 @@ click(::AbstractView) = nothing
 struct FailedView <: AbstractView
     message::String
 end
-DataBrowserAPI.output(_, view::FailedView) = error(view.message)
+DataBrowserAPI.output(view::FailedView) = error(view.message)

@@ -24,7 +24,7 @@ struct PulseView <: AbstractView
 end
 DataBrowserWidgets.widget(::Type{Pulse}, width::Real, height::Real) = PulseView(width, height)
 DataBrowserCore.as_code(view::PulseView) = :(Pulse(\$(view.width), \$(view.height)))
-DataBrowserAPI.output(_, view::PulseView) = Pulse(view.width, view.height)
+DataBrowserAPI.output(view::PulseView) = Pulse(view.width, view.height)
 ```
 """
 module DataBrowserWidgets

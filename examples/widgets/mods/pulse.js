@@ -1,7 +1,7 @@
 // Draws a `PulseView`, the view that opens below `Pulse(2, 0.8)` in the code: the pulse, whose corner sets the width and the height.
 export default {
   view: 'PulseView',
-  render(el, rt, view) {
+  render(el, view) {
     // The drawing shows 8 ms and 1.5 V, as the plot does.
     const [size, tall] = [240, 90]
     el.innerHTML = `<svg width="${size}" height="${tall}" style="touch-action: none; margin: 8px; border: 1px solid var(--line); border-radius: 4px">

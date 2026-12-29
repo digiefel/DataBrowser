@@ -4,7 +4,7 @@ const WIDTH = 400, HEIGHT = 300
 
 export default {
   view: 'FieldView',
-  render(el, rt, view) {
+  render(el, view, rt) {
     const canvas = document.createElement('canvas')
     canvas.style.cssText = 'width: 100%; height: 100%; display: block'
     el.replaceChildren(canvas)
