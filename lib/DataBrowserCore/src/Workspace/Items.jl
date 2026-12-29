@@ -227,7 +227,7 @@ that come from the browser, such as the items selected in it or a view that it s
 items that the workspace does not have yet, or no longer has. `workspace[ids]` throws a `KeyError`
 for such an id, so check these ids with `haskey` first.
 """
-Base.haskey(workspace::Workspace, x::AbstractString)::Bool = !isnone(idkey(published(workspace), x)) || view_selection(workspace, x) !== nothing
+Base.haskey(workspace::Workspace, x::AbstractString)::Bool = !isnone(idkey(published(workspace), x)) || selection(workspace, x) !== nothing
 
 # TODO(query model): the browser reads the groups that hold an item with the internal `groups`,
 # until it finds them with `query` on the table `members`.

@@ -56,7 +56,7 @@ workspace[members(selected)]    # the selected items, or the selected parts of t
 """
 Base.getindex(workspace::Workspace, x::AbstractString)::AbstractDataItem = only(workspace[[x]])
 function Base.getindex(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Vector
-    found = Union{Nothing,AbstractDataItem}[view_selection(workspace, x) for x in ids]
+    found = Union{Nothing,AbstractDataItem}[found === nothing ? nothing : copy(found) for found in (selection(workspace, x) for x in ids)]
     others = findall(isnothing, found)
     found[others] = materialize_items(workspace, ids[others])
     ## Narrow the element type, so that methods can dispatch on the type of the items.
