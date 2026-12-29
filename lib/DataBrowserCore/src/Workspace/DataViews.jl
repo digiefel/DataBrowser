@@ -110,9 +110,18 @@ struct ValueShown
     view::AbstractView
 end
 
+# The entry `id` of the output of a data view for `value`, which the code of this view made.
+struct ValueMade
+    id::String
+    label::String
+    value::Any
+    view::AbstractView
+end
+
 # What a read of the whole output gives for an entry: its id and its label.
 brief(x::ItemShown) = (; x.id, x.label)
 brief(x::ValueShown) = (; x.id, label="")
+brief(x::ValueMade) = (; x.id, x.label)
 
 """
     ShownItems(total, items)
@@ -151,6 +160,7 @@ function reached(walk::Walk, x::ValueShown)
     value = value_or_failure(walk.workspace, x.address)
     return Some(shown(value, Base.invokelatest(routed, x.view, value), x.view))
 end
+reached(::Walk, x::ValueMade) = Some(shown(x.value, Base.invokelatest(routed, x.view, x.value), x.view))
 
 # The value at `address`, or the error of its computation.
 value_or_failure(workspace::Workspace, address::AbstractString) = try
@@ -371,12 +381,18 @@ shows_values(V::Type{<:AbstractView})::Bool = (found = view_methods(output, V); 
 
 # The output of a `ValueView` is the list of the items in its range, each of which a
 # read reaches as `reached` gives it. An input that follows a value that names no items, such as the
-# output of another view, gives one entry, `value`, for that value.
+# output of another view, gives one entry, `value`, for that value. So does a value that the code of the view makes, such as one table of all the items.
 function shown_output(workspace::Workspace, x::PlacedView{<:ValueView})
     given = input(x, :items)
+    isempty(own_code(x)) || return shown_items(workspace, x, after_code(workspace, x, given_value(AbstractVector, workspace, given)))
     address = followed_value(workspace, given)
     address === nothing || return ShownItems(1, Any[ValueShown("value", address, x.view)])
-    ids = items(workspace, given)
-    return ShownItems(length(ids), Any[ItemShown(id, label(workspace, id), x.view, nothing) for id in ids[within(x.range, length(ids))]])
+    return shown_ids(workspace, x, items(workspace, given))
 end
+shown_ids(workspace::Workspace, x::PlacedView, ids) =
+    ShownItems(length(ids), Any[ItemShown(id, label(workspace, id), x.view, nothing) for id in ids[within(x.range, length(ids))]])
+shown_items(::Workspace, x::PlacedView, value) = ShownItems(1, Any[ValueMade("value", "", value, x.view)])
+shown_items(workspace::Workspace, x::PlacedView, given::GivenItems) = shown_ids(workspace, x, given.ids)
+shown_items(::Workspace, x::PlacedView, made::AbstractVector{<:AbstractDataItem}) =
+    ShownItems(length(made), Any[ValueMade(id(item), DataBrowserAPI.label(item), data(item), x.view) for item in made[within(x.range, length(made))]])
 

@@ -130,7 +130,8 @@ A value that is another one when `output` can give something else for `view`, al
 the view, with all that they call, and the files that [`DataBrowserAPI.code`](@ref) gives. A view type whose output runs other code, such as a plot of the project, has a method of its own.
 """
 function made_from(workspace::Workspace, view::AbstractView, placed)
-    (; hash, objects) = code_revision(code_roots(workspace.project, Tuple{typeof(view_output),OutputOf{typeof(placed)}}, view_output))
+    roots = code_roots(workspace.project, Tuple{typeof(view_output),OutputOf{typeof(placed)}}, view_output)
+    (; hash, objects) = code_revision([roots; code_functions(workspace, placed)])
     return hash, objects, file_versions(workspace, placed)
 end
 # A code view follows the code that it shows as its input.

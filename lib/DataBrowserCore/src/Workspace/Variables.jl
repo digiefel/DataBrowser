@@ -387,7 +387,7 @@ with_first(::Workspace, found) = found
 function with_first(workspace::Workspace, found::ShownItems)::ShownItems
     RECORDING[] === nothing && return found
     for entry in found.items
-        entry isa ValueShown && (reached(Walk(workspace), entry); break)
+        entry isa Union{ValueShown,ValueMade} && (reached(Walk(workspace), entry); break)
         processed(workspace, [entry.id]) || break
         readiness(workspace, entry.id) == FAILED && continue
         item = workspace.items[entry.id]

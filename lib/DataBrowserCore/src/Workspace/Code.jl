@@ -6,6 +6,7 @@
 #
 # ```text
 #     view                            code(workspace, view)               a piece
+#     a view with code of its own     that code, before the lines below  a function in its file, a whole file, or a text
 #     a view of the project           its method of `output`              the method, in its file
 #     a view of a mod without Julia   the file of the mod                 the whole file
 #     a MakieView                     the functions that draw its plot    the call of `register_plot!`
@@ -155,8 +156,9 @@ function code_colors(file::AbstractString, text::AbstractString)
     return colors
 end
 
-# What `DataBrowserAPI.code` gives for `x`. The views that come with DataBrowserCore show no code of the project.
-code_of(workspace::Workspace, x::PlacedView) = Base.invokelatest(DataBrowserAPI.code, arguments(DataBrowserAPI.code, workspace, x)..., x.view)
+# The code of `x` alone, and what `DataBrowserAPI.code` gives for its type. The views that come with DataBrowserCore show no code of the project.
+code_of(workspace::Workspace, x::PlacedView) = [reduce(vcat, map(places_of, own_code(x)); init=[]);
+    Base.invokelatest(DataBrowserAPI.code, given_arguments(DataBrowserAPI.code, workspace, x)..., x.view)]
 DataBrowserAPI.code(::Union{TreeView,MetadataTable,CodeView,ValueView}) = Method[]
 # A view with no Julia code, such as that of a mod, has the file that its client gave.
 DataBrowserAPI.code(view::ClientView) = isempty(view.file) ? Method[] : [(; view.file)]

@@ -637,6 +637,29 @@ workspace["views/<id of the second view>/input/items"] = "views/<id of the first
 When the selection changes, the workspace computes the value again, and the second view shows the new one. A view cannot
 follow its own output, directly or through other views.
 
+### Give a view code of its own
+
+The method of `output` belongs to a view type, so all views of the type share it. To merge, filter or sort the data in one view alone, give this view code of its own. It is a function or a list of
+functions, which the workspace calls in order. The method of `output` then gets the result in place of the items:
+
+```text
+items ──▶ merge ──▶ sort ──▶ output(<one table>, view) ──▶ the window shows one table
+          code of this view  the method for all views of the type
+```
+
+```julia
+workspace["views/<view id>/code"] = items -> reduce(vcat, data.(items))                  # one table of all the items
+workspace["views/<view id>/code"] = ["items -> reduce(vcat, data.(items))", "table -> sort(table, :<column>)"]
+workspace["views/<view id>/code"] = Address("files/<path>")                             # a file whose last value is a function
+workspace["views/<view id>/code"] = Address("views/<id of another view>/code")          # share the code of another view
+workspace["views/<view id>/code"] = nothing                                             # the items as they are
+```
+
+The output follows this code too, so when you save the file, the view shows the new result. A code view of the view shows its own code first, and then the methods of its type. The workspace saves the
+text, the address, or the name of a function. It can't save a function without a name, such as `items -> …` outside quotes, so assign it again after the workspace opens.
+
+This works for every view that gets data, such as a table or a view type of your own. A `GraficoView` has its plot as its code. A tree, a metadata table and a `MakieView` have no such code.
+
 ### Share a state between views
 
 A state can follow an address too, written as `Address("<address>")`, since a state can also be a plain text. Two views with the same address as a state share this state:

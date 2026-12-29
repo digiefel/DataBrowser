@@ -214,6 +214,63 @@ end
     end
 end
 
+@testitem "a view has code of its own, which adds to the output of its type" setup=[ViewPartsTests] begin
+    using DataBrowserCore: Address, TableView, TextView
+    Base.@kwdef struct Letters <: API.AbstractView
+        separator::String = "+"
+    end
+    API.output(items, view::Letters) = join(API.id.(items), view.separator)
+    folder = mktempdir()
+    sorted(items) = sort(items; by=API.id, rev=true)
+    in_workspace(folder) do workspace
+        for view in ("changed", "plain")
+            workspace.views[view] = Letters()
+            workspace["views/$view/input/items"] = ["items/a", "items/b", "items/c"]
+        end
+        shown(view) = workspace["views/$view/output"]
+        @test shown("changed") == "a+b+c"
+        workspace["views/changed/code"] = sorted
+        workspace["views/changed/state/separator"] = "-"
+        @test shown("changed") == "c-b-a" && shown("plain") == "a+b+c"
+        ## The functions run in order, whether they are given as functions, as text or as files.
+        workspace.files["keep.jl"] = "items -> filter(item -> item.name != \"b\", items)"
+        workspace["views/changed/code"] = [Address("files/keep.jl"), "items -> reverse(items)"]
+        @test shown("changed") == "c-a"
+        workspace.files["keep.jl"] = "items -> filter(item -> item.name != \"c\", items)"
+        @test becomes(() -> shown("changed"), "b-a")
+        ## A code view shows this code and the method of the type.
+        texts = [piece.text for piece in workspace["views/changed/code"]]
+        @test texts[1] == workspace.files["keep.jl"] && texts[2] == "items -> reverse(items)" && any(contains("join(API.id"), texts[3:end])
+        ## Two views can share their code.
+        workspace["views/plain/code"] = Address("views/changed/code")
+        @test shown("plain") == "b+a"
+        workspace["views/changed/code"] = "items -> items[1:1]"
+        @test shown("plain") == shown("changed") == "a"
+        workspace.views["tree"] = DBCore.TreeView()
+        @test_throws Exception workspace["views/tree/code"] = sorted
+    end
+    in_workspace(folder) do workspace
+        @test workspace["views/changed/output"] == workspace["views/plain/output"] == "a"
+        workspace["views/changed/code"] = nothing
+        @test workspace["views/changed/output"] == "a-b-c"
+    end
+end
+
+@testitem "a table shows what its code makes of the items" setup=[ViewPartsTests] begin
+    using DataBrowserCore: TableView
+    in_workspace() do workspace
+        workspace.views["table"] = TableView()
+        workspace["views/table/input/items"] = ["items/a", "items/b"]
+        ids() = [entry.id for entry in read(workspace, "views/table/output").output.items]
+        @test becomes(ids, ["a", "b"])
+        workspace["views/table/code"] = items -> reverse(items)
+        @test becomes(ids, ["b", "a"])
+        workspace["views/table/code"] = items -> (; id=API.id.(items))
+        @test becomes(ids, ["value"])
+        @test workspace["views/table/output/value"].id == ["a", "b"]
+    end
+end
+
 @testitem "a view shows each item on its own, or all items together" setup=[ViewPartsTests] begin
     Base.@kwdef struct Squares <: API.AbstractView
         together::Bool = false

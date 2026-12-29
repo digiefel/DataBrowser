@@ -52,7 +52,7 @@ function with_input(views::Views, at::ViewAddress, value)::AbstractView
     given = value === nothing ? unset(Dict(view_inputs(typeof(view.view)))[at.name]) : taken_input(value)
     return with_inputs(view, [name => name === at.name ? given : before for (name, before) in view.inputs])
 end
-with_inputs(view::PlacedView, inputs) = PlacedView(view.view, Pair{Symbol,Union{Nothing,ViewInput}}[inputs...], view.selection, view.range, view.drawing)
+with_inputs(view::PlacedView, inputs) = PlacedView(view; inputs=Pair{Symbol,Union{Nothing,ViewInput}}[inputs...])
 # The input that a client or a script gives as `value`.
 taken_input(value::ViewInput)::ViewInput = value
 taken_input(value::Address)::ViewInput = ViewInput(value)
@@ -118,7 +118,7 @@ end
 linked(::Workspace, view::PlacedView, ::Nothing) = view
 function linked(workspace::Workspace, view::PlacedView, x::AbstractString)
     lists_items(view) || return with_inputs(view, [name => ViewInput(x) for (name, _) in view.inputs])
-    return holds_parts(selection(workspace, x)) ? view : PlacedView(view.view, view.inputs, String(x), view.range, view.drawing)
+    return holds_parts(selection(workspace, x)) ? view : PlacedView(view; selection=String(x))
 end
 
 # The ids of the selections that the views use, as their own or a shared one, or as an input.
@@ -319,7 +319,7 @@ function pick!(workspace::Workspace, x::String, value::Address)::Nothing
         view = views.views[x]
         delete!(views.follows, "views/$x/state/selection")
         shares = found !== nothing && value.text != "views/$x/state/selection" && found != own
-        place_view!(workspace, x, PlacedView(view.view, view.inputs, shares ? found : "", view.range, view.drawing))
+        place_view!(workspace, x, PlacedView(view; selection=shares ? found : ""))
         foreach(address -> raise!(views, address), (own, "views/$x/state/selection"))
         shares
     end

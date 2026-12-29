@@ -142,7 +142,8 @@ functions that the user chooses, such as the plots of a project, defines a metho
 DataBrowserAPI.code(view::<type of the view>) = collect(methods(view.<field with a function>))
 ```
 
-If the user can choose the whole code of a view, its type has a field `code`, which holds an [`Address`](@ref) or the code itself. An assignment to `views/<view id>/code` then sets it.
+The user can also give one view code of its own, by an assignment to `views/<view id>/code`. It changes the input before the view gets it, for example with a merge or a filter, and `code` does not have to give it.
+If the code of a view is another kind of value, as the plot of a `GraficoView`, its type has a field `code`, which holds that value or an [`Address`](@ref). The assignment then sets this field.
 """
 code(view::AbstractView) = sort(view_methods(output, typeof(view)); by=method -> (string(method.file), method.line))
 

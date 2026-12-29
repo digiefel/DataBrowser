@@ -22,7 +22,7 @@
 # | `views/<view id>/state/selection` | what the user picked | ids of items, parts that `view(item, indices...)` gives, what [`selected`](@ref DataBrowserAPI.selected) takes for the view, or the `Address` of the selection of another view |
 # | `views/<view id>/output` | what the view shows, as [`output`](@ref) computes it | |
 # | `views/<view id>/output/selection` | what belongs to the pick of the user, a [`Selection`](@ref) | |
-# | `views/<view id>/code` | the code of the project that makes the output | for a view whose code can be set, the `Address` of a file, or the code itself |
+# | `views/<view id>/code` | the code that makes the output | the code of this view alone: a function, its text, the `Address` of a file, or a list of these; for a type with a field `code`, such as a `GraficoView`, a value of that field |
 # | `items/<item id>` | the item | `view(item, indices...)` |
 # | `items/<item id>/data` | its data | |
 # | `items/<item id>/metadata`, `…/label`, `…/type`, `…/source`, `…/groups`, `…/readiness`, `…/failure`, `…/subitems` | what the workspace knows about it, without its data | |
