@@ -2344,8 +2344,8 @@ function select!(view::ViewHandle, parts::AbstractVector{<:SubItem})::Nothing
     return nothing
 end
 function select!(view::ViewHandle, items::AbstractVector{<:AbstractDataItem})::Nothing
-    (; workspace), found = view, selection_of(view)
-    found.type === SubItem || error("The view '$(view.id)' selects items: give their ids")
+    (; workspace), found = view, selection(view)
+    found isa Selection{SubItem} || error("The view '$(view.id)' selects items: give their ids")
     allunique(id.(items)) || error("Two of the items have the same id")
     made = Dict{String,Computation}()
     for item in items
