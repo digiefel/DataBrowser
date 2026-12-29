@@ -309,7 +309,7 @@ Grafico.@plot
 Grafico.@invisible
 DataBrowserPlots.ItemPlot
 DataBrowserPlots.item_plots
-DataBrowserPlots.Makie.Figure(::DataBrowserPlots.ItemPlot, ::DataBrowserCore.Workspace, ::AbstractVector{<:AbstractString})
+DataBrowserPlots.Makie.Figure(::DataBrowserPlots.ItemPlot, ::AbstractVector)
 DataBrowserPlots.AbstractPlotView
 DataBrowserPlots.MakieView
 DataBrowserPlots.GraficoView
