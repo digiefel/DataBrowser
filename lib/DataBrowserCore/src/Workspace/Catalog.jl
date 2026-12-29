@@ -769,7 +769,7 @@ function take_batch!(workspace::Workspace, catalog_file::CatalogFile)::Batch
         shown && push!(batch.shown, n)
         return !shown
     end
-    union!(catalog_file.changed, workspace.changed)
+    union!(catalog_file.changed, workspace.changed, workspace.selected_parts)
     if !isempty(catalog_file.changed)
         ## The next publish gives `catalog.duckdb` the items that changed since the last one.
         generation = items.base + (@atomic items.version).generation + !isempty(workspace.changed)

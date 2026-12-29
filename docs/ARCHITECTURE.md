@@ -963,8 +963,8 @@ sequenceDiagram
   database, which a rebuild and a new catalog version keep, and `restore_selections!` assigns them
   again when the workspace opens. A view or a script that assigns a `SubItem` requests it at
   `INTERACTIVE`; the worker that makes it describes its `parent` and `parentindices`, which
-  `set_parent!` keeps in the `subitems` of the parent, and the parent goes to `workspace.changed`,
-  so the inputs that hold it get a new revision. A read of `[id, "subitems"]` gives them to a
+  `set_parent!` keeps in the `subitems` of the parent, and the address of the parent gets a new revision,
+  while the views that show the parent keep their output, since its data is the same. A read of `[id, "subitems"]` gives them to a
   client, and requests the subitems that are stale.
 - **Waiting for idle (`wait_workspace_idle!`).** Blocks until a bookkeeper pass completes with zero
   running jobs, zero queued computations, zero pending or active `delete_from_stores!` tasks,
@@ -1048,7 +1048,7 @@ each *renderer* draws one view kind (such as `:tree`, `:makie` or `:table`), or 
 the client runs itself. The Julia host also gives this web client over HTTP, so a browser shows a workspace
 without the desktop app, and through a private network a phone does too, once the user or an agent pairs it. On a phone, the same windows lie
 on screens that the user swipes through, in a layout of the phone's own. While a window shows a view, the host part of the view, in Julia, and the renderer send each other messages: what the user does goes
-to Julia, and what changed comes back, all of it in order. The output of a plot is a figure, which all windows of the view show together, at the size of the window that the user works in. WgpuMakie turns the figure into such messages for each window. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
+to Julia, and what changed comes back, all of it in order. The output of a plot is a figure, which all windows of the view show together, at the size of the window that the user works in. A rectangle that the user draws in it selects the data inside, for other views to show. WgpuMakie turns the figure into such messages for each window. The plot renderer draws them with the viewer of WgpuMakie, compiled to WebAssembly. The plot
 editor of Grafico is a figure too, so the client draws it in the same way, beside the plot of a `GraficoView`.
 
 ## Subpackages

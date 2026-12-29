@@ -42,7 +42,7 @@ function publish!(workspace::Workspace)::Nothing
     hand_rows!(workspace)
     working = workspace.running > 0 || !isempty(catalog.queue) || !sources_listed(workspace) || !(@atomic items.checked)
     ## The status of the workspace follows the start and the end of the work.
-    changed = !isempty(workspace.changed) || !isempty(catalog.linked) || catalog.errors !== (@atomic items.version).errors || working != items.working
+    changed = !isempty(workspace.changed) || !isempty(workspace.selected_parts) || !isempty(catalog.linked) || catalog.errors !== (@atomic items.version).errors || working != items.working
     (changed && (!(working && items.working) || time() - items.published_at >= PUBLISH_INTERVAL)) || return nothing
     ## The time since the last publish, while work remained, for the timeline.
     items.working && @atomic :monotonic workspace.timeline.counters.gap max round(UInt64, (time() - items.published_at) * 1e9)
@@ -56,6 +56,7 @@ function publish!(workspace::Workspace)::Nothing
     @lock items.lock begin
         @atomic items.version = Version(catalog, catalog.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1, types)
         union!(items.untold, workspace.changed)
+        union!(items.untold_parts, workspace.selected_parts)
         union!(items.unwritten, workspace.changed)
         union!(items.unwritten, catalog.linked)
         union!(items.linked, catalog.linked)
@@ -63,8 +64,9 @@ function publish!(workspace::Workspace)::Nothing
         items.published_at, items.working = time(), working
         notify(items.published)
     end
-    workspace.catalog_file === nothing || union!(workspace.catalog_file.changed, workspace.changed)
+    workspace.catalog_file === nothing || union!(workspace.catalog_file.changed, workspace.changed, workspace.selected_parts)
     empty!(workspace.changed)
+    empty!(workspace.selected_parts)
     empty!(catalog.linked)
     ## While the rows that wait for the writer of `catalog.duckdb` hold as much memory as the stores
     ## let the values that wait for their files hold, the writer writes at once, and the bookkeeper

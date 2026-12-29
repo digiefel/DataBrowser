@@ -338,6 +338,8 @@ mutable struct Items
     const published::Threads.Condition
     ## Under `lock`: the items that changed in the versions that `tell!` has not told the views of.
     untold::Set{IdKey}
+    ## Under `lock`: the items whose subitems changed in these versions.
+    untold_parts::Set{IdKey}
     ## The number of passes that the bookkeeper started, which only the bookkeeper changes, and under
     ## `lock`, the number of the last pass that found no work; see `wait_workspace_idle!`.
     @atomic passes::Int
@@ -378,7 +380,7 @@ mutable struct Items
     @atomic checked::Bool
 end
 Items(catalog::Catalog, table::Task, base::Int, saved::Int, row_byte_limit::Int) = (lock = ReentrantLock(); Items(Version(catalog, catalog.errors, WorkspaceCounts(), 0), lock, Threads.Condition(lock),
-    Set{IdKey}(), 0, 0, false, 0.0, false,
+    Set{IdKey}(), Set{IdKey}(), 0, 0, false, 0.0, false,
     table, Set{IdKey}(), Set{IdKey}(), -1, 0, Dict{IdKey,Pair{ItemKey,SavedRow}}(), Dict{IdKey,Pair{ItemKey,SavedRow}}(),
     0, row_byte_limit, false, base, saved, false))
 
@@ -762,6 +764,8 @@ Base.@kwdef mutable struct EngineState
     const remaking::Dict{Tuple{ComputationKey,UInt64},Remake} = Dict{Tuple{ComputationKey,UInt64},Remake}()
     ## The id keys of the items whose cells changed since the last publish.
     changed::Vector{IdKey} = IdKey[]
+    ## The id keys of the items whose subitems changed since the last publish.
+    selected_parts::Vector{IdKey} = IdKey[]
     ## Jobs that run now, and jobs that ended since the workspace opened; and as `work_counts` gives
     ## them, written by the bookkeeper.
     running::Int = 0

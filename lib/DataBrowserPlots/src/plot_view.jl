@@ -1,4 +1,4 @@
-using DataBrowserAPI: AbstractGroup, AbstractView, Run, Start, Stop, ViewInput, label
+using DataBrowserAPI: AbstractGroup, AbstractView, Run, Selection, Start, Stop, ViewInput, label
 using DataBrowserCore: start_run!, stop_run!, write_mode!
 
 """
@@ -33,10 +33,17 @@ figure from a plot made by `@plot` and shows it the same way.
 - The state `size` holds the width and the height of the figure, in logical pixels. All windows of the view
   show one figure, for example on a phone and on a computer, and the window that the user works in
   writes its size here. While it is empty, the figure has the size that its code gives it.
+- The state `rectangle` holds the rectangle that the user drew to select data, as the limits of the axis that has it, in the form of the state `limits`. It is empty
+  while there is none.
+- The output `selection` holds the data in the rectangle: a part `view(item, indices...)` of each item that the figure draws there, such as rows of a table. A figure can
+  also draw numbers that are in no item, such as an average that its code computes. If the axis draws nothing else, the selection holds a table of the points, a [`PlottedPoints`](@ref).
+  When the items change, the view selects again what is in the rectangle.
 
 ```julia
 visualize!(workspace, MakieView(; items="view/<id of the view to follow>/output/selection"); id="<view id>")    # draws what is selected in another view
 write!(workspace, "view/<view id>/state/plot", "<label of a plot>")
+write!(workspace, "view/<view id>/state/rectangle", Dict("1,1" => [0.1, 0.0, 0.3, 5.0]))    # select x from 0.1 to 0.3 and y from 0 to 5
+visualize!(workspace, SmartView(); items="view/<view id>/output/selection", id="<id of another view>")    # shows the selected data
 ```
 """
 struct MakieView <: AbstractPlotView
@@ -45,11 +52,13 @@ struct MakieView <: AbstractPlotView
     plots::Vector{String}
     limits::Dict{String,Vector{Float64}}
     size::Vector{Int}
+    rectangle::Dict{String,Vector{Float64}}
+    selection::Selection{SubItem}
 end
-MakieView(; items=String[], plot::AbstractString="", limits=Dict{String,Vector{Float64}}(), size=Int[]) =
-    MakieView(items, plot, String[], limits, size)
+MakieView(; items=String[], plot::AbstractString="", limits=Dict{String,Vector{Float64}}(), size=Int[],
+    rectangle=Dict{String,Vector{Float64}}(), selection=Selection{SubItem}()) = MakieView(items, plot, String[], limits, size, rectangle, selection)
 DataBrowserAPI.kind(::Type{MakieView}) = :makie
-DataBrowserAPI.client_states(::MakieView) = (:plots, :limits, :size)
+DataBrowserAPI.client_states(::MakieView) = (:plots, :limits, :size, :rectangle)
 # The label of the plot that the view draws.
 DataBrowserAPI.label(view::MakieView)::String =
     !isempty(view.plot) ? view.plot : !isempty(view.plots) ? first(view.plots) : "Plot"
@@ -70,7 +79,7 @@ A view of kind `:grafico`: a plot made by `@plot` of Grafico, drawn with the ite
   the workspace saves no such plot in `databrowser.toml`, since it can hold functions and data, so a script that adds
   the view adds it again at each start. A view with neither a file nor a plot draws an empty plot,
   for the user to build in the plot editor.
-- The states `limits` and `size` hold the limits of each axis and the size of the figure, as those of a `MakieView` do.
+- The states `limits`, `size` and `rectangle` and the output `selection` hold the limits of each axis, the size of the figure and what the user selected, as those of a `MakieView` do.
 
 The plot below shows two columns of the data of each item, with a color
 for each value of a metadata key. A plot with data of its own, such as `data(table)`, draws
@@ -89,12 +98,14 @@ struct GraficoView <: AbstractPlotView
     file::String
     limits::Dict{String,Vector{Float64}}
     size::Vector{Int}
+    rectangle::Dict{String,Vector{Float64}}
+    selection::Selection{SubItem}
 end
-GraficoView(; items=String[], plot::Union{Nothing,Graphic}=nothing, file::AbstractString="", limits=Dict{String,Vector{Float64}}(), size=Int[]) =
-    GraficoView(items, plot, file, limits, size)
+GraficoView(; items=String[], plot::Union{Nothing,Graphic}=nothing, file::AbstractString="", limits=Dict{String,Vector{Float64}}(), size=Int[],
+    rectangle=Dict{String,Vector{Float64}}(), selection=Selection{SubItem}()) = GraficoView(items, plot, file, limits, size, rectangle, selection)
 GraficoView(plot::Graphic; items=String[]) = GraficoView(; items, plot)
 DataBrowserAPI.kind(::Type{GraficoView}) = :grafico
-DataBrowserAPI.client_states(::GraficoView) = (:limits, :size)
+DataBrowserAPI.client_states(::GraficoView) = (:limits, :size, :rectangle)
 # TODO: the title of the figure.
 DataBrowserAPI.label(::GraficoView)::String = "Plot"
 

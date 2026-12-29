@@ -237,8 +237,8 @@ highlights. The reply has the kind `subitems`, and holds `subitems`, one entry f
 a list of ranges `[first, last, step]` that are sorted and do not overlap. A subitem is made by the
 output of a view when a user selects a part of the data (see [Writing](#Writing)), or by a script,
 as `workspace["peak"] = view(item, 3:5, :)` in Julia. The read takes the time of the number of
-subitems and of their ranges, whatever the size of the data. A change of the subitems of an item is
-a change of the item, so a client that subscribes to `item/<id>` reads again:
+subitems and of their ranges, whatever the size of the data. A change of the subitems of an item
+gives `item/<id>` a new revision, so a client that subscribes to it reads again:
 
 ```text
     {"op":"read","id":8,"address":"item/<item id>/subitems"}   ─▶
@@ -736,7 +736,7 @@ them to its output `selection` once, at the release of the mouse: `{"<item id>":
 view without this output selects no rows, and neither does a table that is a cast of the data or a
 field of it. In each table and grid that shows the data of an item, the view also tints the cells of
 the subitems of the item: those that a view selected, in this window or another one, and those that
-a script made. It reads `item/<id>/subitems` once for each revision of the entry, and looks up the
+a script made. It reads `item/<id>/subitems` once for each revision of `item/<id>`, and looks up the
 cells on screen in the ranges of each subitem.
 
 ### Connections that close

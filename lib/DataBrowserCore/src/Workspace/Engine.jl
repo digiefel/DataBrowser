@@ -757,7 +757,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     flush!(workspace)
     relieve_memory!(workspace)
     save_changes!(workspace)
-    if busy || !isempty(workspace.changed)
+    if busy || !isempty(workspace.changed) || !isempty(workspace.selected_parts)
         @atomic workspace.work = (workspace.completed, workspace.completed + workspace.running + length(catalog.queue), workspace.running)
         publish!(workspace)
     end
