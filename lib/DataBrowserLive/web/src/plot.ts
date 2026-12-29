@@ -75,8 +75,9 @@ function grafico(el: HTMLElement, ws: Workspace, view: View): HTMLElement {
   code.title = 'Show the code of the plot'
   const address = `views/${view.id}/code`
   ws.subscribe(address, async () => {
-    const reply = await ws.read(address, { columns: ['file'] })
-    const file = String((reply.kind === 'table' && reply.table.get(0)?.file) || '')
+    const reply = await ws.read(address, { columns: ['file', 'picked'] })
+    const picked = reply.kind === 'table' ? reply.table.toArray().find(choice => choice.picked) : undefined
+    const file = String(picked?.file ?? '')
     code.textContent = file.split('/').at(-1)!
     code.hidden = !file
   })
@@ -156,8 +157,7 @@ function draw(el: HTMLElement, ws: Workspace, view: View, button: HTMLElement, e
     }
     loading.hidden = fields.state !== 'loading'
     // The message says why there is no figure. A long one is cut off, so the tooltip shows all of it.
-    status.textContent = fields.message || failure || (fields.state === 'drawn' && fields.failures ? `${fields.failures} failed` : '')
-    status.title = fields.message || failure
+    status.textContent = status.title = fields.message || failure
     edit.classList.toggle('on', (editing = fields.editing))
     editor.hidden = !editing
     if (!editing) controls.clear()

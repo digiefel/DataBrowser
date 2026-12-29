@@ -231,9 +231,13 @@ function placement(workspace::Workspace, catalog::Catalog, x::IdKey; listed::Boo
     return found, kinds === nothing ? kind : join(sort!(kinds), '\n')
 end
 
-function DataBrowserAPI.output(workspace::Workspace, tree::TreeView)
+takes_code(::Type{TreeView})::Bool = true
+DataBrowserAPI.output(workspace::Workspace, tree::TreeView) = tree_output(workspace, tree, nothing)
+# The code of the view chooses the items at the first level of the tree. A group among them shows its members as usual.
+shown_output(workspace::Workspace, x::PlacedView{TreeView}) = tree_output(workspace, x.view, has_code(x) ? coded_ids(workspace, x, keys(workspace.items)) : nothing)
+function tree_output(workspace::Workspace, tree::TreeView, given::Union{Nothing,Vector{String}})
     (; failed) = tree
-    found = page(workspace; tree.range, tree.sort, filter=search_filter(tree.filter, tree.search), tree.expanded, tree.collapsed, tree.group,
+    found = page(workspace; tree.range, tree.sort, filter=search_filter(tree.filter, tree.search), tree.expanded, tree.collapsed, tree.group, given,
         shelf=failed == "only" ? "failed" : failed == "show" ? "all" : "tree", groupby=failed == "only" ? nothing : tree.groupby)
     ## A client offers the metadata keys for the filter and the sort.
     return (; found.total, items=tree_items(workspace, found, tree.columns), metadata=read_address(workspace, Val(:metadata)).table)

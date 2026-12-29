@@ -26,7 +26,14 @@
 # | a function without a name, `x -> …` | `function` | nothing, so the choices are gone after the workspace opens again |
 #
 # If nothing set the code of a view, the method `DataBrowserAPI.code` of its type gives the choices. For a `MakieView` they are the plots that the project has for its items, and its state `plot` says
-# which one is picked. A `GraficoView` has one choice, its plot, in its field `code`. A tree and a metadata table get the workspace and no data, so they have no choices.
+# which one is picked. The code that the user gives a `MakieView` runs on the items before the plot, so the state `plot` still picks the plot. The code of a `GraficoView` is its plot, or a list of plots to
+# choose from.
+#
+# A tree and a metadata table list items of the workspace, so their code gets a list of items, and gives back those to show. The states `sort` and `filter` then apply to these items, and an empty `sort` keeps the order of the code:
+#
+# ```text
+#     all items, or those of the input ──▶ the picked code ──▶ the items at the first level of the tree, or in the table
+# ```
 
 const CodeFunction = Union{Function,String,Address}
 const OwnCode = Union{Nothing,Vector{CodeFunction}}
@@ -45,9 +52,10 @@ StructUtils.make(::ViewStyle, ::Type{OwnCode}, code) = taken_code(rebuilt(code))
 stored_code(code) = stored(code)
 stored_code(f::Function) = startswith(string(nameof(f)), '#') ? nothing : qualified(f)
 stored_code(f::ComposedFunction) = (names = stored_code.((f.outer, f.inner)); any(isnothing, names) ? nothing : join(names, " ∘ "))
-stored_code(code::Vector{CodeFunction}) = (kept = Any[stored_code(f) for f in code]; any(isnothing, kept) ? nothing : kept)
+stored_code(code::AbstractVector) = (kept = Any[stored_code(f) for f in code]; any(isnothing, kept) ? nothing : kept)
 
-# Whether a view of the type `V` can have code of its own: its first input is a value, such as a list of items.
+# Whether a view of the type `V` can have code of its own: its first input is a value, such as a list of items, or it lists items.
+takes_code(::Type{MetadataTable})::Bool = true
 takes_code(V::Type{<:AbstractView})::Bool = !hasfield(V, :code) && (given = parameters(output, V); !isempty(given) && !(last(first(given)) <: Union{Nothing,Workspace,ViewInput}))
 
 # The label of a choice in the menu.
@@ -55,12 +63,14 @@ choice_label(f::Function) = startswith(string(nameof(f)), '#') ? "function" : st
 choice_label(f::ComposedFunction) = choice_label(f.outer) * " ∘ " * choice_label(f.inner)
 choice_label(name::String) = join((last(split(part, '.')) for part in split(name, " ∘ ")), " ∘ ")
 choice_label(file::Address) = basename(file.text)
+# The labels of `choices`. Choices with the same label get a number.
+choice_labels(choices)::Vector{String} = (found = String[Base.invokelatest(choice_label, choice) for choice in choices]; String[count(==(label), found) == 1 ? label : "$label $(count(==(label), found[1:n]))" for (n, label) in enumerate(found)])
 
-# The label of the choice that is picked in `view`, or `""` for the first one.
-picked_label(x::PlacedView) = x.code === nothing ? picked_label(x.view) : x.choice
+# Of the choices that the type of `view` gives: the label of the picked one, or `""` for the first one, and the name of the state that holds it.
 picked_label(::AbstractView) = ""
-# The choice of `choices` with this label. A label that no choice has any more counts as `""` for the code that the user gave.
-picked_choice(choices, label) = (at = isempty(label) ? 1 : findfirst(==(label) ∘ choice_label, choices); at === nothing ? nothing : get(choices, at, nothing))
+picking_state(::AbstractView) = :choice
+# The choice of `choices` with this label, or the first one for `""`.
+picked_choice(choices, label) = (at = isempty(label) ? 1 : findfirst(==(label), choice_labels(choices)); at === nothing ? nothing : get(choices, at, nothing))
 
 # The functions of the picked code of `x`, in the order in which they run. It is empty for a view without code of its own.
 has_code(x::PlacedView)::Bool = x.code !== nothing && something(x.code) !== nothing
@@ -75,8 +85,10 @@ named_functions(name::String) = Any[named(part)::Function for part in reverse(sp
 # The choices of the view `x`, of which `view` has the present states: those that something gave to it, or else those of its type.
 function choices(workspace::Workspace, x::PlacedView)::Vector{Any}
     has_code(x) && return Any[choice isa String ? foldl((f, g) -> g ∘ f, named_functions(choice)) : choice for choice in something(x.code)]
-    return Base.invokelatest(DataBrowserAPI.code, given_arguments(DataBrowserAPI.code, workspace, x)..., x.view)
+    return with(() -> Base.invokelatest(DataBrowserAPI.code, x), RUN_IN => workspace)
 end
+# The view as the workspace keeps it, with its input. A view type defines its method for its own struct, and a method for `PlacedView{<view type>}` also reads the input; the workspace is `RUN_IN[]`.
+DataBrowserAPI.code(x::PlacedView) = DataBrowserAPI.code(x.view)
 
 """
     code(view::ViewHandle) -> Vector
@@ -112,3 +124,19 @@ places_of(file::Address) = [(; file=String(chopprefix(file_address(file.text), "
 places_of(f::ComposedFunction) = [places_of(f.inner); places_of(f.outer)]
 # A function of a package, such as `reverse`, shows as its name.
 places_of(f::Function) = (own = filter(method -> changeable(method.module), collect(methods(f))); isempty(own) ? [(; text=qualified(f))] : own)
+
+# The ids of the items that a tree or a metadata table shows: those that the code of `x` gives for the items `ids`. A window that scrolls asks again for the same items, so the ids stay until an item or the code changes.
+# TODO: the code gets every item again after each change of one of them, and each of them is computed for it.
+function coded_ids(workspace::Workspace, x::PlacedView, ids)::Vector{String}
+    ids = collect(String, ids)
+    key = (published(workspace), code_functions(workspace, x), Base.get_world_counter(), ids)
+    views = workspace.view_table
+    kept = @lock views.lock get(views.coded, READ_VIEW[], nothing)
+    kept !== nothing && isequal(first(kept), key) && return last(kept)
+    given = GivenItems(ids, () -> working_items(workspace, ids), Ref{Union{Nothing,Vector}}(nothing))
+    made = after_code(workspace, x, given)
+    made isa GivenItems || isempty(made) || throw(ArgumentError("The code of a $(type_name(x.view)) gave a $(typeof(made)), and no items of the workspace"))
+    found = made isa GivenItems ? made.ids : String[]
+    @lock views.lock haskey(views.views, READ_VIEW[]) && (views.coded[READ_VIEW[]] = key => found)
+    return found
+end

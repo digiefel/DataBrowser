@@ -378,7 +378,7 @@ end
 # The items or the parts that belong to `value`, which the user picked in `view`, the view `x`.
 function items_picked(workspace::Workspace, x::String, view::PlacedView, value)
     run() = Base.invokelatest(selected, arguments(selected, workspace, view)..., view.view, taken_state(pick_type(view), value))
-    return with(run, READ_VIEW => x)
+    return with(run, READ_VIEW => x, RUN_IN => workspace)
 end
 # Give the selection of the view `x` the items `value`, for what the user picked before, as the windows of a plot find them.
 select!(workspace::Workspace, x::String, value)::Nothing = onbookkeeper(workspace) do

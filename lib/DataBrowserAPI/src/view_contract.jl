@@ -64,10 +64,10 @@ DataBrowserAPI.output(view::<view type>) = <what the client draws>              
 A *data view*, such as a table, an image or a histogram, gets the items that it shows. A *workspace view*, such as a tree of all items, gets the whole workspace instead: the type of its
 argument is `Workspace`.
 
-An input that follows items, such as the selection of another view, gives the method a vector of these items, with their data. An input that follows another value,
+An input that follows items, such as the selection of another view, gives the method a vector of these items, with their data. Items that failed are left out, and `views/<view id>/output/failed` gives them with their errors. An input that follows another value,
 such as the output of another view, gives that value.
 
-The fields of `view` hold the present state. The names `selection` and `label` belong to the workspace, so no field has them. The workspace keeps the result, and computes it again when the input or any field changes.
+The fields of `view` hold the present state. The names `selection` and `label` belong to the workspace, so no field has them, and the output has no field `selection` or `failed`. The workspace keeps the result, and computes it again when the input or any field changes.
 A state that only the drawing uses, such as the width of a column, is no field: the renderer declares it, with its starting value. It is shared and saved in the same way, and a change of it
 only goes to the windows:
 
@@ -126,14 +126,14 @@ DataBrowserAPI.selected(items, view::<view type>, bar) = <the parts `view(item, 
 function selected end
 
 """
-    code(<input>..., view::AbstractView) -> Vector
+    code(view::AbstractView) -> Vector
 
 The choices for the code of `view` that its type gives, as long as nothing assigned others to `views/<view id>/code`. The window shows them in a menu. The default is an empty list, since most
-views run only their method of [`output`](@ref). The method can take the same input as `output`: a `MakieView` gives the plots that the project has for its items.
+views run only their method of [`output`](@ref). A `MakieView` gives the plots that the project has for its items, and a `GraficoView` its plot.
 
 The user can give a view code of its own, by an assignment to `views/<view id>/code`. This code changes the input before `output` gets it, for example with a merge or a filter, and a view type
-needs no method for that. If the code of a view is another kind of value, as the plot of a `GraficoView`, its type has a field `code`, which holds that value or an [`Address`](@ref). The
-assignment then sets this field.
+needs no method for that. If the code of a view is another kind of value, as the plot of a `GraficoView`, its type has a field `code`, which holds that value or an [`Address`](@ref), and a field `choice`
+with the label of the picked one. The assignment then sets the field `code`.
 """
 code(view::AbstractView) = []
 

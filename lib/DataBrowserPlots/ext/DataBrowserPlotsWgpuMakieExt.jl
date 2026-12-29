@@ -28,8 +28,8 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserAPI: Address
 using DataBrowserCore: send, subscribe
-using DataBrowserCore: RunStopped, ViewWindow, Workspace, change_shown!, current_view, label, revision, saves, select!, selection_id, shows!, start_run!, state_address
-using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, area, axis_at, faithful_code, item_error, place, selected_data, unused_plot_file
+using DataBrowserCore: RunStopped, ViewWindow, Workspace, all_failed, arguments, change_shown!, choice_labels, current_view, label, processed, revision, saves, select!, selection_id, shows!, start_run!, state_address, view_to_run
+using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, area, axis_at, drawn_items, faithful_code, files_of, picked_plot, place, selected_data, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
 
@@ -52,7 +52,7 @@ mutable struct OpenPlot
     const windows::Vector{Any}
     figure::Union{Nothing,Makie.Figure}
     # How far the figure is, as in the message `Status`.
-    status::@NamedTuple{state::String, message::String, failed::Vector{Tuple{String,String}}, failures::Int}
+    status::@NamedTuple{state::String, message::String}
     # Wakes the task of the plot, which alone makes and closes figures.
     const wake::Base.Event
 
@@ -72,7 +72,7 @@ mutable struct OpenPlot
     selected_in::Tuple{Union{Nothing,Makie.Figure},Dict{String,Vector{Float64}}}
 end
 OpenPlot(workspace::Workspace, view::String) = OpenPlot(workspace, view, ReentrantLock(), [], nothing,
-    (; state="loading", message="", failed=Tuple{String,String}[], failures=0), Base.Event(true),
+    (; state="loading", message=""), Base.Event(true),
     nothing, ReentrantLock(), nothing, Dict{String,Vector{Float64}}(), IdDict{Makie.Axis,Makie.Rect2d}(), false, String[], (nothing, Dict{String,Vector{Float64}}()))
 
 mutable struct PlotWindow
@@ -194,11 +194,9 @@ end
 
 first_line(error) = String(first(split(sprint(showerror, error), '\n')))
 
-# Give the plot a new status. `failed` holds the ids of the items that failed.
-function status!(plot::OpenPlot, state::String; message="", failed=String[])
-    explain(x) = (label(plot.workspace, x), item_error(plot.workspace, x))
-    status = (; state, message, failed=Tuple{String,String}[explain(x) for x in first(failed, 100)], failures=length(failed))
-    @lock plot.lock plot.status = status
+# Give the plot a new status.
+function status!(plot::OpenPlot, state::String; message="")
+    @lock plot.lock plot.status = (; state, message)
     foreach(tell_status!, shown_windows(plot))
 end
 function fail!(plot::OpenPlot, error)
@@ -270,12 +268,24 @@ function draw!(plot::OpenPlot)
     ## and a message about the items before goes away: it says nothing about these.
     status!(plot, "loading")
     at = revision(workspace, address)
-    found = try
+    shown, working, found = try
+        shown = something(view_to_run(workspace, view), current_view(workspace, view))
+        ## The figure needs every item computed or failed. Each one that is ready gives the output a new revision, which wakes the task again.
+        working, failed, waiting = drawn_items(workspace, shown)
+        ## The data of the items of the plot stays in the cache while a window shows them.
+        shows!(workspace, address, [working; waiting])
+        if !isempty(waiting) || isempty(working) && !isempty(failed)
+            plot.read_at = at
+            processed(workspace, waiting)
+            show_nothing!(plot)
+            return isempty(waiting) ? status!(plot, "no plot"; message=all_failed(workspace, failed)) :
+                status!(plot, "loading"; message="Waiting for $(length(waiting)) of $(length(waiting) + length(working)) items")
+        end
         ## The figure gets its zoom below, from `take_limits!`, which first needs the limits that Makie computes.
         @lock WgpuMakie.FIGURE_LOCK begin
             found, wanted = DataBrowserAPI.output(workspace.views[view]), figure_size(plot)
             found.figure === nothing || isempty(wanted) || Makie.resize!(found.figure.scene, wanted...)
-            found
+            shown, working, found
         end
     catch error
         all(isclosed, shown_windows(plot)) && return
@@ -291,13 +301,10 @@ function draw!(plot::OpenPlot)
     end
     plot.read_at = at
     all(isclosed, shown_windows(plot)) && return
-    ## The data of the items of the plot stays in the cache while a window shows them.
-    shows!(workspace, address, [found.drawn; found.waiting])
     offer!(workspace, view, current_view(workspace, view).view, found.labels)
     if found.figure === nothing
         show_nothing!(plot)
-        return status!(plot, isempty(found.waiting) ? "no plot" : "loading";
-            message=isempty(found.waiting) ? found.message : "Waiting for $(length(found.waiting)) of $(length(found.waiting) + length(found.drawn)) items", found.failed)
+        return status!(plot, "no plot"; found.message)
     end
     ## A plot without lines is there for the user to build.
     if is_empty(found.figure) && found.plot !== plot.opened_for
@@ -314,11 +321,11 @@ function draw!(plot::OpenPlot)
         take_limits!(plot, found.figure)
     end
     source = graphic(found.figure)
-    source === nothing || save_edits!(plot, found.figure, source, found.files)
+    source === nothing || save_edits!(plot, found.figure, source, files_of(picked_plot(shown.view)))
     follow_rectangle!(plot, found.figure)
-    plot.drawn = found.drawn
+    plot.drawn = working
     @lock plot.lock plot.figure = found.figure
-    status!(plot, "drawn"; found.failed)
+    status!(plot, "drawn")
     take_rectangle!(plot)
 end
 is_empty(figure::Makie.Figure)::Bool = (source = graphic(figure); source !== nothing && isempty(source[].lines))
@@ -496,7 +503,7 @@ function take_rectangle!(plot::OpenPlot)
     own = workspace["views/$(plot.view)/output/selection"].id
     any(x -> x == own || startswith(x, "$own/"), plot.drawn) && return
     select!(workspace, plot.view, axis === nothing ? String[] :
-        (items = workspace.items[plot.drawn]; @lock(WgpuMakie.FIGURE_LOCK, selected_data(axis, area(wanted[place(axis)]), items))))
+        (items = first(arguments(DataBrowserAPI.output, workspace, something(view_to_run(workspace, plot.view), current_view(workspace, plot.view)))); @lock(WgpuMakie.FIGURE_LOCK, selected_data(axis, area(wanted[place(axis)]), identity.(items)))))
     return
 end
 
@@ -519,17 +526,26 @@ function save_edits!(plot::OpenPlot, figure, source, files)
             ## A file would give another plot after a reopen, so the
             ## view keeps the plot itself as its code, in memory, as before its first edit.
             saves(workspace) && @warn "The plot of view '$view' uses values that its code cannot show, such as a table made outside `@plot`: it is kept until the workspace closes, and not saved to a file"
-            own!(() -> workspace["views/$view/code"] = edited, plot)
+            own!(() -> replace_plot!(workspace, view, edited), plot)
             files = String[]
             return
         end
         file = isempty(files) ? unused_plot_file(workspace, view) : only(files)
         own!(plot) do
             workspace["files/$file"] = code
-            isempty(files) && (workspace["views/$view/code"] = Address("files/$file"))
+            isempty(files) && replace_plot!(workspace, view, Address("files/$file"))
         end
         files = [file]
     end
+end
+# Put `plot` in the place of the picked plot in the code of the `GraficoView` with the id `view`, and keep it picked.
+function replace_plot!(workspace, view::String, plot::Union{Address,Graphic})
+    (; code, choice) = current_view(workspace, view).view
+    code isa Vector || return workspace["views/$view/code"] = plot
+    at = something(findfirst(==(choice), choice_labels(code)), 1)
+    plots = Union{Address,Graphic}[n == at ? plot : other for (n, other) in enumerate(code)]
+    workspace["views/$view/code"] = plots
+    workspace["views/$view/state/choice"] = choice_labels(plots)[at]
 end
 
 # A client offers the labels of the plots that fit the items as the values of the state `plot` of

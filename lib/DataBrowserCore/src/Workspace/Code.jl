@@ -165,10 +165,10 @@ end
 # Where the code of `x` is: that of the picked choice, and that of its type.
 function code_of(workspace::Workspace, x::PlacedView)::Vector{Any}
     ## The project may have defined a method after this task started.
-    picked = has_code(x) ? picked_code(x) : picked_choice(choices(workspace, x), Base.invokelatest(picked_label, x))
-    return [picked === nothing ? [] : Base.invokelatest(places_of, picked); Base.invokelatest(type_code, x.view)]
+    return [has_code(x) ? Base.invokelatest(places_of, picked_code(x)) : []; with(() -> Base.invokelatest(type_code, x), RUN_IN => workspace)]
 end
-# The code of the type of `view`. The views that come with DataBrowserCore show no code of the project.
+# The code of the type of `view`, or for a plot view, that of the picked plot. As for `DataBrowserAPI.code`, a method for `PlacedView{<view type>}` also reads the input. The views that come with DataBrowserCore show no code of the project.
+type_code(x::PlacedView) = type_code(x.view)
 type_code(view::AbstractView) = sort(view_methods(output, typeof(view)); by=method -> (string(method.file), method.line))
 type_code(::Union{TreeView,MetadataTable,CodeView,ValueView}) = Method[]
 # A view with no Julia code, such as that of a mod, has the file that its client gave.
@@ -200,13 +200,14 @@ function pieces_of(workspace::Workspace, places)::Vector{CodePiece}
     return pieces
 end
 
-# The choices of the view `x` for a client: the label of each, whether it is the picked one, its file, and its text.
+# The choices of the view `x` for a client: the label of each, whether it is the picked one, the state that a client writes the label to, its file, and its text.
 function choice_table(workspace::Workspace, x::AbstractString)
     view = current_view(workspace, x)
     found = choices(workspace, view)
-    picked = has_code(view) ? something(picked_choice(found, view.choice), first(found)) : picked_choice(found, Base.invokelatest(picked_label, view))
+    picked = has_code(view) ? something(picked_choice(found, view.choice), first(found)) : picked_choice(found, Base.invokelatest(picked_label, view.view))
     pieces = [pieces_of(workspace, Base.invokelatest(places_of, choice)) for choice in found]
-    return (; label=String[Base.invokelatest(choice_label, choice) for choice in found], picked=Bool[choice === picked for choice in found],
+    state = has_code(view) ? :choice : Base.invokelatest(picking_state, view.view)
+    return (; label=choice_labels(found), state=fill(String(state), length(found)), picked=Bool[choice === picked for choice in found],
         file=String[first(shown).file for shown in pieces], text=String[join((piece.text for piece in shown), "\n\n") for shown in pieces])
 end
 

@@ -696,6 +696,7 @@ continues by the id of an item into what the view shows of its data:
 | Address | The value |
 | --- | --- |
 | `views/<view id>/output` | `total`, the number of items, and `items`, the `id` and `label` of each item, with `item` false for a value that is no item, such as one that the code of the view makes, for a view with the state `range` only of those in it |
+| `views/<view id>/output/failed` | for a view that computes one output from all its items: a table with the columns `id`, `label` and `error`, one row for each item that failed, which the output leaves out |
 | `views/<view id>/output/<item id>` | the output of the data view that shows the data of the item, read in parts |
 
 A read of `views/<view id>/output/<item id>` gives, beside the part, `shown`: `view`, the name of the data
