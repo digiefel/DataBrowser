@@ -118,17 +118,17 @@ struct ValueMade
     view::AbstractView
 end
 
-# What a read of the whole output gives for an entry: its id and its label.
-brief(x::ItemShown) = (; x.id, x.label)
-brief(x::ValueShown) = (; x.id, label="")
-brief(x::ValueMade) = (; x.id, x.label)
+# What a read of the whole output gives for an entry: its id, its label, and whether it is an item of the workspace, in which the user can select parts.
+brief(x::ItemShown) = (; x.id, x.label, item=true)
+brief(x::ValueShown) = (; x.id, label="", item=false)
+brief(x::ValueMade) = (; x.id, x.label, item=false)
 
 """
     ShownItems(total, items)
 
 Internal. The output of a data view of the workspace: `total`, the number of the items of its input,
 and `items`, the entry of each item in its range, in the order of the input, with the `id` and the
-`label` of the item. A client gets `(; total, items)` with the id and the label of each item, and the
+`label` of the item. A client gets `(; total, items)` with the id and the label of each item and whether it is an item of the workspace, and the
 address of the output continues by the id of an item into what the data view shows of it.
 """
 struct ShownItems

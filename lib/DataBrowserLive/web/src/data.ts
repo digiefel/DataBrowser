@@ -176,8 +176,8 @@ export function dataView(el: HTMLElement, ws: Workspace, view: View, known?: { i
   // One section for each item: its label and the type of its data, then the data. Each section
   // follows what the view shows of its item, which changes only when the item or its data view changes.
   const list = async () => {
-    const output = known ? { total: known.length, items: known } : ((await outputOf(ws, view.output, {})) as { total: number; items: { id: string; label: string }[] } | undefined)
-    const items = output?.items ?? []
+    const output = known ? { total: known.length, items: known } : ((await outputOf(ws, view.output, {})) as { total: number; items: { id: string; label: string; item?: boolean }[] } | undefined)
+    const items: { id: string; label: string; item?: boolean }[] = output?.items ?? []
     if (sections.length && items.map(item => item.id).join('\n') === sections.map(item => item.id).join('\n')) return
     for (const item of sections) item.stop()
     el.classList.toggle('alone', items.length === 1)
@@ -190,7 +190,7 @@ export function dataView(el: HTMLElement, ws: Workspace, view: View, known?: { i
       section.append(title, body)
       const address = at(view.output, item.id)
       const redraw = async () => {
-        const drawn = await show(body, address, [item.id], item.id)
+        const drawn = await show(body, address, [item.id], item.item === false ? undefined : item.id)
         shows?.(drawn)
         const found = drawn?.failed ? undefined : drawn
         if (found) states.set(item.id, found)
@@ -200,8 +200,8 @@ export function dataView(el: HTMLElement, ws: Workspace, view: View, known?: { i
       const stops = [
         ws.subscribe(address, redraw),
         // The parts of the data that any view selects, such as a plot, come and go while the data stays the same. The values of variables that a code view
-        // gives in `known` are no items.
-        ...(known ? [] : [ws.subscribe(at('items', item.id), () => window.rows.readSubitems(item.id))]),
+        // gives in `known` are no items, and neither is a value that the code of the view makes.
+        ...(known || item.item === false ? [] : [ws.subscribe(at('items', item.id), () => window.rows.readSubitems(item.id))]),
       ]
       return { id: item.id, section, redraw, stop: () => stops.forEach(stop => stop()) }
     })
