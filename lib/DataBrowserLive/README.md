@@ -176,6 +176,16 @@ When Julia does not answer, for example because the phone changed to another net
 `No answer from Julia` and the windows fade until the web client has connected again. The title bar of a
 window shows the error when its view failed to draw. A plot shows a spinner while Julia makes its next figure.
 
+When you select another item, its plot does not appear at once: the lines and the axes of the plot before move to their new places in
+0.25 seconds. To change this time, change the setting `plot_transition_s` of the project. With 0, each plot appears at once. The workspace saves the setting in `databrowser.toml`:
+
+```julia
+workspace.config.plot_transition_s = 0
+```
+
+A plot also appears at once if it has other axes than the plot before, if you go through the items faster than the transition takes, or if
+your system is set to reduce motion.
+
 In a tree, the button Group by opens a menu with a line for each kind of the groups of the
 workspace, and a click on a line checks or unchecks it. A group of a checked kind holds its members
 under it, and the items in no such group show at the first level. A group of an unchecked kind

@@ -165,6 +165,10 @@ end
                 # A size of zero would drop every value, also the ones still needed.
                 @test_throws ArgumentError workspace.config.cache_memory_limit = "0 MB"
                 @test_throws ArgumentError workspace.config.store_write_memory_limit = "0.0001 KB"
+                # The time of an animation can be zero, which turns it off.
+                @test_throws ArgumentError workspace.config.plot_transition_s = -1
+                workspace.config.plot_transition_s = 0
+                @test workspace.config.plot_transition_s == 0
                 @test workspace.config.cache_memory_limit == "1 GB"
                 @test_throws ArgumentError workspace.config.cache_limit = "800 KB"
                 workspace.config.cache_memory_limit = "800 KB"
