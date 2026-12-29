@@ -55,18 +55,17 @@ function add_module!(name::AbstractString, mod::Module)::Nothing
     return nothing
 end
 
-"""
-    modules(workspace) -> Dict{String,Bool}
+# `workspace.modules` holds the modules that a user can switch off, each with whether it is on: those of the loaded packages by their
+# names, and each Julia file in the folder `mods` of the project by its file name, such as `"pulse.jl"`:
+#
+# ```julia
+# workspace.modules                      # "Colors" => true, "Numbers" => true, ...
+# workspace.modules["Colors"] = false    # :crimson has no color picker now
+# ```
+Base.keys(modules_of::Contents{:modules})::Vector{String} = sort!(collect(keys(modules(modules_of.workspace.folder))))
+field(modules_of::Contents{:modules}, name::AbstractString)::Bool = modules(modules_of.workspace.folder)[name]
 
-The modules that a user can switch off, each with whether it is on: those of the loaded packages by their
-names, and each Julia file in the folder `mods` of the project by its file name, such as `"pulse.jl"`.
-
-```julia
-modules(workspace)                                      # "Colors" => true, "Numbers" => true, ...
-write!(workspace, "modules", Dict("Colors" => false))   # :crimson has no color picker now
-```
-"""
-modules(workspace::Workspace)::Dict{String,Bool} = modules(workspace.folder)
+# The modules of the project in `folder`, with whether each is on.
 function modules(folder::String)::Dict{String,Bool}
     mods = joinpath(folder, "mods")
     return @lock MODULES begin
@@ -94,20 +93,17 @@ end
 # Switch the files in `mods` off when the workspace of `folder` closes. The settings stay, so they are on again in the next session.
 close_modules!(folder::String)::Nothing = foreach(name -> endswith(name, ".jl") && switch!(folder, name, false), keys(modules(folder)))
 
-# Switch modules on or off, as the user or a client asks, and keep it for the next session.
-function write_modules!(workspace::Workspace, wanted)::Nothing
-    known, views = modules(workspace), workspace.views
-    foreach(name -> haskey(known, String(name)) || error("The workspace has no module '$name'"), keys(wanted))
+# Switch a module on or off, as the user or a client asks, and keep it for the next session.
+function change!(workspace::Workspace, modules_of::Contents{:modules}, name::AbstractString, on::Bool)::Nothing
+    views = workspace.view_table
+    haskey(modules_of, name) || error("The workspace has no module '$name'")
     try
-        for (name, on) in pairs(wanted)
-            switch!(workspace.folder, String(name), on)
-            @lock views.lock begin
-                on ? delete!(views.modules_off, String(name)) : push!(views.modules_off, String(name))
-                views.unsaved = true
-            end
+        switch!(workspace.folder, String(name), on)
+        @lock views.lock begin
+            on ? delete!(views.modules_off, String(name)) : push!(views.modules_off, String(name))
+            views.unsaved = true
         end
     finally
-        ## A file that fails to load ends the loop, and the modules before it are switched already.
         modules_changed!(views)
         notify(views.changed)
     end
@@ -120,9 +116,9 @@ modules_changed!(views::Views)::Nothing = (@lock(views.lock, foreach(address -> 
 # Follow the folder `mods`, so that a new Julia file in it loads when it is saved. Until this folder exists, follow the folder of the project, where it can appear.
 function follow_modules(workspace::Workspace)::Nothing
     mods = joinpath(workspace.folder, "mods")
-    isdir(mods) || follow_file(workspace, "file/")
+    isdir(mods) || follow_file(workspace, "files/")
     isdir(mods) || return nothing
-    follow_file(workspace, "file/mods/")
+    follow_file(workspace, "files/mods/")
     ## These files can be older than the following, as when the user saves one while the workspace opens.
     track_task!(workspace, Threads.@spawn load_new_modules!(workspace))
     return nothing
@@ -130,10 +126,10 @@ end
 
 # The file or the folder at `path` changed. If it is the folder `mods` or a Julia file in it, load the files that did not load yet. Revise loads a later change of a file.
 function module_saved!(workspace::Workspace, path::String)::Nothing
-    views, mods = workspace.views, joinpath(workspace.folder, "mods")
+    views, mods = workspace.view_table, joinpath(workspace.folder, "mods")
     if path == mods && isdir(mods)
         follow_modules(workspace)
-        @lock views.lock raise!(views, "file/mods/")
+        @lock views.lock raise!(views, "files/mods/")
         notify(views.event)
     elseif dirname(path) == mods && endswith(path, ".jl")
         @lock MODULES haskey(MODULES[], path) && (MODULES[][path].failed = false)
@@ -144,7 +140,7 @@ end
 
 # Load the files in `mods` that did not load yet, except those that the user switched off and those that failed since their last save.
 function load_new_modules!(workspace::Workspace)::Nothing
-    views, folder = workspace.views, workspace.folder
+    views, folder = workspace.view_table, workspace.folder
     off = @lock views.lock copy(views.modules_off)
     is_new(name) = endswith(name, ".jl") && !(name in off) && !MODULES[][joinpath(folder, "mods", name)].failed
     new = @lock MODULES String[name for (name, on) in modules(folder) if !on && is_new(name)]
@@ -249,7 +245,7 @@ function load_module(file::String)::Module
 end
 modules_in(mod::Module) = Module[x for name in names(mod; all=true) if isdefined(mod, name) for x in (getglobal(mod, name),) if x isa Module && x !== mod && parentmodule(x) === mod]
 
-read_address(workspace::Workspace, ::Val{:modules}; columns=nothing, asked...) = part(JSON.json(modules(workspace)); asked...)
+read_address(workspace::Workspace, ::Val{:modules}; columns=nothing, asked...) = part(JSON.json(modules(workspace.folder)); asked...)
 
 # ## The JavaScript of a package
 #

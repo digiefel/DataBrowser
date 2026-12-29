@@ -6,15 +6,15 @@
 # workspace, a data view is a view as any other: it follows a selection, and its output holds one
 # value for each item, the output of the data view for the data of that item. The author of the data
 # view writes only its own state and `output`, and the workspace gives every data view the same three
-# more fields, which `visualize!` takes:
+# more fields with [`OnItems`](@ref):
 #
 # ```text
-#     visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/output/selection", id="<view id>")
+#     workspace.views["<view id>"] = OnItems(view::AbstractDataView; items="views/<id of the view to follow>/output/selection")
 #
-#     view/<view id>/output              the items: (; total=2, items=[(id, label), …])
-#     view/<view id>/output/<item id>    output(data of the item, view), read in parts
-#     view/<view id>/state/range         the positions of the items that the output holds
-#     view/<view id>/output/selection    the parts of the data that the user selected
+#     views/<view id>/output              the items: (; total=2, items=[(id, label), …])
+#     views/<view id>/output/<item id>    output(data of the item, view), read in parts
+#     views/<view id>/state/range         the positions of the items that the output holds
+#     views/<view id>/output/selection    the parts of the data that the user selected
 # ```
 #
 # The output of the view holds no data: its computation lists the items, and a read that reaches an
@@ -22,7 +22,7 @@
 # at each read of the item, since most data views give the value itself, or a cast of it:
 #
 # ```text
-#     read view/<view id>/output/<item id>; rows=1:30
+#     read views/<view id>/output/<item id>; rows=1:30
 #       └─▶ the output of the view (kept) ──▶ the item ──▶ loaded: its data
 #             └─▶ output(data, view) ──▶ the first 30 rows
 # ```
@@ -35,12 +35,18 @@
 """
     OnItems(view; items=String[], selection=Selection{SubItem}(), range=1:20)
 
-Internal. The data view `view` as the workspace keeps it: [`visualize!`](@ref) makes it from a data
-view and the three fields that every data view has in the workspace. `items` is the input whose
-items it shows, `selection` the output that holds the parts of their data that the user selected,
+The data view `view` with the items that it shows, as a view of a workspace:
+
+```julia
+workspace.views["<view id>"] = OnItems(SmartView(); items="views/<id of the view to follow>/output/selection")
+```
+
+`workspace.views["<view id>"] = view` adds `OnItems(view)`, which shows no items until its input `items` gets an address.
+
+`items` is the input whose items it shows, `selection` the output that holds the parts of their data that the user selected,
 as the [`SubItem`](@ref DataBrowserAPI.SubItem)s of a [`Selection`](@ref), and `range` the state that
 says which items the output holds: those at these positions of the input, counted from 1. The fields
-of `view` are the other states, at `view/<view id>/state/<name>`.
+of `view` are the other states, at `views/<view id>/state/<name>`.
 
 Its kind is `:data` for every data view, and its output gives `(; total, items)`: `total` is the
 number of the items of the input, and `items` the `id` and the `label` of each item in `range`. The
@@ -69,28 +75,12 @@ with_fields(x::OnItems, values) = OnItems(typeof(x.view)(values[4:end]...), valu
 # The workspace saves the data view in `databrowser.toml` with its type, its own fields and the three others.
 stored(x::OnItems) = merge(stored(x.view), Dict{String,Any}("items" => stored(x.items), "selection" => stored(x.selection), "range" => stored(x.range)))
 
-# The view that `visualize!` and a client add for a type: a data view goes into the workspace with
+# The view that a script and a client add for a type: a data view goes into the workspace with
 # the fields of `OnItems`.
 as_view(view::AbstractView) = view
 as_view(view::AbstractDataView) = OnItems(view)
 
-"""
-    visualize!(workspace, view::AbstractDataView; items, selection, range, id, label, replace=false) -> ViewHandle
-
-Add the data view `view` to `workspace`, to show the data of the items of `items`, as
-`visualize!` adds any view (see [`visualize!`](@ref visualize!(::Workspace, ::AbstractView))).
-`items`, `selection` and `range` are the fields that the workspace gives every data view (see
-`OnItems`), and the fields of `view` are its states:
-
-```julia
-# Show the data of the items that the user selects in another view.
-visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/output/selection", id="<view id>")
-# Read a part of the data of one of these items.
-read(workspace, "view/<view id>/output/<item id>"; ranges=[1:30, 1:8])
-```
-"""
-visualize!(workspace::Workspace, view::AbstractDataView; id::AbstractString, label::Union{Nothing,AbstractString}=nothing,
-    replace::Bool=false, fields...) = visualize!(workspace, OnItems(view; fields...); id, label, replace)
+change!(workspace::Workspace, views_of::Contents{:views}, id::AbstractString, view::AbstractDataView)::Nothing = change!(workspace, views_of, id, as_view(view))
 
 """
     SmartView(; views=Dict())
@@ -104,8 +94,8 @@ for one type. The data view chosen for a type keeps its own state there, such as
 a [`StructureView`](@ref).
 
 ```julia
-visualize!(workspace, SmartView(); items="view/<id of the view to follow>/output/selection", id="<view id>")
-write!(workspace, "view/data/state/views/Matrix{Float64}", ImageView())
+workspace.views["<view id>"] = OnItems(SmartView(); items="views/<id of the view to follow>/output/selection")
+workspace["views/<view id>/state/views/Matrix{Float64}"] = ImageView()
 ```
 """
 Base.@kwdef struct SmartView <: AbstractDataView
@@ -182,7 +172,7 @@ end
 
 # The data of the item of `x` as its data view shows it, or `nothing` while the data loads.
 function reached(walk::Walk, x::ItemShown)
-    found = loaded(walk.workspace, walk.base, x.id)
+    found = item_of(walk, x.id)
     found === nothing && return nothing
     (item, at) = something(found)
     value = item isa Failure ? item : Base.invokelatest(data, item)
@@ -199,7 +189,7 @@ end
 
 # The value at `address`, or the error of its computation.
 value_or_failure(workspace::Workspace, address::AbstractString) = try
-    value_at(workspace, address)
+    workspace[address]
 catch error
     Failure(sprint(showerror, error))
 end

@@ -105,7 +105,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     limit.title = message ?? 'cache_memory_limit'
   }
   limit.oninput = () => refused(undefined)
-  limit.onchange = async () => refused(await rt.write('config', { cache_memory_limit: limit.value.trim() }))
+  limit.onchange = async () => refused(await rt.write('config/cache_memory_limit', limit.value.trim()))
   limit.onkeydown = event => {
     event.stopPropagation()
     if (event.key === 'Escape') {

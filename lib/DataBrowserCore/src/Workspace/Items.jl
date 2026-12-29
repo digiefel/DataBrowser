@@ -25,7 +25,7 @@
 # state*, which holds the items selected in the browser and the tags.
 #
 # Windows and scripts *ask for* an item when they need its result: a window for the items that it
-# shows, and a script with `workspace[id]`, `workspace[ids]` or `evaluate`, which gives the value of
+# shows, and a script with `workspace.items[id]`, `workspace.items[ids]` or `evaluate`, which gives the value of
 # a `Computation`. The bookkeeper then runs it ahead of the background work.
 
 const PUBLISH_INTERVAL = 0.05
@@ -38,7 +38,7 @@ Publish a new [`Version`](@ref) of the items, with the next generation, when an 
 items that changed. The bookkeeper calls it after each pass that did something.
 """
 function publish!(workspace::Workspace)::Nothing
-    catalog, items = workspace.catalog, workspace.items
+    catalog, items = workspace.catalog, workspace.item_table
     hand_rows!(workspace)
     working = workspace.running > 0 || !isempty(catalog.queue) || !sources_listed(workspace) || !(@atomic items.checked)
     ## The status of the workspace follows the start and the end of the work.
@@ -76,7 +76,7 @@ function publish!(workspace::Workspace)::Nothing
         wait(items.published)
     end
     ## `tell!` gives a new revision to each input of a view that holds one of these items.
-    notify(workspace.views.event)
+    notify(workspace.view_table.event)
     return nothing
 end
 
@@ -89,7 +89,7 @@ last call, and the labels of the items without a value, to the writer of
 [`item_rows`](@ref)).
 """
 function hand_rows!(workspace::Workspace)::Nothing
-    catalog, items = workspace.catalog, workspace.items
+    catalog, items = workspace.catalog, workspace.item_table
     isempty(catalog.value_rows) && return nothing
     @lock items.lock for (x, entry) in catalog.value_rows
         items.rows[x] = entry
@@ -119,7 +119,7 @@ that the item has meanwhile, without metadata; else `nothing`. The rows that wai
 same saved forms, in new dictionaries that the caller may change.
 """
 function item_rows(workspace::Workspace, idkeys::AbstractVector{IdKey}, keys::AbstractVector{ItemKey})::Vector{Union{Nothing,ValueRow}}
-    items = workspace.items
+    items = workspace.item_table
     found = Vector{Union{Nothing,ValueRow}}(nothing, length(keys))
     waiting, saved = Pair{Int,SavedRow}[], Int[]
     @lock items.lock for (i, (x, v)) in enumerate(zip(idkeys, keys))
@@ -169,7 +169,7 @@ end
 
 Internal. Wake the calls that wait for the table `items`:
 
-- `query`, `workspace[ids]`, `evaluate` and `materialize_items`, which reads items from their stores, throw the error
+- `query`, `workspace.items[ids]`, `evaluate` and `materialize_items`, which reads items from their stores, throw the error
   "The workspace was closed";
 - `wait_workspace_idle!`, which waits until the workspace has no work left, returns.
 
@@ -186,7 +186,7 @@ end
 # The functions below read one item from the version of the table published last, without a lock and
 # without waiting. A change of the item shows in them once the publishing task publishes it:
 # immediately while a call waits or when no work is left, and otherwise within about
-# `PUBLISH_INTERVAL`, 0.05 s. To wait until an item is computed, read `workspace[id]` instead,
+# `PUBLISH_INTERVAL`, 0.05 s. To wait until an item is computed, read `workspace.items[id]` instead,
 # which also asks for the item.
 #
 # The key of the id `x`, the position of its row in the table, or `NO_ID` when `version` does not
@@ -206,38 +206,23 @@ end
 Base.@constprop :aggressive cell(workspace::Workspace, x::AbstractString, name::Symbol, default) =
     cell(published(workspace), x, name, default)
 
-"""
-    items(workspace) -> Vector{String}
-
-The ids of the items of the workspace, in no particular order.
-Groups are items too, such as the group of everything that a source gives. So is
-what the user selects in a view, from the first time that something is selected there: the list has its id, `"view/<view id>/output/selection"`, and
-`workspace["view/<view id>/output/selection"]` gives that [`Selection`](@ref). To
-read the labels, tags and metadata of many items, use [`query`](@ref).
-"""
-function items(workspace::Workspace)::Vector{String}
-    columns = published(workspace).columns
+# `workspace.items` holds the items by their ids. Its keys are the ids, in no particular order. Groups are items too, such as the group
+# of everything that a source gives. So is what the user selects in a view, from the first time that something is selected there: the
+# selection has the id `"views/<view id>/output/selection"`.
+function Base.keys(items_of::Contents{:items})::Vector{String}
+    columns = published(items_of.workspace).columns
     return [columns.id[x] for x in eachindex(columns.id) if columns.version[x] != NO_COMPUTATION]
 end
-
-"""
-    haskey(workspace, id) -> Bool
-
-Whether the workspace has an item with the id `id`, so that `workspace[id]` can give it. The selection of a view
-counts as an item, also when nothing was selected yet. The ids
-that come from the browser, such as the items selected in it or a view that it saved, can include
-items that the workspace does not have yet, or no longer has. `workspace[ids]` throws a `KeyError`
-for such an id, so check these ids with `haskey` first.
-"""
-Base.haskey(workspace::Workspace, x::AbstractString)::Bool = !isnone(idkey(published(workspace), x)) || selection(workspace, x) !== nothing
+Base.length(items_of::Contents{:items})::Int = length(published(items_of.workspace).catalog.versions)
+# The ids that come from the browser, such as the items selected in it or a view that it saved, can include items that the workspace does
+# not have yet, or no longer has. The selection of a view counts as an item, also when nothing was selected yet.
+Base.haskey(items_of::Contents{:items}, x::AbstractString)::Bool = let workspace = items_of.workspace
+    !isnone(idkey(published(workspace), x)) || selection(workspace, x) !== nothing
+end
 
 # TODO(query model): the browser reads the groups that hold an item with the internal `groups`,
 # until it finds them with `query` on the table `members`.
-"""
-    groups(workspace, id) -> Vector{String}
-
-Internal. The ids of the groups that hold the item `id` among their members.
-"""
+# The ids of the groups that hold the item `x` among their members.
 groups(workspace::Workspace, x::AbstractString)::Vector{String} = copy(cell(workspace, x, :groups, String[]))
 
 # ## The label, type, metadata and readiness of an item
@@ -254,42 +239,24 @@ groups(workspace::Workspace, x::AbstractString)::Vector{String} = copy(cell(work
 # | finished                         | from its `process`               | `CURRENT`     |
 # | finished, then its input changed | from its `process`               | `OUTDATED`    |
 
-"""
-    label(workspace, id) -> String
+# The address of an item gives each of these as a part of the item, such as `items/<item id>/label` (see
+# [`Addresses.jl`](Addresses.md)). None of them loads the data of the item.
 
-The label of the item `id`, as in the column `label` of the table `items` that [`query`](@ref)
-reads, or the id itself while no version of the item has a result, and for an id that the workspace does not have.
-"""
+# The label of the item `x`, or the id itself while no version of the item has a result, and for an id that the workspace does not have.
 function label(workspace::Workspace, x::AbstractString)::String
     version = published(workspace)
     n = idkey(version, x)
     return isnone(n) ? String(x) : only(item_labels(workspace, version, [n]))
 end
 
-"""
-    valuetype(workspace, id) -> Type
-
-The type of the item `id`, a subtype of `AbstractDataItem` such as one that the project defines, or
-`Any` while no version of the item has a result, and for an id that the workspace does not have.
-"""
+# The type of the item `x`, a subtype of `AbstractDataItem` such as one that the project defines, or `Any` while no version has a result.
 valuetype(workspace::Workspace, x::AbstractString)::Type = cell(workspace, x, :type, Any)
 
-"""
-    source_item_id(workspace, id) -> String
-
-The id of the source item, such as a file, that the item `id` comes from, or `""` when the
-workspace does not have the item.
-"""
+# The id of the source item, such as a file, that the item `x` comes from.
 source_item_id(workspace::Workspace, x::AbstractString)::String = cell(workspace, x, :source, "")
 
-"""
-    metadata(workspace, id) -> Dict{Symbol,Any}
-
-The metadata of the item `id`, as in the metadata columns of the table `items` that
-[`query`](@ref) reads, in a new dictionary that the caller may change. The dictionary leaves out the
-keys that the item does not have, where the table has `missing`. An id that the workspace does not have gives an empty
-dictionary.
-"""
+# The metadata of the item `x`, as in the metadata columns of the table `items` that `query` reads, in a new dictionary that the caller may
+# change. It leaves out the keys that the item does not have, where the table has `missing`.
 function metadata(workspace::Workspace, x::AbstractString)::Dict{Symbol,Any}
     row = only(value_rows(workspace, [cell(workspace, x, :value, NO_ITEM)]))
     return row === nothing ? Dict{Symbol,Any}() : last(row)
@@ -306,7 +273,7 @@ metadata_keys(workspace::Workspace)::Vector{Symbol} = sort!(unique!(first.(metad
 # The metadata names of the items, each with a type that its values have: those of the columns of
 # `catalog.duckdb`, and those of the rows that wait for its writer.
 function metadata_types(workspace::Workspace)::Vector{Pair{Symbol,Type}}
-    items = workspace.items
+    items = workspace.item_table
     found = Set{Pair{Symbol,Type}}(metadata_types(fetch(items.table)))
     @lock items.lock for rows in (items.rows, items.writing), (_, row) in values(rows)
         union!(found, last(row).types)
@@ -314,22 +281,15 @@ function metadata_types(workspace::Workspace)::Vector{Pair{Symbol,Type}}
     return collect(found)
 end
 
-"""
-    readiness(workspace, id) -> Readiness
-
-How far the work on the latest version of the item `id` is, as a value of the type
-[`Readiness`](@ref):
-
-- `CURRENT`: the latest version has its result;
-- `WORKING`: the latest version waits to run, or runs;
-- `UNPROCESSED`: the latest version never had a result, and nothing asks for it yet, as when the
-  workspace runs `process` only for the items that windows and scripts ask for;
-- `OUTDATED`: the latest version had a result, or failed, but an input changed since, and nothing
-  asks for it yet;
-- `FAILED`: its computation failed, or one that it needs failed.
-
-An id that the workspace does not have is `UNPROCESSED` too, and `haskey` tells the two apart.
-"""
+# How far the work on the latest version of the item `x` is:
+#
+# - `CURRENT`: the latest version has its result;
+# - `WORKING`: the latest version waits to run, or runs;
+# - `UNPROCESSED`: the latest version never had a result, and nothing asks for it yet, as when the
+#   workspace runs `process` only for the items that windows and scripts ask for;
+# - `OUTDATED`: the latest version had a result, or failed, but an input changed since, and nothing
+#   asks for it yet;
+# - `FAILED`: its computation failed, or one that it needs failed.
 readiness(workspace::Workspace, x::AbstractString)::Readiness = readiness(published(workspace), x)
 readiness(version::Version, x::AbstractString)::Readiness = readiness(version.catalog, cell(version, x, :version, NO_COMPUTATION))
 function readiness(catalog::Catalog, c::ComputationKey)::Readiness
@@ -339,13 +299,8 @@ function readiness(catalog::Catalog, c::ComputationKey)::Readiness
         state == STALE ? OUTDATED : UNPROCESSED
 end
 
-"""
-    failure(workspace, id) -> String
-
-The message of the error that the item `id` failed with: the error of the computation of its latest
-version, or of a computation that it waits for. It is empty unless the readiness of the item is
-`FAILED`. Its first line says what failed, and a stack trace follows.
-"""
+# The message of the error that the item `x` failed with: the error of the computation of its latest version, or of a computation that it
+# waits for. It is empty unless the readiness of the item is `FAILED`. Its first line says what failed, and a stack trace follows.
 function failure(workspace::Workspace, x::AbstractString)::String
     catalog = workspace.catalog
     c = cell(workspace, x, :version, NO_COMPUTATION)

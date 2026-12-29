@@ -29,7 +29,7 @@ import { renderer, type View } from './renderer'
 import { whole, type Message, type Runtime, type Window } from './runtime'
 import { sized } from './size'
 
-const SIZE = 'client/DataBrowserLive/editor'
+const SIZE = 'clients/DataBrowserLive/editor'
 const MIN_WIDTH = 200
 
 // For each plot on screen, the function that opens the picker of its plots.
@@ -80,7 +80,7 @@ function grafico(el: HTMLElement, view: View): HTMLElement {
   })
   code.onclick = event => {
     event.stopPropagation()
-    el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', inputs: { code: `view/${view.id}/code` } } }))
+    el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', inputs: { code: `views/${view.id}/code` } } }))
   }
   return code
 }

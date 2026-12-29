@@ -243,11 +243,11 @@ This example tags the items that are selected in the view:
 
 ```julia
 using DataBrowser
-using DataBrowser: Tag, tag!, members, selection
+using DataBrowser: Tag, members, selection
 
 function tag_good(workspace, view)
-    tag!(workspace, Tag("good"))
-    tag!(workspace, members(selection(view)), "good")
+    workspace.tags["good"] = Tag("good")
+    workspace["tags/good/items"] = union(workspace["tags/good/items"], members(selection(view)))
 end
 register_command!(project, "tag-good"; title="Tag as good", run=tag_good)
 ```
@@ -260,7 +260,7 @@ write it in `databrowser.toml`:
 "Alt+G" = "tag-good"
 ```
 
-In Julia, `run_command(workspace, "tag-good"; view)` runs the command, and `commands(workspace)`
+In Julia, `run_command(workspace, "tag-good"; view)` runs the command, and `workspace.commands`
 lists the commands of the project. Registering the same `name` again replaces the command, also
 while the workspace is open.
 """

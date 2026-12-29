@@ -1,20 +1,16 @@
-"""
-    workspace_status(workspace) -> WorkspaceStatus
-
-The current [`WorkspaceStatus`](@ref) of a workspace. The status is recomputed only when the
-workspace has changed since the last call, so watchers can call this every frame. It never waits:
-it reads the errors and counts of the latest version of the table `items`, and the work counts.
-"""
-function workspace_status(workspace::Workspace)::WorkspaceStatus
+# The status of a workspace, which `workspace.status` gives. It is computed again only when the workspace has changed since the last
+# call, so watchers can ask for it every frame. It never waits: it reads the errors and counts of the latest version of the items, and
+# the work counts.
+function WorkspaceStatus(workspace::Workspace)::WorkspaceStatus
     ## Read the generation first: a change during the computation then triggers the next one.
     current = generation(workspace)
-    seen, previous = @atomic workspace.status
+    seen, previous = @atomic workspace.last_status
     current == seen && return previous
-    version = @atomic workspace.items.version
+    version = @atomic workspace.item_table.version
     status = WorkspaceStatus(activity(workspace, version.counts, !isempty(version.errors))..., version.counts,
         sort!(collect(values(version.errors)); by=first))
     ## If another caller stored an older pair meanwhile, the next call sees the mismatch and recomputes.
-    @atomic workspace.status = current => status
+    @atomic workspace.last_status = current => status
     return status
 end
 

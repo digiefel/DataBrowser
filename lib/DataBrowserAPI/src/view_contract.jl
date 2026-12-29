@@ -20,7 +20,7 @@ end
 DataBrowserAPI.kind(::Type{ItemList}) = :list
 ```
 
-`visualize!` of DataBrowserCore adds a view to a workspace.
+`workspace.views["<view id>"] = view` adds a view to a workspace.
 """
 abstract type AbstractView end
 
@@ -60,8 +60,8 @@ DataBrowserAPI.output(workspace, view::<view type>) = <what the client draws, fr
 
 The fields of `view` hold the values of its states, so the method takes no other arguments. The
 workspace computes the output as a computation, keeps the result, and computes it again when the
-items or the states change, except for the [`client_states`](@ref) of the view. A client reads it at the address `view/<view id>/output`, and a piece of it
-at the address that continues into it, such as `view/<view id>/output/total` for the field `total` of a
+items or the states change, except for the [`client_states`](@ref) of the view. A client reads it at the address `views/<view id>/output`, and a piece of it
+at the address that continues into it, such as `views/<view id>/output/total` for the field `total` of a
 named tuple.
 """
 function output end
@@ -70,7 +70,7 @@ function output end
     code(workspace, view::AbstractView) -> Vector
 
 Where the code of the project is that makes what `view` shows, so that a client can show it: a `CodeView` of
-DataBrowserCore follows it at the address `view/<view id>/code`. Each entry is one of:
+DataBrowserCore follows it at the address `views/<view id>/code`. Each entry is one of:
 
 - a `Method`, whose text the workspace finds in its file
 - `(; file)`, a whole file, by its path from the folder of `databrowser.toml`
@@ -101,10 +101,10 @@ When such a state changes, every window that follows the state gets its new valu
 keeps its revision, so the windows need no new one. A change of any other state gives the output a new revision:
 
 ```text
-    the user widens a column ──▶ view/<view id>/state/widths ──▶ each window draws the column wider
+    the user widens a column ──▶ views/<view id>/state/widths ──▶ each window draws the column wider
 
-    the user sorts the table ──▶ view/<view id>/state/sort ────▶ each window marks the sorted column
-                             └─▶ view/<view id>/output ────────▶ each window reads the rows again
+    the user sorts the table ──▶ views/<view id>/state/sort ────▶ each window marks the sorted column
+                             └─▶ views/<view id>/output ────────▶ each window reads the rows again
 ```
 
 The default is `()`: `output` may use every state. A state that is missing here only costs reads
@@ -120,7 +120,7 @@ figure or an image, needs a state `size`, a `Vector{Int}` with the width and the
 number of its windows, and the window that the user works in writes it. A window of another size shows the output scaled to fit:
 
 ```text
-    window on a computer, in use:   900 × 600 ──▶ view/<view id>/state/size = [900, 600] ──▶ the output is 900 × 600
+    window on a computer, in use:   900 × 600 ──▶ views/<view id>/state/size = [900, 600] ──▶ the output is 900 × 600
     window on a phone:              380 × 600 ◀── shows it as 380 × 253, with empty space above and below
 ```
 
@@ -185,7 +185,7 @@ output(value, view::AbstractDataView)   # a data view needs no workspace
 ```
 
 In a workspace, a data view follows a selection as any view does, and shows the data of each of
-its items: `visualize!(workspace, view::AbstractDataView; items="view/<id of the view to follow>/output/selection", id="<view id>")`. The workspace
+its items: `workspace.views["<view id>"] = OnItems(view; items="views/<id of the view to follow>/output/selection")`. The workspace
 gives every data view the fields for its items, so its author writes only its state and `output`. A
 `SmartView` of DataBrowserCore is a data view that shows each value through the data view that the
 user chose for its type, or else the one that `AbstractDataView(value)` gives. A data view can show
@@ -213,16 +213,16 @@ says where a file is. A field of this type is an *input* of the view. For exampl
 that the user selects in another view, the *view to follow*:
 
 ```julia
-visualize!(workspace, <view type>(; items="view/<id of the view to follow>/output/selection"); id="<view id>")
+workspace.views["<view id>"] = <view type>(; items="views/<id of the view to follow>/output/selection")
 ```
 
 | What the view should show | The input |
 | --- | --- |
-| the items that the user selects in another view | `"view/<id of the view to follow>/output/selection"` |
-| always the same item | `"item/<item id>"`, as [`item_address`](@ref) gives it |
-| one item, and beside it the items that the user selects | `["item/<item id>", "view/<id of the view to follow>/output/selection"]` |
-| the output of another view | `"view/<id of the view to follow>/output"`, or one field of it, `"view/<id of the view to follow>/output/<field>"` |
-| a file of the project, in a code view | `"file/<path>"` |
+| the items that the user selects in another view | `"views/<id of the view to follow>/output/selection"` |
+| always the same item | `"items/<item id>"`, as `item_address` gives it |
+| one item, and beside it the items that the user selects | `["items/<item id>", "views/<id of the view to follow>/output/selection"]` |
+| the output of another view | `"views/<id of the view to follow>/output"`, or one field of it, `"views/<id of the view to follow>/output/<field>"` |
+| a file of the project, in a code view | `"files/<path>"` |
 | nothing | `String[]` |
 
 If the item is a [`Selection`](@ref), the view shows its members. A list holds only addresses of items and of

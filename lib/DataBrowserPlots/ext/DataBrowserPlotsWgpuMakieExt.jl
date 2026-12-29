@@ -26,8 +26,8 @@
 module DataBrowserPlotsWgpuMakieExt
 
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
-using DataBrowserCore: send, subscribe, views, write!
-using DataBrowserCore: RunStopped, ViewWindow, Workspace, change_shown!, current_view, label, revision, saves, select!, selection, shows!, start_run!
+using DataBrowserCore: send, subscribe
+using DataBrowserCore: RunStopped, ViewWindow, Workspace, change_shown!, current_view, label, revision, saves, shows!, start_run!
 using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, faithful_code, item_error, place, selected_data, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
@@ -91,7 +91,7 @@ PlotWindow(window::ViewWindow, plot::OpenPlot) = PlotWindow(window, plot, Drawin
 isclosed(window::PlotWindow) = @atomic window.window.closed
 
 function DataBrowserAPI.receive(workspace::Workspace, ::AbstractPlotView, window::ViewWindow, ::Open)
-    (; lock, hosts) = workspace.views
+    (; lock, hosts) = workspace.view_table
     plot, is_new = @lock lock begin
         is_new = !haskey(hosts, window.view_id)
         plot = get!(() -> OpenPlot(workspace, window.view_id), hosts, window.view_id)
@@ -148,7 +148,7 @@ function start!(plot::OpenPlot)::Nothing
     (; workspace, view) = plot
     ## The plot makes a new figure when the output of the view changes, and gives new limits, a new size and a new rectangle to the
     ## open figure (see `take_limits!`, `take_size!` and `take_rectangle!`).
-    subscriptions = [subscribe(_ -> notify(plot.wake), workspace, "view/$view/$part") for part in ("output", "state/limits", "state/size", "state/rectangle")]
+    subscriptions = [subscribe(_ -> notify(plot.wake), workspace, "views/$view/$part") for part in ("output", "state/limits", "state/size", "state/rectangle")]
     ## The task runs on a default thread, so that the code of the plot does not hold up the
     ## messages of the clients. The plots make and change their figures one at a time, so a plot
     ## that takes long to make delays the updates of the others.
@@ -175,7 +175,7 @@ shown_windows(plot::OpenPlot)::Vector{PlotWindow} = @lock plot.lock PlotWindow[p
 # Wait for a change, and take back what the windows that closed held. The answer is `false` once no window is left.
 function keep_open!(plot::OpenPlot)::Bool
     wait(plot.wake)
-    (; lock, hosts) = plot.workspace.views
+    (; lock, hosts) = plot.workspace.view_table
     closed, is_open = @lock lock @lock plot.lock begin
         closed = filter(isclosed, plot.windows)
         filter!(!isclosed, plot.windows)
@@ -183,7 +183,7 @@ function keep_open!(plot::OpenPlot)::Bool
         closed, !isempty(plot.windows)
     end
     ## A code view that waits for the plot to run again runs it itself now.
-    is_open || @lock plot.workspace.items.lock notify(plot.workspace.items.published)
+    is_open || @lock plot.workspace.item_table.lock notify(plot.workspace.item_table.published)
     for window in closed
         clear!(plot, window.figure)
         clear!(plot, window.editor)
@@ -256,10 +256,10 @@ end
 # Get the figure of the view, if the output has another revision than the one that shows. Otherwise, only the limits or the size can have changed, and the open figure takes them.
 function draw!(plot::OpenPlot)
     (; workspace, view) = plot
-    address = "view/$view/output"
+    address = "views/$view/output"
     @lock(plot.owning, revision(workspace, address) == plot.read_at) && return (take_size!(plot); take_limits!(plot); take_rectangle!(plot))
     ## A view that is behind runs when its first window opens. The end of the run wakes the task.
-    (; mode, state) = read(workspace, "view/$view/run")
+    (; mode, state) = read(workspace, "views/$view/run")
     if mode == "single" && plot.read_at === nothing && state != "current"
         state == "behind" && start_run!(workspace, view)
         return
@@ -271,7 +271,7 @@ function draw!(plot::OpenPlot)
     at = revision(workspace, address)
     found = try
         ## The figure gets its zoom from `take_limits!`, which first needs the limits that Makie computes.
-        @lock WgpuMakie.FIGURE_LOCK DataBrowserAPI.output(views(workspace)[view]; limits=Dict{String,Vector{Float64}}())
+        @lock WgpuMakie.FIGURE_LOCK DataBrowserAPI.output(workspace.views[view]; limits=Dict{String,Vector{Float64}}())
     catch error
         all(isclosed, shown_windows(plot)) && return
         plot.read_at = at
@@ -413,7 +413,7 @@ end
 
 function save_limits!(plot::OpenPlot, limits)
     plot.limits = limits
-    write!(plot.workspace, "view/$(plot.view)/state/limits", limits)
+    plot.workspace["views/$(plot.view)/state/limits"] = limits
 end
 
 # Give the axes of the figure the state `limits` of the view, if it is another one than they have, such as after a script wrote it.
@@ -443,7 +443,7 @@ area((x0, y0, x1, y1)) = Makie.Rect2d(x0, y0, x1 - x0, y1 - y0)
 #
 # The user draws a rectangle with a tool of WgpuMakie, in any window. The state `rectangle` saves it, and the data in it becomes the selection of the view:
 #
-#     the user drags ──▶ WgpuMakie.selection(figure) ──▶ state `rectangle` ──▶ selected_data ──▶ view/<view id>/output/selection
+#     the user drags ──▶ WgpuMakie.selection(figure) ──▶ state `rectangle` ──▶ selected_data ──▶ views/<view id>/output/selection
 #                                      ▲                      │
 #                                      └── take_rectangle! ◀──┘    also for a new figure, after the items changed
 #
@@ -452,7 +452,7 @@ function follow_rectangle!(plot::OpenPlot, figure)
     Makie.on(WgpuMakie.selection(figure)) do selected
         saved = Dict{String,Vector{Float64}}()
         selected === nothing || (saved[place(selected.axis)] = [minimum(selected.limits)..., maximum(selected.limits)...])
-        saved == current_view(plot.workspace, plot.view).rectangle || write!(plot.workspace, "view/$(plot.view)/state/rectangle", saved)
+        saved == current_view(plot.workspace, plot.view).rectangle || (plot.workspace["views/$(plot.view)/state/rectangle"] = saved)
     end
 end
 
@@ -475,13 +475,13 @@ function take_rectangle!(plot::OpenPlot)
         wanted = limits === nothing ? nothing : (; axis, limits)
         shown[] == wanted || (shown[] = wanted)
     end
-    view = views(workspace)[plot.view]
+    address = "views/$(plot.view)/output/selection"
     ## A plot that draws its own selection would select again, without end.
-    own = selection(view).id
+    own = workspace[address].id
     any(x -> x == own || startswith(x, "$own/"), plot.drawn) && return
-    axis === nothing && return select!(view, String[])
-    items = [workspace[x] for x in plot.drawn]
-    return select!(view, @lock(WgpuMakie.FIGURE_LOCK, selected_data(axis, area(rectangle[place(axis)]), items)))
+    workspace[address] = axis === nothing ? String[] :
+        (items = workspace.items[plot.drawn]; @lock(WgpuMakie.FIGURE_LOCK, selected_data(axis, area(rectangle[place(axis)]), items)))
+    return
 end
 
 # An edit in the plot editor draws a new plot in the figure, and the view keeps its code in the file
@@ -505,16 +505,16 @@ function save_edits!(plot::OpenPlot, figure, source, files)
             ## view keeps the plot in memory, in its state `plot`, as before its first edit.
             saves(workspace) && @warn "The plot of view '$view' uses values that its code cannot show, such as a table made outside `@plot`: it is kept until the workspace closes, and not saved to a file"
             own!(plot) do
-                write!(workspace, "view/$view/state/plot", edited)
-                isempty(files) || write!(workspace, "view/$view/state/file", "")
+                workspace["views/$view/state/plot"] = edited
+                isempty(files) || (workspace["views/$view/state/file"] = "")
             end
             files = String[]
             return
         end
         file = isempty(files) ? unused_plot_file(workspace, view) : only(files)
         own!(plot) do
-            write!(workspace, "file/$file", code)
-            isempty(files) && write!(workspace, "view/$view/state/file", file)
+            workspace["files/$file"] = code
+            isempty(files) && (workspace["views/$view/state/file"] = file)
         end
         files = [file]
     end
@@ -523,7 +523,7 @@ end
 # A client offers the labels of the plots that fit the items as the values of the state `plot` of
 # a `MakieView`, which the state `plots` holds. A `GraficoView` draws a plot made by `@plot`.
 offer!(workspace, view::String, shown::MakieView, labels::Vector{String}) =
-    labels == shown.plots || write!(workspace, "view/$view/state/plots", labels)
+    labels == shown.plots || (workspace["views/$view/state/plots"] = labels)
 offer!(workspace, view::String, ::GraficoView, labels::Vector{String}) = nothing
 
 end
