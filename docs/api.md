@@ -307,6 +307,7 @@ DataBrowserPlots.MakieView
 DataBrowserPlots.GraficoView
 DataBrowserPlots.Open
 DataBrowserPlots.ResizeEditor
+DataBrowserPlots.Transition
 DataBrowserPlots.Input
 DataBrowserPlots.Drawn
 DataBrowserPlots.ShowEditor

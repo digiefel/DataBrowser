@@ -15,6 +15,7 @@
 //
 //     Status, Draw         ──▶ the text beside the figure, and its viewer
 //     Open, Input, Drawn   ◀── the window opened, what the user did, and the number of messages drawn
+//     Transition           ◀── how long the plot takes to turn into that of other items, from the setting `client/DataBrowserLive/transition`
 //
 // In a GraficoView, the button Edit shows the plot editor beside the figure, with the message ShowEditor. It is a figure too, one for each window, with a viewer of its own,
 // which gets its size with the message ResizeEditor.
@@ -31,6 +32,9 @@ import { sized } from './size'
 
 const SIZE = 'client/DataBrowserLive/editor'
 const MIN_WIDTH = 200
+const TRANSITION = 'client/DataBrowserLive/transition'
+// The seconds of a transition while the user has not set another time.
+const SECONDS = 0.25
 
 // For each plot on screen, the function that opens the picker of its plots.
 const choosers = new WeakMap<Element, () => void>()
@@ -165,9 +169,15 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
     const { clientWidth: width, clientHeight: height } = editor
     if (width && height) to?.send('ResizeEditor', { width, height })
   }
+  let seconds = SECONDS
+  const unfollow = rt.subscribe(TRANSITION, async () => {
+    seconds = JSON.parse(whole(await rt.read(TRANSITION)) ?? 'null') ?? SECONDS
+    window?.send('Transition', { seconds })
+  })
   const open = () => {
     window = rt.open(view.id, receive, window => {
       window.send('Open', {})
+      window.send('Transition', { seconds })
       if (editing) window.send('ShowEditor', { shown: true })
       tellSize(window)
     })
@@ -183,6 +193,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
   const observer = new ResizeObserver(() => {
     if (el.isConnected) return tellSize(window)
     observer.disconnect()
+    unfollow()
     close()
   })
   observer.observe(figure)
@@ -231,13 +242,13 @@ function resize(figures: HTMLElement, divider: HTMLElement, editor: HTMLElement,
 function drawing(el: HTMLElement, send: Window['send'], lost: () => void) {
   const shown = {
     viewer: undefined as Awaited<ReturnType<typeof openViewer>> | undefined,
-    // The number of the figure on screen.
+    // The number that the host gave the drawing on screen.
     figure: 0,
     async draw({ figure, bytes }: { figure: number; bytes: Uint8Array }) {
       const { viewer } = shown
       if (viewer && figure === shown.figure) return void viewer.receive([bytes])
       shown.figure = figure
-      // A new figure starts again in the viewer, which keeps its canvas. This does nothing when the browser has lost the graphics card, because `lost` then opens the window again.
+      // Another drawing starts again in the viewer, which keeps its canvas. This does nothing when the browser has lost the graphics card, because `lost` then opens the window again.
       if (viewer) return void viewer.restart([bytes])
       // The first viewer of the web client can take seconds to open.
       const opened = await openViewer(el, [bytes], bytes => send('Input', { figure: shown.figure, bytes }), {

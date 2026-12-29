@@ -203,7 +203,7 @@ end
             before = other.count
             editor_command(edited, Dict("cmd" => "add_layer", "plottype_expr" => type))
             @test waits() do
-                tell(other, DataBrowserPlots.Drawn(other.figure, other.count))
+                tell(other, DataBrowserPlots.Drawn(other.number, other.count))
                 other.count > before
             end
         end
@@ -257,9 +257,9 @@ end
     move, scroll = (2, 0, 200, 150), (9, 0, 0, 1)
     function scroll_at_once(window, message)
         message isa DataBrowserPlots.Draw && window.count == 1 || return
-        tell(window, DataBrowserPlots.Drawn(window.figure, 1))
+        tell(window, DataBrowserPlots.Drawn(window.number, 1))
         for event in (move, scroll)
-            tell(window, DataBrowserPlots.Input(window.figure, collect(reinterpret(UInt8, Float64[event...]))))
+            tell(window, DataBrowserPlots.Input(window.number, collect(reinterpret(UInt8, Float64[event...]))))
         end
     end
     try
@@ -294,7 +294,7 @@ end
         @test phone.window.host.plot.figure === shown
         @test axis(shown).targetlimits[] == Rect2d(2, 2, 1, 3)
         ## The viewer on the computer still tells its old size.
-        tell(computer, DataBrowserPlots.Input(computer.figure, collect(reinterpret(UInt8, Float64[1, 0, 600, 400]))))
+        tell(computer, DataBrowserPlots.Input(computer.number, collect(reinterpret(UInt8, Float64[1, 0, 600, 400]))))
         sleep(0.5)
         @test size(shown.scene) == (300, 500)
 
