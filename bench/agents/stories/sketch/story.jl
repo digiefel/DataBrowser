@@ -8,6 +8,6 @@ sketch_story(name; ending="", variant="As written above") = Story(; name, title=
     ],
     checks=[
         "the page shows the view without an error" => shows_without_error,
-        "the view is still there after reopening" => tool -> reopened(tool, "$(repr(tool.view)) in keys(DataBrowser.views(workspace))"),
+        "the view is still there after reopening" => tool -> reopened(tool, "haskey(workspace.views, $(repr(tool.view)))"),
     ])
 sketch_story("sketch")

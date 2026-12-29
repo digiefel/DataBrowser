@@ -2,8 +2,8 @@
 
 DataBrowser cannot save a window that shows a plot that a script made with `@plot`, until the plot
 editor changes that plot. Splitting the window, or closing it and undoing the close, loses such a
-plot. More generally, a script and the application both set up views and windows, and no single
-rule decides which of them wins. This page describes the problem and the questions to answer before the next step of persistence is built.
+plot. More generally, a script and the application both set up views and windows. A view that a script assigns
+at each start loses what the user changed in it, and if the script adds the view only once, a later change of the script has no effect. This page describes the problem and the questions to answer before the next step of persistence is built.
 
 ## An example
 
@@ -13,8 +13,9 @@ A script adds a plot and places its window:
 plot = @plot mapping(:data.time, :data.brightness; color = binned(:star)) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, GraficoView(plot); id="time", label="Brightness")
-write!(workspace, "client/DataBrowserLive/layout", (; id="w-time", view="time"))
+workspace.views["time"] = GraficoView(plot)
+workspace["views/time/label"] = "Brightness"
+workspace["clients/DataBrowserLive/layout"] = (; id="w-time", view="time")
 open_browser(workspace)
 ```
 
@@ -80,7 +81,7 @@ The other documents agree that work is saved as code, but differ on the windows:
    edited separately. Closing a window could delete its declaration, or only hide the window.
    A view made by a loop has no declaration of its own to edit or delete.
 5. **How does code run again after an edit?** A changed view has to take effect without running the
-   rest of the file. Revise does not run a changed top-level call such as `visualize!` again, so
+   rest of the file. Revise does not run a changed top-level call such as `workspace.views["time"] = …` again, so
    the declaration may need another form, such as a macro.
 6. **When is the code written, and how does undo work?** It could be written after each action or
    when the user saves. Undo has to cover the windows and the file together, also after the user

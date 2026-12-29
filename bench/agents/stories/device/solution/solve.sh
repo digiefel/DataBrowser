@@ -7,5 +7,5 @@ cp -R "$solution/mods" .
 printf 'include("field.jl")\n' >> project.jl
 curl -s "$DATABROWSER_URL/repl/agent" --data-binary @- <<'END'
 include("field.jl")
-visualize!(workspace, FieldView(); id="field")
+workspace.views["field"] = FieldView()
 END

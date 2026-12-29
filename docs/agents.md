@@ -36,18 +36,33 @@ that you assign replaces the one of the user with that name: choose new names.
 
 ## Look things up
 
-The documentation of every function is in Julia. Send `?` and a name as the code, such as `?visualize!`, and read it before you use a
+The documentation of every function is in Julia. Send `?` and a name as the code, such as `?query`, and read it before you use a
 function for the first time. `names(DataBrowser)` lists the functions of DataBrowser.
 
 ```julia
-items(workspace)                 # the id of every item
-item = workspace["<item id>"]    # one item
-data(item)                       # its data, any Julia value
-query(workspace, "SELECT * FROM items LIMIT 5")   # the metadata of the items, with SQL
-workspace_status(workspace).errors                # why items failed
-views(workspace)                 # the views by their id
-visualize!(workspace, MetadataTable(); id="<view id>")   # add a view; the types of views end in View or Table
+workspace                              # what the workspace holds, and where
+keys(workspace.items)                  # the id of every item
+item = workspace.items["<item id>"]    # one item
+data(item)                             # its data, any Julia value
+query(workspace, "SELECT * FROM items LIMIT 5")    # the metadata of the items, with SQL
+workspace.errors                       # why items failed
+workspace.views                        # the ids of the views
+workspace.views["<view id>"]           # one view, with the addresses of its values
+workspace.views["<id of a new view>"] = MetadataTable()    # add a view; the types of views end in View or Table
 ```
+
+An *address* is a text that says where a value is, as a path says where a file is. `workspace[<address>]` reads the value there, and an
+assignment changes it:
+
+```julia
+workspace["views/<view id>/output/selection"]                     # what is selected in a view
+workspace["views/<view id>/output/selection"] = ["<item id>"]     # select one item there
+workspace["items/<item id>/failure"]                              # why one item failed
+```
+
+In an address, each `/` starts a new word, so a `/` inside an id is written `%2F`: `items/lab%2Frun 1` for the item `lab/run 1`.
+`workspace.items["lab/run 1"]` takes the id as it is. In the folder that `pkgdir(DataBrowser)` gives, the first lines of
+`lib/DataBrowserCore/src/Workspace/Addresses.jl` list all addresses.
 
 The names for plots, such as `Figure`, `Axis` and `lines!`, are those of Makie, and come with `using DataBrowser.WgpuMakie`.
 
@@ -56,7 +71,7 @@ The names for plots, such as `Figure`, `Axis` and `lines!`, are those of Makie, 
 The code of the project is in files of its folder, and what should stay belongs there: code that you send to a REPL is gone
 when Julia ends. After you save a changed function in a file, DataBrowser loads it and computes again what the change affects.
 A new call such as `register_plot!(project, …)` does not run by itself: write it into the file, and also send it to the
-REPL. Then check the result, for example with `data(workspace["<item id>"])`.
+REPL. Then check the result, for example with `data(workspace.items["<item id>"])`.
 
 ## Make a view
 
@@ -110,7 +125,7 @@ and add the view:
 
 ```julia
 include("wave.jl")
-visualize!(workspace, WaveView(); id="<view id>")
+workspace.views["<view id>"] = WaveView()
 ```
 
 The window of the view opens at once, and draws again each time you save the mod. Look at it after each change: this
@@ -122,13 +137,12 @@ only in their window is not in it.
 curl -s "$DATABROWSER_URL/view/<view id>"
 ```
 
-`read` and `write!` do in Julia what the mod does, so you can also check the computation, and see how the view looks
+You can read and change in Julia what the mod reads and changes, to check the computation and to see how the view looks
 in another state:
 
 ```julia
-using DataBrowser: write!
-write!(workspace, "view/<view id>/state/frequency", 3.0)
-read(workspace, "view/<view id>/output/heights").values
+workspace["views/<view id>/state/frequency"] = 3.0
+workspace["views/<view id>/output/heights"]
 ```
 
 You can't use the mouse in the window, so ask the user to try what needs it, and say what you could not check.
@@ -174,12 +188,12 @@ export default {
 ```
 
 During a drag, the plot follows `view.write`, and the file changes when the user lets go. If you add `mods/pulse.jl` while the workspace is open, load it with
-`write!(workspace, "modules", Dict("pulse.jl" => true))`. The docstring of `DataBrowserWidgets.widget` shows the methods for
+`workspace.modules["pulse.jl"] = true`. The docstring of `DataBrowserWidgets.widget` shows the methods for
 other code, such as a tuple. This opens the code of a plot, where the user finds the value:
 
 ```julia
 using DataBrowser: CodeView
-visualize!(workspace, CodeView(; code="view/<view id>/code"); id="code")
+workspace.views["<id of the code view>"] = CodeView(; code="views/<view id>/code")
 ```
 
 ## Pair a device

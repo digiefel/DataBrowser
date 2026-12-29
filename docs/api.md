@@ -19,7 +19,7 @@ surface is a provider surface or a client surface.
 | [Sources](#Sources)               | provider | Types and methods that find source items and report their changes        | DataBrowserAPI, DataBrowserSources |
 | [View types](#View-types)         | provider | Types that declare a view: its inputs, its outputs and its state         | DataBrowserAPI |
 | [Workspace](#Workspace)           | client   | Functions that open a project, select items and return their data | DataBrowserCore |
-| [Views](#Views)                   | client   | Functions that add views to a workspace, and read and write their values | DataBrowserCore |
+| [Views](#Views)                   | client   | Types of views, and functions that follow and read their values          | DataBrowserCore |
 | [Runtime interface](#Runtime-interface) | client | The function that offers a workspace to clients in other programs    | DataBrowser |
 
 Three packages are built on these surfaces and add functions of their own:
@@ -31,12 +31,12 @@ Three packages are built on these surfaces and add functions of their own:
 | [DataBrowserWidgets](#Widgets)    | Workspace, Views | Functions that give a value in the code a view that changes it, such as a slider |
 
 `using DataBrowser` loads every package of this page. It exports the functions of
-[Recipes](#Recipes), and the functions and types that you use most with a workspace: those that open
-and close it, find its items, follow its background work, and get, add and remove its views and tags.
+[Recipes](#Recipes), the functions that you use most with a workspace, which open
+and close it, find its items and follow its background work, and the types of its views and tags.
 In the REPL, `?DataBrowser` lists them.
 For the other names, load their package by name, as in
 `using DataBrowser, DataBrowserCore`, or write the name with its package, as in
-`DataBrowserCore.select!`. Grafico also exports a function `data`, which starts a plot declaration:
+`DataBrowserCore.item_address`. Grafico also exports a function `data`, which starts a plot declaration:
 a script that loads both picks one by name, as in `using DataBrowser: data`, and writes the other
 as `Grafico.data`.
 
@@ -152,22 +152,38 @@ DataBrowserAPI.cast
 ### Workspace
 
 `open_workspace(project)` opens your project and returns its *workspace*, the project while it is
-open. You use the workspace to select items and get their data.
+open. A workspace holds the items, the views, the files and the tags of the project. `workspace[<address>]` reads any of them, and
+`workspace[<address>] = value` changes it.
 
 ```@docs
 DataBrowserCore.Workspace
 DataBrowserCore.open_workspace
 DataBrowserCore.close_workspace!
 DataBrowserCore.wait_workspace_idle!
-DataBrowserCore.workspace_status
+DataBrowserCore.WorkspaceStatus
+```
+
+#### Reading and writing by address
+
+An *address* is a text that says where a value is in the workspace, such as `"items/<item id>/label"`. In an address, each `/` starts
+a new word, so a `/` inside an id is written `%2F`, as `item_address` does.
+[Reading and writing by address](code/lib/DataBrowserCore/src/Workspace/Addresses.md) lists every address.
+
+```@docs
+Base.getindex(::DataBrowserCore.Workspace, ::AbstractString)
+Base.haskey(::DataBrowserCore.Workspace, ::AbstractString)
+Base.delete!(::DataBrowserCore.Workspace, ::AbstractString)
+DataBrowserCore.item_address
 ```
 
 #### Items
 
+`workspace.items` holds the items by their ids.
+
 ```@docs
-Base.getindex(::DataBrowserCore.Workspace, ::AbstractString)
+Base.getindex(::DataBrowserCore.Contents{:items}, ::AbstractVector{<:AbstractString})
+Base.setindex!(::DataBrowserCore.Contents{:items}, ::Union{DataBrowserAPI.SubItem,DataBrowserAPI.Selection}, ::AbstractString)
 DataBrowserCore.query
-Base.haskey(::DataBrowserCore.Workspace, ::AbstractString)
 ```
 
 #### Computations
@@ -178,9 +194,6 @@ result it keeps.
 ```@docs
 DataBrowserAPI.Computation
 DataBrowserAPI.evaluate
-Base.setindex!(::DataBrowserCore.Workspace, ::DataBrowserAPI.SubItem, ::AbstractString)
-Base.setindex!(::DataBrowserCore.Workspace, ::DataBrowserAPI.Selection, ::AbstractString)
-Base.delete!(::DataBrowserCore.Workspace, ::AbstractString)
 DataBrowserAPI.computation
 DataBrowserAPI.inputs
 DataBrowserAPI.last_execution
@@ -190,11 +203,10 @@ DataBrowserAPI.cache_info
 
 #### Tags
 
+`workspace.tags` holds the tags by their names, and `workspace["tags/<tag name>/items"]` gives the ids of the items of a tag.
+
 ```@docs
 DataBrowserCore.Tag
-DataBrowserCore.tags
-DataBrowserCore.tag!
-DataBrowserCore.untag!
 ```
 
 ### Project config
@@ -208,19 +220,16 @@ DataBrowserAPI.ProjectConfig
 
 ### Views
 
-`visualize!` adds a view to a workspace, and `unvisualize!` removes it. `selection` gives what is
-selected in a view, and `select!` changes it. `send` sends a view a message, such as `Run()`, which computes its output once, and `messages` lists those that it takes. `output` gives what a view shows. `subscribe`, `read` and `write!` read and write the
-values of the inputs, outputs and state of a view by their addresses, as [Views](views.md) explains.
+`workspace.views["<view id>"] = view` adds a view to a workspace, and `delete!(workspace.views, "<view id>")` removes it. The inputs, the
+outputs and the state of a view have addresses, as [Views](views.md) explains. `selection` gives what is selected in a view, and `output`
+what it shows. `send` sends a view a message, such as `Run()`, which computes its output once, and `messages` lists those that it takes.
+`subscribe` follows the value at an address, and `read` gives a part of it.
 
 ```@docs
-DataBrowserCore.visualize!
-DataBrowserCore.unvisualize!
 DataBrowserCore.describe_view!
 DataBrowserCore.ClientView
-DataBrowserCore.views
 DataBrowserCore.ViewHandle
 DataBrowserCore.selection(::DataBrowserCore.ViewHandle)
-DataBrowserCore.select!(::DataBrowserCore.ViewHandle, ::AbstractVector{<:AbstractString})
 DataBrowserCore.send
 DataBrowserCore.messages
 DataBrowserAPI.receive
@@ -230,7 +239,7 @@ DataBrowserAPI.Stop
 DataBrowserCore.subscribe
 Base.read(::DataBrowserCore.Workspace, ::AbstractString)
 DataBrowserCore.TablePart
-DataBrowserCore.write!
+DataBrowserCore.OnItems
 DataBrowserCore.MetadataTable
 DataBrowserCore.TreeView
 DataBrowserCore.SmartView
@@ -262,7 +271,7 @@ DataBrowser.open_browser
 
 ### Runtime interface
 
-`serve` offers `subscribe`, `read` and `write!` to clients on a WebSocket, and `pair_device` lets a phone in.
+`serve` lets clients in other programs follow, read and write the values of a workspace over a WebSocket, and `pair_device` lets a phone in.
 [The runtime interface](runtime-interface.md) describes the messages.
 
 ```@docs
@@ -318,7 +327,7 @@ DataBrowserPlots.Status
 ### Widgets
 
 A click on a value in the code of a code view opens a widget, such as a slider for a number. DataBrowserWidgets gives these widgets through functions
-of DataBrowserCore that other packages can use too.
+of DataBrowserCore that other packages can use too. `workspace.modules["<module name>"] = false` switches a group of widgets off.
 
 ```@docs
 DataBrowserWidgets
@@ -329,5 +338,4 @@ DataBrowserWidgets.click
 DataBrowserCore.CodePart
 DataBrowserCore.code_parts
 DataBrowserCore.as_code
-DataBrowserCore.modules
 ```
