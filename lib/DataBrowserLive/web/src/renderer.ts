@@ -24,7 +24,7 @@ export type DeclaredView = {
 
 /** A view as its renderer sees it, with the values of its states, which `state.ts` keeps in step with every other window. */
 export type View = DeclaredView & {
-  /** The value of each state that the renderer follows or has written, such as `selection`, what the user picked. */
+  /** The value of each state that the renderer follows or has written, such as `selection`, what the user picked. For a mod, of every state. */
   state: Record<string, any>
   /**
    * Give states new values, such as `view.write({ sort: 'label' })`: here at once, and in the workspace. For a view in the code, whose states

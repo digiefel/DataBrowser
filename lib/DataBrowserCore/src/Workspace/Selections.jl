@@ -333,6 +333,7 @@ function pick!(workspace::Workspace, x::String, value)::Nothing
     view, revision = @lock views.lock (haskey(views.views, x) || error("The workspace has no view '$x'"); (current_view(views, x), output_revision(views, x)))
     found = selection_id(view, x)
     pick = is_pick(view, value)
+    pick && (value = taken_state(pick_type(view), value))
     ## The windows of a plot find what is in the rectangle themselves, in the figure that they show.
     members = pick && draws_itself(workspace, x) ? nothing : picked(workspace, found, pick ? items_picked(workspace, x, view, value) : value)
     ## A new revision comes once the state reads as the new value: ids and parts are read from the items of the selection.
@@ -384,102 +385,3 @@ function pick_again!(views::Views, workspace::Workspace)::Nothing
     end
     return nothing
 end
-
-write_setting!(workspace::Workspace, setting::ClientSetting, value)::Nothing = put_values!(workspace, string(setting), value)
-
-# Write `value` to the piece `rest` of the state at `base`, as a write of the whole state with that
-# piece changed.
-function write_piece!(workspace::Workspace, base::AbstractString, rest::Vector{String}, value)::Nothing
-    views = workspace.view_table
-    whole = @lock views.lock begin
-        _, field = located(views, base)
-        field.role === :state || error("A write to a piece of a value takes a state, and '$base' is none")
-        copy_state(views.values[base])
-    end
-    workspace[base] = with_piece(whole, rest, value)
-    return nothing
-end
-# `x` with `value` in place of the piece `rest`: the entry of a dictionary under the key `rest[1]`,
-# which `nothing` removes.
-function with_piece(x::AbstractDict, rest::Vector{String}, value)
-    key = convert(keytype(x), first(rest))
-    if length(rest) > 1
-        haskey(x, key) || error("The state has no entry '$key'")
-        x[key] = with_piece(x[key], rest[2:end], value)
-        return x
-    end
-    value === nothing ? delete!(x, key) : (x[key] = taken_state(valtype(x), value))
-    return x
-end
-# A data view inside a state, such as one that a code view shows, has states of its own.
-function with_piece(x::AbstractDataView, rest::Vector{String}, value)
-    any(field -> string(field.name) == first(rest), view_fields(x)) || error("A $(typeof(x)) has no state '$(first(rest))'")
-    return with_fields(x, [string(field.name) != first(rest) ? field.value :
-        length(rest) == 1 ? taken_state(field.type, value) : with_piece(copy_state(field.value), rest[2:end], value) for field in view_fields(x)])
-end
-with_piece(x, rest::Vector{String}, _) = error("A write to a piece of a value takes a key of a dictionary, and a value of the type $(typeof(x)) has none")
-
-# Follow a change of the config of the project: the cache takes its new limit at once, the clients
-# read the settings again, and the workspace saves them in `databrowser.toml`.
-function apply_config!(workspace::Workspace)::Nothing
-    views = workspace.view_table
-    @atomic workspace.cache_limit = byte_count(workspace.config.cache_memory_limit)
-    @atomic workspace.item_table.row_byte_limit = byte_count(workspace.config.store_write_memory_limit, Val(:store_write_memory_limit))
-    limits = write_limits(workspace.config)
-    for store in @lock(workspace.stores.lock, collect(values(workspace.stores.by_type)))
-        store === nothing || DataBrowserCache.set_write_limits!(store, limits)
-    end
-    @lock views.lock begin
-        raise!(views, "config")
-        views.unsaved = true
-    end
-    notify(views.event)
-    notify(views.changed)
-    wake_bookkeeper!(workspace)
-    ## A change of `save` moves the saved data to another folder.
-    workspace.config.save == saves(workspace) || modify_workspace!(workspace)
-    return nothing
-end
-
-"""
-    current_view(workspace, id) -> AbstractView
-
-The view `id` of `workspace` with the current value of each of its states, such as the axis limits
-that the user last zoomed to in a plot view. Throws a `KeyError` when the workspace has no view `id`.
-"""
-current_view(workspace::Workspace, x::AbstractString)::AbstractView = @lock workspace.view_table.lock current_view(workspace.view_table, x)
-
-# The view `x` with the current value of each of its states. Under the lock of `views`.
-function current_view(views::Views, x::AbstractString)::AbstractView
-    return with_states(field -> get(views.values, field_address(x, field), field.value), views.views[x])
-end
-
-# What the label of the view `x` comes from: the label written to its address `views/<x>/state/label`, or
-# else the view with its current states, which `DataBrowserAPI.label` names. Under the lock of
-# `views`.
-function label_from(views::Views, x::AbstractString)::Union{String,AbstractView}
-    written = get(views.values, "views/$x/state/label", nothing)
-    return written === nothing ? current_view(views, x) : written
-end
-
-kind_name(view::AbstractView)::String = String(Base.invokelatest(kind, view))
-
-# The label of the view `x`, from what `label_from` gave. `DataBrowserAPI.label` is code of a
-# project or a script, which can be slow or wait for the workspace, so it runs outside the lock of
-# `views`. A method that fails gives the kind of the view.
-view_label(written::String, ::AbstractString)::String = written
-function view_label(view::AbstractView, x::AbstractString)::String
-    return try
-        ## The method may come from a script that ran after this task started.
-        String(Base.invokelatest(DataBrowserAPI.label, view))
-    catch error
-        @error "The label of the view '$x' failed: it shows its kind" exception = (error, catch_backtrace())
-        uppercasefirst(kind_name(view))
-    end
-end
-
-# `value`, as a client or a script gives it, as the type `T` of a state.
-taken_state(T::Type, value) = value isa T ? value : StructUtils.make(T, value, ViewStyle())
-
-# The addresses of the files of the project that the inputs of `view` follow.
-followed_files(view::PlacedView)::Vector{String} = String[file for (_, given) in view.inputs if given !== nothing for file in map(file_address, given.addresses) if file !== nothing]

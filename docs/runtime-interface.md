@@ -589,7 +589,7 @@ type Renderer = (el: HTMLElement, view: View, rt: Runtime) => void
 ```
 
 - `el` is the element of the window that shows the view.
-- `view` is the view. It has the functions `follow` and `write`, described below, the values of its states in `state`, and its `id` and `kind`. Its addresses are in `inputs`, by the name of each input,
+- `view` is the view. It has the functions `follow` and `write`, described below, the values of the states that it follows in `state`, and its `id` and `kind`. Its addresses are in `inputs`, by the name of each input,
   in `addresses`, by the name of each state, and in `output`.
 - `rt` is the *runtime client*, the object through which the renderer reaches the rest of the workspace. Most renderers don't need it. It
   has these functions:

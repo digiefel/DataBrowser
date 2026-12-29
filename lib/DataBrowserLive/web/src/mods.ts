@@ -52,6 +52,9 @@ type Loaded = { type: string; draw: Renderer; state?: Record<string, unknown> }
 /** The path of each JavaScript mod, by the address that it was imported from, which its errors name. */
 export const sources = new Map<string, string>()
 
+// Keep every state of `view` in `view.state`, so that a mod can use one in a handler, such as of a click, without following it.
+const followAll = (view: View) => view.follow(Object.keys(view.addresses), () => {})
+
 // The renderers that the JavaScript mod at `path` gives, each with the name of its view type.
 async function moduleMod(source: string, path: string): Promise<Loaded[]> {
   const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
@@ -61,7 +64,7 @@ async function moduleMod(source: string, path: string): Promise<Loaded[]> {
     return [mod].flat().map(mod => {
       if (typeof mod?.view !== 'string' || typeof mod?.render !== 'function') throw new Error('a mod exports { view, render }, or a list of these')
       if (mod.state !== undefined && (typeof mod.state !== 'object' || mod.state === null)) throw new Error('the state of a mod is an object')
-      return { type: mod.view, state: mod.state, draw: (el, view, rt) => mod.render(el, view, rt) }
+      return { type: mod.view, state: mod.state, draw: (el, view, rt) => (followAll(view), mod.render(el, view, rt)) }
     })
   } finally {
     URL.revokeObjectURL(url)
@@ -126,7 +129,7 @@ function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
   const frame = document.createElement('iframe')
   frame.className = 'mod'
   frame.sandbox.add('allow-scripts')
-  frame.srcdoc = `<script>${BRIDGE}</script><script>Object.assign(databrowser.view, ${JSON.stringify({ ...view, state: undefined })})</script>` + source
+  frame.srcdoc = `<script>${BRIDGE}</script><script>Object.assign(databrowser.view, ${JSON.stringify({ ...view, state: undefined })}); databrowser.view.follow(Object.keys(databrowser.view.addresses), () => {})</script>` + source
   // The subscriptions of the page, by the number that the bridge gives them.
   const stops = new Map<number, () => void>()
   const windows = new Map<number, Window>()

@@ -92,7 +92,7 @@ export default {
 }
 ```
 
-`view.follow` calls the function with the counts at first, and again each time they change. `view.write` changes a state for every window of the view. A renderer that shows
+`view.follow` calls the function with the counts at first, and again each time they change. `view.state` has the present value of each state, and `view.write` changes a state for every window of the view. A renderer that shows
 only a part of a long output asks for this part, so the workspace sends nothing else:
 
 ```js

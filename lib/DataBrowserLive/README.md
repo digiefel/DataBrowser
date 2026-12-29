@@ -421,7 +421,7 @@ scripts run:
 | Name | What it is or does |
 | --- | --- |
 | `databrowser.view` | the view: its `id`, and the addresses of its states, in `addresses`, of its `inputs`, and of its `output` |
-| `databrowser.view.state` | the values of the states that the page follows or has written, also after a change in another window |
+| `databrowser.view.state` | the present value of each state, from the workspace, a moment after the page opens |
 | `databrowser.view.write(values)` | gives states new values, such as `{ count: 3 }`, here at once and in the workspace |
 | `databrowser.view.follow(names, f)` | calls `f()` once the states `names` are known, and after each change of one. For the output, or a part of it such as `'output/counts'`, it calls `f(value)`, and `{ from, to }` as a third argument asks for these entries alone |
 | `databrowser.read(address, part)` | a promise of the value at `address`, as `rt.read` gives it, where each Arrow table is a list of rows |

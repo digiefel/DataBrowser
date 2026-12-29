@@ -52,7 +52,7 @@ end
 becomes(f, expected) = timedwait(() -> isequal(f(), expected), 20; pollint=0.02) === :ok
 chosen(workspace, view) = members(workspace["views/$view/output/selection"])
 
-export Address, API, Bars, DBCore, add_views!, becomes, chosen, id, in_workspace
+export Address, API, Bars, DBCore, NumbersProject, add_views!, becomes, chosen, id, in_workspace
 
 end
 
@@ -137,5 +137,24 @@ end
     in_workspace(folder) do workspace
         @test workspace["views/bars/state/selection"] == 1
         @test becomes(() -> chosen(workspace, "bars"), ["a", "b", "c"])
+    end
+end
+
+@testitem "a view type that a script defines while the workspace is open selects again when its items change" setup=[ViewPartsTests] begin
+    workspace = DBCore.wait_workspace_idle!(DBCore.open_workspace(NumbersProject(mktempdir())); timeout=60)
+    Base.@kwdef struct LateView <: API.AbstractView
+        width::Int = 2
+    end
+    API.output(items, view::LateView) = length(items)
+    API.selected(items, view::LateView, picked::Int) = items[picked:picked]
+    try
+        workspace.views["late"] = LateView()
+        workspace["views/late/input/items"] = ["items/a", "items/b"]
+        workspace["views/late/state/selection"] = 2
+        @test chosen(workspace, "late") == ["b"]
+        workspace["views/late/input/items"] = ["items/c", "items/d"]
+        @test becomes(() -> chosen(workspace, "late"), ["d"])
+    finally
+        DBCore.close_workspace!(workspace)
     end
 end
