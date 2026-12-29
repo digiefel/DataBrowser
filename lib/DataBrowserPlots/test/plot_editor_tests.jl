@@ -220,7 +220,7 @@ end
     end
 end
 
-@testitem "a copy of a view keeps the plot that a script made" setup=[PlotEditorTests] begin
+@testitem "a copy of a view keeps the plot that a script made" setup=[PlotEditorTests, PlotWindows] begin
     workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir()))
     try
         workspace.views["plot"] = GraficoView(@plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end)
@@ -229,6 +229,7 @@ end
         code(view) = only(read(workspace, "views/$view/code").table.text)
         @test code("copy") == code("plot") && occursin("Lines", code("copy"))
         @test workspace["views/copy/state/label"] == "Line"
+        declare_states(workspace)
         workspace["views/copy/state/limits"] = Dict("1,1" => [0.0, 0.0, 1.0, 1.0])
         @test isempty(workspace["views/plot/state/limits"])
     finally
@@ -289,7 +290,7 @@ end
         plot = @plot mapping([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) begin visual(Lines) end
         workspace.views["plot"] = GraficoView(plot)
         open_window(workspace; each=scroll_at_once)
-        @test timedwait(() -> !isempty(DataBrowserCore.current_view(workspace, "plot").view.limits), 60) === :ok
+        @test timedwait(() -> !isempty(workspace["views/plot/state/limits"]), 60) === :ok
     finally
         close_workspace!(workspace)
     end
@@ -298,7 +299,7 @@ end
 @testitem "all windows of a plot show one figure, with the size that a window gave last" setup=[PlotEditorTests, PlotWindows] begin
     using DataBrowserCore: output
     using WgpuMakie
-    using Makie: Axis, Rect2d, reset_limits!
+    using Makie: Axis, Rect2d
     workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir(), false))
     waits(f) = timedwait(f, 60; pollint=0.01) === :ok
     axis(figure) = only(block for block in figure.content if block isa Axis)
@@ -322,11 +323,10 @@ end
         sleep(0.5)
         @test size(shown.scene) == (300, 500)
 
-        ## A script gets a figure of its own, with the size and the zoom, also after Makie prepares the figure for a file.
+        ## A script gets a figure of its own, without the size and the zoom of the windows.
         own = output(view).figure
         @test own !== shown && own !== output(view).figure
-        reset_limits!(axis(own))
-        @test size(own.scene) == (300, 500) && axis(own).targetlimits[] == Rect2d(2, 2, 1, 3)
+        @test size(own.scene) != (300, 500) && axis(own).targetlimits[] ≈ automatic
 
         close(computer)
         workspace["views/plot/state/limits"] = Dict()
@@ -349,7 +349,7 @@ end
         editor_command(window, Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "color", "value_expr" => "[1.0, 2.0, 3.0]"))
         @test editor_command(window, Dict("cmd" => "read_state"))["error"] === nothing
         @test any(block -> block isa Colorbar, blocks(window))
-        limits() = DataBrowserCore.current_view(workspace, "plot").view.limits
+        limits() = workspace["views/plot/state/limits"]
         @test isempty(limits())
         axis = only(block for block in blocks(window) if block isa Axis)
         @lock WgpuMakie.FIGURE_LOCK axis.targetlimits[] = Rect2d(1, 2, 1, 3)

@@ -457,7 +457,7 @@ end
 # with `replace` true, it replaces the view with that id. It gives the id of the view. `view.remove` at `views/<view id>` removes the view `id`, and gives it as it was saved in `databrowser.toml`.
 # `viewtype.describe` at `viewtypes` adds the view type that a client describes, as `describe_view!`
 # adds it, with `type`, its name, `kind`, which is the name when not given, `state`, the starting
-# value of each state by its name, and `file`, the path of the file that draws the views.
+# value of each state by its name, and `file`, the path of the file that draws the views. Without `type`, it adds the states that the renderer of the views of `kind` uses.
 # `part.change` at `files/<path>` changes the part of a code that a view in the code stands for, as `change_part!` does.
 # `command.run` at `commands` runs the command `name` of the project on the view with the id `view`, or
 # on no view. It gives nothing back, since a command can return any Julia value.
@@ -470,8 +470,9 @@ function request(workspace, address::AbstractString, name::AbstractString, argum
         return add_view!(workspace, arguments, DataBrowserCore.linked(workspace, DataBrowserCore.default_view(workspace, type), get(arguments, "selection", nothing)))
     elseif name == "viewtype.describe" && address == "viewtypes"
         states = get(arguments, "state", Dict{String,Any}())
-        describe_view!(workspace, arguments["type"], Symbol(get(arguments, "kind", arguments["type"])),
-                       Pair{Symbol,Any}[Symbol(name) => states[name] for name in sort!(collect(keys(states)))]; file=get(arguments, "file", ""))
+        states = Pair{Symbol,Any}[Symbol(name) => states[name] for name in sort!(collect(keys(states)))]
+        haskey(arguments, "type") || return (describe_view!(workspace, Symbol(arguments["kind"]), states); (; kind=arguments["kind"]))
+        describe_view!(workspace, arguments["type"], Symbol(get(arguments, "kind", arguments["type"])), states; file=get(arguments, "file", ""))
         return (; type=arguments["type"])
     elseif name == "part.change" && startswith(address, "files/")
         return DataBrowserCore.change_part!(workspace, address, arguments)

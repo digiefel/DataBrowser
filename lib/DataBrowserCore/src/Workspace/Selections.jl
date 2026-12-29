@@ -52,7 +52,7 @@ function with_input(views::Views, at::ViewAddress, value)::AbstractView
     given = value === nothing ? unset(Dict(view_inputs(typeof(view.view)))[at.name]) : taken_input(value)
     return with_inputs(view, [name => name === at.name ? given : before for (name, before) in view.inputs])
 end
-with_inputs(view::PlacedView, inputs) = PlacedView(view.view, Pair{Symbol,Union{Nothing,ViewInput}}[inputs...], view.selection, view.range)
+with_inputs(view::PlacedView, inputs) = PlacedView(view.view, Pair{Symbol,Union{Nothing,ViewInput}}[inputs...], view.selection, view.range, view.drawing)
 # The input that a client or a script gives as `value`.
 taken_input(value::ViewInput)::ViewInput = value
 taken_input(value::Address)::ViewInput = ViewInput(value)
@@ -109,7 +109,7 @@ end
 # A view of the view type that `viewtypes` lists as `type`, with its defaults: a `ClientView` of a type
 # that a client described, or else the view that the keyword constructor of the Julia type makes.
 function default_view(workspace::Workspace, type::AbstractString)::PlacedView
-    described = @lock workspace.view_table.lock get(workspace.view_table.described, type, nothing)
+    described = julia_type(type) === nothing ? @lock(workspace.view_table.lock, get(workspace.view_table.described, type, nothing)) : nothing
     return PlacedView(described === nothing ? named(type)() : described)
 end
 
@@ -118,7 +118,7 @@ end
 linked(::Workspace, view::PlacedView, ::Nothing) = view
 function linked(workspace::Workspace, view::PlacedView, x::AbstractString)
     lists_items(view) || return with_inputs(view, [name => ViewInput(x) for (name, _) in view.inputs])
-    return holds_parts(selection(workspace, x)) ? view : PlacedView(view.view, view.inputs, String(x), view.range)
+    return holds_parts(selection(workspace, x)) ? view : PlacedView(view.view, view.inputs, String(x), view.range, view.drawing)
 end
 
 # The ids of the selections that the views use, as their own or a shared one, or as an input.
@@ -319,7 +319,7 @@ function pick!(workspace::Workspace, x::String, value::Address)::Nothing
         view = views.views[x]
         delete!(views.follows, "views/$x/state/selection")
         shares = found !== nothing && value.text != "views/$x/state/selection" && found != own
-        place_view!(workspace, x, PlacedView(view.view, view.inputs, shares ? found : "", view.range))
+        place_view!(workspace, x, PlacedView(view.view, view.inputs, shares ? found : "", view.range, view.drawing))
         foreach(address -> raise!(views, address), (own, "views/$x/state/selection"))
         shares
     end
@@ -361,7 +361,7 @@ end
 # The items or the parts that belong to `value`, which the user picked in `view`, the view `x`.
 function items_picked(workspace::Workspace, x::String, view::PlacedView, value)
     run() = Base.invokelatest(selected, arguments(selected, workspace, view)..., view.view, taken_state(pick_type(view), value))
-    return noting_states(() -> with(run, READ_VIEW => x), workspace.view_table, view)
+    return with(run, READ_VIEW => x)
 end
 # Give the selection of the view `x` the items `value`, for what the user picked before, as the windows of a plot find them.
 select!(workspace::Workspace, x::String, value)::Nothing = onbookkeeper(workspace) do

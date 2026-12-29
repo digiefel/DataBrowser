@@ -109,7 +109,7 @@ function compare!(workspace::Workspace, x::AbstractString, runs::ViewRuns; needs
     views, last = workspace.view_table, runs.last
     now = LastRun(workspace, view_for_output(views, x))
     runs.behind = runs.needs_run || now.stamp != last.stamp ||
-        any(((a, b),) -> uses_state(views, x, a.name) && !isequal(a.value, b.value), zip(view_fields(now.view), view_fields(last.view)))
+        !isequal(state_values(now.view), state_values(last.view))
     return nothing
 end
 
@@ -355,9 +355,7 @@ function view_to_run(workspace::Workspace, x::AbstractString)::Union{Nothing,Abs
     @lock views.lock begin
         runs = single_runs(views, x)
         runs === nothing && return current_view(views, x)
-        runs.last === nothing || return with_states(runs.last.view) do field
-            uses_state(views, x, field.name) ? field.value : copy_state(views.values[field_address(x, field)])
-        end
+        runs.last === nothing || return with_states(field -> copy_state(field.value), runs.last.view)
         runs.waiting && return nothing
     end
     start_run!(workspace, x)

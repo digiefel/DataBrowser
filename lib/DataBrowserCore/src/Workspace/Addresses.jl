@@ -251,7 +251,7 @@ end
 # The selection is a part of the output that needs no other part of it.
 has(walk::Walk, at::ViewAddress, name) = name == "selection" && has_selection(walk, at) || name in next_words(walk, at)
 has_selection(::Walk, at::ViewAddress)::Bool = at == ViewAddress(at.view, :output)
-field_names(workspace::Workspace, at::ViewAddress) = String[String(field.name) for field in view_fields(declared(workspace, at.view)) if field.role in (at.part === :input ? (:input,) : (:state, :selection, :label))]
+field_names(workspace::Workspace, at::ViewAddress) = String[String(field.name) for field in view_fields(declared(workspace, at.view)) if field.role in (at.part === :input ? (:input,) : (:state, :drawing, :selection, :label))]
 entered(walk::Walk, at::ViewAddress, name::AbstractString) =
     at.name === Symbol("") && (at.part in (:input, :state) || at.part === :output && name == "selection") ? Some(ViewAddress(at.view, at.part, Symbol(name))) :
     entered(walk, value_at(walk, at), name)

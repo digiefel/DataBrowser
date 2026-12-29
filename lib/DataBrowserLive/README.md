@@ -406,8 +406,9 @@ A mod takes one of three forms.
 
 A *module* is a JavaScript file that exports one object, `{ view, state, render }`. `view` is the
 name of the type, such as `'Note'`, or for a Julia type also its full name, such as
-`'Main.Counter'`. `state`, which a mod for a Julia type leaves out, gives the starting value of each
-state. DataBrowserLive calls `render(el, view, ws)` to
+`'Main.Counter'`. `state` gives the starting value of each
+state. For a Julia type, it lists only the states that the struct lacks because just the drawing uses them, such as a color:
+Julia never gets them, so a change of the color draws the view again and computes nothing. If the struct has a field of that name, the mod does not load. DataBrowserLive calls `render(el, view, ws)` to
 draw a view in the element `el`, as it calls its own renderers, which [Add a renderer](#add-a-renderer)
 describes. The module runs inside the web client, so it can use its styles. It can import other
 modules only by their full address, such as `https://esm.sh/d3`.

@@ -52,7 +52,7 @@ function _precompile_browser(workspace, ids)::Nothing
         (Dict("op" => "read", "address" => address) for address in
             ("clients/DataBrowserLive/layout", "views", "status", "types", "views/tree/state/range", "views/tree/state/expanded",
              "views/tree/state/failed", "views/tree/output/selection", "views/metadata/state/range",
-             "views/data/state/views", "views/plot/state/plots",
+             "views/data/state/views",
              "views/plot/state/plot"))...,
         Dict("op" => "read", "address" => "timeline", "columns" => ["time", "reads"]),
         Dict("op" => "read", "address" => "errors", "range" => [0, 10], "columns" => ["id", "call", "summary"]),
@@ -122,6 +122,7 @@ function _precompile_plot(workspace)::Nothing
         timedwait(() -> get(drawn, editor, (0, 0)) != before, 60) === :ok || error("The precompile workload got no message for the figure")
         sends(window, DataBrowserPlots.Drawn(drawn[editor]...))
     end
+    describe_view!(workspace, :grafico, [:limits => Dict{String,Any}(), :size => Int[]])
     for plot in (
         @plot(mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = binned(:filename)), begin
             visual(Lines)

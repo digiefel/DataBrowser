@@ -21,19 +21,8 @@ figure from a plot made by `@plot` and shows it the same way.
 
 - The state `plot` holds the label of the plot. While it is empty, the view shows the first plot,
   by label, that `item_plots` gives for the items.
-- The state `plots` holds the labels of the plots that `item_plots` gives for the items, for a
-  client to offer as the values of `plot`. It is empty until a window shows the view.
-- The state `limits` holds the limits of each axis that the user zoomed or panned, as
-  `[xmin, ymin, xmax, ymax]`. Its key is the place of the axis in the grid of the figure: `"1,2"`
-  for `fig[1, 2]`, and `"1,1/2,1"` for the place `[2, 1]` of a layout at `fig[1, 1]`. An axis
-  without a key has its automatic limits, and a reset of its zoom removes its key. A new figure,
-  such as after a change of the items, keeps them.
-  TODO: when a plot has an axis for each group, a change of the items can move a zoom to the
-  axis of another group.
-- The state `size` holds the width and the height of the figure, in logical pixels. All windows of the view
-  show one figure, for example on a phone and on a computer, and the window that the user works in
-  writes its size here. While it is empty, the figure has the size that its code gives it.
-- What the user picks is a rectangle: the state `selection` holds it, as the limits of the axis that has it, in the form of the state `limits`.
+- What the user picks is a rectangle: the state `selection` holds it, as the limits of the axis that has it, `[xmin, ymin, xmax, ymax]`. Its key is the place of the axis in the grid of the figure: `"1,2"`
+  for `fig[1, 2]`, and `"1,1/2,1"` for the place `[2, 1]` of a layout at `fig[1, 1]`.
 - The output `selection` holds the data in the rectangle: a part `view(item, indices...)` of each item that the figure draws there, such as rows of a table. A figure can
   also draw numbers that are in no item, such as an average that its code computes. If the axis draws nothing else, the selection holds a table of the points, a [`PlottedPoints`](@ref).
   When the items change, the view selects again what is in the rectangle.
@@ -45,17 +34,29 @@ workspace["views/<view id>/state/selection"] = Dict("1,1" => [0.1, 0.0, 0.3, 5.0
 workspace.views["<id of another view>"] = SmartView()    # shows the selected data
 workspace["views/<id of another view>/input/items"] = "views/<view id>/output/selection"
 ```
+
+The renderer adds three states that `output` does not get (see `describe_view!` of DataBrowserCore):
+
+- `limits` holds the limits of each axis that the user zoomed or panned, in the form of the selection. An axis
+  without a key has its automatic limits, and a reset of its zoom removes its key. A new figure,
+  such as after a change of the items, keeps them.
+  TODO: when a plot has an axis for each group, a change of the items can move a zoom to the
+  axis of another group.
+- `size` holds the width and the height of the figure, in logical pixels. All windows of the view
+  show one figure, for example on a phone and on a computer, and the window that the user works in
+  writes its size here.
+- `plots` holds the labels of the plots that `item_plots` gives for the items, for a
+  client to offer as the values of `plot`. It is empty until a window shows the view.
 """
 Base.@kwdef struct MakieView <: AbstractPlotView
     plot::String = ""
-    plots::Vector{String} = String[]
-    limits::Dict{String,Vector{Float64}} = Dict{String,Vector{Float64}}()
-    size::Vector{Int} = Int[]
 end
 DataBrowserAPI.kind(::Type{MakieView}) = :makie
-# The label of the plot that the view draws.
-DataBrowserAPI.label(view::MakieView)::String =
-    !isempty(view.plot) ? view.plot : !isempty(view.plots) ? first(view.plots) : "Plot"
+# The label of the plot that the view draws, which is the first of the state `plots` until the user chooses one.
+function DataBrowserAPI.label(x::DataBrowserCore.PlacedView{MakieView})::String
+    plots = [value for (name, value) in x.drawing if name === :plots]
+    return !isempty(x.view.plot) ? x.view.plot : isempty(plots) || isempty(only(plots)) ? "Plot" : first(only(plots))
+end
 
 """
     GraficoView(; code=nothing)
@@ -74,7 +75,7 @@ The code of the view, at `views/<view id>/code`, is the plot itself, and an assi
   the view adds it again at each start.
 - With `nothing`, the view draws an empty plot, for the user to build in the plot editor.
 
-The states `limits` and `size`, and the selection, hold the limits of each axis, the size of the figure and what the user selected, as those of a `MakieView` do.
+The states `limits` and `size` of its renderer, and the selection, hold the limits of each axis, the size of the figure and what the user selected, as those of a `MakieView` do.
 
 The plot below shows two columns of the data of each item, with a color
 for each value of a metadata key. A plot with data of its own, such as `data(table)`, draws
@@ -90,10 +91,7 @@ workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/out
 """
 Base.@kwdef struct GraficoView <: AbstractPlotView
     code::Union{Nothing,Address,Graphic} = nothing
-    limits::Dict{String,Vector{Float64}} = Dict{String,Vector{Float64}}()
-    size::Vector{Int} = Int[]
 end
-GraficoView(plot::Graphic) = GraficoView(; code=plot)
 DataBrowserAPI.kind(::Type{GraficoView}) = :grafico
 # TODO: the title of the figure.
 DataBrowserAPI.label(::GraficoView)::String = "Plot"
@@ -179,7 +177,7 @@ A `MakieView` draws the plot of `item_plots` with the label of its state `plot`,
 A `GraficoView` draws the plot of its code, or an empty plot for the plot editor. A plot made by `@plot` with data of its own draws no items.
 
 As for every view, a view that the workspace holds has its output at the address `views/<view id>/output`, which gets a new revision when the items, the
-states or the code of the view change. The figure has the size and the zoom of the windows of the view, from the states `size` and `limits`. Each call of `output` runs the code of
+states or the code of the view change. The figure has the size that its code gives it, and shows all of its data: the windows add the zoom and the size that the user chose. Each call of `output` runs the code of
 the plot and returns a new `Figure`, so a script can change the one that it gets. The windows of the view show one figure together, which they get from one call.
 TODO: a plot with data of its own does not follow the items in that data.
 TODO: a plot made by `@plot` can hold functions, such as one in its mapping. An edit of such a function gives no new revision.
@@ -246,25 +244,11 @@ function shown(workspace, view, found, files::Vector{String})
     isempty(found.waiting) || DataBrowserCore.processed(workspace, found.waiting)
     ready = isempty(found.waiting) && found.plot !== nothing && (!isempty(found.drawn) || draws_without_items(found.chosen))
     made = ready ? Makie.Figure(found.plot, workspace, found.drawn) : nothing
-    ## The windows change the zoom and the size of the open figure themselves, so these states are no reason to run the plot again.
-    made === nothing || with(() -> lay_out!(made, view), DataBrowserAPI.STATES_READ => nothing)
     message = made === nothing && isempty(found.waiting) ? missing_figure(workspace, found) : ""
     return (; figure=made, message, found.plot, found.drawn, found.waiting, found.failed, found.labels, files)
 end
 
-# Give `figure` the size and the zoom that the states of `view` hold.
-function lay_out!(figure::Makie.Figure, view::AbstractPlotView)::Nothing
-    isempty(view.size) || Makie.resize!(figure.scene, view.size...)
-    for axis in figure.content
-        axis isa Makie.Axis && haskey(view.limits, place(axis)) || continue
-        x0, y0, x1, y1 = view.limits[place(axis)]
-        ## Makie computes the limits of an axis again when it saves the figure, except for these.
-        axis.limits[] = ((x0, x1), (y0, y1))
-    end
-    return nothing
-end
-
-# The place of `axis` in the grid of its figure, the key of the state `limits` of a view:
+# The place of `axis` in the grid of its figure, the key of the states `limits` and `selection` of a view:
 # `"1,2"` for `fig[1, 2]`, and `"1,1/2,1"` for the place `[2, 1]` of a layout at `fig[1, 1]`.
 function place(axis::Makie.Axis)::String
     places = String[]

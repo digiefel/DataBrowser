@@ -64,6 +64,7 @@ end
         workspace.views["tree"] = TreeView()
         workspace.views["table"] = MetadataTable()
         workspace.tags["good"] = Tag("good")
+        DataBrowserCore.describe_view!(workspace, :metadata, [:widths => Dict{String,Any}()])
         for (address, value) in ("views/table/state/label" => "Samples", "views/table/state/sort" => "label", "views/table/state/widths/label" => 80,
                 "tags/good/items" => ["b"], "items/a/tags" => ["good"], "files/a.jl" => "1 + 1", "modules/quiet.jl" => false,
                 "clients/<client name>/layout" => Dict("split" => "row"), "config/cache_memory_limit" => "2 GB")

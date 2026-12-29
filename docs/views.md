@@ -117,16 +117,17 @@ DataBrowser provides these view types:
 
 | View type | Kind | Input | State |
 | --- | --- | --- | --- |
-| `MetadataTable` | `:metadata` | `items` | `range`, `columns`, `filter`, `sort`, `widths`, `order`, `hidden` |
+| `MetadataTable` | `:metadata` | `items` | `range`, `columns`, `filter`, `sort`, and from the renderer `widths`, `order`, `hidden` |
 | `TreeView` | `:tree` | | `range`, `columns`, `group`, `groupby`, `expanded`, `collapsed`, `failed`, `filter`, `search`, `sort` |
-| `MakieView` | `:makie` | `items` | `plot`, `plots`, `limits`, `size` |
-| `GraficoView` | `:grafico` | `items` | `limits`, `size` |
+| `MakieView` | `:makie` | `items` | `plot`, and from the renderer `limits`, `size`, `plots` |
+| `GraficoView` | `:grafico` | `items` | from the renderer `limits`, `size` |
 | `TableView`, `ImageView`, `TextView`, `PageView` | `:data` | `items` | `range` |
 | `StructureView` | `:data` | `items` | `range`, `expanded` |
 | `SmartView` | `:data` | `items` | `range`, `views` |
 | `CodeView` | `:code` | `code`, `items` | `views` |
 
-Each type chooses its own states. A table and a tree list items, so they have a filter and a sort, and a plot has the zoom of its axes.
+Each type chooses its own states. A table and a tree list items, so they have a filter and a sort. A state that only the drawing uses, such as the zoom of a plot, comes from the renderer, so its address exists once a client
+has connected or the saved view has a value for it.
 
 A `MetadataTable` shows one row for each item of the workspace, groups included, with the metadata
 of the item in the columns. With other `items`, it shows these. A `TreeView` shows items as a tree in which a group holds its members, for the kinds of
@@ -837,11 +838,11 @@ reads `workspace.items[ids]` of items that are not computed yet, it computes the
 
 The output of a plot is a Makie `Figure`. All windows of the view show the same figure, for example on a computer and on a phone, so a zoom in one of them shows in all.
 Makie lays out a figure for one size, which is the size of the window that you work in, and the other windows scale the figure to fit. The first click in such a window
-only gives the plot the size of that window. A script gets a figure of its own, with the same size and zoom: each read of the output runs the code of the plot and gives a new `Figure`.
+only gives the plot the size of that window. A script gets a figure of its own, with all of the data and the size that the code of the plot gives: each read of the output runs this code and gives a new `Figure`.
 
 ```julia
-save("<file name>.png", workspace["views/<view id>/output/figure"])    # the plot as the windows show it
-workspace["views/<view id>/state/size"] = [900, 600]                   # another size, in the windows too
+save("<file name>.png", workspace["views/<view id>/output/figure"])    # the plot, without the zoom of the windows
+workspace["views/<view id>/state/size"] = [900, 600]                   # another size, in all windows
 ```
 
 If the output of your own view type has a size, such as an image that `output` draws, give the type a field `size::Vector{Int}`. The windows then share it in the same way

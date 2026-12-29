@@ -187,27 +187,30 @@ end
     end
 end
 
-@testitem "only a change of a state that `output` reads computes the output again" setup=[ViewPartsTests] begin
+@testitem "a state that the renderer declares is shared and saved, and computes nothing" setup=[ViewPartsTests] begin
     Base.@kwdef struct Titled <: API.AbstractView
-        title::String = ""
-        shows_title::Bool = false
-        color::String = "red"
+        title::String = "none"
     end
     runs = Ref(0)
-    API.output(items, view::Titled) = (runs[] += 1; view.shows_title ? view.title : "no title")
-    in_workspace() do workspace
+    API.output(items, view::Titled) = (runs[] += 1; view.title)
+    folder = mktempdir()
+    declare(workspace) = DBCore.describe_view!(workspace, "Titled", :Titled, [:color => "red"])
+    in_workspace(folder) do workspace
         workspace.views["titled"] = Titled()
-        shown() = workspace["views/titled/output"]
-        @test shown() == "no title" && runs[] == 1
+        @test_throws Exception workspace["views/titled/state/color"] = "blue"
+        declare(workspace)
+        @test workspace["views/titled/state/color"] == "red"
+        @test workspace["views/titled/output"] == "none" && runs[] == 1
         workspace["views/titled/state/color"] = "blue"
+        @test workspace["views/titled/output"] == "none" && runs[] == 1
         workspace["views/titled/state/title"] = "Numbers"
-        @test workspace["views/titled/state/color"] == "blue"
-        @test shown() == "no title" && runs[] == 1
-        ## Now the code reads the title too, with the value that it got before.
-        workspace["views/titled/state/shows_title"] = true
-        @test shown() == "Numbers"
-        workspace["views/titled/state/title"] = "Digits"
-        @test shown() == "Digits"
+        @test workspace["views/titled/output"] == "Numbers" && runs[] == 2
+        ## The struct has this state already.
+        @test_throws ArgumentError DBCore.describe_view!(workspace, "Titled", :Titled, [:title => ""])
+    end
+    in_workspace(folder) do workspace
+        declare(workspace)
+        @test workspace["views/titled/state/color"] == "blue" && workspace["views/titled/state/title"] == "Numbers"
     end
 end
 

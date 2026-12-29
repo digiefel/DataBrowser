@@ -280,6 +280,7 @@ export default renderer('code', (el, view, ws) => {
     }
     window.addEventListener('pointerup', release, true)
     window.addEventListener('pointercancel', release, true)
+    // These are the fields of its struct. TODO: a view in the code lacks the states that only its renderer declares, since the code has no place for them.
     let state = { ...part.state }
     // The states that the code had last, and whether the plot shows others, which the user only looks at.
     let saved = state

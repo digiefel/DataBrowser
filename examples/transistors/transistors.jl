@@ -198,8 +198,7 @@ workspace["views/curves/input/items"] = "views/tree/output/selection"
 workspace.views["thresholds"] = GraficoView(thresholds)
 workspace["views/thresholds/input/items"] = item_address.(gate_sweeps)
 workspace.views["metadata"] = MetadataTable(; filter="length > 0", sort="sweep DESC, length, width",
-    order=["label", "length", "width", "threshold", "current_per_width"], widths=Dict("label" => 260.0),
-    hidden=["id", "readiness", "groups", "tags", "filename", "sweep"])
+    columns=["label", "length", "width", "threshold", "current_per_width"])
 workspace["views/metadata/state/selection"] = Address("views/tree/state/selection")
 
 # The names that the windows show. The window of the curves shows the name of its plot.

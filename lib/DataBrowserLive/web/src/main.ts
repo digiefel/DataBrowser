@@ -19,7 +19,7 @@ import './grid'
 import './data'
 import './terminal'
 import { at, connect, route, whole, type Workspace } from './runtime'
-import { renderers, type DeclaredView } from './renderer'
+import { drawingStates, renderers, type DeclaredView } from './renderer'
 import { withState } from './state'
 import { loadMods, RENDERER_CHANGED } from './mods'
 import { givePictures } from './pictures'
@@ -264,8 +264,16 @@ class DBWindow extends HTMLElement {
 // keeps its own layout, and so does a phone, whose screen needs another arrangement.
 const LAYOUT = `clients/DataBrowserLive${phone ? 'Phone' : ''}/layout`
 
-// The views of the workspace, each with its label.
-async function readViews(ws: Workspace): Promise<{ view: DeclaredView; label: string }[]> {
+// The views of the workspace, each with its label. The workspace learns the states that only a renderer uses here, before the first view of its kind is drawn. A new
+// Julia process learns them again.
+async function readViews(ws: Workspace, declared = false): Promise<{ view: DeclaredView; label: string }[]> {
+  const views = await declaredViews(ws)
+  const missing = [...drawingStates].filter(([kind, state]) => views.some(({ view }) => view.kind === kind && Object.keys(state).some(name => !(name in view.addresses))))
+  if (declared || !missing.length) return views
+  await Promise.all(missing.map(([kind, state]) => ws.request('viewtypes', 'viewtype.describe', { kind, state })))
+  return readViews(ws, true)
+}
+async function declaredViews(ws: Workspace): Promise<{ view: DeclaredView; label: string }[]> {
   const reply = await ws.read('views')
   return (reply.kind === 'views' ? reply.table.toArray() : []).map(row => ({
     view: { id: row.id, kind: row.kind, output: `views/${row.id}/output`, inputs: JSON.parse(row.inputs), addresses: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects), runs: row.messages.includes('Start') && row.messages.includes('Stop') },

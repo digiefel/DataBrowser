@@ -541,8 +541,8 @@ mutable struct Views
     ## picked in it, the revision of its output for which the items that belong to it were found. See `follow!` and `pick!`.
     const follows::Dict{String,String}
     const picked_at::Dict{String,Int}
-    ## Under `lock`: for each view type with an output, the names of the states that the code read; see `noting_states`.
-    const states_read::Dict{Type,Set{Symbol}}
+    ## Under `lock`: for each kind of view, the states that only its renderer uses, each with its starting value; see `describe_view!`.
+    const drawing::Dict{Symbol,Vector{Pair{Symbol,Any}}}
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int

@@ -223,6 +223,7 @@ end
         @test reads("items/w1/metadata/lot", "Lw1")
         @test reads("views/linked/input/items/w1/metadata/lot", "Lw1")
         @test_throws Exception read(workspace, "items/w9")
+        DBCore.describe_view!(workspace, :metadata, [:widths => Dict{String,Any}(), :hidden => ["id", "readiness"]])
         # A subscriber of a piece wakes only when the piece changes, not at each revision of the value.
         workspace["views/table/state/widths"] = Dict("lot" => 200)
         pieces = Channel{Int}(Inf)
@@ -808,6 +809,7 @@ end
         workspace["views/table/state/selection"] = ["w1"]
         workspace["views/table/state/range"] = 120:219
         add_lots!(workspace; wafers=["items/w1"])
+        DBCore.describe_view!(workspace, :metadata, [:widths => Dict{String,Any}(), :hidden => ["id", "readiness"]])
         workspace["views/table/state/widths"] = Dict("lot" => 200)
         # Each client has its own layout, which has a revision for each write.
         told = Channel{Int}(Inf)
@@ -823,12 +825,14 @@ end
     end
     workspace = DBCore.open_workspace(WafersProject())
     try
+        # The client that connects declares the states of its renderer again.
+        DBCore.describe_view!(workspace, :metadata, [:widths => Dict{String,Any}(), :hidden => ["id", "readiness"]])
         views = read(workspace, "views").table
         @test views.id == ["table", "lots"]
         @test views.inputs[1]["items"] == "views/table/input/items"
         @test read(workspace, "views/table/output/selection").values == ["w1"]
         @test read(workspace, "views/table/state/range").values == 120:219
-        @test only(read(workspace, "views/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Float64", value=200.0)
+        @test only(read(workspace, "views/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Int64", value=200)
         @test read(workspace, "views/table/state/hidden").values == ["id", "readiness"]
         # TOML has no null, so the layout comes back without it.
         @test JSON.parse(read(workspace, "clients/DataBrowserLive/layout").text) == Dict("split" => "row", "windows" => ["table"])

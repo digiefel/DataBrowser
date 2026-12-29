@@ -208,7 +208,7 @@ end
 # Send the client the status, if it is another one than the last.
 function tell_status!(window::PlotWindow)
     (; plot) = window
-    wanted = current_view(plot.workspace, plot.view).view.size
+    wanted = figure_size(plot)
     @lock plot.lock begin
         (; status, figure) = plot
         ## A window that just opened gets the figure a moment later than the others, and the figure takes a new size a moment after the client has it.
@@ -272,7 +272,11 @@ function draw!(plot::OpenPlot)
     at = revision(workspace, address)
     found = try
         ## The figure gets its zoom from `take_limits!`, which first needs the limits that Makie computes.
-        @lock WgpuMakie.FIGURE_LOCK DataBrowserAPI.output(workspace.views[view]; limits=Dict{String,Vector{Float64}}())
+        @lock WgpuMakie.FIGURE_LOCK begin
+            found, wanted = DataBrowserAPI.output(workspace.views[view]), figure_size(plot)
+            found.figure === nothing || isempty(wanted) || Makie.resize!(found.figure.scene, wanted...)
+            found
+        end
     catch error
         all(isclosed, shown_windows(plot)) && return
         plot.read_at = at
@@ -367,16 +371,17 @@ end
 #
 # The state `size` alone says how large the figure is. Each viewer also tells Makie the size that it has, which can be an old one: while the
 # user resizes the window on a computer, the viewer on a phone is a few sizes behind.
+figure_size(plot::OpenPlot)::Vector{Int} = plot.workspace["views/$(plot.view)/state/size"]
 function follow_size!(plot::OpenPlot, figure)
     area = Makie.events(figure.scene).window_area
     Makie.on(area; priority=typemax(Int)) do given
-        wanted = current_view(plot.workspace, plot.view).view.size
+        wanted = figure_size(plot)
         isempty(wanted) || Makie.widths(given) == wanted || (area[] = Makie.Rect2i(0, 0, wanted...))
         return Makie.Consume(false)
     end
 end
 function take_size!(plot::OpenPlot)
-    wanted, figure = current_view(plot.workspace, plot.view).view.size, plot.figure
+    wanted, figure = figure_size(plot), plot.figure
     (figure === nothing || isempty(wanted) || collect(size(figure.scene)) == wanted) && return
     foreach(tell_status!, shown_windows(plot))
     @lock WgpuMakie.FIGURE_LOCK Makie.events(figure.scene).window_area[] = Makie.Rect2i(0, 0, wanted...)
@@ -389,6 +394,7 @@ end
 # changes the state. Makie zooms and pans the axes, so the state follows the limits that Makie aims
 # for, `targetlimits`; a reset brings back the limits that Makie computed from the data, and removes
 # the axis from the state.
+chosen_limits(plot::OpenPlot)::Dict{String,Vector{Float64}} = plot.workspace["views/$(plot.view)/state/limits"]
 
 # Save each zoom, pan and reset of the axes of `figure` from now on. The axes have the limits that Makie
 # computed from the data at this moment.
@@ -400,7 +406,7 @@ function follow_limits!(plot::OpenPlot, figure)
         followed && continue
         Makie.on(axis.targetlimits) do target
             plot.takes_limits && return
-            saved = copy(current_view(plot.workspace, plot.view).view.limits)
+            saved = chosen_limits(plot)
             if isapprox(target, plot.automatic[axis])
                 delete!(saved, place(axis))
             else
@@ -423,7 +429,7 @@ function take_limits!(plot::OpenPlot)
     (; figure) = plot
     figure === nothing && return
     @lock WgpuMakie.FIGURE_LOCK begin
-        limits = current_view(plot.workspace, plot.view).view.limits
+        limits = chosen_limits(plot)
         limits == plot.limits && return
         plot.limits, plot.takes_limits = copy(limits), true
         try
@@ -520,8 +526,8 @@ end
 
 # A client offers the labels of the plots that fit the items as the values of the state `plot` of
 # a `MakieView`, which the state `plots` holds. A `GraficoView` draws a plot made by `@plot`.
-offer!(workspace, view::String, shown::MakieView, labels::Vector{String}) =
-    labels == shown.plots || (workspace["views/$view/state/plots"] = labels)
+offer!(workspace, view::String, ::MakieView, labels::Vector{String}) =
+    labels == workspace["views/$view/state/plots"] || (workspace["views/$view/state/plots"] = labels)
 offer!(workspace, view::String, ::GraficoView, labels::Vector{String}) = nothing
 
 end

@@ -13,7 +13,7 @@
 // DataBrowserLive has for the kind of that type. A mod that gives the starting value of each state of
 // its views, as `state` of a JavaScript mod or `<meta name="databrowser-state">` of an HTML mod,
 // describes a view type of its own to the host, with the request `viewtype.describe`, each time it
-// loads. A mod for a type that the host does not have
+// loads. For a type that the host has, the states add to those of the type. A mod for a type that the host does not have
 // yet waits for it: the host lists its view types again when Revise loads a new one.
 //
 // A JavaScript mod exports one object, `{ view, render }`, where `render(el, view, ws)` draws as a

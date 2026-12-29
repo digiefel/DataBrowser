@@ -67,8 +67,15 @@ export function around(el: HTMLElement, top: number, height: number, drawn?: [nu
 /** The renderer of each kind of view. */
 export const renderers = new Map<string, Renderer>()
 
-/** Draw every view of `kind` with `draw`. */
-export function renderer(kind: string, draw: Renderer): Renderer {
+/** The states that only the renderer of each kind uses, by name, each with its starting value. */
+export const drawingStates = new Map<string, Record<string, unknown>>()
+
+/**
+ * Draw every view of `kind` with `draw`. `state` gives the states that only `draw` uses, such as the width of a column, each with its starting value. The workspace shares
+ * and saves them as any state, and the code of the view in Julia never gets them.
+ */
+export function renderer(kind: string, draw: Renderer, state?: Record<string, unknown>): Renderer {
   renderers.set(kind, draw)
+  if (state) drawingStates.set(kind, state)
   return draw
 }

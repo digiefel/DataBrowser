@@ -51,8 +51,8 @@ export default renderer('metadata', (el, view, ws) => {
   let left = 0 // the horizontal scroll position drawn
   // The states of the view that the table follows: the width of each resized column in pixels, the
   // names of the columns in the order to show them, the names of the hidden columns, and its sort, the
-  // text of a SQL ORDER BY, such as `"pulse" DESC`.
-  const state = view.state as { widths: Record<string, number>; order: string[]; hidden: string[]; sort: string }
+  // text of a SQL ORDER BY, such as `"pulse" DESC`. If `columns` has names, the table has these columns alone.
+  const state = view.state as { columns: string[]; widths: Record<string, number>; order: string[]; hidden: string[]; sort: string }
   let resized: Record<string, number> = {} // the width of a column while its border is dragged
   // On a phone: the width that fits the contents of a column, once the table has read some, and those that a finger gave.
   const fitted: Record<string, number> = {}
@@ -71,7 +71,8 @@ export default renderer('metadata', (el, view, ws) => {
   // The ORDER BY of one column, ascending or descending.
   const sortBy = (name: string, down: boolean) => `"${name.replaceAll('"', '""')}"${down ? ' DESC' : ''}`
   let ready = false // whether the host has given the states
-  let names: string[] = [] // the name of every column of the input, once the host has given them
+  let given: string[] = [] // the name of every column of the input, once the host has given them
+  let names: string[] = [] // the columns that the table can show
 
   // The columns that the table shows, each with its place: first the ones that the state `order`
   // names, then the others as the input gives them.
@@ -96,7 +97,7 @@ export default renderer('metadata', (el, view, ws) => {
     const placed = all.filter((column, i) => (phone && i === 0) || column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
     const found = await output(ws, view.output, {
       range: asked,
-      columns: [...new Set(['id', ...names.filter(name => name === 'readiness'), ...placed.map(column => column.name)])],
+      columns: [...new Set(['id', ...given.filter(name => name === 'readiness'), ...placed.map(column => column.name)])],
     })
     if (!found) return undefined
     const fields = new Map<string, Field>(found.cells.schema.fields.map((field: Field) => [field.name, field]))
@@ -155,11 +156,13 @@ export default renderer('metadata', (el, view, ws) => {
     moved: () => el.scrollLeft !== left,
     // A read of no items gives the names of the columns, which can change with each revision.
     changed: async () => {
-      names = (await output(ws, view.output, { range: [0, 0] }))?.names ?? []
+      given = (await output(ws, view.output, { range: [0, 0] }))?.names ?? []
+      choose()
       await draw()
     },
   })
   const draw = list.draw
+  const choose = () => (names = state.columns?.length ? state.columns.filter(name => given.includes(name)) : given)
   rows.onclick = event => {
     const row = (event.target as HTMLElement).closest<HTMLElement>('.row')
     if (row) list.select(Number(row.dataset.row), howOf(event))
@@ -233,8 +236,9 @@ export default renderer('metadata', (el, view, ws) => {
     chosenWidths = JSON.parse(whole(await ws.read(PHONE_WIDTHS)) ?? '{}')
     draw()
   })
-  view.follow(['widths', 'order', 'hidden', 'sort'], () => {
+  view.follow(['columns', 'widths', 'order', 'hidden', 'sort'], () => {
     ready = true
+    choose()
     draw()
   })
-})
+}, { widths: {}, order: [], hidden: ['id', 'readiness'] })

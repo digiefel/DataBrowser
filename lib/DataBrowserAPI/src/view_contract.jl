@@ -67,8 +67,9 @@ argument is `Workspace`.
 An input that follows items, such as the selection of another view, gives the method a vector of these items, with their data. An input that follows another value,
 such as the output of another view, gives that value.
 
-The fields of `view` hold the present state. The names `selection` and `label` belong to the workspace, so no field has them. The workspace keeps the result, and computes it again when the input changes, or a state that the method read, as `view.<state>`. A
-state that it did not read, such as the width of a column, only goes to the windows:
+The fields of `view` hold the present state. The names `selection` and `label` belong to the workspace, so no field has them. The workspace keeps the result, and computes it again when the input or any field changes.
+A state that only the drawing uses, such as the width of a column, is no field: the renderer declares it, with its starting value. It is shared and saved in the same way, and a change of it
+only goes to the windows:
 
 ```text
     the user widens a column ──▶ views/<view id>/state/widths ──▶ each window draws the column wider
@@ -99,7 +100,7 @@ DataBrowserAPI.output(items::AbstractVector{<:AbstractDataItem}, view::<view typ
 ## The size of a view
 
 The browser lays out most views, such as a table, for the size of each window. A view whose output has a size of its own, such as a
-figure or an image, needs a state `size`, a `Vector{Int}` with the width and the height in logical pixels. The view has this one size, whatever the
+figure or an image, needs a state `size`, a `Vector{Int}` with the width and the height in logical pixels. If `output` draws for this size, as for an image, `size` is a field. The view has this one size, whatever the
 number of its windows, and the window that the user works in writes it. A window of another size shows the output scaled to fit:
 
 ```text
@@ -159,21 +160,6 @@ function viewed_type(m::Method)::Type
     types = Any[Base.rewrap_unionall(T, m.sig) for T in Base.unwrap_unionall(m.sig).parameters[2:end] if !Base.isvarargtype(T)]
     at = findlast(T -> T <: AbstractView && T !== Union{}, types)
     return at === nothing ? Union{} : types[at]
-end
-
-# While a workspace runs `output`, `STATES_READ` holds the view and a flag for each of its fields, which `view.<field>` sets. So the workspace knows which
-# states the output comes from. Tasks that `output` starts set the flags too.
-struct StatesRead
-    view::AbstractView
-    fields::Vector{Bool}
-end
-StatesRead(view::AbstractView) = StatesRead(view, fill(false, fieldcount(typeof(view))))
-const STATES_READ = ScopedValue{Union{Nothing,StatesRead}}(nothing)
-function Base.getproperty(view::AbstractView, name::Symbol)
-    read = STATES_READ[]
-    ## A copy of the view, such as one with another value, counts too.
-    read !== nothing && typeof(getfield(read, :view)) === typeof(view) && hasfield(typeof(view), name) && (getfield(read, :fields)[Base.fieldindex(typeof(view), name)] = true)
-    return getfield(view, name)
 end
 
 """

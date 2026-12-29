@@ -65,8 +65,7 @@
 # ```
 
 """
-    MetadataTable(; range=1:100, columns=String[], filter="", sort="",
-        widths=Dict(), order=String[], hidden=["id", "readiness"])
+    MetadataTable(; range=1:100, columns=String[], filter="", sort="")
 
 A view of kind `:metadata`: one table of the metadata of the items of its input `items`, or of every item of the
 workspace while nothing is assigned to that input. It has one row for each item, groups included,
@@ -80,18 +79,21 @@ and a script can write them too:
 
 - `range` says which part of the table to read: the items at these positions, counted from 1. A window
   writes the range of the items on screen to `range` once a scroll stops.
-- `columns` holds the names of the columns to read, and every column when it is empty.
+- `columns` holds the names of the columns of the table, in their order, and every column when it is empty.
 - `filter` is a SQL condition on the items, as in a [`TreeView`](@ref), and the table leaves out the items
   that do not meet it.
-- `widths` gives the width of a column in pixels, by the name of the column. A column without
-  an entry has the width that the client chooses.
-- `order` holds the names of the columns in the order in which the table shows them. The columns
-  that `order` leaves out follow, in the order of the input.
-- `hidden` holds the names of the columns that the table does not show.
 - `sort` orders the rows: it is the text of a SQL `ORDER BY` over the table `items` of
   `catalog.duckdb`, which has the columns `id`, `label` and one for each metadata key, such as
   `"pulse DESC, label"` (see [`query`](@ref)). With `sort=""`, the rows have the order of
   the input.
+
+The renderer adds the states with which the user arranges the columns in the windows (see [`describe_view!`](@ref)):
+
+- `widths` gives the width of a column in pixels, by the name of the column. A column without
+  an entry has the width that the client chooses.
+- `order` holds the names of the columns in the order in which the table shows them. The columns
+  that `order` leaves out follow, in the order of the output.
+- `hidden` holds the names of the columns that the table does not show, at first `id` and `readiness`.
 
 `output(workspace, items, table)`, where `nothing` as `items` stands for every item, gives `(; total, names, cells)`: `cells` is the table of the items in `range`
 with the columns asked for, `names` holds the names of all the columns, and `total` is the number of all the
@@ -101,8 +103,7 @@ latest version that has a result, and an id that the workspace does not have has
 ```julia
 using DataBrowserCore: output
 output(workspace, nothing, MetadataTable(; range=1:30, columns=["label", "pulse"], sort="pulse DESC, label")).cells
-workspace.views["<view id>"] = MetadataTable(; hidden=["id", "groups"])
-workspace["views/<view id>/state/order"] = ["label", "device"]
+workspace.views["<view id>"] = MetadataTable(; columns=["label", "device"])
 workspace["views/<view id>/state/sort"] = "pulse DESC, label"
 ```
 """
@@ -111,9 +112,6 @@ Base.@kwdef struct MetadataTable <: AbstractView
     columns::Vector{String} = String[]
     filter::String = ""
     sort::String = ""
-    widths::Dict{String,Float64} = Dict{String,Float64}()
-    order::Vector{String} = String[]
-    hidden::Vector{String} = ["id", "readiness"]
 end
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 DataBrowserAPI.label(::MetadataTable) = "Items"
@@ -224,18 +222,21 @@ is_optional(T::Type)::Bool = T !== Any && Nothing <: T
 unset(T::Type)::Union{Nothing,ViewInput} = is_optional(T) ? nothing : ViewInput(String[])
 
 """
-    PlacedView(view, inputs, selection, range)
+    PlacedView(view, inputs, selection, range, drawing)
 
 Internal. The view `view` as the workspace keeps it: with what each of its `inputs` follows, and with the id of the selection that it shares with another view, or `""` for one of its own.
 A `ValueView`, such as a `TableView`, also has a `range`, the positions of the items that its output holds, which is `nothing` for any other view.
+`drawing` has the states that only the renderer of the view uses, such as the width of a column, each with its starting value. The renderer declares them (see [`describe_view!`](@ref)), and the code of the view never gets them.
 """
 struct PlacedView{V<:AbstractView} <: AbstractView
     view::V
     inputs::Vector{Pair{Symbol,Union{Nothing,ViewInput}}}
     selection::String
     range::Union{Nothing,UnitRange{Int}}
+    drawing::Vector{Pair{Symbol,Any}}
 end
-PlacedView(view::AbstractView, range=nothing) = PlacedView(view, Pair{Symbol,Union{Nothing,ViewInput}}[name => unset(T) for (name, T) in view_inputs(typeof(view))], "", range)
+with_drawing(x::PlacedView, drawing) = PlacedView(x.view, x.inputs, x.selection, x.range, drawing)
+PlacedView(view::AbstractView, range=nothing) = PlacedView(view, Pair{Symbol,Union{Nothing,ViewInput}}[name => unset(T) for (name, T) in view_inputs(typeof(view))], "", range, Pair{Symbol,Any}[])
 DataBrowserAPI.kind(x::PlacedView) = kind(x.view)
 DataBrowserAPI.label(x::PlacedView) = Base.invokelatest(DataBrowserAPI.label, x.view)
 
@@ -256,7 +257,7 @@ follows_workspace(x::PlacedView)::Bool = all(isnothing ∘ last, x.inputs) && an
     ViewField
 
 Internal. A value of a view with an address of its own, as [`view_fields`](@ref) gives it: its `name`, its `type`, its
-`role`, and its `value` in the view as declared. The role is `:input`, `:state`, `:code` for the field `code` of a view whose code can be set, `:selection` or `:label`.
+`role`, and its `value` in the view as declared. The role is `:input`, `:state`, `:drawing` for a state that only the renderer uses, `:code` for the field `code` of a view whose code can be set, `:selection` or `:label`.
 """
 struct ViewField
     name::Symbol
@@ -265,20 +266,20 @@ struct ViewField
     value::Any
 end
 ViewField(name::Symbol, T::Type, value) = ViewField(name, T, name === :code ? :code : :state, value)
-# Whether the value of `field` is in the struct of the view.
+# Whether the code of the view gets the value of `field`, so that a change of it computes the output again.
 is_state(field::ViewField)::Bool = field.role in (:state, :code)
 
 """
     view_fields(view) -> Vector{ViewField}
 
 Internal. The fields of `view`: for a view of a Julia type, the fields of the type; for a [`ClientView`](@ref), one state of the type `Any` for each
-state that its client gave; and for a view in the workspace, also its inputs, its selection and its label.
+state that its client gave; and for a view in the workspace, also its inputs, its selection, its label and the states that only its renderer uses.
 """
 view_fields(view::AbstractView) = ViewField[ViewField(name, F, getfield(view, name)) for (name, F) in zip(fieldnames(typeof(view)), fieldtypes(typeof(view)))]
 view_fields(view::ClientView) = ViewField[ViewField(name, Any, value) for (name, value) in view.states]
 view_fields(x::PlacedView) = ViewField[(ViewField(name, ViewInput, :input, given) for (name, given) in x.inputs)...,
     ViewField(:selection, String, :selection, x.selection), ViewField(:label, String, :label, ""),
-    (x.range === nothing ? () : (ViewField(:range, UnitRange{Int}, x.range),))..., view_fields(x.view)...]
+    (x.range === nothing ? () : (ViewField(:range, UnitRange{Int}, x.range),))..., view_fields(x.view)..., (ViewField(name, Any, :drawing, value) for (name, value) in x.drawing)...]
 
 # `view` with `values` in place of the values of its fields, in the order of `view_fields`. A script can define the type of a view after the tasks of the workspace started,
 # so the call runs in the latest world.
@@ -286,9 +287,9 @@ with_fields(view::AbstractView, values) = Base.invokelatest(typeof(view), values
 with_fields(view::ClientView, values) = ClientView(view.type, view.kind, [name => value for ((name, _), value) in zip(view.states, values)], view.file)
 function with_fields(x::PlacedView, values)
     n = length(x.inputs)
-    states = values[n+3:end]
+    states, drawing = values[n+3:end-length(x.drawing)], values[end-length(x.drawing)+1:end]
     return PlacedView(with_fields(x.view, x.range === nothing ? states : states[2:end]), Pair{Symbol,Union{Nothing,ViewInput}}[name => value for ((name, _), value) in zip(x.inputs, values)],
-        values[n+1], x.range === nothing ? nothing : first(states))
+        values[n+1], x.range === nothing ? nothing : first(states), Pair{Symbol,Any}[name => value for ((name, _), value) in zip(x.drawing, drawing)])
 end
 
 # `view` with `f(field)` in place of the value of each of its states.
@@ -400,27 +401,6 @@ end
 function viewed(views::Views, address::AbstractString, part::Symbol)
     found = view_address(address)
     return found !== nothing && found.part === part && found.name === Symbol("") && haskey(views.views, found.view) ? found.view : nothing
-end
-
-# Whether the output of the view `x`, or what is selected in it, comes from its state `name`, as far as the views of its type have shown. Before the first output of the type, every
-# state can matter, except for a plot in a window: its first figure takes a size that the window writes meanwhile. The caller holds the lock of the views.
-function uses_state(views::Views, x::AbstractString, name::Symbol)::Bool
-    read = states_read(views, x)
-    return read === nothing ? name !== :label && !haskey(views.hosts, x) : name in read
-end
-states_read(views::Views, x::AbstractString)::Union{Nothing,Set{Symbol}} = get(views.states_read, typeof(views.views[x].view), nothing)
-
-# Call `f()`, which runs code of `view`, and note which states of `view` it reads.
-function noting_states(f, views::Views, view::PlacedView)
-    read, names = DataBrowserAPI.StatesRead(view.view), fieldnames(typeof(view.view))
-    found = nothing
-    try
-        return found = with(f, DataBrowserAPI.STATES_READ => read)
-    finally
-        ## A value that computes its parts later can read any state then, and so can a type with a `getproperty` of its own.
-        every = found isa ShownItems || which(getproperty, Tuple{typeof(view.view),Symbol}).module !== DataBrowserAPI
-        @lock views.lock union!(get!(Set{Symbol}, views.states_read, typeof(view.view)), every ? (names..., :range) : names[read.fields])
-    end
 end
 
 # Give `address` a new revision. The caller holds the lock of the views.
@@ -590,6 +570,7 @@ function change!(workspace::Workspace, ::Contents{:views}, id::AbstractString, v
         kept = ViewValues()
         for field in view_fields(copied)
             address = field_address(from, field)
+            field.role === :drawing && (kept[field.name] = copy_state(views.values[address]))
             haskey(views.follows, address) && (kept[field.name] = Address(views.follows[address]))
         end
         haskey(views.values, "views/$from/state/label") && get!(kept, :label, views.values["views/$from/state/label"])
@@ -616,6 +597,7 @@ function add_view!(workspace::Workspace, id::String, view::PlacedView, values::V
         count(field -> field.name === name, view_fields(view)) == 1 || throw(ArgumentError("A $(type_name(view)) has a field '$name', which every view has already"))
     end
     @lock views.lock begin
+        view = with_drawing(view, drawing_states(views, view))
         ## The view that had the id, with its runs, leaves whole.
         place_view!(workspace, id, view)
         end_runs!(views, id)
@@ -708,6 +690,7 @@ end
 
 """
     describe_view!(workspace, type, kind, states; file="") -> Nothing
+    describe_view!(workspace, kind, states) -> Nothing
 
 Add the view type that a client describes, such as a mod of DataBrowserLive: its name `type`, the
 kind of its views, the name and starting value of each state, and the path of the `file` that draws
@@ -719,17 +702,68 @@ views of a Julia type: `viewtypes` lists the type, and the request `view.add` ad
 A description of a type that the workspace has already replaces it. Each view of the type then
 takes the new states, and keeps the value of each state that something wrote. A view that
 is saved in `databrowser.toml` comes back when the description of its type arrives.
+
+If `type` is a Julia type, with or without its module, the `states` add to those of its struct. They are the states that only the renderer uses, such as the color of a
+histogram. Each has an address as any state, and is shared and saved, but `output` does not get it, so a change of it computes nothing. Without a `type`,
+the same holds for every view of the `kind`, as in `describe_view!(workspace, :metadata, [:widths => Dict{String,Any}()])`. A state that the struct has already is an error.
 """
 function describe_view!(workspace::Workspace, type::AbstractString, kind::Symbol, states::AbstractVector{<:Pair{Symbol}}; file::AbstractString="")::Nothing
     views, described = workspace.view_table, ClientView(String(type), kind, Pair{Symbol,Any}[states...], String(file))
+    T = julia_type(type)
+    T === nothing || check_drawing(T, states)
     existing, kept = @lock views.lock begin
         views.described[described.type] = described
-        views.descriptions += 1
-        views.revisions["viewtypes"] = viewtypes_revision(views)
         [x => stored(workspace, x) for (x, view) in views.views if view.view isa ClientView && view.view.type == described.type],
         [x => entry for (x, entry) in views.lost if get(get(entry, "view", Dict()), "described", nothing) == described.type]
     end
     foreach(((x, entry),) -> workspace.views[x] = entry, [existing; kept])
+    return take_drawing!(views)
+end
+function describe_view!(workspace::Workspace, kind::Symbol, states::AbstractVector{<:Pair{Symbol}})::Nothing
+    views = workspace.view_table
+    foreach(T -> Base.invokelatest(DataBrowserAPI.kind, T) === kind && check_drawing(T, states), concrete_types(AbstractView))
+    @lock views.lock views.drawing[kind] = Pair{Symbol,Any}[states...]
+    return take_drawing!(views)
+end
+
+# The view type of Julia with the name `name`, such as "DataBrowserCore.TableView" or "TableView", or `nothing`.
+julia_type(name::AbstractString)::Union{Nothing,Type} = (types = concrete_types(AbstractView); at = findfirst(T -> name in type_names(T), types); at === nothing ? nothing : types[at])
+type_names(T::Type) = (qualified(T), string(nameof(T)))
+# Refuse states of a renderer with the name of a value that the views of the type `T` have already.
+function check_drawing(T::Type, states)::Nothing
+    names = [field.name for field in view_fields(PlacedView(Base.invokelatest(T))) if field.role !== :input]
+    for (name, _) in states
+        name in names && throw(ArgumentError("A $(nameof(T)) has a state '$name' already"))
+    end
+    return nothing
+end
+# The states that only the renderer of `view` uses: those that clients declared, and those that `view` has. The caller holds the lock of the views.
+function drawing_states(views::Views, view::PlacedView)::Vector{Pair{Symbol,Any}}
+    view.view isa ClientView && return Pair{Symbol,Any}[]
+    T = typeof(view.view)
+    ## A mod can declare a state of the renderer that it replaces, with a starting value of its own.
+    declared = Pair{Symbol,Any}[(state for name in type_names(T) if haskey(views.described, name) for state in views.described[name].states)...]
+    unique!(first, append!(declared, get(views.drawing, Base.invokelatest(DataBrowserAPI.kind, T), ())))
+    names = first.(declared)
+    return Pair{Symbol,Any}[declared; filter(found -> !(first(found) in names), view.drawing)]
+end
+# Give each view the states that clients declared for it. A state that has a value keeps it.
+function take_drawing!(views::Views)::Nothing
+    @lock views.lock begin
+        views.descriptions += 1
+        views.revisions["viewtypes"] = viewtypes_revision(views)
+        for (x, view) in views.views
+            drawing = drawing_states(views, view)
+            isequal(drawing, view.drawing) && continue
+            views.views[x] = with_drawing(view, drawing)
+            for (name, value) in drawing
+                address = string(ViewAddress(x, :state, name))
+                haskey(views.values, address) || (views.values[address] = copy_state(value); raise!(views, address))
+            end
+            raise!(views, string(ViewAddress(x, :view)))
+        end
+        raise!(views, "views")
+    end
     notify(views.event)
     return nothing
 end
@@ -1577,7 +1611,7 @@ function read_address(workspace::Workspace, ::Val{:views}; range=nothing, column
     labels = String[view_label(found, x) for ((x, _), found) in zip(declared, from)]
     table = (id=String[x for (x, _) in declared], label=labels, kind=String[kind_name(view) for (_, view) in declared],
         inputs=[addresses(x, view, (:input,)) for (x, view) in declared],
-        state=[addresses(x, view, (:state, :selection, :label)) for (x, view) in declared],
+        state=[addresses(x, view, (:state, :drawing, :selection, :label)) for (x, view) in declared],
         follows=[Dict{String,String}(String(field.name) => found for (field, found) in ((field, followed(workspace, field.value)) for field in view_fields(view))
             if found !== nothing) for (_, view) in declared],
         selects=[(; id=selection_id(view, x), of=lists_items(view) ? "items" : "parts") for (x, view) in declared],
@@ -1589,8 +1623,9 @@ function read_address(workspace::Workspace, ::Val{:viewtypes}; range=nothing, co
     views = workspace.view_table
     ## A script may have defined the type and its methods after this task started, so the search runs in the latest world.
     types = Base.invokelatest(() -> sort!([String(kind(T)) => qualified(T) for T in concrete_types(AbstractView)]))
-    ## The view types that clients described follow, by their names.
+    ## The view types that only clients described follow, by their names.
     described = @lock views.lock sort!([String(view.kind) => name for (name, view) in views.described])
+    filter!(found -> julia_type(last(found)) === nothing, described)
     types = [types; described]
     return part((; type=last.(types), kind=first.(types)); rows=range, columns)
 end
@@ -1825,7 +1860,7 @@ function view_output(x::OutputRead)
     !isempty(view_methods(output, typeof(view.view))) ||
         error("A view of the type $(type_name(view)) has no output: `output` has no method for it")
     try
-        run() = noting_states(() -> with(() -> shown_output(x.workspace, view), READ_VIEW => x.output.view_id), views, view)
+        run() = with(() -> shown_output(x.workspace, view), READ_VIEW => x.output.view_id)
         found = view isa PlacedView{CodeView} ? run() : recorded(() -> with_first(x.workspace, run()), x.workspace, x.output.view_id)
         ## The address of such a field would be that of the selection.
         hasproperty(found, :selection) && error("The output of a $(type_name(view)) has a field 'selection', which every view has already")
@@ -1891,41 +1926,25 @@ end
 function compute_output(workspace::Workspace, x::AbstractString, given::NamedTuple)
     views = workspace.view_table
     taken(view) = with_states(view) do field
-        haskey(given, field.name) || return copy_state(shares_output(view) || @lock(views.lock, uses_state(views, x, field.name)) ? field.value : @lock views.lock views.values[field_address(x, field)])
+        haskey(given, field.name) || return copy_state(field.value)
         try
             taken_state(field.type, given[field.name])
         catch error
             throw(ArgumentError("The state '$(field.name)' of the view '$x' takes a value of the type $(field.type), not $(repr(given[field.name])): $(sprint(showerror, error))"))
         end
     end
-    view, runs, known = @lock views.lock begin
+    view, runs = @lock views.lock begin
         haskey(views.views, x) || error("The workspace has no view '$x'")
         view = view_for_output(views, x)
         check_states(view, keys(given))
-        view, single_runs(views, x), copy(something(states_read(views, x), Set{Symbol}()))
+        view, single_runs(views, x)
     end
-    runs === nothing || return last_output(taken, workspace, x, runs)
-    view = taken(view)
-    ## The code can read another state than before, as in another branch. Then the output needs the present value of that state.
-    is_old() = @lock views.lock haskey(views.views, x) && any(view_fields(view)) do field
-        is_state(field) && uses_state(views, x, field.name) && !(field.name in known) && !haskey(given, field.name) &&
-            !isequal(field.value, views.values[field_address(x, field)])
-    end
-    found = try
-        Some(compute(workspace, x, view))
-    catch
-        is_old() || rethrow()
-        nothing
-    end
-    return found === nothing || is_old() ? compute_output(workspace, x, given) : something(found)
+    return runs === nothing ? compute(workspace, x, taken(view)) : last_output(taken, workspace, x, runs)
 end
 
-# The view `x` with its present states. A state that the code did not read so far has its declared value, so that all its values share one computation.
-# The states are copies, as a later write can change the same vector. The caller holds the lock of the views.
-function view_for_output(views::Views, x::AbstractString)::AbstractView
-    declared = views.views[x]
-    return with_states(field -> copy_state(states_read(views, x) !== nothing && !uses_state(views, x, field.name) ? field.value : views.values[field_address(x, field)]), declared)
-end
+# The view `x` with its present states, without those that only its renderer uses. The states are copies, as a later write can change the same vector. The caller holds the lock of the views.
+view_for_output(views::Views, x::AbstractString)::AbstractView =
+    with_states(field -> copy_state(views.values[field_address(x, field)]), with_drawing(views.views[x], Pair{Symbol,Any}[]))
 
 # The output of `view`, whose states have their values, as a computation for the view `x` of `workspace`.
 function compute(workspace::Workspace, x::AbstractString, view::AbstractView)
@@ -2097,7 +2116,7 @@ function put_value!(workspace::Workspace, address::String, value, labels::Dict):
         value = taken_state(field.type, value)
         get!(() -> label_from(views, at.view), labels, at.view)
         field.role === :label && isempty(value) ? delete!(views.values, address) : (views.values[address] = value)
-        uses_state(views, at.view, field.name) && raise_output!(workspace, at.view)
+        is_state(field) && raise_output!(workspace, at.view)
         ## The view as a whole changes with each of its values.
         raise!(views, "views/$(at.view)")
     end
@@ -2147,7 +2166,7 @@ function write_piece!(workspace::Workspace, base::AbstractString, rest::Vector{S
     views = workspace.view_table
     whole = @lock views.lock begin
         _, field = located(views, base)
-        field.role === :state || error("A write to a piece of a value takes a state, and '$base' is none")
+        field.role in (:state, :drawing) || error("A write to a piece of a value takes a state, and '$base' is none")
         copy_state(views.values[base])
     end
     workspace[base] = with_piece(whole, rest, value)
@@ -2205,7 +2224,8 @@ current_view(workspace::Workspace, x::AbstractString)::AbstractView = @lock work
 
 # The view `x` with the current value of each of its states. Under the lock of `views`.
 function current_view(views::Views, x::AbstractString)::AbstractView
-    return with_states(field -> get(views.values, field_address(x, field), field.value), views.views[x])
+    view = views.views[x]
+    return with_fields(view, Any[is_state(field) || field.role === :drawing ? get(views.values, field_address(x, field), field.value) : field.value for field in view_fields(view)])
 end
 
 # What the label of the view `x` comes from: the label written to its address `views/<x>/state/label`, or
@@ -2247,7 +2267,7 @@ followed_files(view::PlacedView)::Vector{String} = String[file for (_, given) in
 # `[<project name>.clients.<client name>]`, and one table for each view. The table of a view holds
 # the view as it was declared, with the name of its type and the fields
 # that differ from the defaults of the type; the address that each input follows; and the value of
-# its label, of its selection, and of each state that differs from the declared one. A state that follows an address has a table with the `address`, and with the last `value`. A value that was never
+# its label, of its selection, and of each state that differs from the declared one, with the states that only the renderer uses in a table of their own, `drawing`. A state that follows an address has a table with the `address`, and with the last `value`. A value that was never
 # written has no key, and neither does a field that holds `nothing`, since TOML has no null. For
 # example, for a project named `wafers`, with one view that DataBrowserLive shows in one window:
 #
@@ -2274,6 +2294,9 @@ followed_files(view::PlacedView)::Vector{String} = String[file for (_, given) in
 # range = [11, 110]
 # selection = ["w1"]                     # without a catalog, which otherwise keeps the selection
 # sort = {address = "views/tree/state/sort", value = "label"}
+#
+# [wafers.views.metadata1.drawing]
+# order = ["date", "thickness"]
 # ```
 #
 # A workspace reads the file when it opens. An assignment only marks the views as
@@ -2400,6 +2423,10 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
         ## field when it holds its default.
         Nothing <: field.type && field.type !== Any ? nothing : field.value for field in fields]))
     given, written, values = get(entry, "input", Dict()), get(entry, "state", Dict()), ViewValues()
+    ## A client has not declared the states of its renderer yet when the workspace opens, so those with a saved value come from the file.
+    drawn = get(entry, "drawing", Dict{String,Any}())
+    view = with_drawing(view, Pair{Symbol,Any}[Symbol(name) => nothing for name in keys(drawn)])
+    view = with_drawing(view, drawing_states(views, view))
     view = with_inputs(view, [name => haskey(given, String(name)) ? taken_input(given[String(name)]) : before for (name, before) in view.inputs])
     for (unknown, known) in ((setdiff(keys(declared), ["type", "described"]), fields), (keys(given), view_fields(view)), (keys(written), view_fields(view)))
         for name in setdiff(unknown, (String(field.name) for field in known))
@@ -2408,12 +2435,12 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
         end
     end
     for field in view_fields(view)
-        saved = field.role === :input ? nothing : get(written, String(field.name), nothing)
+        saved = field.role === :input ? nothing : get(field.role === :drawing ? drawn : written, String(field.name), nothing)
         saved === nothing && continue
         followed = saved isa AbstractDict && haskey(saved, "address") && issubset(keys(saved), ("address", "value")) ? saved : nothing
         at = followed === nothing ? nothing : view_address(followed["address"])
         if field.role === :selection && (followed === nothing || at !== nothing && at.name === :selection)
-            followed === nothing ? (values[:selection] = saved) : (view = PlacedView(view.view, view.inputs, own_selection(at.view), view.range))
+            followed === nothing ? (values[:selection] = saved) : (view = PlacedView(view.view, view.inputs, own_selection(at.view), view.range, view.drawing))
         elseif followed !== nothing && field.role !== :code
             values[field.name] = Address(followed["address"])
             haskey(followed, "value") && (values[Symbol(field.name, " before")] = field.role === :selection ? followed["value"] : setting(field.name, field.type, followed["value"], field.value))
@@ -2435,7 +2462,7 @@ function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
         Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Tuple{Int,Any}}(),
-        Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}(), Set{String}(), Dict{String,ViewRuns}(), Dict{String,Any}(), WatchedRuns(), Dict{String,String}(), Dict{String,Int}(), Dict{Type,Set{Symbol}}(), 0)
+        Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}(), Set{String}(), Dict{String,ViewRuns}(), Dict{String,Any}(), WatchedRuns(), Dict{String,String}(), Dict{String,Int}(), Dict{Symbol,Vector{Pair{Symbol,Any}}}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing || union!(views.modules_off, (name for (name, on) in get(table, "modules", Dict()) if !on))
@@ -2484,7 +2511,7 @@ function stored(workspace::Workspace, x::AbstractString; selections::Bool=true):
     haskey(views.values, "views/$x/run") && (entry["run"] = views.values["views/$x/run"])
     given = Dict{String,Any}(String(name) => stored(value) for (name, value) in view.inputs if value !== nothing && !isempty(value.addresses))
     isempty(given) || (entry["input"] = given)
-    state = Dict{String,Any}()
+    state, drawing = Dict{String,Any}(), Dict{String,Any}()
     for field in view_fields(view)
         address = field_address(x, field)
         saved = field.role === :input ? nothing :
@@ -2492,12 +2519,13 @@ function stored(workspace::Workspace, x::AbstractString; selections::Bool=true):
             stored(get(views.values, address, nothing))
         if haskey(views.follows, address)
             saved = saved === nothing ? stored(Address(views.follows[address])) : Dict{String,Any}("address" => views.follows[address], "value" => saved)
-        elseif is_state(field) && saved == stored(field.value)
+        elseif (is_state(field) || field.role === :drawing) && saved == stored(field.value)
             continue
         end
-        saved === nothing || saved === missing || field.role === :selection && isempty(saved) || (state[String(field.name)] = saved)
+        saved === nothing || saved === missing || field.role === :selection && isempty(saved) || ((field.role === :drawing ? drawing : state)[String(field.name)] = saved)
     end
     isempty(state) || (entry["state"] = state)
+    isempty(drawing) || (entry["drawing"] = drawing)
     return entry
 end
 

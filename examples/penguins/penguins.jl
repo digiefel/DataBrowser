@@ -98,8 +98,7 @@ workspace["views/bills/input/items"] = item_address.(measured)
 workspace.views["bodies"] = GraficoView(bodies)
 workspace["views/bodies/input/items"] = "views/tree/output/selection"
 workspace.views["metadata"] = MetadataTable(; filter="species IS NOT NULL", sort="body_mass_g DESC",
-    order=["label", "island", "sex", "year", "body_mass_g", "flipper_length_mm", "bill_length_mm", "bill_depth_mm"],
-    hidden=["id", "readiness", "groups", "filename", "species", "number"])
+    columns=["label", "island", "sex", "year", "body_mass_g", "flipper_length_mm", "bill_length_mm", "bill_depth_mm"])
 # The table and the tree share what is selected.
 workspace["views/metadata/state/selection"] = Address("views/tree/state/selection")
 
