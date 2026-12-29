@@ -868,7 +868,7 @@ The page [Reading and writing by address](code/lib/DataBrowserCore/src/Workspace
 
 `workspace[address]` waits for a value that is not computed yet, and gives the whole value. A window has to show
 something at once, and needs only the part of the value that is on screen. So a client reads through the [runtime interface](runtime-interface.md)
-with the function `read(workspace, address; asked...)`, which a script can call too. The value is any
+with the function `read(workspace, address; asked...)`. The value is any
 Julia value, and the reply names its *kind* in `kind`, which says what a part is. The items of an
 input have the kind `:items`: a read takes `range`, the positions of the items, counted from 1,
 and the reply holds these items as `table`, a
