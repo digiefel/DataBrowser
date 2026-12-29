@@ -27,6 +27,7 @@ export const commands = new Map<string, Command>()
 
 const DEFAULTS: Record<string, string> = {
   'Alt+P': 'palette.open',
+  'Mod+,': 'settings.open',
   'Mod+Z': 'window.undo',
   'Mod+Shift+Z': 'window.redo',
   'Alt+O': 'window.open-view',

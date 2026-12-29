@@ -9,6 +9,7 @@ define methods of them, as a project does.
 module DataBrowserAPI
 
 using Dates
+using DocStringExtensions: TYPEDFIELDS
 
 # A project reads a source item with a method of `Base.read`, the function that Julia users know
 # for reading files. Extending it keeps `using DataBrowser` from hiding `Base.read` behind a

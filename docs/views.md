@@ -923,7 +923,7 @@ What `read` returns depends on the address:
 | `viewtypes` | `:table` | `table`, with one row for each view type that a client can add, sorted by kind, and the columns `type`, the name of the type with its modules, such as `"DataBrowserPlots.MakieView"`, and `kind` |
 | `commands` | `:table` | `table`, with one row for each command of the project, and the columns `name` and `title` |
 | `clients/<client name>/<setting>` | `:text` | `text`, the setting as JSON text; `missing` before the first write |
-| `config` | `:text` | `text`, the settings of the project as JSON text |
+| `config` | `:table` | `table`, one row for each setting of the project, with its value, the value that the project gives, and its docstring |
 | `modules` | `:text` | `text`, each module with whether it is on, as JSON text |
 | `grouptypes` | `:table` | `table`, with one row for each kind of the groups of the workspace, sorted by label, and the columns `kind`, the name that the state `groupby` of a tree takes, `label`, the name that the browser shows, and `groupby`, whether the project groups by it |
 

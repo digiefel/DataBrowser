@@ -26,6 +26,7 @@ import { givePictures } from './pictures'
 import { commands, followProject, keyOf, notice, run } from './commands'
 import { several } from './list'
 import { pick, type Choice } from './picker'
+import { toggleSettings } from './settings'
 import { toggleStatus } from './status'
 import { followPairing } from './pair'
 import { ancestors, insert, isSplit, leaves, neighbor, place, remove, screens, type Direction, type Layout, type Leaf, type Rect, type Split } from './layout'
@@ -388,6 +389,7 @@ class DBTiling extends HTMLElement {
     let errors = false
     this.work.onclick = () => toggleStatus(ws, selectItem, errors)
     commands.set('status.open', { title: 'Status', run: () => toggleStatus(ws, selectItem) })
+    commands.set('settings.open', { title: 'Settings', run: () => toggleSettings(ws) })
     // A phone pairs no other device.
     if (!phone) this.showPairing = followPairing(ws)
     ws.subscribe('status', async () => {
@@ -1226,9 +1228,9 @@ class DBTiling extends HTMLElement {
     }
     this.blank.lastElementChild!.textContent = keyOf('window.open-view') ?? ''
 
-    // The focused window holds the keyboard focus, unless the picker has it.
+    // The focused window holds the keyboard focus, unless the picker, the status or the settings have it.
     const window = this.windows.get(this.focused)
-    if (window && !window.contains(document.activeElement) && !document.querySelector('db-picker')) window.focus({ preventScroll: true })
+    if (window && !window.contains(document.activeElement) && !document.querySelector('db-picker, db-status:focus-within, db-settings:focus-within')) window.focus({ preventScroll: true })
   }
 
   // On a phone, draw the bar with a tab for each screen of `all`, and show the screen of the focused window.

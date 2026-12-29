@@ -762,8 +762,8 @@ The setting `cache_memory_limit` says how much data the cache holds at most. It
 matters only when the consumers together need more, such as 100 selected items of 50 MB: the
 workspace then drops some of the data, and makes it again when its consumer takes it.
 The setting is part of the config of the project, `workspace.config`, a [`ProjectConfig`](api.md#Project-config).
-Change it there, as in `workspace.config.cache_memory_limit = "2 GB"`, or in the Status window of the
-browser. The workspace follows it at once, and saves it in `databrowser.toml`:
+Change it there, as in `workspace.config.cache_memory_limit = "2 GB"`, or on the settings screen of
+DataBrowserLive. The workspace follows it at once, and saves it in `databrowser.toml`:
 
 ```toml
 [wafers.config]
