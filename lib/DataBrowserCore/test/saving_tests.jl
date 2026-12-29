@@ -113,7 +113,7 @@ end
             subscribe(_ -> Threads.atomic_add!(told, 1), workspace, "items/a")
             DBCore.wait_workspace_idle!(workspace)
             before = told[], DBCore.revision(workspace, "views/other/output")
-            workspace["views/one/output/selection"] = [view(workspace.items["a"], [2], :)]
+            workspace["views/one/state/selection"] = [view(workspace.items["a"], [2], :)]
             DBCore.wait_workspace_idle!(workspace)
             @test told[] > first(before)
             @test DBCore.revision(workspace, "views/other/output") == last(before)
@@ -136,13 +136,13 @@ end
         in_workspace(SavingProject(folder, true)) do workspace
             workspace.views["table"] = DBCore.SmartView()
             workspace["views/table/input/items"] = "items/a"
-            workspace["views/table/output/selection"] = [MadeByView("points", [1.5, 2.5])]
+            workspace["views/table/state/selection"] = [MadeByView("points", [1.5, 2.5])]
             @test only(chosen(workspace)).x == [1.5, 2.5]
         end
         in_workspace(SavingProject(folder, true)) do workspace
             @test members(workspace["views/table/output/selection"]) == ["views/table/output/selection/points"]
             @test only(chosen(workspace)).x == [1.5, 2.5]
-            workspace["views/table/output/selection"] = [view(workspace.items["a"], [2], :)]
+            workspace["views/table/state/selection"] = [view(workspace.items["a"], [2], :)]
             @test only(chosen(workspace)).data.x == [2]
             @test !haskey(workspace.items, "views/table/output/selection/points")
         end
@@ -155,7 +155,7 @@ end
         temporary = in_workspace(project) do workspace
             workspace.tags["good"] = Tag("good")
             workspace.views["tree"] = TreeView()
-            workspace["views/tree/output/selection"] = ["a"]
+            workspace["views/tree/state/selection"] = ["a"]
             temporary = workspace.saved_folder
             @test isempty(readdir(folder))
             workspace.config.save = true

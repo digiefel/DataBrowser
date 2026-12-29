@@ -64,7 +64,7 @@ import DataBrowserAPI:
     items,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, kind, client_states, output, code, receive,
+import DataBrowserAPI: AbstractView, AbstractDataView, Address, ViewInput, kind, client_states, output, selected, code, view_methods, receive,
     escape_word, unescape_word
 
 
@@ -537,6 +537,10 @@ mutable struct Views
     ## Under `lock`: what the host part of a view keeps for all windows of the view together, while one is open, such as the figure of a plot.
     const hosts::Dict{String,Any}
     const watched::WatchedRuns
+    ## Under `lock`: the address that each state with an `Address` follows, by the address of the state; and for each view with something
+    ## picked in it, the revision of its output for which the items that belong to it were found. See `follow!` and `pick!`.
+    const follows::Dict{String,String}
+    const picked_at::Dict{String,Int}
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int
@@ -1018,7 +1022,7 @@ function finish_opening!(workspace::Workspace)::Nothing
     end
     isempty(left) || post!(() -> in_slices!(leave, workspace, 1, () -> length(catalog.ids), save_sources!), workspace)
     ## Each view saved in `databrowser.toml` follows its states.
-    foreach(id -> stated!(workspace, id, workspace.view_table.views[id]), workspace.view_table.order)
+    foreach(file -> follow_file(workspace, file), Iterators.flatten((Iterators.flatten(map(followed_files, values(workspace.view_table.views))), filter(startswith("files/"), collect(values(workspace.view_table.follows))))))
     restore_selections!(workspace)
     restore_outputs!(workspace)
     workspace.pending_sources = nothing

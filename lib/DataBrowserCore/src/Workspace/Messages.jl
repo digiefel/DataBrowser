@@ -71,13 +71,9 @@ function deliver(window::ViewWindow, message)
     (; workspace, view_id) = window
     any(T -> message isa T, message_types(declared(workspace, view_id))) || error("The view '$view_id' takes no message of the type $(typeof(message))")
     return Base.invokelatest() do
-        receive(workspace, receiver_of(current_view(workspace, view_id)), window, message)
+        receive(workspace, current_view(workspace, view_id).view, window, message)
     end
 end
-# A message for a data view goes to the data view itself.
-receiver_of(view::AbstractView) = view
-receiver_of(x::OnItems) = x.view
-
 # A message as a client sends and gets it: the name of its type, and its fields.
 message_fields(message) = (; type=string(nameof(typeof(message))), fields=NamedTuple(name => getfield(message, name) for name in fieldnames(typeof(message))))
 function taken_message(workspace::Workspace, x::AbstractString, value)
@@ -102,9 +98,10 @@ messages(view)   # [(type = MoveTo, fields = (position = Float64,), help = "Move
 messages(view::ViewHandle) = [(; type=T, fields=NamedTuple{fieldnames(T)}(fieldtypes(T)), help=strip(string(Base.invokelatest(Base.Docs.doc, T))))
                               for T in message_types(declared(view.workspace, view.id))]
 # The view as the workspace keeps it, without its present states: its type says what it takes.
-declared(workspace::Workspace, x::AbstractString)::AbstractView = @lock workspace.view_table.lock workspace.view_table.views[x]
+declared(workspace::Workspace, x::AbstractString)::PlacedView = @lock workspace.view_table.lock workspace.view_table.views[x]
+message_types(x::PlacedView)::Vector{Type} = message_types(x.view)
 function message_types(view::AbstractView)::Vector{Type}
-    receivers = Base.invokelatest(methods, receive, Tuple{Workspace,typeof(receiver_of(view)),Any,Any})
+    receivers = Base.invokelatest(methods, receive, Tuple{Workspace,typeof(view),Any,Any})
     types = unique!(Type[T for method in receivers for T in Base.uniontypes(fieldtype(Base.unwrap_unionall(method.sig), 5))])
     return sort!(types; by=nameof)
 end

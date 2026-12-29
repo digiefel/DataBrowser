@@ -95,24 +95,24 @@ end
 # ## The functions of the code
 
 # The view whose code the code view `view` shows, or `nothing` for a file.
-function shown_view(view::CodeView)::Union{Nothing,String}
+function shown_view(view::PlacedView{CodeView})::Union{Nothing,String}
     code = code_address(view)
     address = code === nothing ? nothing : view_address(code)
     return address !== nothing && address.part === :code ? String(address.view) : nothing
 end
 
 # The path of the file at the address that `view` follows, or `nothing` when there is no file.
-function shown_path(workspace::Workspace, view::CodeView)::Union{Nothing,String}
+function shown_path(workspace::Workspace, view::PlacedView{CodeView})::Union{Nothing,String}
     code = code_address(view)
     return code === nothing ? nothing : file_path(workspace, code)
 end
 
 # The functions of the code that `view` shows which run together with the function `key`, each with its methods, by their keys: `"2"` is the second function of the code of a view, and
 # `"process"` the first function of this name in a file.
-function functions_with(workspace::Workspace, view::CodeView, key::String)::Dict{String,Vector{Method}}
+function functions_with(workspace::Workspace, view::PlacedView{CodeView}, key::String)::Dict{String,Vector{Method}}
     shown = shown_view(view)
     if shown !== nothing
-        code = methods_to_show(workspace, taken_view(workspace, shown, view.items))
+        code = methods_to_show(workspace, taken_view(workspace, shown, input(view, :items)))
         return Dict(string(number) => [place] for (number, place) in enumerate(code) if place isa Method)
     end
     path = shown_path(workspace, view)
@@ -120,26 +120,20 @@ function functions_with(workspace::Workspace, view::CodeView, key::String)::Dict
     return Dict(f.key => f.methods for f in file_functions(path, Base.read(path, String)) if f.key == key)
 end
 # The runs that can give the values of the function with `methods`, the best one first.
-function runs_of(workspace::Workspace, x::String, view::CodeView, methods::Vector{Method})::Vector{RunKey}
+function runs_of(workspace::Workspace, x::String, view::PlacedView{CodeView}, methods::Vector{Method})::Vector{RunKey}
     shown = shown_view(view)
     if shown !== nothing
-        alone = view.items !== nothing || @lock(workspace.view_table.lock, workspace.view_table.views[shown]) isa OnItems
+        alone = !isempty(input(view, :items).addresses) || @lock(workspace.view_table.lock, workspace.view_table.views[shown]) isa PlacedView{<:AbstractDataView}
         return RunKey[alone ? OwnRun(x, shown) : shown]
     end
     code_runs!(workspace, x).script === nothing || return RunKey[x]
-    ids = view.items === nothing ? String[] : items(workspace, view.items)
+    ids = items(workspace, input(view, :items))
     return RunKey[behind(workspace, ids, first(methods)); views_that_run(workspace, x, first(methods))]
 end
-methods_to_show(workspace::Workspace, view::AbstractView) = Base.invokelatest(DataBrowserAPI.code, workspace, view)
-# The view `x` as its last run took it, or with other items.
-taken_view(workspace::Workspace, x::String, ::Nothing) = something(view_to_run(workspace, x), current_view(workspace, x))
-taken_view(workspace::Workspace, x::String, items::ViewInput) = with_items(current_view(workspace, x), items)
-# `view` with the items `items` in its first input.
-function with_items(view::AbstractView, items::ViewInput)
-    fields = view_fields(view)
-    first_input = findfirst(field -> field.role === :input, fields)
-    return with_fields(view, [i == first_input ? items : field.value for (i, field) in enumerate(fields)])
-end
+methods_to_show(workspace::Workspace, view::PlacedView) = code_of(workspace, view)
+# The view `x` as its last run took it, or with `items` in its first input, if these are given.
+taken_view(workspace::Workspace, x::String, items::ViewInput)::PlacedView = isempty(items.addresses) ? something(view_to_run(workspace, x), current_view(workspace, x)) :
+    (view = current_view(workspace, x); with_inputs(view, [i == 1 ? name => items : name => given for (i, (name, given)) in enumerate(view.inputs)]))
 
 # Whether code with the revision `code` can call `method`.
 calls_method(code::CodeRevision, method::Method)::Bool = (name = content(code_method(whole_method(method))).name; any(part -> first(part) == name, code.parts))
@@ -162,11 +156,11 @@ end
 
 # The views whose code can call `method`.
 function views_that_run(workspace::Workspace, x::String, method::Method)::Vector{RunKey}
-    declared = @lock workspace.view_table.lock [id => view for (id, view) in workspace.view_table.views if !(view isa CodeView)]
+    declared = @lock workspace.view_table.lock [id => view for (id, view) in workspace.view_table.views if !(view isa PlacedView{CodeView})]
     found = RunKey[]
     for (id, view) in declared
         roots = Any[place for place in methods_to_show(workspace, current_view(workspace, id)) if place isa Method]
-        isempty(roots) || calls_method(code_revision(roots), method) && push!(found, view isa OnItems ? OwnRun(x, id) : id)
+        isempty(roots) || calls_method(code_revision(roots), method) && push!(found, view isa PlacedView{<:AbstractDataView} ? OwnRun(x, id) : id)
     end
     return found
 end
@@ -248,7 +242,7 @@ samefile_as(path::AbstractString, other::AbstractString)::Bool = normpath(path) 
 Internal. The values of the variables of the function `key` in the code that the code view `view` with the id `x` shows, by their names. If the last run of
 the function has none, it runs once more, unless a view is in the mode `single`. With `asked`, the user sent `Run` to the code view, so its own mode holds nothing back.
 """
-function function_values(workspace::Workspace, x::String, view::CodeView, key::String; asked::Bool=false)::Dict{String,Any}
+function function_values(workspace::Workspace, x::String, view::PlacedView{CodeView}, key::String; asked::Bool=false)::Dict{String,Any}
     key == TOP_LEVEL && shown_view(view) === nothing && return script_values(workspace, x)
     methods = Base.invokelatest(functions_with, workspace, view, key)
     haskey(methods, key) || error("The code has no function '$key'")
@@ -274,11 +268,11 @@ end
 
 # Say that the code view `x` shows values of the functions `functions`, each with its methods, which come from one of `runs`, and give the recorders of each function. If the code view showed
 # other code before, nothing wants the values of that code any more. The recorders come last, since a recorder that nothing wants yet can be taken out by another code view.
-function want_values!(workspace::Workspace, x::String, view::CodeView, functions::Dict{String,Vector{Method}}, runs::Vector{RunKey})::Dict{String,Vector{Recorder}}
+function want_values!(workspace::Workspace, x::String, view::PlacedView{CodeView}, functions::Dict{String,Vector{Method}}, runs::Vector{RunKey})::Dict{String,Vector{Recorder}}
     views, watched = workspace.view_table, workspace.view_table.watched
     @lock views.lock begin
         haskey(views.views, x) || error("The workspace has no view '$x'")
-        code = repr(view.code)
+        code = repr(input(view, :code))
         found = get(watched.wanted, x, nothing)
         before = found !== nothing && found.code == code ? found.functions : Dict{String,WantedFunction}()
         now = merge(before, Dict{String,WantedFunction}(key => (; signatures=Any[code_method(whole_method(method)).sig for method in its], runs) for (key, its) in functions))
@@ -304,7 +298,7 @@ function renew_recorders!(workspace::Workspace)::Nothing
             ## The view left.
             continue
         end
-        repr(view.code) == wanted.code || continue
+        repr(input(view, :code)) == wanted.code || continue
         for (key, (; runs)) in wanted.functions
             try
                 methods = get(functions_with(workspace, view, key), key, nothing)
@@ -364,7 +358,7 @@ is_latest(workspace::Workspace, x::String, run::OwnRun, found::Recording) = foun
 function own_stamp(workspace::Workspace, x::String, run::OwnRun)
     views = workspace.view_table
     view, revisions = @lock views.lock (views.views[x], map(address -> get(views.revisions, address, 0), ("views/$(run.view)/output", "views/$x/input/items")))
-    return revisions, code_revision(Any[place for place in methods_to_show(workspace, taken_view(workspace, run.view, view.items)) if place isa Method]).hash
+    return revisions, code_revision(Any[place for place in methods_to_show(workspace, taken_view(workspace, run.view, input(view, :items))) if place isa Method]).hash
 end
 
 # Run the output of a view again. A window draws its plot again at the new revision, and else this computes the output.
@@ -384,16 +378,17 @@ function run_again!(workspace::Workspace, x::String, run::OwnRun, _)
     stamp = own_stamp(workspace, x, run)
     view = @lock workspace.view_table.lock workspace.view_table.views[x]
     try
-        recorded(() -> run_once(workspace, taken_view(workspace, run.view, view.items)), workspace, run)
+        recorded(() -> run_once(workspace, taken_view(workspace, run.view, input(view, :items))), workspace, run)
     finally
         @lock workspace.view_table.lock haskey(workspace.view_table.watched.recordings, run) && (workspace.view_table.watched.recordings[run].stamp = stamp)
     end
 end
 # A data view shows each of its items with a call of its own. The code runs on the first item that did not fail, once its data is computed.
-run_once(workspace::Workspace, view::AbstractView) = Base.invokelatest(output, workspace, view)
-function run_once(workspace::Workspace, x::OnItems)
-    followed_value(workspace, x.items) === nothing || return Base.invokelatest(output, workspace[x.items], x.view)
-    ids = items(workspace, x.items)
+run_once(workspace::Workspace, view::PlacedView) = shown_output(workspace, view)
+function run_once(workspace::Workspace, x::PlacedView{<:AbstractDataView})
+    given = input(x, :items)
+    followed_value(workspace, given) === nothing || return Base.invokelatest(output, workspace[given], x.view)
+    ids = items(workspace, given)
     for id in ids[within(x.range, length(ids))]
         processed(workspace, [id]) || return nothing
         readiness(workspace, id) == FAILED || return Base.invokelatest(output, data(workspace.items[id]), x.view)

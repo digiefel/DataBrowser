@@ -27,7 +27,7 @@
 # view (see [`Variables.jl`](Variables.md)).
 
 """
-    CodeView(; code=nothing, items=nothing, views=Dict())
+    CodeView(; views=Dict())
 
 A view of kind `:code`, which shows code. Its input `code` follows the address of that code:
 
@@ -49,7 +49,7 @@ The output is `(; pieces, variables, shown, script)`:
 - `pieces` is a list of pieces of code, each a named tuple `(; file, version, line, start, text, variables, colors, parts)`: the path of the
   file, from the folder of `databrowser.toml` when the file is in there; the version of the file, which is another one after each edit; the line of that file where the text
   starts, and the character; the text; the variables in it; which characters of the text are a keyword, a string and so on (see
-  [`code_colors`](@ref)); and the parts with a view that changes them (see [`CodePart`](@ref)), none for a file outside the project. A file is one piece. The list is empty when `code` is `nothing`, or when the
+  [`code_colors`](@ref)); and the parts with a view that changes them (see [`CodePart`](@ref)), none for a file outside the project. A file is one piece. The list is empty when the input `code` follows nothing, or when the
   view that it follows shows no code of the project, such as a tree, or a plot view without items.
 - `variables` leads to the value of each variable: `views/<view id>/output/variables/1/total` is
   an address that any view can follow, and `variables[1]["total"]` is that value in Julia. In a file, the name of the function
@@ -63,7 +63,8 @@ The output is `(; pieces, variables, shown, script)`:
 The output gets a new revision when the code or the items change, also when a text editor saves the file of the code.
 
 ```julia
-workspace.views["<view id>"] = CodeView(; code="views/<id of the view to follow>/code")
+workspace.views["<view id>"] = CodeView()
+workspace["views/<view id>/input/code"] = "views/<id of the view to follow>/code"
 view = workspace.views["<view id>"]
 output(view).pieces[1].text                                                          # the code, as text
 output(view).variables[1]["<name>"]                                                  # the value of a variable
@@ -74,28 +75,28 @@ output(view).variables["process"]["<name>"]                                     
 ```
 """
 struct CodeView <: AbstractView
-    code::Union{Nothing,ViewInput}
-    items::Union{Nothing,ViewInput}
     views::Dict{String,AbstractDataView}
 end
-CodeView(; code=nothing, items=nothing, views=Dict{String,AbstractDataView}()) = CodeView(code, items, views)
+CodeView(; views=Dict{String,AbstractDataView}()) = CodeView(views)
 DataBrowserAPI.kind(::Type{CodeView}) = :code
-follows_workspace(::CodeView) = false
-DataBrowserAPI.label(view::CodeView) = code_label(code_address(view))
+DataBrowserAPI.label(x::PlacedView{CodeView}) = code_label(code_address(x))
 code_label(::Nothing) = "Code"
+# A new code view shows no code until the user gives it some.
+linked(::Workspace, view::PlacedView{CodeView}, ::AbstractString) = view
 code_label(address::String) = file_address(address) === nothing ? "Code" : basename(address)
 # The address of the code that `view` shows, or `nothing` when it shows none.
-code_address(view::CodeView)::Union{Nothing,String} = view.code === nothing || isempty(view.code.addresses) ? nothing : first(view.code.addresses)
-function DataBrowserAPI.output(workspace::Workspace, view::CodeView)
+code_address(view::PlacedView{CodeView})::Union{Nothing,String} = code_address(input(view, :code))
+code_address(given::ViewInput)::Union{Nothing,String} = isempty(given.addresses) ? nothing : first(given.addresses)
+function DataBrowserAPI.output(workspace::Workspace, code::ViewInput, items::ViewInput, view::CodeView)
     pieces = [(; piece..., colors=code_colors(piece.file, piece.text), parts=parts_of(workspace, piece))
-              for piece in code_pieces(workspace, code_address(view))]
+              for piece in code_pieces(workspace, code_address(code))]
     x = READ_VIEW[]
     ## A code view that is not in the workspace has the code alone.
     x == "" || run_changed_script!(workspace, x)
     script = x == "" ? nothing : code_runs!(workspace, x).script
     script === nothing || foreach(piece -> sort!(prepend!(piece.variables, script_variables(piece.text))), pieces)
     functions = unique!(String[first(eachsplit(path, '/')) for piece in pieces for (_, _, path) in piece.variables])
-    return CodeOutput(pieces, Variables(key -> x == "" ? error("The workspace does not have this code view, so its variables have no values") : function_values(workspace, x, view, key), functions), ShownVariables(x, view.views), CodeParts(pieces),
+    return CodeOutput(pieces, Variables(key -> x == "" ? error("The workspace does not have this code view, so its variables have no values") : function_values(workspace, x, current_view(workspace, x), key), functions), ShownVariables(x, view.views), CodeParts(pieces),
         script === nothing ? nothing : (; error=@lock(workspace.view_table.lock, run_status(workspace.view_table, x)).state == "current" ? script.failure : nothing))
 end
 
@@ -154,20 +155,19 @@ function code_colors(file::AbstractString, text::AbstractString)
     return colors
 end
 
-# A view that a project or a package adds shows what its method of `output` gives. The views that come with
-# DataBrowserCore show no code of the project.
-DataBrowserAPI.code(::Workspace, view::AbstractView) = collect(methods(output, Tuple{Workspace,typeof(view)}))
-DataBrowserAPI.code(::Workspace, ::Union{TreeView,MetadataTable,CodeView}) = Method[]
-DataBrowserAPI.code(::Workspace, x::OnItems) = data_view_code(x.view)
-data_view_code(view::AbstractDataView) = collect(methods(output, Tuple{Any,typeof(view)}))
-data_view_code(::Union{SmartView,TableView,ImageView,TextView,PageView,StructureView}) = Method[]
+# What `DataBrowserAPI.code` gives for `x`. The views that come with DataBrowserCore show no code of the project.
+code_of(workspace::Workspace, x::PlacedView) = Base.invokelatest(DataBrowserAPI.code, arguments(DataBrowserAPI.code, workspace, x)..., x.view)
+DataBrowserAPI.code(::Union{TreeView,MetadataTable,CodeView}) = Method[]
+DataBrowserAPI.code(view::AbstractDataView) = data_view_code(typeof(view))
+data_view_code(V::Type{<:AbstractDataView}) = view_methods(output, V)
+data_view_code(::Type{<:Union{SmartView,TableView,ImageView,TextView,PageView,StructureView}}) = Method[]
 # A view with no Julia code, such as that of a mod, has the file that its client gave.
-DataBrowserAPI.code(::Workspace, view::ClientView) = isempty(view.file) ? Method[] : [(; view.file)]
+DataBrowserAPI.code(view::ClientView) = isempty(view.file) ? Method[] : [(; view.file)]
 
 # What `DataBrowserAPI.code` gives for `view`, the view `x`. The project may have defined a method after this task started. The
 # files that hold the code are kept, since a change of one of them changes the code and the output (see `follow_file`).
-function code_places(workspace::Workspace, x::AbstractString, view::AbstractView)::Vector
-    places = Base.invokelatest(DataBrowserAPI.code, workspace, view)
+function code_places(workspace::Workspace, x::AbstractString, view::PlacedView)::Vector
+    places = code_of(workspace, view)
     files = String[file for file in map(whole_file, places) if file !== nothing]
     @lock workspace.view_table.lock workspace.view_table.code_files[x] = files
     foreach(file -> follow_file(workspace, file), files)
@@ -267,7 +267,7 @@ function raise_code!(views::Views, told::Told, inputs)::Bool
         (before === nothing || before == stamp) && continue
         raise!(views, address)
         ## The new method can be one of `code_parts`, or one that such a method calls.
-        if view isa CodeView && last(before) != last(stamp)
+        if view isa PlacedView{CodeView} && last(before) != last(stamp)
             raise!(views, string(ViewAddress(x, :output)))
             followed = true
         end

@@ -180,10 +180,10 @@ struct PartOutput
     workspace::Workspace
     view::AbstractView
 end
-output_of(x::PartOutput; asked...) = Base.invokelatest(output, x.workspace, with_values(x.view, symbol_keys(asked)))
+output_of(x::PartOutput; asked...) = shown_output(x.workspace, PlacedView(with_values(x.view, symbol_keys(asked))))
 resolved(x::PartOutput) = output_of(x)
 function field(x::PartOutput, name::AbstractString)
-    name == "selection" && Base.invokelatest(applicable, selection, x.workspace, x.view) && return Base.invokelatest(selection, x.workspace, x.view)
+    name == "selection" && Base.invokelatest(applicable, selection, x.view) && return Base.invokelatest(selection, x.view)
     return field(output_of(x), name)
 end
 kindof(::PartOutput) = :output

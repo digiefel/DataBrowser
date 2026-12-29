@@ -1,26 +1,33 @@
 """
-Supertype for views. A *view* is a declaration of something that a client can show, such as a
-table: a struct whose fields give its inputs, its outputs and its state.
+Supertype for views. A *view* is something that a client can show, such as a table or a plot. Its output is what its code computes from its
+input and its state:
 
-- A field of type [`ViewInput`](@ref) is an *input*. It says what the view shows, such
-  as the items that the user selects in another view.
-- The field `selection`, of type [`Selection`](@ref), is a part of the *output*: what is selected in the view.
-- Every other field is *state*, a value that the workspace keeps for the view, such as the
-  sort of a table or a range that the user draws in a plot. The field holds the first value of the state.
-
-[`kind`](@ref) names the kind of the view, and a client draws each view of a kind that it has a
-renderer for. A view of a list of items with one input, one output and one state:
-
-```julia
-struct ItemList <: AbstractView
-    items::ViewInput
-    selection::Selection{AbstractDataItem}
-    sort::String
-end
-DataBrowserAPI.kind(::Type{ItemList}) = :list
+```text
+input    state (with state/selection)
+   │       │
+   ▼       ▼
+     code
+       │
+       ▼
+output (with output/selection)
 ```
 
-`workspace.views["<view id>"] = view` adds a view to a workspace.
+The struct holds the *state*, which changes as the user works in the view. The method of [`output`](@ref) is the *code*, and its first
+arguments are the *input*, the data that the view gets from elsewhere and only reads:
+
+```julia
+@kwdef struct HistogramView <: AbstractView
+    bins::Int = 20
+end
+DataBrowserAPI.output(items, view::HistogramView) = (; counts=<the number of values of `items` in each of `view.bins` bins>)
+
+workspace.views["<view id>"] = HistogramView()
+workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
+workspace["views/<view id>/state/bins"] = 40
+```
+
+Each field needs a default, which `@kwdef` gives. The workspace gives every view an address for each input, by the name of the argument, a label, and a
+selection (see [`selected`](@ref)). It saves the view, and computes the output again when the input or the state changes.
 """
 abstract type AbstractView end
 
@@ -28,46 +35,59 @@ abstract type AbstractView end
     kind(::Type{<:AbstractView}) -> Symbol
     kind(view::AbstractView) -> Symbol
 
-The kind of a view, such as `:table`. Every view type defines the first method: there is no
-default.
+The kind of a view, by which a client finds its renderer. The default is the name of the type.
 """
-function kind end
 kind(view::AbstractView)::Symbol = kind(typeof(view))
+kind(T::Type{<:AbstractView})::Symbol = nameof(T)
 
 """
     label(view::AbstractView) -> String
-    label(view::AbstractDataView) -> String
 
 The name that a client shows for `view` until the user names it, such as in the title of its
 window. `view` holds the current value of each state, so the name can follow what the view
-shows, as a plot view shows the name of its plot. The default is the kind of the view as a word,
-such as `"Table"` for the kind `:table`, and for a data view, the name of its type without `View`,
+shows, as a plot view shows the name of its plot. The default is the name of its type without `View`,
 such as `"Table"` for `TableView`. A view type defines a method for a better name.
 """
-label(view::AbstractView)::String = uppercasefirst(String(kind(view)))
+label(view::AbstractView)::String = replace(String(nameof(typeof(view))), r"View$" => "")
 
 """
-    output(workspace, view::AbstractView)
+    output(<input>..., view::AbstractView)
     output(value, view::AbstractDataView)
 
-What `view` shows, its *output*: for a view of the workspace, computed from the items of
-`workspace`, and for a data view, from one value (see [`AbstractDataView`](@ref)). A view type that shows
-items of the workspace defines a method:
+What `view` shows, its *output*, computed from its input and its state. The arguments before `view` are the inputs, and the name of each is a word of its address:
 
 ```julia
-DataBrowserAPI.output(workspace, view::<view type>) = <what the client draws, from workspace[view.<input>] and view.<state>>
+DataBrowserAPI.output(items, view::<view type>) = <what the client draws>                  # views/<view id>/input/items
+DataBrowserAPI.output(items, reference, view::<view type>) = <what the client draws>       # also views/<view id>/input/reference
+DataBrowserAPI.output(view::<view type>) = <what the client draws>                         # a view without input
 ```
 
-The fields of `view` hold the values of its states, so the method takes no other arguments. The
-workspace computes the output as a computation, keeps the result, and computes it again when the
-items or the states change, except for the [`client_states`](@ref) of the view. A client reads it at the address `views/<view id>/output`, and a piece of it
-at the address that continues into it, such as `views/<view id>/output/total` for the field `total` of a
-named tuple.
+An input that follows items, such as the selection of another view, gives the method a vector of these items, with their data. An input that follows another value,
+such as the output of another view, gives that value. If the type of an argument is `Workspace`, the method gets the whole workspace, as for a tree of all items.
+
+The fields of `view` hold the present state. The names `selection` and `label` belong to the workspace, so no field has them. The workspace keeps the result, and computes it again when the input or the state changes, except for the
+[`client_states`](@ref) of the view. The output has the address `views/<view id>/output`, and a piece of it the address that continues into it, such as
+`views/<view id>/output/counts` for the field `counts` of a named tuple.
 """
 function output end
 
 """
-    code(workspace, view::AbstractView) -> Vector
+    selected(<input>..., view::AbstractView, picked)
+
+The items, or the parts of their data, that belong to what the user picked in `view`. The renderer of the view writes what the user picked to `views/<view id>/state/selection`, and
+other views follow the result at `views/<view id>/output/selection`.
+
+A view in which the user picks items or parts of their data needs no method. If the user picks something else, such as a bar of a histogram, the view defines a method,
+which takes the same input as [`output`](@ref):
+
+```julia
+DataBrowserAPI.selected(items, view::<view type>, bar) = <the parts `view(item, indices...)` of the items with a value in the bar>
+```
+"""
+function selected end
+
+"""
+    code(<input>..., view::AbstractView) -> Vector
 
 Where the code of the project is that makes what `view` shows, so that a client can show it: a `CodeView` of
 DataBrowserCore follows it at the address `views/<view id>/code`. Each entry is one of:
@@ -76,16 +96,32 @@ DataBrowserCore follows it at the address `views/<view id>/code`. Each entry is 
 - `(; file)`, a whole file, by its path from the folder of `databrowser.toml`
 - `(; text)`, code that is in no file
 
-The default gives the method of [`output`](@ref) for `view`. A view type whose `output` calls
-functions that the user chooses, such as the plots of a project, defines a method that gives these:
+The default gives the methods of [`output`](@ref) for the type of `view`. A view type whose `output` calls
+functions that the user chooses, such as the plots of a project, defines a method that gives these. It can take the same input as `output`:
 
 ```julia
-DataBrowserAPI.code(workspace, view::<type of the view>) = collect(methods(view.<field with a function>))
+DataBrowserAPI.code(view::<type of the view>) = collect(methods(view.<field with a function>))
 ```
 
-As for `output`, the fields of `view` hold the values of its states.
+If the user can choose the whole code of a view, its type has a field `code`, which holds an [`Address`](@ref) or the code itself. An assignment to `views/<view id>/code` then sets it.
 """
-function code end
+code(view::AbstractView) = view_methods(output, typeof(view))
+
+"""
+    view_methods(f, V) -> Vector{Method}
+
+The methods of `f`, such as [`output`](@ref), whose last positional argument is a view of the type `V`. If some are for `V` and others for a supertype of it, only the former.
+"""
+function view_methods(f, V::Type)::Vector{Method}
+    found = filter(m -> V <: viewed_type(m), collect(methods(f)))
+    return filter(m -> !any(other -> viewed_type(other) != viewed_type(m) && viewed_type(other) <: viewed_type(m), found), found)
+end
+# The type of the last argument of `m` that is a view, or `Union{}`.
+function viewed_type(m::Method)::Type
+    types = Any[Base.rewrap_unionall(T, m.sig) for T in Base.unwrap_unionall(m.sig).parameters[2:end] if !Base.isvarargtype(T)]
+    at = findlast(T -> T <: AbstractView && T !== Union{}, types)
+    return at === nothing ? Union{} : types[at]
+end
 
 """
     client_states(view::AbstractView) -> Tuple
@@ -206,22 +242,35 @@ tables, arrays, texts and other values, and a package or a project adds a method
 DataBrowserAPI.AbstractDataView(::AbstractMatrix) = ImageView()    # show each matrix as an image
 ```
 """
-abstract type AbstractDataView end
-label(view::AbstractDataView)::String = replace(String(nameof(typeof(view))), r"View$" => "")
+abstract type AbstractDataView <: AbstractView end
+kind(::Type{<:AbstractDataView}) = :data
+
+"""
+    Address(text)
+
+An address in place of a value: a text that says where in the workspace something is, as a path says where a file is. Whatever holds an `Address` follows the value there:
+
+```julia
+workspace["views/<view id>/state/sort"] = Address("views/<id of another view>/state/sort")    # both views have one sort
+workspace["views/<view id>/code"] = Address("files/<path>")                                   # the code is in this file
+workspace["views/<view id>/input/items"] = "views/<id of another view>/output/selection"      # an input is always an address
+```
+
+A state can be a text itself, such as a sort, so only `Address(…)` is an address there. If the value there is a state too, both views share it: a change in either one
+changes both. A new value for a state that follows something else, such as an output, replaces the address. `nothing` ends the following, and the state keeps the value that it has.
+"""
+struct Address
+    text::String
+end
+Base.print(io::IO, x::Address) = print(io, x.text)
 
 """
     ViewInput(address)
     ViewInput(addresses)
 
-What a view shows, as the *address* of it: a text that says where in the workspace something is, as a path
-says where a file is. A field of this type is an *input* of the view. For example, a view can show the items
-that the user selects in another view, the *view to follow*:
+Internal. What an input of a view follows, as addresses. `workspace["views/<view id>/input/<input>"] = address` makes it:
 
-```julia
-workspace.views["<view id>"] = <view type>(; items="views/<id of the view to follow>/output/selection")
-```
-
-| What the view should show | The input |
+| What the view should show | The address |
 | --- | --- |
 | the items that the user selects in another view | `"views/<id of the view to follow>/output/selection"` |
 | always the same item | `"items/<item id>"`, as `item_address` gives it |
@@ -237,7 +286,8 @@ struct ViewInput
     addresses::Vector{String}
 end
 ViewInput(address::AbstractString) = ViewInput([String(address)])
-Base.convert(::Type{ViewInput}, addresses::Union{AbstractString,AbstractVector}) = ViewInput(addresses)
+ViewInput(address::Address) = ViewInput(address.text)
+Base.convert(::Type{ViewInput}, addresses::Union{AbstractString,AbstractVector,Address}) = ViewInput(addresses)
 Base.:(==)(a::ViewInput, b::ViewInput) = a.addresses == b.addresses
 Base.hash(x::ViewInput, h::UInt) = hash(x.addresses, hash(:ViewInput, h))
 

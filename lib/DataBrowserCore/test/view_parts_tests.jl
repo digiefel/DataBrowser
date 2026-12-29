@@ -1,0 +1,141 @@
+@testsetup module ViewPartsTests
+
+using Test
+import DataBrowserAPI as API
+import DataBrowserCore as DBCore
+using DataBrowserAPI: Address, id, members
+
+# A project with the items "a" to "e", whose data are the numbers 1 to 5.
+struct NumbersProject <: API.AbstractProject
+    folder::String
+end
+struct NumberFiles <: API.AbstractDataSource end
+struct NumberFile <: API.AbstractDataSourceItem
+    name::String
+end
+struct Number <: API.AbstractDataItem
+    name::String
+end
+API.project_folder(project::NumbersProject) = project.folder
+API.sources(::NumbersProject) = [NumberFiles()]
+API.id(::NumberFiles) = "numbers"
+API.id(x::Union{NumberFile,Number}) = x.name
+API.label(x::Union{NumberFiles,NumberFile}) = API.id(x)
+API.fingerprint(::NumberFile) = 1
+API.watch_source(::NumberFiles, on_change; cancel_token) = on_change(API.SourceChanges(NumberFile.(["a", "b", "c", "d", "e"]); complete=true))
+API.read(::NumbersProject, ::NumberFiles, file::NumberFile) = Number(file.name)
+API.data(x::Number) = Int(only(x.name)) - Int('a') + 1
+
+# A view as its author writes it: the struct is the state, and the first argument of `output` is the input. Each bar counts the numbers
+# in it, and the user picks a bar by its place.
+Base.@kwdef struct Bars <: API.AbstractView
+    width::Int = 2
+end
+bar(item, view) = cld(API.data(item), view.width)
+API.output(items, view::Bars) = (; counts=[count(item -> bar(item, view) == n, items) for n in 1:maximum(item -> bar(item, view), items; init=0)])
+API.selected(items, view::Bars, picked::Int) = filter(item -> bar(item, view) == picked, items)
+
+function in_workspace(f, folder=mktempdir())
+    workspace = DBCore.open_workspace(NumbersProject(folder))
+    try
+        f(DBCore.wait_workspace_idle!(workspace; timeout=60))
+    finally
+        DBCore.close_workspace!(workspace)
+    end
+end
+# Add the table "table" and the view "bars", which shows the items selected in the table.
+function add_views!(workspace)
+    workspace.views["table"] = DBCore.MetadataTable()
+    workspace.views["bars"] = Bars()
+    workspace["views/bars/input/items"] = "views/table/output/selection"
+end
+becomes(f, expected) = timedwait(() -> isequal(f(), expected), 20; pollint=0.02) === :ok
+chosen(workspace, view) = members(workspace["views/$view/output/selection"])
+
+export Address, API, Bars, DBCore, add_views!, becomes, chosen, id, in_workspace
+
+end
+
+@testitem "a view computes its output from its input and its state" setup=[ViewPartsTests] begin
+    in_workspace() do workspace
+        add_views!(workspace)
+        counts() = workspace["views/bars/output/counts"]
+        @test counts() == []
+        workspace["views/table/state/selection"] = ["a", "b", "c", "d", "e"]
+        @test becomes(counts, [2, 2, 1])
+        workspace["views/bars/state/width"] = 3
+        @test counts() == [3, 2]
+        @test_throws Exception workspace["views/bars/output"] = 1
+    end
+end
+
+@testitem "two views with the same address as a state share it, also after the workspace opens again" setup=[ViewPartsTests] begin
+    folder = mktempdir()
+    width(workspace, view) = workspace["views/$view/state/width"]
+    in_workspace(folder) do workspace
+        add_views!(workspace)
+        workspace.views["other"] = Bars(; width=5)
+        workspace["views/other/state/width"] = Address("views/bars/state/width")
+        @test width(workspace, "other") == 2
+        ## A new value for either one counts for both.
+        workspace["views/bars/state/width"] = 3
+        @test width(workspace, "other") == 3
+        workspace["views/other/state/width"] = 4
+        @test width(workspace, "bars") == 4
+        @test_throws ArgumentError workspace["views/bars/state/width"] = Address("views/other/state/width")
+        @test_throws Exception workspace["views/other/state/width"] = Address("views/table/state/sort")
+    end
+    in_workspace(folder) do workspace
+        @test width(workspace, "bars") == width(workspace, "other") == 4
+        workspace["views/other/state/width"] = 1
+        @test width(workspace, "bars") == 1
+        ## With its own address, the state no longer follows the other one.
+        workspace["views/other/state/width"] = Address("views/other/state/width")
+        workspace["views/other/state/width"] = 5
+        @test width(workspace, "bars") == 1
+    end
+end
+
+@testitem "a state follows the output of another view, until something gives it a value" setup=[ViewPartsTests] begin
+    in_workspace() do workspace
+        add_views!(workspace)
+        workspace["views/table/state/selection"] = ["a", "b", "c"]
+        workspace.views["other"] = Bars()
+        workspace["views/other/state/width"] = Address("views/bars/output/counts/1")
+        width() = workspace["views/other/state/width"]
+        @test becomes(width, 2)
+        workspace["views/table/state/selection"] = ["a"]
+        @test becomes(width, 1)
+        ## The output of a view cannot be computed from itself.
+        @test_throws ArgumentError workspace["views/bars/state/width"] = Address("views/bars/output/counts/1")
+        workspace["views/other/state/width"] = 9
+        workspace["views/table/state/selection"] = ["a", "b"]
+        @test becomes(() -> workspace["views/bars/output/counts"], [2])
+        @test width() == 9
+    end
+end
+
+@testitem "what the user picks is a state, and the items that belong to it are what other views follow" setup=[ViewPartsTests] begin
+    folder = mktempdir()
+    in_workspace(folder) do workspace
+        add_views!(workspace)
+        workspace["views/table/state/selection"] = ["a", "b", "c", "d", "e"]
+        workspace.views["follower"] = Bars(; width=5)
+        workspace["views/follower/input/items"] = "views/bars/output/selection"
+        workspace["views/bars/state/selection"] = 2
+        @test workspace["views/bars/state/selection"] == 2
+        @test chosen(workspace, "bars") == ["c", "d"]
+        @test becomes(() -> workspace["views/follower/output/counts"], [2])
+        ## Other items belong to the second bar once the bars are wider.
+        workspace["views/bars/state/width"] = 3
+        @test becomes(() -> chosen(workspace, "bars"), ["d", "e"])
+        ## Items are a selection of any view.
+        workspace["views/bars/state/selection"] = ["a"]
+        @test chosen(workspace, "bars") == ["a"]
+        workspace["views/bars/state/selection"] = 1
+    end
+    in_workspace(folder) do workspace
+        @test workspace["views/bars/state/selection"] == 1
+        @test becomes(() -> chosen(workspace, "bars"), ["a", "b", "c"])
+    end
+end

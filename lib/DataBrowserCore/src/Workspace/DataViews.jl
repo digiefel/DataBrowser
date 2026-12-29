@@ -4,9 +4,7 @@
 # struct under [`AbstractDataView`](@ref DataBrowserAPI.AbstractDataView) whose fields are its state,
 # and its method `output(value, view)` gives what a client needs to draw the value. In the
 # workspace, a data view is a view as any other: it follows a selection, and its output holds one
-# value for each item, the output of the data view for the data of that item. The author of the data
-# view writes only its own state and `output`, and the workspace gives every data view the same three
-# more fields with the struct `OnItems`:
+# value for each item, the output of the data view for the data of that item:
 #
 # ```text
 #     workspace.views["<view id>"] = view::AbstractDataView
@@ -32,51 +30,6 @@
 # view that the user chose for the type of the value, or else of the one that
 # `AbstractDataView(value)` gives. The reply of a read of an item says which data view gave the output
 # (see `DataShown`), so a client draws each value with the drawing of that data view.
-
-"""
-    OnItems(view; items=String[], selection=Selection{SubItem}(), range=1:20)
-
-Internal. The data view `view` with the items that it shows, as the workspace holds it: `workspace.views["<view id>"] = view` adds
-`OnItems(view)`, which shows no items until its input `items` gets an address.
-
-`items` is the input whose items it shows, `selection` the output that holds the parts of their data that the user selected,
-as the [`SubItem`](@ref DataBrowserAPI.SubItem)s of a [`Selection`](@ref), and `range` the state that
-says which items the output holds: those at these positions of the input, counted from 1. The fields
-of `view` are the other states, at `views/<view id>/state/<name>`.
-
-Its kind is `:data` for every data view, and its output gives `(; total, items)`: `total` is the
-number of the items of the input, and `items` the `id` and the `label` of each item in `range`. The
-address of the output continues by the id of an item into the output of the data view for the data
-of that item (see `DataShown`). When the input follows a value that names no items, such as the
-output of another view, the output holds one entry, `value`, for that value.
-"""
-struct OnItems{V<:AbstractDataView} <: AbstractView
-    view::V
-    items::ViewInput
-    selection::Selection{SubItem}
-    range::UnitRange{Int}
-end
-OnItems(view::AbstractDataView; items=String[], selection=Selection{SubItem}(), range=1:20) =
-    OnItems(view, convert(ViewInput, items), convert(Selection{SubItem}, selection), convert(UnitRange{Int}, range))
-DataBrowserAPI.kind(::Type{<:OnItems}) = :data
-DataBrowserAPI.label(x::OnItems) = Base.invokelatest(DataBrowserAPI.label, x.view)
-type_name(x::OnItems) = string(nameof(typeof(x.view)))
-
-# The fields of a data view in the workspace: the three that every data view has, then its own, which
-# are its states.
-view_fields(x::OnItems) = ViewField[ViewField(:items, ViewInput, x.items), ViewField(:selection, Selection{SubItem}, x.selection),
-    ViewField(:range, UnitRange{Int}, x.range),
-    (ViewField(name, F, :state, getfield(x.view, name)) for (name, F) in zip(fieldnames(typeof(x.view)), fieldtypes(typeof(x.view))))...]
-with_fields(x::OnItems, values) = OnItems(typeof(x.view)(values[4:end]...), values[1], values[2], values[3])
-# The workspace saves the data view in `databrowser.toml` with its type, its own fields and the three others.
-stored(x::OnItems) = merge(stored(x.view), Dict{String,Any}("items" => stored(x.items), "selection" => stored(x.selection), "range" => stored(x.range)))
-
-# The view that a script and a client add for a type: a data view goes into the workspace with
-# the fields of `OnItems`.
-as_view(view::AbstractView) = view
-as_view(view::AbstractDataView) = OnItems(view)
-
-change!(workspace::Workspace, views_of::Contents{:views}, id::AbstractString, view::AbstractDataView)::Nothing = change!(workspace, views_of, id, as_view(view))
 
 """
     SmartView(; views=Dict())
@@ -107,18 +60,15 @@ DataBrowserAPI.output(value, view::SmartView) = output(value, routed(view, value
 routed(view::AbstractDataView, _) = view
 routed(view::SmartView, value) = chosen(view.views, value)
 
-function DataBrowserAPI.output(workspace::Workspace, x::OnItems)
-    total, entries = shown_entries(workspace, x.items, x)
-    return ShownItems(total, entries)
-end
-
-# The number of the items of `input`, and the entries of those in the range of `x`, each of which a
-# read reaches as `reached` gives it.
-function shown_entries(workspace::Workspace, input::ViewInput, x::OnItems)
-    address = followed_value(workspace, input)
-    address === nothing || return 1, Any[ValueShown("value", address, x.view)]
-    ids = items(workspace, input)
-    return length(ids), Any[ItemShown(id, label(workspace, id), x.view) for id in ids[within(x.range, length(ids))]]
+# The output of a data view in the workspace is the list of the items that it shows, those in its range, each of which a
+# read reaches as `reached` gives it. An input that follows a value that names no items, such as the
+# output of another view, gives one entry, `value`, for that value.
+function shown_output(workspace::Workspace, x::PlacedView{<:AbstractDataView})
+    given = input(x, :items)
+    address = followed_value(workspace, given)
+    address === nothing || return ShownItems(1, Any[ValueShown("value", address, x.view)])
+    ids = items(workspace, given)
+    return ShownItems(length(ids), Any[ItemShown(id, label(workspace, id), x.view) for id in ids[within(x.range, length(ids))]])
 end
 
 """

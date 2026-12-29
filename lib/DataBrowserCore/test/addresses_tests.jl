@@ -64,19 +64,20 @@ end
         workspace.views["tree"] = TreeView()
         workspace.views["table"] = MetadataTable()
         workspace.tags["good"] = Tag("good")
-        for (address, value) in ("views/table/label" => "Samples", "views/table/state/sort" => "label", "views/table/state/widths/label" => 80,
+        for (address, value) in ("views/table/state/label" => "Samples", "views/table/state/sort" => "label", "views/table/state/widths/label" => 80,
                 "tags/good/items" => ["b"], "items/a/tags" => ["good"], "files/a.jl" => "1 + 1", "modules/quiet.jl" => false,
                 "clients/<client name>/layout" => Dict("split" => "row"), "config/cache_memory_limit" => "2 GB")
             workspace[address] = value
             @test workspace[address] == value
         end
         workspace["views/table/input/items"] = "views/tree/output/selection"
-        workspace["views/tree/output/selection"] = ["a", "lab/run 1"]
+        workspace["views/tree/state/selection"] = ["a", "lab/run 1"]
         @test API.members(workspace["views/tree/output/selection"]) == ["a", "lab/run 1"]
         @test API.id.(workspace["views/table/input/items"]) == ["a", "lab/run 1"]
         # An assigned view replaces what the user changed.
-        workspace.views["table"] = MetadataTable(; selection=API.Selection(["b"]))
-        @test workspace["views/table/label"] != "Samples" && workspace["views/table/state/sort"] == MetadataTable().sort
+        workspace.views["table"] = MetadataTable()
+        workspace["views/table/state/selection"] = ["b"]
+        @test workspace["views/table/state/label"] != "Samples" && workspace["views/table/state/sort"] == MetadataTable().sort
         @test API.members(workspace["views/table/output/selection"]) == ["b"]
     end
 end
@@ -86,7 +87,7 @@ end
     in_workspace() do workspace
         workspace.views["table"] = MetadataTable()
         workspace.tags["good"] = Tag("good")
-        workspace.items["part"] = API.Selection(["a"])
+        workspace.items["part"] = view(workspace.items["a"], 1:1)
         for (entries, address, id) in ((workspace.views, "views/table", "table"), (workspace.tags, "tags/good", "good"), (workspace.items, "items/part", "part"))
             @test haskey(workspace, address) && haskey(entries, id) && id in keys(entries)
             delete!(workspace, address)
@@ -95,7 +96,7 @@ end
             @test_throws Exception entries[id]
         end
         @test haskey(workspace, "items/lab%2Frun 1/data") && haskey(workspace.items, "lab/run 1") && !haskey(workspace, "items/lab/run 1")
-        for address in ("nothing", "items/z/data", "items/a/nothing", "views/table/label", "tags/bad/items")
+        for address in ("nothing", "items/z/data", "items/a/nothing", "views/table/state/label", "tags/bad/items")
             @test !haskey(workspace, address)
             @test_throws Exception workspace[address]
         end

@@ -47,12 +47,8 @@ waiting for the other items, and for an id that it does not have, a `KeyError`. 
 labels, metadata, states, groups or tags, use [`query`](@ref).
 """
 function Base.getindex(items_of::Contents{:items}, ids::AbstractVector{<:AbstractString})::Vector
-    workspace = items_of.workspace
-    found = Union{Nothing,AbstractDataItem}[found === nothing ? nothing : copy(found) for found in (selection(workspace, x) for x in ids)]
-    others = findall(isnothing, found)
-    found[others] = materialize_items(workspace, ids[others])
     ## Narrow the element type, so that methods can dispatch on the type of the items.
-    return narrowed(convert(Vector{AbstractDataItem}, found))
+    return narrowed(convert(Vector{AbstractDataItem}, materialize_items(items_of.workspace, ids)))
 end
 
 # The items `found` in a vector of their type, when they all have one. The loop runs the same compiled
