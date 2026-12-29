@@ -154,6 +154,36 @@ end
     end
 end
 
+@testitem "a plot that can't draw stays in its file and in the plot editor, also for other items" setup=[PlotEditorTests, PlotWindows] begin
+    sweeps = [EditorTestSweep("positive", "D1", [0.0, 1.0], [1.0, 2.0]), EditorTestSweep("negative", "D2", [0.0, 1.0], [-3.0, 4.0])]
+    project = EditorTestProject(EditorTestSource(sweeps), mktempdir())
+    workspace = open_workspace(project)
+    try
+        wait_workspace_idle!(workspace)
+        workspace["shown"] = Selection(["positive"])
+        visualize!(workspace, GraficoView(@plot mapping(:data.x, :data.y) * visual(Scatter); items="item/shown"); id="plot")
+        window = open_window(workspace)
+        @test timedwait(() -> state(window) == "drawn", 60) === :ok
+        scale(code) = editor_command(window, Dict("cmd" => "set_axes", "key" => "yscale", "expr" => code))
+        error() = editor_command(window, Dict("cmd" => "read_state"))["error"]
+        has_log10() = occursin("log10", read(joinpath(project.folder, "plots", "plot.jl"), String))
+        scale("log10")
+        @test error() === nothing && has_log10()
+
+        ## A logarithm needs positive values, so this figure is empty and its editor opens.
+        drawn = window.figure
+        workspace["shown"] = Selection(["negative"])
+        @test timedwait(() -> window.figure != drawn && state(window) == "drawn", 60) === :ok
+        @test window.status.editing && error() isa String
+        scale("identity")
+        @test error() === nothing && !has_log10()
+        scale("log10")
+        @test error() isa String && has_log10()
+    finally
+        close_workspace!(workspace)
+    end
+end
+
 @testitem "an edit in the plot editor of a plot that waits for a run is part of its figure" setup=[PlotEditorTests, PlotWindows] begin
     sweeps = [EditorTestSweep(name, "D1", [0.0, 1.0], [1.0, 2.0]) for name in ("a", "b")]
     workspace = open_workspace(EditorTestProject(EditorTestSource(sweeps), mktempdir()))

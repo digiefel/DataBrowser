@@ -28,8 +28,8 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: send, subscribe, views, write!
 using DataBrowserCore: RunStopped, ViewWindow, Workspace, change_shown!, current_view, label, revision, saves, select!, selection, shows!, start_run!
-using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, faithful_code, item_error, place, selected_data, unused_plot_file
-using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
+using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, editable_output, faithful_code, item_error, place, selected_data, unused_plot_file
+using DataBrowserPlots.Grafico: Graphic, editor, graphic, plot_editor
 using WgpuMakie: Makie
 
 # What a window draws from messages: the figure of the plot, or its plot editor.
@@ -281,8 +281,12 @@ function draw!(plot::OpenPlot)
             @lock plot.lock plot.status = stopped
             return foreach(tell_status!, shown_windows(plot))
         end
-        @error "Failed to draw the view '$view'" exception = (error, catch_backtrace())
-        return fail!(plot, error)
+        editable = editable_output(workspace, current_view(workspace, view))
+        if editable === nothing
+            @error "Failed to draw the view '$view'" exception = (error, catch_backtrace())
+            return fail!(plot, error)
+        end
+        editable
     end
     plot.read_at = at
     all(isclosed, shown_windows(plot)) && return
@@ -294,8 +298,8 @@ function draw!(plot::OpenPlot)
         return status!(plot, isempty(found.waiting) ? "no plot" : "loading";
             message=isempty(found.waiting) ? found.message : "Waiting for $(length(found.waiting)) of $(length(found.waiting) + length(found.drawn)) items", found.failed)
     end
-    ## A plot without lines is there for the user to build.
-    if is_empty(found.figure) && found.plot !== plot.opened_for
+    ## A plot without lines is there for the user to build, and one that fails to draw is there to repair.
+    if (is_empty(found.figure) || fails(found.figure)) && found.plot !== plot.opened_for
         plot.opened_for = found.plot
         @lock plot.lock foreach(window -> window.editing = true, plot.windows)
     end
@@ -309,6 +313,7 @@ function draw!(plot::OpenPlot)
     status!(plot, "drawn"; found.failed)
     take_rectangle!(plot)
 end
+fails(figure::Makie.Figure)::Bool = graphic(figure) !== nothing && editor(figure).failure !== nothing
 is_empty(figure::Makie.Figure)::Bool = (source = graphic(figure); source !== nothing && isempty(source[].lines))
 
 # Show the figure of the plot in `window`, and its plot editor if the client asks for it. The figure and the editor from before close.
@@ -490,9 +495,13 @@ end
 # a new file at its first edit.
 function save_edits!(plot::OpenPlot, figure, source, files)
     (; workspace, view) = plot
-    Makie.on(source) do edited
+    saved = source[]
+    ## The state of the editor changes after each edit, also after one that the figure can't draw.
+    Makie.on(editor(figure).state) do _
+        edited = source[]
         ## Between two steps of the editor's timeline, the figure can show a plot that is no `Graphic`.
-        edited isa Graphic || return
+        (edited === saved || !(edited isa Graphic)) && return
+        saved = edited
         ## Grafico has drawn the edited plot and reset the limits of its axes. An edit can also add axes, or
         ## move an axis to another place in the figure, such as when a color adds a colorbar beside it.
         follow_limits!(plot, figure)

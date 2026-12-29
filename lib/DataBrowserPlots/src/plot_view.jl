@@ -202,10 +202,25 @@ output(workspace, MakieView(; items="item/<item id>")).figure
 """
 DataBrowserAPI.output(workspace::Workspace, view::MakieView) =
     shown(workspace, view, fitting(workspace, DataBrowserCore.items(workspace, view.items), view.plot), String[])
-function DataBrowserAPI.output(workspace::Workspace, view::GraficoView)
+DataBrowserAPI.output(workspace::Workspace, view::GraficoView) = output_with(Makie.Figure, workspace, view)
+# The output of `view`, with the figure that `make(plot, workspace, ids)` gives.
+function output_with(make, workspace, view::GraficoView)
     plot = isempty(view.file) ? something(view.plot, EMPTY_PLOT) : read_plot_file(workspace, view.file)
     ids = reads_items(plot) ? DataBrowserCore.items(workspace, view.items) : String[]
-    return shown(workspace, view, fitting(workspace, ids, plot), isempty(view.file) ? String[] : [view.file])
+    return shown(workspace, view, fitting(workspace, ids, plot), isempty(view.file) ? String[] : [view.file]; make)
+end
+
+# The output of `view` for a window, once `output` failed. The figure is empty, and the user repairs the plot in its plot editor, for
+# example a logarithmic scale after the view got items with negative values. The answer is `nothing` if there is no plot to
+# repair: a `MakieView` has no plot editor, and the code of the file can fail to run.
+editable_output(workspace, view::AbstractPlotView) = nothing
+function editable_output(workspace, view::GraficoView)
+    try
+        return output_with((plot, workspace, ids) -> figure_of(Grafico.editable_figure, plot, workspace, ids), workspace, view)
+    catch error
+        error isa InterruptException && rethrow()
+        return nothing
+    end
 end
 
 # Julia can't copy a figure.
@@ -234,10 +249,10 @@ DataBrowserAPI.code(::Workspace, view::GraficoView) =
 # What `view` shows for `found`, the answer of `fitting`, and the files of its plot. A plot made
 # by `@plot` that reads nothing yet draws even without items, so that the user can start it in the
 # plot editor.
-function shown(workspace, view, found, files::Vector{String})
+function shown(workspace, view, found, files::Vector{String}; make=Makie.Figure)
     isempty(found.waiting) || DataBrowserCore.processed(workspace, found.waiting)
     ready = isempty(found.waiting) && found.plot !== nothing && (!isempty(found.drawn) || draws_without_items(found.chosen))
-    made = ready ? Makie.Figure(found.plot, workspace, found.drawn) : nothing
+    made = ready ? make(found.plot, workspace, found.drawn) : nothing
     made === nothing || lay_out!(made, view)
     message = made === nothing && isempty(found.waiting) ? missing_figure(workspace, found) : ""
     return (; figure=made, message, found.plot, found.drawn, found.waiting, found.failed, found.labels, files)

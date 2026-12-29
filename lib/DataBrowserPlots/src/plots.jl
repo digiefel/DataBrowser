@@ -64,8 +64,10 @@ end
 # of the items. A plot that reads nothing yet, such as `@plot mapping() begin visual(Lines) end`,
 # still takes the items, so that an edit in the plot editor, such as a mapping of `:data.V`, draws
 # them in the same figure.
-Makie.Figure(plot::Graphic, workspace::Workspace, ids::AbstractVector{<:AbstractString}) =
-    reads_items(plot) ? with(() -> Makie.Figure(plot, workspace[ids]), DRAWN_IN => workspace) : Makie.Figure(plot)
+Makie.Figure(plot::Graphic, workspace::Workspace, ids::AbstractVector{<:AbstractString}) = figure_of(Makie.Figure, plot, workspace, ids)
+# `make` is `Figure`, or `Grafico.editable_figure` for a plot that `Figure` fails to draw.
+figure_of(make, plot::Graphic, workspace, ids) =
+    reads_items(plot) ? with(() -> make(plot, workspace[ids]), DRAWN_IN => workspace) : make(plot)
 
 # Whether a plot made by `@plot` draws the items of a view: when it reads their paths, such as
 # `:data.V`, or holds no values yet, as while the user builds it in the plot editor and its layers
