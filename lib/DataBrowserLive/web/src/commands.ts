@@ -304,15 +304,20 @@ function take(event: KeyboardEvent) {
   if (!event.repeat || commands.has(keys.get(pressed) ?? '')) press(pressed)
 }
 
+// Whether the user types in a text field or in the plot editor, and the key edits the text there: any key without Alt, as Cmd+Z, and
+// the arrow keys with Alt, which on a Mac move the cursor by a word.
+const types = (event: KeyboardEvent) =>
+  !!(event.target as HTMLElement).closest?.('input, .editor') &&
+  (!event.altKey || (event.key.startsWith('Arrow') && !event.ctrlKey))
+
 // While a chord waits for its next key, that key goes to it before any window sees it. A click, or
 // another window of the system, ends the chord. A figure takes every key, so a key with a command runs it before
-// the figure sees the key. The plot editor keeps the keys without Alt, as a text field does.
+// the figure sees the key.
 document.addEventListener(
   'keydown',
   event => {
     if (modifier(event)) return
-    const at = event.target as HTMLElement
-    const first = bound(event) && at.closest?.('.plot') && (event.altKey || !at.closest('.editor'))
+    const first = bound(event) && (event.target as HTMLElement).closest?.('.plot') && !types(event)
     if (!begun && !first) return
     event.stopPropagation()
     if (!begun) return take(event)
@@ -325,10 +330,9 @@ document.addEventListener('pointerdown', cancel, true)
 window.addEventListener('blur', cancel)
 
 // Any other key with a command runs it. The picker takes every key while it is open, and a key
-// that a window took runs nothing, as Ctrl+Z in a terminal. A text field keeps the keys without
-// Alt, as Cmd+Z, which undoes typing there.
+// that a window took runs nothing, as Ctrl+Z in a terminal.
 document.addEventListener('keydown', event => {
   if (!bound(event) || document.querySelector('db-picker') || event.defaultPrevented) return
-  if (!event.altKey && (event.target as HTMLElement).closest?.('input')) return
+  if (types(event)) return
   take(event)
 })
