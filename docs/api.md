@@ -308,7 +308,6 @@ DataBrowserPlots.GraficoView
 DataBrowserPlots.PlottedPoints
 DataBrowserPlots.Open
 DataBrowserPlots.ResizeEditor
-DataBrowserPlots.Transition
 DataBrowserPlots.Input
 DataBrowserPlots.Drawn
 DataBrowserPlots.ShowEditor

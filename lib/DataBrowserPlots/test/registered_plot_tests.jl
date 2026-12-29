@@ -232,7 +232,7 @@ end
     end
 end
 
-@testitem "a plot turns into that of another item, with the zoom of the user, if the client asks for a transition" setup=[RegisteredPlotTests, PlotWindows] begin
+@testitem "a plot turns into that of another item, with the zoom of the user, unless the project turns this off" setup=[RegisteredPlotTests, PlotWindows] begin
     using WgpuMakie
     using DataBrowserCore: Selection, visualize!, write!
     workspace = open_workspace(PlotTestProject(PlotTestSource([PlotTestTrace(name, "D1", [1.0, 2.0]) for name in ("a", "b", "c")])))
@@ -253,8 +253,10 @@ end
             @test waits(() -> !in(figure(window), (before, nothing)))
             return window.number == number && restarts[] == count
         end
+        workspace.config.plot_transition = "0 s"
         @test !show_next("b")
-        tell(window, DataBrowserPlots.Transition(0.1))
+        workspace.config.plot_transition = "100 ms"
+        ## A figure that showed for less than this time gives way to the next one at once.
         sleep(0.2)
         @test show_next("c")
         @test DataBrowserCore.current_view(workspace, "plot").limits == limits

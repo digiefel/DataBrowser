@@ -177,10 +177,10 @@ When Julia does not answer, for example because the phone changed to another net
 window shows the error when its view failed to draw. A plot shows a spinner while Julia makes its next figure.
 
 When you select another item, its plot does not appear at once: the lines and the axes of the plot before move to their new places in
-0.25 seconds. To change this time, give the setting `transition` a number of seconds, or 0 to show each plot at once. The workspace saves it in `databrowser.toml`:
+0.25 seconds. To change this time, change the setting `plot_transition` of the project. With `"0 s"`, each plot appears at once. The workspace saves the setting in `databrowser.toml`:
 
 ```julia
-write!(workspace, "client/DataBrowserLive/transition", 0)
+workspace.config.plot_transition = "0 s"
 ```
 
 A plot also appears at once if it has other axes than the plot before, if you go through the items faster than the transition takes, or if

@@ -131,10 +131,6 @@ struct ResizeEditor
     width::Int
     height::Int
 end
-"From the window: when the view gets another figure, such as for other items, take this many `seconds` to turn the figure before into it. Until the first of these messages, the next figure shows at once."
-struct Transition
-    seconds::Float64
-end
 "From the window: what the user did with the mouse, the keyboard or the fingers on the drawing numbered `figure`, in the `bytes` that the viewer of WgpuMakie gives."
 struct Input
     figure::Int

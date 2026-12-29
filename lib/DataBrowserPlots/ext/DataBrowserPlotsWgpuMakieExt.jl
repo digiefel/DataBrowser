@@ -11,7 +11,6 @@
 #
 #     Open                       ──▶ shows the figure of the view in this window too
 #     Input, Drawn               ──▶ WgpuMakie, for the screen of this window
-#     Transition                 ──▶ sets how long the screen of this window takes to turn one figure into the next
 #     ShowEditor, ResizeEditor   ──▶ makes, closes or resizes the plot editor
 #     Status, Draw               ◀── how far the figure is, and what WgpuMakie draws
 #
@@ -29,7 +28,7 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserCore: send, subscribe, views, write!
 using DataBrowserCore: RunStopped, ViewWindow, Workspace, change_shown!, current_view, label, revision, saves, select!, selection, shows!, start_run!
-using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, Transition, faithful_code, item_error, place, selected_data, unused_plot_file
+using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, faithful_code, item_error, place, selected_data, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
 
@@ -85,12 +84,10 @@ mutable struct PlotWindow
     edited::Union{Nothing,Makie.Figure}
     # Whether the client should show the plot editor. The next figure, such as for other items, keeps it as the user left it.
     editing::Bool
-    # How many seconds the window takes to turn one figure into the next.
-    transition::Float64
     # What the last message `Status` said.
     told::Any
 end
-PlotWindow(window::ViewWindow, plot::OpenPlot) = PlotWindow(window, plot, Drawing(), Drawing(), nothing, nothing, false, 0.0, nothing)
+PlotWindow(window::ViewWindow, plot::OpenPlot) = PlotWindow(window, plot, Drawing(), Drawing(), nothing, nothing, false, nothing)
 isclosed(window::PlotWindow) = @atomic window.window.closed
 
 function DataBrowserAPI.receive(workspace::Workspace, ::AbstractPlotView, window::ViewWindow, ::Open)
@@ -131,11 +128,6 @@ function DataBrowserAPI.receive(::Workspace, ::GraficoView, window::ViewWindow, 
     end
     notify(plot.wake)
     tell_status!(window.host)
-end
-
-function DataBrowserAPI.receive(::Workspace, ::AbstractPlotView, window::ViewWindow, (; seconds)::Transition)
-    window.host === nothing || (window.host.transition = max(0, seconds))
-    return nothing
 end
 
 function DataBrowserAPI.receive(::Workspace, ::AbstractPlotView, window::ViewWindow, (; figure, bytes)::Input)
@@ -351,11 +343,11 @@ function show!(window::PlotWindow)
 end
 
 # Show `figure` in the drawing: WgpuMakie gives the messages that draw it, which go to the client. The screen of the drawing stays from one figure to the next, so
-# WgpuMakie can turn the figure before into this one, which takes as many seconds as the client asked for.
+# WgpuMakie can turn the figure before into this one, which takes the time of the setting `plot_transition` of the project.
 function display!(window::PlotWindow, drawing::Drawing, figure; toolbar=true)::Nothing
     @lock WgpuMakie.FIGURE_LOCK begin
         drawing.screen === nothing && open_screen!(window, drawing; toolbar)
-        drawing.screen.config.transition = window.transition
+        drawing.screen.config.transition = DataBrowserAPI.seconds(window.plot.workspace.config.plot_transition, Val(:plot_transition))
         ## The figure keeps its limits, which have the zoom of the view.
         display(drawing.screen, figure; update=false)
     end

@@ -15,7 +15,6 @@
 //
 //     Status, Draw         ──▶ the text beside the figure, and its viewer
 //     Open, Input, Drawn   ◀── the window opened, what the user did, and the number of messages drawn
-//     Transition           ◀── how long the plot takes to turn into that of other items, from the setting `client/DataBrowserLive/transition`
 //
 // In a GraficoView, the button Edit shows the plot editor beside the figure, with the message ShowEditor. It is a figure too, one for each window, with a viewer of its own,
 // which gets its size with the message ResizeEditor.
@@ -32,9 +31,6 @@ import { sized } from './size'
 
 const SIZE = 'client/DataBrowserLive/editor'
 const MIN_WIDTH = 200
-const TRANSITION = 'client/DataBrowserLive/transition'
-// The seconds of a transition while the user has not set another time.
-const SECONDS = 0.25
 
 // For each plot on screen, the function that opens the picker of its plots.
 const choosers = new WeakMap<Element, () => void>()
@@ -169,15 +165,9 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
     const { clientWidth: width, clientHeight: height } = editor
     if (width && height) to?.send('ResizeEditor', { width, height })
   }
-  let seconds = SECONDS
-  const unfollow = rt.subscribe(TRANSITION, async () => {
-    seconds = JSON.parse(whole(await rt.read(TRANSITION)) ?? 'null') ?? SECONDS
-    window?.send('Transition', { seconds })
-  })
   const open = () => {
     window = rt.open(view.id, receive, window => {
       window.send('Open', {})
-      window.send('Transition', { seconds })
       if (editing) window.send('ShowEditor', { shown: true })
       tellSize(window)
     })
@@ -193,7 +183,6 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
   const observer = new ResizeObserver(() => {
     if (el.isConnected) return tellSize(window)
     observer.disconnect()
-    unfollow()
     close()
   })
   observer.observe(figure)
