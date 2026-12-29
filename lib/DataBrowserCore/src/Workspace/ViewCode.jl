@@ -12,14 +12,13 @@
 #
 # ```julia
 # workspace["views/<view id>/code"] = items -> reduce(vcat, data.(items))
-# workspace["views/<view id>/code"] = [Address("files/merge.jl"), "table -> filter(row -> row.current > 1, table)"]
+# workspace["views/<view id>/code"] = [Address("files/merge.jl"), <function of the project>]
 # ```
 #
 # | A function given as | Saved in `databrowser.toml` as | Its text in a code view |
 # |:---|:---|:---|
 # | a function with a name | its name | the methods in the project |
 # | a function without a name, `x -> …` | nothing, so it is gone after the workspace opens again | its method |
-# | Julia code, as text | the text | the text |
 # | `Address("files/<path>")`, a file whose last value is a function | the address | the whole file |
 #
 # A view whose type has a field `code`, such as a plot made by `@plot`, uses that field instead. A tree and a metadata table get the workspace and no data, so they have no such code.
@@ -27,13 +26,14 @@
 const CodeFunction = Union{Function,String,Address}
 const OwnCode = Union{Nothing,CodeFunction,Vector{CodeFunction}}
 
-taken_code(code::Union{Nothing,Function,String,Address}) = code
-taken_code(code::AbstractString) = String(code)
+taken_code(code::Union{Nothing,Function,Address}) = code
+# A text is the name of a function, such as `Main.merged`, as `databrowser.toml` has it.
+taken_code(name::AbstractString) = occursin(r"^\S+\.\S+$", name) ? String(name) : throw(ArgumentError("$(repr(name)) is not the name of a function with its module"))
 taken_code(code::AbstractVector) = CodeFunction[taken_code(as_given(f)) for f in code]
-taken_code(code) = throw(ArgumentError("The code of a view is a function, the text of one, the `Address` of a file, or a list of these, not a $(typeof(code))"))
+taken_code(code) = throw(ArgumentError("The code of a view is a function, the `Address` of a file, or a list of these, not a $(typeof(code))"))
 StructUtils.make(::ViewStyle, ::Type{OwnCode}, code) = taken_code(rebuilt(code)), StructUtils.defaultstate(ViewStyle())
 
-# The code as saved in `databrowser.toml`. The name of a function is also Julia code that gives it. A list without one of its functions would do something else, so it is left out whole.
+# The code as saved in `databrowser.toml`. A list without one of its functions would do something else, so it is left out whole.
 # TODO: a function without a name is lost when the workspace opens again.
 stored_code(code) = stored(code)
 stored_code(f::Function) = startswith(string(nameof(f)), '#') ? nothing : qualified(f)
@@ -50,7 +50,7 @@ listed_code(code::Vector{CodeFunction}) = code
 
 code_functions(workspace::Workspace, x::PlacedView)::Vector{Any} = Any[code_function(workspace, f) for f in own_code(x)]
 code_function(::Workspace, f::Function) = f
-code_function(::Workspace, text::String) = evaluated(text, "code of a view")
+code_function(::Workspace, name::String) = named(name)::Function
 code_function(workspace::Workspace, file::Address) = evaluated(tried_text(workspace, file.text), chopprefix(file_address(file.text), "files/"))
 
 # The function that the Julia code `text` of the file `path` gives. It runs in `Main`, as a script does. The same text gives the same function, so that Julia compiles it once.
@@ -74,7 +74,7 @@ function same_items(given::GivenItems, made::AbstractVector{<:AbstractDataItem})
 end
 
 # Where the text of a function in the code of a view is, as `DataBrowserAPI.code` gives it.
-places_of(text::String) = [(; text)]
+places_of(name::String) = places_of(named(name))
 places_of(file::Address) = [(; file=String(chopprefix(file_address(file.text), "files/")))]
 # A function of a package, such as `reverse`, shows as its name.
 places_of(f::Function) = (own = filter(method -> changeable(method.module), collect(methods(f))); isempty(own) ? [(; text=qualified(f))] : own)

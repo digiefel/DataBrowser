@@ -649,14 +649,14 @@ items ──▶ merge ──▶ sort ──▶ output(<one table>, view) ──�
 
 ```julia
 workspace["views/<view id>/code"] = items -> reduce(vcat, data.(items))                  # one table of all the items
-workspace["views/<view id>/code"] = ["items -> reduce(vcat, data.(items))", "table -> sort(table, :<column>)"]
+workspace["views/<view id>/code"] = [<function that merges the items>, <function that sorts the table>]
 workspace["views/<view id>/code"] = Address("files/<path>")                             # a file whose last value is a function
 workspace["views/<view id>/code"] = Address("views/<id of another view>/code")          # share the code of another view
 workspace["views/<view id>/code"] = nothing                                             # the items as they are
 ```
 
 The output follows this code too, so when you save the file, the view shows the new result. A code view of the view shows its own code first, and then the methods of its type. The workspace saves the
-text, the address, or the name of a function. It can't save a function without a name, such as `items -> …` outside quotes, so assign it again after the workspace opens.
+path of the file or the name of the function. It can't save a function without a name, such as `items -> …`, so keep one that should stay in a file.
 
 This works for every view that gets data, such as a table or a view type of your own. A `GraficoView` has its plot as its code. A tree, a metadata table and a `MakieView` have no such code.
 

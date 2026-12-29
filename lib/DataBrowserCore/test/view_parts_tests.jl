@@ -232,25 +232,27 @@ end
         workspace["views/changed/code"] = sorted
         workspace["views/changed/state/separator"] = "-"
         @test shown("changed") == "c-b-a" && shown("plain") == "a+b+c"
-        ## The functions run in order, whether they are given as functions, as text or as files.
+        ## The functions run in order, whether they are given as functions or as files.
         workspace.files["keep.jl"] = "items -> filter(item -> item.name != \"b\", items)"
-        workspace["views/changed/code"] = [Address("files/keep.jl"), "items -> reverse(items)"]
+        workspace["views/changed/code"] = [Address("files/keep.jl"), reverse]
         @test shown("changed") == "c-a"
         workspace.files["keep.jl"] = "items -> filter(item -> item.name != \"c\", items)"
         @test becomes(() -> shown("changed"), "b-a")
         ## A code view shows this code and the method of the type.
         texts = [piece.text for piece in workspace["views/changed/code"]]
-        @test texts[1] == workspace.files["keep.jl"] && texts[2] == "items -> reverse(items)" && any(contains("join(API.id"), texts[3:end])
+        @test texts[1] == workspace.files["keep.jl"] && texts[2] == "Base.reverse" && any(contains("join(API.id"), texts[3:end])
         ## Two views can share their code.
         workspace["views/plain/code"] = Address("views/changed/code")
         @test shown("plain") == "b+a"
-        workspace["views/changed/code"] = "items -> items[1:1]"
-        @test shown("plain") == shown("changed") == "a"
+        workspace["views/changed/code"] = reverse
+        @test shown("changed") == "c-b-a" && shown("plain") == "c+b+a"
+        ## Julia code belongs in a file, so a text is refused.
+        @test_throws ArgumentError workspace["views/changed/code"] = "items -> items[1:1]"
         workspace.views["tree"] = DBCore.TreeView()
         @test_throws Exception workspace["views/tree/code"] = sorted
     end
     in_workspace(folder) do workspace
-        @test workspace["views/changed/output"] == workspace["views/plain/output"] == "a"
+        @test workspace["views/changed/output"] == "c-b-a" && workspace["views/plain/output"] == "c+b+a"
         workspace["views/changed/code"] = nothing
         @test workspace["views/changed/output"] == "a-b-c"
     end
