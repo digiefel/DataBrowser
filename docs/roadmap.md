@@ -683,7 +683,7 @@ opens the workspace. Reopening means rerunning the same entry code.
 - [x] Keep the settings of a project in a `ProjectConfig` at `workspace.config`, saved in
   `databrowser.toml` and shown in the Status window. Its first setting is `cache_memory_limit`.
 - [x] Let the project config say whether the project is saved: `save`.
-- [x] Let the project config say when a `DuckDBStore` writes: `store_write_interval`,
+- [x] Let the project config say when a `DuckDBStore` writes: `store_write_interval_s`,
   `store_write_item_limit` and `store_write_memory_limit`.
 - [ ] Show the three write limits in the Status window, as `cache_memory_limit` is.
 - [ ] Load or create the config from Julia and Python entry code.

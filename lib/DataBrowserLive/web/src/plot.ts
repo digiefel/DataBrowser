@@ -231,13 +231,13 @@ function resize(figures: HTMLElement, divider: HTMLElement, editor: HTMLElement,
 function drawing(el: HTMLElement, send: Window['send'], lost: () => void) {
   const shown = {
     viewer: undefined as Awaited<ReturnType<typeof openViewer>> | undefined,
-    // The number of the figure on screen.
+    // The number that the host gave the drawing on screen.
     figure: 0,
     async draw({ figure, bytes }: { figure: number; bytes: Uint8Array }) {
       const { viewer } = shown
       if (viewer && figure === shown.figure) return void viewer.receive([bytes])
       shown.figure = figure
-      // A new figure starts again in the viewer, which keeps its canvas. This does nothing when the browser has lost the graphics card, because `lost` then opens the window again.
+      // Another drawing starts again in the viewer, which keeps its canvas. This does nothing when the browser has lost the graphics card, because `lost` then opens the window again.
       if (viewer) return void viewer.restart([bytes])
       // The first viewer of the web client can take seconds to open.
       const opened = await openViewer(el, [bytes], bytes => send('Input', { figure: shown.figure, bytes }), {
