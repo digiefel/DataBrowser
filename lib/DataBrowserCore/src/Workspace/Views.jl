@@ -50,7 +50,7 @@
 #
 # One task of the workspace, `tell!`, gives each input its revisions and calls the functions given
 # to `subscribe`. An input gets a new revision when it holds other ids, or when one of its items
-# gets a new result, label, tags, metadata, readiness or subitems, so a change of an item wakes only the subscribers of
+# gets a new result, label, tags, metadata or readiness, so a change of an item wakes only the subscribers of
 # the inputs that hold it. The task sleeps until a value may have changed: `select!` and `tag!` wake it when they publish the shared state,
 # the bookkeeper wakes it after each pass in which `publish!` ([`Items.jl`](Items.md)) publishes a
 # version of the table `items`, which also follows a change of the project's code, and `write!` and
@@ -521,7 +521,7 @@ function Base.show(io::IO, ::MIME"text/plain", views::Views)
     found = @lock views.lock [(x, views.views[x], label_from(views, x)) for x in views.order]
     print(io, length(found), " view", length(found) == 1 ? "" : "s", isempty(found) ? "" : ":")
     links(x, view) = join([["follows " * described(io, field.value) for field in view_fields(view) if field.value isa ViewInput && !isempty(field.value.addresses)];
-        ["shares " * shared.id for shared in selections(x, view) if shared.id != string(ViewAddress(x, :output, shared.name))]], ", ")
+        ["shares " * found.id for found in (selection(view, x),) if found !== nothing && found.id != string(ViewAddress(x, :output, :selection))]], ", ")
     rows = [(repr(x), type_name(view), view_label(from, x), links(x, view)) for (x, view, from) in found]
     widths = [maximum(row -> textwidth(row[column]), rows; init=0) for column in 1:3]
     for row in rows
@@ -587,8 +587,10 @@ function visualize!(workspace::Workspace, view::AbstractView; id::AbstractString
         taken = haskey(views.views, id) || any(kept -> kept.first == id, views.lost) ||
             any(found -> found !== nothing && found.view == id, map(view_address, collect(used_selections(views))))
         taken && !replace && error("The workspace already has a view with the id '$id': give `replace=true` to replace it")
-        for found in selections(id, view), (x, other) in views.views, shared in selections(x, other)
-            x != id && found.id == shared.id && found.type !== shared.type &&
+        found = selection(view, id)
+        for (x, other) in views.views
+            shared = selection(other, x)
+            x != id && found !== nothing && shared !== nothing && found.id == shared.id && typeof(found) !== typeof(shared) &&
                 error("The views '$id' and '$x' cannot share a selection: one selects items, and the other selects parts of their data")
         end
         haskey(views.views, id) || push!(views.order, id)
@@ -662,9 +664,10 @@ function visualize!(workspace::Workspace, stored::AbstractDict; id::AbstractStri
     added = visualize!(workspace, view; id, replace)
     start = pop!(values, (:start, Symbol("")), nothing)
     start === nothing || @lock workspace.views.lock workspace.views.starts[added.id] = start
-    kept = Set((:output, found.name) for found in selections(added.id, view) if haskey((@atomic workspace.catalog.assigned), found.id))
+    found = selection(view, added.id)
+    selects = found !== nothing && haskey((@atomic workspace.catalog.assigned), found.id)
     for ((part, name), value) in values
-        part === :run || (part, name) in kept || write!(workspace, string(ViewAddress(added.id, part, name)), value)
+        part === :run || part === :output && selects || write!(workspace, string(ViewAddress(added.id, part, name)), value)
     end
     haskey(values, (:run, Symbol(""))) && write_mode!(workspace, added.id, values[(:run, Symbol(""))])
     return added
@@ -765,10 +768,10 @@ end
 
 # The ids that the item `x` stands for: the members of a selection, or `x` itself. The id of the selection of a view that
 # left, and that no other view uses, stands for none.
-item_ids(workspace::Workspace, x::String)::Vector{String} =
-    is_selection(workspace, x) ? selected(workspace, x) : view_address(x) === nothing ? [x] : NO_IDS
-is_selection(workspace::Workspace, x::String)::Bool =
-    (found = get((@atomic workspace.catalog.assigned), x, nothing); found !== nothing && found.f === Selection)
+function item_ids(workspace::Workspace, x::String)::Vector{String}
+    found = selection(workspace, x)
+    return found !== nothing ? found.members : view_address(x) === nothing ? [x] : NO_IDS
+end
 
 # The id of the item at `address`: of an item, such as "item/<item id>", or of the selection of a view. It is `nothing` for
 # another value. Views can share one selection, so the ids at the addresses of two selections can be
@@ -778,7 +781,7 @@ function followed_item(views::Views, address::AbstractString)::Union{Nothing,Str
     base, rest = split_address(address)
     isempty(rest) || return nothing
     is_item_address(base) && return item_id(base)
-    found = selection_at(views, base)
+    found = selection(views, base)
     found === nothing || return found.id
     at = view_address(base)
     return at !== nothing && at.part === :output && at.name !== Symbol("") && !haskey(views.views, at.view) ? base : nothing
@@ -835,10 +838,10 @@ The revision of the value at `address`: a number that increases each time the va
   of the workspace: a read, a `process` or a batch of source items.
 - `timeline` counts its windows, one each second.
 - An input counts its changes: other ids, as after `select!` in the view whose selection it
-  follows, and a new result, label, tags, metadata, readiness or subitems of one of its items. An
+  follows, and a new result, label, tags, metadata or readiness of one of its items. An
   input that follows another value, such as the output of a view, counts the revisions of that
   value. The task [`tell!`](@ref) counts them, shortly after each change.
-- An item, at `item/<item id>`, counts the changes of the item while a function subscribes to it, and
+- An item, at `item/<item id>`, counts the changes of the item, also of its subitems, while a function subscribes to it, and
   each time its data, which a read asked for, is loaded.
 - An address that continues into a value has the revision of its base, the address of that value
   (see [`split_address`](@ref)).
@@ -956,7 +959,8 @@ origin(views::Views, workspace::Workspace, input::ViewInput) = Any[origin(views,
 function origin(views::Views, workspace::Workspace, address::String)
     x = followed_item(views, address)
     x === nothing && return get(views.revisions, first(split_address(address)), 0)
-    return is_selection(workspace, x) ? selected(workspace, x) : x
+    found = selection(workspace, x)
+    return found === nothing ? x : found.members
 end
 
 # The ids of an input, from the values that `origin` gave.
@@ -974,8 +978,9 @@ given to [`subscribe`](@ref), until the workspace stops. The workspace starts th
 opens. The task sleeps until `views.event` wakes it, and then
 
 1. takes the items that changed since it last woke: the items that `publish!` gave it, which were
-   added or removed, or got a new result, label, groups, metadata, readiness or subitems (see
-   [The subitems of an item](#The-subitems-of-an-item)); and the items whose tags changed;
+   added or removed, or got a new result, label, groups, metadata or readiness; the items
+   whose tags changed; and the items whose subitems changed, which gives only their own addresses a new revision (see
+   [The subitems of an item](#The-subitems-of-an-item));
 2. gives a new revision to each input that holds one of these items, and to each input whose value
    changed: other members of the selection that it follows, or a new revision of the value that it
    follows, such as the output of another view; and to the output of each view with such an input;
@@ -999,12 +1004,12 @@ function tell!(views::Views, workspace::Workspace)::Nothing
     while true
         taken = wait(views.event)
         (@atomic views.closed) && return nothing
-        version, changed = changed_items!(told, workspace)
+        version, changed, parts = changed_items!(told, workspace)
         inputs = declared_inputs(views, workspace)
         moved = moved_inputs!(told, workspace, inputs, changed)
         @lock views.lock begin
             ## The next pass gives the inputs that follow a raised value their new revisions.
-            outputs, codes = raise_revisions!(views, workspace, inputs, moved, changed), raise_code!(views, told, inputs)
+            outputs, codes = raise_revisions!(views, workspace, inputs, moved, changed, parts), raise_code!(views, told, inputs)
             (outputs || codes) && notify(views.event)
             closed = call_subscribers!(views)
             unshow!(views, workspace, version, told, inputs, moved, closed)
@@ -1032,9 +1037,10 @@ end
 # changes: the items that `publish!` gave, and those whose tags changed.
 function changed_items!(told::Told, workspace::Workspace)
     table = workspace.items
-    version, idkeys = @lock table.lock begin
+    version, idkeys, parts = @lock table.lock begin
         idkeys, table.untold = table.untold, Set{IdKey}()
-        (@atomic table.version), idkeys
+        parts, table.untold_parts = table.untold_parts, Set{IdKey}()
+        (@atomic table.version), idkeys, parts
     end
     shared = @atomic workspace.shared
     changed = String[version.columns.id[n] for n in idkeys]
@@ -1044,7 +1050,7 @@ function changed_items!(told::Told, workspace::Workspace)
             if !(defined && isequal(get(before, x, nothing), get(after, x, nothing))))
     end
     told.tagged = shared.tags
-    return version, changed
+    return version, changed, String[version.columns.id[n] for n in parts]
 end
 
 # The inputs of the views: `declared`, each input with its address and its origin; and `every`, the
@@ -1083,7 +1089,7 @@ viewtypes_revision(views::Views)::Int = Int(Base.get_world_counter()) + views.de
 # Give a new revision to each input that moved, to the output of each view that follows it, and to
 # the addresses that follow the whole workspace. Return whether a value that an input follows got a
 # new revision, so that the next pass gives that input its own. The caller holds the lock of the views.
-function raise_revisions!(views::Views, workspace::Workspace, inputs, moved::Set{ViewInput}, changed::Vector{String})::Bool
+function raise_revisions!(views::Views, workspace::Workspace, inputs, moved::Set{ViewInput}, changed::Vector{String}, parts::Vector{String})::Bool
     for address in ("status", "types", "errors", "inbox", "failed", "tags", "metadata", "grouptypes")
         views.revisions[address] = generation(workspace)
     end
@@ -1102,10 +1108,10 @@ function raise_revisions!(views::Views, workspace::Workspace, inputs, moved::Set
     end
     ## An item that a function subscribes to, or that an input follows a piece of, follows its changes.
     values_followed = Set{String}(first(split_address(address)) for address in (followed_value(views, input) for (_, input, _) in inputs.declared) if address !== nothing)
-    if !isempty(changed)
+    if !isempty(changed) || !isempty(parts)
         followed = union(Set{String}(first(list).base for list in values(views.subscriptions) if is_item_address(first(list).base)),
             filter(is_item_address, values_followed))
-        changed_ids = Set{String}(changed)
+        changed_ids = union!(Set{String}(changed), parts)
         for base in followed
             item_id(base) in changed_ids && (raise!(views, base); push!(raised, base))
         end
@@ -1311,8 +1317,8 @@ end
 # keeps them with the value, and the values of the subitems of each item (see `set_parent!`). A read
 # takes them from there, without the data of the item, so it takes the time of the number of
 # subitems and of their ranges, whatever the size of the data; an item without subitems costs one
-# cell of a column. A change of the subitems of an item is a change of the item, which gives the
-# item and the inputs that hold it a new revision (see [`tell!`](@ref)).
+# cell of a column. A change of the subitems of an item gives the address of the item a new revision (see [`tell!`](@ref)).
+# The inputs that hold the item keep theirs, so a selection never draws a plot of the same data again.
 
 # The subitems of the item `id`, which a read reaches without the data of the item.
 struct SubitemsOf
@@ -1585,7 +1591,7 @@ function followed(workspace::Workspace, input::ViewInput)::Union{Nothing,String}
     length(input.addresses) == 1 || return nothing
     address = only(input.addresses)
     x = @lock workspace.views.lock followed_item(workspace.views, address)
-    return x === nothing ? address : is_item_address(address) && !is_selection(workspace, x) ? nothing : x
+    return x === nothing ? address : is_item_address(address) && selection(workspace, x) === nothing ? nothing : x
 end
 
 # The addresses of the workspace that hold one value each, which a method of `read_address` reads:
@@ -1609,8 +1615,8 @@ function read_address(workspace::Workspace, ::Val{:views}; range=nothing, column
         state=[addresses(x, view, :state) for (x, view) in declared],
         follows=[Dict{String,String}(String(field.name) => found for (field, found) in ((field, followed(workspace, field.value)) for field in view_fields(view))
             if found !== nothing) for (_, view) in declared],
-        selects=[Dict{String,Any}(String(found.name) => Dict("id" => found.id, "of" => found.type === SubItem ? "parts" : "items")
-            for found in selections(x, view)) for (x, view) in declared],
+        selects=[Dict{String,Any}("selection" => Dict("id" => found.id, "of" => found isa Selection{SubItem} ? "parts" : "items")
+            for found in (selection(view, x),) if found !== nothing) for (x, view) in declared],
         messages=[String[string(nameof(T)) for T in message_types(view)] for (_, view) in declared])
     return (; kind=:views, table=TablePart(table, columns === nothing ? collect(Symbol, keys(table)) : Symbol.(columns)), total)
 end
@@ -2064,20 +2070,19 @@ type_name(workspace::Workspace, T::Type)::String = T <: AbstractDataItem ? Strin
 # the workspace has no such file, it saves the written form in `databrowser.toml` instead, and
 # makes the items from it when it opens (see `restore_outputs!`).
 
-# The selection of each output of `view`, which has the id `x`: the name of the output, the id of
-# its selection, and `type`, what it selects.
-selections(x::AbstractString, view::AbstractView) =
-    [(; field.name, id=isempty(field.value.id) ? field_address(x, field) : field.value.id, type=selected_type(field.value))
-     for field in view_fields(view) if field.value isa Selection]
-selected_type(::Selection{T}) where {T} = T
-
-# The selection of the output at `address`, as `selections` gives it, or `nothing` when the output
-# holds none. The caller holds the lock of the views, here and in the next two functions.
-function selection_at(views::Views, address::AbstractString)
+# The selection that `view`, which has the id `x`, declares, or `nothing` when nothing can be selected in it. It has the id of the
+# selection that the view shares, or else the address of the view's own. The workspace has its members.
+function selection(view::AbstractView, x::AbstractString)::Union{Nothing,Selection}
+    field = view_field(view, :selection)
+    field !== nothing && field.value isa Selection || return nothing
+    return isempty(field.value.id) ? typeof(field.value)(field_address(x, field), NO_IDS) : field.value
+end
+# The same for the view whose selection is at `address`, or `nothing` for another address. The caller holds the
+# lock of the views, here and in the next two functions.
+function selection(views::Views, address::AbstractString)::Union{Nothing,Selection}
     at = view_address(address)
-    view = at === nothing || at.part !== :output ? nothing : get(views.views, at.view, nothing)
-    found = view === nothing ? nothing : findfirst(found -> found.name === at.name, selections(at.view, view))
-    return found === nothing ? nothing : selections(at.view, view)[found]
+    view = at === nothing || at.part !== :output || at.name !== :selection ? nothing : get(views.views, at.view, nothing)
+    return view === nothing ? nothing : selection(view, at.view)
 end
 
 # The id of the view whose input is at `address`, and the view with `value` as that input, or
@@ -2155,7 +2160,7 @@ end
 function linked(workspace::Workspace, view::AbstractView, x::Union{Nothing,AbstractString})
     views = workspace.views
     x === nothing && return view
-    parts = @lock views.lock any(found.id == x && found.type === SubItem for (id, other) in views.views for found in selections(id, other))
+    parts = @lock views.lock any(found isa Selection{SubItem} && found.id == x for found in (selection(other, id) for (id, other) in views.views))
     return with_fields(view, [field.value isa ViewInput && isempty(field.value.addresses) ? ViewInput(view_address(x) === nothing ? item_address(x) : x) :
         field.value isa Selection{AbstractDataItem} && !parts ? Selection(x, String[]) : field.value
         for field in view_fields(view)])
@@ -2165,7 +2170,8 @@ end
 function used_selections(views::Views)::Set{String}
     used = Set{String}()
     for (x, view) in views.views
-        union!(used, (found.id for found in selections(x, view)))
+        found = selection(view, x)
+        found === nothing || push!(used, found.id)
         for field in view_fields(view)
             field.value isa ViewInput && union!(used, (x for x in (followed_item(views, address) for address in field.value.addresses) if x !== nothing))
         end
@@ -2177,23 +2183,26 @@ end
 # selection is made from its items, in the form that a client writes.
 # TODO: of two parts of one item, which only a script can select, the value holds one.
 function address_value(workspace::Workspace, address::AbstractString)
-    found = selection_at(workspace.views, address)
+    found = selection(workspace, address)
     found === nothing && return get(workspace.views.values, address, missing)
-    members = selected(workspace, found.id)
-    found.type === SubItem || return members
+    found isa Selection{SubItem} || return found.members
     assigned, parts = (@atomic workspace.catalog.assigned), Dict{String,Any}()
-    for x in members
+    for x in found.members
         sub = get(assigned, x, nothing)
         sub !== nothing && sub.f === SubItem && (parts[sub.args[2].id] = Any[written(i) for i in sub.args[3]])
     end
     return parts
 end
 
-# The members of the selection with the id `x`, or no ids when the workspace has none. The vector
-# stays the same one until the members change, which `tell!` and the orders of the tables count on.
-function selected(workspace::Workspace, x::AbstractString)::Vector{String}
-    found = get((@atomic workspace.catalog.assigned), x, nothing)
-    return found !== nothing && found.f === Selection ? found.args[2] : NO_IDS
+# The selection with the id `x`, or that of the view whose selection has the address `x`, with its members; or `nothing` when `x` is
+# neither. The members stay the same vector until they change, which `tell!` and the orders of the tables count on,
+# so only a copy leaves the workspace.
+function selection(workspace::Workspace, x::AbstractString)::Union{Nothing,Selection}
+    found = @lock workspace.views.lock selection(workspace.views, x)
+    made = get((@atomic workspace.catalog.assigned), found === nothing ? x : found.id, nothing)
+    members = made !== nothing && made.f === Selection ? made.args[2] : nothing
+    found === nothing || return typeof(found)(found.id, something(members, NO_IDS))
+    return members === nothing ? nothing : Selection(x, members)
 end
 
 # An index as Julia takes it, from what a client writes, and back.
@@ -2204,34 +2213,35 @@ written(::Colon) = ":"
 written(x::AbstractVector{<:Integer}) = collect(Int, x)
 written(x) = stored(x)
 
-# The value that a client writes to an output that selects `T`, as `assign_selection!` takes it.
-picked(::Type{AbstractDataItem}, value)::Vector{String} = convert(Vector{String}, value)
-picked(::Type{SubItem}, value)::Dict{String,Tuple} = Dict{String,Tuple}(x => Tuple(index.(indices)) for (x, indices) in value)
+# The value that a client writes to a selection, as `assign_selection!` takes it.
+picked(::Selection{AbstractDataItem}, value)::Vector{String} = convert(Vector{String}, value)
+picked(::Selection{SubItem}, value)::Dict{String,Tuple} = Dict{String,Tuple}(x => Tuple(index.(indices)) for (x, indices) in value)
 
 # Make `members` the members of the selection with the id `x`: ids, or for each item, the indices of
 # a part of its data. The subitems that an earlier call made for the selection leave with it. The
 # bookkeeper runs these functions.
 function assign_selection!(workspace::Workspace, x::String, members::Vector{String})::Nothing
-    before = filter(startswith("$x/"), selected(workspace, x))
+    before = filter(startswith("$x/"), item_ids(workspace, x))
     assign!(workspace, x, Computation(Selection, x, members))
     foreach(sub -> unassign!(workspace, sub), setdiff(before, members))
     reselected!(workspace, x)
     return nothing
 end
-function assign_selection!(workspace::Workspace, x::String, parts::Dict{String,Tuple})::Nothing
-    ## Each subitem is made ahead of background work, so that the windows that show its parent
-    ## highlight it.
-    for (parent, indices) in parts
-        sub = "$x/$parent"
-        request!(workspace.catalog, assign!(workspace, sub, Computation(SubItem, sub, Latest(parent), indices)), INTERACTIVE)
+assign_selection!(workspace::Workspace, x::String, parts::Dict{String,Tuple})::Nothing =
+    assign_selection!(workspace, x, Dict{String,Computation}("$x/$parent" => Computation(SubItem, "$x/$parent", Latest(parent), indices) for (parent, indices) in parts))
+# The computations give the members, by their ids.
+function assign_selection!(workspace::Workspace, x::String, made::Dict{String,Computation})::Nothing
+    ## Each member is made ahead of background work, so that the windows that show the parent of a subitem highlight it.
+    for (member, value) in made
+        request!(workspace.catalog, assign!(workspace, member, value), INTERACTIVE)
     end
-    return assign_selection!(workspace, x, String["$x/$parent" for parent in keys(parts)])
+    return assign_selection!(workspace, x, collect(String, keys(made)))
 end
 
 # Remove the assigned item `x`, and the subitems that `assign_selection!` made for it. The
 # bookkeeper runs it.
 function unassign_selection!(workspace::Workspace, x::String)::Nothing
-    subs = filter(startswith("$x/"), selected(workspace, x))
+    subs = filter(startswith("$x/"), item_ids(workspace, x))
     unassign!(workspace, x)
     foreach(sub -> unassign!(workspace, sub), subs)
     reselected!(workspace, x)
@@ -2242,9 +2252,11 @@ end
 # to its view. The bookkeeper runs it after each change of an assigned item.
 function reselected!(workspace::Workspace, x::AbstractString)::Nothing
     views = workspace.views
-    @lock views.lock for (id, view) in views.views, found in selections(id, view)
-        found.id == x || found.type === SubItem && x in selected(workspace, found.id) || continue
-        for address in (string(ViewAddress(id, :output, found.name)), string(ViewAddress(id, :view)))
+    @lock views.lock for (id, view) in views.views
+        found = selection(view, id)
+        found === nothing && continue
+        found.id == x || found isa Selection{SubItem} && x in selection(workspace, found.id).members || continue
+        for address in (string(ViewAddress(id, :output, :selection)), string(ViewAddress(id, :view)))
             raise!(views, address)
         end
         views.unsaved = true
@@ -2275,11 +2287,11 @@ with a warning.
 """
 function restore_outputs!(workspace::Workspace)::Nothing
     views = workspace.views
-    for (x, view) in views.views, found in selections(x, view)
-        address = string(ViewAddress(x, :output, found.name))
-        haskey(views.values, address) || continue
+    for (x, view) in views.views
+        found, address = selection(view, x), string(ViewAddress(x, :output, :selection))
+        found !== nothing && haskey(views.values, address) || continue
         try
-            assign_selection!(workspace, found.id, picked(found.type, pop!(views.values, address)))
+            assign_selection!(workspace, found.id, picked(found, pop!(views.values, address)))
         catch error
             @warn "The selection of the view '$x' cannot be made: it is dropped" exception = error
         end
@@ -2301,21 +2313,25 @@ visualize!(workspace, <view type>(; items="view/<view id>/output/selection"); id
 visualize!(workspace, <view type>(; selection=selection(view)); id="<id of another view>")           # selects together with `view`
 ```
 
-It throws when nothing can be selected in the view, as in a plot.
+It throws when nothing can be selected in the view, as in a code view.
 """
 function selection(view::ViewHandle)::Selection
-    x = selection_of(view).id
-    return Selection{selection_of(view).type}(x, copy(selected(view.workspace, x)))
+    (; workspace, id) = view
+    found = selection(workspace, string(ViewAddress(id, :output, :selection)))
+    found === nothing || return copy(found)
+    error((@lock workspace.views.lock haskey(workspace.views.views, id)) ? "Nothing can be selected in the view '$id'" : "The workspace has no view with the id '$id'")
 end
 
 """
     select!(view::ViewHandle, ids)
     select!(view::ViewHandle, parts)
+    select!(view::ViewHandle, items)
 
 Select the items with the ids `ids` in `view`, in place of what was selected, or in a view that
 selects parts of the data of items, such as a [`TableView`](@ref), the `parts`, each made by
-`view(item, indices...)`. An empty list clears the selection. Every view that shares the selection
-or follows it changes too.
+`view(item, indices...)`. Such a view can also select `items` that it made itself, such as a table of the points in a plot. The workspace then keeps a copy of each
+one as `<selection id>/<item id>`, which [`reconstruct`](@ref DataBrowserAPI.reconstruct) makes, for as long as it is selected. An empty list clears the
+selection. Every view that shares the selection or follows it changes too.
 
 ```julia
 select!(views(workspace)["<view id>"], ["<item id>", "<item id>"])
@@ -2325,30 +2341,33 @@ select!(views(workspace)["<view id>"], [view(workspace["<item id>"], 3:5, :)])  
 When `select!` returns, [`selection`](@ref) gives what it selected.
 """
 function select!(view::ViewHandle, ids::AbstractVector{<:AbstractString})::Nothing
-    (; workspace), found = view, selection_of(view)
+    (; workspace), found = view, selection(view)
     unknown = filter(x -> !haskey(workspace, x), ids)
     isempty(unknown) || error("The workspace has no item with the id(s) ", join(unknown, ", "))
     onbookkeeper(() -> assign_selection!(workspace, found.id, collect(String, ids)), workspace)
     return nothing
 end
 function select!(view::ViewHandle, parts::AbstractVector{<:SubItem})::Nothing
-    (; workspace), found = view, selection_of(view)
-    found.type === SubItem || error("The view '$(view.id)' selects items: give their ids")
+    (; workspace), found = view, selection(view)
+    found isa Selection{SubItem} || error("The view '$(view.id)' selects items: give their ids")
     allunique(parent.(parts)) || error("A view selects one part of each item")
     onbookkeeper(() -> assign_selection!(workspace, found.id, Dict{String,Tuple}(parent(sub) => sub.indices for sub in parts)), workspace)
     return nothing
 end
-
-# The selection of `view`, as `selections` gives it.
-function selection_of(view::ViewHandle)
-    views = view.workspace.views
-    found = @lock views.lock begin
-        haskey(views.views, view.id) || error("The workspace has no view with the id '$(view.id)'")
-        selections(view.id, views.views[view.id])
+function select!(view::ViewHandle, items::AbstractVector{<:AbstractDataItem})::Nothing
+    (; workspace), found = view, selection(view)
+    found isa Selection{SubItem} || error("The view '$(view.id)' selects items: give their ids")
+    allunique(id.(items)) || error("Two of the items have the same id")
+    made = Dict{String,Computation}()
+    for item in items
+        x = "$(found.id)/$(id(item))"
+        made[x] = Computation(copy_item, x, item)
     end
-    isempty(found) && error("Nothing can be selected in the view '$(view.id)'")
-    return first(found)
+    onbookkeeper(() -> assign_selection!(workspace, found.id, made), workspace)
+    return nothing
 end
+
+copy_item(x::String, item::AbstractDataItem) = reconstruct(typeof(item), x, data(item), Dict{Symbol,Any}(metadata(item)))
 
 """
     write!(workspace, address, value)
@@ -2438,9 +2457,9 @@ function write!(workspace::Workspace, address::AbstractString, value)::Nothing
     found === nothing || return (without_client(window -> write!(window, address, value), workspace, found); nothing)
     ## The bookkeeper changes a selection, and gives its outputs their revisions. The value is
     ## checked first.
-    found = @lock views.lock selection_at(views, address)
+    found = @lock views.lock selection(views, address)
     if found !== nothing
-        members = picked(found.type, value)
+        members = picked(found, value)
         return post!(() -> assign_selection!(workspace, found.id, members), workspace)
     end
     ## A new input replaces the view with one that takes its items from there.

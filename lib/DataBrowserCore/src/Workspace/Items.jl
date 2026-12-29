@@ -42,7 +42,7 @@ function publish!(workspace::Workspace)::Nothing
     hand_rows!(workspace)
     working = workspace.running > 0 || !isempty(catalog.queue) || !sources_listed(workspace) || !(@atomic items.checked)
     ## The status of the workspace follows the start and the end of the work.
-    changed = !isempty(workspace.changed) || !isempty(catalog.linked) || catalog.errors !== (@atomic items.version).errors || working != items.working
+    changed = !isempty(workspace.changed) || !isempty(workspace.selected_parts) || !isempty(catalog.linked) || catalog.errors !== (@atomic items.version).errors || working != items.working
     (changed && (!(working && items.working) || time() - items.published_at >= PUBLISH_INTERVAL)) || return nothing
     ## The time since the last publish, while work remained, for the timeline.
     items.working && @atomic :monotonic workspace.timeline.counters.gap max round(UInt64, (time() - items.published_at) * 1e9)
@@ -56,6 +56,7 @@ function publish!(workspace::Workspace)::Nothing
     @lock items.lock begin
         @atomic items.version = Version(catalog, catalog.errors, counts, Threads.atomic_add!(workspace.generation, 1) + 1, types)
         union!(items.untold, workspace.changed)
+        union!(items.untold_parts, workspace.selected_parts)
         union!(items.unwritten, workspace.changed)
         union!(items.unwritten, catalog.linked)
         union!(items.linked, catalog.linked)
@@ -63,8 +64,9 @@ function publish!(workspace::Workspace)::Nothing
         items.published_at, items.working = time(), working
         notify(items.published)
     end
-    workspace.catalog_file === nothing || union!(workspace.catalog_file.changed, workspace.changed)
+    workspace.catalog_file === nothing || union!(workspace.catalog_file.changed, workspace.changed, workspace.selected_parts)
     empty!(workspace.changed)
+    empty!(workspace.selected_parts)
     empty!(catalog.linked)
     ## While the rows that wait for the writer of `catalog.duckdb` hold as much memory as the stores
     ## let the values that wait for their files hold, the writer writes at once, and the bookkeeper
@@ -207,9 +209,9 @@ Base.@constprop :aggressive cell(workspace::Workspace, x::AbstractString, name::
 """
     items(workspace) -> Vector{String}
 
-The ids of the items of the workspace, in no particular order: the ids for which `haskey` is true.
+The ids of the items of the workspace, in no particular order.
 Groups are items too, such as the group of everything that a source gives. So is
-what the user selects in a view: the list has its id, `"view/<view id>/output/selection"`, and
+what the user selects in a view, from the first time that something is selected there: the list has its id, `"view/<view id>/output/selection"`, and
 `workspace["view/<view id>/output/selection"]` gives that [`Selection`](@ref). To
 read the labels, tags and metadata of many items, use [`query`](@ref).
 """
@@ -221,12 +223,13 @@ end
 """
     haskey(workspace, id) -> Bool
 
-Whether the workspace has an item with the id `id`, so that `workspace[id]` can give it. The ids
+Whether the workspace has an item with the id `id`, so that `workspace[id]` can give it. The selection of a view
+counts as an item, also when nothing was selected yet. The ids
 that come from the browser, such as the items selected in it or a view that it saved, can include
 items that the workspace does not have yet, or no longer has. `workspace[ids]` throws a `KeyError`
 for such an id, so check these ids with `haskey` first.
 """
-Base.haskey(workspace::Workspace, x::AbstractString)::Bool = !isnone(idkey(published(workspace), x))
+Base.haskey(workspace::Workspace, x::AbstractString)::Bool = !isnone(idkey(published(workspace), x)) || selection(workspace, x) !== nothing
 
 # TODO(query model): the browser reads the groups that hold an item with the internal `groups`,
 # until it finds them with `query` on the table `members`.

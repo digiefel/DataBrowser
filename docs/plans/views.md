@@ -15,8 +15,6 @@ from a script. This page makes the computation the one way in which Core works o
 - Every computation that a client adds has an *address*, `computation/<key>`, which clients read
   and follow as they follow the addresses of views today, and which an input of a view follows as it
   follows the output of another view.
-- A plot view gets a *selection*, as a tree and a table have today: the region that the user drew
-  on the plot, at the address `view/<id>/output/selection`.
 - A renderer keeps the output that it has, draws from it at each frame, and asks for other output
   by giving other values for the fields of the view.
 - A client can add a computation of its own from functions that the host already has, such as the
@@ -69,8 +67,8 @@ The fields of a view have these roles:
 
 - In a workspace view, an *input* is a field that says which items the view is about. It holds
   either a list of ids or a `Computation` whose result is the items (section 3.1).
-- The field `selection` can hold a selection of any type that the view chooses, such as a region for a
-  plot. A view without this field has an empty selection.
+- The field `selection` can hold a selection of any type that the view chooses. A view without this field
+  has an empty selection.
 - Every other field is *state*, such as the sort order or the range on screen. All fields of a data
   view are state; Core gives every data view its input `items` and its `selection`.
 

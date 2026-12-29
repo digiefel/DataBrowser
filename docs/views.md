@@ -115,8 +115,8 @@ DataBrowser provides these view types:
 | --- | --- | --- | --- | --- |
 | `MetadataTable` | `:metadata` | `items` | `selection` | `range`, `columns`, `filter`, `widths`, `order`, `hidden`, `sort` |
 | `TreeView` | `:tree` | | `selection` | `range`, `columns`, `group`, `expanded`, `failed`, `groupby`, `sort`, `filter`, `search`, `collapsed` |
-| `MakieView` | `:makie` | `items` | | `plot`, `plots`, `limits` |
-| `GraficoView` | `:grafico` | `items` | | `plot`, `file`, `limits` |
+| `MakieView` | `:makie` | `items` | `selection` | `plot`, `plots`, `limits`, `size`, `rectangle` |
+| `GraficoView` | `:grafico` | `items` | `selection` | `plot`, `file`, `limits`, `size`, `rectangle` |
 | `TableView`, `ImageView`, `TextView`, `PageView` | `:data` | `items` | `selection` | `range` |
 | `StructureView` | `:data` | `items` | `selection` | `range`, `expanded` |
 | `SmartView` | `:data` | `items` | `selection` | `range`, `views` |
@@ -702,6 +702,20 @@ select!(views(workspace)["<id of the data view>"], [view(workspace["<item id>"],
     "view/<id of the data view>/output/selection/<item id>"    SubItem     data: view(data(workspace["<item id>"]), 3:5, :)
 ```
 
+In a plot, the user selects data with a rectangle: the second button of the bar over the figure turns the tool on, and a drag draws the rectangle. The view then
+selects the rows of each item whose points are in it, and for a heatmap the part of the matrix. This works for each kind of 2D plot that draws columns of the
+data as they are, such as lines, bars and histograms, without any code in the project. A plot can also draw numbers that its code computed, such as the average of several items. No item has these numbers, so the selection
+is then a new item with a table of the points in the rectangle, with the columns `x` and `y`:
+
+```text
+    the plot draws                       the user drags from x = 0.1 to 0.3        "view/<id of the plot>/output/selection" holds
+    ──────────────────────────────       ──────────────────────────────────        ─────────────────────────────────────────────
+    columns V and I of an item           rows 2 to 4 have V from 0.1 to 0.3        view(item, [2, 3, 4], :), with all its columns
+    V and the average of I of 5 items    3 points are in the rectangle             a table with 3 rows: x is V, y is the average
+```
+
+If the items of the plot change, the rectangle stays, and the view selects again what is in it.
+
 A view that follows this selection shows the subitems. A `TableView` shows their data, which is the
 selected rows, a `MetadataTable` shows one row for each subitem, and a plot draws them with the plots registered for their parents:
 
@@ -717,8 +731,8 @@ view or a script, as `workspace["<id of the subitem>"] = view(item, 3:5, :)`, ma
 `item/<item id>/subitems` gives, for each subitem, its id and its `indices`: for each dimension of the
 data, the positions of the subitem as sorted ranges, from `parentindices` of the subitem. A change
 of the subitems of an item, as when a subitem is assigned, removed or follows a new version of the
-item, is a change of the item, so the address `item/<item id>` gets a new revision and the window
-reads again:
+item, gives the address `item/<item id>` a new revision, and the window
+reads again. The views that show the item keep their output, since the data is the same:
 
 ```julia
 read(workspace, "item/<item id>/subitems").subitems

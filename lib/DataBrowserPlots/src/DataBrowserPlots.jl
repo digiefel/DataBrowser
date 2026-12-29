@@ -18,7 +18,7 @@ import DataBrowserAPI: @timed_dbg
 import DataBrowserCore
 using DataBrowserCore: Computation, Workspace
 using DataBrowserCore.CodeRevisions: code_revision
-using DataBrowserAPI: AbstractDataItem
+using DataBrowserAPI: AbstractDataItem, SubItem
 using Base.ScopedValues: ScopedValue, with
 import Grafico
 import Makie
@@ -27,6 +27,7 @@ import Tables
 
 include("plots.jl")
 include("plot_view.jl")
+include("plot_selection.jl")
 
 # A plot reads items, such as those of `workspace[ids]`, by paths: `:data.V` is the column or field
 # `V` of the data of each item, and `:Chip` its metadata `Chip`. A path that starts with `id`,
@@ -174,7 +175,7 @@ Base.isequal(a::Computation{<:GroupAnalysis}, b::Computation{<:GroupAnalysis}) =
 Base.hash(value::Computation{<:GroupAnalysis}, h::UInt) = hash(DataBrowserCore.id(value), h)
 
 export ItemPlot, MakieView, GraficoView
-public item_plots, figure
+public item_plots, figure, PlottedPoints
 public read_plot_file, write_plot_file
 
 end

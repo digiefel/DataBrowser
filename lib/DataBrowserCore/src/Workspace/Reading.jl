@@ -45,12 +45,23 @@ The workspace moves the items that are not computed yet to the front of the back
 waits for them. When an item failed, it throws an error with the message of its failure, without
 waiting for the other items, and for an id that it does not have, a `KeyError`. To find ids by
 labels, metadata, states, groups or tags, use [`query`](@ref).
-"""
-Base.getindex(workspace::Workspace, x::AbstractString)::AbstractDataItem = only(materialize_items(workspace, [x]))
 
-## Narrow the element type, so that methods can dispatch on the type of the items.
-Base.getindex(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Vector =
-    narrowed(materialize_items(workspace, ids))
+The address `"view/<view id>/output/selection"` is the id of what is selected in a view, and gives the same
+[`Selection`](@ref) as [`selection`](@ref). It is empty when nothing was selected yet:
+
+```julia
+selected = workspace["view/<view id>/output/selection"]
+workspace[members(selected)]    # the selected items, or the selected parts of their data
+```
+"""
+Base.getindex(workspace::Workspace, x::AbstractString)::AbstractDataItem = only(workspace[[x]])
+function Base.getindex(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Vector
+    found = Union{Nothing,AbstractDataItem}[found === nothing ? nothing : copy(found) for found in (selection(workspace, x) for x in ids)]
+    others = findall(isnothing, found)
+    found[others] = materialize_items(workspace, ids[others])
+    ## Narrow the element type, so that methods can dispatch on the type of the items.
+    return narrowed(convert(Vector{AbstractDataItem}, found))
+end
 
 # The items `found` in a vector of their type, when they all have one. The loop runs the same compiled
 # code for each type of item, which `identity.(found)` would compile again.

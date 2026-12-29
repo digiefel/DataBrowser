@@ -305,6 +305,7 @@ DataBrowserPlots.Makie.Figure(::DataBrowserPlots.ItemPlot, ::DataBrowserCore.Wor
 DataBrowserPlots.AbstractPlotView
 DataBrowserPlots.MakieView
 DataBrowserPlots.GraficoView
+DataBrowserPlots.PlottedPoints
 DataBrowserPlots.Open
 DataBrowserPlots.ResizeEditor
 DataBrowserPlots.Transition

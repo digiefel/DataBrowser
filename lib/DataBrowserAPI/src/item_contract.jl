@@ -178,6 +178,7 @@ Selection(members::AbstractVector{<:AbstractString}) = Selection("", members)
 Selection{T}() where {T} = Selection{T}("", String[])
 Base.convert(::Type{Selection{T}}, selection::Selection) where {T} = Selection{T}(selection.id, selection.members)
 Base.convert(::Type{Selection{T}}, selection::Selection{T}) where {T} = selection
+Base.copy(selection::Selection) = typeof(selection)(selection.id, copy(selection.members))
 
 id(selection::Selection) = selection.id
 members(selection::Selection) = selection.members

@@ -844,8 +844,8 @@ end
 
 Make the value `v` a part of the data of the item with the id key `parent`, at `indices`, or with
 `parent = NO_ID`, a part of no item: `v` leaves the subitems of the item before, and joins those of
-`parent`. An item whose subitems or their `indices` change counts as changed, so the inputs that
-hold it get a new revision at the next publish, and the windows that show it highlight them again.
+`parent`. The address of an item whose subitems or their `indices` change gets a new revision at the next publish, so that the windows that show it
+highlight them again. The views that take the item keep their output, since its data is the same.
 """
 function set_parent!(workspace::Workspace, v::ItemKey, parent::IdKey, indices::Vector{Vector{StepRange{Int,Int}}})::Nothing
     catalog = workspace.catalog
@@ -856,11 +856,11 @@ function set_parent!(workspace::Workspace, v::ItemKey, parent::IdKey, indices::V
     if before != parent && !isnone(before)
         found = filter(!=(v), catalog.subitems[before])
         catalog.subitems[before] = isempty(found) ? NO_SUBITEMS : found
-        push!(workspace.changed, before)
+        push!(workspace.selected_parts, before)
     end
     before != parent && !isnone(parent) && (catalog.subitems[parent] = push!(copy(catalog.subitems[parent]), v))
     catalog.value_parent[v], catalog.value_parentindices[v] = parent, indices
-    isnone(parent) || push!(workspace.changed, parent)
+    isnone(parent) || push!(workspace.selected_parts, parent)
     return nothing
 end
 
