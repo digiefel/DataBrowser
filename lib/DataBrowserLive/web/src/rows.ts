@@ -13,7 +13,7 @@
 // TODO: select elements of an array, a rectangle of an image, characters of a text and fields of a structure.
 
 import type { View } from './renderer'
-import { at, whole, type Runtime, type Span } from './runtime'
+import { at, whole, type Workspace, type Span } from './runtime'
 
 // Whether one of `spans`, sorted ranges that do not overlap, holds the position `at`.
 const within = (spans: Span[], at: number) => {
@@ -30,7 +30,7 @@ const within = (spans: Span[], at: number) => {
 }
 
 /** The selected rows of the data view `view`, which draws in `el`. */
-export function rowSelection(el: HTMLElement, rt: Runtime, view: View) {
+export function rowSelection(el: HTMLElement, ws: Workspace, view: View) {
   const picked = view.addresses.selection as string | undefined
   // The rows that this view selects in the table of each item, counted from 0, or 'all', as its
   // state `selection` holds them. While the mouse drags across the rows of a table, `dragging`
@@ -51,7 +51,7 @@ export function rowSelection(el: HTMLElement, rt: Runtime, view: View) {
   // Write the state: for each item, the rows counted from 1, as in Julia, and every column.
   // TODO(scale): a range of rows is written as the list of its rows.
   const commit = () => {
-    if (picked) rt.write(picked, Object.fromEntries([...chosen].map(([id, rows]) => [id, [rows === 'all' ? ':' : [...rows].sort((a, b) => a - b).map(row => row + 1), ':']])))
+    if (picked) ws.write(picked, Object.fromEntries([...chosen].map(([id, rows]) => [id, [rows === 'all' ? ':' : [...rows].sort((a, b) => a - b).map(row => row + 1), ':']])))
     markAll()
   }
 
@@ -82,13 +82,13 @@ export function rowSelection(el: HTMLElement, rt: Runtime, view: View) {
     parent?.addEventListener('keydown', pressed)
     // The selection can also change in the host, or in another window of the view. The state holds,
     // for each item, the rows and then the columns.
-    rt.subscribe(picked, async () => {
-      const reply = await rt.read(picked)
+    ws.subscribe(picked, async () => {
+      const reply = await ws.read(picked)
       const next = new Map<string, Set<number> | 'all'>()
       if (reply.kind === 'structure')
         for (const { name } of reply.fields) {
           // An item that left the selection meanwhile has no rows; the next revision lists the others.
-          const rows = (await rt.read(at(picked, name)).then(whole, () => null))?.[0]
+          const rows = (await ws.read(at(picked, name)).then(whole, () => null))?.[0]
           if (rows === ':') next.set(name, 'all')
           else if (Array.isArray(rows)) next.set(name, new Set(rows.map(row => Number(row) - 1)))
         }
@@ -121,7 +121,7 @@ export function rowSelection(el: HTMLElement, rt: Runtime, view: View) {
 
     /** Read the subitems of the item `id`, and mark the cells that they hold: a cell at a row and a column, and at the first element of every other dimension. */
     readSubitems: async (id: string) => {
-      const reply = await rt.read(at('items', id, 'subitems')).catch(() => undefined)
+      const reply = await ws.read(at('items', id, 'subitems')).catch(() => undefined)
       if (reply?.kind !== 'subitems' || !reply.subitems.length) held.delete(id)
       else {
         const { subitems } = reply

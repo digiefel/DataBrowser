@@ -136,8 +136,7 @@ revision: when the value changes several times before the host sends the message
 one message. The client then asks for the value with a read.
 
 The output of a view has no new revision when only a state changes that the output does not use, such as
-the width of a column or the limits of a plot. The view type names these states in Julia, with
-[`client_states`](@ref DataBrowserAPI.client_states). To draw them as another window changed them, the client
+the width of a column or the limits of a plot. To draw them as another window changed them, the client
 subscribes to the address of each state.
 
 A second `subscribe` with the same `id` replaces the first. When a client disconnects, the host
@@ -305,12 +304,12 @@ the part on screen, for this read alone. Each other state, such as the sort, has
 ```text
     {"op":"read","id":9,"address":"views/<view id>/output","part":{"range":[100,150]}}   ─▶
                               ◀─ 9: {"kind":"output",
-                                  "output":{"total":4210,"items":<Arrow IPC stream>},"tables":[["output","items"]],...}
+                                  "output":{"total":4210,"items":<Arrow IPC stream>,"metadata":<Arrow IPC stream>},"tables":[["output","items"],["output","metadata"]],...}
 ```
 
 | `kind` of the view | The output |
 | --- | --- |
-| `tree` | `total`, the number of items that the tree shows, and the table `items`, one row for each item in `range`, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`. With `group`, the id of a group, the items are its members |
+| `tree` | `total`, the number of items that the tree shows, and the table `items`, one row for each item in `range`, with the columns `id`, `label`, `depth`, `group`, `expanded`, `count`, `readiness`, `passes` and `color`. With `group`, the id of a group, the items are its members. The table `metadata` has the metadata keys that the filter and the sort can use, with the columns `key`, `number` and `range` |
 | `metadata` | `total`, the number of items; `names`, the names of all the columns; and the table `cells`, one row for each item in `range`, with the columns asked for in `columns` |
 | `code` | `pieces`, a list of pieces of code, each with its `file`, `line`, `text` and `variables`, as at the address `views/<view id>/code`, and with `colors`, which characters are a keyword, a string and so on. For a script, a Julia file that no other code loads, `script` has the `message` and the `line` of the `error` that ended its last run |
 
@@ -585,22 +584,22 @@ DataBrowserLive draws each view with the renderer of its kind. A renderer is a f
 draws one view into an element of the page:
 
 ```ts
-type Renderer = (el: HTMLElement, view: View, rt: Runtime) => void
+type Renderer = (el: HTMLElement, view: View, ws: Workspace) => void
 ```
 
 - `el` is the element of the window that shows the view.
 - `view` is the view. It has the functions `follow` and `write`, described below, the values of the states that it follows in `state`, and its `id` and `kind`. Its addresses are in `inputs`, by the name of each input,
   in `addresses`, by the name of each state, and in `output`.
-- `rt` is the *runtime client*, the object through which the renderer reaches the rest of the workspace. Most renderers don't need it. It
+- `ws` is the workspace, for a renderer that needs more than its view. Most don't. It
   has these functions:
 
 | Function | What it does |
 | --- | --- |
-| `rt.subscribe(address, f)` | calls `f(revision)` with the current revision of `address`, and again at each new revision. `f` gets the latest revision only, and the runtime client waits for a call of `f` to end before the next call. `rt.subscribe` returns a function that ends the calls. |
-| `rt.read(address, part)` | sends a read and returns a promise of the reply. `part` holds the fields of the request that name the part, such as `{ rows, columns }` or `{ ranges }`. In the reply, `kind` says which fields it has; `table` is an Arrow table, `values` an array and `bytes` a `Uint8Array`. A read that fails rejects the promise. |
-| `rt.write(address, value)` | sends a write, and returns at once. |
-| `rt.open(view, receive, begin)` | opens a window for the [messages](#Messages-of-a-view) of the view with the id `view`, and returns it. `receive({ type, fields })` gets each message, and the next one after its call has ended. `begin(window)` sends the first messages, at the start and after a lost connection. `window.send(type, fields)` sends a message, and `window.close()` ends it. |
-| `rt.request(address, name, arguments)` | sends a request and returns a promise of its result. A request that fails rejects the promise. |
+| `ws.subscribe(address, f)` | calls `f(revision)` with the current revision of `address`, and again at each new revision. `f` gets the latest revision only, and `ws` waits for a call of `f` to end before the next call. `ws.subscribe` returns a function that ends the calls. |
+| `ws.read(address, part)` | sends a read and returns a promise of the reply. `part` holds the fields of the request that name the part, such as `{ rows, columns }` or `{ ranges }`. In the reply, `kind` says which fields it has; `table` is an Arrow table, `values` an array and `bytes` a `Uint8Array`. A read that fails rejects the promise. |
+| `ws.write(address, value)` | sends a write, and returns at once. |
+| `ws.open(view, receive, begin)` | opens a window for the [messages](#Messages-of-a-view) of the view with the id `view`, and returns it. `receive({ type, fields })` gets each message, and the next one after its call has ended. `begin(window)` sends the first messages, at the start and after a lost connection. `window.send(type, fields)` sends a message, and `window.close()` ends it. |
+| `ws.request(address, name, arguments)` | sends a request and returns a promise of its result. A request that fails rejects the promise. |
 
 `renderer(kind, draw)` adds a renderer to the client. The renderer below draws a view of the
 kind `note` that has a state `text`:
@@ -642,15 +641,15 @@ renderer holds only the rows and the columns on screen, so a table of any size c
 It uses each part of the view in one place:
 
 ```text
-    view.output ───────────── rt.subscribe ────────▶ draw, at each new revision
+    view.output ───────────── ws.subscribe ────────▶ draw, at each new revision
                               output, the items on screen
-    the state range ───────── rt.read, once ───────▶ where to start
+    the state range ───────── ws.read, once ───────▶ where to start
     each other state ──────── view.follow ─────────▶ which columns to show, where, how wide,
                                                      and sorted by which ones
     the selection ─────────── view.follow ─────────▶ which rows to mark as selected
     a sorted, resized, ────── view.write ──────────▶ the states
       moved or hidden column
-    a scroll ──────────────── rt.write ────────────▶ the state range
+    a scroll ──────────────── ws.write ────────────▶ the state range
     a click on a row ──────── view.write ──────────▶ the selection
 ```
 
@@ -659,7 +658,7 @@ and only the columns on screen:
 
 ```ts
 const first = Math.floor(top / ROW_HEIGHT)
-const found = await output(rt, view.output, {
+const found = await output(ws, view.output, {
   first: first + 1, // the states count the items from 1
   count: Math.ceil(el.clientHeight / ROW_HEIGHT) + 1,
   columns: [...new Set(['id', ...placed.map(column => column.name)])],
@@ -684,7 +683,7 @@ example, when the user moves a column, the renderer writes the new order with
 it. The host sorts the items, so after a click on the name of a column, the renderer writes the state
 `sort`, which gives the output a new revision, and reads the items on screen again.
 
-When a window closes, the client ends the subscriptions that its renderer made through `rt`.
+When a window closes, the client ends the subscriptions that its renderer made through `ws`.
 
 ### Showing the data of items
 

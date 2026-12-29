@@ -218,15 +218,15 @@ A view receives handles, not values. An input is an address in DBCore's graph; t
 ```ts
 // The declaration is in Julia: kind :table, input rows, output selection, state scrollTop.
 // The web client draws every view of kind :table with this renderer.
-export default renderer('table', (el, view, rt) => {
+export default renderer('table', (el, view, ws) => {
   const draw = async () => {
     const first = Math.floor(view.state.scrollTop / ROW_HEIGHT)
-    const batch = await rt.scan(view.inputs.rows, { rows: [first, first + visibleRows(el)] })
+    const batch = await ws.scan(view.inputs.rows, { rows: [first, first + visibleRows(el)] })
     render(el, batch)
   }
-  rt.subscribe(view.inputs.rows, draw)
+  ws.subscribe(view.inputs.rows, draw)
   el.onscroll   = () => { view.state.scrollTop = el.scrollTop; draw() }
-  el.onrowclick = row => rt.write(view.outputs.selection, [row.ref])
+  el.onrowclick = row => ws.write(view.outputs.selection, [row.ref])
 })
 ```
 

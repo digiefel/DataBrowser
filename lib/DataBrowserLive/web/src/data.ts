@@ -28,7 +28,7 @@ import type { View } from './renderer'
 import { rowSelection } from './rows'
 import { pick } from './picker'
 import { renderer } from './renderer'
-import { at, output as outputOf, type Part, type Reply, type Runtime, type Shown } from './runtime'
+import { at, output as outputOf, type Part, type Reply, type Workspace, type Shown } from './runtime'
 
 // A part that holds nothing: its reply gives the kind and the size of a value.
 const NOTHING: Part = { rows: [0, 0], ranges: [[0, 0]], range: [0, 0], fields: [0, 0] }
@@ -90,9 +90,9 @@ export const element = (tag: string, className: string, ...children: (string | N
 }
 
 /** Let the user choose the data view for the type of the value `shown`, in the state of a SmartView at the address `views`. */
-export function pickView(rt: Runtime, views: string, shown: Shown) {
+export function pickView(ws: Workspace, views: string, shown: Shown) {
   const choices = [{ label: 'Automatic', hint: '', value: '' }, ...shown.views.map(name => ({ label: shortName(name), hint: name === shown.view ? '✓' : '', value: name }))]
-  pick('Show as', choices, name => rt.write(at(views, shown.type), name ? { type: name } : null))
+  pick('Show as', choices, name => ws.write(at(views, shown.type), name ? { type: name } : null))
 }
 
 /** How a data view shows a value: also the size of the value, for its title, and whether it is a failure. */
@@ -103,14 +103,14 @@ export type Drawn = Shown & { size: string; failed: boolean }
  * draws the data of every item again. The output of `view` lists the items, unless `known` holds them.
  * `shows` hears how each item shows, after each read.
  */
-export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id: string; label: string }[], shows?: (shown: Drawn | undefined) => void) {
+export function dataView(el: HTMLElement, ws: Workspace, view: View, known?: { id: string; label: string }[], shows?: (shown: Drawn | undefined) => void) {
   el.classList.add('value')
   // How the data view of each item shows it, after its last read.
   const states = new Map<string, Shown>()
   // The items on screen, each with the function that draws its data again and the end of its subscription.
   let sections: { id: string; redraw: () => Promise<void>; stop: () => void }[] = []
   const window: DataView = {
-    rows: rowSelection(el, rt, view),
+    rows: rowSelection(el, ws, view),
     expanded: item => (states.get(item)?.state.expanded as string[] | undefined) ?? [],
     setExpanded: (item, keys) => {
       const shown = states.get(item)
@@ -119,8 +119,8 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
       for (const other of states.values()) if (!view.addresses.views || other.type === shown.type) other.state = { ...other.state, expanded: keys }
       // A SmartView keeps the state of the data view that it chose for the type of the value; any
       // other data view keeps its own.
-      if (view.addresses.views) rt.write(at(view.addresses.views, shown.type), shown.state)
-      else if (view.addresses.expanded) rt.write(view.addresses.expanded, keys)
+      if (view.addresses.views) ws.write(at(view.addresses.views, shown.type), shown.state)
+      else if (view.addresses.expanded) ws.write(view.addresses.expanded, keys)
     },
     inside: (body, address, key) => show(body, address, key),
   }
@@ -131,7 +131,7 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
   const drawn = new WeakMap<HTMLElement, { signature: string; redraw: () => Promise<unknown> }>()
   const show = async (body: HTMLElement, address: string, key: string[], item?: string): Promise<Drawn | undefined> => {
     try {
-      const probe = await rt.read(address, NOTHING)
+      const probe = await ws.read(address, NOTHING)
       const shown = probe.shown
       const { revision: _, shown: __, ...described } = probe as Reply & Record<string, unknown>
       const signature = JSON.stringify({ ...described, view: shown?.view, type: shown?.type, table: undefined, values: undefined })
@@ -144,7 +144,7 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
         if (probe.kind === 'failure') throw Object.assign(new Error(probe.message), { shown })
         if (probe.working) body.replaceChildren(element('div', 'value-note', 'Loading'))
         else if (!found) throw new Error(`This client has no display for the data view ${shown?.view}`)
-        const value = { address, probe, item: shown?.itself ? item : undefined, key, view: window, read: (part: Part) => rt.read(address, part) }
+        const value = { address, probe, item: shown?.itself ? item : undefined, key, view: window, read: (part: Part) => ws.read(address, part) }
         const redraw = probe.working ? async () => {} : found!.draw(body, value)
         drawn.set(body, { signature, redraw })
       }
@@ -169,13 +169,13 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
     button.hidden = !shown || !shown.views.length
     if (!shown) return
     button.textContent = `${shortName(shown.view)} ▾`
-    button.onclick = () => pickView(rt, view.addresses.views, shown)
+    button.onclick = () => pickView(ws, view.addresses.views, shown)
   }
 
   // One section for each item: its label and the type of its data, then the data. Each section
   // follows what the view shows of its item, which changes only when the item or its data view changes.
   const list = async () => {
-    const output = known ? { total: known.length, items: known } : ((await outputOf(rt, view.output, {})) as { total: number; items: { id: string; label: string }[] } | undefined)
+    const output = known ? { total: known.length, items: known } : ((await outputOf(ws, view.output, {})) as { total: number; items: { id: string; label: string }[] } | undefined)
     const items = output?.items ?? []
     if (sections.length && items.map(item => item.id).join('\n') === sections.map(item => item.id).join('\n')) return
     for (const item of sections) item.stop()
@@ -197,10 +197,10 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
         picker(title, found)
       }
       const stops = [
-        rt.subscribe(address, redraw),
+        ws.subscribe(address, redraw),
         // The parts of the data that any view selects, such as a plot, come and go while the data stays the same. The values of variables that a code view
         // gives in `known` are no items.
-        ...(known ? [] : [rt.subscribe(at('items', item.id), () => window.rows.readSubitems(item.id))]),
+        ...(known ? [] : [ws.subscribe(at('items', item.id), () => window.rows.readSubitems(item.id))]),
       ]
       return { id: item.id, section, redraw, stop: () => stops.forEach(stop => stop()) }
     })
@@ -210,10 +210,10 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
     if (!items.length) el.append(element('div', 'value-note', 'No items'))
   }
   if (known) list()
-  else rt.subscribe(view.output, list)
+  else ws.subscribe(view.output, list)
   return () => Promise.all(sections.map(item => item.redraw()))
 }
 
-export default renderer('data', (el, view, rt) => {
-  dataView(el, rt, view)
+export default renderer('data', (el, view, ws) => {
+  dataView(el, ws, view)
 })

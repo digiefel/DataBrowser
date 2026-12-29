@@ -53,7 +53,6 @@ Base.@kwdef struct MakieView <: AbstractPlotView
     size::Vector{Int} = Int[]
 end
 DataBrowserAPI.kind(::Type{MakieView}) = :makie
-DataBrowserAPI.client_states(::MakieView) = (:plots, :limits, :size)
 # The label of the plot that the view draws.
 DataBrowserAPI.label(view::MakieView)::String =
     !isempty(view.plot) ? view.plot : !isempty(view.plots) ? first(view.plots) : "Plot"
@@ -96,7 +95,6 @@ Base.@kwdef struct GraficoView <: AbstractPlotView
 end
 GraficoView(plot::Graphic) = GraficoView(; code=plot)
 DataBrowserAPI.kind(::Type{GraficoView}) = :grafico
-DataBrowserAPI.client_states(::GraficoView) = (:limits, :size)
 # TODO: the title of the figure.
 DataBrowserAPI.label(::GraficoView)::String = "Plot"
 
@@ -248,7 +246,8 @@ function shown(workspace, view, found, files::Vector{String})
     isempty(found.waiting) || DataBrowserCore.processed(workspace, found.waiting)
     ready = isempty(found.waiting) && found.plot !== nothing && (!isempty(found.drawn) || draws_without_items(found.chosen))
     made = ready ? Makie.Figure(found.plot, workspace, found.drawn) : nothing
-    made === nothing || lay_out!(made, view)
+    ## The windows change the zoom and the size of the open figure themselves, so these states are no reason to run the plot again.
+    made === nothing || with(() -> lay_out!(made, view), DataBrowserAPI.STATES_READ => nothing)
     message = made === nothing && isempty(found.waiting) ? missing_figure(workspace, found) : ""
     return (; figure=made, message, found.plot, found.drawn, found.waiting, found.failed, found.labels, files)
 end

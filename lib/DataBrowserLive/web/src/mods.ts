@@ -16,18 +16,18 @@
 // loads. A mod for a type that the host does not have
 // yet waits for it: the host lists its view types again when Revise loads a new one.
 //
-// A JavaScript mod exports one object, `{ view, render }`, where `render(el, view, rt)` draws as a
+// A JavaScript mod exports one object, `{ view, render }`, where `render(el, view, ws)` draws as a
 // renderer does, or a list of such objects. A Julia package gives its JavaScript as such a mod too, at the address `mods`. A mod of the project
 // takes the place of one of a package. An HTML mod is a whole page, which names its view type in
 // `<meta name="databrowser-view" content="Note">`. It runs in a frame, and reaches the workspace
 // through the object `databrowser`, which the bridge below gives it: `databrowser.view`, with the same `state`,
 // `write` and `follow` as the `view` of a renderer, and
-// `read`, `write`, `subscribe`, `open` and `request` as `rt` has them, over messages between the frame and
+// `read`, `write`, `subscribe`, `open` and `request` as `ws` has them, over messages between the frame and
 // DataBrowserLive.
 
 import { Table, Vector } from 'apache-arrow'
 import { renderers, type Entries, type Renderer, type View } from './renderer'
-import type { Reply, Runtime, Window } from './runtime'
+import type { Reply, Workspace, Window } from './runtime'
 
 /** The event that DataBrowserLive fires on `window` when the renderer of a kind changes, with the kind as its detail. */
 export const RENDERER_CHANGED = 'db-renderer-changed'
@@ -64,7 +64,7 @@ async function moduleMod(source: string, path: string): Promise<Loaded[]> {
     return [mod].flat().map(mod => {
       if (typeof mod?.view !== 'string' || typeof mod?.render !== 'function') throw new Error('a mod exports { view, render }, or a list of these')
       if (mod.state !== undefined && (typeof mod.state !== 'object' || mod.state === null)) throw new Error('the state of a mod is an object')
-      return { type: mod.view, state: mod.state, draw: (el, view, rt) => (followAll(view), mod.render(el, view, rt)) }
+      return { type: mod.view, state: mod.state, draw: (el, view, ws) => (followAll(view), mod.render(el, view, ws)) }
     })
   } finally {
     URL.revokeObjectURL(url)
@@ -80,19 +80,19 @@ function pageMod(source: string, base?: string): Loaded[] {
   const described = head.querySelector('meta[name="databrowser-state"]')?.getAttribute('content')
   const state = described ? JSON.parse(described) : undefined
   const page = base ? `<base href="${base}">` + source : source
-  return [{ type, state, draw: (el, view, rt) => frame(el, rt, view, page) }]
+  return [{ type, state, draw: (el, view, ws) => frame(el, ws, view, page) }]
 }
 
 // Follow each file in the folder at `folder`, such as `files/mods/typst/`, and in its folders, and call
 // `changed` once after the files change. Return the function that stops following them.
-function followFolder(rt: Runtime, folder: string, changed: () => unknown): () => void {
+function followFolder(ws: Workspace, folder: string, changed: () => unknown): () => void {
   const stops = new Map<string, () => void>()
-  const stop = rt.subscribe(folder, async () => {
-    const names = ((await rt.read(folder).catch(() => undefined)) as (Reply & { kind: 'array' }) | undefined)?.values ?? []
+  const stop = ws.subscribe(folder, async () => {
+    const names = ((await ws.read(folder).catch(() => undefined)) as (Reply & { kind: 'array' }) | undefined)?.values ?? []
     const present = new Set(Array.from(names, name => folder + String(name)))
     for (const [address, stop] of stops) if (!present.has(address)) stop(), stops.delete(address)
     for (const address of present) {
-      if (!stops.has(address)) stops.set(address, address.endsWith('/') ? followFolder(rt, address, changed) : rt.subscribe(address, changed))
+      if (!stops.has(address)) stops.set(address, address.endsWith('/') ? followFolder(ws, address, changed) : ws.subscribe(address, changed))
     }
     await changed()
   })
@@ -122,10 +122,10 @@ function settled(f: () => Promise<void>): () => Promise<void> {
 export const frames = new WeakMap<Element, () => Promise<unknown>>()
 
 /**
- * Show the page `source` in a frame in `el`, and answer the messages of its bridge with `rt`. The
+ * Show the page `source` in a frame in `el`, and answer the messages of its bridge with `ws`. The
  * frame has a origin of its own, so the page reaches DataBrowserLive only through these messages.
  */
-function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
+function frame(el: HTMLElement, ws: Workspace, view: View, source: string) {
   const frame = document.createElement('iframe')
   frame.className = 'mod'
   frame.sandbox.add('allow-scripts')
@@ -146,8 +146,8 @@ function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
     if (source !== frame.contentWindow || typeof data?.op !== 'string') return
     const { id, op, address } = data
     try {
-      if (op === 'read') answer(id, { reply: plain(await rt.read(address, data.part)) })
-      else if (op === 'write') rt.write(address, data.value)
+      if (op === 'read') answer(id, { reply: plain(await ws.read(address, data.part)) })
+      else if (op === 'write') ws.write(address, data.value)
       else if (op === 'follow' && typeof data.names === 'string') parts.set(id, view.follow(data.names, value => answer(id, { value: plain(value) }), data.part))
       else if (op === 'part') parts.get(id)?.(data.part)
       else if (op === 'follow') {
@@ -158,10 +158,10 @@ function frame(el: HTMLElement, rt: Runtime, view: View, source: string) {
         written++
         view.write(data.values, data.options)
         for (const tell of follows) tell()
-      } else if (op === 'request') answer(id, { result: plain(await rt.request(address, data.name, data.args)) })
-      else if (op === 'subscribe') stops.set(id, rt.subscribe(address, revision => answer(id, { revision })))
+      } else if (op === 'request') answer(id, { result: plain(await ws.request(address, data.name, data.args)) })
+      else if (op === 'subscribe') stops.set(id, ws.subscribe(address, revision => answer(id, { revision })))
       else if (op === 'open') {
-        windows.set(id, rt.open(data.view, message => answer(id, { message: plain(message) }), () => answer(id, { begin: true })))
+        windows.set(id, ws.open(data.view, message => answer(id, { message: plain(message) }), () => answer(id, { begin: true })))
         stops.set(id, () => (windows.get(id)?.close(), windows.delete(id)))
       } else if (op === 'send') windows.get(id)?.send(data.type, data.fields)
       else if (op === 'unsubscribe') stops.get(id)?.(), stops.delete(id)
@@ -284,8 +284,8 @@ window.databrowser = (() => {
 
 // `loaded`, after the host has each view type in it that gives the states of its views. `file` is
 // the path of the mod, whose code a code view shows.
-async function described(rt: Runtime, loaded: Loaded[], file: string): Promise<Loaded[]> {
-  for (const { type, state } of loaded) if (state) await rt.request('viewtypes', 'viewtype.describe', { type, state, file })
+async function described(ws: Workspace, loaded: Loaded[], file: string): Promise<Loaded[]> {
+  for (const { type, state } of loaded) if (state) await ws.request('viewtypes', 'viewtype.describe', { type, state, file })
   return loaded
 }
 
@@ -293,7 +293,7 @@ async function described(rt: Runtime, loaded: Loaded[], file: string): Promise<L
  * Load the mods of the project, and follow the folder `mods`: a new or saved mod loads, and a mod
  * that goes away gives its kind back to the renderer that comes with DataBrowserLive.
  */
-export function loadMods(rt: Runtime) {
+export function loadMods(ws: Workspace) {
   // The kind of each view type of the host, by the name of the type.
   let kinds = new Map<string, string>()
   // Each mod, by its file name: what stops following its file, and what it gives.
@@ -315,8 +315,8 @@ export function loadMods(rt: Runtime) {
     applied = new Set(wanted.keys())
   }
 
-  rt.subscribe('viewtypes', async () => {
-    const reply = await rt.read('viewtypes').catch(() => undefined)
+  ws.subscribe('viewtypes', async () => {
+    const reply = await ws.read('viewtypes').catch(() => undefined)
     if (reply?.kind !== 'table') return
     // A mod names a type by its name alone, such as `Note` for `Main.Note`, or with its module.
     kinds = new Map()
@@ -326,8 +326,8 @@ export function loadMods(rt: Runtime) {
     }
     apply()
   })
-  rt.subscribe('mods', async () => {
-    const reply = await rt.read('mods').catch(() => undefined)
+  ws.subscribe('mods', async () => {
+    const reply = await ws.read('mods').catch(() => undefined)
     if (reply?.kind !== 'table') return
     const loaded = await Promise.all(reply.table.toArray().map(({ name, source }) => moduleMod(String(source), `the package ${name}`).catch(error => {
       console.error(`The mod of the package ${name} failed to load:`, error)
@@ -336,8 +336,8 @@ export function loadMods(rt: Runtime) {
     packages = loaded.flat()
     apply()
   })
-  rt.subscribe('files/mods/', async () => {
-    const names = ((await rt.read('files/mods/').catch(() => undefined)) as (Reply & { kind: 'array' }) | undefined)?.values ?? []
+  ws.subscribe('files/mods/', async () => {
+    const names = ((await ws.read('files/mods/').catch(() => undefined)) as (Reply & { kind: 'array' }) | undefined)?.values ?? []
     const present = new Set(Array.from(names, String).filter(name => /\.js$|\.html$|\/$/.test(name)))
     for (const [name, mod] of mods) if (!present.has(name)) mod.stop(), mods.delete(name)
     for (const name of present) {
@@ -348,23 +348,23 @@ export function loadMods(rt: Runtime) {
       // folder by their paths. It loads again when any file in the folder changes.
       if (name.endsWith('/')) {
         const load = async () => {
-          const reply = await rt.read(`files/mods/${name}index.html`).catch(() => undefined)
+          const reply = await ws.read(`files/mods/${name}index.html`).catch(() => undefined)
           if (reply?.kind !== 'text' || !reply.text) return console.error(`The mod mods/${name} has no index.html`)
           try {
-            mod.loaded = await described(rt, pageMod(reply.text, new URL(`mods/${name}`, document.baseURI).href), `mods/${name}index.html`)
+            mod.loaded = await described(ws, pageMod(reply.text, new URL(`mods/${name}`, document.baseURI).href), `mods/${name}index.html`)
           } catch (error) {
             return console.error(`The mod mods/${name} failed to load:`, error)
           }
           apply()
         }
-        mod.stop = followFolder(rt, `files/mods/${name}`, settled(load))
+        mod.stop = followFolder(ws, `files/mods/${name}`, settled(load))
         continue
       }
-      mod.stop = rt.subscribe(`files/mods/${name}`, async () => {
-        const reply = await rt.read(`files/mods/${name}`)
+      mod.stop = ws.subscribe(`files/mods/${name}`, async () => {
+        const reply = await ws.read(`files/mods/${name}`)
         if (reply.kind !== 'text' || !reply.text) return
         try {
-          mod.loaded = await described(rt, name.endsWith('.js') ? await moduleMod(reply.text, `mods/${name}`) : pageMod(reply.text), `mods/${name}`)
+          mod.loaded = await described(ws, name.endsWith('.js') ? await moduleMod(reply.text, `mods/${name}`) : pageMod(reply.text), `mods/${name}`)
         } catch (error) {
           console.error(`The mod mods/${name} failed to load:`, error)
           return

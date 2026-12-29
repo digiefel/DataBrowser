@@ -64,7 +64,7 @@ import DataBrowserAPI:
     items,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, Address, ViewInput, kind, client_states, output, selected, code, view_methods, receive,
+import DataBrowserAPI: AbstractView, AbstractDataView, Address, ViewInput, kind, output, selected, code, view_methods, receive,
     escape_word, unescape_word
 
 
@@ -433,8 +433,8 @@ struct Script
 end
 Script(path) = Script(path, nothing, Dict{String,Any}(), nothing)
 
-# The last run of a view: the view as it was then, with the items that its inputs held; a number for these items, their data and
-# the states; and the outputs of the view, by the values of the states that each was read with.
+# The last run of a view: the view as it was then, with the items that its inputs held; a number for these items and their
+# data; and the outputs of the view, by the values of the states that each was read with.
 struct LastRun
     view::AbstractView
     stamp::UInt
@@ -541,6 +541,8 @@ mutable struct Views
     ## picked in it, the revision of its output for which the items that belong to it were found. See `follow!` and `pick!`.
     const follows::Dict{String,String}
     const picked_at::Dict{String,Int}
+    ## Under `lock`: for each view type with an output, the names of the states that the code read; see `noting_states`.
+    const states_read::Dict{Type,Set{Symbol}}
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int

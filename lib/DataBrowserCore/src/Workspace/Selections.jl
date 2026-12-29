@@ -308,21 +308,24 @@ is_pick(view::PlacedView, value)::Bool = pick_type(view) !== Union{} && !(value 
     !(value isa Union{AbstractVector,AbstractDict} && isempty(value)) &&
     !(value isa AbstractVector && all(x -> x isa AbstractString, value) && !(Vector{String} <: pick_type(view)))
 
-# Give the view `x` the selection `value`: the address of the selection of another view to share, or what the user picked.
+# Give the view `x` the selection `value`: the address of the selection of another view to share, the address of any other value to follow, or what the user picked.
 function pick!(workspace::Workspace, x::String, value::Address)::Nothing
     views, own = workspace.view_table, own_selection(x)
     kept = picked_value(workspace, x)
+    found = @lock views.lock selection_id(views, one_form(value.text))
+    ## An address without a value throws here, before anything changes.
+    found === nothing && followed_state(workspace, one_form(value.text))
     shares = @lock views.lock begin
-        found = selection_id(views, one_form(value.text))
-        found === nothing && throw(ArgumentError("'$(value.text)' is not the address of the selection of a view"))
         view = views.views[x]
-        shares = value.text != "views/$x/state/selection" && found != own
+        delete!(views.follows, "views/$x/state/selection")
+        shares = found !== nothing && value.text != "views/$x/state/selection" && found != own
         place_view!(workspace, x, PlacedView(view.view, view.inputs, shares ? found : "", view.range))
         foreach(address -> raise!(views, address), (own, "views/$x/state/selection"))
         shares
     end
     ## A selection of its own starts with what the view shows.
     shares || pick!(workspace, x, kept)
+    found === nothing && follow!(workspace, "views/$x/state/selection", value)
     post!(() -> release_selections!(workspace), workspace)
     notify(views.event)
     notify(views.changed)
@@ -357,7 +360,8 @@ function pick!(workspace::Workspace, x::String, value)::Nothing
 end
 # The items or the parts that belong to `value`, which the user picked in `view`, the view `x`.
 function items_picked(workspace::Workspace, x::String, view::PlacedView, value)
-    return with(() -> Base.invokelatest(selected, arguments(selected, workspace, view)..., view.view, taken_state(pick_type(view), value)), READ_VIEW => x)
+    run() = Base.invokelatest(selected, arguments(selected, workspace, view)..., view.view, taken_state(pick_type(view), value))
+    return noting_states(() -> with(run, READ_VIEW => x), workspace.view_table, view)
 end
 # Give the selection of the view `x` the items `value`, for what the user picked before, as the windows of a plot find them.
 select!(workspace::Workspace, x::String, value)::Nothing = onbookkeeper(workspace) do
@@ -376,7 +380,12 @@ function pick_again!(views::Views, workspace::Workspace)::Nothing
         Threads.@spawn try
             view = current_view(workspace, x)
             found = picked(workspace, own_selection(x), items_picked(workspace, x, view, value))
-            onbookkeeper(() -> assign_selection!(workspace, own_selection(x), found), workspace)
+            onbookkeeper(workspace) do
+                ## The user can have picked something else meanwhile.
+                same = @lock views.lock isequal(get(views.values, "views/$x/state/selection", nothing), value)
+                same && assign_selection!(workspace, own_selection(x), found)
+                nothing
+            end
         catch error
             @error "Failed to select in the view '$x' again" exception = (error, catch_backtrace())
         finally

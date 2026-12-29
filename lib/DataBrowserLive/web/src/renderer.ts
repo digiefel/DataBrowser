@@ -1,6 +1,6 @@
 // The renderers of this client: one function for each kind of view it can draw.
 
-import type { Runtime } from './runtime'
+import type { Workspace } from './runtime'
 
 /**
  * A view as the workspace declares it. `inputs` and
@@ -45,10 +45,10 @@ export type View = DeclaredView & {
 export type Entries = { from: number; to: number }
 
 /**
- * Draws one view into `el`. Most renderers need `view` alone, and `rt` reaches any other address of the workspace. A renderer may return a function,
- * which the window calls when it draws the view again or closes, after it ended the subscriptions of `rt`.
+ * Draws one view into `el`. Most renderers need `view` alone, and `ws` reaches any other address of the workspace. A renderer may return a function,
+ * which the window calls when it draws the view again or closes, after it ended the subscriptions of `ws`.
  */
-export type Renderer = (el: HTMLElement, view: View, rt: Runtime) => unknown
+export type Renderer = (el: HTMLElement, view: View, ws: Workspace) => unknown
 
 /**
  * The lines that a view which scrolls `el` to `top` pixels, with lines `height` pixels high,

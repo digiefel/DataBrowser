@@ -117,7 +117,6 @@ Base.@kwdef struct MetadataTable <: AbstractView
 end
 DataBrowserAPI.kind(::Type{MetadataTable}) = :metadata
 DataBrowserAPI.label(::MetadataTable) = "Items"
-DataBrowserAPI.client_states(::MetadataTable) = (:widths, :order, :hidden)
 function DataBrowserAPI.output(workspace::Workspace, items::Union{Nothing,ViewInput}, table::MetadataTable)
     (; range, filter, sort) = table
     version, given = published(workspace), items === nothing ? nothing : DataBrowserAPI.items(workspace, items)
@@ -240,7 +239,6 @@ PlacedView(view::AbstractView, range=nothing) = PlacedView(view, Pair{Symbol,Uni
 PlacedView(view::AbstractDataView) = PlacedView(view, 1:20)
 DataBrowserAPI.kind(x::PlacedView) = kind(x.view)
 DataBrowserAPI.label(x::PlacedView) = Base.invokelatest(DataBrowserAPI.label, x.view)
-DataBrowserAPI.client_states(x::PlacedView) = client_states(x.view)
 
 # What the input `name` of `x` follows. An edit of the code can bring an input that the workspace has not added yet.
 input(x::PlacedView, name::Symbol)::Union{Nothing,ViewInput} =
@@ -405,8 +403,26 @@ function viewed(views::Views, address::AbstractString, part::Symbol)
     return found !== nothing && found.part === part && found.name === Symbol("") && haskey(views.views, found.view) ? found.view : nothing
 end
 
-# Whether only the clients of `view` use its state `name`. The method can be newer than the task that asks.
-is_client_state(view::AbstractView, name::Symbol)::Bool = name in Base.invokelatest(client_states, view)
+# Whether the output of the view `x`, or what is selected in it, comes from its state `name`, as far as the views of its type have shown. Before the first output of the type, every
+# state can matter, except for a plot in a window: its first figure takes a size that the window writes meanwhile. The caller holds the lock of the views.
+function uses_state(views::Views, x::AbstractString, name::Symbol)::Bool
+    read = states_read(views, x)
+    return read === nothing ? name !== :label && !haskey(views.hosts, x) : name in read
+end
+states_read(views::Views, x::AbstractString)::Union{Nothing,Set{Symbol}} = get(views.states_read, typeof(views.views[x].view), nothing)
+
+# Call `f()`, which runs code of `view`, and note which states of `view` it reads.
+function noting_states(f, views::Views, view::PlacedView)
+    read, names = DataBrowserAPI.StatesRead(view.view), fieldnames(typeof(view.view))
+    found = nothing
+    try
+        return found = with(f, DataBrowserAPI.STATES_READ => read)
+    finally
+        ## A value that computes its parts later can read any state then, and so can a type with a `getproperty` of its own.
+        every = found isa ShownItems || which(getproperty, Tuple{typeof(view.view),Symbol}).module !== DataBrowserAPI
+        @lock views.lock union!(get!(Set{Symbol}, views.states_read, typeof(view.view)), every ? (names..., :range) : names[read.fields])
+    end
+end
 
 # Give `address` a new revision. The caller holds the lock of the views.
 raise!(views::Views, address::AbstractString)::Int = views.revisions[address] = get(views.revisions, address, 0) + 1
@@ -579,7 +595,7 @@ function change!(workspace::Workspace, ::Contents{:views}, id::AbstractString, v
         end
         haskey(views.values, "views/$from/state/label") && get!(kept, :label, views.values["views/$from/state/label"])
         haskey(views.values, "views/$from/run") && (kept[:run] = views.values["views/$from/run"])
-        isempty(copied.selection) && (kept[:selection] = picked_value(view.workspace, from))
+        isempty(copied.selection) && get!(() -> picked_value(view.workspace, from), kept, :selection)
         copied, kept
     end
     return add_view!(workspace, String(id), copied, values)
@@ -611,7 +627,7 @@ function add_view!(workspace::Workspace, id::String, view::PlacedView, values::V
     end
     foreach(file -> follow_file(workspace, file), followed_files(view))
     ## A selection that the view shares stays as it is.
-    isempty(view.selection) && pick!(workspace, id, get(values, :selection, String[]))
+    isempty(view.selection) && pick!(workspace, id, @lock views.lock get(views.values, "views/$id/state/selection", String[]))
     onbookkeeper(() -> release_selections!(workspace), workspace)
     haskey(values, :run) && write_mode!(workspace, id, values[:run])
     notify(views.event)
@@ -621,13 +637,12 @@ end
 # Give `view`, the view `x`, the values `values`. A state that follows an address has the value that was saved, or its declared one, until `tell!` finds the new one, and
 # what the user picked goes to `pick!`, or while the workspace opens, to `restore_outputs!`. The caller holds the lock of the views.
 function set_values!(views::Views, x::String, view::PlacedView, values::ViewValues)::Nothing
-    haskey(values, :selection) && (views.values["views/$x/state/selection"] = values[:selection])
     for field in view_fields(view)
-        field.role in (:state, :code, :label) || continue
+        field.role === :input || field.role === :selection && !haskey(values, :selection) && continue
         address, value = field_address(x, field), get(values, field.name, field.value)
         if is_followed(field, value)
             views.follows[address] = one_form(value.text)
-            value = get(values, Symbol(field.name, " before"), field.value)
+            value = get(values, Symbol(field.name, " before"), field.role === :selection ? String[] : field.value)
         end
         field.role === :label && isempty(value) || (views.values[address] = value)
     end
@@ -836,7 +851,7 @@ close(subscription)
 At the address `views/<view id>/messages`, `f` gets each message that the view sends to its window, in order (see [`send`](@ref)), and an assignment to that address of the subscription, `subscription["views/<view id>/messages"] = message`, sends the view a message from that window.
 
 A client that draws a view follows its output and its states, each at its own address. A zoom of a plot
-changes the state `limits` alone, because it is one of the [`client_states`](@ref DataBrowserAPI.client_states) of the view:
+changes the state `limits` alone, because the windows zoom the open figure themselves, without another output:
 
 ```julia
 subscribe(draw_again, workspace, "views/<view id>/output")
@@ -1811,7 +1826,7 @@ function view_output(x::OutputRead)
     view.view isa AbstractDataView || !isempty(view_methods(output, typeof(view.view))) ||
         error("A view of the type $(type_name(view)) has no output: `output` has no method for it")
     try
-        run() = with(() -> shown_output(x.workspace, view), READ_VIEW => x.output.view_id)
+        run() = noting_states(() -> with(() -> shown_output(x.workspace, view), READ_VIEW => x.output.view_id), views, view)
         found = view isa PlacedView{CodeView} ? run() : recorded(run, x.workspace, x.output.view_id)
         ## The address of such a field would be that of the selection.
         hasproperty(found, :selection) && error("The output of a $(type_name(view)) has a field 'selection', which every view has already")
@@ -1829,7 +1844,7 @@ shown_output(workspace::Workspace, x::PlacedView) = Base.invokelatest(output, ar
     shares_output(view::AbstractView) -> Bool
 
 Whether the workspace keeps the output of `view` and gives each reader a copy of it. The default is `true`. It is `false` for a view whose output Julia can't copy, as the figure of a plot: each call
-of `output(view)` then runs the code of the view, with the present values of its [`client_states`](@ref DataBrowserAPI.client_states) too, and the host part of the view keeps the
+of `output(view)` then runs the code of the view, with the present value of every state, and the host part of the view keeps the
 output that its windows show (see [`Messages.jl`](Messages.md)).
 """
 shares_output(::AbstractView)::Bool = true
@@ -1878,27 +1893,40 @@ end
 function compute_output(workspace::Workspace, x::AbstractString, given::NamedTuple)
     views = workspace.view_table
     taken(view) = with_states(view) do field
-        haskey(given, field.name) || return copy_state(shares_output(view) || !is_client_state(view, field.name) ? field.value : @lock views.lock views.values[field_address(x, field)])
+        haskey(given, field.name) || return copy_state(shares_output(view) || @lock(views.lock, uses_state(views, x, field.name)) ? field.value : @lock views.lock views.values[field_address(x, field)])
         try
             taken_state(field.type, given[field.name])
         catch error
             throw(ArgumentError("The state '$(field.name)' of the view '$x' takes a value of the type $(field.type), not $(repr(given[field.name])): $(sprint(showerror, error))"))
         end
     end
-    view, runs = @lock views.lock begin
+    view, runs, known = @lock views.lock begin
         haskey(views.views, x) || error("The workspace has no view '$x'")
         view = view_for_output(views, x)
         check_states(view, keys(given))
-        view, single_runs(views, x)
+        view, single_runs(views, x), copy(something(states_read(views, x), Set{Symbol}()))
     end
-    return runs === nothing ? compute(workspace, x, taken(view)) : last_output(taken, workspace, x, runs)
+    runs === nothing || return last_output(taken, workspace, x, runs)
+    view = taken(view)
+    ## The code can read another state than before, as in another branch. Then the output needs the present value of that state.
+    is_old() = @lock views.lock haskey(views.views, x) && any(view_fields(view)) do field
+        is_state(field) && uses_state(views, x, field.name) && !(field.name in known) && !haskey(given, field.name) &&
+            !isequal(field.value, views.values[field_address(x, field)])
+    end
+    found = try
+        Some(compute(workspace, x, view))
+    catch
+        is_old() || rethrow()
+        nothing
+    end
+    return found === nothing || is_old() ? compute_output(workspace, x, given) : something(found)
 end
 
-# The view `x` with its present states. The output uses no client state, so each of these has its declared value, and every value of it shares one computation.
+# The view `x` with its present states. A state that the code did not read so far has its declared value, so that all its values share one computation.
 # The states are copies, as a later write can change the same vector. The caller holds the lock of the views.
 function view_for_output(views::Views, x::AbstractString)::AbstractView
     declared = views.views[x]
-    return with_states(field -> copy_state(is_client_state(declared, field.name) ? field.value : views.values[field_address(x, field)]), declared)
+    return with_states(field -> copy_state(states_read(views, x) !== nothing && !uses_state(views, x, field.name) ? field.value : views.values[field_address(x, field)]), declared)
 end
 
 # The output of `view`, whose states have their values, as a computation for the view `x` of `workspace`.
@@ -1984,7 +2012,7 @@ function change!(workspace::Workspace, at::ViewAddress, ::Val{:input}, value)::N
     return nothing
 end
 change!(workspace::Workspace, at::ViewAddress, ::Val{:state}, value)::Nothing =
-    at.name === :selection ? pick!(workspace, at.view, as_given(value)) : change_state!(workspace, string(at), value)
+    at.name === :selection && as_given(value) isa Address ? pick!(workspace, at.view, as_given(value)) : change_state!(workspace, string(at), value)
 
 # The value that a script or a client gives, which writes an `Address` as `{"address": "<address>"}`.
 as_given(value) = value
@@ -2003,8 +2031,11 @@ function change_state!(workspace::Workspace, address::String, value)::Nothing
         haskey(views.follows, shared) && delete!(views.follows, shared)
         address = shared
     end
-    return put_values!(workspace, address, value)
+    return give!(workspace, address, value)
 end
+# Give the state at `address` the value `value`. That of a selection is what the user picked.
+give!(workspace::Workspace, address::String, value)::Nothing =
+    (at = view_address(address)).name === :selection ? pick!(workspace, at.view, value) : put_values!(workspace, address, value)
 # The address of the state that holds the value of the state at `address`: its own, or that of the state that it follows.
 function shared_state(views::Views, address::String)::String
     source = get(views.follows, address, nothing)
@@ -2028,7 +2059,7 @@ function follow!(workspace::Workspace, address::String, source::Address)::Nothin
     end
     try
         @lock views.lock refuse_cycle(views, x, views.views[x])
-        put_values!(workspace, address, value)
+        give!(workspace, address, value)
     catch
         @lock views.lock before === nothing ? delete!(views.follows, address) : (views.follows[address] = before)
         rethrow()
@@ -2064,17 +2095,18 @@ function put_value!(workspace::Workspace, address::String, value, labels::Dict):
     if at === nothing
         views.values[address] = value
     else
-        view, field = located(views, address)
+        _, field = located(views, address)
         value = taken_state(field.type, value)
         get!(() -> label_from(views, at.view), labels, at.view)
         field.role === :label && isempty(value) ? delete!(views.values, address) : (views.values[address] = value)
-        field.role === :label || is_client_state(view, field.name) || raise_output!(workspace, at.view)
+        uses_state(views, at.view, field.name) && raise_output!(workspace, at.view)
         ## The view as a whole changes with each of its values.
         raise!(views, "views/$(at.view)")
     end
     raise!(views, address)
     for (follower, source) in collect(views.follows)
-        source == address && !isequal(get(views.values, follower, nothing), value) || continue
+        ## `follow_values!` gives a selection its value, which can need the code of the view.
+        source == address && view_address(follower).name !== :selection && !isequal(get(views.values, follower, nothing), value) || continue
         try
             put_value!(workspace, follower, copy_state(value), labels)
         catch error
@@ -2095,9 +2127,10 @@ function follow_values!(told::Told, views::Views, workspace::Workspace)::Nothing
         Threads.@spawn try
             value = followed_state(workspace, source)
             changed = @lock views.lock begin
-                get(views.follows, address, nothing) == source && !isequal(get(views.values, address, missing), taken_state(last(located(views, address)).type, value))
+                field = last(located(views, address))
+                get(views.follows, address, nothing) == source && (field.role === :selection || !isequal(get(views.values, address, missing), taken_state(field.type, value)))
             end
-            changed && put_values!(workspace, address, value)
+            changed && give!(workspace, address, value)
         catch error
             @error "The state '$address' cannot follow '$source': it keeps the value before" exception = (error, catch_backtrace())
         finally
@@ -2380,11 +2413,12 @@ function restored(views::Views, entry::AbstractDict, whose::AbstractString)
         saved = field.role === :input ? nothing : get(written, String(field.name), nothing)
         saved === nothing && continue
         followed = saved isa AbstractDict && haskey(saved, "address") && issubset(keys(saved), ("address", "value")) ? saved : nothing
-        if field.role === :selection
-            followed === nothing ? (values[:selection] = saved) : (view = PlacedView(view.view, view.inputs, own_selection(view_address(followed["address"]).view), view.range))
+        at = followed === nothing ? nothing : view_address(followed["address"])
+        if field.role === :selection && (followed === nothing || at !== nothing && at.name === :selection)
+            followed === nothing ? (values[:selection] = saved) : (view = PlacedView(view.view, view.inputs, own_selection(at.view), view.range))
         elseif followed !== nothing && field.role !== :code
             values[field.name] = Address(followed["address"])
-            haskey(followed, "value") && (values[Symbol(field.name, " before")] = setting(field.name, field.type, followed["value"], field.value))
+            haskey(followed, "value") && (values[Symbol(field.name, " before")] = field.role === :selection ? followed["value"] : setting(field.name, field.type, followed["value"], field.value))
         else
             values[field.name] = setting(field.name, field.type, saved, field.value)
         end
@@ -2403,7 +2437,7 @@ function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
         Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Tuple{Int,Any}}(),
-        Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}(), Set{String}(), Dict{String,ViewRuns}(), Dict{String,Any}(), WatchedRuns(), Dict{String,String}(), Dict{String,Int}(), 0)
+        Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}(), Set{String}(), Dict{String,ViewRuns}(), Dict{String,Any}(), WatchedRuns(), Dict{String,String}(), Dict{String,Int}(), Dict{Type,Set{Symbol}}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing || union!(views.modules_off, (name for (name, on) in get(table, "modules", Dict()) if !on))

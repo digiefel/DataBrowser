@@ -119,7 +119,7 @@ shows collapsed inside itself.
   each line. The address `failed` lists them, and the address `inbox` lists the source items whose
   read has given no result yet, which no tree shows.
 
-`output(workspace, tree)` gives `(; total, items)`. `items` is a table of the items in `range`, from
+`output(workspace, tree)` gives `(; total, items, metadata)`. `items` is a table of the items in `range`, from
 the top of the tree down: an item that shows under two groups is there twice. Its columns are
 `id`; `label`; `depth`, which is 0 at the first level; `group`, whether ids show under the item, as under a
 group that the tree groups by; `expanded`; `count`, the number of the ids that show under the item;
@@ -235,7 +235,8 @@ function DataBrowserAPI.output(workspace::Workspace, tree::TreeView)
     (; failed) = tree
     found = page(workspace; tree.range, tree.sort, filter=search_filter(tree.filter, tree.search), tree.expanded, tree.collapsed, tree.group,
         shelf=failed == "only" ? "failed" : failed == "show" ? "all" : "tree", groupby=failed == "only" ? nothing : tree.groupby)
-    return (; found.total, items=tree_items(workspace, found, tree.columns))
+    ## A client offers the metadata keys for the filter and the sort.
+    return (; found.total, items=tree_items(workspace, found, tree.columns), metadata=read_address(workspace, Val(:metadata)).table)
 end
 
 # The text of each readiness, so that an item takes no new string for it.

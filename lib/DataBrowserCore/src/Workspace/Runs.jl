@@ -81,7 +81,7 @@ end
 
 # `view` with the items that its inputs hold now, as a run that has no outputs yet. The caller holds the lock of the views.
 function LastRun(workspace::Workspace, view::AbstractView)::LastRun
-    stamp = hash(state_values(view))
+    stamp = hash(:LastRun)
     values = map(view_fields(view)) do (; value)
         value isa ViewInput || return value
         follows = followed_value(workspace.view_table, value) !== nothing
@@ -106,7 +106,10 @@ function raise_output!(workspace::Workspace, x::AbstractString; needs_run::Bool=
 end
 function compare!(workspace::Workspace, x::AbstractString, runs::ViewRuns; needs_run::Bool=false)::Nothing
     runs.needs_run |= needs_run
-    runs.behind = runs.needs_run || LastRun(workspace, view_for_output(workspace.view_table, x)).stamp != runs.last.stamp
+    views, last = workspace.view_table, runs.last
+    now = LastRun(workspace, view_for_output(views, x))
+    runs.behind = runs.needs_run || now.stamp != last.stamp ||
+        any(((a, b),) -> uses_state(views, x, a.name) && !isequal(a.value, b.value), zip(view_fields(now.view), view_fields(last.view)))
     return nothing
 end
 
@@ -353,7 +356,7 @@ function view_to_run(workspace::Workspace, x::AbstractString)::Union{Nothing,Abs
         runs = single_runs(views, x)
         runs === nothing && return current_view(views, x)
         runs.last === nothing || return with_states(runs.last.view) do field
-            is_client_state(runs.last.view, field.name) ? copy_state(views.values[field_address(x, field)]) : field.value
+            uses_state(views, x, field.name) ? field.value : copy_state(views.values[field_address(x, field)])
         end
         runs.waiting && return nothing
     end

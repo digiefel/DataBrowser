@@ -1,9 +1,9 @@
-// The runtime client: the runtime interface as renderers use it. Under it are two WebSockets: one
+// The workspace as renderers use it, through the runtime interface. Under it are two WebSockets: one
 // to the Julia host, which owns the workspace, and one to the desktop app DataBrowserLive, which owns
 // the terminals. `route` sends each address to the one that owns it:
 //
-//     renderers ── rt.subscribe, rt.read, ──▶ route ──┬──▶ WebSocket ──▶ Julia host
-//                  rt.write, rt.request, rt.open      └──▶ WebSocket ──▶ desktop app (terminal/…)
+//     renderers ── ws.subscribe, ws.read, ──▶ route ──┬──▶ WebSocket ──▶ Julia host
+//                  ws.write, ws.request, ws.open      └──▶ WebSocket ──▶ desktop app (terminal/…)
 //
 // `docs/runtime-interface.md` describes the messages. A reply is the MessagePack map that the
 // host or the desktop app sent.
@@ -95,8 +95,8 @@ export type Reply = { revision: number; working: boolean; type?: string; represe
 export const at = (address: string, ...words: string[]) => [address, ...words.map(encodeURIComponent)].join('/')
 
 /** What the view at `address` shows, `views/<view id>/output`, with the values `state` in place of those of its states. */
-export async function output(rt: Runtime, address: string, state: State): Promise<any> {
-  const reply = await rt.read(address, state as Part)
+export async function output(ws: Workspace, address: string, state: State): Promise<any> {
+  const reply = await ws.read(address, state as Part)
   return reply.kind === 'output' ? reply.output : undefined
 }
 
@@ -144,7 +144,7 @@ export interface Window {
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
 /** What a renderer uses to reach the workspace. Addresses come from the view it draws. */
-export interface Runtime {
+export interface Workspace {
   /**
    * Call `f` when `address` has a new revision. `f` gets the newest revision only, and is not
    * called again until its previous call returned. The
@@ -190,7 +190,7 @@ const LATE = 5000
  *
  * `answers` is called with false when the server stops answering, and with true when it answers again.
  */
-export function connect(url: string, answers?: (now: boolean) => void): Runtime {
+export function connect(url: string, answers?: (now: boolean) => void): Workspace {
   let socket: WebSocket
   // When the last message arrived, and whether the server answers as far as `answers` knows.
   let heard = performance.now()
@@ -373,7 +373,7 @@ export function connect(url: string, answers?: (now: boolean) => void): Runtime 
  * `host` every other address. The desktop app DataBrowserLive holds the terminals, so they keep working
  * while the Julia host is busy, and the host holds the workspace.
  */
-export function route(host: Runtime, terminals: Runtime): Runtime {
+export function route(host: Workspace, terminals: Workspace): Workspace {
   const of = (address: string) => (address.startsWith('terminal/') ? terminals : host)
   return {
     subscribe: (address, f, refused) => of(address).subscribe(address, f, refused),

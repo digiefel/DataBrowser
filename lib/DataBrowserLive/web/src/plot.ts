@@ -26,7 +26,7 @@ import { openViewer } from '../../../WgpuMakie/web/page.js'
 import { commands } from './commands'
 import { pick } from './picker'
 import { renderer, type View } from './renderer'
-import { whole, type Message, type Runtime, type Window } from './runtime'
+import { whole, type Message, type Workspace, type Window } from './runtime'
 import { sized } from './size'
 
 const SIZE = 'clients/DataBrowserLive/editor'
@@ -70,12 +70,12 @@ function makie(el: HTMLElement, view: View): HTMLElement {
 
 // The button with the name of the file of a GraficoView, which opens the code of the file beside
 // the window. A view gets its file at the first edit in the plot editor.
-function grafico(el: HTMLElement, rt: Runtime, view: View): HTMLElement {
+function grafico(el: HTMLElement, ws: Workspace, view: View): HTMLElement {
   const code = document.createElement('button')
   code.title = 'Show the code of the plot'
   const address = `views/${view.id}/code`
-  rt.subscribe(address, async () => {
-    const reply = await rt.read(address, { columns: ['file'] })
+  ws.subscribe(address, async () => {
+    const reply = await ws.read(address, { columns: ['file'] })
     const file = String((reply.kind === 'table' && reply.table.get(0)?.file) || '')
     code.textContent = file.split('/').at(-1)!
     code.hidden = !file
@@ -87,12 +87,12 @@ function grafico(el: HTMLElement, rt: Runtime, view: View): HTMLElement {
   return code
 }
 
-renderer('makie', (el, view, rt) => draw(el, rt, view, makie(el, view)))
-renderer('grafico', (el, view, rt) => draw(el, rt, view, grafico(el, rt, view), true))
+renderer('makie', (el, view, ws) => draw(el, ws, view, makie(el, view)))
+renderer('grafico', (el, view, ws) => draw(el, ws, view, grafico(el, ws, view), true))
 
 // Draw the figure of the view in `el`, below `button` and the status, with a spinner until it shows. If the
 // view is `editable`, the button Edit is there too.
-function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, editable = false) {
+function draw(el: HTMLElement, ws: Workspace, view: View, button: HTMLElement, editable = false) {
   const status = document.createElement('span')
   const edit = document.createElement('button')
   edit.className = 'edit'
@@ -112,7 +112,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
   const divider = document.createElement('div')
   divider.className = 'divider'
   figures.append(figure, divider, editor)
-  if (editable) resize(figures, divider, editor, rt)
+  if (editable) resize(figures, divider, editor, ws)
   // A spinner in the middle of the figure while the host draws it and its viewer opens.
   const loading = document.createElement('i')
   loading.className = 'loading'
@@ -168,7 +168,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
     if (width && height) to?.send('ResizeEditor', { width, height })
   }
   const open = () => {
-    window = rt.open(view.id, receive, window => {
+    window = ws.open(view.id, receive, window => {
       window.send('Open', {})
       if (editing) window.send('ShowEditor', { shown: true })
       tellSize(window)
@@ -192,7 +192,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
 }
 
 // Let the user drag `divider` to resize `editor`, which is at the right of the figure or, in a narrow window, below it.
-function resize(figures: HTMLElement, divider: HTMLElement, editor: HTMLElement, rt: Runtime) {
+function resize(figures: HTMLElement, divider: HTMLElement, editor: HTMLElement, ws: Workspace) {
   type Size = { width?: number; height?: number }
   let size: Size = {}
   let dragged: Size | undefined
@@ -216,15 +216,15 @@ function resize(figures: HTMLElement, divider: HTMLElement, editor: HTMLElement,
   }
   // The workspace gets the size once, at the end.
   divider.onpointerup = () => {
-    if (dragged && dragged !== size) rt.write(SIZE, (size = dragged))
+    if (dragged && dragged !== size) ws.write(SIZE, (size = dragged))
     dragged = undefined
   }
   divider.onpointercancel = () => {
     dragged = undefined
     show(size)
   }
-  rt.subscribe(SIZE, async () => {
-    size = JSON.parse(whole(await rt.read(SIZE)) ?? '{}')
+  ws.subscribe(SIZE, async () => {
+    size = JSON.parse(whole(await ws.read(SIZE)) ?? '{}')
     if (!dragged) show(size)
   })
 }

@@ -611,12 +611,12 @@ The object that a mod exports gets these keys:
 
 | Key | Required? | What it is, and why it is there |
 | --- | --- | --- |
-| `render(el, view)` | yes | draws the view in the element `el`, with the object `view` below in place of `rt` and the addresses. DBLive calls it once for each window, or for each value in a `SmartView`. A page mod gets the same object as `databrowser.view`, through its bridge. |
+| `render(el, view, ws)` | yes | draws the view in the element `el`, with the object `view` below in place of the addresses. `ws` is the workspace, for addresses such as `tags` and `inbox`. DBLive calls it once for each window, or for each value in a `SmartView`. A page mod gets the same object as `databrowser.view`, through its bridge. |
 | `export(view)` | no | returns a `Blob` to save as a file. Without it, DBLive saves a screenshot. JavaScript allows this name for a function in an object, although a function declaration can't use it. |
 | `commands` | no | commands for the palette and for keys, by name. Each has a `title`, and a function `run(view)` that gets the view of the active window. Today's commands have the same form, but `run` gets no view. |
 
 `render` gets the object `view`. Its functions are named like the Julia functions that they lead to,
-and replace the addresses of today's `view` and the argument `rt`, beside `view.state` and `view.write` as they are today:
+and replace the addresses of today's `view`, beside `view.state` and `view.write` as they are today:
 
 | Name | What it is or does |
 | --- | --- |
@@ -624,7 +624,6 @@ and replace the addresses of today's `view` and the argument `rt`, beside `view.
 | `view.subscribe(state, draw)` | asks for output and calls `draw` after each new output, change of `view.state` or `view.selected`, or change of size. It returns a *subscription*: `.output` holds the last output, and `.change(state)` asks for another output, unless the state is the same as before. |
 | `view.read(state)` | returns a promise of one output, such as all rows for an export |
 | `view.show(el, name)` | draws a value inside this view: the item with the id `name` in a `SmartView`, or the field `name` in a data view. The value gets its own data view. |
-| `view.runtime` | today's `rt`, for addresses of the workspace such as `tags` and `inbox` |
 
 A subscription has no output until the first reply. `draw` runs only once there is output, and at
 most once per frame, however many subscriptions share it. When a value has no data view with a

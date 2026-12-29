@@ -107,12 +107,8 @@ no Julia code: it gives the starting value of each state, and the workspace keep
 
 When a view was saved before its type got a new field, the workspace gives that field its default as it opens the view again.
 
-Some states change only how a client draws the output, such as the width of a column. The view type can name them, and a new width then
-reaches every window without a new output:
-
-```julia
-DataBrowserAPI.client_states(::MetadataTable) = (:widths, :order, :hidden)
-```
+Some states change only how a client draws the output, such as the width of a column. The workspace sees which states `output` reads, as `view.<state>`. When a state
+changes that it did not read, every window gets the new value, and `output` does not run again.
 
 A client finds the renderer of a view by its *kind*, a name such as `:metadata`. The kind is the name of the view type, unless the type has a method of `kind`, with which several types
 can share a renderer.
@@ -519,10 +515,10 @@ function DataBrowserAPI.receive(workspace, view::<type of the view>, window, mes
 end
 ```
 
-The renderer of the view opens its window with `rt.open`, and gets the messages of the host part there:
+The renderer of the view opens its window with `ws.open`, and gets the messages of the host part there:
 
 ```js
-const host = rt.open(view.id, ({ type, fields }) => {
+const host = ws.open(view.id, ({ type, fields }) => {
   if (type === 'Moved') text.textContent = `at ${fields.position} mm`
 })
 button.onclick = () => host.send('MoveTo', { position: 2.5 })
@@ -792,7 +788,7 @@ The addresses of a view and of the workspace:
 | `config` | the settings of the project | a client or a script changes one |
 | `modules` | which modules are on | a client or a script switches one |
 | `views/<view id>/input/items` | the items of the input, one row for each | the input has other items, or one of its items gets a new result, label, tags or metadata |
-| `views/<view id>/output` | what the view shows | an input of the view gets a new revision, its code changes, or one of its states is written, except its selection, its label and its `client_states`; for a view of the whole workspace, such as a tree, any item of the workspace changes |
+| `views/<view id>/output` | what the view shows | an input of the view gets a new revision, its code changes, or a state that its code read is written; for a view of the whole workspace, such as a tree, any item of the workspace changes |
 | `views/<view id>/run`, for a view that takes `Run`, `Start` and `Stop` | when the code runs, and whether the view is behind | a client or a script chooses when, a run starts or ends, or something changes after the last run |
 | `views/<view id>/state/selection` | what the user selected in the view | the user or a script selects something, in this view or in another view that shares the selection |
 | `views/<view id>/output/selection` | the items, or the parts of their data, that belong to it | the selection changes, or other items belong to it |
@@ -844,7 +840,7 @@ workspace["views/<view id>/state/size"] = [900, 600]                   # another
 ```
 
 If the output of your own view type has a size, such as an image that `output` draws, give the type a field `size::Vector{Int}`. The windows then share it in the same way
-(see [`client_states`](@ref DataBrowserAPI.client_states)).
+(see [`output`](@ref DataBrowserAPI.output)).
 
 ## Reading and writing from Julia
 

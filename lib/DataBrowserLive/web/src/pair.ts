@@ -10,7 +10,7 @@
 import { renderSVG } from 'uqr'
 import { commands } from './commands'
 import { element } from './data'
-import type { Runtime } from './runtime'
+import type { Workspace } from './runtime'
 import { whole } from './runtime'
 
 type Pairing = {
@@ -25,7 +25,7 @@ type Pairing = {
 const CHECK_EVERY = 2000
 
 /** Add the command of the button "Pair device", and show on the button whether the workspace is paired. */
-export function followPairing(rt: Runtime) {
+export function followPairing(ws: Workspace) {
   let pairing: Pairing = { step: 'checking' }
   let panel: HTMLElement | undefined
   let checking = 0
@@ -44,7 +44,7 @@ export function followPairing(rt: Runtime) {
   }
   const ask = async (name: string) => {
     busy = true
-    await rt.request('pairing', name).catch(error => (failure = error.message))
+    await ws.request('pairing', name).catch(error => (failure = error.message))
     busy = false
     draw()
   }
@@ -123,8 +123,8 @@ export function followPairing(rt: Runtime) {
   }
 
   commands.set('device.pair', { title: 'Pair device', run: open })
-  rt.subscribe('pairing', async () => {
-    pairing = JSON.parse(whole(await rt.read('pairing')))
+  ws.subscribe('pairing', async () => {
+    pairing = JSON.parse(whole(await ws.read('pairing')))
     draw()
   })
   return draw

@@ -17,7 +17,7 @@
 // TODO: agents that run the commands of this client.
 
 import { pick } from './picker'
-import { whole, type Runtime } from './runtime'
+import { whole, type Workspace } from './runtime'
 
 /** A command: `title` is the text shown in the command palette. */
 export type Command = { title: string; run: () => void }
@@ -139,16 +139,16 @@ let save: (changes: Record<string, string>) => Promise<string | undefined> = asy
  * view in the focused window, on which a command of the project runs, and `changed` is called when
  * the keys change.
  */
-export function followProject(rt: Runtime, focused: () => string | undefined, changed: () => void) {
-  ask = name => rt.request('commands', 'command.run', { name, view: focused() })
-  save = setting => rt.write(KEYS, setting)
-  rt.subscribe(KEYS, async () => {
-    const text = await rt.read(KEYS).then(whole)
+export function followProject(ws: Workspace, focused: () => string | undefined, changed: () => void) {
+  ask = name => ws.request('commands', 'command.run', { name, view: focused() })
+  save = setting => ws.write(KEYS, setting)
+  ws.subscribe(KEYS, async () => {
+    const text = await ws.read(KEYS).then(whole)
     bind(typeof text === 'string' ? JSON.parse(text) : {})
     changed()
   })
-  rt.subscribe('commands', async () => {
-    const reply = await rt.read('commands')
+  ws.subscribe('commands', async () => {
+    const reply = await ws.read('commands')
     hosted = reply.kind === 'table' ? reply.table.toArray().map(row => ({ name: String(row.name), title: String(row.title) })) : []
   })
 }

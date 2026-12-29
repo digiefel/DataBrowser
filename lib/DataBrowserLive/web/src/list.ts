@@ -3,7 +3,7 @@
 // arrow keys. The renderer gives only how to read and show its lines.
 
 import { around, type View } from './renderer'
-import { whole, type Runtime } from './runtime'
+import { whole, type Workspace } from './runtime'
 
 /** How a click or a key changes the selection: one line alone, one line added or removed, or every line from the anchor. */
 export type How = 'one' | 'toggle' | 'range'
@@ -20,7 +20,7 @@ export type ListOptions = {
   /** The element that scrolls, and the element inside it that has the height of every line. */
   scroller: HTMLElement
   spacer: HTMLElement
-  rt: Runtime
+  ws: Workspace
   view: View
   /** The height of a line in pixels. */
   height: number
@@ -63,7 +63,7 @@ export type List = {
  * which can also change in the host or in another view that shares it.
  */
 export function scrolledList(options: ListOptions): List {
-  const { el, scroller, spacer, rt, view, height, header = 0 } = options
+  const { el, scroller, spacer, ws, view, height, header = 0 } = options
   let top = 0 // the scroll position to draw
   let written = 0 // the first line on screen last written to the view's state, counted from 0
   let settling = 0 // the timer that writes the scroll position once the scroll stops
@@ -134,7 +134,7 @@ export function scrolledList(options: ListOptions): List {
     clearTimeout(settling)
     settling = window.setTimeout(() => {
       const line = Math.floor(top / height)
-      if (line !== written) rt.write(view.addresses.range, [(written = line), line + Math.ceil(scroller.clientHeight / height)])
+      if (line !== written) ws.write(view.addresses.range, [(written = line), line + Math.ceil(scroller.clientHeight / height)])
     }, 300)
     if (options.moved?.() || around(scroller, top, height, drawn, total) !== drawn) draw()
   })
@@ -156,12 +156,12 @@ export function scrolledList(options: ListOptions): List {
   view.follow(['selection'], draw)
   // TODO: two windows of one view should each keep their own scroll position.
   // The state holds the positions of the items on screen, counted from 1.
-  rt.read(view.addresses.range)
+  ws.read(view.addresses.range)
     .then(batch => (top = (written = Number((whole(batch) as ArrayLike<number> | null)?.[0] ?? 1) - 1) * height))
     .catch(() => {})
     .finally(() => {
       started = true
-      rt.subscribe(view.output, options.changed ?? draw)
+      ws.subscribe(view.output, options.changed ?? draw)
     })
 
   return {

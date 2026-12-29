@@ -158,3 +158,55 @@ end
         DBCore.close_workspace!(workspace)
     end
 end
+
+@testitem "a selection follows any other value" setup=[ViewPartsTests] begin
+    folder = mktempdir()
+    in_workspace(folder) do workspace
+        add_views!(workspace)
+        workspace["views/table/state/selection"] = ["a", "b", "c"]
+        ## The place of the selected bar is the width: the second bar, then the first one.
+        workspace["views/bars/state/selection"] = Address("views/bars/state/width")
+        @test becomes(() -> chosen(workspace, "bars"), ["c"])
+        workspace["views/bars/state/width"] = 1
+        @test becomes(() -> chosen(workspace, "bars"), ["a"])
+        ## A list of ids in any other state is a selection too.
+        workspace.views["other"] = DBCore.MetadataTable(; columns=["d"])
+        workspace.views["follower"] = DBCore.MetadataTable()
+        workspace["views/follower/state/selection"] = Address("views/other/state/columns")
+        @test becomes(() -> chosen(workspace, "follower"), ["d"])
+        @test_throws Exception workspace["views/follower/state/selection"] = Address("views/none/output")
+        @test chosen(workspace, "follower") == ["d"]
+        workspace.views["copy"] = workspace.views["follower"]
+        workspace["views/other/state/columns"] = ["e"]
+        @test becomes(() -> chosen(workspace, "follower"), ["e"]) && becomes(() -> chosen(workspace, "copy"), ["e"])
+    end
+    in_workspace(folder) do workspace
+        @test becomes(() -> chosen(workspace, "follower"), ["e"])
+        workspace["views/other/state/columns"] = ["b"]
+        @test becomes(() -> chosen(workspace, "follower"), ["b"])
+    end
+end
+
+@testitem "only a change of a state that `output` reads computes the output again" setup=[ViewPartsTests] begin
+    Base.@kwdef struct Titled <: API.AbstractView
+        title::String = ""
+        shows_title::Bool = false
+        color::String = "red"
+    end
+    runs = Ref(0)
+    API.output(items, view::Titled) = (runs[] += 1; view.shows_title ? view.title : "no title")
+    in_workspace() do workspace
+        workspace.views["titled"] = Titled()
+        shown() = workspace["views/titled/output"]
+        @test shown() == "no title" && runs[] == 1
+        workspace["views/titled/state/color"] = "blue"
+        workspace["views/titled/state/title"] = "Numbers"
+        @test workspace["views/titled/state/color"] == "blue"
+        @test shown() == "no title" && runs[] == 1
+        ## Now the code reads the title too, with the value that it got before.
+        workspace["views/titled/state/shows_title"] = true
+        @test shown() == "Numbers"
+        workspace["views/titled/state/title"] = "Digits"
+        @test shown() == "Digits"
+    end
+end

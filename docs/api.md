@@ -143,7 +143,6 @@ DataBrowserAPI.kind
 DataBrowserAPI.output
 DataBrowserAPI.selected
 DataBrowserAPI.Address
-DataBrowserAPI.client_states
 DataBrowserAPI.code
 DataBrowserAPI.ViewInput
 DataBrowserAPI.cast

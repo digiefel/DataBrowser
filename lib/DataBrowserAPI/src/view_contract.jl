@@ -65,9 +65,29 @@ DataBrowserAPI.output(view::<view type>) = <what the client draws>              
 An input that follows items, such as the selection of another view, gives the method a vector of these items, with their data. An input that follows another value,
 such as the output of another view, gives that value. If the type of an argument is `Workspace`, the method gets the whole workspace, as for a tree of all items.
 
-The fields of `view` hold the present state. The names `selection` and `label` belong to the workspace, so no field has them. The workspace keeps the result, and computes it again when the input or the state changes, except for the
-[`client_states`](@ref) of the view. The output has the address `views/<view id>/output`, and a piece of it the address that continues into it, such as
+The fields of `view` hold the present state. The names `selection` and `label` belong to the workspace, so no field has them. The workspace keeps the result, and computes it again when the input changes, or a state that the method read, as `view.<state>`. A
+state that it did not read, such as the width of a column, only goes to the windows:
+
+```text
+    the user widens a column ──▶ views/<view id>/state/widths ──▶ each window draws the column wider
+
+    the user sorts the table ──▶ views/<view id>/state/sort ────▶ each window marks the sorted column
+                             └─▶ views/<view id>/output ────────▶ each window reads the rows again
+```
+
+The output has the address `views/<view id>/output`, and a piece of it the address that continues into it, such as
 `views/<view id>/output/counts` for the field `counts` of a named tuple.
+
+## The size of a view
+
+The browser lays out most views, such as a table, for the size of each window. A view whose output has a size of its own, such as a
+figure or an image, needs a state `size`, a `Vector{Int}` with the width and the height in logical pixels. The view has this one size, whatever the
+number of its windows, and the window that the user works in writes it. A window of another size shows the output scaled to fit:
+
+```text
+    window on a computer, in use:   900 × 600 ──▶ views/<view id>/state/size = [900, 600] ──▶ the output is 900 × 600
+    window on a phone:              380 × 600 ◀── shows it as 380 × 253, with empty space above and below
+```
 """
 function output end
 
@@ -123,46 +143,20 @@ function viewed_type(m::Method)::Type
     return at === nothing ? Union{} : types[at]
 end
 
-"""
-    client_states(view::AbstractView) -> Tuple
-
-The names of the states of `view` that only its clients use, and `output` does not. For example, a
-table of metadata has the same output whatever the width of its columns, and the client draws them wider:
-
-```julia
-DataBrowserAPI.client_states(::MetadataTable) = (:widths, :order, :hidden)
-```
-
-When such a state changes, every window that follows the state gets its new value, and the output of the view
-keeps its revision, so the windows need no new one. A change of any other state gives the output a new revision:
-
-```text
-    the user widens a column ──▶ views/<view id>/state/widths ──▶ each window draws the column wider
-
-    the user sorts the table ──▶ views/<view id>/state/sort ────▶ each window marks the sorted column
-                             └─▶ views/<view id>/output ────────▶ each window reads the rows again
-```
-
-The default is `()`: `output` may use every state. A state that is missing here only costs reads
-that bring nothing new. A state that is here although `output` uses it leaves the windows with an old
-output. To make this mistake show at once, `output` gets the value that the view was declared with for each of these
-states, unless a read gives another one. A plot is the exception: its windows change the zoom and the size of the open figure
-themselves, and a script that calls `output` gets a figure with both.
-
-## The size of a view
-
-The browser lays out most views, such as a table, for the size of each window. A view whose output has a size of its own, such as a
-figure or an image, needs a state `size`, a `Vector{Int}` with the width and the height in logical pixels. The view has this one size, whatever the
-number of its windows, and the window that the user works in writes it. A window of another size shows the output scaled to fit:
-
-```text
-    window on a computer, in use:   900 × 600 ──▶ views/<view id>/state/size = [900, 600] ──▶ the output is 900 × 600
-    window on a phone:              380 × 600 ◀── shows it as 380 × 253, with empty space above and below
-```
-
-If `size` is no client state, each new size gives the output a new revision, and `output` finds the size in `view.size`.
-"""
-client_states(::AbstractView)::Tuple = ()
+# While a workspace runs `output`, `STATES_READ` holds the view and a flag for each of its fields, which `view.<field>` sets. So the workspace knows which
+# states the output comes from. Tasks that `output` starts set the flags too.
+struct StatesRead
+    view::AbstractView
+    fields::Vector{Bool}
+end
+StatesRead(view::AbstractView) = StatesRead(view, fill(false, fieldcount(typeof(view))))
+const STATES_READ = ScopedValue{Union{Nothing,StatesRead}}(nothing)
+function Base.getproperty(view::AbstractView, name::Symbol)
+    read = STATES_READ[]
+    ## A copy of the view, such as one with another value, counts too.
+    read !== nothing && typeof(getfield(read, :view)) === typeof(view) && hasfield(typeof(view), name) && (getfield(read, :fields)[Base.fieldindex(typeof(view), name)] = true)
+    return getfield(view, name)
+end
 
 """
     receive(workspace, view, window, message)
@@ -257,7 +251,7 @@ workspace["views/<view id>/input/items"] = "views/<id of another view>/output/se
 ```
 
 A state can be a text itself, such as a sort, so only `Address(…)` is an address there. If the value there is a state too, both views share it: a change in either one
-changes both. A new value for a state that follows something else, such as an output, replaces the address. `nothing` ends the following, and the state keeps the value that it has.
+changes both. A new value for a state that follows something else, such as an output, replaces the address. Its own address also ends the following, and the state then keeps the value that it has.
 """
 struct Address
     text::String

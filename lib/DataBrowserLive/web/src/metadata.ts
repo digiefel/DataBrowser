@@ -29,7 +29,7 @@ commands.set('metadata.columns', {
   run: () => pickers.get(document.querySelector('db-window.focused .table') as Element)?.(),
 })
 
-export default renderer('metadata', (el, view, rt) => {
+export default renderer('metadata', (el, view, ws) => {
   // The header stays on top; the spacer has the height of the whole table, and holds only the visible rows.
   // TODO: a table of several million rows is taller than a browser allows an element to be.
   const header = document.createElement('div')
@@ -94,7 +94,7 @@ export default renderer('metadata', (el, view, rt) => {
     // short scroll shows. Every row also carries its id, and its readiness when the input has one.
     const all = columns()
     const placed = all.filter((column, i) => (phone && i === 0) || column.left + column.width > el.scrollLeft - WIDTH && column.left < el.scrollLeft + el.clientWidth + WIDTH)
-    const found = await output(rt, view.output, {
+    const found = await output(ws, view.output, {
       range: asked,
       columns: [...new Set(['id', ...names.filter(name => name === 'readiness'), ...placed.map(column => column.name)])],
     })
@@ -142,20 +142,20 @@ export default renderer('metadata', (el, view, rt) => {
     el,
     scroller: el,
     spacer,
-    rt,
+    ws,
     view,
     height: ROW_HEIGHT,
     header: 1,
     show,
     ids: async lines => {
-      const range = await output(rt, view.output, { range: lines, columns: ['id'] })
+      const range = await output(ws, view.output, { range: lines, columns: ['id'] })
       return range ? range.cells.toArray().map((values: any) => String(values.id)) : []
     },
     ready: () => ready && names.length > 0,
     moved: () => el.scrollLeft !== left,
     // A read of no items gives the names of the columns, which can change with each revision.
     changed: async () => {
-      names = (await output(rt, view.output, { range: [0, 0] }))?.names ?? []
+      names = (await output(ws, view.output, { range: [0, 0] }))?.names ?? []
       await draw()
     },
   })
@@ -205,7 +205,7 @@ export default renderer('metadata', (el, view, rt) => {
     if (grip && phone) {
       chosenWidths = { ...chosenWidths, [view.id]: { ...chosenWidths[view.id], ...resized } }
       resized = {}
-      return rt.write(PHONE_WIDTHS, chosenWidths)
+      return ws.write(PHONE_WIDTHS, chosenWidths)
     }
     if (grip) {
       const widths = { ...state.widths, ...resized }
@@ -229,8 +229,8 @@ export default renderer('metadata', (el, view, rt) => {
     }),
   )
 
-  if (phone) rt.subscribe(PHONE_WIDTHS, async () => {
-    chosenWidths = JSON.parse(whole(await rt.read(PHONE_WIDTHS)) ?? '{}')
+  if (phone) ws.subscribe(PHONE_WIDTHS, async () => {
+    chosenWidths = JSON.parse(whole(await ws.read(PHONE_WIDTHS)) ?? '{}')
     draw()
   })
   view.follow(['widths', 'order', 'hidden', 'sort'], () => {

@@ -3,7 +3,7 @@
 // addresses `status`, `config`, `types`, `timeline` and `errors` while it is open. Every read takes the time of the number of types, of the
 // seconds shown and of the errors on screen.
 
-import { whole, type Runtime } from './runtime'
+import { whole, type Workspace } from './runtime'
 import { around } from './renderer'
 import { fuzzy } from './picker'
 import { LINE_HEIGHT } from './phone'
@@ -26,7 +26,7 @@ const duration = (s: number) => (s >= 1 ? `${s.toFixed(1)} s` : s >= 1e-3 ? `${(
  * Show the status window, or move to its errors when `errors` is true. A second call closes it.
  * `selectItem` selects the item of an error.
  */
-export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, errors = false) {
+export function toggleStatus(ws: Workspace, selectItem: (id: string) => void, errors = false) {
   const open = document.querySelector<HTMLElement>('db-status')
   if (open && !errors) return open.dispatchEvent(new Event('close'))
   if (open) return open.querySelector('.status-errors')!.scrollIntoView({ block: 'nearest' })
@@ -71,7 +71,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
 
   let status: any = {}
   const drawStatus = async () => {
-    const text = await rt.read('status').then(whole, () => null)
+    const text = await ws.read('status').then(whole, () => null)
     if (typeof text !== 'string') return
     status = JSON.parse(text)
     const now = performance.now()
@@ -95,7 +95,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
   const limit = $<HTMLInputElement>('.cache-limit')
   let saved = ''
   const drawLimit = async () => {
-    const config = await rt.read('config').then(whole, () => null)
+    const config = await ws.read('config').then(whole, () => null)
     if (typeof config !== 'string') return
     saved = JSON.parse(config).cache_memory_limit
     if (document.activeElement !== limit) limit.value = saved
@@ -105,7 +105,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     limit.title = message ?? 'cache_memory_limit'
   }
   limit.oninput = () => refused(undefined)
-  limit.onchange = async () => refused(await rt.write('config/cache_memory_limit', limit.value.trim()))
+  limit.onchange = async () => refused(await ws.write('config/cache_memory_limit', limit.value.trim()))
   limit.onkeydown = event => {
     event.stopPropagation()
     if (event.key === 'Escape') {
@@ -116,7 +116,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
   }
 
   const drawTypes = async () => {
-    const reply = await rt.read('types').catch(() => null)
+    const reply = await ws.read('types').catch(() => null)
     if (reply?.kind !== 'table') return
     $('.status-types tbody').innerHTML = reply.table.toArray().map(row => {
       const fraction = (done: number, all: number) => (all ? `${count(done)} / ${count(all)}` : '')
@@ -131,7 +131,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
   // remained and the items were not published for half a second.
   const drawTimeline = async () => {
     const columns = ['reads', 'processes', 'workers', 'bookkeeper', 'gc', 'queued', 'gap', 'given']
-    const reply = await rt.read('timeline', { columns }).catch(() => null)
+    const reply = await ws.read('timeline', { columns }).catch(() => null)
     if (reply?.kind !== 'table') return
     const column = (name: string) => Array.from(reply.table.getChild(name)?.toArray() ?? [], Number).slice(-TIMELINE_SECONDS)
     const gap = column('gap'), given = column('given'), queued = column('queued')
@@ -171,7 +171,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     let rows: Failure[]
     if (matches) rows = matches.slice(from, to)
     else {
-      const reply = await rt.read('errors', { range: [from, to], columns: ['id', 'call', 'summary'] }).catch(() => null)
+      const reply = await ws.read('errors', { range: [from, to], columns: ['id', 'call', 'summary'] }).catch(() => null)
       if (reply?.kind !== 'table') return
       total = reply.total
       rows = reply.table.toArray().map((row, i) => ({ index: from + i, id: String(row.id), call: String(row.call), summary: String(row.summary) }))
@@ -192,7 +192,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     if (!input.value) matches = undefined
     else {
       if (!everything) {
-        const reply = await rt.read('errors', { columns: ['id', 'call', 'summary'] }).catch(() => null)
+        const reply = await ws.read('errors', { columns: ['id', 'call', 'summary'] }).catch(() => null)
         if (reply?.kind !== 'table') return
         everything = reply.table.toArray().map((row, index) => ({ index, id: String(row.id), call: String(row.call), summary: String(row.summary) }))
       }
@@ -216,7 +216,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     if (row && expand !== undefined) {
       expanded = expand ? row.index : -1
       message.hidden = !expand
-      if (expand) rt.read('errors', { range: [row.index, row.index + 1], columns: ['message'] })
+      if (expand) ws.read('errors', { range: [row.index, row.index + 1], columns: ['message'] })
         .then(reply => (message.textContent = reply.kind === 'table' ? String(reply.table.get(0)?.message ?? '') : ''))
     }
     if (row) selectItem(row.id)
@@ -246,11 +246,11 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
 
   // Follow the five addresses while the window is open; a timer keeps the rates current.
   const stops = [
-    rt.subscribe('status', drawStatus),
-    rt.subscribe('config', drawLimit),
-    rt.subscribe('types', drawTypes),
-    rt.subscribe('timeline', drawTimeline),
-    rt.subscribe('errors', () => {
+    ws.subscribe('status', drawStatus),
+    ws.subscribe('config', drawLimit),
+    ws.subscribe('types', drawTypes),
+    ws.subscribe('timeline', drawTimeline),
+    ws.subscribe('errors', () => {
       everything = undefined
       return input.value ? filter() : drawErrors()
     }),
