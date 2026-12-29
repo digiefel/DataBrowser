@@ -2304,8 +2304,15 @@ visualize!(workspace, <view type>(; selection=selection(view)); id="<id of anoth
 It throws when nothing can be selected in the view, as in a plot.
 """
 function selection(view::ViewHandle)::Selection
-    x = selection_of(view).id
-    return Selection{selection_of(view).type}(x, copy(selected(view.workspace, x)))
+    selection_of(view)    # throws when the view has none
+    return view_selection(view.workspace, string(ViewAddress(view.id, :output, :selection)))
+end
+
+# What is selected in the view whose selection is at `address`, or `nothing` for another address. The id is that
+# of the selection that the view shares, if it shares one.
+function view_selection(workspace::Workspace, address::AbstractString)::Union{Nothing,Selection}
+    found = @lock workspace.views.lock selection_at(workspace.views, address)
+    return found === nothing ? nothing : Selection{found.type}(found.id, copy(selected(workspace, found.id)))
 end
 
 """

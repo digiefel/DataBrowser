@@ -842,6 +842,31 @@ end
     end
 end
 
+@testitem "views: the workspace gives the selection of a view at its address, also before the first selection" setup=[ViewTests] begin
+    using DataBrowserAPI: Selection, SubItem, id, members
+    workspace = DBCore.open_workspace(WafersProject())
+    try
+        DBCore.wait_workspace_idle!(workspace; timeout=20)
+        table = DBCore.visualize!(workspace, DBCore.MetadataTable(); id="whole")
+        parts = DBCore.visualize!(workspace, DBCore.SmartView(); id="parts")
+        other = DBCore.visualize!(workspace, DBCore.MetadataTable(; selection=DBCore.selection(table)); id="other")
+        at(view) = workspace["view/$view/output/selection"]
+        @test isempty(members(at("whole"))) && isempty(members(at("parts")))
+        @test at("parts") isa Selection{SubItem}
+        @test haskey(workspace, "view/whole/output/selection") && !haskey(workspace, "view/none/output/selection")
+        DBCore.select!(table, ["w1"])
+        @test members(at("whole")) == members(at("other")) == ["w1"]
+        both = workspace[["w1", "view/whole/output/selection"]]
+        @test id.(both) == ["w1", "view/whole/output/selection"]
+        DBCore.select!(parts, [view(workspace["w1"], 1:1)])
+        @test at("parts") isa Selection{SubItem}
+        @test parent(only(workspace[members(at("parts"))])) == "w1"
+    finally
+        DBCore.close_workspace!(workspace)
+        rm(joinpath(FOLDER, "databrowser.toml"); force=true)
+    end
+end
+
 @testitem "views: the selection has the name `selection`, which no other part of the output takes" setup=[ViewTests] begin
     using DataBrowserAPI: AbstractDataItem, AbstractView, Selection
     struct Renamed <: AbstractView
