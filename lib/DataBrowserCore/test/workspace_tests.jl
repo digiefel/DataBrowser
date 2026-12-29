@@ -126,13 +126,13 @@ function DataBrowserAPI.read(p::GatedProject, ::GatedSource, s::GatedSourceItem)
 end
 
 # The ids of the items of `ws`, besides the group of its whole source.
-items_of(ws) = setdiff(sort!(DBCore.items(ws)), [id(opened.source) for opened in ws.sources])
+items_of(ws) = setdiff(sort!(keys(ws.items)), [id(opened.source) for opened in ws.sources])
 # The ids of the items whose metadata satisfies the SQL condition `condition`.
 found(ws, condition) = DBCore.query(ws, "SELECT id FROM items WHERE $condition").id
 
 function settled(ws)
     DBCore.wait_workspace_idle!(ws; timeout=20)
-    @test !DBCore.workspace_status(ws).busy
+    @test !ws.status.busy
 end
 
 # After a test defines or deletes a method: check the code at once, as the task that watches the
@@ -408,7 +408,7 @@ function session(sources...)
     ws = DBCore.open_workspace(ChosenSourcesProject(collect(sources)))
     try
         settled(ws)
-        ids = sort(DBCore.items(ws))
+        ids = sort(keys(ws.items))
         read_items = filter(endswith("/read"), ids)
         return ids, [data(x).source for x in DBCore.materialize_items(ws, read_items)]
     finally
@@ -450,14 +450,14 @@ DataBrowserAPI.config(::Union{
     ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 DataBrowserAPI.config(project::EngineProject) = ProjectConfig(save=project.save && Base.active_project() != ENVIRONMENT)
 
-export ENVIRONMENT, PlainSettings, calls_table, calls_table_twice, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LongCallsProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, DescribedStreamProject, ObservedProject, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, DBCore, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled, check_code, session, FixedSource, watched_pair, watched_stream
+export ENVIRONMENT, PlainSettings, calls_table, calls_table_twice, VOLT_SESSION, CLOSED_READS, ClosedProject, DataBrowserAPI, DataOnlyItem, DataOnlyProject, EngineItem, EngineProject, EngineSource, FallbackProject, GatedProject, GatedSource, HELPER_CALLS, HeldRowsProject, HelperProject, LabeledProject, LateProject, LongCallsProject, LostProject, ManyGatedSource, ManyProject, NamedStream, NamedStreamItem, NamedStreamProject, DescribedStreamProject, ObservedProject, PAIR_REPORT, PairProject, RetypedProject, STREAM_REPORT, STREAM_REPORTS, SharedNameProject, StreamProject, TagProject, TypedProject, DBCore, closed_count, closed_scale, compiled_helper, data, found, helper_scale, id, items_of, keyword_caller, keyword_helper, label, lost_count, metadata, process, reads_cache, settled, check_code, session, FixedSource, watched_pair, watched_stream
 
 end
 
 @testitem "the workspace is busy while it processes on demand" setup=[WorkspaceTests] begin
     busy = Ref(false)
     # `process` runs only after `ws` below is assigned.
-    project = ObservedProject(() -> (busy[] = DBCore.workspace_status(ws).busy), false)
+    project = ObservedProject(() -> (busy[] = ws.status.busy), false)
     ws = DBCore.open_workspace(project)
     try
         settled(ws)
@@ -481,11 +481,11 @@ end
         wait(held)
         # A change since the last status makes the next call compute the status again.
         Threads.atomic_add!(ws.generation, 1)
-        reader = Threads.@spawn (DBCore.workspace_status(ws), DBCore.work_counts(ws))
+        reader = Threads.@spawn (ws.status, DBCore.work_counts(ws))
         @test timedwait(() -> istaskdone(reader), 1.0) === :ok
         writer = Threads.@spawn begin
-            tag!(ws, Tag("held"))
-            tag!(ws, "1", "held")
+            ws.tags["held"] = Tag("held")
+            ws["tags/held/items"] = ["1"]
             # A script reads its own writes at once.
             DBCore.query(ws, "SELECT id FROM tags WHERE tag = 'held'").id
         end
@@ -509,7 +509,7 @@ end
             ws = DBCore.open_workspace(project)
             try
                 settled(ws)
-                errors = last.(DBCore.workspace_status(ws).errors)
+                errors = last.(ws.errors)
                 @test length(errors) == 2
             finally
                 DBCore.close_workspace!(ws)
@@ -532,8 +532,8 @@ end
             try
                 # No wait: a script that starts right after `open_workspace` finds every item.
                 @test repr(ws) == "Workspace(open at once, 5 items)"
-                @test sort(DBCore.items(ws)) == ["1", "2", "3", "engine", "source"]
-                @test DBCore.label(ws, "2") == "2" && DBCore.metadata(ws, "2")[:total] == 6
+                @test sort(keys(ws.items)) == ["1", "2", "3", "engine", "source"]
+                @test ws["items/2/label"] == "2" && ws["items/2/metadata"][:total] == 6
                 @test length(found(ws, "total = 6")) == 3
                 settled(ws)
                 @test project.reads == 1
@@ -559,7 +559,7 @@ end
             ws = DBCore.open_workspace(project)
             try
                 settled(ws)
-                @test DBCore.label(ws, "2") == "2" && DBCore.metadata(ws, "2")[:total] == 4
+                @test ws["items/2/label"] == "2" && ws["items/2/metadata"][:total] == 4
                 @test sort(found(ws, "total = 4")) == ["1", "2"]
                 @test project.reads == 1
             finally
@@ -585,7 +585,7 @@ end
             try
                 settled(ws)
                 @test items_of(ws) == ["1", "2", "source"]
-                @test DBCore.metadata(ws, "2")[:n] == 2
+                @test ws["items/2/metadata"][:n] == 2
             finally
                 DBCore.close_workspace!(ws)
             end
@@ -609,7 +609,7 @@ end
                 ## runs on the interactive thread, as the background calls may hold every other.
                 written, done = Set{Int}(), Threads.Atomic{Bool}(false)
                 watcher = Threads.@spawn :interactive while !done[]
-                    push!(written, @atomic ws.items.saved)
+                    push!(written, @atomic ws.item_table.saved)
                     sleep(0.001)
                 end
                 settled(ws)
@@ -617,7 +617,7 @@ end
                 wait(watcher)
                 ## Without the limit, the writer writes once, after the workspace has opened.
                 @test length(written) > 1
-                @test DBCore.metadata(ws, "300")[:n] == 300 && length(DBCore.query(ws, "SELECT id FROM items WHERE n > 0").id) == 300
+                @test ws["items/300/metadata"][:n] == 300 && length(DBCore.query(ws, "SELECT id FROM items WHERE n > 0").id) == 300
             finally
                 DBCore.close_workspace!(ws)
             end
@@ -634,14 +634,14 @@ end
         @eval DataBrowserAPI.process(::FallbackProject, i::EngineItem{:read}) =
             EngineItem{:processed}(i.key, i.data, merge(i.meta, Dict(:total => 7)))
         check_code(ws)
-        @test DBCore.label(ws, "only") == "only · total 7"
-        @test DBCore.metadata(ws, "only")[:total] == 7
+        @test ws["items/only/label"] == "only · total 7"
+        @test ws["items/only/metadata"][:total] == 7
         ## `items` has a column for `total` once a query has seen the item with it.
         @test found(ws, "total = 7") == ["only"]
         Base.delete_method(which(DataBrowserAPI.process, Tuple{FallbackProject,EngineItem{:read}}))
         check_code(ws)
-        @test DBCore.label(ws, "only") == "only · total ?"
-        @test DBCore.metadata(ws, "only") == Dict(:input => 1)
+        @test ws["items/only/label"] == "only · total ?"
+        @test ws["items/only/metadata"] == Dict(:input => 1)
         @test isempty(found(ws, "total = 7"))
     finally
         DBCore.close_workspace!(ws)
@@ -674,10 +674,10 @@ end
     ws = DBCore.open_workspace(EndlessProject())
     try
         settled(ws)
-        @test first(only(DBCore.workspace_status(ws).errors)) == "only"
+        @test first(only(ws.errors)) == "only"
         @eval DataBrowserAPI.process(::EndlessProject, i::EngineItem) = EngineItem(id(i), (x=min.(i.data.x .+ 1, 5),), metadata(i))
         check_code(ws)
-        @test isempty(DBCore.workspace_status(ws).errors)
+        @test isempty(ws.errors)
         @test data(only(DBCore.materialize_items(ws, ["only"]))).x == [5]
     finally
         DBCore.close_workspace!(ws)
@@ -693,7 +693,7 @@ end
         # Changed code gives a result with the same data and other metadata.
         @eval DataBrowserAPI.process(::DataOnlyProject, i::EngineItem{:read}) = DataOnlyItem("only", i.data, Dict(:phase => 2))
         check_code(ws)
-        @test DBCore.metadata(ws, "only")[:phase] == 2
+        @test ws["items/only/metadata"][:phase] == 2
         @test metadata(only(DBCore.materialize_items(ws, ["only"])))[:phase] == 2
     finally
         DBCore.close_workspace!(ws)
@@ -928,7 +928,7 @@ end
                 ws = DBCore.open_workspace(TypedProject(3))
                 try
                     settled(ws)
-                    @test DBCore.label(ws, "only") == "only · total 3"
+                    @test ws["items/only/label"] == "only · total 3"
                 finally
                     DBCore.close_workspace!(ws)
                 end
@@ -947,7 +947,7 @@ end
             settled(ws)
             @eval DataBrowserAPI.label(::LabeledProject, ::EngineItem) = $("label $stored")
             check_code(ws)
-            @test DBCore.label(ws, "source") == "label $stored"
+            @test ws["items/source/label"] == "label $stored"
             @test project.reads == (stored ? 1 : 2)
         finally
             DBCore.close_workspace!(ws)
@@ -965,7 +965,7 @@ end
                 ws = DBCore.open_workspace(project)
                 try
                     settled(ws)
-                    @test !isempty(DBCore.workspace_status(ws).errors)
+                    @test !isempty(ws.errors)
                 finally
                     DBCore.close_workspace!(ws)
                 end
@@ -1054,11 +1054,11 @@ end
                     DBCore.modify_workspace!(ws)
                     settled(ws)
                     @test isempty(items_of(ws))
-                    @test isempty(DBCore.workspace_status(ws).errors)
+                    @test isempty(ws.errors)
                     DBCore.rebuild_cache!(ws)
                     settled(ws)
                     @test isempty(items_of(ws))
-                    @test DBCore.workspace_status(ws).level === :fresh
+                    @test ws.status.level === :fresh
                 finally
                     DBCore.close_workspace!(ws)
                 end
@@ -1080,8 +1080,8 @@ end
                     ws = DBCore.open_workspace(project)
                     try
                         settled(ws)
-                        @test !isempty(DBCore.workspace_status(ws).errors)
-                        message = last(only(DBCore.workspace_status(ws).errors))
+                        @test !isempty(ws.errors)
+                        message = last(only(ws.errors))
                         @test occursin("Failed to read source", message)
                         @test occursin("workspace_tests.jl", message)
                     finally
@@ -1092,10 +1092,10 @@ end
                 ws = DBCore.open_workspace(project)
                 try
                     settled(ws)
-                    @test !isempty(DBCore.workspace_status(ws).errors)
+                    @test !isempty(ws.errors)
                     DBCore.rebuild_cache!(ws)
                     settled(ws)
-                    @test !isempty(DBCore.workspace_status(ws).errors)
+                    @test !isempty(ws.errors)
                 finally
                     DBCore.close_workspace!(ws)
                 end
@@ -1103,7 +1103,7 @@ end
                 ws = DBCore.open_workspace(project)
                 try
                     settled(ws)
-                    @test isempty(DBCore.workspace_status(ws).errors)
+                    @test isempty(ws.errors)
                     @test data(only(DBCore.materialize_items(ws, ["1"]))).x == [2]
                 finally
                     DBCore.close_workspace!(ws)
@@ -1137,7 +1137,7 @@ end
         @test_throws ErrorException DBCore.wait_workspace_idle!(ws; timeout=0.1)
         notify(project.gate)
         @test DBCore.wait_workspace_idle!(ws) === ws
-        @test !DBCore.workspace_status(ws).busy
+        @test !ws.status.busy
     finally
         notify(project.gate)
         DBCore.close_workspace!(ws)
@@ -1161,7 +1161,7 @@ end
             try
                 settled(ws)
                 @test sort(items_of(ws)) == sort(string.("item", 1:40, "/1"))
-                @test isempty(DBCore.workspace_status(ws).errors)
+                @test isempty(ws.errors)
             finally
                 DBCore.close_workspace!(ws)
             end
@@ -1344,25 +1344,24 @@ end
 end
 
 @testitem "tags apply to items and are kept in tags.txt" setup=[WorkspaceTests] begin
-    names(found) = [tag.name for tag in found]
     project = TagProject()
     ws = DBCore.open_workspace(project)
     try
         settled(ws)
-        a, b = "a", "b"
         # A name that is not defined is refused.
-        @test_throws ErrorException tag!(ws, a, "leaky")
-        tag!(ws, Tag("leaky"))
-        tag!(ws, Tag("bad"; priority=5))
-        tag!(ws, a, "leaky")
-        tag!(ws, [a, b], Tag("bad"))
-        @test names(tags(ws, a)) == ["bad", "leaky"]
-        @test names(tags(ws, b)) == ["bad"]
-        @test items(ws, Tag("leaky")) == [a]
-        @test id.(ws[items(ws, Tag("leaky"))]) == ["a"]
-        @test sort(setdiff(items(ws, !Tag("leaky")), ["engine"])) == [b, "source"]
-        untag!(ws, [a, b], "leaky")
-        @test names(tags(ws, a)) == ["bad"]
+        @test_throws ErrorException ws["tags/leaky/items"] = ["a"]
+        @test_throws ErrorException ws["items/a/tags"] = ["leaky"]
+        ws.tags["leaky"] = Tag("leaky")
+        ws.tags["bad"] = Tag("bad"; priority=5)
+        ws["tags/leaky/items"] = ["a"]
+        ws["tags/bad/items"] = ["a", "b"]
+        @test ws["items/a/tags"] == ["bad", "leaky"]
+        @test ws["items/b/tags"] == ["bad"]
+        @test ws["tags/leaky/items"] == ["a"]
+        @test id.(ws.items[ws["tags/leaky/items"]]) == ["a"]
+        @test sort(setdiff(keys(ws.items), ws["tags/leaky/items"], ["engine"])) == ["b", "source"]
+        ws["tags/leaky/items"] = setdiff(ws["tags/leaky/items"], ["a", "b"])
+        @test ws["items/a/tags"] == ["bad"]
     finally
         DBCore.close_workspace!(ws)
     end
@@ -1370,11 +1369,11 @@ end
     ws = DBCore.open_workspace(project)
     try
         settled(ws)
-        @test names(tags(ws)) == ["leaky", "bad"]
-        @test names(tags(ws, "b")) == ["bad"]
-        untag!(ws, "bad")
-        @test names(tags(ws)) == ["leaky"]
-        @test isempty(tags(ws, "b"))
+        @test keys(ws.tags) == ["leaky", "bad"]
+        @test ws["items/b/tags"] == ["bad"]
+        delete!(ws.tags, "bad")
+        @test keys(ws.tags) == ["leaky"]
+        @test isempty(ws["items/b/tags"])
     finally
         DBCore.close_workspace!(ws)
     end
@@ -1384,7 +1383,7 @@ end
     ws = DBCore.open_workspace(ManyProject())
     try
         settled(ws)
-        @test issubset(["item-1", "item-5000"], DBCore.items(ws))
+        @test issubset(["item-1", "item-5000"], keys(ws.items))
     finally
         DBCore.close_workspace!(ws)
     end
@@ -1447,7 +1446,7 @@ end
         Base.set_active_project(joinpath(depot, "Project.toml"))
         try
             report(items...) = STREAM_REPORT[](DataBrowserAPI.SourceChanges(NamedStreamItem[items...]))
-            failing(ws) = @lock ws.items.lock ws.items.written == typemax(Int)
+            failing(ws) = @lock ws.item_table.lock ws.item_table.written == typemax(Int)
             STREAM_REPORT[] = nothing
             ws = DBCore.open_workspace(DescribedStreamProject(false))
             try
@@ -1476,7 +1475,7 @@ end
             ws = DBCore.open_workspace(DescribedStreamProject(false))
             try
                 settled(ws)
-                @test [DBCore.metadata(ws, x)[:name] for x in ("a", "b")] == ["a", "b"]
+                @test [ws["items/$x/metadata"][:name] for x in ("a", "b")] == ["a", "b"]
             finally
                 DBCore.close_workspace!(ws)
             end
@@ -1511,7 +1510,7 @@ end
                 end
                 @test reads[] < 20_000
                 # A script still gets the item that it asks for.
-                @test ws["item 20000"].data.x == [1]
+                @test ws.items["item 20000"].data.x == [1]
 
                 DBCore.query(ws, "ALTER TABLE hidden RENAME TO recent")
                 settled(ws)
@@ -1563,7 +1562,7 @@ end
                     end
                     report(NamedStreamItem("a"))
                     settled(ws)
-                    @test DBCore.metadata(ws, "a")[:name] == "a"
+                    @test ws["items/a/metadata"][:name] == "a"
                 end
             finally
                 Base.set_active_project(ENVIRONMENT)

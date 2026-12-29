@@ -6,7 +6,7 @@ import DataBrowserAPI
 include("scanned_folder.jl")
 
 # The ids of the items of `ws`, besides the group of its whole source.
-items_of(ws) = setdiff(sort!(DataBrowserCore.items(ws)), [API.id(opened.source) for opened in ws.sources])
+items_of(ws) = setdiff(sort!(keys(ws.items)), [API.id(opened.source) for opened in ws.sources])
 
 struct FileProject <: API.AbstractProject
     source::ScannedFolder
@@ -39,7 +39,7 @@ API.process(::FileProject, item::FileReading{:read}) = FileReading{:processed}(A
 
 function reading_is(ws, name, value)
     try
-        return API.data(ws[name]).value == [value]
+        return API.data(ws.items[name]).value == [value]
     catch
         return false
     end
@@ -108,15 +108,16 @@ end
         changed() = (scan!(project.source); wait_workspace_idle!(ws; timeout=20))
         try
             wait_workspace_idle!(ws; timeout=20)
-            @test [API.data(item).value for item in ws[["a", "b"]]] == [[2.0], [3.0]]
-            tree = visualize!(ws, TreeView(; selection=API.Selection(["a", "b"])); id="tree")
+            @test [API.data(item).value for item in ws.items[["a", "b"]]] == [[2.0], [3.0]]
+            ws.views["tree"] = TreeView(; selection=API.Selection(["a", "b"]))
+            tree = ws.views["tree"]
             ## The selection is an item too, which no file gives.
             from_files() = setdiff(items_of(ws), [API.id(selection(tree))])
 
             write(b, "c 16")
             changed()
             @test from_files() == ["a", "c"]
-            @test API.data(ws["c"]).value == [4.0]
+            @test API.data(ws.items["c"]).value == [4.0]
 
             rm(b)
             changed()
@@ -127,8 +128,8 @@ end
             # `b` stays selected while the file gives other items or none, and is shown again when
             # the file gives it again.
             @test API.members(selection(tree)) == ["a", "b"]
-            @test [API.data(item).value for item in ws[["a", "b"]]] == [[2.0], [5.0]]
-            @test isempty(workspace_status(ws).errors)
+            @test [API.data(item).value for item in ws.items[["a", "b"]]] == [[2.0], [5.0]]
+            @test isempty(ws.errors)
         finally
             close_workspace!(ws)
         end
@@ -144,9 +145,9 @@ end
         changed() = (scan!(project.source); wait_workspace_idle!(ws; timeout=20))
         try
             wait_workspace_idle!(ws; timeout=20)
-            @test !isempty(workspace_status(ws).errors)
+            @test !isempty(ws.errors)
             failure = try
-                ws[["sample"]]
+                ws.items[["sample"]]
             catch error
                 error
             end
@@ -158,18 +159,18 @@ end
             write(path, "sample 9")
             changed()
             @test reading_is(ws, "sample", 3.0)
-            @test isempty(workspace_status(ws).errors)
+            @test isempty(ws.errors)
 
             write(path, "sample invalid")
             changed()
-            @test items_of(ws) == ["files/sample.dat"] && !isempty(workspace_status(ws).errors)
-            @test occursin("Failed to read files/sample.dat", last(only(workspace_status(ws).errors)))
-            @test_throws ErrorException ws[["sample"]]
+            @test items_of(ws) == ["files/sample.dat"] && !isempty(ws.errors)
+            @test occursin("Failed to read files/sample.dat", last(only(ws.errors)))
+            @test_throws ErrorException ws.items[["sample"]]
 
             write(path, "sample 16")
             changed()
             @test reading_is(ws, "sample", 4.0)
-            @test isempty(workspace_status(ws).errors)
+            @test isempty(ws.errors)
         finally
             close_workspace!(ws)
         end
@@ -186,7 +187,7 @@ end
         try
             wait_workspace_idle!(ws; timeout=20)
             # The tree shows each file in place of the item in conflict.
-            @test Set(first.(workspace_status(ws).errors)) == Set(["files/a.dat", "files/b.dat"])
+            @test Set(first.(ws.errors)) == Set(["files/a.dat", "files/b.dat"])
             # A client reads the count of the errors in the status.
             status = DataBrowserCore.JSON.parse(read(ws, "status").text)
             @test (status["label"], status["errors"]) == ("Errors", 2)
@@ -196,7 +197,7 @@ end
             scan!(project.source)
             wait_workspace_idle!(ws; timeout=20)
             @test reading_is(ws, "sample", 4.0)
-            @test isempty(workspace_status(ws).errors)
+            @test isempty(ws.errors)
         finally
             close_workspace!(ws)
         end
@@ -215,22 +216,22 @@ end
         try
             wait_workspace_idle!(ws; timeout=20)
             # Every file whose item has the name shows the error, whichever was read first.
-            @test Set(first.(workspace_status(ws).errors)) == Set(["files/a.dat", "files/b.dat", "files/c.dat"])
+            @test Set(first.(ws.errors)) == Set(["files/a.dat", "files/b.dat", "files/c.dat"])
             @test items_of(ws) == ["a", "b", "c"]
             rm(c)
             changed()
             @test items_of(ws) == ["a", "b"]
-            @test isempty(workspace_status(ws).errors)
-            @test DataBrowserCore.metadata(ws, "a")[:temperature] === 4
+            @test isempty(ws.errors)
+            @test ws["items/a/metadata"][:temperature] === 4
             @test query(ws, "SELECT id FROM items WHERE temperature = 4").id == ["a"]
             # When the values of the type of the column go, the column takes the other type.
             write(c, "c 4.5")
             changed()
-            @test length(workspace_status(ws).errors) == 3
+            @test length(ws.errors) == 3
             rm(a)
             rm(b)
             changed()
-            @test items_of(ws) == ["c"] && isempty(workspace_status(ws).errors)
+            @test items_of(ws) == ["c"] && isempty(ws.errors)
             @test query(ws, "SELECT id FROM items WHERE temperature = 4.5").id == ["c"]
         finally
             close_workspace!(ws)

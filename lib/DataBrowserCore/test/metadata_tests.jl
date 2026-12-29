@@ -77,7 +77,7 @@ end
     # The first values that the workspace sees are the empty ones.
     opened_twice(MetadataProject("a" => [empty, full])) do workspace
         for (id, metadata) in ("a1" => empty, "a2" => full)
-            found = DBCore.metadata(workspace, id)
+            found = workspace["items/$id/metadata"]
             @test isequal(found, metadata)
             @test all(name -> typeof(found[name]) == typeof(metadata[name]), keys(metadata))
         end
@@ -91,8 +91,8 @@ end
     refused = Dict("constant" => π, "above" => typemax(UInt64), "big" => big(2)^80)
     files = [name => [Dict{Symbol,Any}(:value => value)] for (name, value) in refused]
     opened_twice(MetadataProject(files..., "good" => [Dict{Symbol,Any}(:n => big(3))])) do workspace
-        @test length(DBCore.workspace_status(workspace).errors) == length(refused)
-        @test DBCore.metadata(workspace, "good1") == Dict(:n => 3)
+        @test length(workspace.errors) == length(refused)
+        @test workspace["items/good1/metadata"] == Dict(:n => 3)
         @test DBCore.query(workspace, "SELECT id FROM items WHERE n = 3").id == ["good1"]
     end
 end
@@ -100,7 +100,7 @@ end
 @testitem "a project may fill one dictionary again for the metadata of each item" setup=[MetadataTests] begin
     metadata = [Dict{Symbol,Any}(:n => n, :values => [n]) for n in 1:4]
     opened_twice(MetadataProject("a" => metadata; refills=true)) do workspace
-        @test [DBCore.metadata(workspace, "a$n") for n in 1:4] == metadata
+        @test [workspace["items/a$n/metadata"] for n in 1:4] == metadata
         @test DBCore.query(workspace, "SELECT id FROM items WHERE n = 2").id == ["a2"]
     end
 end

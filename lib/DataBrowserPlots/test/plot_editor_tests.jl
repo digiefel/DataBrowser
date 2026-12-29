@@ -50,7 +50,7 @@ function plot_of_closed_workspace(folder::AbstractString)::Grafico.Graphic
     return plot
 end
 
-export @plot, DataBrowserCore, EditorTestProject, EditorTestSource, EditorTestSweep, Grafico, Graphic, Lines, Scatter, Selection, close_workspace!, data, height, id, items, mapping, open_workspace, plot_of_closed_workspace, subscribe, text, views, visual, visualize!, wait_workspace_idle!, width
+export @plot, DataBrowserCore, EditorTestProject, EditorTestSource, EditorTestSweep, Grafico, Graphic, Lines, Scatter, Selection, close_workspace!, data, height, id, mapping, open_workspace, plot_of_closed_workspace, subscribe, text, visual, wait_workspace_idle!, width
 
 end
 
@@ -58,19 +58,19 @@ end
     sweeps = [EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0]), EditorTestSweep("b", "D2", [0.0, 1.0, 2.0], [3.0, 4.0, 5.0])]
     project = EditorTestProject(EditorTestSource(sweeps), mktempdir())
     workspace = open_workspace(project)
-    file() = @lock workspace.views.lock workspace.views.values["view/plot/state/file"]
+    file() = @lock workspace.view_table.lock workspace.view_table.values["views/plot/state/file"]
     code() = read(joinpath(project.folder, file()), String)
     try
         DataBrowserCore.wait_workspace_idle!(workspace)
-        workspace["shown"] = Selection(["a", "b"])
-        visualize!(workspace, GraficoView(; items="item/shown"); id="plot")
+        workspace.items["shown"] = Selection(["a", "b"])
+        workspace.views["plot"] = GraficoView(; items="items/shown")
         window = open_window(workspace)
 
         ## A view without a plot draws an empty one, which has no lines, so its figure opens with the plot
         ## editor, a second figure. The editor lists the paths of the items: their metadata and the columns of their data.
         @test timedwait(() -> state(window) == "drawn", 60) === :ok
         @test file() == ""
-        @test read(workspace, "view/plot/label").text == "Plot"
+        @test read(workspace, "views/plot/label").text == "Plot"
         @test window.status.editing
         tell(window, DataBrowserPlots.ResizeEditor(300, 300))
         @test timedwait(() -> window.editor != 0, 60) === :ok
@@ -80,11 +80,11 @@ end
         ## plot still has no lines.
         drawn = window.figure
         tell(window, DataBrowserPlots.ShowEditor(false))
-        workspace["shown"] = Selection(["b"])
+        workspace.items["shown"] = Selection(["b"])
         @test timedwait(() -> window.figure != drawn && state(window) == "drawn", 60) === :ok
         @test !window.status.editing
         drawn = window.figure
-        workspace["shown"] = Selection(["a", "b"])
+        workspace.items["shown"] = Selection(["a", "b"])
         @test timedwait(() -> window.figure != drawn && state(window) == "drawn", 60) === :ok
 
         ## Each edit draws in the same figure, and the code of the edited plot goes to the file.
@@ -103,7 +103,7 @@ end
         @test window.figure == drawn
 
         ## A change of the items draws the plot of the file in a new figure.
-        workspace["shown"] = Selection(["b"])
+        workspace.items["shown"] = Selection(["b"])
         @test timedwait(() -> window.figure != drawn && state(window) == "drawn", 60) === :ok
 
         ## A change of the file, as from a text editor, draws its plot in a new figure.
@@ -113,17 +113,17 @@ end
         ## The plot shows a value that the user tries, and the file gets it once the user saves it.
         drawn, before = window.figure, code()
         place = findfirst("data.y", before)
-        change = (; read(workspace, "file/$(file())").version, first=length(before, 1, first(place)), last=length(before, 1, last(place)), new="data.x")
+        change = (; read(workspace, "files/$(file())").version, first=length(before, 1, first(place)), last=length(before, 1, last(place)), new="data.x")
         tried() = repr(DataBrowserPlots.read_plot_file(workspace, file()))
-        DataBrowserCore.write!(workspace, "file/$(file())", (; change..., trial=true))
+        workspace["files/$(file())"] = (; change..., trial=true)
         @test timedwait(() -> window.figure != drawn && state(window) == "drawn", 60) === :ok
         @test code() == before && !occursin("data.y", tried())
         ## Trying the value of the file again brings its plot back.
         drawn = window.figure
-        DataBrowserCore.write!(workspace, "file/$(file())", (; change..., new="data.y", trial=true))
+        workspace["files/$(file())"] = (; change..., new="data.y", trial=true)
         @test timedwait(() -> window.figure != drawn && state(window) == "drawn", 60) === :ok
         @test code() == before && occursin("data.y", tried())
-        DataBrowserCore.write!(workspace, "file/$(file())", change)
+        workspace["files/$(file())"] = change
         @test code() != before && !occursin("data.y", tried())
         ## Code that fails shows its error in the status.
         write(joinpath(project.folder, file()), "@plot mapping(:data.x) begin")
@@ -140,13 +140,13 @@ end
     try
         @test file() == "plots/plot.jl"
         DataBrowserCore.wait_workspace_idle!(workspace)
-        workspace["shown"] = Selection(["a"])
+        workspace.items["shown"] = Selection(["a"])
         window = open_window(workspace)
         @test timedwait(() -> state(window) == "drawn", 60) === :ok
         ## A closed window draws nothing more.
         close(window)
         last = window.figure
-        workspace["shown"] = Selection(["b"])
+        workspace.items["shown"] = Selection(["b"])
         sleep(1)
         @test window.figure == last
     finally
@@ -157,14 +157,15 @@ end
 @testitem "an edit in the plot editor of a plot that waits for a run is part of its figure" setup=[PlotEditorTests, PlotWindows] begin
     sweeps = [EditorTestSweep(name, "D1", [0.0, 1.0], [1.0, 2.0]) for name in ("a", "b")]
     workspace = open_workspace(EditorTestProject(EditorTestSource(sweeps), mktempdir()))
-    run_is(state) = read(workspace, "view/plot/run").state == state
+    run_is(state) = read(workspace, "views/plot/run").state == state
     waits(f) = timedwait(f, 60; pollint=0.01) === :ok
     add_layer(window, type) = editor_command(window, Dict("cmd" => "add_layer", "plottype_expr" => type))
     try
         DataBrowserCore.wait_workspace_idle!(workspace)
-        workspace["shown"] = Selection(["a"])
+        workspace.items["shown"] = Selection(["a"])
         plot = @plot mapping(:data.x, :data.y) begin visual(Lines) end
-        view = visualize!(workspace, GraficoView(plot; items="item/shown"); id="plot")
+        workspace.views["plot"] = GraficoView(plot; items="items/shown")
+        view = workspace.views["plot"]
         window = open_window(workspace)
         @test waits(() -> figure(window) !== nothing)
         kept = window.figure
@@ -177,7 +178,7 @@ end
         @test run_is("current")
         @test figure(window) == kept
         ## The edit says nothing about other items that the user selected before it.
-        workspace["shown"] = Selection(["b"])
+        workspace.items["shown"] = Selection(["b"])
         @test waits(() -> run_is("behind"))
         add_layer(window, "Lines")
         sleep(1)
@@ -194,7 +195,7 @@ end
     workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir()))
     waits(f) = timedwait(f, 60; pollint=0.01) === :ok
     try
-        visualize!(workspace, GraficoView(@plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end); id="plot")
+        workspace.views["plot"] = GraficoView(@plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end)
         edited, other = open_window(workspace), open_window(workspace; size=nothing)
         @test waits(() -> figure(edited) !== nothing && figure(other) !== nothing)
         kept = (edited.figure, other.figure)
@@ -218,10 +219,10 @@ end
     sweeps = [EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0])]
     folder = mktempdir()
     workspace = open_workspace(EditorTestProject(EditorTestSource(sweeps), folder, false))
-    plot() = @lock workspace.views.lock get(workspace.views.values, "view/plot/state/plot", nothing)
+    plot() = @lock workspace.view_table.lock get(workspace.view_table.values, "views/plot/state/plot", nothing)
     try
         DataBrowserCore.wait_workspace_idle!(workspace)
-        visualize!(workspace, GraficoView(; items=["item/a"]); id="plot")
+        workspace.views["plot"] = GraficoView(; items=["items/a"])
         window = open_window(workspace)
         @test timedwait(() -> state(window) == "drawn", 60) === :ok
         editor_command(window, Dict("cmd" => "add_layer", "plottype_expr" => "Scatter"))
@@ -264,7 +265,7 @@ end
     end
     try
         plot = @plot mapping([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) begin visual(Lines) end
-        visualize!(workspace, GraficoView(; plot); id="plot")
+        workspace.views["plot"] = GraficoView(; plot)
         open_window(workspace; each=scroll_at_once)
         @test timedwait(() -> !isempty(DataBrowserCore.current_view(workspace, "plot").limits), 60) === :ok
     finally
@@ -273,7 +274,7 @@ end
 end
 
 @testitem "all windows of a plot show one figure, with the size that a window gave last" setup=[PlotEditorTests, PlotWindows] begin
-    using DataBrowserCore: output, write!
+    using DataBrowserCore: output
     using WgpuMakie
     using Makie: Axis, Rect2d, reset_limits!
     workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir(), false))
@@ -281,7 +282,8 @@ end
     axis(figure) = only(block for block in figure.content if block isa Axis)
     try
         plot = @plot mapping([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) begin visual(Lines) end
-        view = visualize!(workspace, GraficoView(; plot); id="plot")
+        workspace.views["plot"] = GraficoView(; plot)
+        view = workspace.views["plot"]
         computer = open_window(workspace; size=[600, 400])
         @test waits(() -> state(computer) == "drawn")
         shown = computer.window.host.plot.figure
@@ -305,7 +307,7 @@ end
         @test size(own.scene) == (300, 500) && axis(own).targetlimits[] == Rect2d(2, 2, 1, 3)
 
         close(computer)
-        write!(workspace, "view/plot/state/limits", Dict())
+        workspace["views/plot/state/limits"] = Dict()
         @test waits(() -> axis(shown).targetlimits[] ≈ automatic)
         @test phone.window.host.plot.figure === shown && isopen(shown.scene)
     finally
@@ -319,7 +321,7 @@ end
     workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir(), false))
     try
         plot = @plot mapping([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) begin visual(Scatter) end
-        visualize!(workspace, GraficoView(; plot); id="plot")
+        workspace.views["plot"] = GraficoView(; plot)
         window = open_window(workspace)
         @test timedwait(() -> state(window) == "drawn", 60) === :ok
         editor_command(window, Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "color", "value_expr" => "[1.0, 2.0, 3.0]"))

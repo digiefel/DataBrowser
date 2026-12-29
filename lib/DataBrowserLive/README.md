@@ -58,8 +58,7 @@ selected, such as rows of a table, nothing is selected in the copy at first.
 A new view that you pick with Alt+O shows the items selected in the window that you used last, and
 in a new tree or metadata table, you select the same items as there.
 
-Closing the last window of a view removes the view from the workspace, for every client, as
-`unvisualize!` does in Julia, and undo brings back the window and the view as they were. To show
+Closing the last window of a view removes the view from the workspace, for every client, and undo brings back the window and the view as they were. To show
 one view in two windows, mirror the window:
 
 ```text
@@ -71,9 +70,9 @@ one view in two windows, mirror the window:
                     two views                                  one view
 ```
 
-Every view of the workspace has a window. A view that a script adds with `visualize!` while the
+Every view of the workspace has a window. A view that a script adds while the
 client runs gets a window, which takes half of the largest window and leaves the focus where it
-was, and the windows of a view that a script removes with `unvisualize!` close.
+was, and the windows of a view that a script removes close.
 
 Cmd+Z undoes the last change of the windows: a split, a close, a choice in the view picker, a
 mirror, a move, a swap or a moved border; Cmd+Shift+Z redoes it. On Linux and Windows, the keys
@@ -82,7 +81,7 @@ a REPL that undo brings back starts again, without its old output, since closing
 stopped it.
 
 The workspace stores the layout with the settings of this client, at the address
-`client/DataBrowserLive/layout`, so the arrangement survives a restart, and every DataBrowserLive
+`clients/DataBrowserLive/layout`, so the arrangement survives a restart, and every DataBrowserLive
 connected to the workspace shows the same one. Another client keeps a layout of its own. The value
 of the layout is a tree, or `null` for a screen without windows. A window is `{ id, view }`, where `view` is the id of the view it shows,
 and the first window of a view has the id `w-<view>`. A *split* divides its area between two
@@ -226,8 +225,7 @@ You can also edit the file while the project is closed. While it is open, a scri
 and the windows follow at once. The dictionary replaces the whole table of the file:
 
 ```julia
-using DataBrowser: write!
-write!(workspace, "client/DataBrowserLive/keys", Dict("Alt+G" => "tag-good", "Alt+Z" => ""))
+workspace["clients/DataBrowserLive/keys"] = Dict("Alt+G" => "tag-good", "Alt+Z" => "")
 ```
 
 A key is written as its modifiers, `Ctrl`, `Alt`, `Cmd` and `Shift`, and then its place on a US
@@ -249,11 +247,11 @@ items that are selected in the view:
 
 ```julia
 using DataBrowser
-using DataBrowser: Tag, tag!, members, selection
+using DataBrowser: Tag, members, selection
 
 function tag_good(workspace, view)
-    tag!(workspace, Tag("good"))
-    tag!(workspace, members(selection(view)), "good")
+    haskey(workspace.tags, "good") || (workspace.tags["good"] = Tag("good"))
+    workspace["tags/good/items"] = union(workspace["tags/good/items"], members(selection(view)))
 end
 register_command!(project, "tag-good"; title="Tag as good", run=tag_good)
 ```
@@ -264,7 +262,7 @@ function while the project is open, the next press of the key runs the new code.
 
 The function runs in the Julia process of the workspace, and DataBrowserLive stays usable
 meanwhile. The status bar shows the title until the function returns, or the error if it fails; the
-Julia REPL also shows the stack trace. From Julia, `commands(workspace)` lists the commands of the
+Julia REPL also shows the stack trace. From Julia, `workspace.commands` lists the commands of the
 project, and `run_command(workspace, "tag-good"; view)` runs one.
 
 ## Run
