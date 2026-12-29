@@ -29,5 +29,5 @@ end
 saved_folder(config::ProjectConfig, folder::String)::String = config.save ? folder : mktempdir(; prefix="databrowser-")
 
 # The write limits of the `DuckDBStore`s of a project with `config`.
-write_limits(config::ProjectConfig) = DataBrowserCache.WriteLimits(seconds(config.store_write_interval),
+write_limits(config::ProjectConfig) = DataBrowserCache.WriteLimits(config.store_write_interval_s,
     config.store_write_item_limit, byte_count(config.store_write_memory_limit, Val(:store_write_memory_limit)))

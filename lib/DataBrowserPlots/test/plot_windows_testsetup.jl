@@ -2,12 +2,13 @@
 
 using DataBrowserCore, DataBrowserPlots, Grafico, WgpuMakie
 
-# A window that shows the view `plot`, as the client keeps it: the last status, and the numbers of the figure and of the plot editor that the host last drew there, with the number of
-# messages for the figure. `each` gets the window and each message. The window gives the view its `size`, unless it is `nothing`.
+# A window that shows the view `plot`, as the client keeps it: the last status, the numbers that the host gave the plot and the plot editor in its messages, and how many messages
+# the plot got. `figure` is the Makie figure that the last of them drew. `each` gets the window and each message. The window gives the view its `size`, unless it is `nothing`.
 mutable struct Shown
     window::Any
     status::Any
-    figure::Int
+    figure::Any
+    number::Int
     editor::Int
     count::Int
 end
@@ -17,7 +18,7 @@ function declare_states(workspace)
     DataBrowserCore.describe_view!(workspace, :grafico, [:limits => Dict{String,Any}(), :size => Int[]])
 end
 function open_window(workspace; size=[400, 300], each=(shown, message) -> nothing)
-    shown = Shown(nothing, nothing, 0, 0, 0)
+    shown = Shown(nothing, nothing, nothing, 0, 0, 0)
     declare_states(workspace)
     shown.window = DataBrowserCore.subscribe(workspace, "views/plot/messages") do message
         take!(shown, message)
@@ -30,15 +31,16 @@ end
 Base.take!(shown::Shown, status::DataBrowserPlots.Status) = shown.status = status
 function Base.take!(shown::Shown, (; figure, editor)::DataBrowserPlots.Draw)
     editor && return shown.editor = figure
-    shown.count = figure == shown.figure ? shown.count + 1 : 1
-    shown.figure = figure
+    shown.count = figure == shown.number ? shown.count + 1 : 1
+    shown.number = figure
+    shown.figure = shown.window.host.figure.screen.figure
 end
 Base.close(shown::Shown) = close(shown.window)
 # Send the plot a message, as the client writes it.
 tell(shown::Shown, message) = (shown.window["views/plot/messages"] =
     Dict("type" => string(nameof(typeof(message))), "fields" => Dict{String,Any}(String(name) => getfield(message, name) for name in fieldnames(typeof(message)))))
 state(shown::Shown) = shown.status.state
-# The number of the finished figure, or `nothing` while the host draws one.
+# The finished figure, or `nothing` while the host draws one.
 figure(shown::Shown) = state(shown) == "drawn" ? shown.figure : nothing
 blocks(shown::Shown) = shown.window.host.plot.figure.content
 

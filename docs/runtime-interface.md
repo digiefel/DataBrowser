@@ -564,7 +564,7 @@ is a turn of the mouse wheel over a plot:
       {"op":"write","id":8,"window":7,
        "address":"views/<view id>/messages",
        "value":{"type":"Input",
-                "fields":{"figure":F,"bytes":...}}}         ─▶  Makie zooms the figure F
+                "fields":{"figure":F,"bytes":...}}}         ─▶  Makie zooms the figure
                                                             ◀─  8: {}
                                                             ◀─  7: {"type":"Draw",
                                                                     "fields":{"figure":F,"editor":false,"bytes":...}}

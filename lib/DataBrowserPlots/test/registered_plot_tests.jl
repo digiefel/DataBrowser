@@ -238,6 +238,40 @@ end
     end
 end
 
+@testitem "a plot turns into that of another item, with the zoom of the user, unless the project turns this off" setup=[RegisteredPlotTests, PlotWindows] begin
+    using WgpuMakie
+    workspace = open_workspace(PlotTestProject(PlotTestSource([PlotTestTrace(name, "D1", [1.0, 2.0]) for name in ("a", "b", "c")])))
+    waits(f) = timedwait(f, 60; pollint=0.01) === :ok
+    try
+        wait_workspace_idle!(workspace)
+        workspace.views["plot"] = MakieView()
+        workspace["views/plot/input/items"] = "items/a"
+        ## A message of 4 zeros tells the viewer to forget what it shows, so that nothing can turn into the next figure.
+        restarts = Ref(0)
+        window = open_window(workspace; each=(shown, message) -> message isa DataBrowserPlots.Draw && message.bytes == zeros(4) && (restarts[] += 1))
+        @test waits(() -> figure(window) !== nothing)
+        limits = Dict("1,1" => [0.0, 0.0, 1.0, 5.0])
+        workspace["views/plot/state/limits"] = limits
+        function show_next(name)
+            (before, number, count) = (window.figure, window.number, restarts[])
+            workspace["views/plot/input/items"] = "items/$name"
+            @test waits(() -> !in(figure(window), (before, nothing)))
+            return window.number == number && restarts[] == count
+        end
+        workspace.config.plot_transition_s = 0
+        @test !show_next("b")
+        workspace.config.plot_transition_s = 0.1
+        ## A figure that showed for less than this time gives way to the next one at once.
+        sleep(0.2)
+        @test show_next("c")
+        @test workspace["views/plot/state/limits"] == limits
+        axis = only(block for block in blocks(window) if block isa WgpuMakie.Makie.Axis)
+        @test axis.targetlimits[] == WgpuMakie.Makie.Rect2d(0, 0, 1, 5)
+    finally
+        close_workspace!(workspace)
+    end
+end
+
 @testitem "a plot that is stopped keeps its figure until it runs, and when the user stops the run" setup=[RegisteredPlotTests, PlotWindows] begin
     using WgpuMakie
     using DataBrowserCore: Run, Stop, send

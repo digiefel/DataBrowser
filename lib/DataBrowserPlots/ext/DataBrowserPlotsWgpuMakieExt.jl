@@ -35,7 +35,7 @@ using WgpuMakie: Makie
 
 # What a window draws from messages: the figure of the plot, or its plot editor.
 mutable struct Drawing
-    # The number of the figure in its messages, 0 without one. It is random, so that a message for a figure that is gone, also in a host that ended, reaches no other one.
+    # The number of the screen in its messages, 0 without one. It is random, so that a message for a screen that is gone, also in a host that ended, reaches no other one.
     number::Int
     screen::Union{Nothing,WgpuMakie.Screen}
 end
@@ -139,7 +139,7 @@ function DataBrowserAPI.receive(::Workspace, ::AbstractPlotView, window::ViewWin
     screen = numbered(window.host, figure)
     screen === nothing || WgpuMakie.confirm!(screen, count)
 end
-# The screen of the figure or of the plot editor, whichever has this number.
+# The screen of the plot or of the plot editor, whichever has this number.
 numbered(::Nothing, ::Int) = nothing
 numbered(window::PlotWindow, number::Int)::Union{Nothing,WgpuMakie.Screen} =
     @lock window.plot.lock window.figure.number == number ? window.figure.screen : window.editor.number == number ? window.editor.screen : nothing
@@ -271,7 +271,7 @@ function draw!(plot::OpenPlot)
     status!(plot, "loading")
     at = revision(workspace, address)
     found = try
-        ## The figure gets its zoom from `take_limits!`, which first needs the limits that Makie computes.
+        ## The figure gets its zoom below, from `take_limits!`, which first needs the limits that Makie computes.
         @lock WgpuMakie.FIGURE_LOCK begin
             found, wanted = DataBrowserAPI.output(workspace.views[view]), figure_size(plot)
             found.figure === nothing || isempty(wanted) || Makie.resize!(found.figure.scene, wanted...)
@@ -304,8 +304,15 @@ function draw!(plot::OpenPlot)
         plot.opened_for = found.plot
         @lock plot.lock foreach(window -> window.editing = true, plot.windows)
     end
-    empty!(plot.automatic)
     follow_size!(plot, found.figure)
+    ## The windows get the figure with its zoom, so that a transition ends there.
+    @lock WgpuMakie.FIGURE_LOCK begin
+        Makie.update_state_before_display!(found.figure)
+        empty!(plot.automatic)
+        follow_limits!(plot, found.figure)
+        plot.limits = Dict{String,Vector{Float64}}()
+        take_limits!(plot, found.figure)
+    end
     source = graphic(found.figure)
     source === nothing || save_edits!(plot, found.figure, source, found.files)
     follow_rectangle!(plot, found.figure)
@@ -316,18 +323,13 @@ function draw!(plot::OpenPlot)
 end
 is_empty(figure::Makie.Figure)::Bool = (source = graphic(figure); source !== nothing && isempty(source[].lines))
 
-# Show the figure of the plot in `window`, and its plot editor if the client asks for it. The figure and the editor from before close.
+# Show the figure of the plot in `window`, and its plot editor if the client asks for it.
 function show!(window::PlotWindow)
     (; plot) = window
     isclosed(window) && return
     figure = @lock plot.lock plot.figure
     if figure !== nothing && !shows(window, figure)
-        display!(window, window.figure, figure, size(figure.scene)) do
-            ## A figure that opens in a window has the limits that Makie computes from the data. The axes take the zoom again.
-            follow_limits!(plot, figure)
-            plot.limits = Dict{String,Vector{Float64}}()
-            take_limits!(plot)
-        end
+        display!(window, window.figure, figure)
     end
     tell_status!(window)
     edited, size_of_editor = @lock plot.lock window.edited, window.editor_size
@@ -336,35 +338,35 @@ function show!(window::PlotWindow)
     clear!(plot, window.editor)
     @lock plot.lock window.edited = wanted
     wanted === nothing && return
-    display!(Returns(nothing), window, window.editor, @lock(WgpuMakie.FIGURE_LOCK, plot_editor(figure).figure), size_of_editor; toolbar=false)
+    controls = @lock WgpuMakie.FIGURE_LOCK begin
+        controls = plot_editor(figure).figure
+        Makie.resize!(controls.scene, size_of_editor...)
+        Makie.update_state_before_display!(controls)
+        controls
+    end
+    display!(window, window.editor, controls; toolbar=false)
 end
 
-# Show `figure` in the drawing: WgpuMakie gives the messages that draw it, which go to the client. The first ones wait until
-# `prepare()` has ended, so that everything that the user does reaches a figure that is ready.
-function display!(prepare, window::PlotWindow, drawing::Drawing, figure, size; options...)::Nothing
-    (; plot) = window
-    clear!(plot, drawing)
-    number, editor, first_ones = Int(rand(UInt32)), drawing === window.editor, Vector{UInt8}[]
+# Show `figure` in the drawing: WgpuMakie gives the messages that draw it, which go to the client. The screen of the drawing stays from one figure to the next, so
+# WgpuMakie can turn the figure before into this one, which takes the time of the setting `plot_transition_s` of the project.
+function display!(window::PlotWindow, drawing::Drawing, figure; toolbar=true)::Nothing
     @lock WgpuMakie.FIGURE_LOCK begin
-        screen = WgpuMakie.Screen(; options...) do bytes
-            ## A figure that was replaced sends nothing more.
-            @lock plot.lock drawing.number == number ? send(window.window, Draw(number, editor, bytes)) : push!(first_ones, bytes)
-            editor || tell_status!(window)
-        end
-        plot.takes_limits = true
-        try
-            Makie.resize!(figure.scene, size...)
-            display(screen, figure)
-        finally
-            plot.takes_limits = false
-        end
-        prepare()
-        @lock plot.lock begin
-            drawing.number, drawing.screen = number, screen
-            foreach(bytes -> send(window.window, Draw(number, editor, bytes)), first_ones)
-        end
+        drawing.screen === nothing && open_screen!(window, drawing; toolbar)
+        drawing.screen.config.transition = window.plot.workspace.config.plot_transition_s
+        ## The figure keeps its limits, which have the zoom of the view.
+        display(drawing.screen, figure; update=false)
     end
     return nothing
+end
+function open_screen!(window::PlotWindow, drawing::Drawing; toolbar::Bool)
+    (; plot) = window
+    number, editor = Int(rand(UInt32)), drawing === window.editor
+    screen = WgpuMakie.Screen(; toolbar) do bytes
+        ## A screen that was closed sends nothing more.
+        @lock plot.lock drawing.number == number && send(window.window, Draw(number, editor, bytes))
+        editor || tell_status!(window)
+    end
+    @lock plot.lock drawing.number, drawing.screen = number, screen
 end
 
 # ## The size
@@ -425,8 +427,7 @@ end
 
 # Give the axes of the figure the state `limits` of the view, if it is another one than they have, such as after a script wrote it.
 # The plot doesn't write these limits back: by then, the user can have zoomed further.
-function take_limits!(plot::OpenPlot)
-    (; figure) = plot
+function take_limits!(plot::OpenPlot, figure=plot.figure)
     figure === nothing && return
     @lock WgpuMakie.FIGURE_LOCK begin
         limits = chosen_limits(plot)
