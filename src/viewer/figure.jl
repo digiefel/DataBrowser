@@ -62,6 +62,8 @@ struct Selection <: Record
     pixels::Int
     # Whether what the graphics card knows of the last frame may be wrong.
     is_outdated::Bool
+    # Whether the first list has the visible pieces by their places on the screen, and those that are missing first: see `sorted.wgsl`. Then there is no second list.
+    is_sorted::Bool
     bits::UInt32
     blocks::UInt32
     lists::NTuple{2, UInt32}
@@ -164,6 +166,14 @@ struct Plot <: Record
     opaque::Bool
     # Whether its colors are mixed without an order, as Makie's `transparency = true` asks: see `draw_transparent!`.
     transparency::Bool
+    # Whether `smooth.wgsl` smooths its edges.
+    fxaa::Bool
+    # Whether a line or a marker finds its own edges: see `is_soft`. `shows_edges` is false for tiles, and `is_level` is true for a plot in a plane across the view.
+    saves_edges::Bool
+    shows_edges::Bool
+    is_level::Bool
+    # Whether the frame has four colors in each pixel.
+    msaa::Bool
     # Whether something shows through it in a scene with depth, and the number of the ordering of its pieces in the core, or 0: see `order.jl`.
     see_through::Bool
     ordering::Int
@@ -258,6 +268,8 @@ struct Scene <: Record
     plots::Items{Int}
     # The last round that has one of its plots, a number made from all such plots, and whether they have to be drawn again: see `plan_rounds!`.
     round::Int
+    # The last round that is on the frame already.
+    drawn_round::Int
     newest::UInt64
     is_outdated::Bool
 end
@@ -306,6 +318,10 @@ struct Animation <: Record
     last::Float64
     due::Float64
     rounds::Int
+    # Whether the first values are computed in this list of commands: see `share_start!`.
+    starts::Bool
+    # Whether the programs of `start` would compute the same values again, because the parameters are still those of the first time.
+    can_repeat::Bool
 end
 
 "A figure as the core keeps it: its parts, each at the place of its number."
@@ -323,7 +339,8 @@ struct Figure <: Record
     size::NTuple{2, Float32}
     # Whether the order of the plots has to be found again.
     sorted::Bool
-    # Changes with each message about the figure.
+    # Changes with each message about the figure, except for one that only has new parameters or a new view from a camera. The figure between two others takes those for each moment, and
+    # keeps its buffers.
     version::Int
 end
 Figure(region::At{Region}) = Figure(region, Items{At{ArrayPart}}(region), Items{At{Plot}}(region), Items{At{Scene}}(region), Items{At{Animation}}(region), Items{Int}(region), Items{Group}(region),
@@ -514,6 +531,12 @@ struct Core <: Record
     # What the user did since Makie's last answer, oldest first, and the number of the last step that Makie knows: see `move.jl`.
     steps::Items{Movement}
     answered::Int
+    # The size of the textures on which each frame is drawn, or (0, 0) while the core has given them back: see `drop_frame!`.
+    frame_size::NTuple{2, Int}
+    # Whether the frame has edges for `smooth.wgsl`: see `choose_smoothing!`.
+    smooths::Bool
+    # How many colors each pixel of the frame has, 1 or 4.
+    samples::Int
 end
 
 # Every graphics card allows 128 MB in a buffer.
@@ -532,7 +555,7 @@ function open_core(largest_buffer::Int, mixes_values::Bool, is_first::Bool = tru
     store!(address(core), Core(load(Region, address(region)), figure, Items{At{Figure}}(region),
         Between(Region(), core.between.region, figure, 0, 0, (0, 0)), At{Play}(0), 0, 0, Items{UInt32}(region), Index(region), Items{SharedPipeline}(region), FIRST_FREE + UInt32(2), (0, 0), 0, (0, 0), (0, 0), (0, 0), 0, 0, At{Figure}(0), (0, 0), false, false, (0, 0), FIRST_FREE, FIRST_FREE + UInt32(1), (0, 0), false, NOTHING, 0, largest_buffer, mixes_values, is_first, parts, false,
         Reader(0, 0, 0), Items{UInt8}(region), Answer(0, 0, 0), Items{UInt8}(region), Items{Float32}(region), Items{Float32}(region), Items{UInt32}(region), Items{Source}(region),
-        Items{Binding}(region), Items{Ranked}(region), Items{Ranked}(region), Items{Int}(region), Items{At{Ordering}}(region), Items{UInt32}(region), Items{Movement}(region), 0))
+        Items{Binding}(region), Items{Ranked}(region), Items{Ranked}(region), Items{Int}(region), Items{At{Ordering}}(region), Items{UInt32}(region), Items{Movement}(region), 0, (0, 0), false, 1))
     push!(core.states, figure)
     return core
 end
@@ -558,7 +581,7 @@ end
 
 # The ids of the textures that the core draws on, of the buffer and the group in `limits.jl`, of a group without buffers, and the first id for all else.
 # `web/core.js` has a copy of `LIMITS_FOUND`.
-const PICTURE_COLORS, PICTURE_DEPTHS, PIECE_NUMBERS, PIECE_DEPTHS, LIMITS_FOUND, LIMITS_GROUP, NO_GROUP, NEWEST_COLORS, NEWEST_COUNTERS, NEWEST_GROUP, DEEP_COLORS, DEEP_COUNTERS, DEEP_GROUP, DEEP_OVER_GROUP, DEPTHS_GROUP, SUM_COLORS, SUM_HIDES, TOGETHER_GROUP, FIRST_FREE = ntuple(UInt32, 19)
+const PICTURE_COLORS, PICTURE_DEPTHS, PIECE_NUMBERS, PIECE_DEPTHS, LIMITS_FOUND, LIMITS_GROUP, NO_GROUP, NEWEST_COLORS, NEWEST_COUNTERS, NEWEST_GROUP, DEEP_COLORS, DEEP_COUNTERS, DEEP_GROUP, DEEP_OVER_GROUP, DEPTHS_GROUP, SUM_COLORS, SUM_HIDES, TOGETHER_GROUP, SMOOTH_GROUP, FIRST_FREE = ntuple(UInt32, 20)
 new_id!(core::At{Core}) = (id = core.next; core.next += UInt32(1); id)
 
 # ## Reading the parts
@@ -571,7 +594,6 @@ next number. Returns the commands that fill buffers from the arrays that belong 
 function read!(core::At{Core}, bytes::Address, count::Int, state::Int)
     open_list!(core)
     core.figure = state_part!(core, state)
-    core.figure.version += 1
     r = core.reader
     r.start, r.at, r.stop = bytes, bytes, after(bytes, count)
     while !is_done(r)
@@ -597,6 +619,7 @@ function read_message!(core::At{Core}, r::At{Reader})
     skip!(r)
     op = name!(r)
     count -= 1
+    op in (name"batch", name"change_plot", name"put_parameters", name"put_scene") || (core.figure.version += 1)
     if op == name"batch"
         skip!(r)
         for _ in 1:list!(r)
@@ -778,9 +801,9 @@ end
 
 function new_plot!(core::At{Core}, region::At{Region}, kind::Int)
     lengths = Lengths(new_id!(core), 0, (new_id!(core), new_id!(core), new_id!(core)), (0, 0, 0))
-    selection = Selection(0, 0, false, new_id!(core), new_id!(core), (new_id!(core), new_id!(core)), new_id!(core), new_id!(core), new_id!(core), new_id!(core), new_id!(core), new_id!(core),
+    selection = Selection(0, 0, false, false, new_id!(core), new_id!(core), (new_id!(core), new_id!(core)), new_id!(core), new_id!(core), new_id!(core), new_id!(core), new_id!(core), new_id!(core),
         new_id!(core))
-    plot = new!(region, Plot(true, kind, 0, 0, 0, true, false, false, false, false, 0, 0, false, (0, 0), 0, false, ALL_PIECES, false, false, false, selection, 0, 0, FADES, false, Ticks(region), Step(region), Painter(region), Painter(region), -1, new_id!(core), 0, Items{Float32}(region), Items{UInt32}(region),
+    plot = new!(region, Plot(true, kind, 0, 0, 0, true, false, false, false, false, false, false, false, false, false, 0, 0, false, (0, 0), 0, false, ALL_PIECES, false, false, false, selection, 0, 0, FADES, false, Ticks(region), Step(region), Painter(region), Painter(region), -1, new_id!(core), 0, Items{Float32}(region), Items{UInt32}(region),
         true, 0, false, new_id!(core), new_id!(core), 0, 0, new_id!(core), lengths, 0, false))
     set_all!(plot.values, 0, 4 * KINDS[kind].rows)
     set_all!(plot.arrays, 0, length(KINDS[kind].attributes))
@@ -856,6 +879,12 @@ function read_plot!(core::At{Core}, r::At{Reader}, count::Int)
             plot.overdraw = is_true!(r)
         elseif field == name"opaque"
             plot.opaque = is_true!(r)
+        elseif field == name"fxaa"
+            plot.fxaa = is_true!(r)
+        elseif field == name"msaa"
+            plot.msaa = is_true!(r)
+        elseif field == name"gbaa"
+            plot.saves_edges = is_true!(r)
         elseif field == name"transparency"
             plot.transparency = is_true!(r)
         elseif field == name"attributes"
@@ -880,7 +909,10 @@ function read_change!(core::At{Core}, r::At{Reader}, count::Int)
     plot.exists || fault()
     for _ in 2:count
         field = name!(r)
-        plot.changed |= field != name"parameters"
+        if field != name"parameters"
+            plot.changed = true
+            core.figure.version += 1
+        end
         if field == name"visible"
             plot.visible = is_true!(r)
         elseif field == name"opaque"
@@ -1006,7 +1038,7 @@ function floats!(r::At{Reader}, ::Val{N}) where {N}
 end
 const NO_MATRIX = ntuple(_ -> 0.0f0, 16)
 new_scene!(core::At{Core}, region::At{Region}) = new!(region, Scene((0, 0, 0, 0), (0, 0, 0, 0), (0, 0, 0, 0), 0, (0, 0, 0), NO_MATRIX, NO_MATRIX,
-    false, (NO_MATRIX, NO_MATRIX), ((0, 0, 0, 0), (0, 0, 0, 0)), (0, 0, 0, 0), Items{Float32}(region), 0, 0, 0, false, true, Items{Float32}(region), 0, true, 0, false, new_id!(core), Items{Int}(region), 0, 0, true))
+    false, (NO_MATRIX, NO_MATRIX), ((0, 0, 0, 0), (0, 0, 0, 0)), (0, 0, 0, 0), Items{Float32}(region), 0, 0, 0, false, true, Items{Float32}(region), 0, true, 0, false, new_id!(core), Items{Int}(region), 0, 0, 0, true))
 
 function read_scene!(core::At{Core}, r::At{Reader}, count::Int)
     figure = core.figure
@@ -1024,6 +1056,7 @@ function read_scene!(core::At{Core}, r::At{Reader}, count::Int)
     scene.scrolled = 0
     for _ in 2:count
         field = name!(r)
+        field in (name"projection", name"projectionview") || (figure.version += 1)
         if field == name"name"
             scene.name = name!(r)
         elseif field == name"parent"
@@ -1041,9 +1074,13 @@ function read_scene!(core::At{Core}, r::At{Reader}, count::Int)
         elseif field == name"z"
             scene.z = Float32(number!(r))
         elseif field == name"projection"
+            had_perspective = has_perspective(scene.projection)
             scene.projection = floats!(r, Val(16))
+            has_perspective(scene.projection) == had_perspective || (figure.version += 1)
         elseif field == name"projectionview"
+            had_perspective = has_perspective(scene.projectionview)
             scene.projectionview = floats!(r, Val(16))
+            has_perspective(scene.projectionview) == had_perspective || (figure.version += 1)
         elseif field == name"moves"
             list!(r)
             scene.moves = ntuple(_ -> whole!(r) % UInt32, Val(4))
