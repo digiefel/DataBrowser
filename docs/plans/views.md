@@ -20,8 +20,8 @@ from a script. This page makes the computation the one way in which Core works o
 - A client can add a computation of its own from functions that the host already has, such as the
   text of a sort, or a function of the project by its name.
 
-A *workspace view* reads the workspace, and a *data view* reads one value, such as a table, an image
-or a signal, for each of the items that the user selects:
+A *workspace view* reads the workspace, and a *data view* reads the data of the items that the user selects, such as
+tables, images or signals:
 
 ```text
    project author        view author                       view author or client author
@@ -40,7 +40,7 @@ or a signal, for each of the items that the user selects:
 The Julia part of a data view is a struct and a method of `output`, as for `TextView`:
 
 ```julia
-struct TextView <: AbstractDataView end
+struct TextView <: AbstractView end
 DataBrowserAPI.output(text::AbstractString, ::TextView) = text
 ```
 
@@ -114,7 +114,7 @@ the original `DataFrame`, with its own HTML.
 Here are four data views with state:
 
 ```julia
-Base.@kwdef struct TableView <: AbstractDataView
+Base.@kwdef struct TableView <: AbstractView
     first::Int = 1                       # the first row to return
     count::Int = 100                     # the largest number of rows to return
     columns::Vector{String} = String[]   # the columns to return; empty returns all
@@ -127,7 +127,7 @@ function DataBrowserAPI.output(table::Tables.Columns, view::TableView)
     return (; view.first, total, names, cells=[Tables.getcolumn(table, Symbol(name))[rows] for name in names])
 end
 
-Base.@kwdef struct ImageView <: AbstractDataView
+Base.@kwdef struct ImageView <: AbstractView
     top::Float64 = 1                     # the part of the image to return
     bottom::Float64 = Inf
     left::Float64 = 1
@@ -143,7 +143,7 @@ function DataBrowserAPI.output(image::AbstractMatrix{<:Real}, view::ImageView)
         values=Float32.(@view image[rows[1:step:end], columns[1:step:end]]))
 end
 
-Base.@kwdef struct SignalView <: AbstractDataView
+Base.@kwdef struct SignalView <: AbstractView
     from::Float64 = 1                    # the positions to return
     to::Float64 = Inf
     pieces::Int = 4000                   # how many pieces to divide them into, at most
@@ -159,7 +159,7 @@ end
 
 using GeometryBasics: Mesh, coordinates, faces
 
-struct MeshView <: AbstractDataView end
+struct MeshView <: AbstractView end
 DataBrowserAPI.output(mesh::Mesh, ::MeshView) =
     (; points=stack(coordinates(mesh)), triangles=stack(convert.(Int32, convert.(Int, face)) for face in faces(mesh)))
 ```
@@ -808,9 +808,8 @@ These smaller variants of the proposed model were also considered:
 | `output(workspace, view; keywords...)` | The view author can't know how large the window is, so the renderer has to choose the values. Julia does not give Core the types of keywords. If a client sends `3`, an author's keyword `from::Float64` throws an error. The same value would also need both a keyword and a state field that saves it. |
 | output that Core works out at each request and does not keep | Each window and each request calls `output` again, a revision says only that something changed, and the work has no priority among the other computations. |
 | a separate type for each request | It would hold a second list of the same fields, such as the range of the signal and the saved zoom. |
-| one supertype, with Core telling the two apart by their methods of `output` | It saves one name. But a view with only `output(data, view)` would still need fields for items and selections, and so know about items. |
 | data views that also receive metadata | Section 6.3. |
-| a function that says whether a view can show a value | A method of `output` already says so, and `AbstractDataView(data)` chooses the default. |
+| a function that says whether a view can show a value | A method of `output` already says so, and `AbstractView(data)` chooses the default. |
 | one copy of state for each window | A view that is shown in two windows should look the same in both. Splitting a window already copies its view, when each should have its own state. |
 | values that clients can turn into other types, as `cast` does today | Multiple dispatch gives each view a method for each type it can show. To use another value, a function makes it. |
 

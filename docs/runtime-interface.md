@@ -687,16 +687,15 @@ When a window closes, the client ends the subscriptions that its renderer made t
 
 ### Showing the data of items
 
-A *data view*, such as a `TableView`, shows the data of each item of its input `items`, whatever
-its type. In Julia, a data view is a type whose `output(value, view)` turns one value into what a
-client draws. A `SmartView` is a data view that routes each value to another one: the data view that
+A *data view*, such as a `TableView`, gets the items that it shows. The views below show each item on its own, whatever the type of its data. A `SmartView` is a data view that routes each value to another one: the data view that
 the user chose for the type of the value, kept in its state `views`, or else the one that
-`AbstractDataView(value)` gives. Every data view has the kind `data`. Its output lists the items, and
+`AbstractView(value)` gives. The data views of DataBrowserCore have the kind `data`. Their output lists the items, and so does that of
+every view whose `output` returns a generator over its items. It
 continues by the id of an item into what the view shows of its data:
 
 | Address | The value |
 | --- | --- |
-| `views/<view id>/output` | `total`, the number of items, and `items`, the id and label of each item in the state `range` |
+| `views/<view id>/output` | `total`, the number of items, and `items`, the id and label of each item, for a view with the state `range` only of those in it |
 | `views/<view id>/output/<item id>` | the output of the data view that shows the data of the item, read in parts |
 
 A read of `views/<view id>/output/<item id>` gives, beside the part, `shown`: `view`, the name of the data

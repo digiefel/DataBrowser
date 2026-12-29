@@ -171,7 +171,7 @@ end
 function _precompile_code(workspace)::Nothing
     workspace.views["plot"] = MakieView()
     workspace["views/plot/input/items"] = "views/tree/output/selection"
-    views = Dict{String,DataBrowserCore.AbstractDataView}("2/axis" => SmartView())
+    views = Dict{String,DataBrowserCore.AbstractView}("2/axis" => SmartView())
     workspace.views["code"] = CodeView(; views)
     workspace["views/code/input/code"] = "views/plot/code"
     read(workspace, "views/code/output")

@@ -346,11 +346,12 @@ end
     import DataBrowserCore as DBCore
     path = joinpath(mktempdir(), "doubled.jl")
     write(path, """
-        struct Doubled <: API.AbstractDataView end
-        function API.output(value, view::Doubled)
+        struct Doubled <: API.AbstractView end
+        function API.output(value::NamedTuple, view::Doubled)
             twice = 2 .* value.x
             return twice
-        end""")
+        end
+        API.output(items::AbstractVector{<:API.AbstractDataItem}, view::Doubled) = (API.output(API.data(item), view) for item in items)""")
     Revise.includet(@__MODULE__, path)
     project = define_project("data view"; sources=[Source()], config=API.ProjectConfig(save=false))
     register_item!(project, :sample; detect=_ -> true, read=_ -> (x=[1, 2],))

@@ -138,7 +138,6 @@ what it shows from its input and its state. [Views](views.md) explains how to de
 
 ```@docs
 DataBrowserAPI.AbstractView
-DataBrowserAPI.AbstractDataView
 DataBrowserAPI.kind
 DataBrowserAPI.output
 DataBrowserAPI.selected

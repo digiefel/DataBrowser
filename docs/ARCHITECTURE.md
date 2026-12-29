@@ -1019,10 +1019,9 @@ A client uses the same addresses. The value at an address has a revision, a numb
 subscribes to the address to learn about each new one. It then reads the part of the value that a window needs, and never waits for an item to compute or load.
 A background task (`tell!`) follows the workspace and the assignments, and gives a new revision only to the values that changed.
 
-A data view (`AbstractDataView`) turns one value into what a client draws, such as a table or an
-image. Like any view, it follows a selection and shows the data of each of its items; the workspace
-gives every data view its items, the part on screen and the rows that a user selects, so a project
-adds a way to look at its data with one type and one method of `output`. A `SmartView` is a data
+A *data view*, such as a table, an image or a histogram, gets the items that it shows, and a *workspace view*, such as the tree, gets the whole
+workspace. The first argument of `output` tells the two apart. A data view can compute one output from all its items, or return one output for each item. In the second case, the first items show while the
+others still load, and an item that fails leaves the others. A project adds a way to look at its data with one type and one method of `output`. A `SmartView` is a data
 view that routes each value to the data view that the user chose for its type, or a default one.
 
 `serve(workspace)` in `DataBrowser` lets clients follow, read and write the values at these addresses over a WebSocket,

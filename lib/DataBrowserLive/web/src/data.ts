@@ -27,7 +27,7 @@ import './data.css'
 import type { View } from './renderer'
 import { rowSelection } from './rows'
 import { pick } from './picker'
-import { renderer } from './renderer'
+import { renderer, renderers } from './renderer'
 import { at, output as outputOf, type Part, type Reply, type Workspace, type Shown } from './runtime'
 
 // A part that holds nothing: its reply gives the kind and the size of a value.
@@ -70,9 +70,10 @@ export const displays = new Map<string, Display>()
 /** The name of a data view without its modules: `TableView` for `DataBrowserCore.TableView`. */
 export const shortName = (name: string) => name.split('.').at(-1)!
 
-/** Add the display of the data view `name`. */
+/** Add the display of the data view `name`. It also draws the windows of that view, unless its kind has a renderer already. */
 export function display(name: string, added: Display) {
   displays.set(name, added)
+  if (!renderers.has(name)) renderer(name, dataRenderer)
 }
 
 // The size of a value, for its title: the rows and columns of a table, or the size of an array.
@@ -214,6 +215,7 @@ export function dataView(el: HTMLElement, ws: Workspace, view: View, known?: { i
   return () => Promise.all(sections.map(item => item.redraw()))
 }
 
-export default renderer('data', (el, view, ws) => {
+function dataRenderer(el: HTMLElement, view: View, ws: Workspace) {
   dataView(el, ws, view)
-})
+}
+export default renderer('data', dataRenderer)

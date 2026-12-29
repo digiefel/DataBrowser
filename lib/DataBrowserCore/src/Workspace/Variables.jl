@@ -49,7 +49,6 @@
 #
 # TODO: when a run calls a function several times, as `process` can call a helper, the values are those of the call that began last, and a loop leaves those of its last pass.
 # TODO: the values stay in memory after the user hides the last variable, until the code view leaves or shows other code.
-# TODO: the output of a data view runs at each read of a client, so its values come from a run of their own.
 
 const WAITS = Failure("Waits for Run")
 
@@ -123,8 +122,7 @@ end
 function runs_of(workspace::Workspace, x::String, view::PlacedView{CodeView}, methods::Vector{Method})::Vector{RunKey}
     shown = shown_view(view)
     if shown !== nothing
-        alone = !isempty(input(view, :items).addresses) || @lock(workspace.view_table.lock, workspace.view_table.views[shown]) isa PlacedView{<:AbstractDataView}
-        return RunKey[alone ? OwnRun(x, shown) : shown]
+        return RunKey[isempty(input(view, :items).addresses) ? shown : OwnRun(x, shown)]
     end
     code_runs!(workspace, x).script === nothing || return RunKey[x]
     ids = items(workspace, input(view, :items))
@@ -156,11 +154,11 @@ end
 
 # The views whose code can call `method`.
 function views_that_run(workspace::Workspace, x::String, method::Method)::Vector{RunKey}
-    declared = @lock workspace.view_table.lock [id => view for (id, view) in workspace.view_table.views if !(view isa PlacedView{CodeView})]
+    declared = @lock workspace.view_table.lock [id for (id, view) in workspace.view_table.views if !(view isa PlacedView{CodeView})]
     found = RunKey[]
-    for (id, view) in declared
+    for id in declared
         roots = Any[place for place in methods_to_show(workspace, current_view(workspace, id)) if place isa Method]
-        isempty(roots) || calls_method(code_revision(roots), method) && push!(found, view isa PlacedView{<:AbstractDataView} ? OwnRun(x, id) : id)
+        isempty(roots) || calls_method(code_revision(roots), method) && push!(found, id)
     end
     return found
 end
@@ -378,22 +376,25 @@ function run_again!(workspace::Workspace, x::String, run::OwnRun, _)
     stamp = own_stamp(workspace, x, run)
     view = @lock workspace.view_table.lock workspace.view_table.views[x]
     try
-        recorded(() -> run_once(workspace, taken_view(workspace, run.view, input(view, :items))), workspace, run)
+        recorded(() -> with_first(workspace, shown_output(workspace, taken_view(workspace, run.view, input(view, :items)))), workspace, run)
     finally
         @lock workspace.view_table.lock haskey(workspace.view_table.watched.recordings, run) && (workspace.view_table.watched.recordings[run].stamp = stamp)
     end
 end
-# A data view shows each of its items with a call of its own. The code runs on the first item that did not fail, once its data is computed.
-run_once(workspace::Workspace, view::PlacedView) = shown_output(workspace, view)
-function run_once(workspace::Workspace, x::PlacedView{<:AbstractDataView})
-    given = input(x, :items)
-    followed_value(workspace, given) === nothing || return Base.invokelatest(output, workspace[given], x.view)
-    ids = items(workspace, given)
-    for id in ids[within(x.range, length(ids))]
-        processed(workspace, [id]) || return nothing
-        readiness(workspace, id) == FAILED || return Base.invokelatest(output, data(workspace.items[id]), x.view)
+# A view that shows each item on its own computes an item when a client reads it. A run that records values computes the first item that did not fail as well, once its data is
+# computed.
+with_first(::Workspace, found) = found
+function with_first(workspace::Workspace, found::ShownItems)::ShownItems
+    RECORDING[] === nothing && return found
+    for entry in found.items
+        entry isa ValueShown && (reached(Walk(workspace), entry); break)
+        processed(workspace, [entry.id]) || break
+        readiness(workspace, entry.id) == FAILED && continue
+        item = workspace.items[entry.id]
+        entry.f === nothing ? Base.invokelatest(output, data(item), entry.view) : Base.invokelatest(entry.f, item)
+        break
     end
-    return nothing
+    return found
 end
 
 # Whether the view `x` has a host part that calls `output` itself at each new revision, as a plot has while a window of it is open. A code view then waits for it instead of running the code once more.

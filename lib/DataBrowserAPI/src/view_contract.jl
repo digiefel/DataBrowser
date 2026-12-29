@@ -52,7 +52,6 @@ label(view::AbstractView)::String = replace(String(nameof(typeof(view))), r"View
 
 """
     output(<input>..., view::AbstractView)
-    output(value, view::AbstractDataView)
 
 What `view` shows, its *output*, computed from its input and its state. The arguments before `view` are the inputs, and the name of each is a word of its address:
 
@@ -62,8 +61,11 @@ DataBrowserAPI.output(items, reference, view::<view type>) = <what the client dr
 DataBrowserAPI.output(view::<view type>) = <what the client draws>                         # a view without input
 ```
 
+A *data view*, such as a table, an image or a histogram, gets the items that it shows. A *workspace view*, such as a tree of all items, gets the whole workspace instead: the type of its
+argument is `Workspace`.
+
 An input that follows items, such as the selection of another view, gives the method a vector of these items, with their data. An input that follows another value,
-such as the output of another view, gives that value. If the type of an argument is `Workspace`, the method gets the whole workspace, as for a tree of all items.
+such as the output of another view, gives that value.
 
 The fields of `view` hold the present state. The names `selection` and `label` belong to the workspace, so no field has them. The workspace keeps the result, and computes it again when the input changes, or a state that the method read, as `view.<state>`. A
 state that it did not read, such as the width of a column, only goes to the windows:
@@ -77,6 +79,22 @@ state that it did not read, such as the width of a column, only goes to the wind
 
 The output has the address `views/<view id>/output`, and a piece of it the address that continues into it, such as
 `views/<view id>/output/counts` for the field `counts` of a named tuple.
+
+## Each item on its own
+
+If a data view shows its items one below the other, return a generator over them. It looks like a list in round brackets, and Julia computes an entry only when something reads it. So the
+first item shows while the others still load, one that fails leaves the others, and each has an address of its own, `views/<view id>/output/<item id>`:
+
+```julia
+DataBrowserAPI.output(items, view::<view type>) = (<what the client draws for `item`> for item in items)
+```
+
+With a method for the data of one item too, a `SmartView` can choose the view for items of this type:
+
+```julia
+DataBrowserAPI.output(value::<type of the data>, view::<view type>) = <what the client draws>
+DataBrowserAPI.output(items::AbstractVector{<:AbstractDataItem}, view::<view type>) = (output(data(item), view) for item in items)
+```
 
 ## The size of a view
 
@@ -116,7 +134,7 @@ DataBrowserCore follows it at the address `views/<view id>/code`. Each entry is 
 - `(; file)`, a whole file, by its path from the folder of `databrowser.toml`
 - `(; text)`, code that is in no file
 
-The default gives the methods of [`output`](@ref) for the type of `view`. A view type whose `output` calls
+The default gives the methods of [`output`](@ref) for the type of `view`, in the order of the file. A view type whose `output` calls
 functions that the user chooses, such as the plots of a project, defines a method that gives these. It can take the same input as `output`:
 
 ```julia
@@ -125,7 +143,7 @@ DataBrowserAPI.code(view::<type of the view>) = collect(methods(view.<field with
 
 If the user can choose the whole code of a view, its type has a field `code`, which holds an [`Address`](@ref) or the code itself. An assignment to `views/<view id>/code` then sets it.
 """
-code(view::AbstractView) = view_methods(output, typeof(view))
+code(view::AbstractView) = sort(view_methods(output, typeof(view)); by=method -> (string(method.file), method.line))
 
 """
     view_methods(f, V) -> Vector{Method}
@@ -203,41 +221,18 @@ The message that ends what a view runs: the continuous run, or the one that [`Ru
 struct Stop end
 
 """
-Supertype for data views. A *data view* shows one value, such as the data of an item: a table, an
-image, a text. It defines `output(value, view)`, what a window needs to draw `value`, and its fields
-are its state:
+    AbstractView(value) -> AbstractView
+
+The view that shows `value`, such as the data of an item, until the user chooses another one: a `SmartView` of DataBrowserCore shows each item in this way. DataBrowserCore
+defines it for tables, arrays, texts and other values, and a package or a project adds a method for its own types:
 
 ```julia
-struct <data view type> <: AbstractDataView end
-DataBrowserAPI.output(value::<type of the data>, view::<data view type>) = <what the client draws>
-
-output(value, view::AbstractDataView)   # a data view needs no workspace
+DataBrowserAPI.AbstractView(::AbstractMatrix) = ImageView()    # show each matrix as an image
 ```
 
-In a workspace, a data view follows a selection as any view does, and shows the data of each of
-its items. The workspace gives every data view the input `items`, so its author writes only its state and `output`:
-
-```julia
-workspace.views["<view id>"] = view::AbstractDataView
-workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
-```
-
-A `SmartView` of DataBrowserCore is a data view that shows each value through the data view that the
-user chose for its type, or else the one that `AbstractDataView(value)` gives. A data view can show
-every value for which `output` has a method, so the methods say which data views a user can choose
-for a value.
-
-    AbstractDataView(value) -> AbstractDataView
-
-The data view that shows `value` until the user chooses another one. DataBrowserCore defines it for
-tables, arrays, texts and other values, and a package or a project adds a method for its own types:
-
-```julia
-DataBrowserAPI.AbstractDataView(::AbstractMatrix) = ImageView()    # show each matrix as an image
-```
+The user can choose among the views that show the data of one item (see [`output`](@ref)) and have a method for this type.
 """
-abstract type AbstractDataView <: AbstractView end
-kind(::Type{<:AbstractDataView}) = :data
+AbstractView(value)
 
 """
     Address(text)

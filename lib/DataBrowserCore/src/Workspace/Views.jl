@@ -195,7 +195,7 @@ DataBrowserAPI.label(view::ClientView) = view.type
     parameters(f, V) -> Vector{Pair{Symbol,Type}}
 
 Internal. The name and the type of each argument that the methods of `f`, such as `output`, take before a view of the type `V`. If several methods take such a view, the names are those of the first
-one, and each type is the union of theirs. The result stays until Julia defines something new, which changes the world counter.
+one that takes items, and each type is the union of theirs. The result stays until Julia defines something new, which changes the world counter.
 """
 function parameters(f, V::Type)::Vector{Pair{Symbol,Type}}
     world = Base.get_world_counter()
@@ -203,7 +203,7 @@ function parameters(f, V::Type)::Vector{Pair{Symbol,Type}}
         known = get(PARAMETERS[], (f, V), nothing)
         known !== nothing && first(known) == world && return last(known)
         found = Pair{Symbol,Type}[]
-        for (i, method) in enumerate(view_methods(f, V))
+        for (i, method) in enumerate(sort(view_methods(f, V); by=!takes_items))
             types = Any[Base.rewrap_unionall(T, method.sig) for T in Base.unwrap_unionall(method.sig).parameters[2:end] if !Base.isvarargtype(T)]
             types = types[1:findlast(T -> T <: AbstractView && T !== Union{}, types)-1]
             i == 1 ? append!(found, Pair{Symbol,Type}[name => T for (name, T) in zip(Base.method_argnames(method)[2:end], types)]) :
@@ -213,12 +213,12 @@ function parameters(f, V::Type)::Vector{Pair{Symbol,Type}}
         found
     end
 end
+# Whether the first argument of `method` can be a list of items.
+takes_items(method::Method)::Bool = (T = Base.rewrap_unionall(Base.unwrap_unionall(method.sig).parameters[2], method.sig); typeintersect(T, AbstractVector{<:AbstractDataItem}) !== Union{})
 const PARAMETERS = Base.Lockable(Dict{Tuple{Any,Type},Pair{UInt,Vector{Pair{Symbol,Type}}}}())
 
-# The inputs of a view of the type `V`, each with the type of its argument. An argument of the type `Workspace` gets the workspace itself. The
-# workspace gives every data view the same input.
+# The inputs of a view of the type `V`, each with the type of its argument. An argument of the type `Workspace` gets the workspace itself.
 view_inputs(V::Type{<:AbstractView})::Vector{Pair{Symbol,Type}} = filter(((_, T),) -> T !== Workspace, parameters(output, V))
-view_inputs(::Type{<:AbstractDataView})::Vector{Pair{Symbol,Type}} = [:items => ViewInput]
 # What an input follows at first: nothing, or every item for an input that can be `nothing`, as that of a `MetadataTable`.
 is_optional(T::Type)::Bool = T !== Any && Nothing <: T
 unset(T::Type)::Union{Nothing,ViewInput} = is_optional(T) ? nothing : ViewInput(String[])
@@ -227,7 +227,7 @@ unset(T::Type)::Union{Nothing,ViewInput} = is_optional(T) ? nothing : ViewInput(
     PlacedView(view, inputs, selection, range)
 
 Internal. The view `view` as the workspace keeps it: with what each of its `inputs` follows, and with the id of the selection that it shares with another view, or `""` for one of its own.
-A data view also has a `range`, the positions of the items that its output holds, which is `nothing` for any other view.
+A `ValueView`, such as a `TableView`, also has a `range`, the positions of the items that its output holds, which is `nothing` for any other view.
 """
 struct PlacedView{V<:AbstractView} <: AbstractView
     view::V
@@ -236,7 +236,6 @@ struct PlacedView{V<:AbstractView} <: AbstractView
     range::Union{Nothing,UnitRange{Int}}
 end
 PlacedView(view::AbstractView, range=nothing) = PlacedView(view, Pair{Symbol,Union{Nothing,ViewInput}}[name => unset(T) for (name, T) in view_inputs(typeof(view))], "", range)
-PlacedView(view::AbstractDataView) = PlacedView(view, 1:20)
 DataBrowserAPI.kind(x::PlacedView) = kind(x.view)
 DataBrowserAPI.label(x::PlacedView) = Base.invokelatest(DataBrowserAPI.label, x.view)
 
@@ -248,7 +247,7 @@ input(x::PlacedView, name::Symbol)::Union{Nothing,ViewInput} =
 arguments(f, workspace::Workspace, x::PlacedView)::Vector{Any} = Any[argument(T, workspace, x, name) for (name, T) in parameters(f, typeof(x.view))]
 argument(::Type{Workspace}, workspace::Workspace, ::PlacedView, ::Symbol) = workspace
 argument(::Type{<:Union{Nothing,ViewInput}}, ::Workspace, x::PlacedView, name::Symbol) = input(x, name)
-argument(::Type, workspace::Workspace, x::PlacedView, name::Symbol) = (given = input(x, name); given === nothing ? nothing : workspace[given])
+argument(T::Type, workspace::Workspace, x::PlacedView, name::Symbol) = (given = input(x, name); given === nothing ? nothing : given_value(T, workspace, given))
 
 # Whether the output of `x` holds items of the whole workspace, as a tree does.
 follows_workspace(x::PlacedView)::Bool = all(isnothing ∘ last, x.inputs) && any(T -> T === Workspace, last.(parameters(output, typeof(x.view))))
@@ -1823,11 +1822,11 @@ as `output` threw it, such as the `ArgumentError` of a sort that DuckDB cannot r
 """
 function view_output(x::OutputRead)
     views, view = x.workspace.view_table, x.output.view
-    view.view isa AbstractDataView || !isempty(view_methods(output, typeof(view.view))) ||
+    !isempty(view_methods(output, typeof(view.view))) ||
         error("A view of the type $(type_name(view)) has no output: `output` has no method for it")
     try
         run() = noting_states(() -> with(() -> shown_output(x.workspace, view), READ_VIEW => x.output.view_id), views, view)
-        found = view isa PlacedView{CodeView} ? run() : recorded(run, x.workspace, x.output.view_id)
+        found = view isa PlacedView{CodeView} ? run() : recorded(() -> with_first(x.workspace, run()), x.workspace, x.output.view_id)
         ## The address of such a field would be that of the selection.
         hasproperty(found, :selection) && error("The output of a $(type_name(view)) has a field 'selection', which every view has already")
         return found
@@ -1837,8 +1836,8 @@ function view_output(x::OutputRead)
     end
 end
 
-# What the code of `x` gives for its input and its state.
-shown_output(workspace::Workspace, x::PlacedView) = Base.invokelatest(output, arguments(output, workspace, x)..., x.view)
+# What the code of `x` gives for its input and its state. `DataViews.jl` has the method for a `ValueView`.
+shown_output(workspace::Workspace, x::PlacedView) = listed(workspace, x, Base.invokelatest(output, arguments(output, workspace, x)..., x.view))
 
 """
     shares_output(view::AbstractView) -> Bool
@@ -1852,7 +1851,6 @@ shares_output(x::PlacedView)::Bool = shares_output(x.view)
 
 # The code that an output runs: the type of the view and the methods of `output` that it can call.
 code_roots(::AbstractProject, ::Type{<:Tuple{typeof(view_output),OutputOf{PlacedView{V}}}}, f) where {V} = Any[V; view_methods(output, V)]
-code_roots(::AbstractProject, ::Type{<:Tuple{typeof(view_output),OutputOf{PlacedView{V}}}}, f) where {V<:AbstractDataView} = Any[V; data_view_code(V)]
 
 # Keep the output `c` of the view `x` as the latest one, and forget the oldest beyond
 # `KEPT_OUTPUTS`, and those of the views that left. The bookkeeper runs it.
@@ -2167,8 +2165,8 @@ function with_piece(x::AbstractDict, rest::Vector{String}, value)
     value === nothing ? delete!(x, key) : (x[key] = taken_state(valtype(x), value))
     return x
 end
-# A data view inside a state, such as one that a code view shows, has states of its own.
-function with_piece(x::AbstractDataView, rest::Vector{String}, value)
+# A view inside a state, such as one that a code view shows, has states of its own.
+function with_piece(x::AbstractView, rest::Vector{String}, value)
     any(field -> string(field.name) == first(rest), view_fields(x)) || error("A $(typeof(x)) has no state '$(first(rest))'")
     return with_fields(x, [string(field.name) != first(rest) ? field.value :
         length(rest) == 1 ? taken_state(field.type, value) : with_piece(copy_state(field.value), rest[2:end], value) for field in view_fields(x)])
@@ -2361,8 +2359,8 @@ function rebuilt(kept)
     name isa AbstractString && '.' in name || return Dict{String,Any}(key => rebuilt(field) for (key, field) in kept)
     fields = Dict{String,Any}(key => rebuilt(field) for (key, field) in kept if key != "type")
     T = named(name)
-    ## A client that chooses a data view can give its name alone: each state that it leaves out has its default.
-    if T isa Type && T <: AbstractDataView && Base.invokelatest(hasmethod, T, Tuple{})
+    ## A client that chooses a view can give its name alone: each state that it leaves out has its default.
+    if T isa Type && T <: AbstractView && Base.invokelatest(hasmethod, T, Tuple{})
         default = Base.invokelatest(T)
         foreach(field -> get!(fields, string(field), getfield(default, field)), fieldnames(T))
     end

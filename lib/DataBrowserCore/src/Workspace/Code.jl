@@ -75,9 +75,9 @@ output(view).variables["process"]["<name>"]                                     
 ```
 """
 struct CodeView <: AbstractView
-    views::Dict{String,AbstractDataView}
+    views::Dict{String,AbstractView}
 end
-CodeView(; views=Dict{String,AbstractDataView}()) = CodeView(views)
+CodeView(; views=Dict{String,AbstractView}()) = CodeView(views)
 DataBrowserAPI.kind(::Type{CodeView}) = :code
 DataBrowserAPI.label(x::PlacedView{CodeView}) = code_label(code_address(x))
 code_label(::Nothing) = "Code"
@@ -157,10 +157,7 @@ end
 
 # What `DataBrowserAPI.code` gives for `x`. The views that come with DataBrowserCore show no code of the project.
 code_of(workspace::Workspace, x::PlacedView) = Base.invokelatest(DataBrowserAPI.code, arguments(DataBrowserAPI.code, workspace, x)..., x.view)
-DataBrowserAPI.code(::Union{TreeView,MetadataTable,CodeView}) = Method[]
-DataBrowserAPI.code(view::AbstractDataView) = data_view_code(typeof(view))
-data_view_code(V::Type{<:AbstractDataView}) = view_methods(output, V)
-data_view_code(::Type{<:Union{SmartView,TableView,ImageView,TextView,PageView,StructureView}}) = Method[]
+DataBrowserAPI.code(::Union{TreeView,MetadataTable,CodeView,ValueView}) = Method[]
 # A view with no Julia code, such as that of a mod, has the file that its client gave.
 DataBrowserAPI.code(view::ClientView) = isempty(view.file) ? Method[] : [(; view.file)]
 
@@ -443,7 +440,7 @@ the output of a data view, so a client draws both in the same way.
 """
 struct ShownVariables
     view_id::String
-    views::Dict{String,AbstractDataView}
+    views::Dict{String,AbstractView}
 end
 function field(x::ShownVariables, path::AbstractString)
     view = get(() -> error("The code view shows no variable '$path'"), x.views, path)

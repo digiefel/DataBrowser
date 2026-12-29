@@ -210,3 +210,22 @@ end
         @test shown() == "Digits"
     end
 end
+
+@testitem "a view shows each item on its own, or all items together" setup=[ViewPartsTests] begin
+    Base.@kwdef struct Squares <: API.AbstractView
+        together::Bool = false
+    end
+    square(item) = id(item) == "c" ? error("no square") : API.data(item)^2
+    API.output(items, view::Squares) = view.together ? sum(item -> API.data(item)^2, items) : (square(item) for item in items)
+    in_workspace() do workspace
+        workspace.views["squares"] = Squares()
+        workspace["views/squares/input/items"] = ["items/b", "items/c", "items/d"]
+        shown = workspace["views/squares/output"]
+        @test [item.id for item in shown.items] == ["b", "c", "d"]
+        ## The item that fails leaves the others.
+        @test workspace["views/squares/output/b"] == 4 && workspace["views/squares/output/d"] == 16
+        @test workspace["views/squares/output/c"] isa DBCore.Failure
+        workspace["views/squares/state/together"] = true
+        @test workspace["views/squares/output"] == 4 + 9 + 16
+    end
+end

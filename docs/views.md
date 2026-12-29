@@ -203,7 +203,7 @@ workspace["views/<id of the code view>/state/views/<function>%2F<variable>"] = S
 # Get the values for the items selected in a view, from a run of their own.
 workspace["views/<id of the code view>/input/items"] = "views/<id of the view to follow>/output/selection"
 # Show the value in another view.
-workspace.views["<view id>"] = view::AbstractDataView
+workspace.views["<view id>"] = view::AbstractView
 workspace["views/<view id>/input/items"] = "views/<id of the code view>/output/variables/<function>/<variable>"
 ```
 
@@ -417,26 +417,31 @@ belong to another part of the code then. Read the file again after each of your 
 A view type whose `output` calls functions that the user chooses says where their code is with a method of
 `DataBrowserAPI.code`.
 
-A *data view* shows the data of each of its items, which is a value of any type, through a method
-`output(value, view)` that turns one value into what a client draws. DataBrowser provides five data
-views: a `TableView` shows a value as a table, or an array as a grid, an `ImageView` as an image, a
+A *data view* gets the items that it shows, and a *workspace view*, such as the tree, gets the whole workspace. A method `output(items, view)` of a data view
+can compute one output from all items, as a histogram does, or return one output for each item. DataBrowser provides five data
+views that show each item on its own, whatever the type of its data: a `TableView` shows a value as a table, or an array as a grid, an `ImageView` as an image, a
 `TextView` as text, a `PageView` as an HTML page, and a `StructureView` as a list of fields. Like
-any view, a data view has the input `items` and a selection, here the rows that a user selects. The workspace calls `output` for each item, and it
-also gives every data view the state `range`. The author of a
-data view writes only its own state, such as `expanded` of a `StructureView`.
+any view, a data view has the input `items` and a selection, here the rows that a user selects. These views also have the state `range`, the positions of the items that the output holds.
 
 A `SmartView` is a data view that routes each value to another data view: the one that the user
 chose for the type of the value, kept in its state `views`, or else the one that
-`AbstractDataView(value)` gives. A project adds a data view of its own as a subtype of
-`AbstractDataView` with a method of `output`:
+`AbstractView(value)` gives. A project adds a data view of its own as a subtype of
+`AbstractView`. If its `output` returns a generator over the items, which looks like a list in round brackets, the view shows each item on its own:
 
 ```julia
-struct <data view type> <: AbstractDataView end
-DataBrowserAPI.output(value::<type of the data>, ::<data view type>) = <what the client draws>
-DataBrowserAPI.AbstractDataView(::<type of the data>) = <data view type>()    # a `SmartView` then chooses it for this type
+struct <view type> <: AbstractView end
+DataBrowserAPI.output(items, view::<view type>) = (<what the client draws for `item`> for item in items)
 
-workspace.views["<view id>"] = view::AbstractDataView    # shows every item in this data view, and `SmartView()` each item in the one that fits it
+workspace.views["<view id>"] = <view type>()
 workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
+```
+
+A `SmartView` needs a method for one value too, and can then choose the view for data of this type:
+
+```julia
+DataBrowserAPI.output(value::<type of the data>, view::<view type>) = <what the client draws>
+DataBrowserAPI.output(items::AbstractVector{<:AbstractDataItem}, view::<view type>) = (output(data(item), view) for item in items)
+DataBrowserAPI.AbstractView(::<type of the data>) = <view type>()    # the first choice for this type
 ```
 
 `SmartView(view)` starts with `view` chosen for every type of value. The
@@ -624,7 +629,7 @@ DataBrowserAPI.output(items, view::<view type>) = <a value computed from items>
 
 workspace.views["<id of the first view>"] = <view type>()
 workspace["views/<id of the first view>/input/items"] = "views/<id of the view to follow>/output/selection"
-workspace.views["<id of the second view>"] = view::AbstractDataView
+workspace.views["<id of the second view>"] = view::AbstractView
 workspace["views/<id of the second view>/input/items"] = "views/<id of the first view>/output"
 ```
 
@@ -640,7 +645,7 @@ workspace["views/<id of another view>/state/sort"] = Address("views/<view id>/st
 ```
 
 A new sort in either view then changes both. A state can also follow a value that no user changes, such as a field of the output of another view. It then changes with that value until
-the user or a script gives the state a value of its own. To end the following and keep the present value, assign `nothing`.
+the user or a script gives the state a value of its own. To end the following and keep the present value, assign the state its own address.
 
 ### The inputs of the views that come with DataBrowser
 
