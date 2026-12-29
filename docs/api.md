@@ -184,7 +184,7 @@ DataBrowserCore.item_address
 
 ```@docs
 Base.getindex(::DataBrowserCore.Contents{:items}, ::AbstractVector{<:AbstractString})
-Base.setindex!(::DataBrowserCore.Contents{:items}, ::Union{DataBrowserAPI.SubItem,DataBrowserAPI.Selection}, ::AbstractString)
+Base.setindex!(::DataBrowserCore.Contents{:items}, ::DataBrowserAPI.SubItem, ::AbstractString)
 DataBrowserCore.query
 ```
 
