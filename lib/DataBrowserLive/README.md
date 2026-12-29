@@ -25,6 +25,7 @@ its own. The design is in
 | `web/src/phone.ts`, `web/src/phone.css` | What the web client does differently on a phone: screens to swipe through, the menu of a window, and sizes for a finger |
 | `web/src/pair.ts` | The button that pairs a device, such as a phone, and its panel with the QR code |
 | `web/src/commands.ts` | Commands, the keys that run them, and the command palette |
+| `web/src/settings.ts` | The settings screen, with a line for each setting of the project and each module that the host lists |
 | `web/src/picker.ts` | The picker: a list that filters as the user types |
 | `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write`, `request` and `open`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
 | `web/src/renderer.ts` | The renderers of this client, one for each kind of view |
@@ -122,6 +123,7 @@ and Cmd the Command key.
 | `Alt+T` | `terminal.new` | Open a new terminal in a window below the focused one |
 | `Alt+R` | `repl.new` | Open a new REPL of the workspace in a window below the focused one |
 | `Alt+C` | `metadata.columns` | Pick a column of the metadata table in the focused window, to hide it or show it again |
+| `Cmd+,` | `settings.open` | Open the settings screen, or close it; `Ctrl+,` on Linux and Windows |
 | | `keys.change` | Choose the keys of a command |
 
 The arrow keys work in place of `H`, `J`, `K` and `L`.
@@ -212,9 +214,26 @@ opens the list of the data views that can show the value. The choice then applie
 that type in the view, and "Automatic" takes it back. If a value cannot show in the chosen way, the
 view shows the error, and the button still changes the choice.
 
+### Change the settings
+
+Cmd+, or Ctrl+, opens the settings screen, and so does "Settings" in the command palette. On a phone,
+it is in the menu of a window. The screen shows:
+
+- each setting of the project, such as the most memory that the cache takes, with what it does. A click on an
+  explanation that goes on shows the rest;
+- each module that you can switch off, such as the color picker of the code view;
+- the button that changes the keys.
+
+A change counts at once. If the workspace refuses a value, the screen says why, and Escape gives the
+last value back. "Reset" shows beside a setting that differs from the code of the project, and
+brings back the value that the code gives. The windows stay usable while the screen is open.
+
+The screen lists what the workspace holds, so a new setting or module shows without a change of the client:
+see `ProjectConfig` in [the API](../../docs/api.md#Project-config).
+
 ### Choose the keys
 
-Run "Change keys" from the command palette, pick a command, press the keys that should run it, and
+Run "Change keys" from the command palette or from the settings, pick a command, press the keys that should run it, and
 press Enter. The new keys take the place of the ones that the command had, and the panel lists the
 other commands that lose their keys. If you press several keys one after the other, they become a
 *chord*, a sequence of keys that runs one command, such as Ctrl+K and then G. If you press Enter

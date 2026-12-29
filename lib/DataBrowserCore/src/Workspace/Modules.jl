@@ -245,7 +245,14 @@ function load_module(file::String)::Module
 end
 modules_in(mod::Module) = Module[x for name in names(mod; all=true) if isdefined(mod, name) for x in (getglobal(mod, name),) if x isa Module && x !== mod && parentmodule(x) === mod]
 
-read_address(workspace::Workspace, ::Val{:modules}; columns=nothing, asked...) = part(JSON.json(modules(workspace.folder)); asked...)
+# One row for each module, sorted by name: its name, whether it is on, and its docstring, which is empty for a file that did not load yet.
+function read_address(workspace::Workspace, ::Val{:modules}; range=nothing, columns=nothing, _...)
+    found = sort!(collect(modules(workspace.folder)))
+    about(name) = @lock MODULES let mod = MODULES[][endswith(name, ".jl") ? joinpath(workspace.folder, "mods", name) : name].mod
+        mod === nothing ? "" : explanation(mod)
+    end
+    return part((; name=String[first(row) for row in found], on=Bool[last(row) for row in found], about=String[about(first(row)) for row in found]); rows=range, columns)
+end
 
 # ## The JavaScript of a package
 #

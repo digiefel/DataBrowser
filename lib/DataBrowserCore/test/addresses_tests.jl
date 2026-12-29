@@ -29,7 +29,7 @@ API.metadata(x::Named) = Dict(:letters => length(x.name))
 # Call `f` with a workspace of these items, whose folder has a module that is on.
 function in_workspace(f)
     folder = mktempdir()
-    write(joinpath(mkpath(joinpath(folder, "mods")), "quiet.jl"), "module Quiet end")
+    write(joinpath(mkpath(joinpath(folder, "mods")), "quiet.jl"), "\"The quiet module. It does nothing.\"\nmodule Quiet end")
     workspace = wait_workspace_idle!(open_workspace(AddressProject(folder)); timeout=60)
     try
         f(workspace)
@@ -101,5 +101,24 @@ end
         end
         @test_throws Exception workspace["items/a/label"] = "A"
         @test_throws Exception workspace["nothing"] = 1
+    end
+end
+
+@testitem "a client reads each setting and each module with its explanation" setup=[AddressTests] begin
+    using DataBrowserCore
+    in_workspace() do workspace
+        # The code of this project gives `save=false`, and every other setting its default.
+        workspace.config.cache_memory_limit = "2 GB"
+        settings = read(workspace, "config").table
+        row = only(findall(==("cache_memory_limit"), settings.name))
+        @test (settings.value[row], settings.given[row]) == ("\"2 GB\"", "\"1 GB\"")
+        row = only(findall(==("save"), settings.name))
+        @test (settings.value[row], settings.given[row]) == ("false", "false")
+        @test Symbol.(settings.name) == collect(propertynames(workspace.config))
+        @test !any(isempty, settings.about)
+        workspace.modules["quiet.jl"] = false
+        modules = read(workspace, "modules").table
+        row = only(findall(==("quiet.jl"), modules.name))
+        @test (modules.on[row], modules.about[row]) == (false, "The quiet module. It does nothing.")
     end
 end

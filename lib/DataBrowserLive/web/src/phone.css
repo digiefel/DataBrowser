@@ -239,7 +239,8 @@
   font-size: 13px;
 }
 
-.phone db-status {
+.phone db-status,
+.phone db-settings {
   inset: auto 0 0;
   box-sizing: border-box;
   width: 100%;
@@ -249,11 +250,50 @@
   border-radius: 16px 16px 0 0;
 }
 
-.phone db-status .close {
+.phone db-status header,
+.phone db-settings header {
+  align-items: center;
+}
+
+.phone db-status .close,
+.phone db-settings .close {
   width: 44px;
   height: 44px;
   font-size: 22px;
+  line-height: 44px;
   text-align: center;
+}
+
+/* The settings, with letters and controls for a finger. */
+.phone db-settings .setting {
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.phone db-settings p {
+  font-size: 13px;
+}
+
+.phone db-settings .setting button {
+  line-height: 44px;
+}
+
+.phone db-settings input[type='text'] {
+  height: 36px;
+}
+
+.phone db-settings input[type='checkbox'] {
+  width: 48px;
+  height: 28px;
+  border-radius: 14px;
+}
+
+.phone db-settings input[type='checkbox']::after {
+  width: 24px;
+}
+
+.phone db-settings input[type='checkbox']:checked::after {
+  left: 22px;
 }
 
 /* The lists and tables. A finger on the right border of a column changes its width, and elsewhere it scrolls. */
