@@ -87,6 +87,12 @@ end
         @lock WgpuMakie.FIGURE_LOCK rectangle(one)[] = (; axis=only(blocks(one)), limits=Rect2d(1.5, 0, 2, 5))
         @test waits(() -> rows() == [a => [2, 3]])
         @test workspace["views/plot/state/selection"] == Dict("1,1" => [1.5, 0.0, 3.5, 5.0])
+        ## The same rectangle comes again after a script selected something else, before the plot takes the selection of the script.
+        @lock WgpuMakie.FIGURE_LOCK begin
+            workspace["views/plot/state/selection"] = [Base.view(workspace.items[a], [1], :)]
+            workspace["views/plot/state/selection"] = Dict("1,1" => [1.5, 0.0, 3.5, 5.0])
+        end
+        @test waits(() -> rows() == [a => [2, 3]])
         ## Another item is drawn too, and a larger rectangle holds one of its rows.
         workspace["views/table/state/selection"] = [a, b]
         workspace["views/plot/state/selection"] = Dict("1,1" => [1.5, 0.0, 3.5, 25.0])
