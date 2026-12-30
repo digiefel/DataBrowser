@@ -24,6 +24,7 @@
     WRITE
     FILL
     CLEAR
+    COPY
     DROP_BUFFER
     TEXTURE
     DROP_TEXTURE
@@ -33,6 +34,7 @@
     DROP_GROUP
     COMPUTE
     DISPATCH
+    DISPATCH_INDIRECT
     RENDER
     VIEWPORT
     START_RUN
@@ -120,6 +122,12 @@ const READ_BACK, INDEX, CORNERS, UNIFORM, STORAGE, INDIRECT = 0x0004, 0x0010, 0x
 # graphics card can still read one while the next values come: see "Two copies" in `host.jl`.
 const TAKES_TURNS = 0x00010000
 const COPIED, TEXTURE_BINDING, STORAGE_BINDING, ATTACHMENT = 0x0001, 0x0004, 0x0008, 0x0010
+# Not in WebGPU either: each frame clears the texture before it draws on it. So figures of the same size can use one texture, because the graphics card draws their
+# frames one after the other. The host of a webpage does that.
+const ONE_FRAME = 0x00010000
+# The texture is only for one `render!`, and what is on it is lost at the end. So a graphics card that shares its memory with the processor, as in a Mac, needs no memory
+# for it: it draws the frame one small tile after the other, and keeps the pixels of a tile inside the chip. This is the number of wgpu.
+const ONE_PASS = 0x00020000
 
 "Make a buffer of `size` bytes on the graphics card."
 buffer!(list, id, size, usage) = command!(list, BUFFER, id, size, usage)
@@ -171,6 +179,9 @@ fill!(list, buffer, array, count) = command!(list, FILL, buffer, array, count)
 "Fill a buffer with zeros."
 clear!(list, buffer) = command!(list, CLEAR, buffer)
 
+"Copy `size` bytes from the byte `offset` of one buffer to the start of another. The first one needs the usage `READ_BACK`."
+copy!(list, from, offset, to, size) = command!(list, COPY, from, offset, to, size)
+
 drop_buffer!(list, id) = command!(list, DROP_BUFFER, id)
 
 # ## Textures
@@ -183,7 +194,7 @@ drop_buffer!(list, id) = command!(list, DROP_BUFFER, id)
 const SCREEN = 0
 const NOTHING = typemax(UInt32)
 
-"Make a texture that the graphics card draws on, with `samples` colors in each pixel."
+"Make a texture that the graphics card draws on, for example the colors or the depths of a frame, with `samples` of them in each pixel."
 function texture!(list, id, width, height, format::Format; samples = 1, usage = ATTACHMENT, levels = 1)
     return command!(list, TEXTURE, id, width, height, 0, format, samples, usage, levels)
 end
@@ -205,8 +216,9 @@ end
 
 # How a new color joins the one that is there: replace it, cover it by its opacity, add to it, or go under it,
 # where only as much of the new color shows as the old one lets through. `EMPTY` leaves neither of them, and
-# `LET_THROUGH` as much of the old one as the new color says.
-@enum Blend::UInt32 REPLACE COVER ADD UNDERLIE EMPTY LET_THROUGH
+# `LET_THROUGH` as much of the old one as the new color says. `LEAVE_ALONE` and `COVER_COLORS` cover the color as `COVER` does.
+# The first one sets the alpha to 0, so that `smooth.wgsl` leaves the pixel as it is, and the second one keeps the alpha.
+@enum Blend::UInt32 REPLACE COVER ADD UNDERLIE EMPTY LET_THROUGH LEAVE_ALONE COVER_COLORS
 struct Target
     format::Format
     blend::Blend
@@ -307,27 +319,28 @@ compute!(list) = command!(list, COMPUTE)
 "Run a computation `x` times `y` times `z` times, each time for as many values as its shader says."
 dispatch!(list, pipeline, group, x, y = 1, z = 1) = command!(list, DISPATCH, pipeline, group, x, y, z)
 
-# A texture to draw on. The colors that it has stay, or the picture starts with the color `clear`. The picture is
-# `resolved` into another texture by the mean of the samples of each pixel. After that, the graphics card forgets the samples and
-# their depths, because to save them takes longer than to draw a small figure.
+"The same with `x`, `y` and `z` as the three whole numbers in the buffer `counts`, so that the graphics card decides how much it computes."
+dispatch_indirect!(list, pipeline, group, counts) = command!(list, DISPATCH_INDIRECT, pipeline, group, counts)
+
+# A texture to draw on. The colors that it has stay, or the picture starts with the color `clear`.
 struct Attachment
     texture::UInt32
-    resolved::UInt32
     clears::Bool
     clear::NTuple{4, Float32}
 end
-Attachment(texture; resolved = NOTHING, clear = nothing) = attachment(texture, resolved, clear)
-attachment(texture, resolved, ::Nothing) = Attachment(texture, resolved, false, (0.0f0, 0.0f0, 0.0f0, 0.0f0))
-attachment(texture, resolved, clear) = Attachment(texture, resolved, true, clear)
+Attachment(texture; clear = nothing) = attachment(texture, clear)
+attachment(texture, ::Nothing) = Attachment(texture, false, (0.0f0, 0.0f0, 0.0f0, 0.0f0))
+attachment(texture, clear) = Attachment(texture, true, clear)
 
 """
 Start to draw on `attachments`, with the depths or counters in the texture `depth` if there is one. They start at
 `far`, or stay if it is `nothing`. With depths and counters, the depths start at 1 and the counters at `far`, and both are lost at the end.
+If the texture has several colors for each pixel and is `shown`, the screen gets their mean at the end, and the colors themselves are lost.
 """
-function render!(list, attachments...; depth = NOTHING, far = nothing)
-    return command!(list, RENDER, (depth, far !== nothing, far === nothing ? 0.0f0 : Float32(far), length(attachments))) do
+function render!(list, attachments...; depth = NOTHING, far = nothing, shown = false)
+    return command!(list, RENDER, (depth, far !== nothing, far === nothing ? 0.0f0 : Float32(far), shown, length(attachments))) do
         for a in attachments
-            word!(list, (a.texture, a.resolved, a.clears, a.clear))
+            word!(list, (a.texture, a.clears, a.clear))
         end
     end
 end

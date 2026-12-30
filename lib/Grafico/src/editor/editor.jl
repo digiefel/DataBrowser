@@ -8,8 +8,24 @@ Observables that a panel or a window follows:
 - `selection` holds the plot and the element that the user clicked, as `(plot, index)`
 - `brush_selection` holds what the user selected with a rectangle, as `(; axis, rect, plots)`
 
-`timeline` holds the edits, see [`Grafico.timeline`](@ref). An edit that fails leaves the figure as it
-was, and `error` says why.
+`timeline` holds the edits, see [`Grafico.timeline`](@ref).
+
+An error is a normal state between two edits, so the editor keeps what the user did and says what is wrong with it.
+For example, the data has negative values:
+
+```text
+┌───────────────────────────────┐  can't draw   ┌───────────────────────────────────┐
+│ the plot, with every edit:    ├──────────────▶│ the figure shows `drawn`, the     │
+│ Axes(y = (; scale = log10))   │               │ last plot that it could draw      │
+└───────────────────────────────┘               └───────────────────────────────────┘
+┌───────────────────────────────┐  no value     ┌───────────────────────────────────┐
+│ the user types `3 *` as the   ├──────────────▶│ the plot keeps its markersize, and│
+│ markersize                    │               │ `unfinished` has the text `3 *`   │
+└───────────────────────────────┘               └───────────────────────────────────┘
+```
+
+Each later edit changes that same plot, and the figure follows as soon as it can draw the plot. An edit of a figure that
+Makie alone drew has no plot to change, so all that fails there is `unfinished`.
 """
 mutable struct FigureEditor
     const figure::Figure
@@ -25,7 +41,17 @@ mutable struct FigureEditor
     # Whether the code starts with `using` and ends with the drawing of the figure.
     include_imports::Bool
     include_figure::Bool
+    # Why the last edit failed, or else why the figure can't draw the plot.
     error::Union{Nothing, String}
+    # Why the figure can't draw the plot, and the setting whose edit brought this error, or `nothing`.
+    failure::Union{Nothing, @NamedTuple{setting::Any, text::String}}
+    # The last plot that the figure could draw.
+    drawn::Any
+    # For each setting whose text gives no value, that text and its error. The sender of a command chooses what stands for a setting.
+    const unfinished::Dict{Any, @NamedTuple{code::String, error::String}}
+    # For each layer, the settings that its plot type lacks, such as the `marker` of a scatter plot that the user changed to lines.
+    # They return with a plot type that has them.
+    const set_aside::Dict{Int, Vector{Any}}
     # The edits that wait until a task runs them.
     const waiting::Vector{Dict{String, Any}}
     # The size of each table that past plots show, in bytes.
@@ -41,7 +67,8 @@ end
 function FigureEditor(figure::Figure)
     editor = FigureEditor(figure, Grafico.Timeline(), Dict{Any, Any}(), (; setting = nothing, time = 0.0, stop = 0.0),
         AnnotationLine[], Observable{Any}(nothing), Observable{Any}(nothing), Observable{Any}(nothing),
-        false, false, nothing, Dict{String, Any}[], IdDict{Any, Int}(), (; table = nothing, columns = Any[]), false, Any[])
+        false, false, nothing, nothing, nothing, Dict{Any, @NamedTuple{code::String, error::String}}(), Dict{Int, Vector{Any}}(),
+        Dict{String, Any}[], IdDict{Any, Int}(), (; table = nothing, columns = Any[]), false, Any[])
     weak = WeakRef(editor)
     function follow(f, observable)
         observer = on(observable; weak = true) do _
@@ -52,6 +79,7 @@ function FigureEditor(figure::Figure)
     end
     source = Grafico.graphic(figure)
     if source !== nothing
+        editor.drawn = source[]
         Grafico._follow!(editor.timeline, source)
         follow(editor -> save_change_from_code!(editor, source), source)
     end

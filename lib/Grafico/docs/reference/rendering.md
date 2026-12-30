@@ -55,6 +55,7 @@ Grafico runs the edits, and saves each one as a step of a timeline.
 Grafico.plot_editor
 Grafico.PlotEditor
 Grafico.editor
+Grafico.editable_figure
 Grafico.FigureEditor
 Grafico.timeline
 ```

@@ -176,6 +176,9 @@ function read_state(editor::FigureEditor)
     (; figure, error) = editor
     ## Where undo and redo go, or `nothing` when their buttons do nothing.
     previous_step, next_step = Grafico.previous_step(editor.timeline), Grafico.next_step(editor.timeline)
+    ## Undo first takes back the texts that give no value, which are not on the timeline.
+    isempty(editor.unfinished) || (previous_step = editor.timeline.time[])
+    faults = Dict{String, Any}("error" => error, "failure" => editor.failure, "unfinished" => copy(editor.unfinished))
     source = Grafico.graphic(figure)
     if source !== nothing
         plot = source[]
@@ -223,7 +226,7 @@ function read_state(editor::FigureEditor)
             "layout_settings" => plot.layout === nothing ? Any[] : _entries(plot.layout.settings),
             "colorbar" => _entries(_theme_settings(plot, :Colorbar)),
             "code" => _editor_code(editor, plot),
-            "error" => error,
+            faults...,
             "previous_step" => previous_step, "next_step" => next_step,
         )
     end
@@ -257,7 +260,7 @@ function read_state(editor::FigureEditor)
         "layout_settings" => Any[],
         "colorbar" => Any[],
         "code" => readonly_code,
-        "error" => error,
+        faults...,
         "previous_step" => previous_step,
         "next_step" => next_step,
     )

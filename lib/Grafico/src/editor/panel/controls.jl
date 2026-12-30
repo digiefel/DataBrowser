@@ -160,6 +160,8 @@ end
 function type_code!(place, typed)
     (; panel, row) = place
     key = subject(row.line)
+    ## Without the field, the line shows the value from before.
+    typed || forget_text!(panel, failing_setting(row.line))
     after_event(panel) do
         typed ? push!(panel.typed, key) : delete!(panel.typed, key)
         typed && (panel.focus = key)

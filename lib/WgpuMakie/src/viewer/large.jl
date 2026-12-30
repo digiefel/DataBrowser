@@ -61,9 +61,9 @@
 # The parts belong to a group of scenes, which share their depths. A plot *hides* what lies behind it if it is opaque, and all plots of
 # the group that hide something come first. Then come those that mix with what is behind them, such as a text with its
 # soft edges, and at last, in space, those that something shows through (`order.jl`),
-# and those with `transparency = true`:
+# and those whose colors are mixed without an order (`draw_transparent!`):
 #
-#     visible in the last frame ──▶ test ──▶ missing ──▶ plots that mix ──▶ plots with transparency
+#     visible in the last frame ──▶ test ──▶ missing ──▶ plots that mix ──▶ plots without an order
 #
 # ## Layers
 #
@@ -85,9 +85,8 @@
 #
 # ## Markers as pixels
 #
-# The markers `FastPixel()` have no soft edges, and most of them cover a few pixels. A computation writes them into the picture without
-# triangles: see `pixels.wgsl`, and "When markers are drawn as pixels" below. If the plot is see-through, or if its markers are turned or large,
-# they are drawn as rectangles instead.
+# The markers `FastPixel()` have no soft edges, and each covers whole pixels. A computation writes them into the picture without triangles, whatever their
+# number: see `pixels.wgsl`, and "How `FastPixel()` is drawn" below. Large and see-through markers are rectangles that cover the same pixels.
 #
 # ## Lines with fewer points
 #
@@ -205,78 +204,73 @@ const MOST_AT_ONCE = 1_000_000
 # The number of layers that `piece_depth` in `common.wgsl` has depths for, and the most pieces that `lists.wgsl` can list.
 const MOST_LAYERS, MOST_PIECES = 200_000_000, 1024 * 65535
 
-# ### When markers are drawn as pixels
+# ### How `FastPixel()` is drawn
 #
-# `pixels.wgsl` has two ways to write markers of the same size. If each marker writes all of its pixels, the time grows with their number. If it
-# writes only one, the time grows slowly with the number of markers, but giving the markers their size takes longer, up to 7 ms if they are large.
-# So the best way depends on how many markers a plot has and how large they are. These are the milliseconds that an Apple M1 Pro works for a
-# picture of 2560 x 1440 pixels, for a scan of a city seen from above. The star marks the way that is used:
+# If all markers of a plot have the same size, each writes only one of its pixels, and the steps after that give it its size: see `pixels.wgsl`. They go only over
+# the parts of the scene that have markers, so few markers cost little.
 #
-#     markers       side in pixels    rectangles   all pixels   one pixel
-#     300,000                    2          2.4         2.0 *         2.4
-#     1,000,000                  2          5.1         3.0 *         2.7
-#     2,000,000                  2                      3.8           3.1 *
-#     10,000,000                 2         27.8         7.4           5.2 *
-#     1,000,000                  4          4.1 *       5.9           5.9
-#     5,000,000                  4         12.7                       7.1 *
-#     10,000,000                 4         24.8        18.3           8.5 *
-#     3,000,000                  8          8.0 *                     7.6
-#     5,000,000                  8         12.1                       8.8 *
-#     10,000,000                 8         22.9                       9.8 *
-#     3,000,000                 16          8.1 *                     8.9
-#     5,000,000                 16         12.6                       9.4 *
-#     10,000,000                16         24.3                      10.6 *
-#
-# From the street, more of the markers are outside of the picture. There, 1 million markers of 2 pixels take 2.1 with all pixels and 2.5 with one,
-# and 3 million markers of 8 pixels take 6.6 as rectangles and 7.9 with one pixel. So a plot needs `LARGE` markers to write all of their pixels,
-# `TIMES_GATHERED` as many to write one, and `TIMES_SPREAD` as many if they are larger than 2 pixels.
-const TIMES_GATHERED, TIMES_SPREAD = 8, 16
+# A marker of more than `LONGEST_SIDE` pixels is a rectangle of two triangles, which covers the same pixels. So is each marker of a plot that something shows
+# through, because `pixels.wgsl` keeps only the nearest marker of a pixel, while such a plot mixes the colors of several.
+
 # The longest side of a marker that is drawn as pixels, as in `pixels.wgsl`.
 const LONGEST_SIDE = 16
+const FAST_PIXEL = 6   # the number of the shape: see `SHAPES`
+is_fast_pixel(plot::At{Plot}) = KINDS[plot.kind].pieces == EACH_POINT && value_of(plot, KINDS[plot.kind], KINDS[plot.kind].roles.shape) == FAST_PIXEL
 
-# Whether the markers `FastPixel()` of a plot are drawn as pixels:
+# How the markers `FastPixel()` of a plot are drawn:
 #
-#     AS_PIXELS             each marker writes all of its pixels
 #     GATHERED_AS_PIXELS    each marker writes one, and the shader that shows the pixels looks for markers beside each pixel
 #     SPREAD_AS_PIXELS      each marker writes one, and two more computations spread it over the others
 #     SMALL_AS_PIXELS       the markers have different sizes: the small ones write all of their pixels, and the large ones are rectangles
-#     ALL_PIECES            no
+#     ALL_PIECES            all are rectangles
 function way_as_pixels(core::At{Core}, scene::At{Scene}, plot::At{Plot})
-    kind = KINDS[plot.kind]
-    roles = kind.roles
+    is_fast_pixel(plot) && features_of(core, plot, ALL_PIECES) & SOLID != 0 || return ALL_PIECES
     count = count_pieces(core, plot)
-    fewest = core.fewest_pieces > 0 ? core.fewest_pieces : LARGE
-    count >= fewest && features_of(core, plot, ALL_PIECES) & SOLID != 0 && value_of(plot, kind, roles.shape) == FAST_PIXEL || return ALL_PIECES
-    16 * prod(pixels_of(core, scene)) <= core.largest_buffer || return ALL_PIECES
-    ## The sides of the markers have to be those of the screen.
-    first = 4 * place(kind, roles.rotation)
-    is_turned = has_array(plot, roles.rotation) || value_of(plot, kind, roles.transform_marker) != 0 || plot.values[first + 1] != 0 || plot.values[first + 2] != 0 || plot.values[first + 3] != 0
-    m = camera(scene, space_of(plot, roles.markerspace))
-    (is_turned || m[2] != 0 || m[3] != 0 || m[4] != 0 || m[5] != 0 || m[7] != 0 || m[8] != 0) && return ALL_PIECES
-    if has_array(plot, roles.size) || m[12] != 0
-        ## In 2D, a marker has to cover the ones before it, whatever the size of both.
-        return count <= MOST_PIECES && !looks_along_axis(scene, plot) ? SMALL_AS_PIXELS : ALL_PIECES
+    ## A test draws rectangles, to compare them.
+    count >= core.fewest_pieces || return ALL_PIECES
+    kind = KINDS[plot.kind]
+    pixels = prod(pixels_of(core, scene))
+    10 * pixels <= core.largest_buffer && prod(pixel_tiles(core, scene)) <= 65535 || return ALL_PIECES
+    if has_array(plot, kind.roles.size) || camera(scene, space_of(plot, kind.roles.markerspace))[12] != 0
+        return count <= MOST_PIECES ? SMALL_AS_PIXELS : ALL_PIECES
     end
-    side = maximum(sides_of(core, scene, plot))
-    side < 2.5 && return count < TIMES_GATHERED * fewest ? AS_PIXELS : GATHERED_AS_PIXELS
-    return side < LONGEST_SIDE + 0.5 && count >= TIMES_SPREAD * fewest ? SPREAD_AS_PIXELS : ALL_PIECES
+    sides = sides_of(core, scene, plot)
+    ## The shader rounds the sides in the same way: see `whole_sides` in `common.wgsl`.
+    longest = floor(max(sides[1], sides[2]) + 0.501)
+    longest <= LONGEST_SIDE || return ALL_PIECES
+    return longest <= 2 ? GATHERED_AS_PIXELS : SPREAD_AS_PIXELS
 end
-const FAST_PIXEL = 6   # the number of the shape: see `SHAPES`
-is_as_pixels(plot::At{Plot}) = plot.way in (AS_PIXELS, GATHERED_AS_PIXELS, SPREAD_AS_PIXELS, SMALL_AS_PIXELS)
-# How many pixels of the scene are in the picture, with the margin for markers that begin outside: see `pixels.wgsl`.
+is_as_pixels(plot::At{Plot}) = plot.way in (GATHERED_AS_PIXELS, SPREAD_AS_PIXELS, SMALL_AS_PIXELS)
+# How many pixels of the scene are in the picture, with the margin for markers that begin outside, in whole tiles: see `pixels.wgsl`.
 function pixels_of(core::At{Core}, scene::At{Scene})
     _, _, width, height = on_screen(core, place(core, scene.area))
-    return (width + LONGEST_SIDE - 1, height + LONGEST_SIDE - 1)
+    return (TILE_SIDE * cld(width + LONGEST_SIDE, TILE_SIDE), TILE_SIDE * cld(height + LONGEST_SIDE, TILE_SIDE))
 end
+# How many numbers `pixels.wgsl` needs: two for each pixel, a byte for each if the markers are spread, two for each tile, and three to compute for each tile.
+function numbers_as_pixels(core::At{Core}, scene::At{Scene}, plot::At{Plot})
+    pixels = prod(pixels_of(core, scene))
+    return 2 * pixels + (plot.way == SPREAD_AS_PIXELS ? pixels ÷ 4 : 0) + 2 * prod(pixel_tiles(core, scene)) + 3
+end
+# One number for both. If it changes, the pixels need a new buffer.
+shape_of((width, height)) = width << 24 + height
+# How many tiles these have along each side, and how many pixels a tile has there, as in `pixels.wgsl`.
+pixel_tiles(core::At{Core}, scene::At{Scene}) = ((width, height) = pixels_of(core, scene); (width ÷ TILE_SIDE, height ÷ TILE_SIDE))
+const TILE_SIDE = 16
 # The sides in pixels of the markers of a plot in which all have the same size, before `pixels.wgsl` rounds them.
 function sides_of(core::At{Core}, scene::At{Scene}, plot::At{Plot})
     kind = KINDS[plot.kind]
     m = camera(scene, space_of(plot, kind.roles.markerspace))
     size, scale = 4 * place(kind, kind.roles.size), 4 * place(kind, kind.roles.scale)
-    share = value_of(plot, kind, kind.roles.filled) * core.px / abs(m[16]) / 2
+    share = core.px / abs(m[16]) / 2
     return (share * scene.area[3] * abs(plot.values[size + 1] * plot.values[scale + 1] * m[1]), share * scene.area[4] * abs(plot.values[size + 2] * plot.values[scale + 2] * m[6]))
 end
 
+# The limit above for markers or a line in space.
+function fewest_in_parts(core::At{Core}, plot::At{Plot})
+    ## A line has one segment less than points.
+    KINDS[plot.kind].pieces == EACH_SEGMENT && return LARGE_IN_SPACE - 1
+    return features_of(core, plot, ALL_PIECES) & (SOLID | ROUND) == 0 ? LARGE : LARGE_SHORT
+end
 # Whether a plot has as many pieces as its limit above, or as the limit of a test.
 function is_large(core::At{Core}, plot::At{Plot})
     kind, count = KINDS[plot.kind], count_pieces(core, plot)
@@ -285,8 +279,7 @@ function is_large(core::At{Core}, plot::At{Plot})
     ## A line in a plane is drawn from its newest segment on.
     kind.pieces == EACH_SEGMENT && plot.is_flat && return false
     core.fewest_pieces > 0 && return count >= core.fewest_pieces
-    kind.pieces == EACH_POINT && return count >= (features_of(core, plot, ALL_PIECES) & (SOLID | ROUND) == 0 ? LARGE : LARGE_SHORT)
-    kind.pieces == EACH_SEGMENT && return count >= LARGE_IN_SPACE
+    kind.pieces == EACH_PLACE || return count >= fewest_in_parts(core, plot)
     features_of(core, plot) & BALL == 0 || return true
     return count * length(array_of(core, plot, kind.roles.faces)) >= LARGE_TRIANGLES
 end
@@ -304,12 +297,34 @@ function are_small_balls(core::At{Core}, scene::At{Scene}, plot::At{Plot})
     return core.px * scene.area[4] / 2 * radius * root(up[2]^2 + up[6]^2 + up[10]^2) <= LARGEST_BALL * distance
 end
 
-# Whether nothing shows through a piece of the plot, not even at its edges. On a texture of its own, a plot has soft edges.
-hides(core::At{Core}, plot::At{Plot}) = plot.way != NEWEST_FIRST && can_hide(core, plot)
+# Whether nothing shows through a piece of the plot, not even at its edges.
+hides(core::At{Core}, plot::At{Plot}) = plot.way != NEWEST_FIRST && !is_soft(core, plot) && can_hide(core, plot)
+# Whether an opaque plot mixes its edges with what lies behind it while it is drawn. That needs what lies behind to be there already, so only a line in a plane does it,
+# where the order of drawing says what lies behind. In space, a line is drawn once with hard edges, and so is each marker, because of those that it hides. Its
+# shader saves where the edges are, and `smooth.wgsl` mixes them when the frame is finished.
+is_soft(core::At{Core}, plot::At{Plot}) = plot.saves_edges && plot.is_level && KINDS[plot.kind].pieces == EACH_SEGMENT && plot.way != NEWEST_FIRST
+# Find the lines that lie in a plane across the view, all at one depth.
+function find_level_lines!(core::At{Core}, figure::At{Figure})
+    for plot in figure.plots
+        plot.exists || continue
+        is_level = plot.is_flat && flat_depth(figure.scenes[plot.scene], plot) >= 0
+        shows_edges = !are_tiles(core, plot)
+        plot.changed |= is_level != plot.is_level || shows_edges != plot.shows_edges
+        plot.is_level, plot.shows_edges = is_level, shows_edges
+    end
+    return nothing
+end
+# Markers with straight sides and a size in the units of the data are often tiles beside each other, such as those of `hexbin`. Between two soft edges, the background
+# would show. `FastPixel()` asks for hard edges.
+function are_tiles(core::At{Core}, plot::At{Plot})
+    kind = KINDS[plot.kind]
+    kind.pieces == EACH_POINT && has_plain_shape(plot, kind) || return false
+    return space_of(plot, kind.roles.markerspace) != PIXELS || value_of(plot, kind, kind.roles.shape) == FAST_PIXEL
+end
 function can_hide(core::At{Core}, plot::At{Plot})
     plot.opaque && !plot.overdraw && !plot.transparency || return false
     features = features_of(core, plot, ALL_PIECES)
-    return features & SOLID != 0 || features & HARD != 0 && KINDS[plot.kind].pieces != EACH_SEGMENT || KINDS[plot.kind].pieces in (EACH_FACE, EACH_PLACE) && features & (PRESENCE | PAINTED) == 0
+    return features & SOLID != 0 || features & HARD != 0 || KINDS[plot.kind].pieces in (EACH_FACE, EACH_PLACE) && features & (PRESENCE | PAINTED) == 0
 end
 
 # Decide for each plot how it is drawn.
@@ -325,7 +340,7 @@ function choose_ways!(core::At{Core}, figure::At{Figure})
     fewest = core.fewest_pieces > 0 ? core.fewest_pieces : LARGE_LINE
     is_needed = false
     for plot in figure.plots
-        is_needed |= plot.exists && (plot.way != ALL_PIECES || plot.ordering > 0 || plot.has_layers || count_pieces(core, plot) + 1 >= fewest || KINDS[plot.kind].pieces == EACH_PLACE)
+        is_needed |= plot.exists && (is_fast_pixel(plot) || plot.way != ALL_PIECES || plot.ordering > 0 || plot.has_layers || count_pieces(core, plot) + 1 >= fewest || KINDS[plot.kind].pieces == EACH_PLACE)
     end
     is_needed || return nothing
     for group in figure.groups
@@ -339,6 +354,7 @@ function choose_ways!(core::At{Core}, figure::At{Figure})
         end
         choose_group_ways!(core, figure, group, plots)
     end
+    share_pixels!(core, figure)
     return nothing
 end
 
@@ -365,10 +381,10 @@ end
     in_parts = in_parts && keeps_order(core, figure, plots, layers)
     layers &= in_parts || as_pixels || reverses || goes_under
     if layers
-        ## From the back to the front. A plot with `transparency = true` comes last, so it lies above the others at its depth.
+        ## From the back to the front. A plot whose colors `draw_transparent!` mixes comes last, so it lies above the others at its depth.
         ranked = empty!(core.ranked)
         for i in plots
-            push!(ranked, Ranked(-figure.plots[i].depth, figure.plots[i].transparency, i))
+            push!(ranked, Ranked(-figure.plots[i].depth, sums(figure.plots[i]), i))
         end
         take_sorted!(plots, core)
     end
@@ -378,8 +394,10 @@ end
         plot = figure.plots[k]
         scene = figure.scenes[plot.scene]
         way = way_as_pixels(core, scene, plot)
+        ## Without layers, two markers in a plane have one depth, and a large one drawn as a rectangle would not know which comes later.
+        way == SMALL_AS_PIXELS && !layers && looks_along_axis(scene, plot) && (way = ALL_PIECES)
         if way != ALL_PIECES
-            plot.changed |= plot.selection.pixels != prod(pixels_of(core, scene))
+            plot.changed |= plot.selection.pixels != shape_of(pixels_of(core, scene))
         else
             way = plot.ordering > 0 ? FARTHEST_FIRST : is_thinned(core, scene, plot) ? WITH_FEWER_POINTS : layers && goes_under && plot.is_between ? NEWEST_FIRST : in_parts && is_part(core, plot) ? IN_PARTS :
                 layers && can_go_under(core, plot) ? NEWEST_FIRST : ALL_PIECES
@@ -404,10 +422,53 @@ end
     return nothing
 end
 
-is_part(core::At{Core}, plot::At{Plot}) = is_large(core, plot) && (plot.transparency || can_hide(core, plot))
+# Let the plots of a scene share the buffer for their pixels if they write them in the same way: see `pixels.wgsl`. The first of them, the *holder*, has the buffer.
+@noinline function share_pixels!(core::At{Core}, figure::At{Figure})
+    for i in figure.order
+        scene, before = figure.scenes[i], 0
+        for (n, k) in enumerate(scene.plots)
+            plot = figure.plots[k]
+            is_as_pixels(plot) && is_drawn(core, scene, plot) || continue
+            holder = k
+            for m in 1:(n - 1)
+                other = figure.plots[scene.plots[m]]
+                is_as_pixels(other) && is_drawn(core, scene, other) && other.holder == scene.plots[m] && writes_alike(core, scene, plot, other) || continue
+                holder = scene.plots[m]
+                break
+            end
+            ## The holder comes first here. If it gets a new buffer, the others have to read that one.
+            first = figure.plots[holder]
+            plot.selection.is_outdated |= holder != plot.holder || first.selection.is_outdated || first.selection.count != count_pieces(core, first) || first.selection.pixels != shape_of(pixels_of(core, scene))
+            plot.changed |= plot.selection.is_outdated
+            plot.holder = holder
+            count = count_pieces(core, plot)
+            for (at, number) in enumerate((before >> 16, before & 0xffff, count >> 16, count & 0xffff))
+                set_value!(plot, KINDS[plot.kind].roles.before, at, Float32(number))
+            end
+            before += count
+        end
+        ## If a plot disappears, the markers that it has hidden have to be written again.
+        for k in scene.plots
+            plot, sharing = figure.plots[k], UInt64(0)
+            is_as_pixels(plot) && plot.holder == k && is_drawn(core, scene, plot) || continue
+            for m in scene.plots
+                shares_with(core, scene, figure.plots[m], k) && (sharing = mixed(sharing, UInt64(m)))
+            end
+            plot.changed |= sharing != plot.sharing
+            plot.sharing = sharing
+        end
+    end
+    return nothing
+end
+shares_with(core::At{Core}, scene::At{Scene}, plot::At{Plot}, holder::Int) = is_as_pixels(plot) && plot.holder == holder && is_drawn(core, scene, plot)
+# If each marker writes only its first pixel, the sides of all have to be the same.
+writes_alike(core::At{Core}, scene::At{Scene}, plot::At{Plot}, other::At{Plot}) =
+    plot.way == other.way && (plot.way == SMALL_AS_PIXELS || sides_of(core, scene, plot) == sides_of(core, scene, other))
+
+is_part(core::At{Core}, plot::At{Plot}) = is_large(core, plot) && !has_array(plot, KINDS[plot.kind].roles.pattern) && (sums(plot) || can_hide(core, plot))
 
 # Whether the last piece of a plot that is drawn whole comes first, once the markers have layers.
-is_reversible(core::At{Core}, plot::At{Plot}) = KINDS[plot.kind].pieces in (EACH_POINT, EACH_SEGMENT) && count_pieces(core, plot) >= LARGE_REVERSED && can_hide(core, plot)
+is_reversible(core::At{Core}, plot::At{Plot}) = KINDS[plot.kind].pieces in (EACH_POINT, EACH_SEGMENT) && count_pieces(core, plot) >= LARGE_REVERSED && !has_array(plot, KINDS[plot.kind].roles.pattern) && can_hide(core, plot)
 
 # Change number `i` of an attribute that has one value for the whole plot.
 function set_value!(plot::At{Plot}, attribute, i::Int, value::Float32)
@@ -442,7 +503,7 @@ function keeps_order(core::At{Core}, figure::At{Figure}, plots::List{Int}, layer
         in_line && is_large(core, plot) && return false
         for i in 1:(n - 1)
             before = figure.plots[plots[i]]
-            (can_hide(core, before) || before.see_through || before.transparency) && continue
+            (can_hide(core, before) || before.see_through || sums(before)) && continue
             in_line && looks_along_axis(figure.scenes[before.scene], before) && return false
         end
     end
@@ -472,13 +533,13 @@ function flat_depth(scene::At{Scene}, plot::At{Plot})
     kind = KINDS[plot.kind]
     z, offset = Float64(plot.plane[1]), Float64(plot.plane[2])
     shift = Float64(value_of(plot, kind, kind.roles.depth_shift))
-    if kind.pieces == EACH_POINT
+    if kind.pieces in (EACH_POINT, EACH_STRING)
         space, own = space_of(plot, kind.roles.space), space_of(plot, kind.roles.markerspace)
         model = model_of(plot)
         to_own = space == own ? model : times(inverse(camera(scene, own)), times(camera(scene, space), model))
         to_clip = camera(scene, own)
         is_across(to_own) && is_across(to_clip) || return -1.0
-        if value_of(plot, kind, kind.roles.transform_marker) > 0
+        if kind.pieces == EACH_POINT && value_of(plot, kind, kind.roles.transform_marker) > 0
             is_across(model) || return -1.0
             offset *= model[11]
         end
@@ -500,22 +561,46 @@ function is_thinned(core::At{Core}, scene::At{Scene}, plot::At{Plot})
     roles = kind.roles
     kind.pieces == EACH_SEGMENT && value_of(plot, kind, roles.segments) == 0 || return false
     count_pieces(core, plot) + 1 in (core.fewest_pieces > 0 ? core.fewest_pieces : LARGE_LINE):MOST_PIECES || return false
-    (has_array(plot, roles.color) || has_array(plot, roles.width) || has_array(plot, roles.pattern) || has_array(plot, roles.presence)) && return false
-    can_hide(core, plot) || return false
+    has_one_look(core, plot) && can_hide(core, plot) || return false
     m = plot_to_picture(scene, plot)
     return m[2] == 0 && m[5] == 0 && m[9] == 0 && m[10] == 0 && m[4] == 0 && m[8] == 0 && m[12] == 0 && m[1] != 0 && m[6] != 0 && abs(m[16] - 1) < 1.0e-5
 end
 
+# Whether all points of a line have the same color and width, and no dashes.
+has_one_look(core::At{Core}, plot::At{Plot}) = (roles = KINDS[plot.kind].roles; !(has_array(plot, roles.color) || has_array(plot, roles.width) || has_array(plot, roles.pattern) || has_array(plot, roles.presence)))
+
 # ## What the computations need
 
 # Pieces are tested in groups of 1024, as in `lists.wgsl`, and points chosen in blocks of up to 4096, as in `thinning.wgsl`.
-const TESTED, POINTS_IN_BLOCK, BLOCK_BYTES_EACH = 1024, 4096, 32 * 341
+const TESTED, POINTS_IN_BLOCK, BLOCK_BYTES_EACH = 1024, 4096, 8 * 341
+const MOST_LISTED = 2^20             # as in `lists.wgsl`
 const TILE, TILE_DEPTHS = 64, 1365   # as in `farthest.wgsl`
 const CELLS = 64                     # as in `sorted.wgsl`
 
 tiles(core::At{Core}) = (cld(core.size[1], TILE), cld(core.size[2], TILE))
 # The size of the buffer for the depths of the squares of the picture, with or without the nearest marker at each place.
 farthest_bytes(core::At{Core}, has_places::Bool) = 4 * (2 + (TILE_DEPTHS + (has_places ? 4 * TILE^2 : 0)) * prod(tiles(core)))
+
+# The buffer takes up to 90 MB for a window of 3000 x 1700 pixels, so a figure has it only while it draws a plot in parts.
+function needs_farthest(core::At{Core}, figure::At{Figure})
+    for plot in figure.plots
+        plot.exists && plot.way == IN_PARTS && is_drawn(core, figure.scenes[plot.scene], plot) && return true
+    end
+    return false
+end
+function drop_farthest!(core::At{Core})
+    core.farthest_size == (0, 0) && return nothing
+    drop_buffer!(core.commands, core.farthest)
+    drop_group!(core.commands, core.farthest_group)
+    core.farthest_size, core.has_farthest_group, core.has_places, core.nearest_of = (0, 0), false, false, NOTHING
+    return nothing
+end
+
+function group_farthest!(core::At{Core})
+    core.has_farthest_group || group!(core.commands, core.farthest_group, farthest_pipeline!(core), Level(PICTURE_DEPTHS, 0), core.farthest)
+    core.has_farthest_group = true
+    return nothing
+end
 
 # Make the buffer for the depths of the squares of the picture. The plots in parts need new groups after that.
 function make_farthest!(core::At{Core}, figure::At{Figure}, plots::List{Int})
@@ -524,11 +609,9 @@ function make_farthest!(core::At{Core}, figure::At{Figure}, plots::List{Int})
         has_places |= figure.plots[k].keeps_nearest
     end
     core.farthest_size == core.size && core.has_places == has_places && return nothing
-    core.farthest_size, core.has_places, core.nearest_of = core.size, has_places, NOTHING
+    core.farthest_size, core.has_farthest_group, core.has_places, core.nearest_of = core.size, false, has_places, NOTHING
     list = core.commands
     buffer!(list, core.farthest, farthest_bytes(core, has_places), STORAGE)
-    pipeline = farthest_pipeline!(core)
-    group!(list, core.farthest_group, pipeline, Level(PICTURE_DEPTHS, 0), core.farthest)
     for state in core.states, plot in state.plots
         plot.changed |= plot.way == IN_PARTS
     end
@@ -551,23 +634,30 @@ function shared_pipeline!(core::At{Core}, code::Constants{UInt8}, features::Feat
 end
 const LIST_BINDINGS = ntuple(_ -> Binding(WRITES_BUFFER, COMPUTING), 4)
 list_pipeline!(core::At{Core}) = shared_pipeline!(core, LISTS, Features(0), LIST_BINDINGS)
-farthest_pipeline!(core::At{Core}) = shared_pipeline!(core, FARTHEST, Features(0), (Binding(READS_DEPTH_SAMPLES, COMPUTING), Binding(WRITES_BUFFER, COMPUTING)))
+farthest_pipeline!(core::At{Core}) = shared_pipeline!(core, FARTHEST, sampled(core), (Binding(core.samples > 1 ? READS_DEPTH_SAMPLES : READS_DEPTH, COMPUTING), Binding(WRITES_BUFFER, COMPUTING)))
 
 # Give the plot the buffers that decide which of its pieces are drawn, and return whether they are new.
 has_selection(plot::At{Plot}) = plot.way != ALL_PIECES && plot.way != NEWEST_FIRST && plot.way != FARTHEST_FIRST
 @noinline function make_lists!(core::At{Core}, plot::At{Plot}, selection::At{Selection})
     list, is_line = core.commands, plot.way == WITH_FEWER_POINTS
     count = is_line ? length(array_of(core, plot, KINDS[plot.kind].roles.position)) : count_pieces(core, plot)
-    pixels = is_as_pixels(plot) ? prod(pixels_of(core, core.figure.scenes[plot.scene])) : 0
-    count == selection.count && pixels == selection.pixels && !selection.is_outdated && return false
+    scene = core.figure.scenes[plot.scene]
+    pixels = is_as_pixels(plot) ? shape_of(pixels_of(core, scene)) : 0
+    is_sorted_now = plot.way == IN_PARTS && is_sorted(plot)
+    count == selection.count && pixels == selection.pixels && selection.is_sorted == is_sorted_now && !selection.is_outdated && return false
     ## A new buffer is full of zeros. So nothing counts as visible in the last frame, and the next one draws all that is visible.
-    selection.count, selection.pixels, selection.is_outdated = count, pixels, false
+    selection.count, selection.pixels, selection.is_outdated, selection.is_sorted = count, pixels, false, is_sorted_now
     has_list = pixels == 0 || plot.way == SMALL_AS_PIXELS
+    has_pixels = pixels > 0 && core.figure.plots[plot.holder].selection.blocks == selection.blocks
+    numbers = has_pixels ? numbers_as_pixels(core, scene, plot) : 1
     buffer!(list, selection.bits, has_list ? 4 * 66 * cld(count, TESTED) : 4, STORAGE)
-    buffer!(list, selection.lists[1], has_list ? 4 * (count + 1 + 2 * CELLS^2) : 4, STORAGE)
-    buffer!(list, selection.lists[2], plot.way == IN_PARTS ? 4 * (count + 1) : 4, STORAGE)
+    ## A large line has a short list, and then the bits of all points: see `lists.wgsl`.
+    listed = is_line && count > 2MOST_LISTED ? MOST_LISTED + 33 * cld(count, TESTED) : count
+    buffer!(list, selection.lists[1], has_list ? 4 * (1 + listed + (is_sorted_now ? 4 * CELLS^2 : 0)) : 4, STORAGE)
+    buffer!(list, selection.lists[2], plot.way == IN_PARTS && !is_sorted_now ? 4 * (count + 1) : 12, STORAGE | INDIRECT)
     buffer!(list, selection.draws, 40, STORAGE | INDIRECT | READ_BACK)
-    buffer!(list, selection.blocks, is_line ? BLOCK_BYTES_EACH * cld(count, POINTS_IN_BLOCK) : max(4, (plot.way == SPREAD_AS_PIXELS ? 16 : 8) * pixels), STORAGE)
+    buffer!(list, selection.blocks, is_line ? BLOCK_BYTES_EACH * cld(count, POINTS_IN_BLOCK) : 4 * numbers, STORAGE | READ_BACK)
+    has_pixels && write_whole!(list, selection.blocks, 4 * (numbers - 2), (1, 1))
     return true
 end
 
@@ -623,12 +713,24 @@ const PIXELS = 1   # as in `Scene` in `common.wgsl`
     return nothing
 end
 
+# The buffers of a large plot that is hidden would take as much memory as its points. The graphics card fills them anew when the plot shows again.
+is_hidden_and_large(plot::At{Plot}) = !plot.visible && has_selection(plot)
+function forget_selection!(core::At{Core}, plot::At{Plot})
+    plot.selection.count == 0 && return nothing
+    drop_selection!(core.commands, plot.selection)
+    core.nearest_of == plot.selection.bits && (core.nearest_of = NOTHING)
+    plot.changed = true
+    return nothing
+end
+
 # ## The computations
 
 # Turn the bits of a plot into its lists.
 function dispatch_lists!(core::At{Core}, selection::At{Selection})
     groups = cld(selection.count, TESTED)
     for (step, count) in enumerate((cld(groups, 32), 1, groups))
+        ## `sort_visible!` writes the list.
+        step == 3 && selection.is_sorted && break
         dispatch!(core.commands, list_pipeline!(core), selection.list_group, count, step)
     end
     return nothing
@@ -656,7 +758,7 @@ end
 # can have no depth: see `choose_ways!`.
 can_go_under(core::At{Core}, plot::At{Plot}) = has_shader_for_under(plot) && count_pieces(core, plot) + 1 >= (core.fewest_pieces > 0 ? core.fewest_pieces : LARGE_LINE) &&
     (KINDS[plot.kind].pieces == EACH_SEGMENT || !plot.opaque)
-has_shader_for_under(plot::At{Plot}) = KINDS[plot.kind].pieces in (EACH_SEGMENT, EACH_POINT) && !plot.overdraw && !plot.transparency
+has_shader_for_under(plot::At{Plot}) = KINDS[plot.kind].pieces in (EACH_SEGMENT, EACH_POINT) && !plot.overdraw
 
 # Find the lines and markers that lie between two such plots of an axis. On the frame, they would cost another round: see `plan_rounds!`.
 function find_between!(core::At{Core}, group::Group)
@@ -778,19 +880,6 @@ function is_next(core::At{Core}, group::Group, one::At{Plot}, other::At{Plot})
     end
     return true
 end
-# The last round with a plot of the group.
-function last_round(core::At{Core}, group::Group)
-    last = 0
-    for i in core.figure.order
-        scene = core.figure.scenes[i]
-        scene.group == group.scene || continue
-        for k in scene.plots
-            is_in(group, scene, core.figure.plots[k]) && (last = max(last, core.figure.plots[k].round))
-        end
-    end
-    return last
-end
-
 # Draw the plots of a round on their texture, the last plot first. If the frame has only one round, the texture keeps the plots of all scenes that
 # look the same as in the last frame.
 @noinline function draw_round!(core::At{Core}, round::Int)
@@ -829,7 +918,7 @@ end
             plot.round == round || continue
             count = count_pieces(core, plot)
             if before == 0 || starts !== nothing || pieces + count > MOST_AT_ONCE
-                colors = Attachment(NEWEST_COLORS, NOTHING, empties, (0.0f0, 0.0f0, 0.0f0, 0.0f0))
+                colors = Attachment(NEWEST_COLORS, empties, (0.0f0, 0.0f0, 0.0f0, 0.0f0))
                 if starts !== nothing
                     render!(list, colors; depth = NEWEST_COUNTERS, far = starts)
                 else
@@ -855,13 +944,13 @@ value_at(plot::At{Plot}, attribute, i::Int) = plot.values[4 * place(KINDS[plot.k
 layer_of(plot::At{Plot}) = (layers = KINDS[plot.kind].roles.layers; (unsafe_trunc(UInt32, value_at(plot, layers, 1)) << 16) + unsafe_trunc(UInt32, value_at(plot, layers, 2)))
 
 function newest_pipeline!(core::At{Core})
-    known = find(core.pipelines, UInt64(UNDER))
+    known = find(core.pipelines, UInt64(UNDER | sampled(core)))
     known == 0 || return known % UInt32
     id = new_id!(core)
-    put!(core.pipelines, UInt64(UNDER), Int(id))
+    put!(core.pipelines, UInt64(UNDER | sampled(core)), Int(id))
     text!(empty!(core.shader), NEWEST, Features(0))
     pipeline!(core.commands, id, core.shader, (Binding(READS_TEXTURE, FRAGMENT),);
-        targets = (Target(SCREEN_FORMAT, COVER),), topology = TRIANGLES, samples = 4, depth = Depth(DEPTH32, AS_NEAR, false))
+        targets = (Target(SCREEN_FORMAT, LEAVE_ALONE),), topology = TRIANGLES, samples = core.samples, depth = Depth(DEPTH32, AS_NEAR, false))
     return id
 end
 # Draws a triangle that empties a scene if `empties`, or else marks the pixels whose counter is at 0. `format` is that of the counters.
@@ -879,34 +968,50 @@ end
 
 # The features of the computations of `pixels.wgsl`, without the step, and of the rectangle that shows the pixels, without its `DEPTH`.
 function pixel_features(core::At{Core}, plot::At{Plot})
-    features = DOTS | features_of(core, plot) & VALUES
+    features = DOTS | features_of(core, plot) & (VALUES | CUT)
     plot.way == SMALL_AS_PIXELS && return features | SOME_LARGE
     plot.way == GATHERED_AS_PIXELS && return features | ONE_PIXEL
-    return plot.way == SPREAD_AS_PIXELS ? features | ONE_PIXEL | SPREADS : features
+    return features | ONE_PIXEL | SPREADS
 end
 
-# Write the markers of each plot into its pixels if they changed or moved on the screen.
+# Start to compute for each tile in the list of `pixels.wgsl`.
+function count_tiles!(core::At{Core}, scene::At{Scene}, holder::At{Plot})
+    copy!(core.commands, holder.selection.blocks, 4 * (numbers_as_pixels(core, scene, holder) - 3), holder.selection.lists[2], 12)
+    compute!(core.commands)
+end
+# Write the markers `FastPixel()` into their pixels, if one of the plots that share them changed or moved on the screen.
 @noinline function write_pixels!(core::At{Core})
     figure, list = core.figure, core.commands
     for i in figure.order, k in figure.scenes[i].plots
-        scene, plot = figure.scenes[i], figure.plots[k]
-        is_as_pixels(plot) && (scene.changed || plot.changed) && is_drawn(core, scene, plot) || continue
-        kind, selection, features = KINDS[plot.kind], plot.selection, pixel_features(core, plot)
-        clear!(list, selection.blocks)
-        clear!(list, selection.bits)
-        compute!(list)
-        groups = cld(selection.count, 64)
-        for step in (FIRST, FIRST | SECOND)
-            dispatch!(list, pipeline_for!(core, plot, kind, PIXELS_SHADER, features | step), selection.test, min(groups, 65535), cld(groups, 65535))
+        scene, holder = figure.scenes[i], figure.plots[k]
+        shares_with(core, scene, holder, k) || continue
+        changed = scene.changed
+        for m in scene.plots
+            changed |= figure.plots[m].changed && shares_with(core, scene, figure.plots[m], k)
         end
-        if plot.way == SPREAD_AS_PIXELS
-            width, height = pixels_of(core, scene)
-            sides = sides_of(core, scene, plot)
-            blocks(length, side) = cld(cld(length, max(unsafe_trunc(Int, side), 1)), 8)
-            dispatch!(list, pipeline_for!(core, plot, kind, PIXELS_SHADER, features | THIRD), selection.test, blocks(width, sides[1]), cld(height, 8))
-            dispatch!(list, pipeline_for!(core, plot, kind, PIXELS_SHADER, features | THIRD | DOWN), selection.test, blocks(height, sides[2]), cld(width, 8))
+        changed || continue
+        for m in scene.plots
+            shares_with(core, scene, figure.plots[m], k) && clear!(list, figure.plots[m].selection.bits)
         end
-        plot.way == SMALL_AS_PIXELS && dispatch_lists!(core, selection)
+        count_tiles!(core, scene, holder)
+        dispatch_indirect!(list, pipeline_for!(core, holder, KINDS[holder.kind], PIXELS_SHADER, pixel_features(core, holder) | SECOND), holder.selection.test, holder.selection.lists[2])
+        for step in (FIRST, FIRST | SECOND), m in scene.plots
+            plot = figure.plots[m]
+            shares_with(core, scene, plot, k) || continue
+            groups = cld(plot.selection.count, 64)
+            dispatch!(list, pipeline_for!(core, plot, KINDS[plot.kind], PIXELS_SHADER, pixel_features(core, plot) | step), plot.selection.test, min(groups, 65535), cld(groups, 65535))
+        end
+        if holder.way == SPREAD_AS_PIXELS
+            kind, features = KINDS[holder.kind], pixel_features(core, holder)
+            count_tiles!(core, scene, holder)
+            for step in (THIRD, THIRD | DOWN)
+                dispatch_indirect!(list, pipeline_for!(core, holder, kind, PIXELS_SHADER, features | step), holder.selection.test, holder.selection.lists[2])
+            end
+        end
+        for m in scene.plots
+            plot = figure.plots[m]
+            plot.way == SMALL_AS_PIXELS && shares_with(core, scene, plot, k) && dispatch_lists!(core, plot.selection)
+        end
     end
     return nothing
 end
@@ -966,8 +1071,8 @@ end
 end
 
 # Whether the visible markers are drawn in the order of their places on the screen. In 3D two of them can have the same depth, and then the
-# later one of the plot has to stay on top.
-is_sorted(plot::At{Plot}) = plot.has_layers && KINDS[plot.kind].pieces == EACH_POINT
+# later one of the plot has to stay on top. The colors of a plot with `transparency = true` are summed up, and the sum depends a little on the order.
+is_sorted(plot::At{Plot}) = plot.has_layers && !plot.transparency && KINDS[plot.kind].pieces == EACH_POINT
 function sort_visible!(core::At{Core}, plot::At{Plot}, kind::At{<:Kind}, tests::Features)
     groups = cld(plot.selection.count, TESTED)
     for (step, count) in enumerate((groups, 1, groups))

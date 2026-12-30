@@ -27,21 +27,25 @@ end
 # The lines of an open item, the first of which is its title.
 with_edge(lines, color) = Any[first(lines); [Inside(line, color) for line in lines[2:end]]]
 
-"A sentence for the user, such as the message of an edit that failed."
+"A sentence for the user, such as an error. The user can select and copy it. An error stands below the line of `setting`, if it has one."
 struct Note
     text::String
     is_error::Bool
+    setting::Any
 end
-Note(text) = Note(text, false)
-Failure(text) = Note(text, true)
+Note(text) = Note(text, false, nothing)
+Failure(text, setting = nothing) = Note(text, true, setting)
 same_blocks(a::Note, b::Note) = a.is_error == b.is_error
+subject(line::Note) = line.setting === nothing ? nothing : (:note, line.setting)
 
 function draw!(place::LinePlace, line::Note)
-    message(line) = wrap(line.text, TEXT_FONT, 12, content_width(place); lines = 5)
-    label = add!(place, Label, 1; text = message(line), color = line.is_error ? palette(place).error : palette(place).dim, font = TEXT_FONT,
-        fontsize = 12, justification = :left, halign = :left, tellwidth = false)
-    return line -> set!(label.text, message(line))
+    message(line) = wrap(line.text, TEXT_FONT, 12, content_width(place); lines = 12)
+    text = add!(place, SelectableText, 1; text = message(line), color = line.is_error ? palette(place).error : palette(place).dim)
+    return line -> set!(text.text, message(line))
 end
+
+"The name of the setting whose error stands below the line, or `nothing`."
+failing_setting(line) = nothing
 
 "The name of an axis or of another part of the panel."
 struct Title
@@ -165,15 +169,34 @@ end
 has_handle(line::Argument) = !isempty(line.roles)
 same_blocks(a::Argument, b::Argument) = (a.typed, has_handle(a)) == (b.typed, has_handle(b))
 subject(line::Argument) = name(line.setting)
+failing_setting(line::Argument) = name(line.setting)
 
 # The code that maps a column to `role`. Texts have no place on an axis or a scale, so they need bins there.
 function column_code(panel, role, name)
     column = panel.state["columns"][findfirst(column -> column["name"] == name, panel.state["columns"])]
     splits = role in PANEL_ROLES || role == "group"
-    ## A name such as `data.V` is the path to a column of an item.
-    code = all(Base.isidentifier, split(name, '.')) ? ":$name" : repr(Symbol(name))
+    code = plain_code(name)
     return column["kind"] == "text" && !splits ? "binned($code)" : code
 end
+# A name such as `data.V` is the path to a column of an item.
+plain_code(name) = all(Base.isidentifier, split(name, '.')) ? ":$name" : repr(Symbol(name))
+
+# The column of numbers that `code` maps, and the number of its bins: `(; name = "length", bins = 5)` for `binned(:length, 5)`, and
+# `(; name = "length", bins = 0)` for `:length`. For `binned(:length)`, which makes a category of each distinct value, `bins` is 1.
+# The answer is `nothing` for any other code, such as `mean(:length)`.
+function binned_column(panel, code)
+    code === nothing && return nothing
+    for (; name) in ((; name = column["name"]) for column in panel.state["columns"] if column["kind"] == "number")
+        plain = plain_code(name)
+        code == plain && return (; name, bins = 0)
+        code == "binned($plain)" && return (; name, bins = 1)
+        start = "binned($plain, "
+        bins = startswith(code, start) ? tryparse(Int, chop(chopprefix(code, start))) : nothing
+        something(bins, 0) > 1 && return (; name, bins)
+    end
+    return nothing
+end
+with_bins(code, bins) = bins == 0 ? code : bins == 1 ? "binned($code)" : "binned($code, $bins)"
 
 const BY_POSITION = "by position"
 
@@ -191,20 +214,31 @@ function draw!(place::LinePlace, line::Argument)
     else
         plate!(place, 1; label = line.name, color, labelcolor, align = :left)
     end
-    edit(code) = isequal(code, row.line.code) || send!(panel, change(row.line.setting, code))
+    edit(code) = isequal(code, row.line.code) || send!(panel, typed_change(row.line.setting, code))
     ## The list shows the name of a column, and a field its code.
-    shown(line) = line.code === nothing ? ("choose a column", p.warning) : (replace(line.code, r"^Symbol\(.(.*).\)$" => s"\1", r"^:" => ""), p.text)
+    numbers(line) = binned_column(panel, line.code)
+    shown(line) = line.code === nothing ? ("choose a column", p.warning) : numbers(line) !== nothing ? (numbers(line).name, p.text) : (replace(line.code, r"^Symbol\(.(.*).\)$" => s"\1", r"^:" => ""), p.text)
     show_value! = if line.typed
         _, show_code! = field!(edit, place, 2:3, something(line.code, ""); hint = ":column")
         line -> show_code!(something(line.code, ""))
     else
         text, textcolor = shown(line)
-        list = dropdown!(column -> edit(column_code(panel, row.line.setting.key, column)), place, 2:3, line.columns, text; labelcolor = textcolor)
+        bins(line) = numbers(line) === nothing ? nothing : numbers(line).bins
+        list = dropdown!(place, 2:3, line.columns, text; labelcolor = textcolor, bins = bins(line)) do column
+            code = column_code(panel, row.line.setting.key, column)
+            ## Another column of numbers keeps the bins.
+            code = binned_column(panel, code) === nothing ? code : with_bins(code, something(bins(row.line), 0))
+            ## The name that the user gave to the values belongs to the column from before.
+            (; layer, key, transform) = row.line.setting
+            code == row.line.code || send!(panel, typed_change(Mapped(layer, key, nothing, transform), code))
+        end
+        on(count -> edit(with_bins(plain_code(numbers(row.line).name), count)), list.blockscene, list.picked_bins)
         function (line)
             text, textcolor = shown(line)
             show_options!(list, line.columns)
             set!(list.label, text)
             set!(list.labelcolor, textcolor)
+            set!(list.bins, bins(line))
         end
     end
     show_code_button! = code_button!(place, 4)
@@ -213,7 +247,7 @@ function draw!(place::LinePlace, line::Argument)
     can_go(line) = line.code !== nothing || line.has_role
     show_remove!(can_go(line))
     on_click(remove) do
-        row.line.code === nothing ? after_event(() -> panel.asked = nothing, panel) : send!(panel, removal(row.line.setting))
+        row.line.code === nothing ? after_event(() -> panel.asked = nothing, panel) : remove!(panel, row.line.setting)
     end
     return function (line)
         color, labelcolor = colors(line)
@@ -247,6 +281,7 @@ blocks_of(control::Segments) = length(control.options)
 ## the user can remove, and the user may still be dragging in the control.
 same_blocks(a::Property, b::Property) = (blocks_of(a.control), a.typed, has_columns(a)) == (blocks_of(b.control), b.typed, has_columns(b))
 subject(line::Property) = name(line.setting)
+failing_setting(line::Property) = name(line.setting)
 
 # The setting that takes the typed `code`. An attribute of a layer, such as `color`, is an argument of the mapping once its code
 # reads a column or a role, as `log10.(:length)` and `scaled(:x)` do.
@@ -261,9 +296,9 @@ function draw!(place::LinePlace, line::Property)
     (; panel, row) = place
     place = aligned(place; columns = has_columns(line) ? 24 : 0)
     label = name!(place, title(line.setting))
-    edit(code) = code == row.line.code || send!(panel, change(row.line.setting, code))
+    edit(code) = code == row.line.code || send!(panel, typed_change(row.line.setting, code))
     show_value! = if line.typed
-        _, show_code! = field!(code -> send!(panel, change(setting_of(panel, row.line.setting, code), code)), place, 2, line.code)
+        _, show_code! = field!(code -> send!(panel, typed_change(setting_of(panel, row.line.setting, code), code, row.line.setting)), place, 2, line.code)
         (_, code) -> show_code!(code)
     else
         control!(edit, () -> type_code!(place, true), place, line.control, line.code)
@@ -272,14 +307,14 @@ function draw!(place::LinePlace, line::Property)
     if has_columns(line)
         list = dropdown!(place, 3, line.columns, "") do column
             role = row.line.setting.key
-            send!(panel, change(Mapped(row.line.setting.layer, role), column_code(panel, role, column)))
+            send!(panel, typed_change(Mapped(row.line.setting.layer, role), column_code(panel, role, column), row.line.setting))
         end
         show_columns! = line -> show_options!(list, line.columns)
     end
     show_code_button! = takes_code(line.control) ? code_button!(place, 4) : identity
     remove, show_remove! = remove_button!(place, 5)
     show_remove!(line.removable)
-    on_click(() -> row.line.removable && send!(panel, removal(row.line.setting)), remove)
+    on_click(() -> row.line.removable && remove!(panel, row.line.setting), remove)
     return function (line)
         set!(label.label, title(line.setting))
         show_value!(line.control, line.code)
@@ -309,9 +344,15 @@ struct ItemTitle
     removable::Bool
     seat::Union{Nothing, Seat}
 end
+# The title with the text of its `ƒ` field, which can be one that gives no value.
+function ItemTitle(panel::PlotEditor, item, text, summary, visible, open, setting, code, removable, seat)
+    kept = setting === nothing ? nothing : unfinished_text(panel, setting)
+    return ItemTitle(item, text, summary, visible, open, setting, something(kept, code), kept !== nothing || item in panel.typed, removable, seat)
+end
 can_move(line::ItemTitle) = line.seat !== nothing && is_movable(line.seat)
 same_blocks(a::ItemTitle, b::ItemTitle) = (typeof(a.setting), a.typed, can_move(a)) == (typeof(b.setting), b.typed, can_move(b))
 subject(line::ItemTitle) = line.item
+failing_setting(line::ItemTitle) = line.setting === nothing ? nothing : name(line.setting)
 line_gap(line, ::ItemTitle) = 14
 line_gap(::ItemTitle, ::ItemTitle) = ROW_GAP
 line_gap(::Rule, ::ItemTitle) = 14
@@ -326,7 +367,7 @@ function draw!(place::LinePlace, line::ItemTitle)
     place = aligned(place; columns = line.setting === nothing ? 0 : CODE_WIDTH)
     colgap!(place.grid, 3, 2)
     show_title! = if line.typed
-        edit(code) = code == row.line.code || send!(panel, change(row.line.setting, code))
+        edit(code) = code == row.line.code || send!(panel, typed_change(row.line.setting, code))
         _, show_code! = field!(edit, place, 1:2, line.code)
         line -> show_code!(line.code)
     else
@@ -449,7 +490,8 @@ function draw!(place::LinePlace, line::NewAttribute)
         key = strip(name.text[])
         isempty(key) && return
         panel.asked = nothing
-        send!(panel, change(setting_of(panel, Visual(row.line.layer, String(key)), code), code))
+        setting = Visual(row.line.layer, String(key))
+        send!(panel, typed_change(setting_of(panel, setting, code), code, setting))
     end
     on_click(() -> after_event(() -> panel.asked = nothing, panel), first(remove_button!(place, 5)))
     return _ -> (show_name!(""); show_value!(""))

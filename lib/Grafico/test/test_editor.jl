@@ -14,7 +14,7 @@ end
 undo!(fig) = step_to!(fig, "previous_step")
 redo!(fig) = step_to!(fig, "next_step")
 
-@testset "An edit changes the plot and its code, and one that fails leaves both" begin
+@testset "An edit changes the plot and its code, and one whose code does not parse leaves both" begin
     rows = [(x = Float64(i), y = Float64(i)^1.5, grp = iseven(i) ? "even" : "odd") for i in 1:8]
     fig = Figure(@plot data(rows) * mapping(:x, :y; color = binned(:grp)) begin
         visual(Scatter; markersize = 8, color = :steelblue)
@@ -416,17 +416,76 @@ end
     end
 end
 
-@testset "An edit that fails leaves the figure as it was" begin
-    fig = Figure(@plot data((; x = [1.0, 10, 100], y = 1:3, c = ["a", "b", "a"])) * mapping(:x, :y; col = :c) begin
+@testset "The figure shows the last plot that it could draw, while the edits go on" begin
+    fig = Figure(@plot data((; x = [1.0, 10, 100], y = [-1, 2, 3], c = ["a", "b", "a"])) * mapping(:x, :y; col = :c) begin
         visual(Scatter)
         Axes(x = (; scale = log10))
     end)
+    source = Grafico.graphic(fig)
+    has(text) = occursin(text, repr(source[]))
     @test length(axes_of(fig)) == 2
-    ## Makie draws `ABLines` only on linear axes.
+    ## Makie draws `ABLines` only on linear axes, and a logarithm needs positive values.
     @test run_edit(fig, "add_layer"; plottype_expr = "ABLines") isa String
+    @test run_edit(fig, "set_axes"; key = "yscale", expr = "log10") isa String
+    @test run_edit(fig, "add_layer"; plottype_expr = "Lines") isa String
+    @test has("ABLines") && has("y = (; scale = log10)") && has("visual(Lines)")
+    @test length(axes_of(fig)) == 2 && isempty(plots_of(fig, Lines))
+
+    @test run_edit(fig, "remove_layer"; layer_id = 2) isa String
+    @test run_edit(fig, "set_axes"; key = "yscale", expr = "nothing") === nothing
+    @test length(axes_of(fig)) == 2 && length(plots_of(fig, Lines)) == 2
+
+    ## Undo goes through the plots that the figure can't draw.
+    @test undo!(fig) && has("y = (; scale = log10)") && shown_state(fig)["error"] isa String
+    @test undo!(fig) && undo!(fig) && undo!(fig) && undo!(fig)
+    @test !has("ABLines") && shown_state(fig)["error"] === nothing
     @test length(axes_of(fig)) == 2
-    @test run_edit(fig, "add_layer"; plottype_expr = "Lines") === nothing
-    @test length(axes_of(fig)) == 2
+end
+
+@testset "The user repairs a plot that fails to draw from the start" begin
+    rows = (; x = 1.0:3, y = [-1.0, 2, 3])
+    fig = Grafico.editable_figure(@plot data(rows) * mapping(:x, :y) begin
+        visual(Scatter)
+        Axes(y = (; scale = log10))
+    end)
+    @test isempty(plots_of(fig, Scatter)) && shown_state(fig)["error"] isa String
+    @test run_edit(fig, "set_axes"; key = "yscale", expr = "nothing") === nothing
+    @test length(plots_of(fig, Scatter)) == 1
+    @test undo!(fig) && !undo!(fig) && occursin("log10", repr(Grafico.graphic(fig)[]))
+end
+
+@testset "The user repairs an attribute that fails only while Makie draws it" begin
+    fig = Grafico.editable_figure(@plot data((; x = 1.0:3, y = 1.0:3)) * mapping(:x, :y) * visual(Lines; linewidth = "a"))
+    @test shown_state(fig)["error"] isa String
+    @test run_edit(fig, "set_visual"; layer_id = 1, key = "linewidth", expr = "3") === nothing
+    @test only(plots_of(fig, Lines)).linewidth[] == 3
+end
+
+@testset "A layer that changes its plot type and back has all its settings again" begin
+    fig = Figure(@plot data((; x = 1.0:9, y = 1.0:9, size = 1.0:9)) * mapping(:x, :y) begin
+        mapping(markersize = :size) * visual(Scatter; color = :red, marker = :rect)
+    end)
+    source = Grafico.graphic(fig)
+    before = repr(source[])
+    change_type(plottype) = run_edit(fig, "set_layer_plottype"; layer_id = 1, plottype_expr = plottype)
+    @test change_type("Lines") === nothing
+    @test occursin("visual(Lines; color = :red)", repr(source[])) && !occursin("marker", repr(source[]))
+    ## `Hist` takes one argument, so the figure can't draw this layer until the user removes the other one.
+    change_type("Hist")
+    @test occursin("visual(Hist; color = :red)", repr(source[]))
+    @test change_type("Scatter") === nothing
+    @test repr(source[]) == before
+end
+
+@testset "The settings that a layer lacks for now follow the layer" begin
+    fig = Figure(@plot data((; x = 1.0:9, y = 1.0:9)) * mapping(:x, :y) * visual(Scatter; marker = :rect))
+    run_edit(fig, "set_layer_plottype"; layer_id = 1, plottype_expr = "Lines")
+    run_edit(fig, "add_layer"; plottype_expr = "Scatter")
+    run_edit(fig, "move_layer"; layer_id = 2, delta = -1)
+    run_edit(fig, "add_layer"; plottype_expr = "Scatter")
+    run_edit(fig, "remove_layer"; layer_id = 1)
+    @test run_edit(fig, "set_layer_plottype"; layer_id = 1, plottype_expr = "Scatter") === nothing
+    @test occursin(r"marker = :rect\)\n.*visual\(Scatter\)", repr(Grafico.graphic(fig)[]))
 end
 
 @testset "The theme sets the gaps between the panels" begin
