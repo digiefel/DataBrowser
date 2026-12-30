@@ -29,7 +29,7 @@
 # | a function with a name | the name | the name with its module |
 # | functions combined with `∘` | their names | their names with their modules |
 # | `Address("files/<path>")`, a file whose last value is a function | the name of the file | the address |
-# | a function without a name, `x -> …` | `function` | nothing, so the code is gone after the workspace opens again. A warning says so when it is assigned |
+# | a function without a name, `x -> …` | `function` | nothing, so the code is gone after the workspace opens again |
 # | a plot of the project, such as one of `register_plot!` | its label | nothing, as for a function without a name |
 #
 # If nothing set the code of a view, the method `DataBrowserAPI.code` of its type gives it, and it runs in the same way. For a `MakieView` it is the list of plots that the project has for
