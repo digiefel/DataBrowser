@@ -291,6 +291,8 @@ end
         @test workspace["views/changed/output"] == "a-b-c" && workspace["views/plain/output"] == "c+b+a"
         workspace["views/changed/state/choice"] = ""
         @test workspace["views/changed/output"] == "c-b-a"
+        ## The file can't hold a function without a name.
+        @test_logs (:warn,) match_mode=:any (workspace["views/changed/code"] = items -> items)
         workspace["views/changed/code"] = nothing
         @test workspace["views/changed/output"] == "a-b-c"
     end
