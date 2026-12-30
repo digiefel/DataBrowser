@@ -73,7 +73,90 @@ when Julia ends. After you save a changed function in a file, DataBrowser loads 
 A new call such as `register_plot!(project, …)` does not run by itself: write it into the file, and also send it to the
 REPL. Then check the result, for example with `data(workspace.items["<item id>"])`.
 
-## Make a view
+## Show data in a view
+
+A *view* shows data in a window. Create it with its type, which says how to draw. Then set its input, its code and its state, each at its address. The window follows every assignment:
+
+```julia
+workspace.views["<view id>"] = TableView()                                                         # how to draw; opens the window
+workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"    # which items: those selected in another view
+workspace["views/<view id>/code"] = <function>                                                     # what to do with them first, if anything
+workspace["views/<view id>/state/label"] = "<title of the window>"                                 # what the user can also change
+workspace["views/<view id>/output"]                                                                # the result, which you only read
+```
+
+| The user wants to see | Type of the view |
+| --- | --- |
+| the data of the items, in the way that fits it | `SmartView()` |
+| the data as a table | `TableView()` |
+| the metadata, with one row for each item | `MetadataTable()` |
+| a plot | `MakieView()` |
+| all items by group | `TreeView()`, without an input |
+| the code that makes another view | `CodeView()`, with the input `input/code` in place of `input/items` |
+
+| The user says | You run |
+| --- | --- |
+| "What is open?" | `workspace.views` |
+| "Show these two items" | `workspace["views/<view id>/input/items"] = ["items/<item id>", "items/<item id>"]`, with `%2F` for each `/` in an id |
+| "Select this item in the tree" | `workspace["views/<id of the tree>/state/selection"] = ["<item id>"]` |
+| "Sort the table by date" | `workspace["views/<id of a MetadataTable>/state/sort"] = "<metadata key> DESC"`, in SQL |
+| "Only those above 300 K" | `workspace["views/<id of a MetadataTable>/state/filter"] = "<metadata key> > 300"`, in SQL |
+| "Show me the code of this plot" | `workspace["views/<id of a CodeView>/input/code"] = "views/<id of the plot>/code"` |
+| "Close what you opened" | `delete!(workspace.views, "<view id>")`, only for views that you added |
+
+To see every address of a view with its value, run `workspace.views["<view id>"]`.
+
+### Merge or filter the data of one view
+
+Write a function that takes the items, and assign it. The view shows what the function returns:
+
+```julia
+merged(items) = reduce(vcat, data.(items))    # one table of all items
+workspace["views/<view id>/code"] = merged
+```
+
+A group is an item too, and its data is `nothing`, so leave it out if the user may select one. `workspace["views/<view id>/code"] = nothing` shows the items as they are again. Do not change `process` for this: it changes the data for every view.
+
+### Draw a plot
+
+Without code, a `MakieView` draws the plots that the project has for its items. For another plot, assign a function that returns a figure:
+
+```julia
+using DataBrowser.WgpuMakie
+function compared(items)
+    figure = Figure()
+    axis = Axis(figure[1, 1])
+    for item in items
+        lines!(axis, data(item).<x column>, data(item).<y column>)
+    end
+    return figure
+end
+workspace.views["<view id>"] = MakieView()
+workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
+workspace["views/<view id>/code"] = compared
+```
+
+### Let the user choose
+
+Assign a list of functions to a `SmartView`, a `TableView` or a `MakieView`. The window shows their names in a menu:
+
+```julia
+largest(table) = table[[argmax(table.<column>)], :]
+workspace["views/<view id>/code"] = [merged, largest ∘ merged]    # `largest ∘ merged` runs `merged` first
+workspace["views/<view id>/state/choice"] = "largest ∘ merged"    # pick one yourself, in a `SmartView` or a `TableView`
+```
+
+### Check and keep it
+
+Look at the view after each change. The answer is the path of a picture, and the errors:
+
+```sh
+curl -s "$DATABROWSER_URL/view/<view id>"
+```
+
+The workspace saves the view, but only the name of its function. So write the function into a file of the project, or it is gone when Julia ends. A function without a name, such as `items -> …`, is never saved.
+
+## Make a new type of view
 
 If the user wants a tool, such as something to draw in or to move with the mouse, make a new type of view. It has two parts. In Julia, a struct
 holds its *states*, the values that the user changes and the workspace saves, and `output` computes from them. In
