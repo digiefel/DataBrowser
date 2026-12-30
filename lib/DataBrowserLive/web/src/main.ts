@@ -6,6 +6,7 @@
 // TODO: the zoomed window and the focused window are kept by each client and lost at a restart.
 
 import './theme.css'
+import './controls.css'
 import './style.css'
 import { MENU, phone } from './phone'
 import './metadata'
@@ -358,6 +359,8 @@ class DBTiling extends HTMLElement {
       // The answer to this client's own write changes nothing; applying it would replace the tree under a drag.
       // TODO: a layout from elsewhere that arrives during a drag still replaces the tree.
       if (text && same(JSON.parse(text), this.echo)) return
+      // From now on, the same layout as in the last write is a change too.
+      this.echo = undefined
       this.layout = text ? (JSON.parse(text) ?? undefined) : undefined
       this.loaded.layout = true
       this.render()

@@ -45,10 +45,10 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
       <div class="status-timeline"></div>
       <h3>Host</h3>
       <div class="status-host"></div>
-      <label class="status-cache">cache <span></span> of <input class="cache-limit" size="7" spellcheck="false" title="cache_memory_limit"></label>
+      <label class="status-cache">cache <span></span> of <input class="field cache-limit" size="7" spellcheck="false" title="cache_memory_limit"></label>
       <section class="status-errors">
         <h3>Errors <span class="count"></span></h3>
-        <input placeholder="Filter" spellcheck="false">
+        <input class="field" placeholder="Filter" spellcheck="false">
         <div class="status-list"><div class="status-spacer"><div class="status-lines"></div></div></div>
         <pre class="status-message" hidden></pre>
       </section>
