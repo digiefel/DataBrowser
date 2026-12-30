@@ -92,7 +92,7 @@
 }
 
 .table .grip:hover {
-  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: linear-gradient(var(--grip), var(--grip)) right / 2px no-repeat;
 }
 
 /* The marker shows where a dragged column goes. */

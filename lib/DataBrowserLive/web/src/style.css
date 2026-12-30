@@ -20,6 +20,10 @@
   --error: light-dark(#c62828, #f2777a);
   /* The space between the side of a window and its text, the same in the title bar and in every view. */
   --inset: 8px;
+  /* The space between two windows. */
+  --gap: 4px;
+  /* What the pointer can drag to resize something. */
+  --grip: color-mix(in srgb, var(--text) 40%, transparent);
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   font: 12px/1.4 system-ui, sans-serif;
 }
@@ -77,6 +81,10 @@ db-tiling > .screen {
 
 db-window {
   position: absolute;
+  left: calc(var(--x) + var(--gap) / 2);
+  top: calc(var(--y) + var(--gap) / 2);
+  width: calc(var(--w) - var(--gap));
+  height: calc(var(--h) - var(--gap));
   display: flex;
   flex-direction: column;
   background: var(--background);
@@ -298,9 +306,14 @@ db-tiling > .screen > .blank[hidden] {
   display: none;
 }
 
-/* A border is grabbed over the line between two windows. */
+/* The user drags the space between two windows, and a few pixels beside it, to resize them. Under the pointer, a line in
+   the middle of the space shows what moves. */
 .border {
   position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: var(--w);
+  height: var(--h);
   z-index: 2;
   cursor: row-resize;
 }
@@ -309,8 +322,16 @@ db-tiling > .screen > .blank[hidden] {
   cursor: col-resize;
 }
 
-.border:hover {
-  background: color-mix(in srgb, var(--accent) 35%, transparent);
+.border:hover::after {
+  content: '';
+  position: absolute;
+  inset: 3px 10px;
+  border-radius: 1px;
+  background: var(--grip);
+}
+
+.border.right:hover::after {
+  inset: 10px 3px;
 }
 
 /* The status bar. */
@@ -319,8 +340,8 @@ footer {
   justify-content: space-between;
   flex: none;
   height: 22px;
-  /* The text lies below that of the windows, which start 4px from the edge. The buttons add 6px. */
-  padding: 0 calc(4px + var(--inset) - 6px);
+  /* The text lies below that of the windows. The buttons add 6px. */
+  padding: 0 calc(var(--gap) / 2 + var(--inset) - 6px);
   background: var(--desk);
   color: var(--dim);
   font-size: 11px;
@@ -673,9 +694,10 @@ db-picker b {
   inset: 0 -4px;
 }
 
-.plot .divider:hover::after,
-.plot .divider:active::after {
-  background: color-mix(in srgb, var(--accent) 35%, transparent);
+.plot .divider:hover,
+.plot .divider:active {
+  background: var(--grip);
+  box-shadow: 0 0 0 0.5px var(--grip);
 }
 
 @media (pointer: coarse) {

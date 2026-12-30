@@ -260,9 +260,6 @@ class DBWindow extends HTMLElement {
   }
 }
 
-// The space between two windows, in pixels. On a phone, the windows fill the screen.
-const GAP = phone ? 0 : 8
-
 // The address of the layout in the workspace: a setting of the client DataBrowserLive. Another client
 // keeps its own layout, and so does a phone, whose screen needs another arrangement.
 const LAYOUT = `client/DataBrowserLive${phone ? 'Phone' : ''}/layout`
@@ -1165,11 +1162,13 @@ class DBTiling extends HTMLElement {
     if (!this.rects.has(this.zoomed)) this.zoomed = ''
     this.blank.hidden = all.length > 0
 
-    // Each edge is rounded to a whole pixel. A window leaves GAP pixels to its neighbours, and half of that to the edge of the screen.
+    // Each edge is rounded to a whole pixel. The style sheet leaves the space `--gap` between two windows, so each gives up half of it on every side.
     const width = this.screen.clientWidth
     const height = this.screen.clientHeight
     const box = (el: HTMLElement, left: number, top: number, right: number, bottom: number) =>
-      Object.assign(el.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` })
+      {
+      for (const [name, value] of Object.entries({ x: left, y: top, w: right - left, h: bottom - top })) el.style.setProperty(`--${name}`, `${value}px`)
+    }
     for (const leaf of all) {
       let window = this.windows.get(leaf.id)
       if (!window) {
@@ -1183,7 +1182,7 @@ class DBTiling extends HTMLElement {
       window.name(this.label(leaf))
       if (!terminal(leaf.view)) window.source(this.source(leaf.view))
       const { x, y, w, h } = this.zoomed === leaf.id ? { x: 0, y: 0, w: 1, h: 1 } : this.rects.get(leaf.id)!
-      box(window, Math.round(x * width) + GAP / 2, Math.round(y * height) + GAP / 2, Math.round((x + w) * width) - GAP / 2, Math.round((y + h) * height) - GAP / 2)
+      box(window, Math.round(x * width), Math.round(y * height), Math.round((x + w) * width), Math.round((y + h) * height))
       window.hidden = this.zoomed !== '' && this.zoomed !== leaf.id
       window.classList.toggle('focused', leaf.id === this.focused)
       for (const [name, on] of [['window.zoom', this.zoomed === leaf.id], ['select.several', several.on]] as const) {
@@ -1204,8 +1203,8 @@ class DBTiling extends HTMLElement {
       border.className = `border ${split.split}`
       border.dataset.index = String(index)
       border.hidden = this.zoomed !== ''
-      if (split.split === 'right') box(border, Math.round((x + w * split.ratio) * width) - 4, Math.round(y * height), Math.round((x + w * split.ratio) * width) + 3, Math.round((y + h) * height))
-      else box(border, Math.round(x * width), Math.round((y + h * split.ratio) * height) - 4, Math.round((x + w) * width), Math.round((y + h * split.ratio) * height) + 3)
+      if (split.split === 'right') box(border, Math.round((x + w * split.ratio) * width) - 4, Math.round(y * height), Math.round((x + w * split.ratio) * width) + 4, Math.round((y + h) * height))
+      else box(border, Math.round(x * width), Math.round((y + h * split.ratio) * height) - 4, Math.round((x + w) * width), Math.round((y + h * split.ratio) * height) + 4)
       this.screen.append(border)
     })
 
