@@ -671,7 +671,8 @@ A function can also be the last value of a file, as in `Address("files/<path>")`
 list, and each view picks its own function.
 
 When you save the file of a function, the view shows the new result. A code view of the view shows the picked functions in the order in which they run, and then the methods of its type. The workspace
-saves the name of each function with its module, and the path of a file. It can't save a function without a name, such as `items -> …`.
+saves the name of each function with its module, and the path of a file. A plot of the project, or a function such as `items -> …`, needs a variable that holds it, as in `linear = register_plot!(…)`. Without one, the
+workspace can't save the code, and warns when you assign it.
 
 Every view that shows items or their data can have code of its own. What the code can give depends on the view:
 

@@ -221,6 +221,34 @@ end
     end
 end
 
+@testitem "a list with a registered plot that has a name is there after the workspace opens again" setup=[RegisteredPlotTests] begin
+    import DataBrowserRecipes, DataBrowserAPI
+    folder = mktempdir()
+    write(joinpath(folder, "a.txt"), "1")
+    project = DataBrowserRecipes.define_project("saved plots"; sources=[folder], config=DataBrowserAPI.ProjectConfig(save=true))
+    project.folder = mktempdir()
+    DataBrowserRecipes.register_item!(project, :numbers; read=file -> [1.0, 2.0])
+    register(label) = DataBrowserRecipes.register_plot!(project, :numbers; label, setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> Axis(figure[1, 1]))
+    line, unnamed = register("Line"), register("Unnamed")
+    Core.eval(Main, :(line_of_saved_plots = $line))
+    for opening in 1:2
+        workspace = open_workspace(project)
+        try
+            DataBrowserCore.wait_workspace_idle!(workspace)
+            if opening == 1
+                workspace.views["plot"] = MakieView()
+                workspace["views/plot/input/items"] = [DataBrowserCore.item_address(x) for x in keys(workspace.items) if DataBrowserAPI.data(workspace.items[x]) isa Vector]
+                @test_logs (:warn,) match_mode=:any (workspace["views/plot/code"] = [unnamed])
+                @test_logs min_level=Base.CoreLogging.Warn (workspace["views/plot/code"] = [line ∘ reverse, line])
+            end
+            view = workspace.views["plot"]
+            @test code(view) == [line ∘ reverse, line] && output(view).figure isa Figure
+        finally
+            close_workspace!(workspace)
+        end
+    end
+end
+
 @testitem "items of several types take only the plots that every type shares" setup=[RegisteredPlotTests] begin
     project = PlotTestProject(PlotTestSource(PlotTestTrace[]))
     common(types...) = [plot.label for plot in DataBrowserPlots.common_plots(project, collect(types))]
