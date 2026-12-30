@@ -259,6 +259,24 @@ end
     end
 end
 
+@testitem "a subscriber hears of a file in a folder that did not exist" setup=[SavingTests] begin
+    mktempdir() do folder
+        in_workspace(SavingProject(folder, true)) do workspace
+            revisions = Channel{Int}(Inf)
+            subscription = DBCore.subscribe(revision -> put!(revisions, revision), workspace, "files/notes/day/")
+            mkpath(joinpath(folder, "notes", "day"))
+            write(joinpath(folder, "notes", "day", "one.txt"), "new")
+            @test timedwait(() -> DBCore.read(workspace, "files/notes/day/").values == ["one.txt"] && isready(revisions), 10) === :ok
+            while timedwait(() -> isready(revisions), 0.5) === :ok
+                take!(revisions)
+            end
+            write(joinpath(folder, "notes", "day", "two.txt"), "new")
+            @test timedwait(() -> isready(revisions), 10) === :ok
+            close(subscription)
+        end
+    end
+end
+
 @testitem "a workspace writes `databrowser.toml` once it can write again" setup=[SavingTests] begin
     mktempdir() do folder
         project = SavingProject(folder, true)

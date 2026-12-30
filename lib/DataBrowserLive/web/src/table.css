@@ -92,7 +92,7 @@
 }
 
 .table .grip:hover {
-  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: linear-gradient(var(--grip), var(--grip)) right / 2px no-repeat;
 }
 
 /* The marker shows where a dragged column goes. */
@@ -149,7 +149,7 @@
 
 /* The row of an item that failed. */
 .table .rows .row.failed {
-  color: light-dark(#d1343f, #f0616d);
+  color: var(--failed);
 }
 
 /* The row that the keyboard moves from. */

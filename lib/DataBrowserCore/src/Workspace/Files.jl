@@ -26,7 +26,8 @@
 # ```text
 #     mods/note.js saved ──▶ files/mods/ and files/mods/note.js ──revision──▶ DataBrowserLive loads it again
 # ```
-# TODO: a subscription follows changes only while the folder of its file exists.
+#
+# An address can also name a file or a folder in a folder that does not exist yet. It gets a new revision once the folder appears.
 
 # The address of the file that `address` names, in its one form, or `nothing` when `address` names
 # no file of the project.
@@ -139,11 +140,15 @@ end
 
 # Follow the changes of the folder of the file at `address`, or of the folder at `address`, unless a
 # task follows them already. Each change of a file gives its address, and the address of its folder, a
-# new revision, while a function subscribes to them or a view follows them.
+# new revision, while a function subscribes to them or a view follows them. If the folder does not exist yet, follow the
+# nearest one above it that does. When a folder appears there, `follow_file` runs again for the addresses in it.
 function follow_file(workspace::Workspace, address::AbstractString)::Nothing
     path = file_path(workspace, address)
     folder = path === nothing ? folder_path(workspace, address) : dirname(path)
     folder === nothing && return nothing
+    while !isdir(folder) && folder != dirname(folder)
+        folder = dirname(folder)
+    end
     views = workspace.view_table
     monitor = @lock views.lock begin
         ## `unfollow_files` takes this lock after the workspace closed, so it finds each monitor made before.
@@ -156,8 +161,11 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
             ## An address separates folders with `/` on every platform, also where `relpath` gives `\`, as on Windows.
             changed = one_form("files/" * join(splitpath(relpath(joinpath(folder, name), workspace.folder)), "/"))
             listed = one_form("files/" * join(splitpath(relpath(folder, workspace.folder)), "/") * "/")
+            ## The new folder is followed before its addresses get a revision, so a file saved in between is not missed.
+            inside = isdir(joinpath(folder, name)) ? @lock(views.lock, filter(startswith(changed * "/"), collect(keys(views.subscriptions)))) : String[]
+            foreach(address -> follow_file(workspace, address), inside)
             is_code = @lock views.lock begin
-                for address in (changed, listed)
+                for address in (changed, listed, inside...)
                     (haskey(views.subscriptions, address) || any(view -> address in followed_files(view), values(views.views))) && raise!(views, address)
                 end
                 ## The file is the code of a view, as for a `GraficoView`.
