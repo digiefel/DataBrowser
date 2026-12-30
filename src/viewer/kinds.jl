@@ -84,6 +84,7 @@ struct Roles <: Record
     number::Small{UInt8}
     overdraw::Small{UInt8}
     hard_edges::Small{UInt8}
+    before::Small{UInt8}
     normal::Small{UInt8}
     shading::Small{UInt8}
     algorithm::Small{UInt8}
@@ -225,6 +226,8 @@ const SHAPES = Kind("shapes", EACH_POINT, [
     Attribute("faintest", 1, 0),
     # 1 if the shader makes no soft edges, because the user has turned them off.
     Attribute("hard_edges", 1, 0),
+    # How many markers `FastPixel()` the plots before this one have that share its pixels, and how many this plot has, each as two numbers: see `share_pixels!`.
+    Attribute("before", 4, 0),
 ], marked_text("curves.wgsl") * marked_text("shapes.wgsl"), VALUES | PICTURE | HARD | CURVES | RIM | LISTED)
 
 # How a surface looks in the light, as Makie's attributes with these names say. `shading` is 1 if light falls on it. `normal`
@@ -324,15 +327,17 @@ const MELTING = Kind("melting", EACH_STRING, [
 
 const ALL_KINDS = [LINES, SHAPES, TRIANGLES_BETWEEN, MESHES, VOLUMES, VOXELS, MELTING]
 # The shaders and parts of shaders that belong to no kind.
-const SHARED_SHADERS = map(marked_text, ["$name.wgsl" for name in ("common", "lengths", "mix", "together", "farthest", "hidden", "lists", "thinning", "sorted", "pixels", "filling", "limits", "newest", "distances", "order", "smooth")])
+const SHARED_SHADERS = map(marked_text, ["$name.wgsl" for name in ("common", "lengths", "mix", "together", "farthest", "hidden", "lists", "thinning", "sorted", "pixels", "filling", "limits", "newest", "distances", "order", "smooth", "again")])
 const SHORT_NAMES = short_names([SHARED_SHADERS; [kind.shader for kind in ALL_KINDS]],
     [WRITTEN_NAMES; [name * ending for name in ALL_NAMES for ending in ("", "_at", "_count")]])
 
 const TABLE = UInt8[]
-const KINDS = pack!(TABLE, ALL_KINDS)
+# The build reads the kinds from here, because in a build for browsers an address has too few bits for the memory of the build itself.
+const PACKED_KINDS = [pack!(TABLE, kind) for kind in ALL_KINDS]
+const KINDS = pack!(TABLE, PACKED_KINDS)
 const NAMES = pack!(TABLE, [AttributeName(name_of(name), name) for name in ALL_NAMES])
 const MELTING_KIND = length(KINDS)
-const COMMON, LENGTHS, MIX, TOGETHER, FARTHEST, HIDDEN, LISTS, THINNING, SORTED, PIXELS_SHADER, FILLING, FINDS_LIMITS, NEWEST, DISTANCES, ORDER, SMOOTH = [pack_shader!(TABLE, text) for text in SHARED_SHADERS]
+const COMMON, LENGTHS, MIX, TOGETHER, FARTHEST, HIDDEN, LISTS, THINNING, SORTED, PIXELS_SHADER, FILLING, FINDS_LIMITS, NEWEST, DISTANCES, ORDER, SMOOTH, AGAIN = [pack_shader!(TABLE, text) for text in SHARED_SHADERS]
 
 @eval @noinline table() = $(table_code(TABLE))
 
@@ -503,7 +508,7 @@ function added_buffers(features::Features)
     ## `FINDS`, `SORTS`, `DROPS` and `MEASURES` need where the pieces are, as `TESTS` do, but other buffers.
     tests, lengths = features & (FINDS | SORTS | MEASURES) == 0 ? TESTS : Features(0), features & (SORTS | DOTS | LIMITS) == 0 ? FIRST | SECOND | THIRD : Features(0)
     return (
-        features & COMPUTES != 0 ? writes(PIXELS_BUFFER, DOTS) : reads(PIXELS_BUFFER, DOTS, FRAGMENT),
+        features & COMPUTES != 0 ? writes(PIXELS_BUFFER, DOTS) : reads(PIXELS_BUFFER, DOTS, VERTEX | FRAGMENT),
         reads(LENGTHS_BUFFER, DASHES, VERTEX), writes(LENGTHS_BUFFER, lengths), reads(LIST_BUFFER, LISTED | THINNED | ORDERED, VERTEX),
         reads(FARTHEST_BUFFER, tests, COMPUTING), writes(FARTHEST_BUFFER, FINDS), writes(BLOCKS_BUFFER, BLOCKS), reads(BLOCKS_BUFFER, CHOOSES, COMPUTING), writes(BITS_BUFFER, (features & DROPS == 0 ? tests : Features(0)) | CHOOSES | SORTS | SOME_LARGE), writes(LIST_BUFFER, SORTS | DROPS | MEASURES), writes(LIMITS_BUFFER, LIMITS), writes(DISTANCES_BUFFER, MEASURES),
     )
@@ -514,7 +519,7 @@ function name!(bytes::List{UInt8}, name::BufferName, features::Features)
     name == LIST_BUFFER && return text!(bytes, t"list: array<u32>")
     name == FARTHEST_BUFFER && features & FINDS != 0 && return text!(bytes, t"farthest: array<atomic<u32>>")
     name == FARTHEST_BUFFER && return text!(bytes, t"farthest: array<f32>")
-    name == PIXELS_BUFFER && features & FIRST != 0 && return text!(bytes, t"pixels: array<atomic<u32>>")
+    name == PIXELS_BUFFER && features & (FIRST | THIRD) != 0 && return text!(bytes, t"pixels: array<atomic<u32>>")
     name == PIXELS_BUFFER && return text!(bytes, t"pixels: array<u32>")
     name == BITS_BUFFER && features & SOME_LARGE != 0 && return text!(bytes, t"bits: array<atomic<u32>>")
     name == BITS_BUFFER && return text!(bytes, t"bits: array<u32>")

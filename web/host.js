@@ -4,8 +4,12 @@
 
 const U = GPUBufferUsage, FORMATS = [null, 'rgba8unorm', 'depth32float', 'r32float', 'r32uint', 'rg32uint', 'rgba16float', 'stencil8', 'depth24plus-stencil8', 'r8unorm']
 const over = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, sum = { srcFactor: 'one', dstFactor: 'one' }, under = { srcFactor: 'one-minus-dst-alpha', dstFactor: 'one' }, keep = { srcFactor: 'zero', dstFactor: 'one' }, empty = { srcFactor: 'zero', dstFactor: 'zero' }, through = { srcFactor: 'zero', dstFactor: 'one-minus-src' }
-// `TAKES_TURNS` and `ONE_FRAME` of `commands.jl`.
-const TAKES_TURNS = 0x10000, ONE_FRAME = 0x10000
+// `TAKES_TURNS`, `ONE_FRAME` and `ONE_PASS` of `commands.jl`.
+const TAKES_TURNS = 0x10000, ONE_FRAME = 0x10000, ONE_PASS = 0x20000
+// What asks for a texture without memory, for `ONE_PASS`. Safari 27.1 and 27.2 lose the graphics card with it (https://github.com/pixijs/pixijs/issues/12344), and
+// an app that shows webpages with Safari's engine doesn't say its version. There, and in browsers that don't have it, such a texture takes memory.
+const LOSES_CARD = /AppleWebKit(?!.*(Chrome|Version\/(?!27\.[12]\b)))/
+const WITHOUT_MEMORY = LOSES_CARD.test(globalThis.navigator?.userAgent) ? 0 : GPUTextureUsage.TRANSIENT_ATTACHMENT ?? 0
 const BLENDS = [undefined, { color: over, alpha: over }, { color: sum, alpha: sum }, { color: under, alpha: under }, { color: empty, alpha: empty }, { color: through, alpha: through }, { color: over, alpha: empty }, { color: over, alpha: keep }]
 // How a pixel compares 0 with its counter, for the last five tests of `DepthTest`. With the last two, only the front of a triangle counts.
 const COUNTS_DOWN = { compare: 'less', passOp: 'decrement-clamp' }
@@ -90,11 +94,14 @@ export class Host {
     Object.assign(this, { device, canvas, ready, fail, arrays: new Map(), buffers: new Map(), textures: new Map(), pipelines: new Map(), groups: new Map(), turn: 0, newest: new Map() })
     this.context = canvas.getContext('webgpu')
     this.format = navigator.gpu.getPreferredCanvasFormat()
-    this.context.configure({ device, format: this.format })
+    this.configure()
   }
 
-  // Draw an empty frame.
+  configure(alphaMode = 'opaque') { this.context.configure({ device: this.device, format: this.format, alphaMode }) }
+
+  // Draw an empty frame, through which the webpage shows, until `configure` ends that.
   clear() {
+    this.configure('premultiplied')
     const encoder = this.device.createCommandEncoder()
     encoder.beginRenderPass({ colorAttachments: [{ view: this.context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }] }).end()
     this.device.queue.submit([encoder.finish()])
@@ -236,12 +243,13 @@ const OPERATIONS = [
     if (whole < count) { const rest = new Uint8Array(4); rest.set(bytes.subarray(whole, count)); this.device.queue.writeBuffer(buffer, whole, rest) }
   },
   function CLEAR([id]) { this.end(); this.encoder.clearBuffer(this.buffer(id)) },
+  function COPY([from, offset, to, size]) { this.end(); this.encoder.copyBufferToBuffer(this.buffer(from), offset, this.buffer(to), 0, size) },
   DROP_BUFFER,
   function TEXTURE([id, width, height, depth, format, sampleCount, usage, mipLevelCount]) {
     DROP_TEXTURE.call(this, [id])
-    const settings = { size: [width, height, depth || 1], dimension: depth ? '3d' : '2d', format: FORMATS[format] ?? this.format, sampleCount, usage: usage & 0xffff, mipLevelCount }
-    const texture = usage & ONE_FRAME ? borrow(this.device, settings) : this.device.createTexture(settings)
-    this.textures.set(id, { texture, view: texture.createView(), levels: Array.from({ length: mipLevelCount }, (_, baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 })) })
+    const settings = { size: [width, height, depth || 1], dimension: depth ? '3d' : '2d', format: FORMATS[format] ?? this.format, sampleCount, usage: usage & 0xffff | (usage & ONE_PASS ? WITHOUT_MEMORY : 0), mipLevelCount }
+    const texture = usage & (ONE_FRAME | ONE_PASS) ? borrow(this.device, settings) : this.device.createTexture(settings)
+    this.textures.set(id, { texture, isLost: !!(usage & ONE_PASS), view: texture.createView(), levels: Array.from({ length: mipLevelCount }, (_, baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 })) })
   },
   DROP_TEXTURE,
   function RENDER_PIPELINE(words) {
@@ -278,15 +286,20 @@ const OPERATIONS = [
     if (!made) return
     this.computing.setPipeline(made); this.computing.setBindGroup(0, this.group(group)); this.computing.dispatchWorkgroups(x, y, z)
   },
-  function RENDER([depth, clears, , count], floats) {
+  function DISPATCH_INDIRECT([pipeline, group, counts]) {
+    const { made } = this.pipelines.get(pipeline)
+    if (!made) return
+    this.computing.setPipeline(made); this.computing.setBindGroup(0, this.group(group)); this.computing.dispatchWorkgroupsIndirect(this.buffer(counts), 0)
+  },
+  function RENDER([depth, clears, , isShown, count], floats) {
     this.end()
     const words = new Uint32Array(floats.buffer, floats.byteOffset, floats.length), NONE = 0xffffffff
     const colorAttachments = Array.from({ length: count }, (_, i) => {
-      const at = 4 + 6 * i, [texture, cleared] = words.subarray(at)
-      return { view: this.view(texture), clearValue: [...floats.subarray(at + 2, at + 6)], loadOp: cleared ? 'clear' : 'load', storeOp: 'store' }
+      const at = 5 + 6 * i, [texture, cleared] = words.subarray(at)
+      return { view: this.view(texture), clearValue: [...floats.subarray(at + 2, at + 6)], loadOp: cleared ? 'clear' : 'load', ...isShown ? { storeOp: 'discard', resolveTarget: this.view(0) } : { storeOp: 'store' } }
     })
     const format = this.textures.get(depth)?.texture.format
-    const depthStencilAttachment = depth === NONE ? undefined : format === 'depth24plus-stencil8' ? { view: this.view(depth), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard', stencilClearValue: floats[2], stencilLoadOp: 'clear', stencilStoreOp: 'discard' } : format === 'stencil8' ? { view: this.view(depth), stencilClearValue: floats[2], stencilLoadOp: clears ? 'clear' : 'load', stencilStoreOp: 'store' } : { view: this.view(depth), depthClearValue: floats[2], depthLoadOp: clears ? 'clear' : 'load', depthStoreOp: 'store' }
+    const depthStencilAttachment = depth === NONE ? undefined : format === 'depth24plus-stencil8' ? { view: this.view(depth), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard', stencilClearValue: floats[2], stencilLoadOp: 'clear', stencilStoreOp: 'discard' } : format === 'stencil8' ? { view: this.view(depth), stencilClearValue: floats[2], stencilLoadOp: clears ? 'clear' : 'load', stencilStoreOp: 'store' } : { view: this.view(depth), depthClearValue: floats[2], depthLoadOp: clears ? 'clear' : 'load', depthStoreOp: this.textures.get(depth).isLost ? 'discard' : 'store' }
     this.pass = this.encoder.beginRenderPass({ colorAttachments, depthStencilAttachment })
   },
   function VIEWPORT(words, floats) {
@@ -308,7 +321,7 @@ const OPERATIONS = [
 ]
 const PIPELINES = new Set(OPERATIONS.filter(operation => operation?.name.endsWith('PIPELINE')))
 // Those that run a pipeline, whose number comes first.
-const USES = new Set(OPERATIONS.filter(operation => operation?.name.startsWith('DRAW') || operation?.name === 'DISPATCH'))
+const USES = new Set(OPERATIONS.filter(operation => operation?.name.startsWith('DRAW') || operation?.name.startsWith('DISPATCH')))
 
 // Start to draw with a pipeline, if its shader is compiled.
 Host.prototype.use = function (pipeline, group) {
