@@ -248,16 +248,16 @@ DataBrowserAPI.label(x::PlacedView) = Base.invokelatest(DataBrowserAPI.label, x.
 input(x::PlacedView, name::Symbol)::Union{Nothing,ViewInput} =
     (at = findfirst(given -> first(given) === name, x.inputs)) === nothing ? ViewInput(String[]) : last(x.inputs[at])
 
-# The arguments that `f`, a function such as `output`, takes before the view of `x`. The first one is what the code of this view makes of the input.
+# The arguments that `f`, a function such as `output`, takes before the view of `x`. The first one is what the picked code of this view makes of the input.
 function arguments(f, workspace::Workspace, x::PlacedView)::Vector{Any}
     given = given_arguments(f, workspace, x)
-    isempty(given) || !has_code(x) || with_code!(given, workspace, x)
+    isempty(given) || x.code === nothing || with_code!(given, workspace, x)
     return given
 end
 with_code!(given::Vector{Any}, workspace::Workspace, x::PlacedView) = given[1] = after_code(workspace, x, given[1])
 # The code of a metadata table chooses its items.
-with_code!(given::Vector{Any}, workspace::Workspace, x::PlacedView{MetadataTable}) =
-    given[2] = ViewInput(item_address.(coded_ids(workspace, x, given[2] === nothing ? keys(workspace.items) : items(workspace, given[2]))))
+with_code!(given::Vector{Any}, workspace::Workspace, x::PlacedView{MetadataTable}) = isempty(code_functions(workspace, x)) ||
+    (given[2] = ViewInput(item_address.(coded_ids(workspace, x, given[2] === nothing ? keys(workspace.items) : items(workspace, given[2])))))
 given_arguments(f, workspace::Workspace, x::PlacedView)::Vector{Any} = Any[argument(T, workspace, x, name) for (name, T) in parameters(f, typeof(x.view))]
 argument(::Type{Workspace}, workspace::Workspace, ::PlacedView, ::Symbol) = workspace
 argument(::Type{<:Union{Nothing,ViewInput}}, ::Workspace, x::PlacedView, name::Symbol) = input(x, name)
@@ -492,10 +492,10 @@ give what it shows and what is selected in it. The REPL shows the addresses of i
 
 ```julia-repl
 julia> workspace.views["plot"]
-MakieView "plot" · I–V
+MakieView "plot" · Plot
   output  views/plot/output
-  input   views/plot/input/items  views/tree/output/selection
-  state   views/plot/state/plot   "iv"
+  input   views/plot/input/items   views/tree/output/selection
+  state   views/plot/state/choice  "I–V"
 ```
 """
 struct ViewHandle

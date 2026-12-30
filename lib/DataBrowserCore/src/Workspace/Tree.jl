@@ -234,7 +234,7 @@ end
 takes_code(::Type{TreeView})::Bool = true
 DataBrowserAPI.output(workspace::Workspace, tree::TreeView) = tree_output(workspace, tree, nothing)
 # The code of the view chooses the items at the first level of the tree. A group among them shows its members as usual.
-shown_output(workspace::Workspace, x::PlacedView{TreeView}) = tree_output(workspace, x.view, has_code(x) ? coded_ids(workspace, x, keys(workspace.items)) : nothing)
+shown_output(workspace::Workspace, x::PlacedView{TreeView}) = tree_output(workspace, x.view, isempty(code_functions(workspace, x)) ? nothing : coded_ids(workspace, x, keys(workspace.items)))
 function tree_output(workspace::Workspace, tree::TreeView, given::Union{Nothing,Vector{String}})
     (; failed) = tree
     found = page(workspace; tree.range, tree.sort, filter=search_filter(tree.filter, tree.search), tree.expanded, tree.collapsed, tree.group, given,

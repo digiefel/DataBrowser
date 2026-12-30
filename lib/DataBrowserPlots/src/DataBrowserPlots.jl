@@ -3,8 +3,8 @@ Plots of selected items, as views of a workspace. As for every view, `workspace[
 what the view shows, here the Makie figure that `Figure` makes from the plot of the view and its items:
 
 ```text
-MakieView    items ──▶ a plot that item_plots gives ──▶ Figure ──▶ Makie figure
-GraficoView  items ──▶ a plot made by @plot ──────────▶ Figure ──▶ Makie figure
+MakieView    items ──▶ the picked function of its code, such as a plot that item_plots gives ──▶ Makie figure
+GraficoView  items ──▶ a plot made by @plot ──▶ Figure ─────────────────────────────────────────▶ Makie figure
 ```
 
 A project gives plots for a type of item with [`item_plots`](@ref). A plot declaration of

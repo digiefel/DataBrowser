@@ -25,9 +25,8 @@
 # | `Address("files/<path>")`, a file whose last value is a function | the name of the file | the address |
 # | a function without a name, `x -> …` | `function` | nothing, so the choices are gone after the workspace opens again |
 #
-# If nothing set the code of a view, the method `DataBrowserAPI.code` of its type gives the choices. For a `MakieView` they are the plots that the project has for its items, and its state `plot` says
-# which one is picked. The code that the user gives a `MakieView` runs on the items before the plot, so the state `plot` still picks the plot. The code of a `GraficoView` is its plot, or a list of plots to
-# choose from.
+# If nothing set the code of a view, the method `DataBrowserAPI.code` of its type gives the choices, and the picked one runs in the same way. For a `MakieView` they are the plots that the project has for
+# its items: each is a function that takes the items and gives a figure. The code of a `GraficoView` is its plot, or a list of plots to choose from, and its method of `output` draws the picked one.
 #
 # A tree and a metadata table list items of the workspace, so their code gets a list of items, and gives back those to show. The states `sort` and `filter` then apply to these items, and an empty `sort` keeps the order of the code:
 #
@@ -66,16 +65,17 @@ choice_label(file::Address) = basename(file.text)
 # The labels of `choices`. Choices with the same label get a number.
 choice_labels(choices)::Vector{String} = (found = String[Base.invokelatest(choice_label, choice) for choice in choices]; String[count(==(label), found) == 1 ? label : "$label $(count(==(label), found[1:n]))" for (n, label) in enumerate(found)])
 
-# Of the choices that the type of `view` gives: the label of the picked one, or `""` for the first one, and the name of the state that holds it.
-picked_label(::AbstractView) = ""
-picking_state(::AbstractView) = :choice
-# The choice of `choices` with this label, or the first one for `""`.
-picked_choice(choices, label) = (at = isempty(label) ? 1 : findfirst(==(label), choice_labels(choices)); at === nothing ? nothing : get(choices, at, nothing))
+# The choice of `choices` with this label. It is the first one for `""`, and when no choice has the label, as after the items of a plot became others that have other plots. An empty list gives `nothing`.
+picked_choice(choices, label) = isempty(choices) ? nothing : choices[something(isempty(label) ? 1 : findfirst(==(label), choice_labels(choices)), 1)]
+# The label in the state `choice` of `x`, which a view type with a field `code` has as a field too.
+chosen_label(x::PlacedView)::String = x.code === nothing && hasfield(typeof(x.view), :choice) ? x.view.choice : x.choice
 
-# The functions of the picked code of `x`, in the order in which they run. It is empty for a view without code of its own.
-has_code(x::PlacedView)::Bool = x.code !== nothing && something(x.code) !== nothing
-picked_code(x::PlacedView) = (choices = something(x.code); something(picked_choice(choices, x.choice), first(choices)))
-code_functions(workspace::Workspace, x::PlacedView)::Vector{Any} = has_code(x) ? functions_of(workspace, picked_code(x)) : Any[]
+# The picked one of the choices of `x`, or `nothing` if it has none.
+picked_code(workspace::Workspace, x::PlacedView) = picked_choice(has_own_code(x) ? something(x.code) : choices(workspace, x), chosen_label(x))
+has_own_code(x::PlacedView)::Bool = x.code !== nothing && something(x.code) !== nothing
+# The functions of the picked code of `x`, in the order in which they run on its input. It is empty for a view without code, and for a view type with a field `code`, whose method of `output` runs the code itself.
+code_functions(workspace::Workspace, x::PlacedView)::Vector{Any} = x.code === nothing ? Any[] : functions_of(workspace, picked_code(workspace, x))
+functions_of(::Workspace, ::Nothing) = Any[]
 functions_of(::Workspace, f::Function) = Any[f]
 functions_of(workspace::Workspace, f::ComposedFunction) = [functions_of(workspace, f.inner); functions_of(workspace, f.outer)]
 functions_of(::Workspace, name::String) = named_functions(name)
@@ -84,7 +84,7 @@ named_functions(name::String) = Any[named(part)::Function for part in reverse(sp
 
 # The choices of the view `x`, of which `view` has the present states: those that something gave to it, or else those of its type.
 function choices(workspace::Workspace, x::PlacedView)::Vector{Any}
-    has_code(x) && return Any[choice isa String ? foldl((f, g) -> g ∘ f, named_functions(choice)) : choice for choice in something(x.code)]
+    has_own_code(x) && return Any[choice isa String ? foldl((f, g) -> g ∘ f, named_functions(choice)) : choice for choice in something(x.code)]
     return with(() -> Base.invokelatest(DataBrowserAPI.code, x), RUN_IN => workspace)
 end
 # The view as the workspace keeps it, with its input. A view type defines its method for its own struct, and a method for `PlacedView{<view type>}` also reads the input; the workspace is `RUN_IN[]`.
@@ -119,6 +119,7 @@ function same_items(given::GivenItems, made::AbstractVector{<:AbstractDataItem})
 end
 
 # Where the text of a choice is: each entry is a `Method`, `(; at, text)` for the statement with this text at or near a line, `(; file)` for a whole file, or `(; text)` for code that is in no file.
+places_of(::Nothing) = []
 places_of(name::String) = reduce(vcat, places_of.(named_functions(name)))
 places_of(file::Address) = [(; file=String(chopprefix(file_address(file.text), "files/")))]
 places_of(f::ComposedFunction) = [places_of(f.inner); places_of(f.outer)]

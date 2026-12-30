@@ -3,7 +3,9 @@ using DataBrowserAPI: AbstractProject
 """
     ItemPlot(label, setup, draw; made_at=nothing)
 
-A plot that a project gives for a type of item, shown in the browser as `label`.
+A plot that a project gives for a type of item, shown in the browser as `label`. It is a function: `plot(items)` gives the Makie figure of the items. So the code of a [`MakieView`](@ref) can be such a
+plot, alone or after another function, as in `plot ∘ first_item`.
+
 `setup(data, metadata)` creates the figure, and `draw(data, metadata, figure)` draws into it.
 `data` and `metadata` are vectors with one entry for each item to plot, in the order of the
 selection. `metadata[i]` is the metadata of the item as a `Dict{Symbol,Any}`. A plot that shows the label
@@ -15,7 +17,7 @@ of the project functions they call, for example when Revise updates a file.
 The code view of a plot shows where the plot was made, `setup` and `draw`. A function that makes plots for a project, such as `register_plot!`, gives the line of its call as `made_at`, a `LineNumberNode`.
 Without it, the plot was made by the method of [`item_plots`](@ref).
 """
-struct ItemPlot
+struct ItemPlot <: Function
     label::String
     setup::Function
     draw::Function
@@ -25,6 +27,10 @@ ItemPlot(label::AbstractString, setup::Function, draw::Function; made_at=nothing
 # Two plots that draw the same are the same choice, wherever they were made, so that items of two types can share one.
 Base.:(==)(a::ItemPlot, b::ItemPlot) = (a.label, a.setup, a.draw) == (b.label, b.setup, b.draw)
 Base.hash(plot::ItemPlot, h::UInt) = hash((plot.label, plot.setup, plot.draw), h)
+
+(plot::ItemPlot)(items) = Makie.Figure(plot, items)
+Base.show(io::IO, plot::ItemPlot) = print(io, "ItemPlot(", repr(plot.label), ")")
+Base.show(io::IO, ::MIME"text/plain", plot::ItemPlot) = show(io, plot)
 
 """
     item_plots(project, T::Type) -> Vector{ItemPlot}

@@ -1,9 +1,8 @@
-// The declarations are in Julia: kind :makie, input items, state plot; kind :grafico, input items, code. Both views show a Makie figure, and the states limits,
-// size and plots are of this renderer.
+// The declarations are in Julia: kind :makie, input items; kind :grafico, input items, code. Both views show a Makie figure, and the states limits
+// and size are of this renderer.
 //
-// A MakieView shows a plot that the project gives for the type of its items. Its state `plots`
-// holds the labels of the plots that fit the items, and the command `plot.choose` writes the one
-// that the user picks among them to the state `plot`.
+// A MakieView shows the figure of its picked code, such as a plot that the project gives for the type of its items. The button for the choices is the same as for every other view, here in the row above the
+// figure (see `choices.ts`).
 //
 // A GraficoView shows a plot made by `@plot`, which the user builds in the plot editor. Its code
 // can be a file whose last value is the plot, such as
@@ -23,7 +22,7 @@
 
 import { device } from '../../../WgpuMakie/web/host.js'
 import { openViewer } from '../../../WgpuMakie/web/page.js'
-import { followChoices, listed, ownMenus, type CodeChoice } from './choices'
+import { choiceButton, followChoices, listed, ownMenus, type CodeChoice } from './choices'
 import { commands } from './commands'
 import { pick } from './picker'
 import { renderer, type View } from './renderer'
@@ -33,49 +32,11 @@ import { sized } from './size'
 const SIZE = 'clients/DataBrowserLive/editor'
 const MIN_WIDTH = 200
 
-// For each plot on screen, the function that opens the picker of its plots.
-const choosers = new WeakMap<Element, () => void>()
-
-// Choose the plot of the focused window among the plots that fit its items.
-commands.set('plot.choose', {
-  title: 'Choose plot',
-  run: () => choosers.get(document.querySelector('db-window.focused .plot')!)?.(),
-})
-
 // Show the plot editor of the focused window, a GraficoView, or hide it.
 commands.set('plot.edit', {
   title: 'Edit plot',
   run: () => document.querySelector<HTMLButtonElement>('db-window.focused .plot > .edit')?.click(),
 })
-
-// The button for the choices of a MakieView: the plots that fit its items and, if the view has several codes, those too. It shows what is picked, as in `Linear ∘ first_item`:
-// the code `first_item` runs on the items, and `Linear` draws the result.
-function makie(el: HTMLElement, ws: Workspace, view: View): HTMLElement {
-  const chosen = document.createElement('button')
-  chosen.className = 'choose'
-  chosen.dataset.command = 'plot.choose'
-  let codes: CodeChoice[] = []
-  // The host draws the plot of the state `plot`, or the first plot that fits while the state is empty.
-  const plots = (): string[] => (view.state.plots ?? []).map(String)
-  const plot = () => (view.state.plot ? plots().find(value => value === view.state.plot) : plots()[0])
-  const show = () => (chosen.textContent = [plot() ?? 'Plot', ...codes.filter(({ picked }) => picked).map(({ label }) => label)].join(' ∘ '))
-  view.follow(['plots', 'plot'], show)
-  followChoices(ws, view, found => {
-    codes = found
-    show()
-  })
-  choosers.set(el, () =>
-    pick(
-      'Plot',
-      [
-        ...listed(plots().map(label => ({ label, picked: label === plot() })), 'Plot', plot => view.write({ plot })),
-        ...listed(codes, 'Code', choice => view.write({ choice })),
-      ],
-      run => run(),
-    ),
-  )
-  return chosen
-}
 
 // The button with the name of the file of a GraficoView, which opens the code of the file beside
 // the window. A view gets its file at the first edit in the plot editor. If the view has several plots or
@@ -93,7 +54,7 @@ function grafico(el: HTMLElement, ws: Workspace, view: View): HTMLElement {
     code.hidden = !choices.length && !file
   }
   followChoices(ws, view, found => {
-    choices = found
+    choices = found.length > 1 ? found : []
     show()
   })
   ws.subscribe(address, async () => {
@@ -105,14 +66,14 @@ function grafico(el: HTMLElement, ws: Workspace, view: View): HTMLElement {
   code.onclick = event => {
     event.stopPropagation()
     if (!choices.length) return open()
-    pick('Plot', [...listed(choices, 'Plot', choice => view.write({ choice })), { label: 'Show the code', group: 'Code', value: open }], run => run())
+    pick('Plot', [...listed(choices, ws, view), { label: 'Show the code', group: 'Code', value: open }], run => run())
   }
   return code
 }
 for (const kind of ['makie', 'grafico']) ownMenus.add(kind)
 
-// The zoom of each axis, the size of the figure and, for a MakieView, the plots that fit its items.
-renderer('makie', (el, view, ws) => draw(el, ws, view, makie(el, ws, view)), { limits: {}, size: [], plots: [] })
+// The zoom of each axis and the size of the figure.
+renderer('makie', (el, view, ws) => draw(el, ws, view, choiceButton(ws, view).button), { limits: {}, size: [] })
 renderer('grafico', (el, view, ws) => draw(el, ws, view, grafico(el, ws, view), true), { limits: {}, size: [] })
 
 // Draw the figure of the view in `el`, below `button` and the status, with a spinner until it shows. If the
