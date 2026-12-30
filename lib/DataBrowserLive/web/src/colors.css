@@ -1,12 +1,13 @@
-/* The colors of the web client, and nothing else: look.css has the shapes and spaces. A color theme (look.ts) replaces the
-   values of some of them. Most are mixed from the first three, so a theme with only these three has a color for everything:
+/* The colors of a theme (theme.ts), here the colors `system`: appearance.css has the shapes and spaces. A file in the folder
+   `themes/colors` replaces some of them. Most are mixed from the first three, so a file with only these three gives a color to
+   everything:
 
        --background ──┐
        --text ────────┼──▶ --bar, --desk, --line, --hover, --dim, --grip      --background and --text in different parts
        --accent ──────┴──▶ --selected, --mark                                 --background and --accent
 
-   `light-dark` gives a color for the light and one for the dark appearance. The appearance is that of the system,
-   unless a theme sets `color-scheme` to `light` or `dark`. */
+   `light-dark` gives a color for the light and one for the dark mode. The mode is that of the system, unless the file sets
+   `color-scheme` to `light` or `dark`. */
 :root {
   color-scheme: light dark;
   --background: light-dark(#ffffff, #15161a);

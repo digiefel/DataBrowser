@@ -25,9 +25,9 @@ its own. The design is in
 | `web/src/phone.ts`, `web/src/phone.css` | What the web client does differently on a phone: screens to swipe through, the menu of a window, and sizes for a finger |
 | `web/src/pair.ts` | The button that pairs a device, such as a phone, and its panel with the QR code |
 | `web/src/commands.ts` | Commands, the keys that run them, and the command palette |
-| `web/src/look.css`, `web/looks/` | The looks: the fonts, corners, shadows and spaces, each a whole design |
-| `web/src/theme.css`, `web/themes/` | The color themes: every color |
-| `web/src/look.ts` | Shows the chosen look and theme, and has the commands that choose them |
+| `web/src/theme.ts` | The theme: shows the chosen appearance and colors, and has the command that chooses them |
+| `web/src/appearance.css`, `web/themes/appearance/` | The appearances: the fonts, corners, shadows and spaces, each a whole design |
+| `web/src/colors.css`, `web/themes/colors/` | The colors |
 | `web/src/controls.css` | The controls that every view uses: a toolbar, and the fields, buttons, menus and chips in it |
 | `web/src/picker.ts` | The picker: a list that filters as the user types |
 | `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write`, `request` and `open`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
@@ -426,7 +426,7 @@ name of the type, such as `'Note'`, or for a Julia type also its full name, such
 state. DataBrowserLive calls `render(el, rt, view)` to
 draw a view in the element `el`, as it calls its own renderers, which [Add a renderer](#add-a-renderer)
 describes. The module runs inside the web client, so it can use its styles, such as `color: var(--accent)` for a color of
-`web/src/theme.css`, and the classes of `web/src/controls.css` for its controls:
+`web/src/colors.css`, and the classes of `web/src/controls.css` for its controls:
 
 ```js
 el.innerHTML = `

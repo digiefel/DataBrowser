@@ -38,7 +38,7 @@ import { BOLD, Emulator, FAINT, INVERSE, INVISIBLE, ITALIC, load, STRIKETHROUGH,
 import { renderer } from './renderer'
 import { whole } from './runtime'
 import { SharedSize } from './size'
-import { LOOK_CHANGED } from './look'
+import { THEME_CHANGED } from './theme'
 
 // The bytes of the output that a window reads when it opens, and the bytes that one read asks for.
 const TAIL = 1 << 20
@@ -318,7 +318,7 @@ export default renderer('terminal', async (el, rt, view) => {
   const stop = onPixels(el, () => {
     if (el.isConnected) return resize()
     stop()
-    window.removeEventListener(LOOK_CHANGED, relook)
+    window.removeEventListener(THEME_CHANGED, relook)
     emulator?.free()
   })
   const relook = () => {
@@ -327,7 +327,7 @@ export default renderer('terminal', async (el, rt, view) => {
     all = true
     resize()
   }
-  window.addEventListener(LOOK_CHANGED, relook)
+  window.addEventListener(THEME_CHANGED, relook)
 
   // The keys go to the process, except the keys with Alt that run a command of the shell and the
   // keys with Cmd, which the system takes too, such as the one that pastes. A key without Alt goes
