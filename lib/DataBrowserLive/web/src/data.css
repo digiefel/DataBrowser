@@ -48,21 +48,6 @@
   font: calc(var(--size) - 1px) var(--mono);
 }
 
-/* The button that picks how SmartView shows a value. */
-.value-pick {
-  padding: 0 6px;
-  /* The text ends at the inset. */
-  margin-right: -6px;
-  border-radius: var(--radius);
-  line-height: 18px;
-  color: var(--dim);
-}
-
-.value-pick:hover {
-  color: var(--text);
-  background: var(--hover);
-}
-
 /* The data of an item: at most 320px high among other items, and scrolled inside. */
 .value-body {
   position: relative;

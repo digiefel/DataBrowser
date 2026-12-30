@@ -1149,13 +1149,7 @@ db-status .status-timeline .pause {
 /* The limit of the cache, a field in a line of text. */
 db-status .status-cache input {
   width: 7ch;
-  margin: 0;
   padding: 0 4px;
-  background: none;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  color: inherit;
-  font: inherit;
 }
 
 db-status .status-cache input.invalid {
@@ -1208,19 +1202,11 @@ db-status .count {
   color: var(--failed);
 }
 
-db-status input {
-  box-sizing: border-box;
+/* The error lines: every line is as high as LINE_HEIGHT in phone.ts. */
+db-status .status-errors input {
   width: 100%;
-  padding: 4px 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  outline: none;
-  background: var(--background);
-  color: var(--text);
-  font: inherit;
 }
 
-/* The error lines: every line is as high as LINE_HEIGHT in phone.ts. */
 db-status .status-list {
   position: relative;
   height: 154px;
