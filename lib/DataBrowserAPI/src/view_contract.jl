@@ -128,24 +128,14 @@ function selected end
 """
     code(<input>..., view::AbstractView) -> Vector
 
-Where the code of the project is that makes what `view` shows, so that a client can show it: a `CodeView` of
-DataBrowserCore follows it at the address `views/<view id>/code`. Each entry is one of:
+The choices for the code of `view` that its type gives, as long as nothing assigned others to `views/<view id>/code`. The window shows them in a menu. The default is an empty list, since most
+views run only their method of [`output`](@ref). The method can take the same input as `output`: a `MakieView` gives the plots that the project has for its items.
 
-- a `Method`, whose text the workspace finds in its file
-- `(; file)`, a whole file, by its path from the folder of `databrowser.toml`
-- `(; text)`, code that is in no file
-
-The default gives the methods of [`output`](@ref) for the type of `view`, in the order of the file. A view type whose `output` calls
-functions that the user chooses, such as the plots of a project, defines a method that gives these. It can take the same input as `output`:
-
-```julia
-DataBrowserAPI.code(view::<type of the view>) = collect(methods(view.<field with a function>))
-```
-
-The user can also give one view code of its own, by an assignment to `views/<view id>/code`. It changes the input before the view gets it, for example with a merge or a filter, and `code` does not have to give it.
-If the code of a view is another kind of value, as the plot of a `GraficoView`, its type has a field `code`, which holds that value or an [`Address`](@ref). The assignment then sets this field.
+The user can give a view code of its own, by an assignment to `views/<view id>/code`. This code changes the input before `output` gets it, for example with a merge or a filter, and a view type
+needs no method for that. If the code of a view is another kind of value, as the plot of a `GraficoView`, its type has a field `code`, which holds that value or an [`Address`](@ref). The
+assignment then sets this field.
 """
-code(view::AbstractView) = sort(view_methods(output, typeof(view)); by=method -> (string(method.file), method.line))
+code(view::AbstractView) = []
 
 """
     view_methods(f, V) -> Vector{Method}

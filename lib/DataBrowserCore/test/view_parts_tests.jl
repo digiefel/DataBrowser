@@ -249,29 +249,55 @@ end
         workspace["views/changed/code"] = sorted
         workspace["views/changed/state/separator"] = "-"
         @test shown("changed") == "c-b-a" && shown("plain") == "a+b+c"
-        ## The functions run in order, whether they are given as functions or as files.
+        ## A list holds the choices, and the first one is picked until the user picks another.
+        workspace["views/changed/code"] = [reverse, reverse ∘ sorted]
+        @test shown("changed") == "c-b-a" && workspace["views/changed/code"] == [reverse, reverse ∘ sorted] == API.code(workspace.views["changed"])
+        workspace["views/changed/state/choice"] = "reverse ∘ sorted"
+        @test shown("changed") == "a-b-c"
         workspace.files["keep.jl"] = "items -> filter(item -> item.name != \"b\", items)"
-        workspace["views/changed/code"] = [Address("files/keep.jl"), reverse]
-        @test shown("changed") == "c-a"
+        workspace["views/changed/code"] = Address("files/keep.jl")
+        @test shown("changed") == "a-c"
         workspace.files["keep.jl"] = "items -> filter(item -> item.name != \"c\", items)"
-        @test becomes(() -> shown("changed"), "b-a")
-        ## A code view shows this code and the method of the type.
-        texts = [piece.text for piece in workspace["views/changed/code"]]
-        @test texts[1] == workspace.files["keep.jl"] && texts[2] == "Base.reverse" && any(contains("join(API.id"), texts[3:end])
+        @test becomes(() -> shown("changed"), "a-b")
         ## Two views can share their code.
         workspace["views/plain/code"] = Address("views/changed/code")
-        @test shown("plain") == "b+a"
-        workspace["views/changed/code"] = reverse
-        @test shown("changed") == "c-b-a" && shown("plain") == "c+b+a"
-        ## Julia code belongs in a file, so a text is refused.
-        @test_throws ArgumentError workspace["views/changed/code"] = "items -> items[1:1]"
+        @test shown("plain") == "a+b"
+        workspace["views/changed/code"] = [reverse, reverse ∘ reverse]
+        workspace["views/changed/state/choice"] = "reverse ∘ reverse"
+        @test shown("changed") == "a-b-c" && shown("plain") == "c+b+a"
         workspace.views["tree"] = DBCore.TreeView()
         @test_throws Exception workspace["views/tree/code"] = sorted
     end
     in_workspace(folder) do workspace
-        @test workspace["views/changed/output"] == "c-b-a" && workspace["views/plain/output"] == "c+b+a"
+        @test workspace["views/changed/output"] == "a-b-c" && workspace["views/plain/output"] == "c+b+a"
+        workspace["views/changed/state/choice"] = ""
+        @test workspace["views/changed/output"] == "c-b-a"
         workspace["views/changed/code"] = nothing
         @test workspace["views/changed/output"] == "a-b-c"
+    end
+end
+
+@testitem "a code view shows the picked code of a view, or all of a list" setup=[ViewPartsTests] begin
+    using DataBrowserCore: Address, CodeView
+    struct Joined <: API.AbstractView end
+    API.output(items, ::Joined) = join(API.id.(items))
+    first_two(items) = items[1:2]
+    backwards(items) = items[end:-1:1]
+    in_workspace() do workspace
+        workspace.views["joined"] = Joined()
+        workspace["views/joined/input/items"] = ["items/a", "items/b", "items/c"]
+        workspace["views/joined/code"] = [first_two, backwards ∘ first_two]
+        workspace.views["shown"] = CodeView()
+        texts() = [piece.text for piece in read(workspace, "views/shown/output").output.pieces]
+        shows(starts...) = (found = texts(); length(found) == length(starts) && all(startswith.(found, starts)))
+        workspace["views/shown/input/code"] = "views/joined/code"
+        @test becomes(() -> shows("first_two(", "API.output("), true)
+        workspace["views/joined/state/choice"] = "backwards ∘ first_two"
+        @test becomes(() -> shows("first_two(", "backwards(", "API.output("), true)
+        ## A list can mix functions that no view uses, files and views.
+        workspace.files["note.jl"] = "1 + 1"
+        workspace["views/shown/input/code"] = [backwards, "files/note.jl", "views/joined/code"]
+        @test becomes(() -> shows("backwards(", "1 + 1", "first_two(", "backwards(", "API.output("), true)
     end
 end
 

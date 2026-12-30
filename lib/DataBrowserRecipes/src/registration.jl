@@ -225,10 +225,11 @@ draws it again when the code of `setup` or `draw` changes, or the code of the pr
 they call, for example when Revise updates a file.
 """
 function register_plot!(project::Project, kind::Symbol; label::AbstractString, setup::Function, draw::Function)::Project
-    recipe = PlotRecipe(kind, String(label), setup, draw)
+    mod, line = caller()
+    recipe = PlotRecipe(kind, String(label), setup, draw, line)
     index = findfirst(r -> r.kind === kind && r.label == recipe.label, project.plots)
     index === nothing ? push!(project.plots, recipe) : (project.plots[index] = recipe)
-    announce(project, caller()...)
+    announce(project, mod, line)
     return project
 end
 

@@ -215,13 +215,19 @@ function DataBrowserCore.made_from(workspace::Workspace, view::MakieView, placed
     return hash, objects, labels
 end
 
-# The code of the plot: the functions that draw it, or for a plot made by `@plot`, its file or the
-# plot printed as code. No plot draws a selection without items, or items whose types are not known yet.
+# The choices for the code of a `MakieView` are the plots that draw its items. No plot draws a selection without items, or items whose types are not known yet. A `GraficoView` has one choice:
+# its file, or its plot, which shows printed as code.
 function DataBrowserAPI.code(workspace::Workspace, items::ViewInput, view::MakieView)
-    (; plot) = fitting(workspace, DataBrowserCore.items(workspace, items), view.plot)
-    return plot === nothing ? Method[] : [collect(methods(plot.setup)); collect(methods(plot.draw))]
+    (; types) = fitting(workspace, DataBrowserCore.items(workspace, items), view.plot)
+    return common_plots(workspace.project, types)
 end
-DataBrowserAPI.code(view::GraficoView) = (files = files_of(view.code); isempty(files) ? [(; text=repr(something(view.code, EMPTY_PLOT)))] : [(; file=only(files))])
+DataBrowserAPI.code(view::GraficoView) = [something(view.code, EMPTY_PLOT)]
+DataBrowserCore.picked_label(view::MakieView) = view.plot
+DataBrowserCore.type_code(::AbstractPlotView) = Method[]
+DataBrowserCore.choice_label(plot::ItemPlot) = plot.label
+DataBrowserCore.choice_label(::Graphic) = "plot"
+DataBrowserCore.places_of(plot::ItemPlot) = [(; at=plot.made_at, text=repr(plot.label)); collect(methods(plot.setup)); collect(methods(plot.draw))]
+DataBrowserCore.places_of(plot::Graphic) = [(; text=repr(plot))]
 
 # The data in the rectangle that the user drew. While a window shows the plot, the window finds it in its own figure.
 function DataBrowserAPI.selected(workspace::Workspace, items::ViewInput, view::AbstractPlotView, rectangle::Dict{String,Vector{Float64}})
@@ -419,5 +425,7 @@ function common_plots(project, types)::Vector{ItemPlot}
         found = Base.invokelatest(item_plots, project, T)
         plots = i == 1 ? sort(found; by=plot -> plot.label) : filter(in(found), plots)
     end
-    return plots
+    isempty(plots) && return plots
+    method = Base.invokelatest(which, item_plots, Tuple{typeof(project),Type{first(types)}})
+    return ItemPlot[plot.made_at === nothing ? ItemPlot(plot.label, plot.setup, plot.draw, LineNumberNode(method.line, method.file)) : plot for plot in plots]
 end

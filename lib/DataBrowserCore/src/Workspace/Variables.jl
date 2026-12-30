@@ -112,7 +112,7 @@ function functions_with(workspace::Workspace, view::PlacedView{CodeView}, key::S
     shown = shown_view(view)
     if shown !== nothing
         code = methods_to_show(workspace, taken_view(workspace, shown, input(view, :items)))
-        return Dict(string(number) => [place] for (number, place) in enumerate(code) if place isa Method)
+        return Dict(string(number) => [place] for (number, place) in enumerate(filter(place -> place isa Method, code)))
     end
     path = shown_path(workspace, view)
     path === nothing && return Dict{String,Vector{Method}}()

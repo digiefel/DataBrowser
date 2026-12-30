@@ -1,7 +1,7 @@
 using DataBrowserAPI: AbstractProject
 
 """
-    ItemPlot(label, setup, draw)
+    ItemPlot(label, setup, draw; made_at=nothing)
 
 A plot that a project gives for a type of item, shown in the browser as `label`.
 `setup(data, metadata)` creates the figure, and `draw(data, metadata, figure)` draws into it.
@@ -11,13 +11,20 @@ of an item calls the project's own label function with the data and the metadata
 
 A window that shows the plot draws it again when the code of `setup` or `draw` changes, or the code
 of the project functions they call, for example when Revise updates a file.
+
+The code view of a plot shows where the plot was made, `setup` and `draw`. A function that makes plots for a project, such as `register_plot!`, gives the line of its call as `made_at`, a `LineNumberNode`.
+Without it, the plot was made by the method of [`item_plots`](@ref).
 """
 struct ItemPlot
     label::String
     setup::Function
     draw::Function
+    made_at::Union{Nothing,LineNumberNode}
 end
-ItemPlot(label::AbstractString, setup::Function, draw::Function) = ItemPlot(String(label), setup, draw)
+ItemPlot(label::AbstractString, setup::Function, draw::Function; made_at=nothing) = ItemPlot(String(label), setup, draw, made_at)
+# Two plots that draw the same are the same choice, wherever they were made, so that items of two types can share one.
+Base.:(==)(a::ItemPlot, b::ItemPlot) = (a.label, a.setup, a.draw) == (b.label, b.setup, b.draw)
+Base.hash(plot::ItemPlot, h::UInt) = hash((plot.label, plot.setup, plot.draw), h)
 
 """
     item_plots(project, T::Type) -> Vector{ItemPlot}

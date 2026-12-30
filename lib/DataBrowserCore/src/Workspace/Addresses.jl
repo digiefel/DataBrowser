@@ -260,7 +260,7 @@ reached(walk::Walk, at::ViewAddress) = reached(walk, value_at(walk, at))
 value_at(walk::Walk, at::ViewAddress) = at.name === Symbol("") ? view_value(walk.workspace, at.view, Val(at.part)) : field_value(walk, at)
 
 view_value(workspace::Workspace, x::String, ::Val{:output}) = compute_output(workspace, x, (;))
-view_value(workspace::Workspace, x::String, ::Val{:code}) = view_code(workspace, x)
+view_value(workspace::Workspace, x::String, ::Val{:code}) = choices(workspace, current_view(workspace, x))
 view_value(workspace::Workspace, x::String, ::Val{:run}) = (code_runs!(workspace, x); @lock(workspace.view_table.lock, run_status(workspace.view_table, x)))
 view_value(workspace::Workspace, x::String, ::Val{:messages}) = messages(ViewHandle(workspace, x))
 view_value(workspace::Workspace, x::String, ::Val{part}) where {part} =

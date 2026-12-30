@@ -56,15 +56,22 @@ with_inputs(view::PlacedView, inputs) = PlacedView(view; inputs=Pair{Symbol,Unio
 # The input that a client or a script gives as `value`.
 taken_input(value::ViewInput)::ViewInput = value
 taken_input(value::Address)::ViewInput = ViewInput(value)
+# Only a code view takes functions, which `check_input` refuses for any other view.
+address_of(f::Function)::String = (name = stored_code(f); name === nothing ? throw(ArgumentError("A function without a name cannot be an input")) : name)
+address_of(address) = address
+taken_input(f::Function)::ViewInput = ViewInput(address_of(f))
 function taken_input(value)::ViewInput
+    value isa AbstractVector && (value = map(address_of, value))
     value isa AbstractString || value isa AbstractVector && all(x -> x isa AbstractString, value) ||
         throw(ArgumentError("An input takes an address, or a list of addresses"))
     return ViewInput(value)
 end
 
 # Refuse an input with an address that no view can follow. The caller holds the lock of the views.
-function check_input(views::Views, input::ViewInput)::Nothing
+function check_input(views::Views, input::ViewInput; shows_code::Bool=false)::Nothing
     for address in input.addresses
+        ## A code view shows several files, functions and codes of views at once.
+        shows_code && (is_function_name(address) ? named_functions(address) !== nothing : viewed(views, address, :code) !== nothing || file_address(address) !== nothing) && continue
         followed_item(views, address) === nothing || continue
         length(input.addresses) == 1 || throw(ArgumentError("'$address' is not the address of an item or of a selection, and a list takes only these"))
         base, rest = split_address(address)

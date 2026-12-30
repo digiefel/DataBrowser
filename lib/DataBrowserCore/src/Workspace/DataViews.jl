@@ -384,7 +384,7 @@ shows_values(V::Type{<:AbstractView})::Bool = (found = view_methods(output, V); 
 # output of another view, gives one entry, `value`, for that value. So does a value that the code of the view makes, such as one table of all the items.
 function shown_output(workspace::Workspace, x::PlacedView{<:ValueView})
     given = input(x, :items)
-    isempty(own_code(x)) || return shown_items(workspace, x, after_code(workspace, x, given_value(AbstractVector, workspace, given)))
+    has_code(x) && return shown_items(workspace, x, after_code(workspace, x, given_value(AbstractVector, workspace, given)))
     address = followed_value(workspace, given)
     address === nothing || return ShownItems(1, Any[ValueShown("value", address, x.view)])
     return shown_ids(workspace, x, items(workspace, given))

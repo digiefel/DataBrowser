@@ -20,14 +20,15 @@ struct ItemRecipe
 end
 
 """
-One plot that `register_plot!` added: the `kind` of the items it draws, its `label`, and its
-`setup` and `draw` callbacks.
+One plot that `register_plot!` added: the `kind` of the items it draws, its `label`, its
+`setup` and `draw` callbacks, and the line of the call that `registered` it.
 """
 struct PlotRecipe
     kind::Symbol
     label::String
     setup::Function
     draw::Function
+    registered::LineNumberNode
 end
 
 """
