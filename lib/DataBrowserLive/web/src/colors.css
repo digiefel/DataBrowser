@@ -1,9 +1,9 @@
-/* The colors of a theme (theme.ts): appearance.css has the shapes and spaces. The file of a theme, in the folder `themes`,
-   replaces some of them. Most are mixed from the first three, so a file with only these three gives a color to
-   everything:
+/* The color scheme `system`: a value for each color that a theme can use, by what the color is for. The other color schemes are
+   files in the folder `colors`, which replace some of them (theme.ts). Most are mixed from the first three, so a file with only
+   these three gives a color to everything:
 
        --background ──┐
-       --text ────────┼──▶ --bar, --desk, --line, --hover, --dim, --grip      --background and --text in different parts
+       --text ────────┼──▶ --bar, --desk, --face, --line, --hover, --dim, …    --background and --text in different parts
        --accent ──────┴──▶ --selected, --mark                                 --background and --accent
 
    `light-dark` gives a color for the light and one for the dark mode. The mode is that of the system, unless the file sets
@@ -16,8 +16,20 @@
 
   /* Bars, buttons and badges. */
   --bar: color-mix(in srgb, var(--text) 5%, var(--background));
-  /* The surface that the windows lie on. */
+  /* The surface that the windows lie on, and texts and failures on it. */
   --desk: light-dark(color-mix(in srgb, var(--text) 8%, var(--background)), color-mix(in srgb, #000000 45%, var(--background)));
+  --on-desk: var(--dim);
+  --failed-on-desk: var(--failed);
+  /* Parts that stand out from the screen as if they were solid, and their edges: the outer and the inner line on the side of
+     the light, then on the side of the shadow. */
+  --face: color-mix(in srgb, var(--text) 18%, var(--background));
+  --edge-light: light-dark(color-mix(in srgb, #ffffff 85%, var(--face)), color-mix(in srgb, #ffffff 35%, var(--face)));
+  --edge-light-inner: light-dark(color-mix(in srgb, #ffffff 40%, var(--face)), color-mix(in srgb, #ffffff 12%, var(--face)));
+  --edge-dark: light-dark(color-mix(in srgb, #000000 90%, var(--face)), color-mix(in srgb, #000000 85%, var(--face)));
+  --edge-dark-inner: light-dark(color-mix(in srgb, #000000 33%, var(--face)), color-mix(in srgb, #000000 45%, var(--face)));
+  /* The title bar of a window without the focus, where a theme fills it, and the text on it. */
+  --idle: light-dark(color-mix(in srgb, var(--text) 58%, var(--background)), color-mix(in srgb, var(--text) 8%, var(--background)));
+  --on-idle: light-dark(var(--background), var(--dim));
   --line: color-mix(in srgb, var(--text) 15%, var(--background));
   --hover: color-mix(in srgb, var(--text) 10%, var(--background));
   /* Text that matters less. */
@@ -37,6 +49,12 @@
   --paper: #ffffff;
   /* What lies between the windows and a panel over them, such as the command palette. */
   --shade: light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.4));
+
+  /* The line around a window and around the one with the keyboard focus, and the shadows of that window and of a panel. */
+  --outline: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.07));
+  --focus-outline: light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.22));
+  --focus-shade: light-dark(rgb(0 0 0 / 0.24), rgb(0 0 0 / 0.9));
+  --panel-shade: rgb(0 0 0 / 0.35);
 
   /* The state of an item, and errors. */
   --current: light-dark(#3f9d63, #4cae72);

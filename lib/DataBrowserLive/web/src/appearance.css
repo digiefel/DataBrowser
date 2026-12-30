@@ -1,5 +1,6 @@
-/* The shapes and spaces of a theme (theme.ts): here rounded windows that lie on a surface. The values fit each other, so after a
-   change of one, check the others too, and a theme that changes one has a value for every part. The colors are in colors.css. */
+/* The theme `cards`: the shapes and spaces, and which color goes where. The other themes are files in the folder `themes`, with a
+   value for each of these variables, because they fit each other: after a change of one, check the others too. Each color is a
+   variable of colors.css (theme.ts). */
 :root {
   --font: system-ui, sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -16,14 +17,13 @@
   --radius: 4px;
   --tag-radius: 9px;
 
-  /* What shows between the windows and around them, and the background of the status bar. */
+  /* What shows between the windows and around them. */
   --screen-background: var(--desk);
-  --status-background: var(--desk);
 
   /* A window, and what is different while it has the keyboard focus. The focused window lies below the others, so
      its shadow shows only in the space between them. */
-  --window-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.07));
-  --focus-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.22)), 0 4px 18px light-dark(rgb(0 0 0 / 0.24), rgb(0 0 0 / 0.9));
+  --window-shadow: 0 0 0 1px var(--outline);
+  --focus-shadow: 0 0 0 1px var(--focus-outline), 0 4px 18px var(--focus-shade);
   /* The frame of a window around its title bar and its content, the space between the frame and the content, and the
      shadow of the content on that space. */
   --window-background: var(--background);
@@ -46,10 +46,14 @@
   --title-button-width: 20px;
   --title-button-height: 20px;
   --title-button-text: var(--dim);
+  --focus-title-button-text: var(--dim);
   --title-button-background: transparent;
   --title-button-shadow: none;
 
-  /* The status bar and its buttons. */
+  /* The status bar, its text and the failures in it, and its buttons. */
+  --status-background: var(--desk);
+  --status-text: var(--on-desk);
+  --status-failed: var(--failed-on-desk);
   --status-height: 22px;
   --status-shadow: none;
   /* The space above and below its buttons, and between them. */
@@ -59,6 +63,9 @@
 
   /* The toolbars at the top of a view. */
   --toolbar-background: transparent;
+
+  /* The background of buttons and of the panels over the windows. */
+  --control-background: var(--bar);
 
   /* A button and a field for text, and the shadow of a button while it is pressed. */
   --button-border: 1px solid var(--line);
@@ -75,5 +82,5 @@
   /* A panel over the windows, such as a menu or the command palette, and its text field. */
   --panel-border: 1px solid var(--line);
   --panel-field-background: transparent;
-  --panel-shadow: 0 16px 48px rgb(0 0 0 / 0.35);
+  --panel-shadow: 0 16px 48px var(--panel-shade);
 }

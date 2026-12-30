@@ -78,7 +78,7 @@
   padding: 2px 8px;
   border: var(--button-border);
   border-radius: var(--radius);
-  background: var(--bar);
+  background: var(--control-background);
   box-shadow: var(--button-shadow);
 }
 
@@ -127,7 +127,7 @@
 
 .chip.add {
   border: 1px dashed var(--line);
-  background: var(--bar);
+  background: var(--control-background);
   color: var(--dim);
 }
 

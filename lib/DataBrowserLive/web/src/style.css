@@ -218,12 +218,17 @@ db-window > header button:not(.view):not(.wire) {
   opacity: 0;
 }
 
+db-window.focused > header button:not(.view):not(.wire) {
+  color: var(--focus-title-button-text);
+}
+
 db-window.focused > header button:not(.view):not(.wire),
 db-window > header:hover button:not(.view):not(.wire) {
   opacity: 1;
 }
 
 db-window > header button:hover,
+db-window > header button:not(.view):not(.wire):hover,
 footer button:hover {
   color: var(--text);
   background: var(--hover);
@@ -339,7 +344,7 @@ footer {
   padding: var(--status-space) calc(var(--edge) + var(--inset) - 6px);
   gap: var(--status-space);
   background: var(--status-background);
-  color: var(--dim);
+  color: var(--status-text);
   font-size: calc(var(--size) - 1px);
 }
 
@@ -350,6 +355,10 @@ footer button {
   padding: 0 6px;
   background: var(--status-button-background);
   box-shadow: var(--status-button-shadow);
+}
+
+footer kbd {
+  color: inherit;
 }
 
 /* "Pair device", while the workspace is paired. */
@@ -366,7 +375,7 @@ footer .work {
 }
 
 footer .work.failed {
-  color: var(--failed);
+  color: var(--status-failed);
 }
 
 /* What the keys do: the start of a chord, the command that runs, or why one failed. */
@@ -381,7 +390,7 @@ footer .notice {
 }
 
 footer .notice.failed {
-  color: var(--failed);
+  color: var(--status-failed);
 }
 
 footer .work progress {
@@ -407,7 +416,7 @@ db-picker.clear {
 
 db-picker > div {
   width: min(560px, 90vw);
-  background: var(--bar);
+  background: var(--control-background);
   border: var(--panel-border);
   border-radius: var(--panel-radius);
   box-shadow: var(--panel-shadow);
@@ -1091,7 +1100,7 @@ db-status {
   flex-direction: column;
   width: min(620px, calc(100vw - 16px));
   max-height: calc(100vh - 60px);
-  background: var(--bar);
+  background: var(--control-background);
   border: var(--panel-border);
   border-radius: var(--panel-radius);
   box-shadow: var(--panel-shadow);
