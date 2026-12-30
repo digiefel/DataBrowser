@@ -10,6 +10,9 @@
         Base.exit_on_sigint(false)
         workspace = open_workspace(EmptyProject())
         wait_workspace_idle!(workspace; timeout=60)
+        # When Revise loads, a task of it looks for a REPL 20 times, 0.05 s apart. This session has none, and that task
+        # could get the Ctrl+C, so sleep more often than it does.
+        foreach(_ -> sleep(0.05), 1:30)
         heard = Channel{Int}(Inf)
         subscribe(revision -> put!(heard, revision), workspace, "views")
         for k in 1:3
