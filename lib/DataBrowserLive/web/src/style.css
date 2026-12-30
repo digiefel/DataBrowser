@@ -172,6 +172,11 @@ db-window > header button.choice {
   white-space: nowrap;
 }
 
+db-window > header button.choice::after {
+  content: ' ▾';
+  white-space: pre;
+}
+
 db-window > header button.choice[hidden] {
   display: none;
 }

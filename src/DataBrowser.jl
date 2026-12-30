@@ -84,8 +84,8 @@ export Workspace, wait_workspace_idle!
 export Selection, selection, send, messages, Run, Start, Stop
 export TreeView, MetadataTable, SmartView, TableView, ImageView, TextView, PageView, StructureView, CodeView, MakieView
 export Tag
-# The data of items, and the address that a state or the code of a view follows
-using DataBrowserAPI: data, Address
-export data, Address
+# The data of items, the choices for the code of a view, and the address that a state or the code of a view follows
+using DataBrowserAPI: data, code, Address
+export data, code, Address
 
 end

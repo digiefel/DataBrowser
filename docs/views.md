@@ -160,21 +160,22 @@ plot or edits the file:
 
 | The view that it follows | The code that it shows |
 | --- | --- |
-| a view of a type that the project defines | its method of `output` |
+| a view of a type that the project defines | the code that you gave to this view, if any, and then the methods of `output` |
 | a view of a mod without Julia code | the file of the mod |
-| a `MakieView` | the functions that draw its plot, such as the call of `register_plot!` |
+| a `MakieView` | the plot that is picked: where it was made, such as the call of `register_plot!`, and its functions `setup` and `draw` |
 | a `GraficoView` | the file of its plot, or the plot printed as code until it has a file |
-| a view that comes with DataBrowser, such as a `TreeView` | none |
+| a view that comes with DataBrowser, such as a `TableView` | the code that you gave to this view, if any |
 
 The code of a `GraficoView` is a file that the user can edit, so an edit in the
 plot editor shows in the code view, and an edit of the file shows in the plot. The input
-can also follow a file of the project, such as `files/plots/grafico1.jl`:
+can also follow a file of the project, such as `files/plots/grafico1.jl`. A list shows several things at once, one below the other: files, codes of views, and functions, which no view
+needs to use:
 
 ```julia
 workspace.views["<id of the code view>"] = CodeView()
 workspace["views/<id of the code view>/input/code"] = "views/<id of the view to follow>/code"
-workspace["views/<id of the view to follow>/code"]                      # the same code, without a code view
 workspace["views/<id of the code view>/input/code"] = "files/<path>"    # show a file instead
+workspace["views/<id of the code view>/input/code"] = [<function>, "files/<path>", "views/<id of the view to follow>/code"]
 ```
 
 The output of a `CodeView` also says which parts of Julia code are a keyword, a string, a type and so on, so that
@@ -415,8 +416,7 @@ workspace.files["<path>"] = change                       # the file has 12
 `workspace.files["<path>"]` alone gives the text, and an assigned text replaces the whole file. `version` is another one after each change of the file. If someone edits the file between the read and the write, the write fails, since the character can
 belong to another part of the code then. Read the file again after each of your own changes too.
 
-A view type whose `output` calls functions that the user chooses says where their code is with a method of
-`DataBrowserAPI.code`.
+A view type that offers a choice of code to the user gives the choices with a method of `DataBrowserAPI.code`.
 
 A *data view* gets the items that it shows, and a *workspace view*, such as the tree, gets the whole workspace. A method `output(items, view)` of a data view
 can compute one output from all items, as a histogram does, or return one output for each item. DataBrowser provides five data
@@ -639,26 +639,36 @@ follow its own output, directly or through other views.
 
 ### Give a view code of its own
 
-The method of `output` belongs to a view type, so all views of the type share it. To merge, filter or sort the data in one view alone, give this view code of its own. It is a function or a list of
-functions, which the workspace calls in order. The method of `output` then gets the result in place of the items:
+The method of `output` belongs to a view type, so all views of the type share it. To merge, filter or sort the data in one view alone, give this view code of its own: a function that the
+workspace calls with the items. The method of `output` then gets the result in place of the items:
 
 ```text
-items ──▶ merge ──▶ sort ──▶ output(<one table>, view) ──▶ the window shows one table
-          code of this view  the method for all views of the type
+items ──▶ merged ──▶ strong ──▶ output(<one table>, view) ──▶ the window shows one table
+          strong ∘ merged       the method for all views of the type
+          the code of this view
 ```
+
+A list holds the choices for the code. The title bar of the window shows the picked one, and a click on it lists them. The picked choice is the state `choice`, which a script can set too:
 
 ```julia
-workspace["views/<view id>/code"] = items -> reduce(vcat, data.(items))                  # one table of all the items
-workspace["views/<view id>/code"] = [<function that merges the items>, <function that sorts the table>]
-workspace["views/<view id>/code"] = Address("files/<path>")                             # a file whose last value is a function
-workspace["views/<view id>/code"] = Address("views/<id of another view>/code")          # share the code of another view
-workspace["views/<view id>/code"] = nothing                                             # the items as they are
+merged(items) = reduce(vcat, data.(items))                    # one table of all the items
+strong(table) = table[table.<column> .> 1, :]
+
+workspace["views/<view id>/code"] = strong ∘ merged           # `merged` runs first
+workspace["views/<view id>/code"] = [merged, strong ∘ merged] # two choices, of which the first is picked
+workspace["views/<view id>/state/choice"] = "strong ∘ merged" # pick the other one
+code(workspace.views["<view id>"])                            # the list of choices
+workspace["views/<view id>/code"] = nothing                   # the items as they are
 ```
 
-The output follows this code too, so when you save the file, the view shows the new result. A code view of the view shows its own code first, and then the methods of its type. The workspace saves the
-path of the file or the name of the function. It can't save a function without a name, such as `items -> …`, so keep one that should stay in a file.
+A choice can also be a file whose last value is a function, as in `Address("files/<path>")`. The code of another view, `Address("views/<id of another view>/code")`, makes both views have the same
+choices, and each view picks its own.
 
-This works for every view that gets data, such as a table or a view type of your own. A `GraficoView` has its plot as its code. A tree, a metadata table and a `MakieView` have no such code.
+When you save the file of a function, the view shows the new result. A code view of the view shows the functions of the picked choice in the order in which they run, and then the methods of its type. The workspace
+saves the name of each function with its module, and the path of a file. It can't save a function without a name, such as `items -> …`.
+
+This works for every view that gets data, such as a table or a view type of your own. The choices of a `MakieView` are the plots that fit its items, with the picked one in its state `plot`, and a
+`GraficoView` has one choice, its plot. A tree and a metadata table have no choices.
 
 ### Share a state between views
 
@@ -821,7 +831,7 @@ The addresses of a view and of the workspace:
 | `views/<view id>/run`, for a view that takes `Run`, `Start` and `Stop` | when the code runs, and whether the view is behind | a client or a script chooses when, a run starts or ends, or something changes after the last run |
 | `views/<view id>/state/selection` | what the user selected in the view | the user or a script selects something, in this view or in another view that shares the selection |
 | `views/<view id>/output/selection` | the items, or the parts of their data, that belong to it | the selection changes, or other items belong to it |
-| `views/<view id>/code` | the code that makes the output | the code changes, or another one is assigned |
+| `views/<view id>/code` | the choices for the code of the view | the code changes, others are assigned, or the user picks another one |
 | `views/<view id>/state/<state>` | the value written last, and at first the one that the view was declared with | the view writes it |
 | `views/<view id>/output/<field>` | one field of the output, and likewise any piece of a value | it has the revision of the output, and a subscriber is called only when the piece changed |
 | `items/<item id>` | an item, with its data and metadata | the item gets a new result, label, tags, metadata or subitems |

@@ -119,6 +119,35 @@ end
     end
 end
 
+@testitem "the code view of a registered plot shows the call of register_plot!, setup and draw" setup=[RegisteredPlotTests] begin
+    import DataBrowserRecipes, DataBrowserAPI
+    folder = mktempdir()
+    write(joinpath(folder, "a.txt"), "1")
+    project = DataBrowserRecipes.define_project("two plots"; sources=[folder], config=DataBrowserAPI.ProjectConfig(save=false))
+    DataBrowserRecipes.register_item!(project, :numbers; read=file -> [1.0, 2.0])
+    new_figure(data, metadata) = Figure()
+    draw_line(data, metadata, figure) = lines(figure[1, 1], first(data))
+    draw_points(data, metadata, figure) = scatter(figure[1, 1], first(data))
+    DataBrowserRecipes.register_plot!(project, :numbers; label="Line", setup=new_figure, draw=draw_line)
+    DataBrowserRecipes.register_plot!(project, :numbers; label="Points", setup=new_figure, draw=draw_points)
+    workspace = open_workspace(project)
+    try
+        DataBrowserCore.wait_workspace_idle!(workspace)
+        numbers = only(filter(x -> DataBrowserAPI.data(workspace.items[x]) isa Vector, collect(keys(workspace.items))))
+        workspace.views["plot"] = MakieView()
+        workspace["views/plot/input/items"] = [DataBrowserCore.item_address(numbers)]
+        workspace.views["code"] = DataBrowserCore.CodeView()
+        workspace["views/code/input/code"] = "views/plot/code"
+        shows(starts...) = (found = [piece.text for piece in read(workspace, "views/code/output").output.pieces]; length(found) == length(starts) && all(startswith.(found, starts)))
+        @test [plot.label for plot in DataBrowserAPI.code(workspace.views["plot"])] == ["Line", "Points"]
+        @test timedwait(() -> shows("DataBrowserRecipes.register_plot!(project, :numbers; label=\"Line\"", "new_figure(", "draw_line("), 30) === :ok
+        workspace["views/plot/state/plot"] = "Points"
+        @test timedwait(() -> shows("DataBrowserRecipes.register_plot!(project, :numbers; label=\"Points\"", "new_figure(", "draw_points("), 30) === :ok
+    finally
+        close_workspace!(workspace)
+    end
+end
+
 @testitem "a view without a figure says why" setup=[RegisteredPlotTests] begin
     project = PlotTestProject(PlotTestSource([PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "broken", [3.0])]))
     workspace = open_workspace(project)
