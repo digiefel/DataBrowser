@@ -1,7 +1,5 @@
-/* The appearance of a theme (theme.ts), which is its shapes and spaces: here the appearance `cards`, rounded windows that lie
-   on a surface. The values fit each other, so after a change of one, check the others too. Each other appearance is a file in
-   the folder `themes/appearance` with a value for every part. It takes the colors of colors.css by their names, so each
-   appearance goes with all colors. */
+/* The shapes and spaces of a theme (theme.ts): here rounded windows that lie on a surface. The values fit each other, so after a
+   change of one, check the others too, and a theme that changes one has a value for every part. The colors are in colors.css. */
 :root {
   --font: system-ui, sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -33,7 +31,7 @@
   --content-margin: 0px;
   --content-shadow: none;
 
-  /* The title bar: its height, the title, the other texts, and the buttons. */
+  /* The title bar: its height, the title, the other texts, why the view failed, and the buttons. */
   --title-height: 28px;
   --title-background: transparent;
   --focus-title-background: transparent;
@@ -43,6 +41,8 @@
   --focus-title-text: var(--text);
   --title-dim: var(--dim);
   --focus-title-dim: var(--dim);
+  --title-failed: var(--failed);
+  --focus-title-failed: var(--failed);
   --title-button-width: 20px;
   --title-button-height: 20px;
   --title-button-text: var(--dim);

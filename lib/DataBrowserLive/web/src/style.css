@@ -1310,7 +1310,11 @@ db-window > header .notice {
   overflow: hidden;
   margin-right: 8px;
   text-overflow: ellipsis;
-  color: var(--failed);
+  color: var(--title-failed);
+}
+
+db-window.focused > header .notice {
+  color: var(--focus-title-failed);
 }
 
 /* While Julia does not answer, the windows show what was there before. The terminals run in the desktop app, and go on. */
