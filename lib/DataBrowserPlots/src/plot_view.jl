@@ -246,8 +246,8 @@ function DataBrowserCore.with_code!(given::Vector{Any}, workspace::Workspace, x:
     return nothing
 end
 DataBrowserCore.type_code(::AbstractPlotView) = Method[]
-# `ItemPlot` is one type for all plots, so its name is not that of the plot.
-DataBrowserCore.stored_code(plot::ItemPlot) = DataBrowserCore.variable_of(plot)
+# TODO: `databrowser.toml` can't hold a plot of the project, so a list with one is gone after the workspace opens again.
+DataBrowserCore.stored_code(::ItemPlot) = nothing
 DataBrowserCore.choice_label(plot::ItemPlot) = plot.label
 DataBrowserCore.choice_label(::Graphic) = "plot"
 DataBrowserCore.places_of(plot::ItemPlot) = [(; at=plot.made_at, text=repr(plot.label)); collect(methods(plot.setup)); collect(methods(plot.draw))]

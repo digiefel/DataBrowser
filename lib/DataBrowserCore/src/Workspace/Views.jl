@@ -2076,10 +2076,7 @@ function change_state!(workspace::Workspace, address::String, value)::Nothing
         haskey(views.follows, shared) && delete!(views.follows, shared)
         address = shared
     end
-    give!(workspace, address, value)
-    field.role === :code && value !== nothing && saves(workspace) && stored_code(value) === nothing &&
-        @warn "The workspace can't save the code of the view '$(view_address(address).view)': a function in it is in no variable"
-    return nothing
+    return give!(workspace, address, value)
 end
 # Give the state at `address` the value `value`. That of a selection is what the user picked.
 give!(workspace::Workspace, address::String, value)::Nothing =

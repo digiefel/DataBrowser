@@ -4,10 +4,9 @@ module DataBrowserRecipesPlotsExt
 
 import DataBrowserAPI
 using DataBrowserPlots: DataBrowserPlots, ItemPlot
-using DataBrowserRecipes: DataBrowserRecipes, PlotRecipe, Project
+using DataBrowserRecipes: Project
 
 DataBrowserPlots.item_plots(project::Project, T::Type{<:DataBrowserAPI.AbstractDataItem}) =
-    ItemPlot[DataBrowserRecipes.plot_of(r) for r in project.plots if r.kind === DataBrowserAPI.kind(T)]
-DataBrowserRecipes.plot_of(recipe::PlotRecipe) = ItemPlot(recipe.label, recipe.setup, recipe.draw; made_at=recipe.registered)
+    ItemPlot[ItemPlot(r.label, r.setup, r.draw; made_at=r.registered) for r in project.plots if r.kind === DataBrowserAPI.kind(T)]
 
 end

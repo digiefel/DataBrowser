@@ -29,8 +29,7 @@
 # | a function with a name | the name | the name with its module |
 # | functions combined with `∘` | their names | their names with their modules |
 # | `Address("files/<path>")`, a file whose last value is a function | the name of the file | the address |
-# | a plot of the project | its label | the variable that holds it, as `Main.linear` after `linear = register_plot!(…)` |
-# | a function without a name, `x -> …` | `function` | the variable that holds it, as `Main.positive` after `positive = x -> …`. Without one, the code is gone after the workspace opens again, and a warning says so when it is assigned |
+# | a function without a name, `x -> …` | `function` | nothing, so the code is gone after the workspace opens again |
 #
 # If nothing set the code of a view, the method `DataBrowserAPI.code` of its type gives it, and it runs in the same way. For a `MakieView` it is the list of plots that the project has for
 # its items: each is a function that takes the items and gives a figure. The code of a `GraficoView` is its plot, or a list of plots to choose from, and its method of `output` draws the picked one.
@@ -57,19 +56,11 @@ StructUtils.make(::ViewStyle, ::Type{OwnCode}, code) = taken_code(rebuilt(code))
 StructUtils.make(::ViewStyle, ::Type{Function}, name::AbstractString) = named_function(taken_choice(name)), StructUtils.defaultstate(ViewStyle())
 
 # The code as saved in `databrowser.toml`. A list without one of its choices would be another list, so it is left out whole.
+# TODO: a function without a name is lost when the workspace opens again.
 stored_code(code) = stored(code)
-stored_code(f::Function) = startswith(string(nameof(f)), '#') ? variable_of(f) : qualified(f)
+stored_code(f::Function) = startswith(string(nameof(f)), '#') ? nothing : qualified(f)
 stored_code(f::ComposedFunction) = (names = stored_code.((f.outer, f.inner)); any(isnothing, names) ? nothing : join(names, " ∘ "))
 stored_code(code::AbstractVector) = (kept = Any[stored_code(f) for f in code]; any(isnothing, kept) ? nothing : kept)
-
-# The global variable that holds `f`, with its module, or `nothing`. The search goes through `Main`, the packages of the user and the module where `f` was made.
-variable_of(f::Function) = Base.invokelatest(find_variable, f)
-function find_variable(f)
-    for mod in unique!([Main; parentmodule(typeof(f)); filter(changeable, Base.loaded_modules_array())]), name in names(mod; all=true)
-        name !== :ans && isdefined(mod, name) && (value = getglobal(mod, name); value isa typeof(f) && value == f) && return join((fullname(mod)..., name), '.')
-    end
-    return nothing
-end
 
 # Whether a view of the type `V` can have code of its own: its first input is a value, such as a list of items, or it lists items.
 takes_code(::Type{MetadataTable})::Bool = true

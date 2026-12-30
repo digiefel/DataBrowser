@@ -192,7 +192,7 @@ function register_collection!(
 end
 
 """
-    register_plot!(project, kind; label, setup, draw) -> plot
+    register_plot!(project, kind; label, setup, draw) -> project
 
 Add a plot for the items of `kind`, a kind of `register_item!` or a level of `register_collection!`,
 shown in the browser as `label`. With DataBrowserPlots loaded, as `using DataBrowser` does, a plot
@@ -220,27 +220,18 @@ register_plot!(project, :series; label="X–Y",
 A plot that shows the label of an item calls the project's own label function, such as the `label`
 callback given to `register_item!`, with the data and the metadata of the item.
 
-The result is the plot, a function that takes the items and gives the figure. With a name, it can be saved in the code of a view, together with functions of your own:
-
-```julia
-linear = register_plot!(project, :series; label="Linear", setup, draw)
-workspace["views/<view id>/code"] = [linear, linear ∘ first_item]
-```
-
 Registering the same `kind` and `label` again replaces the plot. A window that shows the plot
 draws it again when the code of `setup` or `draw` changes, or the code of the project functions
 they call, for example when Revise updates a file.
 """
-function register_plot!(project::Project, kind::Symbol; label::AbstractString, setup::Function, draw::Function)
+function register_plot!(project::Project, kind::Symbol; label::AbstractString, setup::Function, draw::Function)::Project
     mod, line = caller()
     recipe = PlotRecipe(kind, String(label), setup, draw, line)
     index = findfirst(r -> r.kind === kind && r.label == recipe.label, project.plots)
     index === nothing ? push!(project.plots, recipe) : (project.plots[index] = recipe)
     announce(project, mod, line)
-    return plot_of(recipe)
+    return project
 end
-# The plot that `register_plot!` gives. DataBrowserPlots makes its own kind of plot from the recipe.
-plot_of(recipe) = recipe
 
 """
     register_command!(project, name; title=name, run) -> project
