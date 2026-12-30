@@ -1,10 +1,10 @@
 # # The code of a view
 #
-# A `CodeView` shows code, as a list of pieces, each with its `file`, the `line` where it starts, and its `text`. For a view, it shows the picked one of the choices at
+# A `CodeView` shows code, as a list of pieces, each with its `file`, the `line` where it starts, and its `text`. For a view, it shows the function that runs of those at
 # `views/<view id>/code` (see [`ViewCode.jl`](ViewCode.md)), and then the code of the type of the view:
 #
 # ```text
-#     view                            the picked choice                              the code of its type
+#     view                            the code that runs                             the code of its type
 #     a view of the project           the functions that the user gave to it, if any  the methods of `output`
 #     a view of a mod without Julia   none                                           the file of the mod
 #     a MakieView                     where its plot was made, `setup` and `draw`    none
@@ -30,7 +30,7 @@
 A view of kind `:code`, which shows code. Its input `code` follows the address of that code:
 
 - `views/<view id>/code` is the code that makes what another view shows, such as the functions that draw
-  the plot of a `MakieView`: the picked one of its choices (see [`DataBrowserAPI.code`](@ref)), and the code of its type.
+  the plot of a `MakieView`: the function that runs, which is the picked one of a list (see [`DataBrowserAPI.code`](@ref)), and the code of its type.
 - `files/<path>` is a file of the project, such as `files/plots/plot.jl` (see [`Files.jl`](Files.md)).
 - A list shows all that is in it, one below the other. It can also hold functions, as in `[<function>, "files/<path>"]`, which no view needs to use.
   TODO: a list of several has no values for its variables.
@@ -162,10 +162,11 @@ function code_colors(file::AbstractString, text::AbstractString)
     return colors
 end
 
-# Where the code of `x` is: that of the picked choice, and that of its type.
+# Where the code of `x` is: that of the function that runs, and that of its type.
 function code_of(workspace::Workspace, x::PlacedView)::Vector{Any}
     ## The project may have defined a method after this task started.
-    return [Base.invokelatest(places_of, picked_code(workspace, x)); Base.invokelatest(type_code, x.view)]
+    own = Any[Base.invokelatest(places_of, f) for f in running_code(workspace, x)]
+    return reduce(vcat, [own; Any[Base.invokelatest(type_code, x.view)]]; init=Any[])
 end
 # The code of the type of `view`. The views that come with DataBrowser have none of the project.
 type_code(view::AbstractView) = sort(view_methods(output, typeof(view)); by=method -> (string(method.file), method.line))
@@ -199,11 +200,11 @@ function pieces_of(workspace::Workspace, places)::Vector{CodePiece}
     return pieces
 end
 
-# The choices of the view `x` for a client: the label of each, whether it is the picked one, its file, and its text.
+# The code of the view `x` for a client: the label of each function, whether it is the picked one, its file, and its text.
 function choice_table(workspace::Workspace, x::AbstractString)
     view = current_view(workspace, x)
     found = choices(workspace, view)
-    picked = picked_choice(found, chosen_label(view))
+    picked = has_choice(view) ? picked_choice(found, view.view.choice) : nothing
     pieces = [pieces_of(workspace, Base.invokelatest(places_of, choice)) for choice in found]
     return (; label=choice_labels(found), picked=Bool[choice === picked for choice in found],
         file=String[first(shown).file for shown in pieces], text=String[join((piece.text for piece in shown), "\n\n") for shown in pieces])

@@ -222,11 +222,11 @@ is_optional(T::Type)::Bool = T !== Any && Nothing <: T
 unset(T::Type)::Union{Nothing,ViewInput} = is_optional(T) ? nothing : ViewInput(String[])
 
 """
-    PlacedView(view, inputs, selection, range, code, choice, drawing)
+    PlacedView(view, inputs, selection, range, code, drawing)
 
 Internal. The view `view` as the workspace keeps it: with what each of its `inputs` follows, and with the id of the selection that it shares with another view, or `""` for one of its own.
 A `ValueView`, such as a `TableView`, also has a `range`, the positions of the items that its output holds, which is `nothing` for any other view.
-`code` has the choices for what the user does to the input in this view alone, such as a filter, and `choice` the label of the picked one (see [`ViewCode.jl`](ViewCode.md)). `code` is `nothing` for a view that can't have such code, and else a `Some`.
+`code` has the functions for what the user does to the input in this view alone, such as a filter (see [`ViewCode.jl`](ViewCode.md)). `code` is `nothing` for a view that can't have such code, and else a `Some`.
 `drawing` has the states that only the renderer of the view uses, such as the width of a column, each with its starting value. The renderer declares them (see [`describe_view!`](@ref)), and the code of the view never gets them.
 """
 struct PlacedView{V<:AbstractView} <: AbstractView
@@ -235,12 +235,11 @@ struct PlacedView{V<:AbstractView} <: AbstractView
     selection::String
     range::Union{Nothing,UnitRange{Int}}
     code::Union{Nothing,Some}
-    choice::String
     drawing::Vector{Pair{Symbol,Any}}
 end
-PlacedView(x::PlacedView; view=x.view, inputs=x.inputs, selection=x.selection, range=x.range, code=x.code, choice=x.choice, drawing=x.drawing) = PlacedView(view, inputs, selection, range, code, choice, drawing)
+PlacedView(x::PlacedView; view=x.view, inputs=x.inputs, selection=x.selection, range=x.range, code=x.code, drawing=x.drawing) = PlacedView(view, inputs, selection, range, code, drawing)
 PlacedView(view::AbstractView, range=nothing) = PlacedView(view, Pair{Symbol,Union{Nothing,ViewInput}}[name => unset(T) for (name, T) in view_inputs(typeof(view))], "", range,
-    takes_code(typeof(view)) ? Some(nothing) : nothing, "", Pair{Symbol,Any}[])
+    takes_code(typeof(view)) ? Some(nothing) : nothing, Pair{Symbol,Any}[])
 DataBrowserAPI.kind(x::PlacedView) = kind(x.view)
 DataBrowserAPI.label(x::PlacedView) = Base.invokelatest(DataBrowserAPI.label, x.view)
 
@@ -292,7 +291,7 @@ view_fields(view::AbstractView) = ViewField[ViewField(name, F, getfield(view, na
 view_fields(view::ClientView) = ViewField[ViewField(name, Any, value) for (name, value) in view.states]
 view_fields(x::PlacedView) = ViewField[(ViewField(name, ViewInput, :input, given) for (name, given) in x.inputs)...,
     ViewField(:selection, String, :selection, x.selection), ViewField(:label, String, :label, ""),
-    (x.range === nothing ? () : (ViewField(:range, UnitRange{Int}, x.range),))..., (x.code === nothing ? () : (ViewField(:code, OwnCode, something(x.code)), ViewField(:choice, String, x.choice)))..., view_fields(x.view)..., (ViewField(name, Any, :drawing, value) for (name, value) in x.drawing)...]
+    (x.range === nothing ? () : (ViewField(:range, UnitRange{Int}, x.range),))..., (x.code === nothing ? () : (ViewField(:code, OwnCode, something(x.code)),))..., view_fields(x.view)..., (ViewField(name, Any, :drawing, value) for (name, value) in x.drawing)...]
 
 # `view` with `values` in place of the values of its fields, in the order of `view_fields`. A script can define the type of a view after the tasks of the workspace started,
 # so the call runs in the latest world.
@@ -302,9 +301,9 @@ function with_fields(x::PlacedView, values)
     n = length(x.inputs)
     states, drawing = values[n+3:end-length(x.drawing)], values[end-length(x.drawing)+1:end]
     ranged = Int(x.range !== nothing)
-    before = ranged + 2 * (x.code !== nothing)
+    before = ranged + (x.code !== nothing)
     return PlacedView(with_fields(x.view, states[before+1:end]), Pair{Symbol,Union{Nothing,ViewInput}}[name => value for ((name, _), value) in zip(x.inputs, values)],
-        values[n+1], x.range === nothing ? nothing : first(states), x.code === nothing ? nothing : Some(states[ranged+1]), x.code === nothing ? "" : states[before], Pair{Symbol,Any}[name => value for ((name, _), value) in zip(x.drawing, drawing)])
+        values[n+1], x.range === nothing ? nothing : first(states), x.code === nothing ? nothing : Some(states[before]), Pair{Symbol,Any}[name => value for ((name, _), value) in zip(x.drawing, drawing)])
 end
 
 # `view` with `f(field)` in place of the value of each of its states.
@@ -320,7 +319,7 @@ Internal. An address of a value of the view with the id `view`. `string` writes 
 |:---|:---|:---|:---|
 | `:view` | none | `views/<view id>` | the view as saved in `databrowser.toml` |
 | `:output` | none | `views/<view id>/output` | what `output` gives for the view |
-| `:code` | none | `views/<view id>/code` | the choices for the code of the view (see [`ViewCode.jl`](ViewCode.md)) |
+| `:code` | none | `views/<view id>/code` | the code of the view, as a list (see [`ViewCode.jl`](ViewCode.md)) |
 | `:run` | none | `views/<view id>/run` | when that code runs, and whether the output is up to date (see [`Runs.jl`](Runs.md)) |
 | `:messages` | none | `views/<view id>/messages` | the messages between the host part and the client part of the view (see [`Messages.jl`](Messages.md)) |
 | `:output` | `:selection` | `views/<view id>/output/selection` | the items, or the parts of their data, that are selected in the view |
@@ -608,7 +607,7 @@ const ViewValues = Dict{Symbol,Any}
 function add_view!(workspace::Workspace, id::String, view::PlacedView, values::ViewValues)::Nothing
     views = workspace.view_table
     (isempty(id) || occursin('/', id)) && error("The id of a view cannot be empty or hold a '/': '$id'")
-    for name in (:selection, :label, :choice)
+    for name in (:selection, :label)
         count(field -> field.name === name, view_fields(view)) <= 1 || throw(ArgumentError("A $(type_name(view)) has a field '$name', which every view has already"))
     end
     @lock views.lock begin

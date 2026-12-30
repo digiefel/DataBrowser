@@ -326,14 +326,18 @@ function default_view(::Val{:structure}, value)
 end
 
 """
-    TableView()
+    TableView(; choice="")
 
 A data view: a value as a table. An array shows as a grid of its elements, and any other value is
 cast to a table (see [`cast`](@ref DataBrowserAPI.cast)): a structure, such as a struct or a
 dictionary, has one row for each field. A user can select rows of a table that is the value itself,
 which the selection of the view then holds.
+
+If the code of the view is a list of functions, such as merges and filters, the user picks one in a menu, and `choice` holds its label (see [`DataBrowserAPI.code`](@ref)).
 """
-struct TableView <: AbstractView end
+Base.@kwdef struct TableView <: AbstractView
+    choice::String = ""
+end
 DataBrowserAPI.output(value, ::TableView) = table_output(Val(kindof(value)), value)
 table_output(::Union{Val{:table},Val{:array}}, value) = value
 table_output(_, value) = Base.invokelatest(DataBrowserAPI.cast, Val(:table), value)

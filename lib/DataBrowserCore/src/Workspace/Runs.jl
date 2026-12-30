@@ -131,7 +131,7 @@ the view, with all that they call, and the files that [`DataBrowserAPI.code`](@r
 """
 function made_from(workspace::Workspace, view::AbstractView, placed)
     roots = code_roots(workspace.project, Tuple{typeof(view_output),OutputOf{typeof(placed)}}, view_output)
-    (; hash, objects) = code_revision([roots; code_functions(workspace, placed)])
+    (; hash, objects) = code_revision([roots; [f for given in running_code(workspace, placed) if given isa CodeFunction for f in functions_of(workspace, given)]])
     return hash, objects, file_versions(workspace, placed)
 end
 # A code view follows the code that it shows as its input.

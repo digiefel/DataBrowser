@@ -255,6 +255,7 @@ end
     using DataBrowserCore: Address, TableView, TextView
     Base.@kwdef struct Letters <: API.AbstractView
         separator::String = "+"
+        choice::String = ""
     end
     API.output(items, view::Letters) = join(API.id.(items), view.separator)
     folder = mktempdir()
@@ -306,10 +307,13 @@ end
         for view in ("tree", "table")
             all = shown(view)
             @test issubset(["a", "b", "c", "d", "e"], all)
-            workspace["views/$view/code"] = [large, reverse ∘ large]
+            workspace["views/$view/code"] = large
             @test shown(view) == ["d", "e"]
-            workspace["views/$view/state/choice"] = "reverse ∘ large"
+            workspace["views/$view/code"] = reverse ∘ large
             @test shown(view) == ["e", "d"]
+            ## Only a view type with a field `choice` picks one of a list.
+            workspace["views/$view/code"] = [large, reverse]
+            @test_throws ArgumentError shown(view)
             workspace["views/$view/code"] = nothing
             @test shown(view) == all
         end
@@ -322,7 +326,9 @@ end
 
 @testitem "a code view shows the picked code of a view, or all of a list" setup=[ViewPartsTests] begin
     using DataBrowserCore: Address, CodeView
-    struct Joined <: API.AbstractView end
+    Base.@kwdef struct Joined <: API.AbstractView
+        choice::String = ""
+    end
     API.output(items, ::Joined) = join(API.id.(items))
     first_two(items) = items[1:2]
     backwards(items) = items[end:-1:1]
@@ -341,6 +347,27 @@ end
         workspace.files["note.jl"] = "1 + 1"
         workspace["views/shown/input/code"] = [backwards, "files/note.jl", "views/joined/code"]
         @test becomes(() -> shows("backwards(", "1 + 1", "first_two(", "backwards(", "API.output("), true)
+    end
+end
+
+@testitem "a view type with a field `code` decides what a list of functions means" setup=[ViewPartsTests] begin
+    Base.@kwdef struct SideBySide <: API.AbstractView
+        code::Vector{Function} = Function[]
+    end
+    API.output(items, view::SideBySide) = [join(API.id.(f(items))) for f in view.code]
+    folder = mktempdir()
+    in_workspace(folder) do workspace
+        workspace.views["both"] = SideBySide()
+        workspace["views/both/input/items"] = ["items/a", "items/b", "items/c"]
+        workspace["views/both/code"] = [reverse, identity]
+        @test workspace["views/both/output"] == ["cba", "abc"]
+        @test API.code(workspace.views["both"]) == [reverse, identity]
+        ## The code view shows the whole list.
+        shown = read(workspace, "views/both/code").table
+        @test shown.label == ["reverse", "identity"] && !any(shown.picked)
+    end
+    in_workspace(folder) do workspace
+        @test workspace["views/both/output"] == ["cba", "abc"]
     end
 end
 

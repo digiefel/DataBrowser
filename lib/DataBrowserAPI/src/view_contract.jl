@@ -128,14 +128,30 @@ function selected end
 """
     code(view::AbstractView) -> Vector
 
-The choices for the code of `view` that its type gives, as long as nothing assigned others to `views/<view id>/code`. The window shows them in a menu. The default is an empty list, since most
+The functions that make up the code of `view` as its type gives it, as long as nothing assigned others to `views/<view id>/code`. The default is an empty list, since most
 views run only their method of [`output`](@ref). A `MakieView` gives the plots that the project has for its items, and a `GraficoView` its plot.
 
 The user can give a view code of its own, by an assignment to `views/<view id>/code`. This code changes the input before `output` gets it, for example with a merge or a filter, and a view type
-needs no method for that. If the code of a view is another kind of value, as the plot of a `GraficoView`, its type has a field `code`, which holds that value or an [`Address`](@ref), and a field `choice`
-with the label of the picked one. The assignment then sets the field `code`.
+needs no method for that.
+
+The code can also be a list of functions, and the view type says what the list means:
+
+```julia
+@kwdef struct <view type> <: AbstractView    # choices: one of the list runs, and the window shows a menu
+    choice::String = ""                      # the label of the picked one, or "" for the first
+end
+
+@kwdef struct <view type> <: AbstractView    # any other meaning: `output` gets the items as they are, and reads `view.code`
+    code::Vector{Function} = Function[]
+end
+```
+
+For a view type with neither field, the code is one function. A type with a field `code` can also take another kind of value than functions, as a `GraficoView` takes plots.
 """
-code(view::AbstractView) = []
+code(view::AbstractView) = hasfield(typeof(view), :code) ? code_list(view.code) : []
+code_list(::Nothing) = []
+code_list(code::AbstractVector) = code
+code_list(code) = [code]
 
 """
     view_methods(f, V) -> Vector{Method}

@@ -13,7 +13,7 @@ DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Start) = write_m
 DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Stop) = stop_run!(workspace, window.view_id)
 
 """
-    MakieView()
+    MakieView(; choice="")
 
 A view of kind `:makie`: the Makie figure that its code makes from its input `items`. A [`GraficoView`](@ref) makes its
 figure from a plot made by `@plot` and shows it the same way.
@@ -49,7 +49,9 @@ The renderer adds two states that `output` does not get (see `describe_view!` of
   show one figure, for example on a phone and on a computer, and the window that the user works in
   writes its size here.
 """
-struct MakieView <: AbstractPlotView end
+Base.@kwdef struct MakieView <: AbstractPlotView
+    choice::String = ""
+end
 DataBrowserAPI.kind(::Type{MakieView}) = :makie
 # The button below the title bar has the label of the picked plot.
 DataBrowserAPI.label(::MakieView)::String = "Plot"
