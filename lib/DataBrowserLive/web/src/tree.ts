@@ -458,6 +458,8 @@ export default renderer('tree', (el, rt, view) => {
 
   // The host makes the lines from these states, so the tree reads them again after each change of one.
   view.follow(['expanded', 'collapsed', 'sort', 'groupby', 'filter', 'search', 'failed'], draw)
+  // The states can come in any order, and the text field has to be there for the state `search`.
+  drawHeader()
   view.follow(['sort'], drawHeader)
   view.follow(['groupby'], drawHeader)
   rt.subscribe('grouptypes', async () => {
