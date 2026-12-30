@@ -282,6 +282,8 @@ class DBTiling extends HTMLElement {
   views = new Map<string, DeclaredView>()
   // The label of each view, by its id.
   labels = new Map<string, string>()
+  // The last write of a label, which ends once the workspace has it.
+  renaming: Promise<unknown> = Promise.resolve()
   // The ids of the views that had the keyboard focus, the latest first.
   recent: string[] = []
   // The layout on screen, which the workspace keeps; `undefined` when the screen has no window.
@@ -621,7 +623,9 @@ class DBTiling extends HTMLElement {
           if (!terminal(view)) {
             if (label) this.labels.set(view, label)
             this.render()
-            return rt.write(`view/${view}/label`, label)
+            const written = rt.write(`view/${view}/label`, label)
+            this.renaming = written.catch(() => {})
+            return written
           }
           change(root => {
             for (const leaf of leaves(root)) if (leaf.view === view) leaf.label = label || undefined
@@ -1105,9 +1109,13 @@ class DBTiling extends HTMLElement {
       (leaf.view === 'terminal/main' ? 'main REPL' : leaf.view === 'repl/agent' ? 'agent REPL' : leaf.view.startsWith('repl/') ? `REPL ${number || ''}`.trim() : 'terminal')
   }
 
-  // Read the views of the workspace, and show them.
-  async list() {
+  // Read the views of the workspace, and show them. Views that were read before the user renamed one would bring back
+  // its old label, so they are read again.
+  async list(): Promise<void> {
+    const renaming = this.renaming
+    await renaming
     const views = await readViews(rt)
+    if (renaming !== this.renaming) return this.list()
     this.views = new Map(views.map(({ view }) => [view.id, view]))
     this.labels = new Map(views.map(({ view, label }) => [view.id, label]))
     this.loaded.views = true
