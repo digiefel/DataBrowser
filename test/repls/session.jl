@@ -58,7 +58,7 @@ end
 @async while true
     try
         sleep(0.001)
-    catch
-        DataBrowser.DataBrowserCore.trace("another task got the exception")
+    catch error
+        DataBrowser.DataBrowserCore.trace("another task got the exception " * first(sprint(showerror, error), 80))
     end
 end

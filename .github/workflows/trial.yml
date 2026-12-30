@@ -8,11 +8,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {code: main, kinds: "outer-p,outer-d"}
           - {code: repaired, kinds: "outer-p,outer-d"}
           - {code: repaired, kinds: "outer-p,outer-d", copy: 2}
-          - {code: repaired, kinds: "a-d"}
-          - {code: repaired, kinds: "a-d", copy: 2}
+          - {code: repaired, kinds: "outer-p,outer-d", copy: 3}
           - {code: repaired, kinds: "outer-p,outer-d,a-p,a-d,agent"}
           - {code: repaired, kinds: test}
           - {code: repaired, kinds: test, copy: 2}
@@ -34,7 +32,7 @@ jobs:
         run: |
           export LIVE_BUNDLE="$(cygpath -w "$PWD/bundle")"
           good=0; bad=0; start=$SECONDS
-          while [ $((SECONDS - start)) -lt 1500 ]; do
+          while [ $((SECONDS - start)) -lt 1200 ]; do
             export TRACE="$(cygpath -w "$PWD")\\trace$good-$bad"
             if [ ${{ matrix.kinds }} = test ]; then command="test/repls/runtests.jl"; else command="test/repls/loop.jl ${{ matrix.kinds }} 240"; fi
             if julia --startup-file=no --project=test/repls $command > out.txt 2>&1; then good=$((good+1)); else bad=$((bad+1)); echo "=== BAD run after $good good"; tail -c 200000 out.txt; fi
