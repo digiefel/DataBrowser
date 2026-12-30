@@ -352,7 +352,8 @@ function pick!(workspace::Workspace, x::String, value)::Nothing
     view, revision = @lock views.lock (haskey(views.views, x) || error("The workspace has no view '$x'"); (current_view(views, x), output_revision(views, x)))
     found = selection_id(view, x)
     pick = is_pick(view, value)
-    pick && (value = taken_state(pick_type(view), value))
+    ## A copy of its own, so that a later change of `value` by its script changes nothing here, and a plot can tell a new pick from an equal one before it.
+    pick && (value = copy_state(taken_state(pick_type(view), value)))
     ## The windows of a plot find what is in the rectangle themselves, in the figure that they show.
     members = pick && draws_itself(workspace, x) ? nothing : picked(workspace, found, pick ? items_picked(workspace, x, view, value) : value)
     ## A new revision comes once the state reads as the new value: ids and parts are read from the items of the selection.

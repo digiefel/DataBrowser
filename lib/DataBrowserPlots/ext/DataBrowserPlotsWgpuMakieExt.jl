@@ -28,7 +28,7 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserAPI: Address
 using DataBrowserCore: send, subscribe
-using DataBrowserCore: RunStopped, ViewWindow, Workspace, change_shown!, current_view, label, picked_value, revision, saves, select!, shows!, start_run!
+using DataBrowserCore: RunStopped, ViewWindow, Workspace, change_shown!, current_view, label, revision, saves, select!, selection_id, shows!, start_run!, state_address
 using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, area, axis_at, faithful_code, item_error, place, selected_data, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
@@ -467,10 +467,16 @@ function follow_rectangle!(plot::OpenPlot, figure)
         saved == rectangle(plot) || (plot.workspace["views/$(plot.view)/state/selection"] = saved)
     end
 end
-# The rectangle that the user drew, which is empty if there is none, or if a script selected items.
-rectangle(plot::OpenPlot)::Dict{String,Vector{Float64}} = (picked = picked_value(plot.workspace, plot.view); picked isa Dict{String,Vector{Float64}} ? picked : Dict{String,Vector{Float64}}())
+# The rectangle that the user drew, or `NO_RECTANGLE` if there is none, or if a script selected items. It is the value in the workspace itself, which `pick!` replaces at each
+# new pick, and nothing may change it.
+function rectangle(plot::OpenPlot)::Dict{String,Vector{Float64}}
+    (; view_table) = plot.workspace
+    picked = @lock view_table.lock haskey(view_table.views, plot.view) ? get(view_table.values, state_address(selection_id(view_table.views[plot.view], plot.view)), nothing) : nothing
+    return picked isa Dict{String,Vector{Float64}} ? picked : NO_RECTANGLE
+end
+const NO_RECTANGLE = Dict{String,Vector{Float64}}()
 
-# Show the rectangle in the figure, and select the data in it, if the figure or the rectangle is another one than before.
+# Show the rectangle in the figure, and select the data in it, if the figure is another one than before, or if the user or a script gave a rectangle since then.
 function take_rectangle!(plot::OpenPlot)
     (; workspace, figure) = plot
     figure === nothing && return
@@ -478,7 +484,8 @@ function take_rectangle!(plot::OpenPlot)
     axis, wanted, is_new = @lock WgpuMakie.FIGURE_LOCK begin
         wanted, (before, taken) = rectangle(plot), plot.selected_in
         axis = axis_at(figure, wanted)
-        is_new = before !== figure || taken != wanted
+        ## The same rectangle can come again after a script selected items, so an equal one can be new.
+        is_new = before !== figure || taken !== wanted
         if is_new
             shown = WgpuMakie.selection(figure)
             limits = axis === nothing ? nothing : (; axis, limits=area(wanted[place(axis)]))
@@ -487,7 +494,7 @@ function take_rectangle!(plot::OpenPlot)
         axis, wanted, is_new
     end
     is_new || return
-    plot.selected_in = (figure, copy(wanted))
+    plot.selected_in = (figure, wanted)
     ## Without a rectangle, the selection is the one that a script or `follow_rectangle!` assigned.
     isempty(wanted) && return
     ## A plot that draws its own selection would select again, without end.
