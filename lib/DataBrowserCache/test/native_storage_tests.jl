@@ -595,3 +595,24 @@ end
         close(table)
     end
 end
+
+@testitem "a type has the same text whatever `Main` has imported, and can be read back from it" begin
+    using DataBrowserCache: type_from_text, type_text
+    # A type that `Main` can print with or without its module.
+    library = gensym("Library")
+    Core.eval(Main, :(module $library
+        export Sample
+        struct Sample{unit} end
+        struct Unit{name}; power::Rational{Int}; end
+        @enum Side left right
+    end))
+    (; Sample, Unit, left, right) = getglobal(Main, library)
+    parameters = (Float64, Vector{<:Real}, Union{Missing,Int}, 1, Int32(1), 1.5, NaN, 'c', :m, Symbol("Voltage (V)"),
+        Int128(1), (1, :m), (), nothing, left, right, Unit{:m}(1//2), Unit{:s}(1//2))
+    types = [[Sample{x} for x in parameters]; @NamedTuple{var"Voltage (V)"::Vector{Float64}}]
+    before = type_text.(types)
+    Core.eval(Main, :(using .$library))
+    @test type_text.(types) == before
+    @test allunique(before)
+    @test all(type_from_text.(before) .=== types)
+end

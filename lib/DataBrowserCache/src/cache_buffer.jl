@@ -638,7 +638,7 @@ end
 
 """
 One metadata column: the metadata name of its values, the name of the Julia type they have (see
-[`_type_name`](@ref)), that type, or `nothing` while its module is not loaded, and the DuckDB column
+[`type_text`](@ref)), that type, or `nothing` while its module is not loaded, and the DuckDB column
 type of their saved form.
 """
 struct MetadataColumn
@@ -648,21 +648,28 @@ struct MetadataColumn
     sql::String
 end
 
-# A type parameter that `_type_name` can write as it is.
-_plain_parameter(x) = x isa Union{Integer,Symbol,Bool} || x isa Tuple && all(_plain_parameter, x)
-
 # A module or type name as Julia code reads it back: a name that is not an identifier, such as the
 # module `##setup#246` that a notebook or a test runner makes, is written `var"##setup#246"`.
 _written_name(name::Symbol) = Base.isidentifier(name) ? string(name) : "var" * repr(string(name))
 
 """
-The name of type `T` in the registry of metadata columns: its module path and name, then its
-parameters written the same way, with a parameter left free written as `<:` and its bound, as in
-`Vector{<:Real}`. When a parameter is a value that cannot be written so, the type is named without
-its parameters, and `StructUtils.make` must build the value from that.
+    type_text(T) -> String
+
+The type `T` as text, the same in every session: `string(T)` gives `DataFrame` or
+`DataFrames.DataFrame`, depending on what `Main` has imported. The text has the module path and the
+name of the type, then its parameters written the same way:
+
+| Type | Text |
+|---|---|
+| `DataFrame` | `DataFrames.DataFrame` |
+| `Vector{<:Real}` | `Core.Array{<:Core.Real, 1}` |
+| `Val{1//2}` | `Base.Val{Base.Rational{Core.Int64}(1, 2)}` |
+
+[`type_from_text`](@ref) gives the type back. A few parameters cannot be written, such as a module.
+The text then leaves out all parameters of the type.
 """
-function _type_name(T)::String
-    T isa Union && return "Core.Union{" * join(_type_name.(Base.uniontypes(T)), ", ") * "}"
+function type_text(T)::String
+    T isa Union && return "Core.Union{" * join(type_text.(Base.uniontypes(T)), ", ") * "}"
     body = Base.unwrap_unionall(T)
     name = Base.typename(body)
     base = join(_written_name.([fullname(name.module)...; name.name]), ".")
@@ -675,13 +682,45 @@ function _type_name(T)::String
         T = T.body
     end
     loose(p) = p isa TypeVar && p in free && p.lb === Union{} && count(==(p), body.parameters) == 1
-    all(p -> p isa Type || _plain_parameter(p) || loose(p), body.parameters) || return base
-    written(p) = p isa TypeVar ? "<:" * _type_name(p.ub) : p isa Type ? _type_name(p) : repr(p)
-    return base * "{" * join(written.(body.parameters), ", ") * "}"
+    parameters = [loose(p) ? "<:" * type_text(p.ub) : _written_value(p) for p in body.parameters]
+    return nothing in parameters ? base : base * "{" * join(parameters, ", ") * "}"
 end
 
-"""The type named `text` by [`_type_name`](@ref), or `nothing` when its module is not loaded."""
-function _named_type(text::AbstractString)::Union{Nothing,Type}
+# The type parameter `x`, a type or a value, as text that `type_from_text` reads back, or `nothing`
+# when it cannot be written.
+_written_value(x::Type) = type_text(x)
+_written_value(x::Union{Int,Bool,Char,Symbol,UInt8,UInt16,UInt32,UInt64}) = repr(x)
+_written_value(x::Tuple) = _written_fields("", x)
+function _written_value(x)
+    T = typeof(x)
+    ## The floating-point numbers that have a literal; NaN and Inf are names.
+    x isa Float64 && isfinite(x) && return repr(x)
+    if isprimitivetype(T)
+        ## An enum or another number, by its bits: `Core.Int32(0x00000001)`.
+        haskey(BITS, sizeof(T)) || return nothing
+        return "$(type_text(T))($(repr(reinterpret(BITS[sizeof(T)], x))))"
+    end
+    (ismutabletype(T) || x isa Core.TypeofVararg) && return nothing
+    all(i -> isdefined(x, i), 1:nfields(x)) || return nothing
+    return _written_fields(type_text(T), ntuple(i -> getfield(x, i), nfields(x)))
+end
+
+# `values` in parentheses after `name`, the type of the struct that has them as fields, or "" for a tuple.
+function _written_fields(name::String, values::Tuple)::Union{Nothing,String}
+    texts = [_written_value(value) for value in values]
+    nothing in texts && return nothing
+    return "$name($(join(texts, ", "))$(isempty(name) && length(texts) == 1 ? "," : ""))"
+end
+
+# The unsigned integer type of each size in bytes, which writes a value by its bits.
+const BITS = Dict{Int,DataType}(1 => UInt8, 2 => UInt16, 4 => UInt32, 8 => UInt64, 16 => UInt128)
+
+"""
+    type_from_text(text)
+
+The type that [`type_text`](@ref) wrote as `text`, or `nothing` when its module is not loaded.
+"""
+function type_from_text(text::AbstractString)::Union{Nothing,Type}
     function find(expression)
         expression === :Main && return Main
         if expression isa Symbol
@@ -692,6 +731,13 @@ function _named_type(text::AbstractString)::Union{Nothing,Type}
         expression isa Expr || return expression
         expression.head === :. && return getglobal(find(expression.args[1]), expression.args[2].value)
         expression.head === :tuple && return Tuple(find.(expression.args))
+        if expression.head === :call
+            ## `repr` writes a symbol that is not an identifier as `Symbol("a b")`.
+            expression.args[1] === :Symbol && return Symbol(expression.args[2])
+            return _with_fields(find(expression.args[1]), Any[find(field) for field in expression.args[2:end]])
+        end
+        ## Julia parses a literal of 128 bits as a call of the macro `@uint128_str` with its digits.
+        expression.head === :macrocall && return parse(UInt128, expression.args[end])
         if expression.head === :curly
             free = TypeVar[]
             parameters = map(expression.args[2:end]) do p
@@ -704,6 +750,14 @@ function _named_type(text::AbstractString)::Union{Nothing,Type}
     end
     found = try find(Meta.parse(text)) catch; nothing end
     return found isa Type ? found : nothing
+end
+
+# The value of type `T` with these fields, or with these bits, made without a constructor of `T`,
+# which could take other arguments. `Serialization` makes a struct the same way.
+function _with_fields(T::DataType, fields::Vector{Any})
+    isprimitivetype(T) && return reinterpret(T, only(fields))
+    length(fields) == fieldcount(T) && all(isa.(fields, fieldtypes(T))) || error("$T has other fields")
+    return ccall(:jl_new_structv, Any, (Any, Ptr{Any}, UInt32), T, fields, length(fields))
 end
 
 """
@@ -731,7 +785,7 @@ function _read_columns(connection, schema::AbstractString, table::AbstractString
             "FROM $(_quote_identifier(schema)).wide_columns WHERE table_name = $(sql_text(table))")
         name = String(row.julia_type)
         columns[Symbol(String(row.column_name))] =
-            MetadataColumn(Symbol(String(row.metadata_name)), name, _named_type(name), String(row.sql_type))
+            MetadataColumn(Symbol(String(row.metadata_name)), name, type_from_text(name), String(row.sql_type))
     end
     order = Symbol[]
     for row in _execute_on_duckdb_threads(connection, "SELECT column_name FROM information_schema.columns " *
@@ -765,7 +819,7 @@ function _with_columns(found::Columns, rows, column_name::Function; retype::Bool
             end
             column = column_name(name, T)
             known = get(columns, column, nothing)
-            if known !== nothing && known.name == _type_name(T)
+            if known !== nothing && known.name == type_text(T)
                 ## The column of a type that was not loaded when the table opened.
                 columns[column] = MetadataColumn(name, known.name, T, known.sql)
             elseif known !== nothing && !retype
@@ -773,7 +827,7 @@ function _with_columns(found::Columns, rows, column_name::Function; retype::Bool
                     "cache cannot tell apart: give it other types")
             else
                 known === nothing || (delete!(typed, (name, known.type)); filter!(!=(column), order))
-                columns[column] = MetadataColumn(name, _type_name(T), T, _saved_sql(saved, T))
+                columns[column] = MetadataColumn(name, type_text(T), T, _saved_sql(saved, T))
                 push!(order, column)
                 push!(pending, column)
             end
@@ -899,7 +953,7 @@ function WideRowStore{K}(writer::Writer, table::AbstractString, key_columns::Tup
 end
 
 # The name of the column of the values of type `T` under the metadata name `name` in a `WideRowStore`.
-_typed_column(name::Symbol, T::Type)::Symbol = Symbol(name, "::", _type_name(T))
+_typed_column(name::Symbol, T::Type)::Symbol = Symbol(name, "::", type_text(T))
 
 """
 Buffer whole-row metadata replacements, one for each pair `key => metadata` of `given`. An error, which
