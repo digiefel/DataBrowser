@@ -46,7 +46,10 @@ export function choiceButton(ws: Workspace, view: DeclaredView): { button: HTMLE
   const stops = followChoices(ws, view, choices => {
     button.hidden = !choices.length
     button.textContent = choices.find(({ picked }) => picked)?.label ?? ''
-    button.onclick = () => pick('Code', listed(choices, ws, view), run => run())
+    button.onclick = event => {
+      event.stopPropagation()
+      pick('Code', listed(choices, ws, view), run => run())
+    }
   })
   return { button, stops }
 }
