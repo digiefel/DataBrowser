@@ -1,4 +1,4 @@
-/* The terminal: a canvas of cells. The font comes from look.css, and the colors of a cell without colors from theme.css. */
+/* The terminal: a canvas of cells. The font comes from appearance.css, and the colors of a cell without colors from colors.css. */
 .terminal {
   position: relative;
   overflow: hidden;

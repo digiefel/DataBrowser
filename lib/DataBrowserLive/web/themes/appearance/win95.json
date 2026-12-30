@@ -1,5 +1,5 @@
 {
-  "theme": "win95",
+  "colors": "win95",
   "font": "'MS Sans Serif', 'Microsoft Sans Serif', Tahoma, Arial, sans-serif",
   "mono": "ui-monospace, 'SF Mono', Menlo, Consolas, monospace",
   "size": "12px",
