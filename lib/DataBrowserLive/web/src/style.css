@@ -3,6 +3,8 @@
   color-scheme: light dark;
   --background: light-dark(#ffffff, #15161a);
   --bar: light-dark(#f3f4f6, #1c1e23);
+  /* The surface that the windows lie on. */
+  --desk: light-dark(#eceef2, #0c0d10);
   --line: light-dark(#d9dce2, #2b2e36);
   --text: light-dark(#1b1e24, #dcdfe5);
   --dim: light-dark(#6a7180, #868c99);
@@ -58,7 +60,7 @@ kbd {
   color: var(--dim);
 }
 
-/* The tiling layout: the screen of windows above the status bar. The lines between windows are the screen's background. */
+/* The tiling layout: the screen of windows above the status bar. The windows leave a space between them, where the screen shows. */
 db-tiling {
   display: flex;
   flex-direction: column;
@@ -69,7 +71,8 @@ db-tiling > .screen {
   position: relative;
   flex: 1;
   min-height: 0;
-  background: var(--line);
+  background: var(--desk);
+  isolation: isolate;
 }
 
 db-window {
@@ -77,14 +80,19 @@ db-window {
   display: flex;
   flex-direction: column;
   background: var(--background);
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.07));
+  overflow: hidden;
   outline: none;
 }
 
-/* The title bar of the window with the keyboard focus has the accent color. The mark lies outside the content, so
-   neither covers the other. */
-db-window.focused > header {
-  background: color-mix(in srgb, var(--accent) 16%, var(--bar));
-  border-bottom-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+/* The window with the keyboard focus casts a shadow. It lies below the other windows, so it shows only in the space
+   between them. */
+db-window.focused {
+  z-index: -1;
+  box-shadow:
+    0 0 0 1px light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.22)),
+    0 4px 18px light-dark(rgb(0 0 0 / 0.24), rgb(0 0 0 / 0.9));
 }
 
 /* While a window is dragged by its title bar, it fades, and a tinted preview shows where it would land.
@@ -113,16 +121,14 @@ db-window.carried {
   transition: left 80ms ease-out, top 80ms ease-out, width 80ms ease-out, height 80ms ease-out;
 }
 
-/* The title bar: the view's id and kind, then the buttons of the window. */
+/* The title bar: the view's label and what it follows, then the buttons of the window. */
 db-window > header {
   display: flex;
   align-items: center;
   flex: none;
-  height: 24px;
+  height: 28px;
   padding: 0 4px 0 var(--inset);
   gap: 6px;
-  background: var(--bar);
-  border-bottom: 1px solid var(--line);
   color: var(--dim);
   white-space: nowrap;
   overflow: hidden;
@@ -134,10 +140,11 @@ body > db-window > header {
 }
 
 db-window > header .view {
-  font-weight: 600;
+  font-weight: 500;
 }
 
 db-window.focused > header .view {
+  font-weight: 600;
   color: var(--text);
 }
 
@@ -197,8 +204,10 @@ db-window.wire-target::after {
   pointer-events: none;
 }
 
+/* The space up to the buttons. Its text, the kind of the view, does not show: the checks read it. */
 db-window > header .kind {
   flex: 1;
+  color: transparent;
 }
 
 db-window > header button:not(.view):not(.wire) {
@@ -310,10 +319,9 @@ footer {
   justify-content: space-between;
   flex: none;
   height: 22px;
-  /* The buttons add 6px. */
-  padding: 0 calc(var(--inset) - 6px);
-  background: var(--bar);
-  border-top: 1px solid var(--line);
+  /* The text lies below that of the windows, which start 4px from the edge. The buttons add 6px. */
+  padding: 0 calc(4px + var(--inset) - 6px);
+  background: var(--desk);
   color: var(--dim);
   font-size: 11px;
 }

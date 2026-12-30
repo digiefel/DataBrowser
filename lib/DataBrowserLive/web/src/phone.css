@@ -33,12 +33,17 @@
   scroll-snap-stop: always;
 }
 
-.phone db-window.focused > header {
-  background: var(--bar);
-  border-bottom-color: var(--line);
+/* The windows fill the screen, with a line between one and the next below it. */
+.phone db-window,
+.phone db-window.focused {
+  z-index: auto;
+  border-radius: 0;
+  box-shadow: 0 -1px var(--line);
 }
 
 .phone db-window > header {
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
   height: 44px;
   padding: 0 4px 0 14px;
   gap: 2px;
@@ -50,10 +55,6 @@
   overflow: hidden;
   color: var(--text);
   text-overflow: ellipsis;
-}
-
-.phone db-window > header .kind {
-  color: transparent;
 }
 
 .phone db-window > header button.wire {
@@ -97,6 +98,8 @@
 
 /* The bar at the bottom: the work of the workspace, a tab for each screen, and the button that adds one. */
 .phone footer {
+  background: var(--bar);
+  border-top: 1px solid var(--line);
   position: relative;
   align-items: center;
   height: 50px;

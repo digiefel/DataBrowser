@@ -260,6 +260,9 @@ class DBWindow extends HTMLElement {
   }
 }
 
+// The space between two windows, in pixels. On a phone, the windows fill the screen.
+const GAP = phone ? 0 : 8
+
 // The address of the layout in the workspace: a setting of the client DataBrowserLive. Another client
 // keeps its own layout, and so does a phone, whose screen needs another arrangement.
 const LAYOUT = `client/DataBrowserLive${phone ? 'Phone' : ''}/layout`
@@ -1162,7 +1165,7 @@ class DBTiling extends HTMLElement {
     if (!this.rects.has(this.zoomed)) this.zoomed = ''
     this.blank.hidden = all.length > 0
 
-    // Each edge is rounded to a whole pixel, and windows leave one pixel between them for the line.
+    // Each edge is rounded to a whole pixel. A window leaves GAP pixels to its neighbours, and half of that to the edge of the screen.
     const width = this.screen.clientWidth
     const height = this.screen.clientHeight
     const box = (el: HTMLElement, left: number, top: number, right: number, bottom: number) =>
@@ -1180,7 +1183,7 @@ class DBTiling extends HTMLElement {
       window.name(this.label(leaf))
       if (!terminal(leaf.view)) window.source(this.source(leaf.view))
       const { x, y, w, h } = this.zoomed === leaf.id ? { x: 0, y: 0, w: 1, h: 1 } : this.rects.get(leaf.id)!
-      box(window, Math.round(x * width), Math.round(y * height), Math.round((x + w) * width) - (x + w < 1 ? 1 : 0), Math.round((y + h) * height) - (y + h < 1 ? 1 : 0))
+      box(window, Math.round(x * width) + GAP / 2, Math.round(y * height) + GAP / 2, Math.round((x + w) * width) - GAP / 2, Math.round((y + h) * height) - GAP / 2)
       window.hidden = this.zoomed !== '' && this.zoomed !== leaf.id
       window.classList.toggle('focused', leaf.id === this.focused)
       for (const [name, on] of [['window.zoom', this.zoomed === leaf.id], ['select.several', several.on]] as const) {
