@@ -30,6 +30,7 @@
 # | functions combined with `∘` | their names | their names with their modules |
 # | `Address("files/<path>")`, a file whose last value is a function | the name of the file | the address |
 # | a function without a name, `x -> …` | `function` | nothing, so the code is gone after the workspace opens again |
+# | a plot of the project, such as one of `register_plot!` | its label | nothing, as for a function without a name |
 #
 # If nothing set the code of a view, the method `DataBrowserAPI.code` of its type gives it, and it runs in the same way. For a `MakieView` it is the list of plots that the project has for
 # its items: each is a function that takes the items and gives a figure. The code of a `GraficoView` is its plot, or a list of plots to choose from, and its method of `output` draws the picked one.
@@ -56,7 +57,6 @@ StructUtils.make(::ViewStyle, ::Type{OwnCode}, code) = taken_code(rebuilt(code))
 StructUtils.make(::ViewStyle, ::Type{Function}, name::AbstractString) = named_function(taken_choice(name)), StructUtils.defaultstate(ViewStyle())
 
 # The code as saved in `databrowser.toml`. A list without one of its choices would be another list, so it is left out whole.
-# TODO: a function without a name is lost when the workspace opens again.
 stored_code(code) = stored(code)
 stored_code(f::Function) = startswith(string(nameof(f)), '#') ? nothing : qualified(f)
 stored_code(f::ComposedFunction) = (names = stored_code.((f.outer, f.inner)); any(isnothing, names) ? nothing : join(names, " ∘ "))

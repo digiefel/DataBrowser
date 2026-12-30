@@ -248,7 +248,7 @@ function DataBrowserCore.with_code!(given::Vector{Any}, workspace::Workspace, x:
     return nothing
 end
 DataBrowserCore.type_code(::AbstractPlotView) = Method[]
-# TODO: `databrowser.toml` can't hold a plot of the project, so a list with one is gone after the workspace opens again.
+# A plot of the project has no name of its own, so `databrowser.toml` can't hold it. Without code of its own, a view asks the project for its plots each time.
 DataBrowserCore.stored_code(::ItemPlot) = nothing
 DataBrowserCore.choice_label(plot::ItemPlot) = plot.label
 DataBrowserCore.choice_label(::Graphic) = "plot"

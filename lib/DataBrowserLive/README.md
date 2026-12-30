@@ -26,6 +26,10 @@ its own. The design is in
 | `web/src/pair.ts` | The button that pairs a device, such as a phone, and its panel with the QR code |
 | `web/src/commands.ts` | Commands, the keys that run them, and the command palette |
 | `web/src/settings.ts` | The settings screen, with a line for each setting of the project and each module that the host lists |
+| `web/src/theme.ts` | Shows the chosen theme and color scheme, and has the commands that choose them |
+| `web/src/appearance.css`, `web/themes/` | The themes: the fonts, corners, shadows and spaces, and which color goes where |
+| `web/src/colors.css`, `web/colors/` | The color schemes |
+| `web/src/controls.css` | The controls that every view uses: a toolbar, and the fields, buttons, menus and chips in it |
 | `web/src/picker.ts` | The picker: a list that filters as the user types |
 | `web/src/runtime.ts` | The workspace as renderers use it: `subscribe`, `read`, `write`, `request` and `open`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
 | `web/src/renderer.ts` | The renderers of this client, one for each kind of view |
@@ -445,7 +449,18 @@ name of the type, such as `'Note'`, or for a Julia type also its full name, such
 state. For a Julia type, it lists only the states that the struct lacks because just the drawing uses them, such as a color:
 Julia never gets them, so a change of the color draws the view again and computes nothing. If the struct has a field of that name, the mod does not load. DataBrowserLive calls `render(el, view, ws)` to
 draw a view in the element `el`, as it calls its own renderers, which [Add a renderer](#add-a-renderer)
-describes. The module runs inside the web client, so it can use its styles. It can import other
+describes. The module runs inside the web client, so it can use its styles, such as `color: var(--accent)` for a color of
+`web/src/colors.css`, and the classes of `web/src/controls.css` for its controls:
+
+```js
+el.innerHTML = `
+  <div class="toolbar">
+    <input class="field" placeholder="Filter">
+    <div class="buttons"><button class="button">Sort: label</button></div>
+  </div>`
+```
+
+The toolbar then looks like the one of the tree, in every theme, and fits a narrow window. It can import other
 modules only by their full address, such as `https://esm.sh/d3`.
 
 A *page* is an HTML file. Its line `<meta name="databrowser-view" content="Counter">` says which type

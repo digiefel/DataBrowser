@@ -38,6 +38,7 @@ import { BOLD, Emulator, FAINT, INVERSE, INVISIBLE, ITALIC, load, STRIKETHROUGH,
 import { renderer } from './renderer'
 import { whole } from './runtime'
 import { SharedSize } from './size'
+import { THEME_CHANGED } from './theme'
 
 // The bytes of the output that a window reads when it opens, and the bytes that one read asks for.
 const TAIL = 1 << 20
@@ -45,11 +46,9 @@ const CHUNK = 1 << 19
 // The bytes of output that the terminal server keeps; beyond them, it drops the oldest. A window
 // that falls further behind starts again from a snapshot of the screen.
 const LIMIT = 16 << 20
-// The space around the cells, in pixels.
-const MARGIN = 6
-
-// The first 16 colors on a light background. On a dark background they are those of Ghostty.
-const LIGHT = [0x24292e, 0xd73a49, 0x22863a, 0xb08800, 0x0366d6, 0x6f42c1, 0x1b7c83, 0x6a737d, 0x959da5, 0xcb2431, 0x28a745, 0xdbab09, 0x2188ff, 0x8a63d2, 0x3192aa, 0x2f363d]
+// The first 16 colors of a terminal, by their names in the style sheet.
+const NAMES = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white']
+const PALETTE = [...NAMES, ...NAMES.map(name => `bright-${name}`)].map(name => `--terminal-${name}`)
 
 const hex = (color: number) => `#${color.toString(16).padStart(6, '0')}`
 
@@ -132,22 +131,28 @@ export default renderer('terminal', async (el, view, ws) => {
   if (!el.isConnected) return
 
   // The font and the colors come from the style sheet. A cell is a whole number of pixels of the screen wide.
-  const style = getComputedStyle(el)
-  const font = `${style.fontSize} ${style.fontFamily}`
   const css = (name: string) => {
     canvas.style.color = `var(${name})`
     const [red, green, blue] = getComputedStyle(canvas).color.match(/[\d.]+/g)!.map(Number)
     return (red << 16) | (green << 8) | blue
   }
-  const [foreground, background, accent, selection] = [css('--text'), css('--background'), css('--accent'), css('--selected')]
-  const dark = matchMedia('(prefers-color-scheme: dark)').matches
-  context.font = font
-  const metrics = context.measureText('M')
-  const widthOfCell = () => Math.round(metrics.width * devicePixelRatio) / devicePixelRatio
-  const ascent = Math.round(metrics.fontBoundingBoxAscent)
-  const cellHeight = ascent + Math.round(metrics.fontBoundingBoxDescent)
+  const readLook = () => {
+    const style = getComputedStyle(el)
+    const font = `${style.fontSize} ${style.fontFamily}`
+    context.font = font
+    const metrics = context.measureText('M')
+    const ascent = Math.round(metrics.fontBoundingBoxAscent)
+    return {
+      font, ascent, width: metrics.width, cellHeight: ascent + Math.round(metrics.fontBoundingBoxDescent),
+      // The space around the cells, in pixels.
+      margin: parseFloat(style.getPropertyValue('--inset')),
+      foreground: css('--text'), background: css('--background'), accent: css('--accent'), selection: css('--selected'), palette: PALETTE.map(css),
+    }
+  }
+  let look = readLook()
+  const widthOfCell = () => Math.round(look.width * devicePixelRatio) / devicePixelRatio
   // The rows and columns that fit the window.
-  const fit = () => ({ rows: Math.max(1, Math.floor((el.clientHeight - 2 * MARGIN) / cellHeight)), columns: Math.max(2, Math.floor((el.clientWidth - 2 * MARGIN) / widthOfCell())) })
+  const fit = () => ({ rows: Math.max(1, Math.floor((el.clientHeight - 2 * look.margin) / look.cellHeight)), columns: Math.max(2, Math.floor((el.clientWidth - 2 * look.margin) / widthOfCell())) })
 
   // The emulator holds the output from the position `first` to the position `position`, where
   // a position is the number of bytes printed before a byte. `kept` is the first position
@@ -165,7 +170,7 @@ export default renderer('terminal', async (el, view, ws) => {
   const restart = (from: number, snapshot?: Uint8Array) => {
     emulator?.free()
     emulator = new Emulator(size.columns, size.rows, snapshot)
-    emulator.colors(foreground, background, dark ? undefined : LIGHT)
+    emulator.colors(look.foreground, look.background, look.palette)
     if (snapshot) size = { columns: emulator.columns, rows: emulator.rows }
     first = position = from
     snapshotted = !!snapshot
@@ -197,6 +202,7 @@ export default renderer('terminal', async (el, view, ws) => {
       }
       context.setTransform(scale, 0, 0, scale, 0, 0)
       context.textBaseline = 'alphabetic'
+      const { font, ascent, cellHeight, margin, foreground, background, accent, selection } = look
       const fill = (color: number, x: number, y: number, w: number, h: number) => {
         context.fillStyle = hex(color)
         context.fillRect(x, y, w, h)
@@ -204,14 +210,14 @@ export default renderer('terminal', async (el, view, ws) => {
       if (all) fill(background, 0, 0, width, height)
       const cursor = emulator.draw(
         all,
-        y => fill(background, 0, MARGIN + y * cellHeight, width, cellHeight),
+        y => fill(background, 0, margin + y * cellHeight, width, cellHeight),
         (x, y, text, fg, bg, style, selected) => {
           // A cell without a color has the color of the terminal, and an inverse cell swaps its two colors.
           if (fg < 0) fg = foreground
           if (bg < 0) bg = background
           if (style & INVERSE) [fg, bg] = [bg, fg]
           if (selected) [fg, bg] = [foreground, selection]
-          const [left, top] = [MARGIN + x * cellWidth, MARGIN + y * cellHeight]
+          const [left, top] = [margin + x * cellWidth, margin + y * cellHeight]
           if (bg !== background) fill(bg, left, top, cellWidth, cellHeight)
           if (!text || style & INVISIBLE) return
           context.font = `${style & ITALIC ? 'italic ' : ''}${style & BOLD ? 'bold ' : ''}${font}`
@@ -226,7 +232,7 @@ export default renderer('terminal', async (el, view, ws) => {
       all = false
       // The cursor is a block while the terminal has the keyboard focus, and a frame otherwise.
       if (!cursor || state !== 'running') return
-      const [left, top] = [MARGIN + cursor.x * cellWidth, MARGIN + cursor.y * cellHeight]
+      const [left, top] = [margin + cursor.x * cellWidth, margin + cursor.y * cellHeight]
       context.globalAlpha = 0.6
       if (document.activeElement !== input) {
         context.strokeStyle = hex(accent)
@@ -312,8 +318,16 @@ export default renderer('terminal', async (el, view, ws) => {
   const stop = onPixels(el, () => {
     if (el.isConnected) return resize()
     stop()
+    window.removeEventListener(THEME_CHANGED, relook)
     emulator?.free()
   })
+  const relook = () => {
+    look = readLook()
+    emulator?.colors(look.foreground, look.background, look.palette)
+    all = true
+    resize()
+  }
+  window.addEventListener(THEME_CHANGED, relook)
 
   // The keys go to the process, except the keys with Alt that run a command of the shell and the
   // keys with Cmd, which the system takes too, such as the one that pastes. A key without Alt goes
@@ -332,7 +346,7 @@ export default renderer('terminal', async (el, view, ws) => {
     if (!mouse || !emulator) return
     const scale = devicePixelRatio
     const { left, top } = el.getBoundingClientRect()
-    const geometry = { cellWidth: widthOfCell() * scale, cellHeight: cellHeight * scale, margin: MARGIN * scale, height: el.clientHeight * scale }
+    const geometry = { cellWidth: widthOfCell() * scale, cellHeight: look.cellHeight * scale, margin: look.margin * scale, height: el.clientHeight * scale }
     if (!emulator.mouse(type, (mouse.x - left) * scale, (mouse.y - top) * scale, geometry)) return
     all = true
     draw()
@@ -370,7 +384,7 @@ export default renderer('terminal', async (el, view, ws) => {
   let turned = 0
   el.addEventListener('wheel', event => {
     event.preventDefault()
-    turned += event.deltaY / cellHeight
+    turned += event.deltaY / look.cellHeight
     const lines = Math.trunc(turned)
     if (!lines || !emulator) return
     turned -= lines

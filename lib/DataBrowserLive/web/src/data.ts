@@ -165,7 +165,7 @@ export function dataView(el: HTMLElement, ws: Workspace, view: View, known?: { i
   // The button of a SmartView that picks another data view for the type of the value.
   const picker = (title: HTMLElement, shown: Shown | undefined) => {
     if (!view.addresses.views) return
-    const button = title.querySelector<HTMLElement>('.value-pick') ?? element('button', 'value-pick')
+    const button = title.querySelector<HTMLElement>('.value-pick') ?? element('button', 'menu value-pick')
     title.append(button)
     button.hidden = !shown || !shown.views.length
     if (!shown) return

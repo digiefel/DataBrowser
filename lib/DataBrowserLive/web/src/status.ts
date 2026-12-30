@@ -49,7 +49,7 @@ export function toggleStatus(ws: Workspace, selectItem: (id: string) => void, er
       <div class="status-cache">cache <span></span> of <button class="cache-limit" title="Settings"></button></div>
       <section class="status-errors">
         <h3>Errors <span class="count"></span></h3>
-        <input placeholder="Filter" spellcheck="false">
+        <input class="field" placeholder="Filter" spellcheck="false">
         <div class="status-list"><div class="status-spacer"><div class="status-lines"></div></div></div>
         <pre class="status-message" hidden></pre>
       </section>

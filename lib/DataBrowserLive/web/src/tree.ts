@@ -132,7 +132,7 @@ const menu = (x: number, y: number, content: HTMLElement[]) => {
 }
 
 // A button with the text `text` that calls `f`.
-const button = (text: string, f: (event: MouseEvent) => void, className = 'tree-button') => {
+const button = (text: string, f: (event: MouseEvent) => void, className = 'button') => {
   const b = document.createElement('button')
   b.className = className
   b.textContent = text
@@ -169,18 +169,20 @@ export default renderer('tree', (el, view, ws) => {
   const sortButton = button('Sort: label', () => openSort())
   const filters = document.createElement('div')
   const empty = document.createElement('div')
-  header.className = 'tree-header'
-  field.className = 'tree-filter'
+  header.className = 'toolbar'
+  field.className = 'field'
   field.placeholder = 'Filter'
   field.spellcheck = false
   field.title = 'Words separated by commas: run, -old'
   sortButton.title = 'Sort'
-  filters.className = 'tree-filters'
+  filters.className = 'toolbar'
   empty.className = 'tree-empty'
   empty.textContent = 'No matches'
   empty.hidden = true
   groupButton.title = 'Group by'
-  header.append(field, groupButton, sortButton)
+  const buttons = Object.assign(document.createElement('div'), { className: 'buttons' })
+  buttons.append(groupButton, sortButton)
+  header.append(field, buttons)
   el.classList.add('tree')
   el.append(header, filters, empty, main, bar, inbox)
 
@@ -267,7 +269,7 @@ export default renderer('tree', (el, view, ws) => {
   let closeSort = () => {}
   const openSort = () => {
     closeSort()
-    const text = Object.assign(document.createElement('input'), { className: 'tree-filter', value: state.sort ?? '', spellcheck: false })
+    const text = Object.assign(document.createElement('input'), { className: 'field', value: state.sort ?? '', spellcheck: false })
     text.placeholder = 'ORDER BY, such as: pulse DESC, label'
     text.title = `Columns: id, label${keys.map(k => `, "${k.key}"`).join('')}`
     text.onkeydown = event => {
@@ -314,12 +316,12 @@ export default renderer('tree', (el, view, ws) => {
         if (next === 'show') delete tags[tag.name]
         else tags[tag.name] = next
         writeFilters()
-      }, `tree-chip ${show}`)
+      }, `chip ${show}`)
       b.style.setProperty('--chip', tag.color)
       return b
     })
     const conditionButtons = conditions.map((c, i) => {
-      const b = button(conditionText(c) + mark(c.show), () => ((conditions[i] = { ...c, show: STEP[c.show] ?? 'show' }), writeFilters()), `tree-chip ${c.show}`)
+      const b = button(conditionText(c) + mark(c.show), () => ((conditions[i] = { ...c, show: STEP[c.show] ?? 'show' }), writeFilters()), `chip ${c.show}`)
       b.title = 'Right-click to change'
       b.oncontextmenu = event => (event.preventDefault(), openEditor(i))
       return b
@@ -330,6 +332,7 @@ export default renderer('tree', (el, view, ws) => {
         writeFilters()
         openEditor(conditions.length - 1)
       }),
+      'chip add',
     )
     add.title = 'Filter by a metadata key'
     filters.replaceChildren(...tagButtons, ...conditionButtons, add)
@@ -342,7 +345,7 @@ export default renderer('tree', (el, view, ws) => {
     const range = keys.find(k => k.key === c.key)?.range ?? false
     const input = (name: 'text' | 'from' | 'to' | 'sql', placeholder: string) => {
       const box = document.createElement('input')
-      box.className = 'tree-filter'
+      box.className = 'field'
       box.placeholder = placeholder
       box.value = c[name] ?? ''
       box.spellcheck = false
