@@ -5,8 +5,8 @@
 // holds the labels of the plots that fit the items, and the command `plot.choose` writes the one
 // that the user picks among them to the state `plot`.
 //
-// A GraficoView shows a plot made by `@plot`, which the user builds in the plot editor. Its state
-// `file` holds the path of the file whose code makes the plot, such as
+// A GraficoView shows a plot made by `@plot`, which the user builds in the plot editor. Its code
+// can be a file whose last value is the plot, such as
 // `plots/grafico1.jl`, and the button with the name of the file opens a code view of the plot
 // beside the window.
 //

@@ -187,6 +187,23 @@ class DBWindow extends HTMLElement {
         once.innerHTML = `${reply.state === 'running' ? STOP : RUN}<span>${reply.state === 'running' ? 'Stop' : 'Run'}</span>`
       }))
     }
+    // The choices for the code of the view, such as a merge or a filter: the button shows the picked one, and is there when the view has several.
+    if (view?.addresses.choice) {
+      const choose = document.createElement('button')
+      choose.className = 'choice'
+      choose.title = 'Choose the code of the view'
+      choose.hidden = true
+      notice.before(choose)
+      const address = `views/${view.id}/code`
+      const read = async () => {
+        const reply = await this.ws.read(address, { columns: ['label', 'picked'] }).catch(() => undefined)
+        const choices: { label: string; picked: boolean }[] = reply?.kind === 'table' ? reply.table.toArray() : []
+        choose.hidden = choices.length < 2
+        choose.textContent = choices.find(({ picked }) => picked)?.label ?? ''
+        choose.onclick = () => pick('Code', choices.map(({ label, picked }) => ({ label, hint: picked ? '✓' : '', value: label })), choice => this.ws.write(view.addresses.choice, choice))
+      }
+      this.stops.push(this.ws.subscribe(address, read), this.ws.subscribe(view.addresses.choice, read))
+    }
     // The last error by the address that the renderer followed, or '' for the renderer itself.
     const failures = new Map<string, string>()
     const failed = (address: string, message?: string) => {

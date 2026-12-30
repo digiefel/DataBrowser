@@ -163,6 +163,20 @@ db-window > header button.wire {
   white-space: nowrap;
 }
 
+db-window > header button.choice {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+db-window > header button.choice[hidden] {
+  display: none;
+}
+
+db-window > header button.choice:hover,
 db-window > header button.wire:hover {
   color: var(--text);
   background: var(--hover);
@@ -193,7 +207,7 @@ db-window > header .kind {
   flex: 1;
 }
 
-db-window > header button:not(.view):not(.wire) {
+db-window > header button:not(.view):not(.wire):not(.choice) {
   display: grid;
   place-items: center;
   width: 20px;
@@ -203,8 +217,8 @@ db-window > header button:not(.view):not(.wire) {
   opacity: 0;
 }
 
-db-window.focused > header button:not(.view):not(.wire),
-db-window > header:hover button:not(.view):not(.wire) {
+db-window.focused > header button:not(.view):not(.wire):not(.choice),
+db-window > header:hover button:not(.view):not(.wire):not(.choice) {
   opacity: 1;
 }
 

@@ -427,5 +427,5 @@ function common_plots(project, types)::Vector{ItemPlot}
     end
     isempty(plots) && return plots
     method = Base.invokelatest(which, item_plots, Tuple{typeof(project),Type{first(types)}})
-    return ItemPlot[plot.made_at === nothing ? ItemPlot(plot.label, plot.setup, plot.draw, LineNumberNode(method.line, method.file)) : plot for plot in plots]
+    return ItemPlot[plot.made_at === nothing ? ItemPlot(plot.label, plot.setup, plot.draw, LineNumberNode(Int(method.line), method.file)) : plot for plot in plots]
 end
