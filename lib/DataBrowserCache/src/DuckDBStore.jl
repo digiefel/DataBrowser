@@ -615,13 +615,13 @@ end
 # The key in the file of the item of type `T` and revision `key`. Each
 # thread keeps the name of each type in `TYPE_TEXTS`: printing a type can take hundreds of
 # microseconds, and one lock for all threads would make them wait for each other.
-# FIXME: `string(T)` depends on the modules that Main uses ("DataFrame" after `using DataFrames`,
-# else "DataFrames.DataFrame"), so a value written in another session may count as missing.
 const TYPE_TEXTS = OncePerThread{IdDict{Type,String}}(() -> IdDict{Type,String}())
 function stored_key(::Type{T}, key::Integer)::StoredKey where {T}
     text = get(TYPE_TEXTS(), T, nothing)
     if text === nothing
-        text = string(T)
+        ## As seen from `Core`, a type has the same text in every session. As seen from `Main`, it
+        ## is `DataFrame` or `DataFrames.DataFrame`, depending on what `Main` has imported.
+        text = repr(T; context=:module => Core)
         ## Printing may move the task to another thread, so the texts are taken again.
         TYPE_TEXTS()[T] = text
     end
