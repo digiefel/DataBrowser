@@ -33,8 +33,9 @@
   scroll-snap-stop: always;
 }
 
-.phone db-window.focused::after {
-  content: none;
+.phone db-window.focused > header {
+  background: var(--bar);
+  border-bottom-color: var(--line);
 }
 
 .phone db-window > header {
