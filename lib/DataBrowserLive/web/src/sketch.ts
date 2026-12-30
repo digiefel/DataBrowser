@@ -1,6 +1,6 @@
 // The small drawing of a list or a matrix of numbers at the end of a line of code. The host makes the values (see `sketch` in Julia).
 
-import { LOOK_CHANGED } from './look'
+import { THEME_CHANGED } from './theme'
 import { element } from './data'
 
 // `values` goes through one column after the other. A list has two rows: the least and the greatest value of each part of it.
@@ -38,13 +38,13 @@ export function sketch({ curve, size: [rows, columns], low, high, values }: Sket
     }
     // A canvas has no color of its own from the style sheet.
     const stroke = () => {
-      if (!canvas.isConnected) return window.removeEventListener(LOOK_CHANGED, stroke)
+      if (!canvas.isConnected) return window.removeEventListener(THEME_CHANGED, stroke)
       pen.clearRect(0, 0, width, height)
       pen.strokeStyle = getComputedStyle(canvas).color
       pen.stroke()
     }
     requestAnimationFrame(stroke)
-    window.addEventListener(LOOK_CHANGED, stroke)
+    window.addEventListener(THEME_CHANGED, stroke)
   } else {
     Object.assign(canvas, { width: columns, height: rows })
     const image = pen.createImageData(columns, rows)

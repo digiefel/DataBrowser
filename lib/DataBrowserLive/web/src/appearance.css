@@ -1,7 +1,7 @@
-/* The shapes and spaces of the web client, which make its look: here the look `cards`, rounded windows that lie on a
-   surface. The values fit each other, so a change of one calls for a look at the others. Each other look is a file in the
-   folder `looks` with a value for every part. The colors come from theme.css, by their names, so each look goes with each
-   color theme. */
+/* The appearance of a theme (theme.ts), which is its shapes and spaces: here the appearance `cards`, rounded windows that lie
+   on a surface. The values fit each other, so after a change of one, check the others too. Each other appearance is a file in
+   the folder `themes/appearance` with a value for every part. It takes the colors of colors.css by their names, so each
+   appearance goes with all colors. */
 :root {
   --font: system-ui, sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;

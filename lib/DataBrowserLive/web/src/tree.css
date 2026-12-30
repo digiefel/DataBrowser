@@ -1,4 +1,4 @@
-/* The tree: every line is as high as LINE_HEIGHT in phone.ts. The colors come from theme.css. */
+/* The tree: every line is as high as LINE_HEIGHT in phone.ts. The colors come from colors.css. */
 .tree {
   font-variant-numeric: tabular-nums;
 }

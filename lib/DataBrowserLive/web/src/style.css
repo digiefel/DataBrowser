@@ -1,4 +1,4 @@
-/* Where the parts of the web client go. How they look is in look.css and theme.css. */
+/* Where the parts of the web client go. How they look is in appearance.css and colors.css. */
 :root {
   font: var(--size)/1.4 var(--font);
 }
