@@ -142,7 +142,7 @@ function _parts!(rows::Vector{Dict{Symbol,Any}}, store::WideRowStore, value, par
         row[:value] = value
         return nothing
     end
-    row[:type] = type_text(typeof(value))
+    row[:type] = _type_name(typeof(value))
     part = length(rows)
     for (k, element) in _subparts(value)
         _parts!(rows, store, element, part, k)
@@ -173,7 +173,7 @@ StructUtils.make(::BuiltParts, ::Type{T}, source::T) where {T} = (source, nothin
 function _built(rows::AbstractVector{Dict{Symbol,Any}}, below::Vector{Vector{Pair{Any,Int}}}, part::Int=1)
     row = rows[part]
     haskey(row, :value) && return row[:value]
-    T = type_from_text(row[:type])
+    T = _named_type(row[:type])
     T === nothing && error("the type $(row[:type]) is not loaded")
     return _assembled(T, [key => _built(rows, below, at) for (key, at) in below[part]])
 end
@@ -481,15 +481,17 @@ function open_duckdb_store(path::String)
     return store
 end
 
-# The key in the file of the item of type `T` and revision `key`. Each thread keeps the text of each
-# type in `TYPE_TEXTS`: writing a type as text can take hundreds of microseconds, and one lock for
-# all threads would make them wait for each other.
+# The key in the file of the item of type `T` and revision `key`. Each
+# thread keeps the name of each type in `TYPE_TEXTS`: printing a type can take hundreds of
+# microseconds, and one lock for all threads would make them wait for each other.
 const TYPE_TEXTS = OncePerThread{IdDict{Type,String}}(() -> IdDict{Type,String}())
 function stored_key(::Type{T}, key::Integer)::StoredKey where {T}
     text = get(TYPE_TEXTS(), T, nothing)
     if text === nothing
-        text = type_text(T)
-        ## The task may have moved to another thread meanwhile, so the texts are taken again.
+        ## As seen from `Core`, a type has the same text in every session. As seen from `Main`, it
+        ## is `DataFrame` or `DataFrames.DataFrame`, depending on what `Main` has imported.
+        text = repr(T; context=:module => Core)
+        ## Printing may move the task to another thread, so the texts are taken again.
         TYPE_TEXTS()[T] = text
     end
     return (text, UInt64(key))

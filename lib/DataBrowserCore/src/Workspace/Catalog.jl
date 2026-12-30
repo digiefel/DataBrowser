@@ -312,7 +312,7 @@ function type_number!(catalog_file::CatalogFile, T::Type)::UInt32
     n = UInt32(length(catalog_file.numbered_types) + 1)
     catalog_file.numbered_types[n] = T
     catalog_file.type_numbers[T] = n
-    push!(catalog_file.batch.types, n => DataBrowserCache.type_text(T))
+    push!(catalog_file.batch.types, n => DataBrowserCache._type_name(T))
     return n
 end
 
@@ -435,7 +435,7 @@ end
 # The values that `encode_form` writes as they are: numbers, text, symbols, `nothing` and `missing`.
 const PlainValue = Union{Nothing,Missing,Bool,Base.BitInteger,Base.IEEEFloat,String,Symbol}
 
-# A value of any type, with the name of its type (see `DataBrowserCache.type_text`), so that the
+# A value of any type, with the name of its type (see `DataBrowserCache._type_name`), so that the
 # next session builds a value of the same type, such as `3:5`, `Base.OneTo(4)`, `CartesianIndices`
 # or an index type of an extension:
 #
@@ -449,7 +449,7 @@ const PlainValue = Union{Nothing,Missing,Bool,Base.BitInteger,Base.IEEEFloat,Str
 # TODO: a struct whose inner constructors replace that constructor, such as `LinRange`.
 function encode_value(io::IO, catalog_file::CatalogFile, x)::Nothing
     T = typeof(x)
-    encode(io, catalog_file, String, DataBrowserCache.type_text(T))
+    encode(io, catalog_file, String, DataBrowserCache._type_name(T))
     if x isa PlainValue
         encode_form(io, x isa Symbol ? String(x) : x)
     elseif x isa Union{Array,BitArray}
@@ -468,7 +468,7 @@ function encode_value(io::IO, catalog_file::CatalogFile, x)::Nothing
 end
 
 function decode_value(io::IO, catalog_file::CatalogFile)
-    T = DataBrowserCache.type_from_text(decode(io, catalog_file, String))
+    T = DataBrowserCache._named_type(decode(io, catalog_file, String))
     T === nothing && error("the catalog names a type that is not defined")
     if T <: PlainValue
         form = decode_form(io)
@@ -1072,7 +1072,7 @@ function load_catalog(catalog_file::CatalogFile, project::AbstractProject)::Cata
         counts = LMDB.get(txn, catalog_file.info, "counts", Vector{UInt8}, nothing)
         counts === nothing && return fresh
         each_entry(txn, catalog_file.types) do n, io
-            T = DataBrowserCache.type_from_text(read(io, String))
+            T = DataBrowserCache._named_type(read(io, String))
             T === nothing && error("the catalog names a type that is not defined")
             n == length(catalog_file.numbered_types) + 1 || error("the catalog names no type $(length(catalog_file.numbered_types) + 1)")
             catalog_file.numbered_types[n] = T
