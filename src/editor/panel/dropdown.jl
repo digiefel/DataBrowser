@@ -69,6 +69,7 @@ function Makie.initialize_block!(dropdown::Dropdown)
     hovered = Observable(false)
     query = Observable("")
     first_row = Observable(1)      # the line of options at the top of the open list
+    typing = Observable(false)     # whether the user types the number of bins, so that the keys don't search
     pointed = Observable(0)        # the option under the pointer, counted from the first one that shows
 
     darker(color, h, palette) = h ? mix(rgbaf(color), palette.text, 0.1) : rgbaf(color)
@@ -205,6 +206,7 @@ function Makie.initialize_block!(dropdown::Dropdown)
         slider = NumberSlider(scene; bbox = place_of_slider, palette, covers = true, low = 1, high = MOST_BINS, step = 1, logarithmic = true,
             low_is_automatic = true, value = max(something(dropdown.bins[], 1), 1), height = nothing)
         translate!(slider.blockscene, 0, 0, 230)
+        connect!(typing, slider.typing)
         connect!(slider.blockscene.visible, lift(b -> widths(b)[1] > 0, scene, place_of_slider))
         on(bins -> something(bins, 0) > 0 && set!(slider.value, Float64(bins)), scene, dropdown.bins)
         on(value -> (dropdown.picked_bins[] = Int(value)), scene, slider.picked)
@@ -269,12 +271,12 @@ function Makie.initialize_block!(dropdown::Dropdown)
         return Consume(true)
     end
     on(scene, ev.unicode_input; priority = 80) do letter
-        is_open[] || return Consume(false)
+        (is_open[] && !typing[]) || return Consume(false)
         isprint(letter) && search!(query[] * letter)
         return Consume(true)
     end
     on(scene, ev.keyboardbutton; priority = 80) do button
-        (is_open[] && button.action != Keyboard.release) || return Consume(false)
+        (is_open[] && !typing[] && button.action != Keyboard.release) || return Consume(false)
         key = button.key
         key == Keyboard.backspace && search!(chop(query[]))
         key == Keyboard.escape && (is_open[] = false)
