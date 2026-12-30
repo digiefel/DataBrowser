@@ -34,7 +34,7 @@ export function followChoices(ws: Workspace, view: DeclaredView, f: (choices: Co
 
 /** The choices of `choices` as the picker lists them; each writes its label to the state `choice` of `view`. */
 export const listed = (choices: CodeChoice[], ws: Workspace, view: DeclaredView): Choice<() => unknown>[] =>
-  choices.map(({ label, picked }) => ({ label, group: 'Code', hint: picked ? '✓' : '', value: () => ws.write(view.addresses.choice, label) }))
+  choices.map(({ label, picked }) => ({ label, hint: picked ? '✓' : '', value: () => ws.write(view.addresses.choice, label) }))
 
 /** The button for the choices of `view`, and the functions that stop it. */
 export function choiceButton(ws: Workspace, view: DeclaredView): { button: HTMLElement; stops: (() => void)[] } {
