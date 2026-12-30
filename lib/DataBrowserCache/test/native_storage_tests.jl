@@ -194,6 +194,49 @@ end
     end
 end
 
+@testitem "a DuckDB store reads back data of any shape and size as it was" setup=[StorageTests] begin
+    using DataFrames, Dates
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        curve = DataFrame(V=rand(50_000), I=rand(50_000))
+        point(n) = (at=(n, 2n), z=complex(n, 0.5))
+        values = Any[
+            [1.0 2.0; 3.0 4.0], zeros(0, 3), rand(UInt8, 300, 200, 3), rand(ComplexF64, 200, 100), rand(50, 50) .> 0.5,
+            rand(100_000), [missing; rand(20_000)], 1:10^9, transpose(rand(2, 3)), view(rand(9, 9), 2:3, :),
+            (map=rand(300, 300), curve=curve, gain=2.0), Dict{String,Any}("a" => curve, "b" => [1 2], "c" => nothing),
+            Dict("item $n" => n for n in 1:20_000), [point(n) for n in 1:20_000], [Symbol("s", n) for n in 1:20_000],
+            [(t=Date(2026) + Day(n), n=n) for n in 1:20_000], (x=[1.0, 2.0], y=[3.0]), DataFrame("Voltage (V)" => [1.0, nothing]),
+            "µ"^100_000, typemax(UInt64), big"2"^100, big"0.1", 'µ', sin]
+        store = DuckDBStore(path)
+        foreach(n -> write(store, n, TextItem("$n", values[n], Dict())), eachindex(values))
+        close(store)
+        store = DuckDBStore(path)
+        for (value, item) in zip(values, read(store, TextItem, eachindex(values)))
+            @test typeof(item.text) === typeof(value) && isequal(item.text, value)
+        end
+        close(store)
+    end
+end
+
+@testitem "a DuckDB store refuses data that exists only while Julia runs, and keeps the other values" setup=[StorageTests] begin
+    mktempdir() do dir
+        path = joinpath(dir, "values.duckdb")
+        store = DuckDBStore(path)
+        write(store, 1, TextItem("one", "kept", Dict()))
+        itself = Any[]
+        push!(itself, itself)
+        scale = 2
+        open(joinpath(dir, "log.txt"), "w") do file
+            for data in (file, (table=(x=[1],), log=file), x -> scale * x, C_NULL, itself)
+                @test_throws ArgumentError write(store, 2, TextItem("two", data, Dict()))
+            end
+        end
+        @test !haskey(store, TextItem, 2)
+        @test read(store, TextItem, 1).text == "kept"
+        close(store)
+    end
+end
+
 @testitem "a DuckDB store reads back the data of a type from a module whose name is not an identifier" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
@@ -241,7 +284,7 @@ end
         path = joinpath(dir, "values.duckdb")
         errors = TestLogger(min_level=Logging.Error)
         store = with_logger(() -> DuckDBStore(path), errors)
-        rename(from, to) = DataBrowserCache._run(store.serialized, "ALTER TABLE $from RENAME TO $to")
+        rename(from, to) = DataBrowserCache._run(store.connection, "ALTER TABLE $from RENAME TO $to")
 
         # Without one of its tables, each write of the file fails.
         rename("stored_tables", "hidden")

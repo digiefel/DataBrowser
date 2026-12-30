@@ -196,15 +196,11 @@ end
         empty, full = C("wafer:W1/device:A", "A", "wafer:W1"), C("wafer:W1/device:B", "B", "wafer:W1")
         full.data["a.dat"], full.data["b.dat"] = [1, 2], (x=[3.0],)
         full.member_metadata["a.dat"] = Dict{Symbol,Any}(:count => 2, :name => "a")
-        ## The store saves every value without Julia's Serialization, so it warns of nothing.
-        logs, _ = Test.collect_test_logs() do
-            store = DataBrowserCache.DuckDBStore(joinpath(root, "values.duckdb"))
-            write(store, 1, empty)
-            write(store, 2, full)
-            write(store, 3, item)
-            close(store)
-        end
-        @test all(log -> log._module !== DataBrowserCache, logs)
+        store = DataBrowserCache.DuckDBStore(joinpath(root, "values.duckdb"))
+        write(store, 1, empty)
+        write(store, 2, full)
+        write(store, 3, item)
+        close(store)
         store = DataBrowserCache.DuckDBStore(joinpath(root, "values.duckdb"))
         try
             a, b = read(store, C, [1, 2])

@@ -187,7 +187,7 @@ const TableColumns = Tuple{Tuple{Vararg{String}},Tuple{Vararg{String}}}
     can_store_table(data) -> Bool
 
 Whether `data` is a Tables.jl table whose columns DuckDB can hold, so that a `DuckDBStore` keeps
-it as DuckDB columns. A `DuckDBStore` serializes other data. An error in reading a column of a table
+it as DuckDB columns. A `DuckDBStore` takes other data apart. An error in reading a column of a table
 is thrown.
 """
 function can_store_table(data)::Bool
@@ -199,7 +199,8 @@ function can_store_table(data)::Bool
     ## Typed: `any` and `all` on a vector of unknown type are calls that a package loaded later can invalidate.
     names = collect(Symbol, Tables.columnnames(columns))::Vector{Symbol}
     any(name -> String(name) in (SEQ_COLUMN, ROW_COLUMN), names) && return false
-    return all(name -> _duckdb_sql_type_maybe(eltype(Tables.getcolumn(columns, name))) !== nothing, names)
+    ## A `NULL` comes back as `missing`, so a column with `nothing` is taken apart.
+    return all(name -> (T = eltype(Tables.getcolumn(columns, name)); _duckdb_sql_type_maybe(T) !== nothing && !(Nothing <: T)), names)
 end
 
 """The column names and DuckDB column types of the table `data`, which has the Tables.jl interface."""
@@ -217,7 +218,10 @@ end
 # finds the answers above once for each type.
 const STORABLE = OncePerThread{IdDict{Type,Bool}}(() -> IdDict{Type,Bool}())
 const TABLE_COLUMNS = OncePerThread{IdDict{Type,TableColumns}}(() -> IdDict{Type,TableColumns}())
-can_store_table(data::NamedTuple)::Bool = get!(() -> invoke(can_store_table, Tuple{Any}, data), STORABLE(), typeof(data))
+## A vector of rows would come back as a table of columns.
+can_store_table(::AbstractArray)::Bool = false
+can_store_table(data::NamedTuple)::Bool = get!(() -> invoke(can_store_table, Tuple{Any}, data), STORABLE(), typeof(data)) &&
+    allequal(length, values(data))
 _table_columns(data::NamedTuple)::TableColumns = get!(() -> invoke(_table_columns, Tuple{Any}, data), TABLE_COLUMNS(), typeof(data))
 
 # Whether every string of the table `data` is valid UTF-8: DuckDB takes no other text.
@@ -648,18 +652,22 @@ struct MetadataColumn
     sql::String
 end
 
-# A type parameter that `_type_name` can write as it is.
-_plain_parameter(x) = x isa Union{Integer,Symbol,Bool} || x isa Tuple && all(_plain_parameter, x)
-
 # A module or type name as Julia code reads it back: a name that is not an identifier, such as the
 # module `##setup#246` that a notebook or a test runner makes, is written `var"##setup#246"`.
 _written_name(name::Symbol) = Base.isidentifier(name) ? string(name) : "var" * repr(string(name))
 
+# A value that is a parameter of a type, as Julia code reads it back: a unit of Unitful.jl, for example,
+# is a struct with the fields `tens` and `power`, written `Unitful.Unit{…}(0, Base.Rational{…}(1, 1))`.
+_written_value(x::Union{Int,Bool})::String = repr(x)
+_written_value(x::Symbol)::String = ":" * _written_name(x)
+_written_value(x::Tuple)::String = "(" * join((_written_value(part) * "," for part in x), " ") * ")"
+_written_value(::Nothing)::String = "Core.nothing"
+_written_value(x::T) where {T} = isprimitivetype(T) ? "$(_type_name(T))($(repr(x)))" :
+    "$(_type_name(T))($(join((_written_value(getfield(x, i)) for i in 1:fieldcount(T)), ", ")))"
+
 """
-The name of type `T` in the registry of metadata columns: its module path and name, then its
-parameters written the same way, with a parameter left free written as `<:` and its bound, as in
-`Vector{<:Real}`. When a parameter is a value that cannot be written so, the type is named without
-its parameters, and `StructUtils.make` must build the value from that.
+The name of type `T`, as the files keep it: its module path and name, then its parameters written the same way, with a parameter left free written as `<:` and its bound, as in
+`Vector{<:Real}`. When a free parameter cannot be written so, the type is named without its parameters.
 """
 function _type_name(T)::String
     T isa Union && return "Core.Union{" * join(_type_name.(Base.uniontypes(T)), ", ") * "}"
@@ -675,8 +683,8 @@ function _type_name(T)::String
         T = T.body
     end
     loose(p) = p isa TypeVar && p in free && p.lb === Union{} && count(==(p), body.parameters) == 1
-    all(p -> p isa Type || _plain_parameter(p) || loose(p), body.parameters) || return base
-    written(p) = p isa TypeVar ? "<:" * _type_name(p.ub) : p isa Type ? _type_name(p) : repr(p)
+    all(p -> !(p isa TypeVar) || loose(p), body.parameters) || return base
+    written(p) = p isa TypeVar ? "<:" * _type_name(p.ub) : p isa Type ? _type_name(p) : _written_value(p)
     return base * "{" * join(written.(body.parameters), ", ") * "}"
 end
 
@@ -692,6 +700,8 @@ function _named_type(text::AbstractString)::Union{Nothing,Type}
         expression isa Expr || return expression
         expression.head === :. && return getglobal(find(expression.args[1]), expression.args[2].value)
         expression.head === :tuple && return Tuple(find.(expression.args))
+        ## A value that is a parameter of the type.
+        expression.head === :call && return find(expression.args[1])(find.(expression.args[2:end])...)
         if expression.head === :curly
             free = TypeVar[]
             parameters = map(expression.args[2:end]) do p
@@ -1217,7 +1227,7 @@ Base.hash(key::PendingKey, h::UInt) = hash(key.key, hash(key.type, h))
 """
 The values given to `write` of a store, and its deletions, that the store has not applied yet.
 `put!` only adds the value to a [`Ring`](@ref), so a worker never does work that grows with the size
-of the value, such as measuring or serializing it. The ring holds at most `WRITE_QUEUE_LENGTH`
+of the value, such as measuring it or taking it apart. The ring holds at most `WRITE_QUEUE_LENGTH`
 values, and `put!` waits while it is full: a store that saves more slowly than the workers compute
 holds back the workspace, which then runs only the jobs of what is viewed (see `UNWRITTEN` in
 DataBrowserCore), so that the values that wait take bounded memory. A deletion goes through the
@@ -1309,6 +1319,10 @@ const StoredKey = Tuple{String,UInt64}
 # The most keys that one query of a read selects.
 const READ_BATCH_IDS = 1_000
 
+# The most rows of `stored_value_parts` that one query of a read selects: with cells of at most
+# `LARGEST_CELL` bytes, they take at most 256 MiB, which have to fit in the memory of DuckDB.
+const READ_BATCH_ROWS = 2^13
+
 """
 Keys of one type that one query selects, with the SQL `WHERE` clause `condition`. Called with a key,
 a `KeyBatch` says whether it selects that key, as the `wanted` argument of a read of a `RowStore` or a `WideRowStore` expects.
@@ -1322,20 +1336,30 @@ end
 (batch::KeyBatch)(key::Tuple)::Bool = key[1] == batch.type && key[2] in batch.revisions
 
 """
-    key_batches(keys) -> Vector{KeyBatch}
+    key_batches(keys; rows=Returns(1)) -> Vector{KeyBatch}
 
 The batches that select `keys`, one for each type and at most `READ_BATCH_IDS` revisions, so that a
-read of many keys makes few queries, each with a bounded list of revisions.
+read of many keys makes few queries, each with a bounded list of revisions. `rows(key)` gives the
+number of rows that the query reads for `key`: the keys of one batch have at most `READ_BATCH_ROWS`, unless
+one key has more.
 """
-function key_batches(keys::AbstractVector{StoredKey})::Vector{KeyBatch}
+function key_batches(keys::AbstractVector{StoredKey}; rows=Returns(1))::Vector{KeyBatch}
     by_type = Dict{String,Set{UInt64}}()
     for (type, revision) in keys
         push!(get!(Set{UInt64}, by_type, type), revision)
     end
     batches = KeyBatch[]
-    for (type, revisions) in by_type, batch in Iterators.partition(collect(revisions), READ_BATCH_IDS)
-        condition = "WHERE type = $(sql_text(type)) AND revision IN ($(join(batch, ", ")))"
-        push!(batches, KeyBatch(type, Set(batch), condition))
+    for (type, revisions) in by_type
+        remaining = collect(revisions)
+        while !isempty(remaining)
+            count, total = 1, rows((type, remaining[1]))
+            while count < min(length(remaining), READ_BATCH_IDS) && (total += rows((type, remaining[count+1]))) <= READ_BATCH_ROWS
+                count += 1
+            end
+            batch = splice!(remaining, 1:count)
+            condition = "WHERE type = $(sql_text(type)) AND revision IN ($(join(batch, ", ")))"
+            push!(batches, KeyBatch(type, Set(batch), condition))
+        end
     end
     return batches
 end
@@ -1352,26 +1376,28 @@ end
 #          8      │   1   │ 0.0  │  4.0      ─ the table 8, of one row
 #
 # The DuckDB table `stored_tables` has one row for each saved table. It says under which key of the
-# store the table is saved, and holds the fields of its `StoredTable`.
+# store the table is saved and which part of the value it is, 0 for the data of an item that is a
+# table, and holds the fields of its `StoredTable`.
 
 # Which rows of the file are those of one saved table: the id of its DuckDB table, 0 for
 # `table_0`, and its sequence number, which no other saved table of the file has.
 const StoredTableKey = Tuple{UInt16,UInt32}
 
 # A table in the file, or in the queue of tables to write. `julia_type` is the type that the table
-# had in Julia, such as `DataFrame`, serialized and written in hexadecimal; a read gives a table of
-# that type again. The number of `rows` sets how many tables one query of a read takes.
+# had in Julia, such as `DataFrame`, as `type_text` gives it; a read gives a table of that type again.
+# The number of `rows` sets how many tables one query of a read takes.
 struct StoredTable
     key::StoredTableKey
     julia_type::String
     rows::Int
 end
+const NO_TABLES = Pair{UInt32,StoredTable}[]
 
-# A table that waits in the queue, to be saved under `stored`, the key of its value. `table` is the
-# table that the caller gave: a read before it is written gives a copy of it, and the background
-# task reads it only through Tables.jl. `julia_type` is that of its `StoredTable`.
+# A table that waits in the queue, to be saved under `stored`, the key of its value and the number of
+# the part of the value that it is. `table` is the table that the caller gave: a read before it is
+# written gives a copy of it, and the background task reads it only through Tables.jl. `julia_type` is that of its `StoredTable`.
 struct TableToWrite
-    stored::StoredKey
+    stored::Tuple{String,UInt64,UInt32}
     table::Any
     julia_type::String
 end
@@ -1391,8 +1417,6 @@ mutable struct TableStore <:
     ## One connection for each task that appends the rows of tables during a flush.
     const append_connections::Vector{DuckDB.Connection}
     @atomic buffers::Buffers{StoredTableKey,TableToWrite}
-    ## The Julia types of the tables stored so far, each as the text of `StoredTable.julia_type`.
-    const type_texts::KeyedValues{Type,String}
     ## The id of the DuckDB table for each set of columns. A new set of columns gives a new dictionary,
     ## which an append swaps in before it queues a table with those columns.
     @atomic duckdb_tables::Dict{TableColumns,UInt16}
@@ -1401,17 +1425,18 @@ end
 
 function TableStore(writer::Writer)::TableStore
     read_connection = _take!(writer.readers)
-    ## One row for each saved table: the key of its value, in `type` and `revision`, and the fields of
-    ## its `StoredTable`, whose key is in `duckdb_table` and `seq`.
+    ## One row for each saved table: the key of its value, in `type` and `revision`, the part of the value
+    ## that it is, and the fields of its `StoredTable`, whose key is in `duckdb_table` and `seq`.
     _run(writer.connection, """
         CREATE TABLE IF NOT EXISTS stored_tables(
             type VARCHAR,
             revision UBIGINT,
+            part UINTEGER,
             duckdb_table USMALLINT,
             seq UINTEGER,
             julia_type TEXT,
             rows UBIGINT,
-            PRIMARY KEY (type, revision),
+            PRIMARY KEY (type, revision, part),
             UNIQUE (duckdb_table, seq))""")
     ## One row for each DuckDB table of saved tables: its id and the columns of the tables in it.
     _run(writer.connection, """
@@ -1444,7 +1469,6 @@ function TableStore(writer::Writer)::TableStore
         writer,
         [DBInterface.connect(writer.database) for _ in 1:TABLE_APPEND_TASKS],
         Buffers{StoredTableKey,TableToWrite}(),
-        KeyedValues{Type,String}(),
         duckdb_tables,
         UInt32(max_seq + 1),
     )
@@ -1584,15 +1608,11 @@ function _duckdb_table_id!(store::TableStore, columns::TableColumns)::UInt16
     end
 end
 
-# Queue `table`, which `can_store_table` accepts, to be saved under `stored`. The table waits in the
-# queue once this returns, so a read with the `StoredTable` that this gives finds it, there or in the
-# file.
-function Base.append!(store::TableStore, stored::StoredKey, table)::StoredTable
-    julia_type = get(store.type_texts, typeof(table), nothing)
-    if julia_type === nothing
-        julia_type = something(_serialize_hex(typeof(table)))
-        store.type_texts[typeof(table)] = julia_type
-    end
+# Queue `table`, which `can_store_table` accepts, to be saved as the part `stored` of a value. The table
+# waits in the queue once this returns, so a read with the `StoredTable` that this gives finds it,
+# there or in the file.
+function Base.append!(store::TableStore, stored::Tuple{String,UInt64,UInt32}, table)::StoredTable
+    julia_type = type_text(typeof(table))
     waiting = TableToWrite(stored, table, julia_type)
     columns = _table_columns(table)
     _require_open(store)
@@ -1606,17 +1626,18 @@ function Base.append!(store::TableStore, stored::StoredKey, table)::StoredTable
     end
 end
 
-# Look up in the file the tables saved under `keys`. A key without a table has no entry.
-function find_tables(store::TableStore, keys::AbstractVector{StoredKey})::Dict{StoredKey,StoredTable}
-    found = Dict{StoredKey,StoredTable}()
+# Look up in the file the tables saved under `keys`, each with the number of the part that it is. A key
+# without a table has no entry.
+function find_tables(store::TableStore, keys::AbstractVector{StoredKey})::Dict{StoredKey,Vector{Pair{UInt32,StoredTable}}}
+    found = Dict{StoredKey,Vector{Pair{UInt32,StoredTable}}}()
     _with_reader(store.writer) do connection
         ## The file may have closed since the read started.
         _require_open(store)
         for batch in key_batches(keys)
             for row in _execute_on_duckdb_threads(connection,
-                    "SELECT revision, duckdb_table, seq, julia_type, rows FROM stored_tables $(batch.condition)")
-                found[(batch.type, UInt64(row.revision))] =
-                    StoredTable((UInt16(row.duckdb_table), UInt32(row.seq)), String(row.julia_type), Int(row.rows))
+                    "SELECT revision, part, duckdb_table, seq, julia_type, rows FROM stored_tables $(batch.condition)")
+                push!(get!(Vector{Pair{UInt32,StoredTable}}, found, (batch.type, UInt64(row.revision))),
+                    UInt32(row.part) => StoredTable((UInt16(row.duckdb_table), UInt32(row.seq)), String(row.julia_type), Int(row.rows)))
             end
         end
     end
@@ -1995,11 +2016,8 @@ change of the project's code: the value counts as missing, so Core computes it a
 are such a table already stay as they are, so that Julia compiles nothing for the columns of each project.
 """
 function _rebuilt_table(julia_type::String, @nospecialize(columns))
-    T = try
-        _deserialize_hex(julia_type)
-    catch
-        return nothing
-    end
+    T = type_of_text(julia_type)
+    T === nothing && return nothing
     return columns isa T ? columns : materialized(T, columns)
 end
 
@@ -2009,12 +2027,12 @@ materialized(T, columns) = Tables.materializer(T)(columns)
 # `DataFrame(columns)` copies each column by default, which doubles the memory a read fills.
 materialized(::Type{<:DataFrame}, columns) = DataFrame(columns; copycols=false)
 
-# Read `tables`, given by the keys of their values. The result has `nothing` for a table whose Julia
-# type no longer exists, and `nothing` or no entry for one deleted before or during the read.
+# Read `tables`, given by the keys of their values, or of the parts that they are. The result has
+# `nothing` for a table whose Julia type no longer exists, and `nothing` or no entry for one deleted before or during the read.
 # `is_current(key)` tells whether the store still has this table under `key`: a deletion changes
 # that first, and only then removes the table from the queue or from the file.
-function Base.read(is_current, store::TableStore, tables::Dict{StoredKey,StoredTable})::Dict{StoredKey,Any}
-    found = Dict{StoredKey,Any}()
+function Base.read(is_current, store::TableStore, tables::Dict{K,StoredTable})::Dict{K,Any} where {K}
+    found = Dict{K,Any}()
     row_counts = Dict{StoredTableKey,Int}()
     _require_open(store)
     buffers = @atomic store.buffers
