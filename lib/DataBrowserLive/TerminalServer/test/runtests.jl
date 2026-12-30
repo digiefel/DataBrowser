@@ -167,6 +167,7 @@ const PROMPTS = Dict(
         > '
         """,
     "fish" => ".config/fish/config.fish" => raw"""
+        set -g fish_greeting
         function fish_prompt
             echo '~'(string repeat -n (math $COLUMNS - 6) .) end
             echo '> '
@@ -186,9 +187,6 @@ const PROMPTS = Dict(
         shows(rows) = timedwait(() -> rstrip.(prompts()) == rows, 20; pollint=0.05) === :ok
         ask(page, 2, Dict("op" => "request", "address" => "terminal/p", "name" => "terminal.start",
                           "arguments" => Dict("command" => shell, "rows" => 20, "columns" => 60, "env" => Dict("HOME" => folder, "ZDOTDIR" => "", "XDG_CONFIG_HOME" => ""))))
-        ## `clear` removes the greeting of fish.
-        @test timedwait(() -> length(prompts()) >= 2, 20; pollint=0.05) === :ok
-        send(page, Dict("op" => "write", "address" => "terminal/p/input", "value" => "clear\r"))
         @test shows(expected(60))
         for columns in (50, 40, 30, 45, 25, 70)
             send(page, Dict("op" => "write", "address" => "terminal/p/size", "value" => Dict("rows" => 20, "columns" => columns)))
