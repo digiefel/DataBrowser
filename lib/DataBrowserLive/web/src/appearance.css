@@ -18,9 +18,8 @@
   --radius: 4px;
   --tag-radius: 9px;
 
-  /* What shows between the windows and around them, and the background of the status bar. */
+  /* What shows between the windows and around them. */
   --screen-background: var(--desk);
-  --status-background: var(--desk);
 
   /* A window, and what is different while it has the keyboard focus. The focused window lies below the others, so
      its shadow shows only in the space between them. */
@@ -33,7 +32,7 @@
   --content-margin: 0px;
   --content-shadow: none;
 
-  /* The title bar: its height, the title, the other texts, and the buttons. */
+  /* The title bar: its height, the title, the other texts, why the view failed, and the buttons. */
   --title-height: 28px;
   --title-background: transparent;
   --focus-title-background: transparent;
@@ -43,13 +42,18 @@
   --focus-title-text: var(--text);
   --title-dim: var(--dim);
   --focus-title-dim: var(--dim);
+  --title-failed: var(--failed);
+  --focus-title-failed: var(--failed);
   --title-button-width: 20px;
   --title-button-height: 20px;
   --title-button-text: var(--dim);
   --title-button-background: transparent;
   --title-button-shadow: none;
 
-  /* The status bar and its buttons. */
+  /* The status bar, its text and the failures in it, and its buttons. */
+  --status-background: var(--desk);
+  --status-text: var(--on-desk);
+  --status-failed: var(--failed-on-desk);
   --status-height: 22px;
   --status-shadow: none;
   /* The space above and below its buttons, and between them. */
@@ -59,6 +63,9 @@
 
   /* The toolbars at the top of a view. */
   --toolbar-background: transparent;
+
+  /* The background of buttons and of the panels over the windows. */
+  --control-background: var(--bar);
 
   /* A button and a field for text, and the shadow of a button while it is pressed. */
   --button-border: 1px solid var(--line);
