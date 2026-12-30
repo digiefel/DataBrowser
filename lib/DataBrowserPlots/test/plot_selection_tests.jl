@@ -100,7 +100,7 @@ end
         @test waits(() -> rectangle(two)[] !== nothing && rectangle(two)[].limits == Rect2d(1.5, 0, 2, 25))
 
         ## The mean of the items is in no item, so its points are the selection.
-        workspace["views/plot/state/choice"] = "Mean"
+        workspace["views/plot/state/choice"] = Dict("iv" => "Mean")
         @test waits(() -> selection(view).members == ["views/plot/output/selection/points"])
         @test DataBrowserAPI.data(only(chosen())) == (x=[2.0], y=[12.0])
         ## The end of the selection.

@@ -652,7 +652,8 @@ items ──▶ merged ──▶ strong ──▶ output(<one table>, view) ─�
 ```
 
 The code can also be a list of functions, and the view type decides what the list means. A `SmartView`, a `TableView`, a `MakieView` and a `GraficoView` run one function of the list: a button
-in the window shows the picked one, and a click on it lists them. Its label is the state `choice`, which a script can set too:
+in the window shows the picked one, and a click on it lists them. Its label is the state `choice`, which a script can set too. A `MakieView` has a label for each type of item,
+since each type has its own plots:
 
 ```julia
 merged(items) = reduce(vcat, data.(items))                    # one table of all the items
@@ -661,6 +662,7 @@ strong(table) = table[table.<column> .> 1, :]
 workspace["views/<view id>/code"] = strong ∘ merged           # `merged` runs first
 workspace["views/<view id>/code"] = [merged, strong ∘ merged] # a list, of which the first is picked
 workspace["views/<view id>/state/choice"] = "strong ∘ merged" # pick the other one
+workspace["views/<id of a MakieView>/state/choice"] = Dict("<type of the items>" => "<label of a plot>")
 code(workspace.views["<view id>"])                            # the list
 workspace["views/<view id>/code"] = nothing                   # the items as they are
 ```

@@ -9,7 +9,8 @@ import { pick, type Choice } from './picker'
 import type { DeclaredView } from './renderer'
 import type { Workspace } from './runtime'
 
-export type CodeChoice = { label: string; picked: boolean }
+/** `choice` is the value that picks the function when a client writes it to the state `choice`, as JSON text; null for a plot view without items, which has a pick for each type of item. */
+export type CodeChoice = { label: string; picked: boolean; choice: string | null }
 
 // Choose the code of the focused window, such as the plot of its items.
 commands.set('view.choose', {
@@ -26,15 +27,15 @@ export function followChoices(ws: Workspace, view: DeclaredView, f: (choices: Co
   const address = `views/${view.id}/code`
   const read = async () => {
     // The view can be gone before its answer comes.
-    const reply = await ws.read(address, { columns: ['label', 'picked'] }).catch(() => undefined)
-    f(reply?.kind === 'table' ? reply.table.toArray() : [])
+    const reply = await ws.read(address, { columns: ['label', 'picked', 'choice'] }).catch(() => undefined)
+    f(reply?.kind === 'table' ? reply.table.toArray().filter(({ choice }) => choice !== null) : [])
   }
   return [ws.subscribe(address, read), ws.subscribe(view.addresses.choice, read)]
 }
 
-/** The choices of `choices` as the picker lists them; each writes its label to the state `choice` of `view`. */
+/** The choices of `choices` as the picker lists them; each writes its value to the state `choice` of `view`. */
 export const listed = (choices: CodeChoice[], ws: Workspace, view: DeclaredView): Choice<() => unknown>[] =>
-  choices.map(({ label, picked }) => ({ label, hint: picked ? '✓' : '', value: () => ws.write(view.addresses.choice, label) }))
+  choices.map(({ label, picked, choice }) => ({ label, hint: picked ? '✓' : '', value: () => ws.write(view.addresses.choice, JSON.parse(choice!)) }))
 
 /** The button for the choices of `view`, and the functions that stop it. */
 export function choiceButton(ws: Workspace, view: DeclaredView): { button: HTMLElement; stops: (() => void)[] } {

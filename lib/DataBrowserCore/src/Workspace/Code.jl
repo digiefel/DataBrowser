@@ -200,13 +200,15 @@ function pieces_of(workspace::Workspace, places)::Vector{CodePiece}
     return pieces
 end
 
-# The code of the view `x` for a client: the label of each function, whether it is the picked one, its file, and its text.
+# The code of the view `x` for a client: the label of each function, whether it is the picked one, the value that a client writes to the state `choice` to pick it, as JSON text, its file, and its text.
 function choice_table(workspace::Workspace, x::AbstractString)
     view = current_view(workspace, x)
     found = choices(workspace, view)
-    picked = has_choice(view) ? picked_choice(found, view.view.choice) : nothing
+    picked = has_choice(view) ? picked_choice(workspace, view, found) : nothing
     pieces = [pieces_of(workspace, Base.invokelatest(places_of, choice)) for choice in found]
-    return (; label=choice_labels(found), picked=Bool[choice === picked for choice in found],
+    labels = choice_labels(found)
+    values = [has_choice(view) ? Base.invokelatest(choice_with, workspace, view, label) : nothing for label in labels]
+    return (; label=labels, picked=Bool[choice === picked for choice in found], choice=Union{Missing,String}[value === nothing ? missing : JSON.json(value) for value in values],
         file=String[first(shown).file for shown in pieces], text=String[join((piece.text for piece in shown), "\n\n") for shown in pieces])
 end
 

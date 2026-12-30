@@ -13,7 +13,7 @@
 #
 # | The view type | What a list means |
 # |:---|:---|
-# | has a field `choice`, as `SmartView`, `TableView`, `MakieView` and `GraficoView` have | choices: the window shows them in a menu, and the field holds the label of the picked one, or `""` for the first |
+# | has a field `choice`, as `SmartView`, `TableView`, `MakieView` and `GraficoView` have | choices: the window shows them in a menu, and the field holds the label of the picked one, or `""` for the first. A `MakieView` holds a label for each type of item |
 # | has a field `code` | what its method of `output` does with `view.code` |
 # | has neither | an error, since the code is one function |
 #
@@ -77,11 +77,16 @@ choice_labels(choices)::Vector{String} = (found = String[Base.invokelatest(choic
 # The choice of `choices` with this label. It is the first one for `""`, and when no choice has the label, as after the items of a plot became others that have other plots. An empty list gives `nothing`.
 picked_choice(choices, label) = isempty(choices) ? nothing : choices[something(isempty(label) ? 1 : findfirst(==(label), choice_labels(choices)), 1)]
 has_choice(x::PlacedView)::Bool = hasfield(typeof(x.view), :choice)
+# The label of the picked choice of `x`, one of `labels`, or `""` for the first; and the value of the field `choice` after the user picks `label`, or `nothing` if there is nothing to pick for. A view type whose field
+# `choice` holds more than one label has methods of its own, as `MakieView`, which has one for each type of item.
+picked_label(::Workspace, x::PlacedView, _)::String = x.view.choice
+choice_with(::Workspace, ::PlacedView, label) = label
+picked_choice(workspace::Workspace, x::PlacedView, found) = picked_choice(found, Base.invokelatest(picked_label, workspace, x, choice_labels(found)))
 
 # The functions in the code of `x` that run: the picked one of the list, or the only one for a view type without a field `choice`. A view type with a field `code` runs all of its list, in its own way.
 function running_code(workspace::Workspace, x::PlacedView)::Vector{Any}
     found = has_own_code(x) ? something(x.code) : choices(workspace, x)
-    has_choice(x) && return isempty(found) ? Any[] : Any[picked_choice(found, x.view.choice)]
+    has_choice(x) && return isempty(found) ? Any[] : Any[picked_choice(workspace, x, found)]
     x.code === nothing || length(found) <= 1 || throw(ArgumentError("The code of a $(type_name(x.view)) is one function, not a list of $(length(found))"))
     return found
 end
