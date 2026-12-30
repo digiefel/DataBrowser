@@ -138,9 +138,9 @@ export class Emulator {
 
   /**
    * Set the colors of a cell that has none of its own, and the first 16 colors of the palette.
-   * A color is a number 0xRRGGBB. Without `palette`, the palette is the one of Ghostty.
+   * A color is a number 0xRRGGBB.
    */
-  colors(foreground: number, background: number, palette?: number[]) {
+  colors(foreground: number, background: number, palette: number[]) {
     const rgb = (at: number, color: number) => bytes(at, 3).set([color >> 16, (color >> 8) & 255, color & 255])
     rgb(scratch, foreground)
     lib.ghostty_terminal_set(this.terminal, 12 /* OPT_COLOR_FOREGROUND */, scratch)
@@ -148,8 +148,8 @@ export class Emulator {
     lib.ghostty_terminal_set(this.terminal, 13 /* OPT_COLOR_BACKGROUND */, scratch)
     const all = lib.ghostty_wasm_alloc(768)
     lib.ghostty_terminal_get(this.terminal, 25 /* DATA_COLOR_PALETTE_DEFAULT */, all)
-    palette?.forEach((color, index) => rgb(all + 3 * index, color))
-    lib.ghostty_terminal_set(this.terminal, 15 /* OPT_COLOR_PALETTE */, palette ? all : 0)
+    palette.forEach((color, index) => rgb(all + 3 * index, color))
+    lib.ghostty_terminal_set(this.terminal, 15 /* OPT_COLOR_PALETTE */, all)
     lib.ghostty_wasm_free(all, 768)
   }
 

@@ -5,6 +5,8 @@
 // TODO: detach a window into an OS window, and show a layout inside a window.
 // TODO: the zoomed window and the focused window are kept by each client and lost at a restart.
 
+import './appearance.css'
+import './colors.css'
 import './style.css'
 import { MENU, phone } from './phone'
 import './metadata'
@@ -23,6 +25,7 @@ import { renderers, type DeclaredView } from './renderer'
 import { withState } from './state'
 import { loadMods, RENDERER_CHANGED } from './mods'
 import { givePictures } from './pictures'
+import { followTheme } from './theme'
 import { commands, followProject, keyOf, notice, run } from './commands'
 import { several } from './list'
 import { pick, type Choice } from './picker'
@@ -1260,6 +1263,7 @@ if (window.databrowserPictures) {
   // One window in the corner of the page shows each view. `style.css` hides its title bar.
   const window = document.createElement('db-window') as DBWindow
   document.body.append(window)
+  followTheme(rt)
   givePictures(rt, async (rt, { view: id, width, height }) => {
     Object.assign(window.style, { left: '0', top: '0', width: `${width}px`, height: `${height}px` })
     window.rt = rt
@@ -1268,5 +1272,6 @@ if (window.databrowserPictures) {
   })
 } else {
   loadMods(rt)
+  followTheme(rt)
   customElements.define('db-tiling', DBTiling)
 }
