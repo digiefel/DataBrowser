@@ -1,6 +1,6 @@
-/* The colors of a theme (theme.ts): appearance.css has the shapes and spaces. The file of a theme, in the folder `themes`,
-   replaces some of them. Most are mixed from the first three, so a file with only these three gives a color to
-   everything:
+/* The color scheme `system`: a value for each color that a theme can use, by what the color is for. The other color schemes are
+   files in the folder `colors`, which replace some of them (theme.ts). Most are mixed from the first three, so a file with only
+   these three gives a color to everything:
 
        --background ──┐
        --text ────────┼──▶ --bar, --desk, --line, --hover, --dim, --grip      --background and --text in different parts
@@ -33,6 +33,12 @@
   --paper: #ffffff;
   /* What lies between the windows and a panel over them, such as the command palette. */
   --shade: light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.4));
+
+  /* The line around a window and around the one with the keyboard focus, and the shadows of that window and of a panel. */
+  --outline: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.07));
+  --focus-outline: light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.22));
+  --focus-shade: light-dark(rgb(0 0 0 / 0.24), rgb(0 0 0 / 0.9));
+  --panel-shade: rgb(0 0 0 / 0.35);
 
   /* The state of an item, and errors. */
   --current: light-dark(#3f9d63, #4cae72);

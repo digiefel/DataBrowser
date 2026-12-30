@@ -17,7 +17,7 @@
   "focus-title-background": "transparent",
   "title-shadow": "none",
   "focus-title-shadow": "none",
-  "title-text": "color-mix(in srgb, var(--text) 50%, var(--background))",
+  "title-text": "var(--dim)",
   "focus-title-text": "var(--text)",
-  "panel-shadow": "0 16px 48px rgb(0 0 0 / 0.35)"
+  "panel-shadow": "0 16px 48px var(--panel-shade)"
 }
