@@ -113,6 +113,8 @@ workspace["views/<view id>/output"]
 
 To see every address of a view with its value, run `workspace.views["<view id>"]`.
 
+The `output` of a `TableView` or a `SmartView` is a list with an entry for each item, not a table. Get a table from it by the name of its entry: `workspace["views/<view id>/output/<item id>"]`, or `workspace["views/<view id>/output/value"]` for the table that the code of the view made.
+
 ### Merge or filter the data of one view
 
 Write a function that takes the items, and assign it. The view shows what the function returns. Expect any selection of the user: no items, or a group, which is an item without data.
