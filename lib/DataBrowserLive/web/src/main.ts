@@ -5,8 +5,8 @@
 // TODO: detach a window into an OS window, and show a layout inside a window.
 // TODO: the zoomed window and the focused window are kept by each client and lost at a restart.
 
-import './look.css'
-import './theme.css'
+import './appearance.css'
+import './colors.css'
 import './controls.css'
 import './style.css'
 import { MENU, phone } from './phone'
@@ -26,7 +26,7 @@ import { renderers, type DeclaredView } from './renderer'
 import { withState } from './state'
 import { loadMods, RENDERER_CHANGED } from './mods'
 import { givePictures } from './pictures'
-import { followLook } from './look'
+import { followTheme } from './theme'
 import { commands, followProject, keyOf, notice, run } from './commands'
 import { several } from './list'
 import { pick, type Choice } from './picker'
@@ -282,6 +282,8 @@ class DBTiling extends HTMLElement {
   views = new Map<string, DeclaredView>()
   // The label of each view, by its id.
   labels = new Map<string, string>()
+  // The last write of a label, which ends once the workspace has it.
+  renaming: Promise<unknown> = Promise.resolve()
   // The ids of the views that had the keyboard focus, the latest first.
   recent: string[] = []
   // The layout on screen, which the workspace keeps; `undefined` when the screen has no window.
@@ -621,7 +623,9 @@ class DBTiling extends HTMLElement {
           if (!terminal(view)) {
             if (label) this.labels.set(view, label)
             this.render()
-            return rt.write(`view/${view}/label`, label)
+            const written = rt.write(`view/${view}/label`, label)
+            this.renaming = written.catch(() => {})
+            return written
           }
           change(root => {
             for (const leaf of leaves(root)) if (leaf.view === view) leaf.label = label || undefined
@@ -1105,9 +1109,13 @@ class DBTiling extends HTMLElement {
       (leaf.view === 'terminal/main' ? 'main REPL' : leaf.view === 'repl/agent' ? 'agent REPL' : leaf.view.startsWith('repl/') ? `REPL ${number || ''}`.trim() : 'terminal')
   }
 
-  // Read the views of the workspace, and show them.
-  async list() {
+  // Read the views of the workspace, and show them. Views that were read before the user renamed one would bring back
+  // its old label, so they are read again.
+  async list(): Promise<void> {
+    const renaming = this.renaming
+    await renaming
     const views = await readViews(rt)
+    if (renaming !== this.renaming) return this.list()
     this.views = new Map(views.map(({ view }) => [view.id, view]))
     this.labels = new Map(views.map(({ view, label }) => [view.id, label]))
     this.loaded.views = true
@@ -1266,7 +1274,7 @@ if (window.databrowserPictures) {
   // One window in the corner of the page shows each view. `style.css` hides its title bar.
   const window = document.createElement('db-window') as DBWindow
   document.body.append(window)
-  followLook(rt)
+  followTheme(rt)
   givePictures(rt, async (rt, { view: id, width, height }) => {
     Object.assign(window.style, { left: '0', top: '0', width: `${width}px`, height: `${height}px` })
     window.rt = rt
@@ -1275,6 +1283,6 @@ if (window.databrowserPictures) {
   })
 } else {
   loadMods(rt)
-  followLook(rt)
+  followTheme(rt)
   customElements.define('db-tiling', DBTiling)
 }

@@ -39,10 +39,11 @@ export function fuzzy(query: string, text: string): { score: number; at: number[
 
 /**
  * Show `choices` under a text field, and call `chosen` with the value of the one that the user picks. `over`, when given, is called
- * with the value of each choice that the arrow keys or the typed text reach, and without a value when the user picks none.
- * `start` is the value of the choice that the list starts at.
+ * with the value of each choice that the arrow keys or the typed text reach, and without a value on a label that several choices
+ * share and when the user picks none.
+ * `now` holds the values in use: each list starts at the one that it has.
  */
-export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (value: T) => void, over?: (value?: T) => void, start?: T) {
+export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (value: T) => void, over?: (value?: T) => void, now: T[] = []) {
   const before = document.activeElement as HTMLElement | null
   const picker = document.createElement('db-picker')
   const panel = document.createElement('div')
@@ -61,10 +62,12 @@ export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (valu
 
   // The lines that the arrow keys go through: a choice, or a label that several choices share.
   let shown: (Choice<T> | Opened)[] = []
-  let current = Math.max(0, choices.findIndex(choice => start !== undefined && choice.value === start))
+  let current = 0
   // The label that the list shows the choices of, with their group.
   type Opened = { group: string; label: string }
   let opened: Opened | undefined
+
+  const startAt = (lines: Choice<T>[]) => (current = Math.max(0, lines.findIndex(choice => now.includes(choice.value))))
 
   // The keyboard focus returns to where it was before the picker opened.
   const close = (choice?: Choice<T>) => {
@@ -79,7 +82,9 @@ export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (valu
     opened = line
     crumb.textContent = `${line.label} ›`
     input.value = ''
-    current = 0
+    // A click took the keyboard focus from the text field.
+    if (!phone) input.focus()
+    startAt(choices.filter(choice => (choice.group ?? '') === line.group && choice.label === line.label))
     draw()
   }
 
@@ -137,7 +142,7 @@ export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (valu
     )
     list.querySelector('li.current')?.scrollIntoView({ block: 'nearest' })
     const line = shown[current]
-    if (line && 'value' in line) over?.(line.value)
+    over?.(line && 'value' in line ? line.value : undefined)
   }
 
   input.oninput = () => {
@@ -168,6 +173,7 @@ export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (valu
   }
 
   document.body.append(picker)
+  if (choices.every(choice => counts.get(key(choice)) === 1)) startAt(choices)
   draw()
   // On a phone, the keyboard would cover the choices. It comes with a tap on the field.
   if (!phone) input.focus()
