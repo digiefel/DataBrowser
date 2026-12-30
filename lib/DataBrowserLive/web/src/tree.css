@@ -189,3 +189,8 @@
   min-width: 32px;
   color: var(--dim);
 }
+
+/* The toolbars take their places among the parts of the tree. */
+.tree-header {
+  display: contents;
+}
