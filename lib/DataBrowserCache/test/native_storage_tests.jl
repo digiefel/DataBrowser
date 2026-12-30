@@ -595,3 +595,15 @@ end
         close(table)
     end
 end
+
+@testitem "a value has the same key in the store whatever `Main` has imported" begin
+    using DataBrowserCache: TYPE_TEXTS, stored_key
+    library = gensym("Library")
+    Core.eval(Main, :(module $library; export Sample; struct Sample end; end))
+    Sample = getglobal(getglobal(Main, library), :Sample)
+    before = stored_key(Sample, 1)
+    Core.eval(Main, :(using .$library))
+    # The next session starts without the texts that this one keeps.
+    empty!(TYPE_TEXTS())
+    @test stored_key(Sample, 1) == before
+end
