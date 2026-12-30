@@ -193,11 +193,13 @@ const PROMPTS = Dict(
             @test shows(expected(columns))
         end
         ## The output of a command stays when the size changes while the command runs.
-        send(page, Dict("op" => "write", "address" => "terminal/p/input", "value" => "clear; echo kept; sleep 1\r"))
-        @test timedwait(() -> startswith(screen_text(page, "p", 1), "kept"), 20; pollint=0.05) === :ok
+        kept() = "kept" in rstrip.(split(screen_text(page, "p", 1), '\n'))
+        send(page, Dict("op" => "write", "address" => "terminal/p/input", "value" => "echo kept; sleep 1\r"))
+        @test timedwait(kept, 20; pollint=0.05) === :ok
         send(page, Dict("op" => "write", "address" => "terminal/p/size", "value" => Dict("rows" => 20, "columns" => 50)))
-        @test shows(expected(50))
-        @test startswith(screen_text(page, "p", 1), "kept")
+        ## The prompt of the command stays above its output, and a new prompt follows.
+        @test timedwait(() -> rstrip.(last(prompts(), 2)) == expected(50), 20; pollint=0.05) === :ok
+        @test kept()
         ask(page, 3, Dict("op" => "request", "address" => "terminal/", "name" => "server.stop", "arguments" => Dict()))
         wait(server)
     end
