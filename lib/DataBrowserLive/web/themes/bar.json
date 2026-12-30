@@ -14,10 +14,10 @@
   "window-shadow": "none",
   "focus-shadow": "none",
   "title-background": "var(--bar)",
-  "focus-title-background": "color-mix(in srgb, var(--accent) 16%, var(--bar))",
+  "focus-title-background": "var(--selected)",
   "title-shadow": "inset 0 -1px var(--line)",
-  "focus-title-shadow": "inset 0 -1px color-mix(in srgb, var(--accent) 45%, var(--line))",
+  "focus-title-shadow": "inset 0 -1px var(--accent)",
   "title-text": "var(--dim)",
   "focus-title-text": "var(--text)",
-  "panel-shadow": "0 16px 48px rgb(0 0 0 / 0.35)"
+  "panel-shadow": "0 16px 48px var(--panel-shade)"
 }

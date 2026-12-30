@@ -1,5 +1,6 @@
-/* The shapes and spaces of a theme (theme.ts): here rounded windows that lie on a surface. The values fit each other, so after a
-   change of one, check the others too, and a theme that changes one has a value for every part. The colors are in colors.css. */
+/* The theme `cards`: the shapes and spaces, and which color goes where. The other themes are files in the folder `themes`, with a
+   value for each of these variables, because they fit each other: after a change of one, check the others too. Each color is a
+   variable of colors.css (theme.ts). */
 :root {
   --font: system-ui, sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -22,13 +23,13 @@
 
   /* A window, and what is different while it has the keyboard focus. The focused window lies below the others, so
      its shadow shows only in the space between them. */
-  --window-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.07));
-  --focus-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.22)), 0 4px 18px light-dark(rgb(0 0 0 / 0.24), rgb(0 0 0 / 0.9));
+  --window-shadow: 0 0 0 1px var(--outline);
+  --focus-shadow: 0 0 0 1px var(--focus-outline), 0 4px 18px var(--focus-shade);
   --title-background: transparent;
   --focus-title-background: transparent;
   --title-shadow: none;
   --focus-title-shadow: none;
   --title-text: var(--dim);
   --focus-title-text: var(--text);
-  --panel-shadow: 0 16px 48px rgb(0 0 0 / 0.35);
+  --panel-shadow: 0 16px 48px var(--panel-shade);
 }
