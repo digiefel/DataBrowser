@@ -517,7 +517,7 @@ end
         close(store)
         store = DuckDBStore(path)
         @test all(k -> haskey(store, TextItem, k), 1:100)
-        old = [DataBrowserCache.held(store, DataBrowserCache.stored_key(TextItem, k)) for k in 1:100]
+        old = [DataBrowserCache.value_record(store, DataBrowserCache.stored_key(TextItem, k)) for k in 1:100]
         # A worker computes each value again and writes it. A slower read, which found the old copy
         # unreadable, then deletes what it found.
         for k in 1:100
@@ -529,7 +529,7 @@ end
         store = DuckDBStore(path)
         @test all(k -> read(store, TextItem, k).text == "new $k", 1:100)
         # With no write since, the read deletes the unreadable copy.
-        found = DataBrowserCache.held(store, DataBrowserCache.stored_key(TextItem, 1))
+        found = DataBrowserCache.value_record(store, DataBrowserCache.stored_key(TextItem, 1))
         DataBrowserCache.delete_unreadable!(store, TextItem, 1, found)
         close(store)
         store = DuckDBStore(path)
