@@ -140,6 +140,23 @@ end
     end
 end
 
+@testitem "what the user picked stays while a view shares the selection of a view that is gone" setup=[ViewPartsTests] begin
+    in_workspace() do workspace
+        for view in ("bars", "other")
+            workspace.views[view] = Bars()
+            workspace["views/$view/input/items"] = "items/" .* ["a", "b", "c", "d", "e"]
+        end
+        workspace["views/other/state/selection"] = Address("views/bars/state/selection")
+        workspace["views/bars/state/selection"] = 2
+        delete!(workspace, "views/bars")
+        DBCore.wait_workspace_idle!(workspace; timeout=60)
+        @test workspace["views/other/state/selection"] == 2
+        @test chosen(workspace, "other") == ["c", "d"]
+        workspace["views/other/state/width"] = 3
+        @test becomes(() -> chosen(workspace, "other"), ["d", "e"])
+    end
+end
+
 @testitem "a view type that a script defines while the workspace is open selects again when its items change" setup=[ViewPartsTests] begin
     workspace = DBCore.wait_workspace_idle!(DBCore.open_workspace(NumbersProject(mktempdir())); timeout=60)
     Base.@kwdef struct LateView <: API.AbstractView

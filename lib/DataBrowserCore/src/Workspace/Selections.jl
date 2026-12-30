@@ -237,10 +237,19 @@ function reselected!(workspace::Workspace, x::AbstractString)::Nothing
     return nothing
 end
 
-# Remove each selection that a removed view had, once no view uses it. The bookkeeper runs it. A
+# Remove each selection that a removed view had, with what the user picked, once no view uses it. The bookkeeper runs it. A
 # view whose type is not defined keeps its selections, as the view stays in `databrowser.toml`.
 function release_selections!(workspace::Workspace)::Nothing
-    used, lost = @lock workspace.view_table.lock used_selections(workspace.view_table), first.(workspace.view_table.lost)
+    views = workspace.view_table
+    used, lost = @lock views.lock begin
+        used = used_selections(views)
+        ## TODO: `databrowser.toml` has no place for what the user picked in a removed view, so after the workspace opens again only the items stay.
+        filter!(views.values) do (address, _)
+            at = view_address(address)
+            at === nothing || at.part !== :state || at.name !== :selection || haskey(views.views, at.view) || own_selection(at.view) in used
+        end
+        used, first.(views.lost)
+    end
     for (x, value) in (@atomic workspace.catalog.assigned)
         value.f === Selection && !(x in used) || continue
         at = view_address(x)
@@ -370,20 +379,27 @@ select!(workspace::Workspace, x::String, value)::Nothing = onbookkeeper(workspac
     assign_selection!(workspace, found, picked(workspace, found, value))
 end
 
-# Find the items that belong to what the user picked again, for each view whose output has another revision than when they were found. The caller holds the lock of the views.
+# Find the items that belong to what the user picked again, for each view whose output has another revision than when they were found. When the view
+# that a shared selection belongs to is gone, the first of the views that share it does this. The caller holds the lock of the views.
 function pick_again!(views::Views, workspace::Workspace)::Nothing
-    for (x, view) in views.views
-        value, revision = get(views.values, "views/$x/state/selection", nothing), output_revision(views, x)
-        (value === nothing || get(views.picked_at, x, -1) == revision || haskey(views.hosts, x)) && continue
+    done = Set{String}()
+    for x in views.order
+        view = views.views[x]
+        shared = selection_id(view, x)
+        shared == own_selection(x) || !haskey(views.views, view_address(shared).view) && !(shared in done) || continue
+        push!(done, shared)
+        address = state_address(shared)
+        value, revision = get(views.values, address, nothing), output_revision(views, x)
+        (value === nothing || get(views.picked_at, x, -1) == revision || haskey(views.hosts, x) || !is_pick(view, value)) && continue
         views.picked_at[x] = revision
         @atomic views.tasks += 1
         Threads.@spawn try
             view = current_view(workspace, x)
-            found = picked(workspace, own_selection(x), items_picked(workspace, x, view, value))
+            found = picked(workspace, shared, items_picked(workspace, x, view, value))
             onbookkeeper(workspace) do
                 ## The user can have picked something else meanwhile.
-                same = @lock views.lock isequal(get(views.values, "views/$x/state/selection", nothing), value)
-                same && assign_selection!(workspace, own_selection(x), found)
+                same = @lock views.lock isequal(get(views.values, address, nothing), value)
+                same && assign_selection!(workspace, shared, found)
                 nothing
             end
         catch error

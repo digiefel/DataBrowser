@@ -686,7 +686,12 @@ function Base.delete!(views_of::Contents{:views}, id::AbstractString)
             foreach(table -> delete!(table, id), (views.views, views.code_files, views.made, views.thrown))
             filter!(!=(id), views.order)
             end_runs!(views, id)
+            ## What the user picked stays while another view shares the selection. `release_selections!` removes it after the last one.
+            pick = get(views.values, "views/$id/state/selection", nothing)
             remove_values!(views, id, view)
+            pick === nothing || (views.values["views/$id/state/selection"] = pick)
+            ## The items that belong to it stay too, until the output of a view that shares them changes.
+            foreach(((x, other),) -> other.selection == own_selection(id) && (views.picked_at[x] = output_revision(views, x)), collect(views.views))
             raise!(views, "views")
         end
     end
