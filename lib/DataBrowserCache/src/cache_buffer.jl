@@ -1,5 +1,5 @@
-const MB_SEQ_COLUMN = "__mb_seq"
-const MB_ROW_COLUMN = "__mb_row"
+const SEQ_COLUMN = "__table_seq"
+const ROW_COLUMN = "__row"
 
 @enum BufferMutationKind::UInt8 begin
     BUFFER_APPEND
@@ -180,16 +180,17 @@ function _transaction(work::Function, connection)::Nothing
     return nothing
 end
 
-const PayloadShape = Tuple{Tuple{Vararg{String}},Tuple{Vararg{String}}}
+# The column names of a table, and their DuckDB column types.
+const TableColumns = Tuple{Tuple{Vararg{String}},Tuple{Vararg{String}}}
 
 """
-    can_store_payload(data) -> Bool
+    can_store_table(data) -> Bool
 
 Whether `data` is a Tables.jl table whose columns DuckDB can hold, so that a `DuckDBStore` keeps
 it as DuckDB columns. A `DuckDBStore` serializes other data. An error in reading a column of a table
 is thrown.
 """
-function can_store_payload(data)::Bool
+function can_store_table(data)::Bool
     ## A named tuple can hold arbitrary named values. It is a column table only when each value
     ## is a vector; Tables.jl's iterable fallback also accepts nested blocks of unrelated values.
     data isa NamedTuple && !all(value -> value isa AbstractVector, values(data)) && return false
@@ -197,12 +198,12 @@ function can_store_payload(data)::Bool
     columns = Tables.columns(data)
     ## Typed: `any` and `all` on a vector of unknown type are calls that a package loaded later can invalidate.
     names = collect(Symbol, Tables.columnnames(columns))::Vector{Symbol}
-    any(name -> String(name) in (MB_SEQ_COLUMN, MB_ROW_COLUMN), names) && return false
+    any(name -> String(name) in (SEQ_COLUMN, ROW_COLUMN), names) && return false
     return all(name -> _duckdb_sql_type_maybe(eltype(Tables.getcolumn(columns, name))) !== nothing, names)
 end
 
-"""Column names and DuckDB column types of one tabular payload, via the Tables.jl interface."""
-function _payload_shape(data)::PayloadShape
+"""The column names and DuckDB column types of the table `data`, which has the Tables.jl interface."""
+function _table_columns(data)::TableColumns
     columns = Tables.columns(data)
     column_names = Tables.columnnames(columns)
     return (
@@ -215,9 +216,9 @@ end
 # A named tuple has the names and the element types of its columns in its type, so each thread
 # finds the answers above once for each type.
 const STORABLE = OncePerThread{IdDict{Type,Bool}}(() -> IdDict{Type,Bool}())
-const SHAPES = OncePerThread{IdDict{Type,PayloadShape}}(() -> IdDict{Type,PayloadShape}())
-can_store_payload(data::NamedTuple)::Bool = get!(() -> invoke(can_store_payload, Tuple{Any}, data), STORABLE(), typeof(data))
-_payload_shape(data::NamedTuple)::PayloadShape = get!(() -> invoke(_payload_shape, Tuple{Any}, data), SHAPES(), typeof(data))
+const TABLE_COLUMNS = OncePerThread{IdDict{Type,TableColumns}}(() -> IdDict{Type,TableColumns}())
+can_store_table(data::NamedTuple)::Bool = get!(() -> invoke(can_store_table, Tuple{Any}, data), STORABLE(), typeof(data))
+_table_columns(data::NamedTuple)::TableColumns = get!(() -> invoke(_table_columns, Tuple{Any}, data), TABLE_COLUMNS(), typeof(data))
 
 # Whether every string of the table `data` is valid UTF-8: DuckDB takes no other text.
 _valid_text(data)::Bool = (columns = Tables.columns(data); all(name -> _valid_cell(Tables.getcolumn(columns, name)), Tables.columnnames(columns)))
@@ -225,10 +226,10 @@ _valid_cell(_) = true
 _valid_cell(text::AbstractString) = isvalid(text)
 _valid_cell(cells::AbstractVector{<:Union{Missing,Nothing,AbstractString,AbstractVector}}) = all(_valid_cell, cells)
 
-"""Number of rows in one tabular payload."""
-_payload_rows(data)::Int = Tables.rowcount(Tables.columns(data))
+"""The number of rows of the table `data`."""
+_row_count(data)::Int = Tables.rowcount(Tables.columns(data))
 
-_payload_table_name(storage_id::UInt16)::String = "payload_$(storage_id)"
+_duckdb_table_name(duckdb_table_id::UInt16)::String = "table_$(duckdb_table_id)"
 
 function _weight end
 
@@ -836,7 +837,7 @@ function _columns(result::DuckDB.QueryResult)::Dict{Symbol,AbstractVector}
 end
 
 # The strings of `strings`, a tuple, in a vector. The loop runs the same compiled code for tuples of
-# every length, as the column names of payload tables have.
+# every length, as the column names of saved tables have.
 function _strings(@nospecialize(strings::Tuple))::Vector{String}
     found = Vector{String}(undef, nfields(strings))
     for i in eachindex(found)
@@ -1339,100 +1340,112 @@ function key_batches(keys::AbstractVector{StoredKey})::Vector{KeyBatch}
     return batches
 end
 
-# Where the store keeps the payload of a key: its location, the storage id of its table and its
-# sequence number; the hex-serialized type of its container, rebuilt on read with
-# `Tables.materializer`; and its number of rows, which sets how many payloads one query of a read
-# takes.
-struct PayloadPlace
-    location::Tuple{UInt16,UInt32}
-    container::String
+# Item data that is a table is saved as DuckDB columns. Tables with the same column names and types
+# share one DuckDB table, where the column `SEQ_COLUMN` says which of them a row belongs to:
+#
+#   DuckDB table `table_0`, for all tables with the columns `time` and `current`:
+#
+#     __table_seq │ __row │ time │ current
+#     ────────────┼───────┼──────┼────────
+#          7      │   1   │ 0.0  │  1.2      ┐ the table 7, of two rows
+#          7      │   2   │ 0.1  │  1.3      ┘
+#          8      │   1   │ 0.0  │  4.0      ─ the table 8, of one row
+#
+# The DuckDB table `stored_tables` has one row for each saved table. It says under which key of the
+# store the table is saved, and holds the fields of its `StoredTable`.
+
+# Which rows of the file are those of one saved table: the id of its DuckDB table, 0 for
+# `table_0`, and its sequence number, which no other saved table of the file has.
+const StoredTableKey = Tuple{UInt16,UInt32}
+
+# A table in the file, or in the queue of tables to write. `julia_type` is the type that the table
+# had in Julia, such as `DataFrame`, serialized and written in hexadecimal; a read gives a table of
+# that type again. The number of `rows` sets how many tables one query of a read takes.
+struct StoredTable
+    key::StoredTableKey
+    julia_type::String
     rows::Int
 end
 
-# Tables kept as DuckDB columns, one DuckDB table per set of column names and types, under the key
-# of their value. Writes are queued and written in batches by a background task.
-
-# `body` is the Tables.jl table that the caller gave; a read before it is written gives a copy of
-# it, and the background task reads it only through Tables.jl. `container` is the hex-serialized container
-# type, carried in the batch because the store's `containers` map can drop a superseded location
-# while its append is still being flushed.
-struct TabularBodyBatch
-    id::StoredKey
-    body::Any
-    container::String
+# A table that waits in the queue, to be saved under `stored`, the key of its value. `table` is the
+# table that the caller gave: a read before it is written gives a copy of it, and the background
+# task reads it only through Tables.jl. `julia_type` is that of its `StoredTable`.
+struct TableToWrite
+    stored::StoredKey
+    table::Any
+    julia_type::String
 end
 
-_weight(batch::TabularBodyBatch)::Int =
-    (columns = Tables.columns(batch.body); sum(name -> _weight(Tables.getcolumn(columns, name)), Tables.columnnames(columns); init=0))
+_weight(waiting::TableToWrite)::Int =
+    (columns = Tables.columns(waiting.table); sum(name -> _weight(Tables.getcolumn(columns, name)), Tables.columnnames(columns); init=0))
 
-# The number of tasks that append payload rows during one flush. One task cannot store payloads
+# The number of tasks that append the rows of tables during one flush. One task cannot save tables
 # as fast as several workers produce them.
-const PAYLOAD_APPEND_TASKS = 4
+const TABLE_APPEND_TASKS = 4
 
-mutable struct TabularFamilyStore <:
-               AbstractDatabaseStore{Tuple{UInt16,UInt32},TabularBodyBatch}
+# The part of a `DuckDBStore` that saves tables. Writes are queued, and a background task writes them
+# in batches.
+mutable struct TableStore <:
+               AbstractDatabaseStore{StoredTableKey,TableToWrite}
     const writer::Writer
-    ## One connection for each task that appends payload rows during a flush.
+    ## One connection for each task that appends the rows of tables during a flush.
     const append_connections::Vector{DuckDB.Connection}
-    @atomic buffers::Buffers{Tuple{UInt16,UInt32},TabularBodyBatch}
-    ## The hex-serialized name of each container type stored so far.
-    const container_names::KeyedValues{Type,String}
-    ## Where each payload is. An append queues its body before it gives the payload the new place,
-    ## so that a read that finds the place finds the body.
-    const places::KeyedValues{StoredKey,PayloadPlace}
-    ## The storage id of each shape; a new shape gives a new dictionary, which an append swaps in
-    ## before it queues a body of that shape.
-    @atomic schemas::Dict{PayloadShape,UInt16}
+    @atomic buffers::Buffers{StoredTableKey,TableToWrite}
+    ## The Julia types of the tables stored so far, each as the text of `StoredTable.julia_type`.
+    const type_texts::KeyedValues{Type,String}
+    ## The id of the DuckDB table for each set of columns. A new set of columns gives a new dictionary,
+    ## which an append swaps in before it queues a table with those columns.
+    @atomic duckdb_tables::Dict{TableColumns,UInt16}
     @atomic next_seq::UInt32
 end
 
-function TabularFamilyStore(writer::Writer)::TabularFamilyStore
+function TableStore(writer::Writer)::TableStore
     read_connection = _take!(writer.readers)
+    ## One row for each saved table: the key of its value, in `type` and `revision`, and the fields of
+    ## its `StoredTable`, whose key is in `duckdb_table` and `seq`.
     _run(writer.connection, """
-        CREATE TABLE IF NOT EXISTS item_data(
+        CREATE TABLE IF NOT EXISTS stored_tables(
             type VARCHAR,
             revision UBIGINT,
-            storage_id USMALLINT,
+            duckdb_table USMALLINT,
             seq UINTEGER,
-            container TEXT,
+            julia_type TEXT,
             rows UBIGINT,
             PRIMARY KEY (type, revision),
-            UNIQUE (storage_id, seq))""")
+            UNIQUE (duckdb_table, seq))""")
+    ## One row for each DuckDB table of saved tables: its id and the columns of the tables in it.
     _run(writer.connection, """
-        CREATE TABLE IF NOT EXISTS payload_schemas(
-            storage_id USMALLINT PRIMARY KEY,
+        CREATE TABLE IF NOT EXISTS table_columns(
+            duckdb_table USMALLINT PRIMARY KEY,
             column_names VARCHAR[],
             column_types VARCHAR[])""")
-    ## The locations of the payloads that the file holds are read when a key needs them (see
-    ## `learn_locations!`).
-    schemas = Dict{PayloadShape,UInt16}()
+    duckdb_tables = Dict{TableColumns,UInt16}()
     for row in _execute_on_duckdb_threads(
-            read_connection, "SELECT storage_id, column_names, column_types FROM payload_schemas")
-        shape = (
+            read_connection, "SELECT duckdb_table, column_names, column_types FROM table_columns")
+        columns = (
             Tuple(String(name) for name in row.column_names),
             Tuple(String(type) for type in row.column_types),
         )
-        schemas[shape] = UInt16(row.storage_id)
+        duckdb_tables[columns] = UInt16(row.duckdb_table)
     end
     max_seq = Int128(only(_execute_on_duckdb_threads(
-        read_connection, "SELECT coalesce(max(seq), 0) AS seq FROM item_data")).seq)
-    ## A flush that stopped half way leaves payload rows that `item_data` does not name. Their
+        read_connection, "SELECT coalesce(max(seq), 0) AS seq FROM stored_tables")).seq)
+    ## A flush that stopped half way leaves rows of tables that `stored_tables` does not list. Their
     ## sequence numbers are not given out again.
-    for storage_id in values(schemas)
-        table = _quote_identifier(_payload_table_name(storage_id))
+    for duckdb_table_id in values(duckdb_tables)
+        duckdb_table = _quote_identifier(_duckdb_table_name(duckdb_table_id))
         max_seq = max(max_seq, Int128(only(_execute_on_duckdb_threads(
-            read_connection, "SELECT coalesce(max($MB_SEQ_COLUMN), 0) AS seq FROM $table")).seq))
+            read_connection, "SELECT coalesce(max($SEQ_COLUMN), 0) AS seq FROM $duckdb_table")).seq))
     end
     max_seq < typemax(UInt32) ||
         error("Processed-data cache exhausted its UInt32 sequence space")
     _give_back!(writer.readers, read_connection)
-    store = TabularFamilyStore(
+    store = TableStore(
         writer,
-        [DBInterface.connect(writer.database) for _ in 1:PAYLOAD_APPEND_TASKS],
-        Buffers{Tuple{UInt16,UInt32},TabularBodyBatch}(),
+        [DBInterface.connect(writer.database) for _ in 1:TABLE_APPEND_TASKS],
+        Buffers{StoredTableKey,TableToWrite}(),
         KeyedValues{Type,String}(),
-        KeyedValues{StoredKey,PayloadPlace}(),
-        schemas,
+        duckdb_tables,
         UInt32(max_seq + 1),
     )
     _register!(writer, store)
@@ -1558,91 +1571,56 @@ function Base.delete!(store::AbstractDatabaseStore{K,R}, key::K)::Nothing where 
     return nothing
 end
 
-# The storage id of the payload tables of `shape`, a new one for a new shape.
-function _storage_id!(store::TabularFamilyStore, shape::PayloadShape)::UInt16
-    schemas = @atomic store.schemas
+# The id of the DuckDB table for tables with the columns `columns`, a new one for new columns.
+function _duckdb_table_id!(store::TableStore, columns::TableColumns)::UInt16
+    duckdb_tables = @atomic store.duckdb_tables
     while true
-        storage_id = get(schemas, shape, nothing)
-        storage_id === nothing || return storage_id
-        next_storage_id = isempty(schemas) ? 0 : maximum(Int, values(schemas)) + 1
-        next_storage_id <= typemax(UInt16) ||
-            error("Processed-data cache exhausted its UInt16 payload shape space")
-        schemas, done = @atomicreplace store.schemas schemas => merge(schemas, Dict(shape => UInt16(next_storage_id)))
-        done && return UInt16(next_storage_id)
+        id = get(duckdb_tables, columns, nothing)
+        id === nothing || return id
+        new_id = isempty(duckdb_tables) ? 0 : maximum(Int, values(duckdb_tables)) + 1
+        new_id <= typemax(UInt16) || error("the store has no id left for a table with new columns")
+        duckdb_tables, done = @atomicreplace store.duckdb_tables duckdb_tables => merge(duckdb_tables, Dict(columns => UInt16(new_id)))
+        done && return UInt16(new_id)
     end
 end
 
-function Base.append!(
-    store::TabularFamilyStore,
-    payload_key::StoredKey,
-    body,
-)::Nothing
-    ## The caller stores only a `body` that `can_store_payload` accepts.
-    container = get(store.container_names, typeof(body), nothing)
-    if container === nothing
-        container = something(_serialize_hex(typeof(body)))
-        store.container_names[typeof(body)] = container
+# Queue `table`, which `can_store_table` accepts, to be saved under `stored`. The table waits in the
+# queue once this returns, so a read with the `StoredTable` that this gives finds it, there or in the
+# file.
+function Base.append!(store::TableStore, stored::StoredKey, table)::StoredTable
+    julia_type = get(store.type_texts, typeof(table), nothing)
+    if julia_type === nothing
+        julia_type = something(_serialize_hex(typeof(table)))
+        store.type_texts[typeof(table)] = julia_type
     end
-    batch = TabularBodyBatch(payload_key, body, container)
-    shape = _payload_shape(body)
+    waiting = TableToWrite(stored, table, julia_type)
+    columns = _table_columns(table)
     _require_open(store)
-    storage_id = _storage_id!(store, shape)
-    _change!(store) do queue, _
+    duckdb_table_id = _duckdb_table_id!(store, columns)
+    return _change!(store) do queue, _
         seq = (@atomic store.next_seq += UInt32(1)) - UInt32(1)
         seq < typemax(UInt32) || error("Processed-data cache exhausted its UInt32 sequence space")
-        location = (storage_id, seq)
-        _queued!(_ -> BufferMutation{TabularBodyBatch}(BUFFER_APPEND, batch), store, queue, location)
-        old_place, _ = update!(_ -> PayloadPlace(location, batch.container, _payload_rows(batch.body)), store.places, payload_key)
-        old_place === nothing || _deleted!(store, queue, old_place.location)
+        key = (duckdb_table_id, seq)
+        _queued!(_ -> BufferMutation{TableToWrite}(BUFFER_APPEND, waiting), store, queue, key)
+        return StoredTable(key, julia_type, _row_count(table))
     end
-    return nothing
 end
 
-function Base.delete!(store::TabularFamilyStore, payload_key::StoredKey)::Nothing
-    _require_open(store)
-    _change!(store) do queue, _
-        place, _ = update!(Returns(nothing), store.places, payload_key)
-        place === nothing || _deleted!(store, queue, place.location)
-    end
-    return nothing
-end
-
-# Read from `item_data` the locations of the payloads of `keys`, which the store has not seen in this
-# session, with their containers and numbers of rows, for `learn_locations!`.
-function read_locations(store::TabularFamilyStore, keys::AbstractVector{StoredKey})::Vector{Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}}
-    found = Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}[]
+# Look up in the file the tables saved under `keys`. A key without a table has no entry.
+function find_tables(store::TableStore, keys::AbstractVector{StoredKey})::Dict{StoredKey,StoredTable}
+    found = Dict{StoredKey,StoredTable}()
     _with_reader(store.writer) do connection
         ## The file may have closed since the read started.
         _require_open(store)
         for batch in key_batches(keys)
             for row in _execute_on_duckdb_threads(connection,
-                    "SELECT revision, storage_id, seq, container, rows FROM item_data $(batch.condition)")
-                push!(found, ((batch.type, UInt64(row.revision)), (UInt16(row.storage_id), UInt32(row.seq)), String(row.container), Int(row.rows)))
+                    "SELECT revision, duckdb_table, seq, julia_type, rows FROM stored_tables $(batch.condition)")
+                found[(batch.type, UInt64(row.revision))] =
+                    StoredTable((UInt16(row.duckdb_table), UInt32(row.seq)), String(row.julia_type), Int(row.rows))
             end
         end
     end
     return found
-end
-
-# Add the locations given by `read_locations`. A place that an append or a deletion set since stays.
-function learn_locations!(store::TabularFamilyStore, found::AbstractVector{Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}})::Nothing
-    for (key, location, container, rows) in found
-        insert_new!(store.places, key, PayloadPlace(location, container, rows))
-    end
-    return nothing
-end
-
-# Remove the locations that `learn_locations!` added from `found`, unless an append replaced them.
-function forget_locations!(store::TabularFamilyStore, found::AbstractVector{Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}})::Nothing
-    for (key, location, container, rows) in found
-        delete_if!(store.places, key, PayloadPlace(location, container, rows))
-    end
-    return nothing
-end
-
-function Base.haskey(store::TabularFamilyStore, payload_key::StoredKey)::Bool
-    _require_open(store)
-    return haskey(store.places, payload_key)
 end
 
 _queue_empty(store::AbstractDatabaseStore)::Bool = isempty((@atomic store.buffers).queued)
@@ -1837,64 +1815,62 @@ function _read_consistent(read_file, store::AbstractDatabaseStore, wanted)
     end
 end
 
-# Whether the payload at `location` waits in `buffers`, and a copy of its body, as one read from the
-# database is new: `nothing` for a deletion.
-function _pending_tabular_body(buffers::Buffers, location::Tuple{UInt16,UInt32})::Tuple{Bool,Any}
-    waiting, batch = _pending_row(buffers, location)
-    return waiting, batch === nothing ? nothing : safe_copy(batch.body)
+# Whether the table `key` waits in `buffers`, and a copy of it, as one read from the file is new:
+# `nothing` for a deletion.
+function _waiting_table(buffers::Buffers, key::StoredTableKey)::Tuple{Bool,Any}
+    waiting, change = _pending_row(buffers, key)
+    return waiting, change === nothing ? nothing : safe_copy(change.table)
 end
 
 # The most values that one query of a read returns, about 20 MiB of numbers, which the reader holds
-# in memory once more while it places them.
+# in memory once more while it copies them to their tables.
 const READ_BATCH_VALUES = 2_500_000
-const READ_BATCH_PAYLOADS = 1024
+const READ_BATCH_TABLES = 1024
 
 """
-Read the stored payloads at `locations`, each as a `NamedTuple` of columns. `locations` gives the
-number of rows of each payload.
+Read from the file the tables that are the keys of `row_counts`, each as a `NamedTuple` of columns.
+`row_counts` gives the number of rows of each table.
 
-A read is split into queries of at most `READ_BATCH_VALUES` values, and a payload larger than that
+A read is split into queries of at most `READ_BATCH_VALUES` values, and a table larger than that
 has a query of its own.
 """
-function _read_tabular_locations(
-    store::TabularFamilyStore,
-    locations::Dict{Tuple{UInt16,UInt32},Int},
-)::Dict{Tuple{UInt16,UInt32},Any}
-    by_storage = Dict{UInt16,Vector{UInt32}}()
-    for (storage_id, seq) in keys(locations)
-        push!(get!(() -> UInt32[], by_storage, storage_id), seq)
+function _read_tables(store::TableStore, row_counts::Dict{StoredTableKey,Int})::Dict{StoredTableKey,Any}
+    ## The sequence numbers of the tables to read from each DuckDB table.
+    wanted = Dict{UInt16,Vector{UInt32}}()
+    for (duckdb_table_id, seq) in keys(row_counts)
+        push!(get!(() -> UInt32[], wanted, duckdb_table_id), seq)
     end
-    rows_by_location = Dict{Tuple{UInt16,UInt32},Any}()
-    ## The column names and DuckDB column types of each payload table, as vectors, whose type is the
+    found = Dict{StoredTableKey,Any}()
+    ## The column names and DuckDB column types of each DuckDB table, as vectors, whose type is the
     ## same for tables of any number of columns.
-    shapes = Dict{UInt16,Tuple{Vector{String},Vector{String}}}()
-    for (shape, storage_id) in (@atomic store.schemas)
-        shapes[storage_id] = (_strings(shape[1]), _strings(shape[2]))
+    columns = Dict{UInt16,Tuple{Vector{String},Vector{String}}}()
+    for ((names, types), duckdb_table_id) in (@atomic store.duckdb_tables)
+        columns[duckdb_table_id] = (_strings(names), _strings(types))
     end
-    for (storage_id, seqs) in by_storage
-        table = _quote_identifier(_payload_table_name(storage_id))
-        names, types = shapes[storage_id]
-        ## The number of values of each payload: its rows times its columns.
-        payload_values(seq) = locations[(storage_id, seq)] * length(names)
+    for (duckdb_table_id, seqs) in wanted
+        duckdb_table = _quote_identifier(_duckdb_table_name(duckdb_table_id))
+        names, types = columns[duckdb_table_id]
+        ## The number of values of each table: its rows times its columns.
+        value_count(seq) = row_counts[(duckdb_table_id, seq)] * length(names)
         remaining = sort!(seqs)
         while !isempty(remaining)
-            batch, batch_values = 1, payload_values(remaining[1])
-            while batch < min(length(remaining), READ_BATCH_PAYLOADS) &&
-                    batch_values + payload_values(remaining[batch+1]) <= READ_BATCH_VALUES
+            batch, batch_values = 1, value_count(remaining[1])
+            while batch < min(length(remaining), READ_BATCH_TABLES) &&
+                    batch_values + value_count(remaining[batch+1]) <= READ_BATCH_VALUES
                 batch += 1
-                batch_values += payload_values(remaining[batch])
+                batch_values += value_count(remaining[batch])
             end
             batch_seqs = splice!(remaining, 1:batch)
-            rows = Dict(seq => locations[(storage_id, seq)] for seq in batch_seqs)
-            payloads = all(type -> haskey(DIRECT_READ_TYPES, type), types) ?
-                _read_direct(store, table, rows, names, types) : nothing
-            payloads === nothing && (payloads = _read_converted(store, table, rows))
-            for seq in batch_seqs
-                rows_by_location[(storage_id, seq)] = payloads[seq]
+            rows = Dict(seq => row_counts[(duckdb_table_id, seq)] for seq in batch_seqs)
+            tables = all(type -> haskey(DIRECT_READ_TYPES, type), types) ?
+                _read_direct(store, duckdb_table, rows, names, types) : nothing
+            tables === nothing && (tables = _read_converted(store, duckdb_table, rows))
+            for (seq, table) in tables
+                found[(duckdb_table_id, seq)] = table
             end
         end
     end
-    return rows_by_location
+    return found
 end
 
 # The Julia element type of each DuckDB column type that a read copies straight from the query
@@ -1905,24 +1881,24 @@ const DIRECT_READ_TYPES = Dict{String,DataType}(
     "FLOAT" => Float32, "DOUBLE" => Float64)
 
 """
-Read the payloads of one payload table whose column types are all in `DIRECT_READ_TYPES`, given by
-their sequence numbers with their numbers of rows in `rows`.
-Each value is copied from the chunks of the query result to its row in its payload, with no other
-copy. `nothing` when a column has a missing value; the caller reads those payloads with
+Read tables from the DuckDB table `duckdb_table`, whose column types are all in `DIRECT_READ_TYPES`.
+`rows` gives the sequence number of each table to read, with its number of rows.
+Each value is copied from the chunks of the query result to its row in its table, with no other
+copy. `nothing` when a column has a missing value; the caller reads those tables with
 `_read_converted`.
 """
-function _read_direct(store::TabularFamilyStore, table::String, rows::Dict{UInt32,Int}, names::Vector{String}, types::Vector{String})
+function _read_direct(store::TableStore, duckdb_table::String, rows::Dict{UInt32,Int}, names::Vector{String}, types::Vector{String})
     seqs = collect(keys(rows))
     element_types = [DIRECT_READ_TYPES[type] for type in types]
     columns = Dict{UInt32,Vector{AbstractVector}}(
         seq => AbstractVector[Vector{T}(undef, count) for T in element_types] for (seq, count) in rows)
-    selected = join([MB_SEQ_COLUMN; MB_ROW_COLUMN; _quote_identifier.(names)], ", ")
+    selected = join([SEQ_COLUMN; ROW_COLUMN; _quote_identifier.(names)], ", ")
     runs = Run[]
     complete = _with_reader(store.writer) do connection
         ## The file may have closed since the read started.
         _require_open(store)
         result = _execute_on_duckdb_threads(connection,
-            "SELECT $selected FROM $table WHERE $MB_SEQ_COLUMN IN ($(join(seqs, ", ")))")
+            "SELECT $selected FROM $duckdb_table WHERE $SEQ_COLUMN IN ($(join(seqs, ", ")))")
         try
             while (chunk = DuckDB.nextDataChunk(result)) !== missing
                 try
@@ -1944,50 +1920,51 @@ function _read_direct(store::TabularFamilyStore, table::String, rows::Dict{UInt3
     end
     complete || return nothing
     data_names = Tuple(Symbol.(names))
-    payloads = Dict{UInt32,Any}()
+    tables = Dict{UInt32,Any}()
     for seq in seqs
-        payloads[seq] = NamedTuple{data_names}(Tuple(columns[seq]))
+        tables[seq] = NamedTuple{data_names}(Tuple(columns[seq]))
     end
-    return payloads
+    return tables
 end
 
 """
-Read the payloads of one payload table, given as in `_read_direct`, through DuckDB.jl's conversion of the query result to
-Julia columns, which handles every column type and missing values.
+Read tables as `_read_direct` does, through DuckDB.jl's conversion of the query result to Julia
+columns, which handles every column type and missing values.
 """
-function _read_converted(store::TabularFamilyStore, table::String, rows::Dict{UInt32,Int})
-    seqs = collect(keys(rows))
-    seq_name, row_name = Symbol(MB_SEQ_COLUMN), Symbol(MB_ROW_COLUMN)
+function _read_converted(store::TableStore, duckdb_table::String, rows::Dict{UInt32,Int})
+    seq_name, row_name = Symbol(SEQ_COLUMN), Symbol(ROW_COLUMN)
     ## One materialized query, which DuckDB runs on all threads. Its rows come in no order; each
-    ## value goes to its place from the seq and row columns.
+    ## value goes to its table and row by the seq and row columns.
     result = _with_reader(store.writer) do connection
         ## The file may have closed since the read started.
         _require_open(store)
         Tables.columntable(_execute_on_duckdb_threads(connection,
-            "SELECT * FROM $table WHERE $MB_SEQ_COLUMN IN ($(join(seqs, ", ")))"))
+            "SELECT * FROM $duckdb_table WHERE $SEQ_COLUMN IN ($(join(keys(rows), ", ")))"))
     end
     data_names = Tuple(name for name in keys(result) if name ∉ (seq_name, row_name))
     seq_column, row_column = result[seq_name], result[row_name]
+    ## A table deleted meanwhile has no rows, and its columns would stay undefined.
+    present = Set{UInt32}(seq_column)
     columns = Dict{UInt32,Vector{AbstractVector}}(
-        seq => AbstractVector[similar(result[name], count) for name in data_names] for (seq, count) in rows)
+        seq => AbstractVector[similar(result[name], count) for name in data_names] for (seq, count) in rows if count == 0 || seq in present)
     runs = _runs!(Run[], columns, seq_column, row_column, length(seq_column))
     for (index, name) in enumerate(data_names)
         _scatter!(runs, index, result[name])
     end
     return Dict(seq => NamedTuple{data_names}(Tuple(map(columns[seq]) do column
         ## The database reports a column as one that allows missing values when any row of the
-        ## query has one; a payload column without missing values comes back without it.
+        ## query has one; the column of a table without missing values comes back without it.
         Missing <: eltype(column) && !any(ismissing, column) ?
             convert(Vector{nonmissingtype(eltype(column))}, column) : column
-    end)) for seq in seqs)
+    end)) for seq in keys(columns))
 end
 
-# Consecutive query rows that go to consecutive rows of one payload: the payload's columns, the
+# Consecutive query rows that go to consecutive rows of one table: the columns of the table, the
 # first row there, the first query row and the number of rows.
 const Run = Tuple{Vector{AbstractVector},Int,Int,Int}
 
-# The runs of the first `count` query rows, whose payloads and rows are in `seqs` and `rows`. The
-# rows of one payload mostly follow each other, so a chunk of query rows has few runs.
+# The runs of the first `count` query rows, whose tables and rows are in `seqs` and `rows`. The
+# rows of one table mostly follow each other, so a chunk of query rows has few runs.
 function _runs!(runs::Vector{Run}, columns::Dict{UInt32,Vector{AbstractVector}}, seqs::AbstractVector, rows::AbstractVector, count::Int)
     empty!(runs)
     checkbounds(seqs, 1:count); checkbounds(rows, 1:count)
@@ -2003,87 +1980,55 @@ function _runs!(runs::Vector{Run}, columns::Dict{UInt32,Vector{AbstractVector}},
     return runs
 end
 
-# Copy each run of `values` to the column `index` of its payload.
+# Copy each run of `values` to the column `index` of its table.
 function _scatter!(runs::Vector{Run}, index::Int, values::AbstractVector{T}) where {T}
-    for (payload, row, position, count) in runs
-        copyto!(payload[index]::Vector{T}, row, values, position, count)
+    for (table, row, position, count) in runs
+        copyto!(table[index]::Vector{T}, row, values, position, count)
     end
     return nothing
 end
 
 """
-Build the columns of a payload as `hex`, the hex-serialized type of table that it had when written,
-with `Tables.materializer`. `nothing` when that type no longer exists, as after a change of the
-project's code: the value counts as missing, so Core computes it again. Columns that are such a table
-already stay as they are, so that Julia compiles nothing for the columns of each project.
+The table that `columns` had when it was written: a table of the type `julia_type` (see
+`StoredTable`), made with `Tables.materializer`. `nothing` when that type no longer exists, as after a
+change of the project's code: the value counts as missing, so Core computes it again. Columns that
+are such a table already stay as they are, so that Julia compiles nothing for the columns of each project.
 """
-function _materialize_payload(hex::String, @nospecialize(columns))
-    container = try
-        _deserialize_hex(hex)
+function _rebuilt_table(julia_type::String, @nospecialize(columns))
+    T = try
+        _deserialize_hex(julia_type)
     catch
         return nothing
     end
-    return columns isa container ? columns : materialized(container, columns)
+    return columns isa T ? columns : materialized(T, columns)
 end
 
-# The columns of a payload just read, as a `container`. The columns are new arrays that nothing
-# else holds, so a container type may take them without copying them.
-materialized(container, columns) = Tables.materializer(container)(columns)
+# A table of type `T` with the columns `columns`, just read. They are new arrays that nothing else
+# holds, so the table may take them without copying them.
+materialized(T, columns) = Tables.materializer(T)(columns)
 # `DataFrame(columns)` copies each column by default, which doubles the memory a read fills.
 materialized(::Type{<:DataFrame}, columns) = DataFrame(columns; copycols=false)
 
-function Base.read(
-    store::TabularFamilyStore,
-    payload_keys::Vector{StoredKey},
-)::Dict{StoredKey,Any}
-    ## Typed, as each pass replaces it: a captured variable that changes is otherwise of unknown type.
-    remaining::Vector{StoredKey} = unique(payload_keys)
-    results = Dict{StoredKey,Any}()
-    while !isempty(remaining)
-        places = Dict{StoredKey,PayloadPlace}()
-        stored_rows = Dict{Tuple{UInt16,UInt32},Int}()
-        _require_open(store)
-        ## An append queues the body before it sets the place, so the buffers loaded after the
-        ## places hold every body that the places name and that the file does not hold yet.
-        found = [key => get(store.places, key, nothing) for key in remaining]
-        before = @atomic store.buffers
-        for (key, place) in found
-            if place === nothing
-                results[key] = nothing
-                continue
-            end
-            handled, data = _pending_tabular_body(before, place.location)
-            if handled
-                results[key] = data
-            else
-                places[key] = place
-                stored_rows[place.location] = place.rows
-            end
-        end
-        isempty(places) && break
-        stored = _read_tabular_locations(store, stored_rows)
-        retry = StoredKey[]
-        _require_open(store)
-        found = [key => get(store.places, key, nothing) for key in keys(places)]
-        after = @atomic store.buffers
-        for (key, current) in found
-            place = places[key]
-            if current === nothing
-                results[key] = nothing
-                continue
-            end
-            handled, data = _pending_tabular_body(after, current.location)
-            if handled
-                results[key] = data
-            elseif current.location == place.location
-                results[key] = _materialize_payload(place.container, stored[place.location])
-            else
-                push!(retry, key)
-            end
-        end
-        remaining = retry
+# Read `tables`, given by the keys of their values. The result has `nothing` for a table whose Julia
+# type no longer exists, and `nothing` or no entry for one deleted before or during the read.
+# `is_current(key)` tells whether the store still has this table under `key`: a deletion changes
+# that first, and only then removes the table from the queue or from the file.
+function Base.read(is_current, store::TableStore, tables::Dict{StoredKey,StoredTable})::Dict{StoredKey,Any}
+    found = Dict{StoredKey,Any}()
+    row_counts = Dict{StoredTableKey,Int}()
+    _require_open(store)
+    buffers = @atomic store.buffers
+    for (key, stored) in tables
+        waiting, table = _waiting_table(buffers, stored.key)
+        ## A current table that does not wait is in the file, and so is its DuckDB table.
+        waiting ? (found[key] = table) : is_current(key) && (row_counts[stored.key] = stored.rows)
     end
-    return results
+    from_file = _read_tables(store, row_counts)
+    _require_open(store)
+    for (key, stored) in tables
+        haskey(from_file, stored.key) && is_current(key) && (found[key] = _rebuilt_table(stored.julia_type, from_file[stored.key]))
+    end
+    return found
 end
 
 # Flush
@@ -2115,96 +2060,91 @@ function _flush_to_db!(
     return nothing
 end
 
-function _delete_payloads!(
-    connection,
-    locations::Vector{Tuple{UInt16,UInt32}},
-)::Nothing
-    ## TODO: a cleanup outside the writes, which drops the payload tables that no item uses, removes
-    ## their rows of `payload_schemas`, compacts the file, and maybe rewrites the rows in the order
+# Delete from the file the rows of the tables `keys`.
+function _delete_tables!(connection, keys::Vector{StoredTableKey})::Nothing
+    ## TODO: a cleanup outside the writes, which drops the DuckDB tables that no item uses, removes
+    ## their rows of `table_columns`, compacts the file, and maybe rewrites the rows in the order
     ## of the items of the workspace. Deletes here stay cheap and read nothing.
-    for storage_id in unique(first.(locations))
-        _delete_rows!(connection, _quote_identifier(_payload_table_name(storage_id)),
-            NamedTuple{(Symbol(MB_SEQ_COLUMN),)}(([seq for (id, seq) in locations if id == storage_id],)))
+    for duckdb_table_id in unique(first.(keys))
+        _delete_rows!(connection, _quote_identifier(_duckdb_table_name(duckdb_table_id)),
+            NamedTuple{(Symbol(SEQ_COLUMN),)}(([seq for (id, seq) in keys if id == duckdb_table_id],)))
     end
-    return _delete_rows!(connection, "item_data", NamedTuple{(:storage_id, :seq)}(_columns_of(locations)))
+    return _delete_rows!(connection, "stored_tables", NamedTuple{(:duckdb_table, :seq)}(_columns_of(keys)))
 end
 
 function _flush_to_db!(
-    store::TabularFamilyStore,
-    batch::Dict{
-        Tuple{UInt16,UInt32},
-        BufferMutation{TabularBodyBatch},
-    },
+    store::TableStore,
+    batch::Dict{StoredTableKey,BufferMutation{TableToWrite}},
 )::Nothing
-    ## The appends of each payload table. A batch has room for all its entries in its first table,
-    ## so that the list does not grow step by step.
-    deleted = Tuple{UInt16,UInt32}[]
-    groups = Dict{UInt16,Vector{Pair{Tuple{UInt16,UInt32},TabularBodyBatch}}}()
-    for (location, mutation) in batch
+    ## The tables to append to each DuckDB table. A batch has room for all its entries in its first
+    ## DuckDB table, so that the list does not grow step by step.
+    deleted = StoredTableKey[]
+    groups = Dict{UInt16,Vector{Pair{StoredTableKey,TableToWrite}}}()
+    for (key, mutation) in batch
         if mutation.kind === BUFFER_DELETE
-            push!(deleted, location)
+            push!(deleted, key)
         elseif mutation.kind === BUFFER_APPEND
-            appends = get!(groups, location[1]) do
-                sizehint!(Pair{Tuple{UInt16,UInt32},TabularBodyBatch}[], isempty(groups) ? length(batch) : 0)
+            appends = get!(groups, key[1]) do
+                sizehint!(Pair{StoredTableKey,TableToWrite}[], isempty(groups) ? length(batch) : 0)
             end
-            push!(appends, location => something(mutation.row))
+            push!(appends, key => something(mutation.row))
         else
-            error("TabularFamilyStore replaces physical data with delete plus append, never edit")
+            error("TableStore replaces a table with a deletion and an append, never an edit")
         end
     end
-    ## The flush has three transactions, so that several tasks can append the payload rows. A
-    ## reader finds a payload through `item_data`, which is written last.
-    ## A write that failed may have left the rows of some payloads: they go before they are written again.
+    ## The flush has three transactions, so that several tasks can append the rows of the tables. A
+    ## reader finds a table through `stored_tables`, which is written last.
+    ## A write that failed may have left the rows of some tables: they go before they are written again.
     (@atomic store.writer.failed) && foreach(appends -> append!(deleted, first.(appends)), values(groups))
     _transaction(store.writer.connection) do
-        for (storage_id, storage_appends) in groups
-            columns, types = _payload_shape(first(storage_appends).second.body)
+        for (duckdb_table_id, appends) in groups
+            names, types = _table_columns(first(appends).second.table)
             definitions = join(
-                ("$(_quote_identifier(name)) $type" for (name, type) in zip(columns, types)), ", ")
-            table = _quote_identifier(_payload_table_name(storage_id))
-            _run(store.writer.connection, "CREATE TABLE IF NOT EXISTS $table (" *
-                "$MB_SEQ_COLUMN UINTEGER, $MB_ROW_COLUMN UBIGINT, $definitions)")
-            _run(store.writer.connection, "INSERT INTO payload_schemas VALUES ($storage_id, " *
-                "[$(join(sql_text.(columns), ", "))], [$(join(sql_text.(types), ", "))]) ON CONFLICT (storage_id) DO NOTHING")
+                ("$(_quote_identifier(name)) $type" for (name, type) in zip(names, types)), ", ")
+            duckdb_table = _quote_identifier(_duckdb_table_name(duckdb_table_id))
+            _run(store.writer.connection, "CREATE TABLE IF NOT EXISTS $duckdb_table (" *
+                "$SEQ_COLUMN UINTEGER, $ROW_COLUMN UBIGINT, $definitions)")
+            _run(store.writer.connection, "INSERT INTO table_columns VALUES ($duckdb_table_id, " *
+                "[$(join(sql_text.(names), ", "))], [$(join(sql_text.(types), ", "))]) ON CONFLICT (duckdb_table) DO NOTHING")
         end
-        _delete_payloads!(store.writer.connection, deleted)
+        _delete_tables!(store.writer.connection, deleted)
     end
     isempty(groups) && return nothing
 
-    ## The rows of one payload follow each other in the file, and so do payloads with consecutive
+    ## The rows of one table follow each other in the file, and so do tables with consecutive
     ## sequence numbers. DuckDB keeps the smallest and largest number of each block of rows, so a
-    ## read of one payload then skips all blocks but one or two.
+    ## read of one table then skips all blocks but one or two.
     foreach(appends -> sort!(appends; by=first), values(groups))
-    ## Each task takes parts of the payloads of one table until none is left.
+    ## Each task takes some of the tables of one DuckDB table until none is left.
     parts = Channel{Tuple{UInt16,UnitRange{Int}}}(Inf)
-    for (storage_id, storage_appends) in groups,
-            part in Iterators.partition(eachindex(storage_appends), cld(length(storage_appends), PAYLOAD_APPEND_TASKS))
-        put!(parts, (storage_id, part))
+    for (duckdb_table_id, appends) in groups,
+            part in Iterators.partition(eachindex(appends), cld(length(appends), TABLE_APPEND_TASKS))
+        put!(parts, (duckdb_table_id, part))
     end
     close(parts)
     tasks = map(store.append_connections) do connection
-        Base.Threads.@spawn for (storage_id, part) in parts
-            columns, _ = _payload_shape(first(groups[storage_id]).second.body)
+        Base.Threads.@spawn for (duckdb_table_id, part) in parts
+            names, _ = _table_columns(first(groups[duckdb_table_id]).second.table)
             _transaction(connection) do
-                _append(connection, _payload_table_name(storage_id)) do rows
-                    ## The payloads of one storage id have the same shape: `append!` gives it from
-                    ## the shape.
-                    for (location, entry) in view(groups[storage_id], part)
-                        body, count = Tables.columns(entry.body), _payload_rows(entry.body)
-                        append!(rows, AbstractVector[fill(location[2], count), UnitRange{UInt64}(1, count),
-                            (Tables.getcolumn(body, i) for i in eachindex(columns))...], count)
+                _append(connection, _duckdb_table_name(duckdb_table_id)) do rows
+                    ## The tables of one DuckDB table have the same columns: `append!` chooses the
+                    ## DuckDB table by the columns.
+                    for ((_, seq), entry) in view(groups[duckdb_table_id], part)
+                        columns, count = Tables.columns(entry.table), _row_count(entry.table)
+                        append!(rows, AbstractVector[fill(seq, count), UnitRange{UInt64}(1, count),
+                            (Tables.getcolumn(columns, i) for i in eachindex(names))...], count)
                     end
                 end
             end
         end
     end
-    ## Every writer finishes before the payload locations are recorded, also when one fails.
+    ## Every task finishes before the tables are listed in `stored_tables`, also when one fails.
     waitall(tasks; failfast=false)
 
     _transaction(store.writer.connection) do
-        entries = [(entry.id..., location..., entry.container, UInt64(_payload_rows(entry.body)))
-            for appends in values(groups) for (location, entry) in appends]
-        _append(store.writer.connection, "item_data", _columns_of(entries))
+        entries = [(entry.stored..., key..., entry.julia_type, UInt64(_row_count(entry.table)))
+            for appends in values(groups) for (key, entry) in appends]
+        _append(store.writer.connection, "stored_tables", _columns_of(entries))
     end
     return nothing
 end
@@ -2214,7 +2154,7 @@ end
 # Close the connections that a store of a database table opened for itself, besides those of its
 # writer.
 _close_connections!(::AbstractDatabaseStore)::Nothing = nothing
-_close_connections!(store::TabularFamilyStore)::Nothing = foreach(DBInterface.close!, store.append_connections)
+_close_connections!(store::TableStore)::Nothing = foreach(DBInterface.close!, store.append_connections)
 
 """
     close!(writer)

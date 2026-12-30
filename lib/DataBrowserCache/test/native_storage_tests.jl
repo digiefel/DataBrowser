@@ -244,12 +244,12 @@ end
         rename(from, to) = DataBrowserCache._run(store.serialized, "ALTER TABLE $from RENAME TO $to")
 
         # Without one of its tables, each write of the file fails.
-        rename("item_data", "hidden")
+        rename("stored_tables", "hidden")
         write(store, 1, table("a", [1, 2]))
         @test timedwait(() -> !isempty(errors.logs), 60) == :ok
         @test read(store, TableItem, 1).data.x == [1, 2]
 
-        rename("hidden", "item_data")
+        rename("hidden", "stored_tables")
         write(store, 2, table("b", [3, 4]))
         close(store)
         store = DuckDBStore(path)
@@ -306,8 +306,8 @@ end
         DuckDB = DataBrowserCache.DuckDB
         database = DuckDB.DB(path)
         count(table) = only(DuckDB.DBInterface.execute(database, "SELECT count(*) AS n FROM $table")).n
-        @test [count(table) for table in ("item_data", "stored_item_types", "stored_item_metadata")] == [2, 2, 2]
-        @test count("payload_0") == 2
+        @test [count(table) for table in ("stored_tables", "stored_items", "stored_item_metadata")] == [2, 2, 2]
+        @test count("table_0") == 2
         DuckDB.DBInterface.close!(database)
     end
 end
@@ -487,6 +487,26 @@ end
     end
 end
 
+@testitem "a DuckDB store always finds a value that a task writes again and again" setup=[StorageTests] begin
+    mktempdir() do dir
+        store = DuckDBStore(joinpath(dir, "values.duckdb"))
+        # The store writes to its file as often as it can, so that reads meet each step of a write.
+        DataBrowserCache.set_write_limits!(store, DataBrowserCache.WriteLimits(interval=0.001))
+        write(store, 1, table("a", [0.0]))
+        writes = Threads.@spawn for n in 1:2000
+            write(store, 1, table("a", [Float64(n)]))
+            n % 5 == 0 && sleep(0.001)
+        end
+        missing_reads = 0
+        while !istaskdone(writes)
+            missing_reads += only(read(store, TableItem, [1])) === nothing
+        end
+        wait(writes)
+        @test missing_reads == 0
+        close(store)
+    end
+end
+
 @testitem "a DuckDB store keeps a value computed again when a slower read found the old copy unreadable" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
@@ -497,7 +517,7 @@ end
         close(store)
         store = DuckDBStore(path)
         @test all(k -> haskey(store, TextItem, k), 1:100)
-        old = [DataBrowserCache.held(store, DataBrowserCache.stored_key(TextItem, k)) for k in 1:100]
+        old = [DataBrowserCache.value_record(store, DataBrowserCache.stored_key(TextItem, k)) for k in 1:100]
         # A worker computes each value again and writes it. A slower read, which found the old copy
         # unreadable, then deletes what it found.
         for k in 1:100
@@ -509,7 +529,7 @@ end
         store = DuckDBStore(path)
         @test all(k -> read(store, TextItem, k).text == "new $k", 1:100)
         # With no write since, the read deletes the unreadable copy.
-        found = DataBrowserCache.held(store, DataBrowserCache.stored_key(TextItem, 1))
+        found = DataBrowserCache.value_record(store, DataBrowserCache.stored_key(TextItem, 1))
         DataBrowserCache.delete_unreadable!(store, TextItem, 1, found)
         close(store)
         store = DuckDBStore(path)
@@ -542,7 +562,7 @@ end
         close(store)
         database = DataBrowserCache.DuckDB.DB(path)
         tables = [row.table_name for row in DataBrowserCache.DBInterface.execute(database,
-            "SELECT table_name FROM information_schema.tables WHERE table_name LIKE 'payload%' AND table_name <> 'payload_schemas'")]
+            "SELECT table_name FROM information_schema.tables WHERE table_name LIKE 'table_%' AND table_name <> 'table_columns'")]
         @test sum(table -> only(DataBrowserCache.DBInterface.execute(database, "SELECT count(*) AS n FROM \"$table\"")).n,
             tables; init=0) == 1000
         close(database)
