@@ -46,13 +46,14 @@ class Files {
   }
 }
 
-// `cards` and `plain` are the values in look.css and theme.css themselves.
+// `cards` and `system` are the values in look.css and theme.css themselves. Each color in theme.css has a value for the light and one
+// for the dark appearance: `system` takes the one of the system, and the files `light` and `dark` always the same one.
 const looks = new Files('look', byName({ cards: {}, ...import.meta.glob<Values>('../looks/*.json', { eager: true, import: 'default' }) }))
-const themes = new Files('theme', byName({ plain: {}, ...import.meta.glob<Values>('../themes/*.json', { eager: true, import: 'default' }) }))
+const themes = new Files('theme', byName({ system: {}, ...import.meta.glob<Values>('../themes/*.json', { eager: true, import: 'default' }) }))
 const shapes = new Set(Array.from(lookParts.matchAll(/^ *--([\w-]+):/gm), found => found[1]))
 
 const lookName = () => looks.chosen ?? 'cards'
-const themeName = (look = lookName()) => themes.chosen ?? looks.get(look).theme ?? 'plain'
+const themeName = (look = lookName()) => themes.chosen ?? looks.get(look).theme ?? 'system'
 
 /** Give the web client the shapes of `look` and the colors of `theme`. */
 function show(look = lookName(), theme = themeName(look)) {
