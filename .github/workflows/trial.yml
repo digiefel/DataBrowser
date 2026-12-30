@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kinds: ["outer-p,outer-d", "outer-p", "a-p,a-d", "agent", "agent,a-d", "outer-p,outer-d,a-p,a-d,agent"]
+        kinds: ["outer-p,outer-d", "outer-p", "a-p,a-d", "agent", "outer-p,outer-d,a-p,a-d,agent"]
     runs-on: windows-latest
     defaults: {run: {shell: bash}}
     env: {JULIA_PKG_PRECOMPILE_AUTO: "0"}

@@ -68,12 +68,13 @@ for id in ("a",)
 end
 post(path, code="") = String(HTTP.request("POST", "$agents$path", [], code; status_exception=false, retry=false, request_timeout=45).body)
 kind_of = Dict("outer" => user, "a" => app)
-short(text) = last(replace(text, r"\s+" => " "), 300)
+short(text) = last(replace(text, r"\s+" => " "), 3000)
 function fail(what)
     println("FAILED ", what); touch(dumpfile * ".ask"); sleep(12)
     for f in (dumpfile, TRACE); isfile(f) && (println("--- ", f); println(join(last(readlines(f), f == TRACE ? 80 : 1500), "\n"))); end
     flush(stdout)
 end
+relay_lag(path) = ""
 function press(id, print)
     page = kind_of[id]
     clear(page, id) || return "clear before"
@@ -84,7 +85,7 @@ function press(id, print)
     type(page, id, "\x03")
     soon(() -> occursin("InterruptException", screen(page, id)); timeout=15) || return "Ctrl+C: " * short(screen(page, id))
     enter(page, id, "print(\"\\e[H\\e[2J\\e[3J\")")
-    soon(() -> strip(screen(page, id)) == "julia>"; timeout=15) || return "clear after: " * short(screen(page, id))
+    soon(() -> strip(screen(page, id)) == "julia>"; timeout=15) || return "clear after: " * short(screen(page, id)) * string(relay_lag(TRACE))
     return ""
 end
 function stop_agent()
@@ -98,9 +99,10 @@ function stop_agent()
     return ""
 end
 counts = Dict{String,Int}()
-start = time(); k = 0; bad = false
+start = time(); round_number = 0; bad = false
 while time() - start < SECONDS
-    kind = KINDS[mod1(global k += 1, length(KINDS))]
+    global round_number += 1
+    kind = KINDS[mod1(round_number, length(KINDS))]
     failure = try
         kind == "agent" ? stop_agent() : press(split(kind, '-')[1], endswith(kind, "p") ? "println(\"x\")" : "display(1)")
     catch e; sprint(showerror, e); end
