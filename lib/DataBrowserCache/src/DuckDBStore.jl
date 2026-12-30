@@ -314,8 +314,10 @@ How a `DuckDBStore` keeps a value, or the data of an item, in its file: a `Table
 """
 abstract type Layout end
 
-"""A table, or a value as a [`Serialized`](@ref) table, kept in the tables of `TabularFamilyStore`."""
-struct TableLayout <: Layout end
+"""A table, or a value as a [`Serialized`](@ref) table, kept at `place` in the tables of `TabularFamilyStore`."""
+struct TableLayout <: Layout
+    place::PayloadPlace
+end
 
 """A value kept as rows of `stored_value_parts`, one for each of its `parts` (see `_parts!`)."""
 struct PartsLayout <: Layout
@@ -336,10 +338,6 @@ struct Held
 end
 
 const NOT_HELD = Held(false, nothing, 0)
-
-# The layout of a value that the file holds from an earlier session: `table` tells whether it is in the
-# tables, and `parts` is its number of rows in `stored_value_parts`.
-_found_layout(table::Bool, parts::Int)::Union{Nothing,Layout} = parts > 0 ? PartsLayout(parts) : table ? TableLayout() : nothing
 
 """
     DuckDBStore(path)
@@ -507,21 +505,14 @@ Base.write(store::DuckDBStore, key::Integer, value) = put!(store.queue, UInt64(k
 function learn!(store::DuckDBStore, keys::AbstractVector{StoredKey})::Nothing
     unknown = unique!([key for key in keys if !known(store, key)])
     isempty(unknown) && return nothing
-    items, parts, locations = _at_once(
+    items, parts, places = _at_once(
         () -> _rows_of_keys(store, "stored_item_types", unknown),
         () -> _rows_of_keys(store, "stored_value_parts", unknown),
-        () -> read_locations(store.tables, unknown))
-    ## The places of the data go in first: once a key is learned, the task of the queue may delete
-    ## it, and only a place that it finds lets it delete the data rows too.
-    learn_locations!(store.tables, locations)
-    tables = Set{StoredKey}(first.(locations))
-    learned = Set{StoredKey}(key for key in unknown
-        if insert_new!(store.keys, key, Held(haskey(items, key), _found_layout(haskey(items, key) || key in tables, get(parts, key, 0)), 0)))
-    ## A key that a write or a deletion made known meanwhile left the file by its key (see
-    ## `ForgottenKeys`), data rows included: the place read from the file goes too, unless a write
-    ## set a new one. Another read may have learned the key too, and then it keeps its place.
-    from_file(found::Held) = found.write == 0 && found != NOT_HELD
-    forget_locations!(store.tables, filter(found -> !(first(found) in learned) && !from_file(held(store, first(found))), locations))
+        () -> read_places(store.tables, unknown))
+    for key in unknown
+        layout = haskey(parts, key) ? PartsLayout(parts[key]) : haskey(places, key) ? TableLayout(places[key]) : nothing
+        insert_new!(store.keys, key, Held(haskey(items, key), layout, 0))
+    end
     return nothing
 end
 
@@ -571,8 +562,7 @@ end
 function _save!(store::DuckDBStore, stored::StoredKey, value)
     layout, content = _whole_layout(store, value)
     delete!(store, stored)
-    _save_data!(store, stored, layout, content)
-    _held!(store, stored, false, layout)
+    _held!(store, stored, false, _save_data!(store, stored, layout, content))
     return content
 end
 
@@ -593,8 +583,7 @@ function _save!(store::DuckDBStore, stored::StoredKey, item::DataBrowserAPI.Abst
     ## cache and the metadata of the workspace in memory keep the first type of a name too.
     edit!(store.metadata_rows, [stored => given]; fresh)
     append!(store.shell_rows, stored, StoredShell(stored..., String(id(item)), _serialize_type(typeof(item))))
-    _save_data!(store, stored, layout, content)
-    _held!(store, stored, true, layout)
+    _held!(store, stored, true, _save_data!(store, stored, layout, content))
     return content
 end
 
@@ -609,31 +598,31 @@ end
 # `READ_BATCH_IDS` values, and all of them have to fit in the memory of DuckDB.
 const LARGEST_PARTS = 2^18
 
-# The layout of `value` kept whole, with what it saves: its parts when it is small and `StructUtils`
+# The type of layout for `value` kept whole, with what it saves: its parts when it is small and `StructUtils`
 # saves it so that `StructUtils.make` builds it again, else its serialized bytes.
-function _whole_layout(store::DuckDBStore, value)::Pair{<:Layout,<:Any}
+function _whole_layout(store::DuckDBStore, value)::Pair{DataType,<:Any}
     parts = _lowered(store.part_rows, value)
     parts !== nothing && sum(part -> 64 + _weight(get(part, :value, 0)), parts) <= LARGEST_PARTS &&
-        return PartsLayout(length(parts)) => parts
-    return TableLayout() => serialized(value)
+        return PartsLayout => parts
+    return TableLayout => serialized(value)
 end
 
-# The layout of the data of an item: a table when DuckDB columns can hold it, else as a whole value.
-_data_layout(store::DuckDBStore, data)::Pair{<:Layout,<:Any} =
-    can_store_payload(data) && _valid_text(data) ? TableLayout() => data : _whole_layout(store, data)
+# The type of layout for the data of an item: a table when DuckDB columns can hold it, else as a whole value.
+_data_layout(store::DuckDBStore, data)::Pair{DataType,<:Any} =
+    can_store_payload(data) && _valid_text(data) ? TableLayout => data : _whole_layout(store, data)
 
-# Queue the writes of `content`, saved in `layout` under `stored`. The deletion of what the key held
+# Queue the writes of the data under `stored`, and give its layout. The deletion of what the key held
 # before is queued already, so each key is new to the file.
-_save_data!(store::DuckDBStore, stored::StoredKey, ::TableLayout, table) = append!(store.tables, stored, table)
-
-function _save_data!(store::DuckDBStore, stored::StoredKey, ::PartsLayout, parts::Vector{Dict{Symbol,Any}})
+_save_data!(store::DuckDBStore, stored::StoredKey, ::Type{TableLayout}, table) = TableLayout(append!(store.tables, stored, table))
+function _save_data!(store::DuckDBStore, stored::StoredKey, ::Type{PartsLayout}, parts::Vector{Dict{Symbol,Any}})
     part_keys = [(stored..., UInt32(part)) for part in eachindex(parts)]
     edit!(store.part_rows, [key => row for (key, row) in zip(part_keys, parts)]; fresh=Set(part_keys))
+    return PartsLayout(length(parts))
 end
 
 # Delete the rows that hold the value under `stored` in `layout`.
 _delete_data!(::DuckDBStore, ::StoredKey, ::Nothing) = nothing
-_delete_data!(store::DuckDBStore, stored::StoredKey, ::TableLayout) = delete!(store.tables, stored)
+_delete_data!(store::DuckDBStore, ::StoredKey, layout::TableLayout) = delete!(store.tables, layout.place.location)
 function _delete_data!(store::DuckDBStore, stored::StoredKey, layout::PartsLayout)
     for part in 1:layout.parts
         delete!(store.part_rows, (stored..., UInt32(part)))
@@ -650,8 +639,20 @@ function _read_values(store::DuckDBStore, @nospecialize(T::Type), keys::Abstract
     stored = StoredKey[stored_key(T, key) for key in keys]
     learn!(store, stored)
     items = Vector{Any}(nothing, length(stored))
+    remaining, changed = collect(eachindex(stored)), Int[]
+    while !isempty(remaining)
+        _read_stored!(items, changed, store, T, keys, stored, remaining)
+        remaining, changed = changed, empty!(remaining)
+    end
+    return items
+end
+
+# Put in `items` the values at the positions `candidates` of `keys`, whose keys in the file are `stored`, and add to
+# `changed` the positions where a write or a deletion came during the read: they are read again.
+function _read_stored!(items::Vector{Any}, changed::Vector{Int}, store::DuckDBStore, @nospecialize(T::Type), keys::AbstractVector,
+        stored::Vector{StoredKey}, candidates::Vector{Int})::Nothing
     remaining = Int[]
-    for position in eachindex(stored)
+    for position in candidates
         found = pending(store.queue, T, UInt64(keys[position]))
         if found === nothing
             push!(remaining, position)
@@ -676,13 +677,17 @@ function _read_values(store::DuckDBStore, @nospecialize(T::Type), keys::Abstract
     ## A value read from the file is new, so the caller may change it; it is not kept in memory.
     for position in remaining
         key = stored[position]
-        ## A value that the read did not find, or an item without its shell, was deleted meanwhile; the
-        ## data of an item can be `nothing`.
+        if held(store, key) != known_keys[key]
+            push!(changed, position)
+            continue
+        end
+        ## A value whose type no longer exists is missing, and so is an item without its shell; the data of
+        ## an item can be `nothing`.
         haskey(values, key) && haskey(shells, key) == known_keys[key].item || continue
         _place!(items, T, position, store, keys[position], known_keys[key], values[key],
             get(shells, key, nothing), get(metadata, key, nothing))
     end
-    return items
+    return nothing
 end
 
 # The values by key that `read_part` gives for each of `parts`, in one `Dict`.
@@ -707,8 +712,11 @@ _place!(::Vector{Any}, @nospecialize(T::Type), ::Int, store::DuckDBStore, key, f
     delete_unreadable!(store, T, key, found)
 
 # The values, or the data of the items, that `store` keeps under `keys` in the layout `L`, by key.
-_read_data(store::DuckDBStore, ::Type{TableLayout}, keys::Vector{StoredKey}, ::Dict{StoredKey,Held})::Dict{StoredKey,Any} =
-    Dict{StoredKey,Any}(key => _deserialized(data) for (key, data) in read(store.tables, keys) if data !== nothing)
+function _read_data(store::DuckDBStore, ::Type{TableLayout}, keys::Vector{StoredKey}, known_keys::Dict{StoredKey,Held})::Dict{StoredKey,Any}
+    places = Dict{StoredKey,PayloadPlace}(key => known_keys[key].layout.place for key in keys)
+    found = read(key -> held(store, key) == known_keys[key], store.tables, places)
+    return Dict{StoredKey,Any}(key => _deserialized(data) for (key, data) in found if data !== nothing)
+end
 _read_data(store::DuckDBStore, ::Type{PartsLayout}, keys::Vector{StoredKey}, known_keys::Dict{StoredKey,Held}) =
     _read_parts(store, keys, known_keys)
 
@@ -786,12 +794,14 @@ function Base.delete!(store::DuckDBStore, stored::StoredKey)
         return store
     end
     found = held(store, stored)
+    found == NOT_HELD && return store
+    ## What the store knows changes before the rows go: a read that misses a row finds the change, and reads the key again.
+    store.keys[stored] = NOT_HELD
     if found.item
         delete!(store.metadata_rows, stored)
         delete!(store.shell_rows, stored)
     end
     _delete_data!(store, stored, found.layout)
-    found == NOT_HELD || (store.keys[stored] = NOT_HELD)
     return store
 end
 

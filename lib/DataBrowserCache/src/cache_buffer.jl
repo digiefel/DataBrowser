@@ -1377,9 +1377,6 @@ mutable struct TabularFamilyStore <:
     @atomic buffers::Buffers{Tuple{UInt16,UInt32},TabularBodyBatch}
     ## The hex-serialized name of each container type stored so far.
     const container_names::KeyedValues{Type,String}
-    ## Where each payload is. An append queues its body before it gives the payload the new place,
-    ## so that a read that finds the place finds the body.
-    const places::KeyedValues{StoredKey,PayloadPlace}
     ## The storage id of each shape; a new shape gives a new dictionary, which an append swaps in
     ## before it queues a body of that shape.
     @atomic schemas::Dict{PayloadShape,UInt16}
@@ -1403,8 +1400,6 @@ function TabularFamilyStore(writer::Writer)::TabularFamilyStore
             storage_id USMALLINT PRIMARY KEY,
             column_names VARCHAR[],
             column_types VARCHAR[])""")
-    ## The locations of the payloads that the file holds are read when a key needs them (see
-    ## `learn_locations!`).
     schemas = Dict{PayloadShape,UInt16}()
     for row in _execute_on_duckdb_threads(
             read_connection, "SELECT storage_id, column_names, column_types FROM payload_schemas")
@@ -1431,7 +1426,6 @@ function TabularFamilyStore(writer::Writer)::TabularFamilyStore
         [DBInterface.connect(writer.database) for _ in 1:PAYLOAD_APPEND_TASKS],
         Buffers{Tuple{UInt16,UInt32},TabularBodyBatch}(),
         KeyedValues{Type,String}(),
-        KeyedValues{StoredKey,PayloadPlace}(),
         schemas,
         UInt32(max_seq + 1),
     )
@@ -1572,11 +1566,13 @@ function _storage_id!(store::TabularFamilyStore, shape::PayloadShape)::UInt16
     end
 end
 
+# Queue the table `body`, the payload of `payload_key`, and give its place. The body waits in the queue once this
+# returns, so a read that gets the place finds the body, there or in the file.
 function Base.append!(
     store::TabularFamilyStore,
     payload_key::StoredKey,
     body,
-)::Nothing
+)::PayloadPlace
     ## The caller stores only a `body` that `can_store_payload` accepts.
     container = get(store.container_names, typeof(body), nothing)
     if container === nothing
@@ -1587,62 +1583,30 @@ function Base.append!(
     shape = _payload_shape(body)
     _require_open(store)
     storage_id = _storage_id!(store, shape)
-    _change!(store) do queue, _
+    return _change!(store) do queue, _
         seq = (@atomic store.next_seq += UInt32(1)) - UInt32(1)
         seq < typemax(UInt32) || error("Processed-data cache exhausted its UInt32 sequence space")
         location = (storage_id, seq)
         _queued!(_ -> BufferMutation{TabularBodyBatch}(BUFFER_APPEND, batch), store, queue, location)
-        old_place, _ = update!(_ -> PayloadPlace(location, batch.container, _payload_rows(batch.body)), store.places, payload_key)
-        old_place === nothing || _deleted!(store, queue, old_place.location)
+        return PayloadPlace(location, container, _payload_rows(body))
     end
-    return nothing
 end
 
-function Base.delete!(store::TabularFamilyStore, payload_key::StoredKey)::Nothing
-    _require_open(store)
-    _change!(store) do queue, _
-        place, _ = update!(Returns(nothing), store.places, payload_key)
-        place === nothing || _deleted!(store, queue, place.location)
-    end
-    return nothing
-end
-
-# Read from `item_data` the locations of the payloads of `keys`, which the store has not seen in this
-# session, with their containers and numbers of rows, for `learn_locations!`.
-function read_locations(store::TabularFamilyStore, keys::AbstractVector{StoredKey})::Vector{Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}}
-    found = Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}[]
+# Read from `item_data` the places of the payloads of `keys`, which the store has not seen in this session.
+function read_places(store::TabularFamilyStore, keys::AbstractVector{StoredKey})::Dict{StoredKey,PayloadPlace}
+    found = Dict{StoredKey,PayloadPlace}()
     _with_reader(store.writer) do connection
         ## The file may have closed since the read started.
         _require_open(store)
         for batch in key_batches(keys)
             for row in _execute_on_duckdb_threads(connection,
                     "SELECT revision, storage_id, seq, container, rows FROM item_data $(batch.condition)")
-                push!(found, ((batch.type, UInt64(row.revision)), (UInt16(row.storage_id), UInt32(row.seq)), String(row.container), Int(row.rows)))
+                found[(batch.type, UInt64(row.revision))] =
+                    PayloadPlace((UInt16(row.storage_id), UInt32(row.seq)), String(row.container), Int(row.rows))
             end
         end
     end
     return found
-end
-
-# Add the locations given by `read_locations`. A place that an append or a deletion set since stays.
-function learn_locations!(store::TabularFamilyStore, found::AbstractVector{Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}})::Nothing
-    for (key, location, container, rows) in found
-        insert_new!(store.places, key, PayloadPlace(location, container, rows))
-    end
-    return nothing
-end
-
-# Remove the locations that `learn_locations!` added from `found`, unless an append replaced them.
-function forget_locations!(store::TabularFamilyStore, found::AbstractVector{Tuple{StoredKey,Tuple{UInt16,UInt32},String,Int}})::Nothing
-    for (key, location, container, rows) in found
-        delete_if!(store.places, key, PayloadPlace(location, container, rows))
-    end
-    return nothing
-end
-
-function Base.haskey(store::TabularFamilyStore, payload_key::StoredKey)::Bool
-    _require_open(store)
-    return haskey(store.places, payload_key)
 end
 
 _queue_empty(store::AbstractDatabaseStore)::Bool = isempty((@atomic store.buffers).queued)
@@ -1889,8 +1853,8 @@ function _read_tabular_locations(
             payloads = all(type -> haskey(DIRECT_READ_TYPES, type), types) ?
                 _read_direct(store, table, rows, names, types) : nothing
             payloads === nothing && (payloads = _read_converted(store, table, rows))
-            for seq in batch_seqs
-                rows_by_location[(storage_id, seq)] = payloads[seq]
+            for (seq, payload) in payloads
+                rows_by_location[(storage_id, seq)] = payload
             end
         end
     end
@@ -1956,7 +1920,6 @@ Read the payloads of one payload table, given as in `_read_direct`, through Duck
 Julia columns, which handles every column type and missing values.
 """
 function _read_converted(store::TabularFamilyStore, table::String, rows::Dict{UInt32,Int})
-    seqs = collect(keys(rows))
     seq_name, row_name = Symbol(MB_SEQ_COLUMN), Symbol(MB_ROW_COLUMN)
     ## One materialized query, which DuckDB runs on all threads. Its rows come in no order; each
     ## value goes to its place from the seq and row columns.
@@ -1964,12 +1927,14 @@ function _read_converted(store::TabularFamilyStore, table::String, rows::Dict{UI
         ## The file may have closed since the read started.
         _require_open(store)
         Tables.columntable(_execute_on_duckdb_threads(connection,
-            "SELECT * FROM $table WHERE $MB_SEQ_COLUMN IN ($(join(seqs, ", ")))"))
+            "SELECT * FROM $table WHERE $MB_SEQ_COLUMN IN ($(join(keys(rows), ", ")))"))
     end
     data_names = Tuple(name for name in keys(result) if name ∉ (seq_name, row_name))
     seq_column, row_column = result[seq_name], result[row_name]
+    ## A payload deleted meanwhile has no rows, and its columns would stay undefined.
+    present = Set{UInt32}(seq_column)
     columns = Dict{UInt32,Vector{AbstractVector}}(
-        seq => AbstractVector[similar(result[name], count) for name in data_names] for (seq, count) in rows)
+        seq => AbstractVector[similar(result[name], count) for name in data_names] for (seq, count) in rows if count == 0 || seq in present)
     runs = _runs!(Run[], columns, seq_column, row_column, length(seq_column))
     for (index, name) in enumerate(data_names)
         _scatter!(runs, index, result[name])
@@ -1979,7 +1944,7 @@ function _read_converted(store::TabularFamilyStore, table::String, rows::Dict{UI
         ## query has one; a payload column without missing values comes back without it.
         Missing <: eltype(column) && !any(ismissing, column) ?
             convert(Vector{nonmissingtype(eltype(column))}, column) : column
-    end)) for seq in seqs)
+    end)) for seq in keys(columns))
 end
 
 # Consecutive query rows that go to consecutive rows of one payload: the payload's columns, the
@@ -2032,58 +1997,25 @@ materialized(container, columns) = Tables.materializer(container)(columns)
 # `DataFrame(columns)` copies each column by default, which doubles the memory a read fills.
 materialized(::Type{<:DataFrame}, columns) = DataFrame(columns; copycols=false)
 
-function Base.read(
-    store::TabularFamilyStore,
-    payload_keys::Vector{StoredKey},
-)::Dict{StoredKey,Any}
-    ## Typed, as each pass replaces it: a captured variable that changes is otherwise of unknown type.
-    remaining::Vector{StoredKey} = unique(payload_keys)
-    results = Dict{StoredKey,Any}()
-    while !isempty(remaining)
-        places = Dict{StoredKey,PayloadPlace}()
-        stored_rows = Dict{Tuple{UInt16,UInt32},Int}()
-        _require_open(store)
-        ## An append queues the body before it sets the place, so the buffers loaded after the
-        ## places hold every body that the places name and that the file does not hold yet.
-        found = [key => get(store.places, key, nothing) for key in remaining]
-        before = @atomic store.buffers
-        for (key, place) in found
-            if place === nothing
-                results[key] = nothing
-                continue
-            end
-            handled, data = _pending_tabular_body(before, place.location)
-            if handled
-                results[key] = data
-            else
-                places[key] = place
-                stored_rows[place.location] = place.rows
-            end
-        end
-        isempty(places) && break
-        stored = _read_tabular_locations(store, stored_rows)
-        retry = StoredKey[]
-        _require_open(store)
-        found = [key => get(store.places, key, nothing) for key in keys(places)]
-        after = @atomic store.buffers
-        for (key, current) in found
-            place = places[key]
-            if current === nothing
-                results[key] = nothing
-                continue
-            end
-            handled, data = _pending_tabular_body(after, current.location)
-            if handled
-                results[key] = data
-            elseif current.location == place.location
-                results[key] = _materialize_payload(place.container, stored[place.location])
-            else
-                push!(retry, key)
-            end
-        end
-        remaining = retry
+# The payloads at `places`, by key, or `nothing` for one whose type no longer exists. A payload deleted before or
+# during the read gives `nothing` or no entry. `holds(key)` tells whether the place of `key` is still the current one:
+# a deletion changes that first, and removes the payload from the queue or from the file only then.
+function Base.read(holds, store::TabularFamilyStore, places::Dict{StoredKey,PayloadPlace})::Dict{StoredKey,Any}
+    payloads = Dict{StoredKey,Any}()
+    stored_rows = Dict{Tuple{UInt16,UInt32},Int}()
+    _require_open(store)
+    buffers = @atomic store.buffers
+    for (key, place) in places
+        waiting, body = _pending_tabular_body(buffers, place.location)
+        ## A payload that does not wait and still holds is in the file, and so is its table.
+        waiting ? (payloads[key] = body) : holds(key) && (stored_rows[place.location] = place.rows)
     end
-    return results
+    stored = _read_tabular_locations(store, stored_rows)
+    _require_open(store)
+    for (key, place) in places
+        haskey(stored, place.location) && holds(key) && (payloads[key] = _materialize_payload(place.container, stored[place.location]))
+    end
+    return payloads
 end
 
 # Flush

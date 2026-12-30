@@ -487,6 +487,26 @@ end
     end
 end
 
+@testitem "a DuckDB store always finds a value that a task writes again and again" setup=[StorageTests] begin
+    mktempdir() do dir
+        store = DuckDBStore(joinpath(dir, "values.duckdb"))
+        # The store writes to its file as often as it can, so that reads meet each step of a write.
+        DataBrowserCache.set_write_limits!(store, DataBrowserCache.WriteLimits(interval=0.001))
+        write(store, 1, table("a", [0.0]))
+        writes = Threads.@spawn for n in 1:2000
+            write(store, 1, table("a", [Float64(n)]))
+            n % 5 == 0 && sleep(0.001)
+        end
+        missing_reads = 0
+        while !istaskdone(writes)
+            missing_reads += only(read(store, TableItem, [1])) === nothing
+        end
+        wait(writes)
+        @test missing_reads == 0
+        close(store)
+    end
+end
+
 @testitem "a DuckDB store keeps a value computed again when a slower read found the old copy unreadable" setup=[StorageTests] begin
     mktempdir() do dir
         path = joinpath(dir, "values.duckdb")
