@@ -1,6 +1,6 @@
 // The small drawing of a list or a matrix of numbers at the end of a line of code. The host makes the values (see `sketch` in Julia).
 
-import { LOOK_CHANGED } from './theme'
+import { LOOK_CHANGED } from './look'
 import { element } from './data'
 
 // `values` goes through one column after the other. A list has two rows: the least and the greatest value of each part of it.

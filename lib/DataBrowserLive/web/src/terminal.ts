@@ -38,7 +38,7 @@ import { BOLD, Emulator, FAINT, INVERSE, INVISIBLE, ITALIC, load, STRIKETHROUGH,
 import { renderer } from './renderer'
 import { whole } from './runtime'
 import { SharedSize } from './size'
-import { LOOK_CHANGED } from './theme'
+import { LOOK_CHANGED } from './look'
 
 // The bytes of the output that a window reads when it opens, and the bytes that one read asks for.
 const TAIL = 1 << 20

@@ -20,6 +20,7 @@
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
   background: var(--bar);
   --gap: 0px;
+  --edge: 0px;
 }
 
 /* A swipe moves by one screen. The first window of a screen is where a swipe stops. */

@@ -1,0 +1,36 @@
+/* The shapes and spaces of the web client, which make its look: here the look `cards`, rounded windows that lie on a
+   surface. The values fit each other, so a change of one calls for a look at the others. Each other look is a file in the
+   folder `looks` with a value for every part. The colors come from theme.css, by their names, so each look goes with each
+   color theme. */
+:root {
+  --font: system-ui, sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  /* The size of the text. Small and large texts are 1px smaller and larger. The lines of a list keep their height. */
+  --size: 12px;
+
+  /* The space between two windows, the space around them all, and the space between the side of a window and its text. */
+  --gap: 6px;
+  --edge: 6px;
+  --inset: 8px;
+  /* The round corners: of a window, of a panel over the windows, of a button, and of a tag. */
+  --window-radius: 8px;
+  --panel-radius: 8px;
+  --radius: 4px;
+  --tag-radius: 9px;
+
+  /* What shows between the windows and around them, and the background of the status bar. */
+  --screen-background: var(--desk);
+  --status-background: var(--desk);
+
+  /* A window, and what is different while it has the keyboard focus. The focused window lies below the others, so
+     its shadow shows only in the space between them. */
+  --window-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.07));
+  --focus-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.22)), 0 4px 18px light-dark(rgb(0 0 0 / 0.24), rgb(0 0 0 / 0.9));
+  --title-background: transparent;
+  --focus-title-background: transparent;
+  --title-shadow: none;
+  --focus-title-shadow: none;
+  --title-text: var(--dim);
+  --focus-title-text: var(--text);
+  --panel-shadow: 0 16px 48px rgb(0 0 0 / 0.35);
+}
