@@ -20,8 +20,8 @@
   --error: light-dark(#c62828, #f2777a);
   /* The space between the side of a window and its text, the same in the title bar and in every view. */
   --inset: 8px;
-  /* The space between two windows. */
-  --gap: 4px;
+  /* The space between two windows and around them all. It fits the round corners of the windows. */
+  --gap: 6px;
   /* What the pointer can drag to resize something. */
   --grip: color-mix(in srgb, var(--text) 40%, transparent);
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -69,13 +69,15 @@ db-tiling {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  background: var(--desk);
 }
 
 db-tiling > .screen {
   position: relative;
   flex: 1;
   min-height: 0;
-  background: var(--desk);
+  /* Each window leaves half of the gap on its sides, and this is the other half around them all. */
+  margin: calc(var(--gap) / 2);
   isolation: isolate;
 }
 
@@ -341,7 +343,7 @@ footer {
   flex: none;
   height: 22px;
   /* The text lies below that of the windows. The buttons add 6px. */
-  padding: 0 calc(var(--gap) / 2 + var(--inset) - 6px);
+  padding: 0 calc(var(--gap) + var(--inset) - 6px);
   background: var(--desk);
   color: var(--dim);
   font-size: 11px;
