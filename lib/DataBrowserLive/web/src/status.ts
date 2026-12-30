@@ -3,6 +3,7 @@
 // addresses `status`, `config`, `types`, `timeline` and `errors` while it is open. Every read takes the time of the number of types, of the
 // seconds shown and of the errors on screen.
 
+import { run } from './commands'
 import { whole, type Runtime } from './runtime'
 import { around } from './renderer'
 import { fuzzy } from './picker'
@@ -45,7 +46,7 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
       <div class="status-timeline"></div>
       <h3>Host</h3>
       <div class="status-host"></div>
-      <label class="status-cache">cache <span></span> of <input class="field cache-limit" size="7" spellcheck="false" title="cache_memory_limit"></label>
+      <div class="status-cache">cache <span></span> of <button class="cache-limit" title="Settings"></button></div>
       <section class="status-errors">
         <h3>Errors <span class="count"></span></h3>
         <input class="field" placeholder="Filter" spellcheck="false">
@@ -90,30 +91,14 @@ export function toggleStatus(rt: Runtime, selectItem: (id: string) => void, erro
     $('.status-cache span').textContent = bytes(status.cache)
   }
 
-  // The setting `cache_memory_limit` of the project config: a size such as "1 GB", written when the user leaves the field
-  // or presses Enter. When the host refuses the text, the field is marked and shows why; Escape gives back the setting.
-  const limit = $<HTMLInputElement>('.cache-limit')
-  let saved = ''
+  // The setting `cache_memory_limit` of the project config, which the settings screen changes.
   const drawLimit = async () => {
-    const config = await rt.read('config').then(whole, () => null)
-    if (typeof config !== 'string') return
-    saved = JSON.parse(config).cache_memory_limit
-    if (document.activeElement !== limit) limit.value = saved
+    const config = await rt.read('config').catch(() => null)
+    if (config?.kind !== 'table') return
+    const limit = config.table.toArray().find(row => row.name === 'cache_memory_limit')
+    $('.cache-limit').textContent = JSON.parse(limit.value)
   }
-  const refused = (message: string | undefined) => {
-    limit.classList.toggle('invalid', message !== undefined)
-    limit.title = message ?? 'cache_memory_limit'
-  }
-  limit.oninput = () => refused(undefined)
-  limit.onchange = async () => refused(await rt.write('config', { cache_memory_limit: limit.value.trim() }))
-  limit.onkeydown = event => {
-    event.stopPropagation()
-    if (event.key === 'Escape') {
-      limit.value = saved
-      refused(undefined)
-    }
-    if (event.key === 'Escape' || event.key === 'Enter') panel.focus()
-  }
+  $('.cache-limit').onclick = () => run('settings.open')
 
   const drawTypes = async () => {
     const reply = await rt.read('types').catch(() => null)

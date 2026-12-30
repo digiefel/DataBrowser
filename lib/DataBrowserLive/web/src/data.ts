@@ -12,11 +12,11 @@
 //     StructureView   the fields of a structure, each of which opens to its value
 //
 // `display(name, …)` adds a display for the data view with that name. The renderer reads the output
-// of the view, `view/<view id>/output`, for the list of its items, and what the view shows of each
+// of the view, `views/<view id>/output`, for the list of its items, and what the view shows of each
 // item at the address that continues into the output by the id of the item:
 //
-//     view/<view id>/output             { total, items: [{ id, label }, …] }
-//     view/<view id>/output/<item id>   what the display draws, read in parts, with `shown` beside each part
+//     views/<view id>/output             { total, items: [{ id, label }, …] }
+//     views/<view id>/output/<item id>   what the display draws, read in parts, with `shown` beside each part
 //
 // A field of a structure continues the address by the name of the field. Each title of a SmartView
 // has a button with the name of the data view, which picks another one among those that can show
@@ -200,7 +200,7 @@ export function dataView(el: HTMLElement, rt: Runtime, view: View, known?: { id:
         rt.subscribe(address, redraw),
         // The parts of the data that any view selects, such as a plot, come and go while the data stays the same. The values of variables that a code view
         // gives in `known` are no items.
-        ...(known ? [] : [rt.subscribe(at('item', item.id), () => window.rows.readSubitems(item.id))]),
+        ...(known ? [] : [rt.subscribe(at('items', item.id), () => window.rows.readSubitems(item.id))]),
       ]
       return { id: item.id, section, redraw, stop: () => stops.forEach(stop => stop()) }
     })

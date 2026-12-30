@@ -48,7 +48,7 @@ function in_workspace(f, project)
 end
 
 # The ids of the items selected in the tree.
-selected(workspace) = members(selection(views(workspace)["tree"]))
+selected(workspace) = members(selection(workspace.views["tree"]))
 
 # The files in `folder` with their text.
 contents(folder) = Dict(file => read(joinpath(folder, file), String) for file in readdir(folder))
@@ -58,7 +58,7 @@ contents(folder) = Dict(file => read(joinpath(folder, file), String) for file in
 limit_catalog!(workspace, size) = @lock DBCore.WRITE_LOCK workspace.catalog_file.env[:MapSize] = size
 
 # Assign to the item `id` the first row of the item `a`, 200,000 times: a selection of 1.6 MB in the catalog.
-select_rows!(workspace, id) = workspace[id] = view(workspace["a"], fill(1, 200_000), :)
+select_rows!(workspace, id) = workspace.items[id] = view(workspace.items["a"], fill(1, 200_000), :)
 
 # Wait until the last write of the catalog failed, or until one succeeded again.
 function wait_failed(workspace, failed::Bool)
@@ -74,8 +74,8 @@ end
 @testitem "a project that saves nothing leaves its folder as it is, and starts from what is there" setup=[SavingTests] begin
     mktempdir() do folder
         in_workspace(SavingProject(folder, true)) do workspace
-            tag!(workspace, Tag("good"))
-            visualize!(workspace, TreeView(); id="tree")
+            workspace.tags["good"] = Tag("good")
+            workspace.views["tree"] = TreeView()
         end
         foreach(file -> startswith(file, "catalog") && rm(joinpath(folder, file); recursive=true), readdir(folder))
         rm(joinpath(folder, "values.duckdb"))
@@ -85,13 +85,13 @@ end
         for _ in 1:2
             in_workspace(SavingProject(folder, false)) do workspace
                 in_workspace(SavingProject(folder, false)) do other
-                    tag!(other, Tag("bad"))
-                    @test [tag.name for tag in tags(workspace)] == ["good"]
+                    other.tags["bad"] = Tag("bad")
+                    @test keys(workspace.tags) == ["good"]
                 end
-                @test workspace["a"].data.x == [1, 2]
+                @test workspace.items["a"].data.x == [1, 2]
                 @test read(workspace, "views").table.id == ["tree"]
-                tag!(workspace, "a", "good")
-                unvisualize!(workspace, "tree")
+                workspace["tags/good/items"] = ["a"]
+                delete!(workspace.views, "tree")
                 workspace.config.cache_memory_limit = "2 GB"
                 DBCore.rebuild_cache!(workspace)
                 @test workspace.config.cache_memory_limit == "2 GB"
@@ -105,16 +105,19 @@ end
 @testitem "a selected part of an item gives the item a new revision, and leaves the output of the views that show it" setup=[SavingTests] begin
     mktempdir() do folder
         in_workspace(SavingProject(folder, false)) do workspace
-            foreach(id -> visualize!(workspace, DBCore.SmartView(); items="item/a", id), ["one", "other"])
+            for id in ("one", "other")
+                workspace.views[id] = DBCore.SmartView()
+                workspace["views/$id/input/items"] = "items/a"
+            end
             told = Threads.Atomic{Int}(0)
-            subscribe(_ -> Threads.atomic_add!(told, 1), workspace, "item/a")
+            subscribe(_ -> Threads.atomic_add!(told, 1), workspace, "items/a")
             DBCore.wait_workspace_idle!(workspace)
-            before = told[], DBCore.revision(workspace, "view/other/output")
-            select!(views(workspace)["one"], [view(workspace["a"], [2], :)])
+            before = told[], DBCore.revision(workspace, "views/other/output")
+            workspace["views/one/output/selection"] = [view(workspace.items["a"], [2], :)]
             DBCore.wait_workspace_idle!(workspace)
             @test told[] > first(before)
-            @test DBCore.revision(workspace, "view/other/output") == last(before)
-            @test only(read(workspace, "item/a/subitems").subitems).indices[1] == [2:1:2]
+            @test DBCore.revision(workspace, "views/other/output") == last(before)
+            @test only(read(workspace, "items/a/subitems").subitems).indices[1] == [2:1:2]
         end
     end
 end
@@ -128,19 +131,20 @@ end
     DataBrowserAPI.id(item::MadeByView) = item.id
     DataBrowserAPI.data(item::MadeByView) = (; item.x)
     DataBrowserAPI.reconstruct(::Type{MadeByView}, id::AbstractString, data, ::Dict) = MadeByView(id, data.x)
-    chosen(workspace) = [workspace[x] for x in members(selection(views(workspace)["table"]))]
+    chosen(workspace) = workspace.items[members(workspace["views/table/output/selection"])]
     mktempdir() do folder
         in_workspace(SavingProject(folder, true)) do workspace
-            table = visualize!(workspace, DBCore.SmartView(); items="item/a", id="table")
-            select!(table, [MadeByView("points", [1.5, 2.5])])
+            workspace.views["table"] = DBCore.SmartView()
+            workspace["views/table/input/items"] = "items/a"
+            workspace["views/table/output/selection"] = [MadeByView("points", [1.5, 2.5])]
             @test only(chosen(workspace)).x == [1.5, 2.5]
         end
         in_workspace(SavingProject(folder, true)) do workspace
-            @test members(selection(views(workspace)["table"])) == ["view/table/output/selection/points"]
+            @test members(workspace["views/table/output/selection"]) == ["views/table/output/selection/points"]
             @test only(chosen(workspace)).x == [1.5, 2.5]
-            select!(views(workspace)["table"], [view(workspace["a"], [2], :)])
+            workspace["views/table/output/selection"] = [view(workspace.items["a"], [2], :)]
             @test only(chosen(workspace)).data.x == [2]
-            @test !haskey(workspace, "view/table/output/selection/points")
+            @test !haskey(workspace.items, "views/table/output/selection/points")
         end
     end
 end
@@ -149,31 +153,32 @@ end
     mktempdir() do folder
         project = SavingProject(folder, false)
         temporary = in_workspace(project) do workspace
-            tag!(workspace, Tag("good"))
-            select!(visualize!(workspace, TreeView(); id="tree"), ["a"])
+            workspace.tags["good"] = Tag("good")
+            workspace.views["tree"] = TreeView()
+            workspace["views/tree/output/selection"] = ["a"]
             temporary = workspace.saved_folder
             @test isempty(readdir(folder))
             workspace.config.save = true
             DBCore.wait_workspace_idle!(workspace)
             @test !isdir(temporary)
-            @test workspace["a"].data.x == [1, 2]
+            @test workspace.items["a"].data.x == [1, 2]
             @test selected(workspace) == ["a"]
             @test_throws ErrorException DBCore.open_workspace(SavingProject(folder, true))
         end
         READS[] = 0
         in_workspace(project) do workspace
             @test workspace.config.save
-            @test [tag.name for tag in tags(workspace)] == ["good"]
+            @test keys(workspace.tags) == ["good"]
             @test read(workspace, "views").table.id == ["tree"]
             @test selected(workspace) == ["a"]
-            @test workspace["a"].data.x == [1, 2]
+            @test workspace.items["a"].data.x == [1, 2]
             @test READS[] == 0
             workspace.config.save = false
-            tag!(workspace, Tag("bad"))
+            workspace.tags["bad"] = Tag("bad")
         end
         in_workspace(project) do workspace
             @test !workspace.config.save
-            @test [tag.name for tag in tags(workspace)] == ["good"]
+            @test keys(workspace.tags) == ["good"]
         end
     end
 end
@@ -184,7 +189,7 @@ end
             in_workspace(SavingProject(folder, false)) do workspace
                 @test_throws ErrorException workspace.config.save = true
                 @test !workspace.config.save
-                @test workspace["a"].data.x == [1, 2]
+                @test workspace.items["a"].data.x == [1, 2]
             end
         end
     end
@@ -205,7 +210,7 @@ end
         READS[] = 0
         in_workspace(project) do workspace
             for id in ("first", "second", "third")
-                @test nrow(workspace[id].data) == 200_000
+                @test nrow(workspace.items[id].data) == 200_000
             end
             @test READS[] == 0
         end
@@ -223,7 +228,7 @@ end
         end
         READS[] = 0
         in_workspace(project) do workspace
-            @test workspace["a"].data.x == [1, 2]
+            @test workspace.items["a"].data.x == [1, 2]
             @test READS[] == 0
         end
     end
@@ -241,7 +246,7 @@ end
     mktempdir() do folder
         in_workspace(SavingProject(folder, true)) do workspace
             path, revisions = joinpath(folder, "note.txt"), Channel{Int}(Inf)
-            subscription = DBCore.subscribe(revision -> put!(revisions, revision), workspace, "file/note.txt")
+            subscription = DBCore.subscribe(revision -> put!(revisions, revision), workspace, "files/note.txt")
             DBCore.rebuild_cache!(workspace)
             DBCore.wait_workspace_idle!(workspace)
             while isready(revisions)
@@ -258,10 +263,10 @@ end
     mktempdir() do folder
         in_workspace(SavingProject(folder, true)) do workspace
             revisions = Channel{Int}(Inf)
-            subscription = DBCore.subscribe(revision -> put!(revisions, revision), workspace, "file/notes/day/")
+            subscription = DBCore.subscribe(revision -> put!(revisions, revision), workspace, "files/notes/day/")
             mkpath(joinpath(folder, "notes", "day"))
             write(joinpath(folder, "notes", "day", "one.txt"), "new")
-            @test timedwait(() -> DBCore.read(workspace, "file/notes/day/").values == ["one.txt"] && isready(revisions), 10) === :ok
+            @test timedwait(() -> DBCore.read(workspace, "files/notes/day/").values == ["one.txt"] && isready(revisions), 10) === :ok
             while timedwait(() -> isready(revisions), 0.5) === :ok
                 take!(revisions)
             end
@@ -278,8 +283,8 @@ end
         in_workspace(project) do workspace
             # The workspace writes a file of this name first, so a folder there makes each write fail.
             blocked = mkdir(joinpath(folder, "databrowser.toml.tmp"))
-            visualize!(workspace, TreeView(; sort="label DESC"); id="tree")
-            while !(@lock workspace.views.lock workspace.views.failed)
+            workspace.views["tree"] = TreeView(; sort="label DESC")
+            while !(@lock workspace.view_table.lock workspace.view_table.failed)
                 sleep(0.01)
             end
             rm(blocked)
@@ -289,7 +294,7 @@ end
             end
         end
         in_workspace(project) do workspace
-            @test read(workspace, "view/tree/state/sort").text == "label DESC"
+            @test read(workspace, "views/tree/state/sort").text == "label DESC"
         end
     end
 end

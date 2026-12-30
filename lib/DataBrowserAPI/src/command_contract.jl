@@ -24,8 +24,8 @@ The commands of `project`. By default there are none. A project type gives its o
 
 ```julia
 function tag_good(workspace, view)
-    tag!(workspace, Tag("good"))
-    tag!(workspace, members(selection(view)), "good")
+    workspace.tags["good"] = Tag("good")
+    workspace["tags/good/items"] = union(workspace["tags/good/items"], members(selection(view)))
 end
 DataBrowserAPI.commands(::MyProject) = [Command("tag-good"; title="Tag as good", run=tag_good)]
 ```

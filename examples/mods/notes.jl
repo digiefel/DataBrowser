@@ -9,7 +9,6 @@
 # the mod. Save a change to any of the three files while the window is open, and the windows of that
 # view type draw again with it. Two windows of one view show the same state.
 using DataBrowser, DataBrowserAPI, Revise
-using DataBrowser: visualize!, write!
 
 # Revise loads each saved change of the view types.
 includet(joinpath(@__DIR__, "views.jl"))
@@ -21,9 +20,9 @@ DataBrowserAPI.project_folder(::ModsProject) = @__DIR__
 DataBrowserAPI.config(::ModsProject) = ProjectConfig(save=false)
 
 workspace = open_workspace(ModsProject())
-if isempty(read(workspace, "views").table.id)
-    visualize!(workspace, Counter(); id="counter")
-    write!(workspace, "client/DataBrowserLive/layout", (; split="right", ratio=0.5, first=(; id="w-counter", view="counter"), second=(; id="w-counter2", view="counter")))
+if isempty(workspace.views)
+    workspace.views["counter"] = Counter()
+    workspace["clients/DataBrowserLive/layout"] = (; split="right", ratio=0.5, first=(; id="w-counter", view="counter"), second=(; id="w-counter2", view="counter"))
 end
 
 browser = open_browser(workspace)

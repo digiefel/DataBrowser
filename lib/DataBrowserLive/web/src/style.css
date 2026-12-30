@@ -950,7 +950,7 @@ button.choose::after {
 
 .code .refused {
   padding: 8px;
-  color: var(--error);
+  color: var(--failed);
 }
 /* The error of a script, below its line. */
 .code section > .refused {
@@ -973,7 +973,7 @@ button.choose::after {
 }
 
 .code .line-value.failed {
-  color: var(--error);
+  color: var(--failed);
   cursor: default;
 }
 /* A value that waits for Run is no error. */
@@ -1046,7 +1046,7 @@ db-window:has(header .run.behind) .code .line-value.failed {
 }
 
 .code pre :is(.error, .unpaired_parentheses) {
-  color: var(--error);
+  color: var(--failed);
 }
 
 .code section > pre.numbers {
@@ -1062,8 +1062,9 @@ db-window:has(header .run.behind) .code .line-value.failed {
   background: var(--hover);
 }
 
-/* The status window: above the status bar, at its left, while the windows stay usable. */
-db-status {
+/* The status window and the settings screen: above the status bar, at its left and right, while the windows stay usable. */
+db-status,
+db-settings {
   position: fixed;
   left: 8px;
   bottom: 30px;
@@ -1080,7 +1081,8 @@ db-status {
   font-variant-numeric: tabular-nums;
 }
 
-db-status header {
+db-status header,
+db-settings header {
   display: flex;
   justify-content: space-between;
   padding: 8px 12px;
@@ -1088,7 +1090,8 @@ db-status header {
   font-weight: 600;
 }
 
-db-status .close {
+db-status .close,
+db-settings .close {
   color: var(--dim);
   padding: 0 4px;
 }
@@ -1098,7 +1101,8 @@ db-status .status-body {
   padding: 4px 12px 12px;
 }
 
-db-status h3 {
+db-status h3,
+db-settings h3 {
   margin: 12px 0 4px;
   color: var(--dim);
   font-size: calc(var(--size) - 1px);
@@ -1146,14 +1150,9 @@ db-status .status-timeline .pause {
   vector-effect: non-scaling-stroke;
 }
 
-/* The limit of the cache, a field in a line of text. */
-db-status .status-cache input {
-  width: 7ch;
-  padding: 0 4px;
-}
-
-db-status .status-cache input.invalid {
-  border-color: var(--failed);
+/* The limit of the cache, a button in a line of text. */
+db-status .cache-limit {
+  color: var(--accent);
 }
 
 db-status .status-activity progress {
@@ -1305,4 +1304,113 @@ body.no-answer footer .work {
 
 body.no-answer db-window > div:not(.terminal) {
   opacity: 0.5;
+}
+
+db-settings {
+  right: 8px;
+  left: auto;
+  width: min(400px, calc(100vw - 16px));
+}
+
+db-settings .settings-body {
+  overflow: auto;
+  padding: 0 12px 8px;
+}
+
+db-settings h3.empty {
+  display: none;
+}
+
+/* One setting: its name, "Reset" and its control in a line, and the explanation below. */
+db-settings .setting {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 2px 10px;
+  padding: 7px 0;
+}
+
+db-settings .setting + .setting {
+  border-top: 1px solid var(--line);
+}
+
+db-settings p {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+db-settings p:empty {
+  display: none;
+}
+
+db-settings p.failed {
+  color: var(--error);
+}
+
+db-settings code {
+  font: 11px var(--mono);
+}
+
+db-settings .setting button {
+  grid-column: 2;
+  color: var(--accent);
+}
+
+db-settings .setting button.change-keys {
+  grid-column: 3;
+}
+
+db-settings .setting button:focus-visible,
+db-settings input:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+db-settings input {
+  grid-column: 3;
+  margin: 0;
+}
+
+db-settings input[type='text'] {
+  box-sizing: border-box;
+  width: 9em;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--background);
+  color: var(--text);
+  font: inherit;
+  text-align: right;
+}
+
+db-settings input.invalid {
+  border-color: var(--error);
+}
+
+/* A switch. */
+db-settings input[type='checkbox'] {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  border-radius: 8px;
+  background: var(--grip);
+  appearance: none;
+}
+
+db-settings input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  width: 12px;
+  border-radius: 50%;
+  background: var(--background);
+}
+
+db-settings input[type='checkbox']:checked {
+  background: var(--accent);
+}
+
+db-settings input[type='checkbox']:checked::after {
+  left: 14px;
 }

@@ -1,5 +1,6 @@
-# To add a setting, give `ProjectConfig` a field, its default and the check of its value, and say in
-# `apply_config!` of DataBrowserCore what the workspace does when it changes.
+# To add a setting, give `ProjectConfig` a field with a docstring, its default and the check of its value, and say in
+# `apply_config!` of DataBrowserCore what the workspace does when it changes. The settings screen of a client then shows
+# it, with its docstring: the first sentence says what the setting does, and a click shows the others.
 
 """
     ProjectConfig
@@ -28,21 +29,23 @@ ProjectConfig:
 julia> workspace.config.cache_memory_limit = "2 GB"
 ```
 
-| Setting | Default | Meaning |
-|:---|:---|:---|
-| `save` | `true` | Whether the workspace saves the project in its [`project_folder`](@ref). With `false`, it only reads that folder, so each opening starts from the views, the layout and the tags that are there. Until it closes, the workspace keeps its catalog and the values of its stores in a temporary folder. A file that the user saves on purpose, such as code or an exported plot, still goes where the user puts it. |
-| `cache_memory_limit` | `"1 GB"` | The most data that the *cache* holds: data that has no store, and that a view, a script or a `process` still has to take. When they need more, the workspace drops some of it, and makes it again when needed. |
-| `store_write_interval_s` | `0.5` | The most seconds that a value waits in memory before its `DuckDBStore` writes it to its file. |
-| `store_write_item_limit` | `10000` | The most items whose values wait in memory to be written to the file of a `DuckDBStore`. When more come, the store writes them, and `process` waits meanwhile. |
-| `store_write_memory_limit` | `"64 MB"` | The most memory that the data waiting to be written to the file of a `DuckDBStore` takes, and also the most that the metadata waiting takes. When more come, the store writes them, and `process` waits meanwhile. The labels and the metadata waiting to be written to `catalog.duckdb` have the same limit; when they reach it, the workspace writes them, and the engine waits meanwhile. While writes fail, as on a full disk, a store at the limit drops new data, which is computed again when needed, and an engine at the limit computes only what windows and scripts ask for. |
-| `plot_transition_s` | `0.25` | How many seconds a plot takes to turn into that of the next item that the user selects: its lines and axes move to their new places. With 0, the next plot appears at once. |
+The settings, whose defaults are
+`ProjectConfig(; save=true, cache_memory_limit="1 GB", store_write_interval_s=0.5, store_write_item_limit=10_000, store_write_memory_limit="64 MB", plot_transition_s=0.25)`:
+
+$(TYPEDFIELDS)
 """
 mutable struct ProjectConfig
+    "Whether the workspace saves the project in its folder. With `false`, it only reads that folder, the [`project_folder`](@ref), so each opening starts from the views, the layout and the tags that are there. Until it closes, the workspace keeps its catalog and the values of its stores in a temporary folder. A file that the user saves on purpose, such as code or an exported plot, still goes where the user puts it."
     save::Bool
+    "The most data that the *cache* holds: data that has no store, and that a view, a script or a `process` still has to take. When they need more, the workspace drops some of it, and makes it again when needed."
     cache_memory_limit::String
+    "The most seconds that a value waits in memory before its `DuckDBStore` writes it to its file."
     store_write_interval_s::Float64
+    "The most items whose values wait in memory to be written to the file of a `DuckDBStore`. When more come, the store writes them, and `process` waits meanwhile."
     store_write_item_limit::Int
+    "The most memory that the data waiting to be written to the file of a `DuckDBStore` takes, and also the most that the metadata waiting takes. When more come, the store writes them, and `process` waits meanwhile. The labels and the metadata waiting to be written to `catalog.duckdb` have the same limit; when they reach it, the workspace writes them, and the engine waits meanwhile. While writes fail, as on a full disk, a store at the limit drops new data, which is computed again when needed, and an engine at the limit computes only what windows and scripts ask for."
     store_write_memory_limit::String
+    "How many seconds a plot takes to turn into that of the next item that the user selects: its lines and axes move to their new places. With 0, the next plot appears at once."
     plot_transition_s::Float64
     ## The function that a workspace calls after each change.
     changed::Any
@@ -87,8 +90,19 @@ Base.copy(config::ProjectConfig)::ProjectConfig = ProjectConfig(; (name => getpr
 
 Base.Docs.getdoc(::ProjectConfig) = Base.Docs.doc(ProjectConfig)
 
-# The settings by their names, as `databrowser.toml` and the clients take them.
+# The settings by their names, as `databrowser.toml` takes them.
 settings(config::ProjectConfig) = Dict{String,Any}(String(name) => getproperty(config, name) for name in propertynames(config))
+
+# The docstring of the setting `name`, and that of the module `mod` without its first line, which repeats the name. Each is
+# empty when there is none.
+explanation(::ProjectConfig, name::Symbol)::String = get(only(values(written(@__MODULE__, :ProjectConfig).docs)).data[:fields], name, "")
+function explanation(mod::Module)::String
+    found = written(mod, nameof(mod), parentmodule(mod))
+    found === nothing && return ""
+    return strip(replace(join(first(values(found.docs)).text), Regex("^\\s*$(nameof(mod))\\s*\\n") => ""))
+end
+# What Julia keeps of the docstrings of `name`, a name of the module `owner`, in the module `mod`.
+written(mod::Module, name::Symbol, owner::Module=mod) = get(something(Base.Docs.meta(mod; autoinit=false), Dict()), Base.Docs.Binding(owner, name), nothing)
 
 """
     config(project) -> ProjectConfig

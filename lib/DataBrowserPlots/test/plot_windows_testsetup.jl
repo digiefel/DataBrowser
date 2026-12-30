@@ -14,11 +14,11 @@ mutable struct Shown
 end
 function open_window(workspace; size=[400, 300], each=(shown, message) -> nothing)
     shown = Shown(nothing, nothing, nothing, 0, 0, 0)
-    shown.window = DataBrowserCore.subscribe(workspace, "view/plot/messages") do message
+    shown.window = DataBrowserCore.subscribe(workspace, "views/plot/messages") do message
         take!(shown, message)
         each(shown, message)
     end
-    size === nothing || DataBrowserCore.write!(workspace, "view/plot/state/size", size)
+    size === nothing || (workspace["views/plot/state/size"] = size)
     tell(shown, DataBrowserPlots.Open())
     return shown
 end
@@ -31,7 +31,7 @@ function Base.take!(shown::Shown, (; figure, editor)::DataBrowserPlots.Draw)
 end
 Base.close(shown::Shown) = close(shown.window)
 # Send the plot a message, as the client writes it.
-tell(shown::Shown, message) = DataBrowserCore.write!(shown.window, "view/plot/messages",
+tell(shown::Shown, message) = (shown.window["views/plot/messages"] =
     Dict("type" => string(nameof(typeof(message))), "fields" => Dict{String,Any}(String(name) => getfield(message, name) for name in fieldnames(typeof(message)))))
 state(shown::Shown) = shown.status.state
 # The finished figure, or `nothing` while the host draws one.

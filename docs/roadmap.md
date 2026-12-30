@@ -104,7 +104,7 @@ Decisions taken during the audit of September 2026:
   controls, production streaming, and pipeline inspection can follow. Do not assume every missing
   payload can be recovered by rerunning its producer.
 - Scripts are written by agents, so they read a workspace with SQL and standard Julia types:
-  `query(workspace, sql)` gives a `DataFrame` from the tables of the items, and `workspace[ids]`
+  `query(workspace, sql)` gives a `DataFrame` from the tables of the items, and `workspace.items[ids]`
   the items, each as the project made it.
 - Files a user may want to inspect with other tools — tags, notes, layout, later the project file —
   live in the project root. Only the cache lives in the depot (and that may change too).
@@ -249,13 +249,13 @@ workloads, completed disk writes, cache reads and process memory measurements.
   `collections`, `collection`, `children`, `ancestors`, `metadata` and `metadata_keys`, with
   `RootCollection()` for the top of the tree.
 - [x] Replace the single-reader `status_dirty` flag with `generation(ws)`, a counter every watcher
-  can compare, and let `workspace_status(ws)` recompute only when it moved.
+  can compare, and let `workspace.status` recompute only when it moved.
 - [x] Each result of `read` and `process` goes to the store that `storage(project, T, folder)` chooses for
   its type, as other computations do. By default they have no store, and stay in memory only while
   something takes them, and a DBRecipes project keeps
   its results in one `DuckDBStore`. The cache file keeps the records of the calls and the metadata
   of their items in its table `item_metadata`, and no results.
-- [x] `selection(view)` gives what is selected in a view, and `select!(view, ids)` changes it.
+- [x] Read and change what is selected in a view at the address `views/<view id>/output/selection`.
 
 - [ ] StructUtils saves a `Measurement` as its text, such as `"1520.0 ± 83.0"`, so a query cannot
   compare `Rc < 10`. Save the estimate and the error as numbers.
@@ -359,9 +359,8 @@ Every change keeps `tags.txt` human-readable and recoverable independently of th
 - [x] Implement plain-text tag definitions, item/collection assignments, inherited lookup, and the
   current `bad` bridge. ([#2](https://github.com/digiefel/MeasurementBrowser/pull/2))
 - [x] Provide API operations to create, edit, remove, assign, and unassign tags on items and
-  collections: `Tag`, `tags`, `tag!` and `untag!`.
-- [x] Find the items with or without a tag: `items(workspace, Tag("bad"))` and
-  `items(workspace, !Tag("bad"))`.
+  collections: `workspace.tags`, `tags/<tag name>/items` and `items/<item id>/tags`.
+- [x] Find the items with a tag, at the address `tags/<tag name>/items`.
 
 - [ ] Assign and unassign tags in the client, including multi-selection, and define a new tag
   there.
@@ -437,12 +436,13 @@ from the REPL everything a client allows. They find out what exists by asking th
 on it with a few verbs.
 
 - [x] `query(workspace, sql)` finds items by labels, metadata, states, groups and tags;
-  `workspace[ids]` gives the items, each as the project made it, and `workspace[id]` one item. `views(workspace)` gives the views by id, and
-  `selection(view)` and `select!(view, ids)` read and change what is selected in a view.
+  `workspace.items[ids]` gives the items, each as the project made it.
+- [x] Read and write everything that a workspace holds in one way: `workspace[<address>]`, where an address is a text such as
+  `views/<view id>/output/selection`, or the dictionaries `workspace.views`, `workspace.items` and so on.
 
 - [ ] Define the public operations needed to drive a workspace from Julia without a client.
 - [ ] Let the workspace list what it holds: the item types, the metadata fields of an item
-  type, the groups, the tags, and the plots registered for a set of items. Each prints readably in the
+  type, the groups, and the plots registered for a set of items. Each prints readably in the
   REPL.
 - [ ] Find items with one call that filters by item type, metadata, and tag, and sorts by a metadata
   field.
@@ -530,11 +530,11 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 [the runtime interface](runtime-interface.md) describe what is built, and the
 [embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes the direction.
 
-- [x] Declare a view as a struct with inputs, outputs and state, and add it to a workspace with
-  `visualize!`. An input takes the address of what the view shows, such as the selection of another view
-  (`"view/<view id>/output/selection"`) or an item (`"item/<item id>"`), or a list of such addresses.
-- [x] Give each input, output and state an address and revisions, and read and write them with
-  `subscribe`, `read` and `write!`. The workspace keeps the views and their values between
+- [x] Declare a view as a struct with inputs, outputs and state, and add it to a workspace by
+  assigning it to an id, in `workspace.views`. An input takes the address of what the view shows, such as the selection of another view
+  (`"views/<view id>/output/selection"`) or an item (`"items/<item id>"`), or a list of such addresses.
+- [x] Give each input, output and state an address and revisions, which a script reads and writes with
+  `workspace[<address>]`, and a client follows with `subscribe` and `read`. The workspace keeps the views and their values between
   sessions.
 - [x] The first kinds of view: the metadata table (`MetadataTable`), the tree (`TreeView`) and the plot
   (`MakieView`, `GraficoView`).
@@ -681,11 +681,12 @@ opens the workspace. Reopening means rerunning the same entry code.
 - [ ] Only clients and commands write `databrowser.toml`; entry code reads it. A setting is set in
   code or in the file, never in both, so rerunning entry code never undoes changes made in a client.
 - [x] Keep the settings of a project in a `ProjectConfig` at `workspace.config`, saved in
-  `databrowser.toml` and shown in the Status window. Its first setting is `cache_memory_limit`.
+  `databrowser.toml` and shown on the settings screen. Its first setting is `cache_memory_limit`.
 - [x] Let the project config say whether the project is saved: `save`.
 - [x] Let the project config say when a `DuckDBStore` writes: `store_write_interval_s`,
   `store_write_item_limit` and `store_write_memory_limit`.
-- [ ] Show the three write limits in the Status window, as `cache_memory_limit` is.
+- [x] Show every setting of the project on a settings screen, from the docstring of its field.
+- [ ] Show the settings of a view on the settings screen.
 - [ ] Load or create the config from Julia and Python entry code.
 - [ ] Edit project settings through the API and a client and write them back predictably.
 - [ ] Reopen the saved analysis tabs and layout when the same entry code reopens the project.

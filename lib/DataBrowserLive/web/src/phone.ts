@@ -45,6 +45,7 @@ export const MENU: Record<string, Record<string, string>> = {
   },
   Workspace: {
     'status.open': 'Status',
+    'settings.open': 'Settings',
     'palette.open': 'All commands',
   },
 }

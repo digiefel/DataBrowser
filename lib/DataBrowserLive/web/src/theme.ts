@@ -19,9 +19,9 @@
 // its `databrowser.toml`, and a file with the name of an existing one takes its place. The workspace keeps the two chosen names as
 // settings of this client, and each window follows the settings and the files:
 //
-//     client/DataBrowserLive/theme      "line"         ─┐
-//     client/DataBrowserLive/colors     "paper"        ─┼─▶ the variables get the values of the files
-//     file/colors/paper.json            saved again    ─┘
+//     clients/DataBrowserLive/theme      "line"         ─┐
+//     clients/DataBrowserLive/colors     "paper"        ─┼─▶ the variables get the values of the files
+//     files/colors/paper.json            saved again    ─┘
 
 import design from './appearance.css?raw'
 import colors from './colors.css?raw'
@@ -83,13 +83,13 @@ function show(themeName = theme.chosen ?? theme.first, schemeName = scheme.chose
 /** Follow the theme and the color scheme that the workspace holds, and the files of the project. */
 export function followTheme(rt: Runtime) {
   const offer = (of: Choice, setting: string, title: string, label: string, preview: (name?: string) => void, current: () => string) => {
-    const address = `client/DataBrowserLive/${setting}`
+    const address = `clients/DataBrowserLive/${setting}`
     rt.subscribe(address, async () => {
       const text = await rt.read(address).then(whole, () => undefined)
       of.chosen = (typeof text === 'string' && JSON.parse(text)) || undefined
       show()
     })
-    followFiles(rt, `file/${of.folder}/`, of.own)
+    followFiles(rt, `files/${of.folder}/`, of.own)
     // While the user goes through the list, the windows show each one.
     commands.set(`${setting}.choose`, {
       title,
@@ -132,7 +132,7 @@ function followFiles(rt: Runtime, folder: string, files: Map<string, Values>) {
         try {
           files.set(nameOf(file), JSON.parse(reply.text))
         } catch (error) {
-          return tell(`${folder.slice('file/'.length)}${file}: ${(error as Error).message}`, true)
+          return tell(`${folder.slice('files/'.length)}${file}: ${(error as Error).message}`, true)
         }
         show()
       }))

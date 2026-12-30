@@ -12,8 +12,8 @@ their members, ids, and tree positions remains open.
 ## Selecting a group or its members
 
 Clicking a group in the tree selects the group itself, while its context menu selects its members.
-The public API needs the same distinction, for example a form of `select!` that selects a group's
-members.
+A script can assign either to the selection of a view, but it has no way to get all members of a group: `members(group)` gives the ids that the group lists,
+and leaves out the items that name the group in their `groups`.
 
 ## Several member operations on one member
 

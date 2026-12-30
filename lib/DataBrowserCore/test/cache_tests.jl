@@ -87,7 +87,7 @@ const ENVIRONMENT = Base.active_project()
 DataBrowserAPI.config(::Union{CacheProject, ChangingProject, LongProject}) =
     ProjectConfig(save=Base.active_project() != ENVIRONMENT)
 
-export CHANGING_GOES_ON, ChangingProject, ENVIRONMENT, ITEM_CHANGED, CACHE_READS, CACHE_SOURCE_ITEMS, CacheProject, LONG_DONE, LONG_MOST, LONG_RUNNING, LongProject, REMADE, DBCore, eager, running_at_least, id, items, remade
+export CHANGING_GOES_ON, ChangingProject, ENVIRONMENT, ITEM_CHANGED, CACHE_READS, CACHE_SOURCE_ITEMS, CacheProject, LONG_DONE, LONG_MOST, LONG_RUNNING, LongProject, REMADE, DBCore, eager, running_at_least, id, remade
 
 end
 
@@ -102,13 +102,14 @@ end
             @test CACHE_READS[] == CACHE_SOURCE_ITEMS
             @test !any(cached, ["$x $n" for x in ("a", "b") for n in 1:CACHE_SOURCE_ITEMS])
 
-            @test workspace["a 1"].data == [10.0]
+            @test workspace.items["a 1"].data == [10.0]
             DBCore.wait_workspace_idle!(workspace)
             @test !cached("a 1")
 
             # A view keeps the data of the item that it shows, and only that one.
-            address = "view/shown/output"
-            visualize!(workspace, SmartView(); items=["item/a 1", "item/b 1"], id="shown", replace=true)
+            address = "views/shown/output"
+            workspace.views["shown"] = SmartView()
+            workspace["views/shown/input/items"] = ["items/a 1", "items/b 1"]
             revisions = Channel{Int}(Inf)
             subscription = DBCore.subscribe(revision -> put!(revisions, revision), workspace, address)
             shown(x) = !read(workspace, "$address/$x").working
@@ -119,7 +120,7 @@ end
             DBCore.wait_workspace_idle!(workspace)
             @test cached("a 1") && !cached("b 1")
             reads = CACHE_READS[]
-            @test workspace["a 1"].data == [10.0]
+            @test workspace.items["a 1"].data == [10.0]
             @test CACHE_READS[] == reads
 
             close(subscription)
@@ -140,7 +141,7 @@ end
         given = evaluate(workspace, only(inputs(computation(workspace, "a 1"))))
         @test given.data == [1.0]
         notify(CHANGING_GOES_ON)
-        @test workspace["a 1"].data == [2.0]
+        @test workspace.items["a 1"].data == [2.0]
         @test evaluate(workspace, only(inputs(computation(workspace, "a 1")))).data == [1.0]
     finally
         notify(CHANGING_GOES_ON)
@@ -183,13 +184,13 @@ end
             workspace = DBCore.open_workspace(CacheProject(false))
             try
                 @test workspace.config.cache_memory_limit == "800 KB"
-                # A client changes it at the address `config`.
-                DBCore.write!(workspace, "config", Dict("cache_memory_limit" => "1 MB"))
-                @test workspace.config.cache_memory_limit == "1 MB" && occursin("1 MB", read(workspace, "config").text)
+                # A client changes it at an address.
+                workspace["config/cache_memory_limit"] = "1 MB"
+                @test workspace.config.cache_memory_limit == "1 MB"
                 # After a rebuild, a change of the config still reaches the clients and the file.
                 DBCore.rebuild_cache!(workspace)
                 before = DBCore.revision(workspace, "config")
-                DBCore.write!(workspace, "config", Dict("cache_memory_limit" => "2 MB"))
+                workspace.config.cache_memory_limit = "2 MB"
                 @test DBCore.revision(workspace, "config") > before
             finally
                 DBCore.close_workspace!(workspace)

@@ -132,11 +132,12 @@ the tree shows, which counts the members of the opened groups only.
 
 ```julia
 output(workspace, TreeView(; range=101:150, sort="pulse DESC"))      # 50 items, with no window
-tree = visualize!(workspace, TreeView(; sort="pulse DESC"); id="tree")
-write!(workspace, "view/tree/state/expanded", ["run"])
-write!(workspace, "view/tree/state/filter", "pulse BETWEEN 2 AND 5 AND NOT contains(label, 'old')")
-write!(workspace, "view/tree/state/search", "run, -old")
-write!(workspace, "view/tree/state/groupby", Dict("Folder" => true))
+workspace.views["tree"] = TreeView(; sort="pulse DESC")
+workspace["views/tree/state/expanded"] = ["run"]
+workspace["views/tree/state/filter"] = "pulse BETWEEN 2 AND 5 AND NOT contains(label, 'old')"
+workspace["views/tree/state/search"] = "run, -old"
+workspace["views/tree/state/groupby"] = Dict("Folder" => true)
+tree = workspace.views["tree"]
 output(tree; range=1:40).items                                        # what a window shows
 output(tree; group="w1", range=1:1000, columns=["id"]).items.id       # the members of `w1`
 ```

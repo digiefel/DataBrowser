@@ -31,7 +31,7 @@
 # an update of DataBrowser, is emptied, and every computation runs again.
 #
 # The *selections* are the exception: what the user did, which nothing computes again. For each
-# item that `workspace[id] = view(item, indices...)` gives, its computation is saved in a
+# item that `workspace.items[id] = view(item, indices...)` gives, its computation is saved in a
 # database of its own, `selections`, under the id: the function and the arguments, each with the
 # name of its type (see `encode_call`). The rest of the computation is saved as for any other.
 # The selections stay when the file is emptied, and opening assigns each computation to its item again, as
@@ -758,7 +758,7 @@ listed_entry(owner::Int32, fingerprint::UInt64)::UInt128 = UInt128(reinterpret(U
 # The batch of the changes since the last one, with what opening needs to bring `catalog.duckdb` up to
 # date after a session that ended in any way (see `item_table`).
 function take_batch!(workspace::Workspace, catalog_file::CatalogFile)::Batch
-    items = workspace.items
+    items = workspace.item_table
     ## Before the entries: what a transaction of `catalog.duckdb` read, the batch then has.
     catalog_file.taken_generation = @atomic items.saved
     batch = take_batch!(catalog_file, workspace.catalog)
@@ -889,7 +889,7 @@ function save_changes!(workspace::Workspace)::Nothing
     ## While work runs, each batch of new items changes most blocks of the orders.
     orders = (@atomic catalog_file.orders_changed) && (!working || time() - catalog_file.orders_saved_at > ORDERS_INTERVAL)
     ## Once the work ends, a last batch notes that `catalog.duckdb` shows every change.
-    shown = !working && (@atomic catalog_file.generation) < @atomic workspace.items.saved
+    shown = !working && (@atomic catalog_file.generation) < @atomic workspace.item_table.saved
     (failed || orders || shown || has_changes(workspace.catalog)) || return nothing
     catalog_file.taken_at = time()
     ## TODO(catalog): a metadata value that the catalog cannot save stops the saving of the whole
@@ -1320,7 +1320,7 @@ end
 # table is new, and else those of the last transactions of each file that the other does not show. And the
 # ids in `table` that the catalog does not have.
 function unwritten_items(workspace::Workspace, table::ItemDatabase)::Tuple{Set{IdKey},Vector{String}}
-    catalog, catalog_file = (@atomic workspace.items.version).catalog, workspace.catalog_file
+    catalog, catalog_file = (@atomic workspace.item_table.version).catalog, workspace.catalog_file
     table.kept && table.since <= (@atomic catalog_file.generation) || return Set(eachkey(IdKey, length(catalog.ids))), String[]
     found, unknown = Set{IdKey}(), String[]
     transaction(catalog_file.env; flags=LMDB.MDB_RDONLY) do txn
@@ -1344,7 +1344,7 @@ end
 # adds the items that have no computation any more. When the write fails, the labels and the metadata
 # wait for the next one.
 function write_items!(workspace::Workspace, version::Version, unwritten::Set{IdKey}, linked::Set{IdKey}, removed::Vector{String}=String[])::Nothing
-    catalog, columns, items = version.catalog, version.columns, workspace.items
+    catalog, columns, items = version.catalog, version.columns, workspace.item_table
     ## The rows that wait move to `writing`, where readers find them until the commit.
     values = @lock items.lock begin
         items.writing, items.rows, items.row_bytes = items.rows, items.writing, 0
@@ -1394,7 +1394,7 @@ end
 # waits for its writer, as after a session that ended before the writer wrote them, or when `table`
 # is new: their computations describe them again.
 function describe_lost!(workspace::Workspace, version::Version, table::ItemDatabase, idkeys, written)::Nothing
-    items, value = workspace.items, version.columns.value
+    items, value = workspace.item_table, version.columns.value
     handed(rows, n) = (entry = get(rows, n, nothing); entry !== nothing && first(entry) == value[n])
     found = IdKey[n for n in idkeys if value[n] != NO_ITEM && !handed(written, n)]
     isempty(found) && return nothing
@@ -1504,7 +1504,7 @@ holds them.
 
 ```julia
 hot = query(workspace, "SELECT id, device FROM items WHERE temperature > 300 ORDER BY device")
-curves = workspace[hot.id]
+curves = workspace.items[hot.id]
 ```
 
 The table `items` has one row for each item, with the columns `id`, `label`, and one column for
@@ -1532,7 +1532,7 @@ query(workspace::Workspace, sql::AbstractString)::DataBrowserCache.DataFrame = q
 # The tables of the items of `workspace`, once they hold the version and the tags that the
 # workspace published last. The writer writes at once while a query waits.
 function written_table(workspace::Workspace)::ItemDatabase
-    items = workspace.items
+    items = workspace.item_table
     @lock items.lock begin
         generation = shown(items, workspace)
         items.queries += 1

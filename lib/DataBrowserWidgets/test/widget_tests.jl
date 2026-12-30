@@ -111,11 +111,11 @@ end
     kinds() = [nameof(typeof(view)) for view in views(text, @__MODULE__)]
     all_kinds = [:SwitchView, :NumberView, :ColorView, :ChoiceView]
     try
-        @test keys(DBCore.modules(workspace)) == Set(["Numbers", "Switches", "Calendar", "Colors", "PlotSymbols"]) && kinds() == all_kinds
+        @test Set(keys(workspace.modules)) == Set(["Numbers", "Switches", "Calendar", "Colors", "PlotSymbols"]) && kinds() == all_kinds
         for (name, gone) in ("Switches" => :SwitchView, "Numbers" => :NumberView, "Colors" => :ColorView, "PlotSymbols" => :ChoiceView), _ in 1:2
-            DBCore.write!(workspace, "modules", Dict(name => false))
+            workspace.modules[name] = false
             @test kinds() == filter(!=(gone), all_kinds)
-            DBCore.write!(workspace, "modules", Dict(name => true))
+            workspace.modules[name] = true
             @test kinds() == all_kinds
         end
     finally

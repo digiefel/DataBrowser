@@ -27,6 +27,7 @@ export const commands = new Map<string, Command>()
 
 const DEFAULTS: Record<string, string> = {
   'Alt+P': 'palette.open',
+  'Mod+,': 'settings.open',
   'Mod+Z': 'window.undo',
   'Mod+Shift+Z': 'window.redo',
   'Alt+O': 'window.open-view',
@@ -128,7 +129,7 @@ export function tell(text: string, failed = false) {
 bind({})
 
 // The address of the keys in the workspace: a setting of the client DataBrowserLive.
-const KEYS = 'client/DataBrowserLive/keys'
+const KEYS = 'clients/DataBrowserLive/keys'
 
 // The commands of the project, as the host lists them, and the function that runs one of them.
 let hosted: { name: string; title: string }[] = []

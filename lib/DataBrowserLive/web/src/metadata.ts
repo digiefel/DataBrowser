@@ -18,7 +18,7 @@ const MIN_WIDTH = 40
 const MAX_FITTED = 260
 // The widths that a finger gave to columns on a phone, by the id of the view and the name of the column. They stay apart
 // from the state `widths`, which holds those of larger screens.
-const PHONE_WIDTHS = 'client/DataBrowserLivePhone/widths'
+const PHONE_WIDTHS = 'clients/DataBrowserLivePhone/widths'
 const PADDING = 18 // the space beside the text of a cell, and one pixel for the line and one for rounding
 const BUTTON = 24 // the room that the header keeps for its button, after the last column
 

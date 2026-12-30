@@ -20,54 +20,73 @@ function tags(project::AbstractProject, folder::String)::@NamedTuple{tags::TagSt
     return (tags=state, tags_error="")
 end
 
-"""
-    tags(workspace) -> Vector{Tag}
-    tags(workspace, item) -> Vector{Tag}
-
-The tags defined in a workspace, or the tags of one item, with the highest priority first. Give an
-item as its public id, or as a data item.
-"""
-tags(workspace::Workspace)::Vector{Tag} = copy((@atomic workspace.shared).tags.catalog)
-tags(workspace::Workspace, item::Union{AbstractString,AbstractDataItem})::Vector{Tag} =
-    tags((@atomic workspace.shared).tags, item)
-
 # The tags of one item in `state`, with the highest priority first.
-function tags(state::TagState, item::Union{AbstractString,AbstractDataItem})::Vector{Tag}
-    names = get(state.assignments, tag_key(item), ())
+function tags(state::TagState, item::AbstractString)::Vector{Tag}
+    names = get(state.assignments, item, ())
     return isempty(names) ? Tag[] : sort!(filter(tag -> tag.name in names, state.catalog); by=tag -> -tag.priority)
 end
 
-"""
-    items(workspace, tag::Tag) -> Vector{String}
-    items(workspace, !tag) -> Vector{String}
+# ## Reading and changing tags
+#
+# `workspace.tags` holds the tags of a workspace by their names, and each assignment changes the tags in every client too:
+#
+# ```julia
+# workspace.tags["<tag name>"] = Tag("<tag name>"; color="ffaa00")    # adds the tag, or gives it another color and priority
+# workspace["tags/<tag name>/items"] = ["<item id>", "<item id>"]     # puts it on these items, and takes it off all others
+# workspace["items/<item id>/tags"] = ["<tag name>"]                  # gives one item these tags, and takes off all others
+# delete!(workspace.tags, "<tag name>")                               # removes the tag, also from the items
+# ```
 
-The ids of the values of a workspace that have a tag, or with `!`, of the values that do not have
-it.
-
-    items(workspace, !Tag("bad"))
-"""
-function items(workspace::Workspace, tag::Tag)::Vector{String}
-    name = tag_name(workspace, tag)
-    return filter(x -> any(found -> found.name == name, tags(workspace, x)), items(workspace))
+# A tag in the workspace, whose address continues to its items.
+struct TagOf
+    name::String
+end
+tag_state(workspace::Workspace)::TagState = (@atomic workspace.shared).tags
+Base.keys(tags_of::Contents{:tags})::Vector{String} = [tag.name for tag in tag_state(tags_of.workspace).catalog]
+field(tags_of::Contents{:tags}, name::AbstractString) = (check_tags(tag_state(tags_of.workspace), [name]); TagOf(name))
+reached(walk::Walk, x::TagOf) = Some(only(filter(tag -> tag.name == x.name, tag_state(walk.workspace).catalog)))
+function entered(walk::Walk, x::TagOf, name::AbstractString)
+    name == "items" || return Some(field(something(reached(walk, x)), name))
+    assignments = tag_state(walk.workspace).assignments
+    return Some(filter(id -> x.name in get(assignments, id, ()), keys(walk.workspace.items)))
 end
 
-function items(workspace::Workspace, condition::Untagged)::Vector{String}
-    name = tag_name(workspace, condition.tag)
-    return filter(x -> !any(found -> found.name == name, tags(workspace, x)), items(workspace))
+function change!(workspace::Workspace, ::Contents{:tags}, name::AbstractString, tag::Tag)::Nothing
+    tag.name == name || error("The tag at 'tags/$name' cannot have the name '$(tag.name)'")
+    change_tags!(workspace) do state
+        index = findfirst(defined -> defined.name == name, state.catalog)
+        index === nothing ? push!(state.catalog, tag) : (state.catalog[index] = tag)
+    end
 end
-
-"""The name of an item in `tags.txt`: its public id. An item is given as its id, or a data item."""
-tag_key(item::AbstractString)::String = String(item)
-tag_key(item::AbstractDataItem)::String = id(item)
-
-"""The name of a defined tag, given the tag or its name."""
-function tag_name(workspace::Workspace, tag::Union{Tag,AbstractString})::String
-    name = tag isa Tag ? tag.name : String(tag)
-    defined = [tag.name for tag in (@atomic workspace.shared).tags.catalog]
-    name in defined || error(
-        "This workspace has no tag named \"$name\". Define it with `tag!(workspace, Tag(\"$name\"))`." *
-        (isempty(defined) ? "" : " Its tags are: " * join(defined, ", ") * "."))
-    return name
+# The items of a tag, and the tags of an item.
+function change!(workspace::Workspace, tag::TagOf, part::AbstractString, ids::AbstractVector{<:AbstractString})::Nothing
+    part == "items" || error("'$part' of a tag cannot change alone")
+    change_tags!(workspace) do state
+        take_off!(state, tag.name)
+        foreach(id -> push!(get!(Set{String}, state.assignments, id), tag.name), ids)
+    end
+end
+function change!(workspace::Workspace, item::ItemOf, part::AbstractString, names::AbstractVector{<:AbstractString})::Nothing
+    part == "tags" || error("The '$part' of an item cannot change: the project gives it")
+    change_tags!(workspace) do state
+        check_tags(state, names)
+        isempty(names) ? delete!(state.assignments, item.id) : (state.assignments[item.id] = Set{String}(names))
+    end
+end
+function Base.delete!(tags_of::Contents{:tags}, name::AbstractString)
+    change_tags!(tags_of.workspace) do state
+        check_tags(state, [name])
+        filter!(tag -> tag.name != name, state.catalog)
+        take_off!(state, name)
+    end
+    return tags_of
+end
+function take_off!(state::TagState, name::AbstractString)
+    foreach(names -> delete!(names, name), values(state.assignments))
+    return filter!(row -> !isempty(last(row)), state.assignments)
+end
+check_tags(state::TagState, names) = for name in names
+    any(tag -> tag.name == name, state.catalog) || error("The workspace has no tag '$name'")
 end
 
 """Apply `change` to a copy of the tags of a workspace, write it to `tags.txt` when the workspace saves, and share it."""
@@ -79,75 +98,5 @@ function change_tags!(change::Function, workspace::Workspace)::Nothing
         change(state)
         saves(workspace) && Tags.save(workspace.folder, project_name(workspace.project), state)
         (; tags=state)
-    end
-end
-
-"""
-    tag!(workspace, tag::Tag)
-    tag!(workspace, keys, tag)
-
-Define a tag in a workspace, or put a defined tag on items.
-
-`tag!(workspace, Tag("leaky"; color="ffaa00"))` defines the tag, or replaces the colour and
-priority of the tag with that name.
-
-`tag!(workspace, keys, tag)` puts the tag on one item, or on each one of a list. Give an item as its
-public id, or as a data item. Give the tag or its name.
-"""
-function tag!(workspace::Workspace, tag::Tag)::Nothing
-    change_tags!(workspace) do state
-        index = findfirst(defined -> defined.name == tag.name, state.catalog)
-        index === nothing ? push!(state.catalog, tag) : (state.catalog[index] = tag)
-    end
-end
-
-function tag!(workspace::Workspace, keys::AbstractVector, tag::Union{Tag,AbstractString})::Nothing
-    name = tag_name(workspace, tag)
-    change_tags!(workspace) do state
-        for key in keys
-            push!(get!(() -> Set{String}(), state.assignments, tag_key(key)), name)
-        end
-    end
-end
-
-tag!(
-    workspace::Workspace, key::Union{AbstractString,AbstractDataItem},
-    tag::Union{Tag,AbstractString},
-)::Nothing = tag!(workspace, [key], tag)
-
-"""
-    untag!(workspace, keys, tag)
-    untag!(workspace, tag)
-
-Take a tag off items, or remove a tag from a workspace.
-
-`untag!(workspace, keys, tag)` takes the tag off one key or off each key of a list.
-
-`untag!(workspace, tag)` removes the definition of the tag and takes it off everything.
-"""
-function untag!(workspace::Workspace, keys::AbstractVector, tag::Union{Tag,AbstractString})::Nothing
-    name = tag_name(workspace, tag)
-    change_tags!(workspace) do state
-        for key in keys
-            row = tag_key(key)
-            names = get(state.assignments, row, nothing)
-            names === nothing && continue
-            delete!(names, name)
-            isempty(names) && delete!(state.assignments, row)
-        end
-    end
-end
-
-untag!(
-    workspace::Workspace, key::Union{AbstractString,AbstractDataItem},
-    tag::Union{Tag,AbstractString},
-)::Nothing = untag!(workspace, [key], tag)
-
-function untag!(workspace::Workspace, tag::Union{Tag,AbstractString})::Nothing
-    name = tag_name(workspace, tag)
-    change_tags!(workspace) do state
-        filter!(defined -> defined.name != name, state.catalog)
-        foreach(names -> delete!(names, name), values(state.assignments))
-        filter!(row -> !isempty(last(row)), state.assignments)
     end
 end

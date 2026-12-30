@@ -26,7 +26,7 @@
 # The script ends when the window closes. With `julia -i`, the REPL stays open on `workspace`.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, Selection, selection, visualize!, write!, query, item_address, Tag, tag!, TreeView, MetadataTable, GraficoView
+using DataBrowser: wait_workspace_idle!, Selection, selection, query, item_address, Tag, TreeView, MetadataTable, GraficoView
 using Grafico, Makie
 
 # ## Make one item for each penguin
@@ -57,8 +57,8 @@ wait_workspace_idle!(workspace)
 # measured, and the tree shows its colour.
 penguins = query(workspace, "SELECT id FROM items WHERE species IS NOT NULL ORDER BY number").id
 unmeasured = query(workspace, "SELECT id FROM items WHERE species IS NOT NULL AND body_mass_g IS NULL").id
-tag!(workspace, Tag("not measured"; color="d62728"))
-tag!(workspace, unmeasured, "not measured")
+workspace.tags["not measured"] = Tag("not measured"; color="d62728")
+workspace["tags/not measured/items"] = unmeasured
 
 # ## Draw the plots
 #
@@ -91,20 +91,25 @@ end
 # The plot of the bills always shows every penguin. The plot of the bodies follows the tree, where
 # all the penguins are selected at first.
 measured = setdiff(penguins, unmeasured)
-tree = visualize!(workspace, TreeView(; selection=Selection(measured), sort="species, number"); id="tree", replace=true, label="Penguins")
-visualize!(workspace, GraficoView(bills; items=item_address.(measured)); id="bills", replace=true, label="Bills of all penguins")
-visualize!(workspace, GraficoView(bodies; items="view/tree/output/selection"); id="bodies", replace=true, label="Bodies of the selected penguins")
-visualize!(workspace, MetadataTable(; selection=selection(tree), filter="species IS NOT NULL", sort="body_mass_g DESC",
+workspace.views["tree"] = TreeView(; selection=Selection(measured), sort="species, number")
+workspace.views["bills"] = GraficoView(bills; items=item_address.(measured))
+workspace.views["bodies"] = GraficoView(bodies; items="views/tree/output/selection")
+workspace.views["metadata"] = MetadataTable(; selection=selection(workspace.views["tree"]), filter="species IS NOT NULL", sort="body_mass_g DESC",
     order=["label", "island", "sex", "year", "body_mass_g", "flipper_length_mm", "bill_length_mm", "bill_depth_mm"],
-    hidden=["id", "readiness", "groups", "filename", "species", "number"]);
-    id="metadata", replace=true, label="Measurements")
+    hidden=["id", "readiness", "groups", "filename", "species", "number"])
+
+# The names that the windows show.
+workspace["views/tree/label"] = "Penguins"
+workspace["views/bills/label"] = "Bills of all penguins"
+workspace["views/bodies/label"] = "Bodies of the selected penguins"
+workspace["views/metadata/label"] = "Measurements"
 
 # How the windows of DataBrowserLive, the desktop client, divide the screen, as in the project on
 # transistors.
 window(view) = (; id="w-$view", view)
 split_screen(direction, ratio, first, second) = (; split=direction, ratio, first, second)
-write!(workspace, "client/DataBrowserLive/layout", split_screen("right", 0.24, window("tree"),
-    split_screen("down", 0.6, split_screen("right", 0.5, window("bills"), window("bodies")), window("metadata"))))
+workspace["clients/DataBrowserLive/layout"] = split_screen("right", 0.24, window("tree"),
+    split_screen("down", 0.6, split_screen("right", 0.5, window("bills"), window("bodies")), window("metadata")))
 
 browser = open_browser(workspace)
 while !isinteractive() && isopen(browser)
