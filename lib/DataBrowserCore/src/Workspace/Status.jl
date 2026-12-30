@@ -88,12 +88,5 @@ end
 # computation, and the `ItemKey` of a value becomes its id.
 readable(workspace::Workspace, x::ComputationKey) = readable(workspace, public(workspace, x))
 readable(workspace::Workspace, x::ItemKey) = workspace.catalog.ids[workspace.catalog.idkey[x]]
-readable(workspace::Workspace, x::Computation) = Computation(x.f, map(v -> readable(workspace, v), x.args), x.settings)
-readable(workspace::Workspace, x::Tuple) = map(v -> readable(workspace, v), x)
-readable(workspace::Workspace, x::AbstractVector) = holds_keys(x) ? map(v -> readable(workspace, v), x) : x
+readable(workspace::Workspace, x::Computation) = Computation(x.f, map_arguments(v -> readable(workspace, v), x.args), x.settings)
 readable(::Workspace, x) = x
-# Whether `x` is a key, or a tuple or a vector that holds one.
-holds_keys(x) = x isa Union{ComputationKey,ItemKey}
-holds_keys(x::Tuple) = any(holds_keys, x)
-holds_keys(x::AbstractVector{T}) where {T} =
-    !(isconcretetype(T) && !(T <: Union{ComputationKey,ItemKey,Tuple,AbstractVector})) && any(holds_keys, x)

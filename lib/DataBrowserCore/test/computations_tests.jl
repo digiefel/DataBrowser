@@ -515,6 +515,29 @@ end
     end
 end
 
+@testitem "a computation follows changes to the items inside its vectors and tuples" setup=[ComputationTests] begin
+    mktempdir() do root
+        path = joinpath(root, "signal.dat")
+        write(path, "1 2")
+        workspace = DBCore.open_workspace(ReplayProject(root))
+        try
+            DBCore.wait_workspace_idle!(workspace)
+            item = workspace["vector"]
+            first_item(x::Union{Tuple,AbstractVector}) = first_item(first(x))
+            first_item(x) = x
+            total(x) = sum(first_item(x).data)
+            arguments = [[item], (item, 1), Any[item, 1], [(item, 1)], [[item]], ([item],)]
+            @test all(x -> evaluate(workspace, Computation(total, x)) == 6.0, arguments)
+            write(path, "3 4")
+            scan!(only(workspace.sources).source)
+            DBCore.wait_workspace_idle!(workspace)
+            @test all(x -> evaluate(workspace, Computation(total, x)) == 14.0, arguments)
+        finally
+            DBCore.close_workspace!(workspace)
+        end
+    end
+end
+
 @testitem "a computation is computed again when its code changes, and only then" setup=[ComputationTests] begin
     workspace = DBCore.open_workspace(ComputationProject())
     try

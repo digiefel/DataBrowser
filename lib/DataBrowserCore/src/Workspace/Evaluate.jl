@@ -86,8 +86,8 @@ end
 # The revision of an argument of a computation given to `evaluate`.
 argument_revision(workspace::Workspace, x::ComputationKey)::UInt64 = workspace.catalog.result[x]
 argument_revision(workspace::Workspace, x::ItemKey)::UInt64 = workspace.catalog.value_revision[x]
-argument_revision(workspace::Workspace, x::Union{Tuple,AbstractVector{<:Union{ComputationKey,ItemKey}}})::UInt64 =
-    foldl((seed, v) -> hash(argument_revision(workspace, v), seed), x; init=UInt64(0))
+argument_revision(workspace::Workspace, x::Union{Tuple,AbstractVector})::UInt64 = holds_values(x) ?
+    foldl((seed, v) -> hash(argument_revision(workspace, v), seed), x; init=UInt64(0)) : hash(argument_id(x))
 argument_revision(::Workspace, x::AbstractDataSourceItem)::UInt64 = hash(project_call(id, x), hash(repr(project_call(fingerprint, x))))
 argument_revision(::Workspace, x)::UInt64 = hash(argument_id(x))
 
@@ -274,7 +274,7 @@ function Job(workspace::Workspace, c::ComputationKey, kind::UInt8, previous, at:
         arguments = collect_arguments(value.args) do x
             found = taken(workspace, c, x)
             x isa Latest && found === NO_ITEM && error("The workspace has no value of the item \"$(x.id)\"")
-            prepare_argument(workspace, found)
+            map_arguments(v -> prepare_argument(workspace, v), found)
         end
         return Job(c, kind, value.f, arguments, value.settings, previous, at, catalog.result[c])
     elseif catalog.kind[c] == READ
@@ -320,9 +320,6 @@ function prepare_argument(workspace::Workspace, x::ComputationKey)
     catalog.kind[x] == EVALUATE && catalog.first_value[x] != NO_ITEM && return prepare_argument(workspace, catalog.first_value[x])
     return Stored(workspace, x)
 end
-prepare_argument(workspace::Workspace, x::Tuple) = map(v -> prepare_argument(workspace, v), x)
-prepare_argument(workspace::Workspace, x::AbstractVector) =
-    any(v -> v isa Union{ComputationKey,ItemKey,Tuple,AbstractVector}, x) ? map(v -> prepare_argument(workspace, v), x) : x
 prepare_argument(::Workspace, x) = x
 
 """
@@ -898,14 +895,11 @@ the `ItemKey` of its latest value that has a result, each `Computation(pick, c, 
 the workspace does not have it. The bookkeeper runs it.
 """
 bound(workspace::Workspace, value::Computation)::Computation =
-    Computation(value.f, map(x -> bound(workspace, x), value.args), value.settings)
+    Computation(value.f, map_arguments(x -> bound(workspace, x), value.args), value.settings)
 function bound(workspace::Workspace, x::AbstractDataItem)
     n = workspace.catalog.ids[id(x)]
     return isnone(n) || workspace.catalog.value[n] == NO_ITEM ? x : workspace.catalog.value[n]
 end
-bound(workspace::Workspace, x::Tuple) = map(v -> bound(workspace, v), x)
-bound(workspace::Workspace, x::AbstractVector) =
-    any(v -> v isa Union{AbstractDataItem,Computation}, x) ? map(v -> bound(workspace, v), x) : x
 bound(::Workspace, x) = x
 
 """
@@ -944,7 +938,7 @@ struct FindComputations end
 # The computation `value` with bound arguments (see `bound`), and each computation among them
 # replaced by its key, or by the key of the value that it picks.
 bound_keys(workspace::Workspace, policy, value::Computation)::Computation =
-    bound(workspace, Computation(value.f, map(x -> argument_keys(workspace, policy, x), value.args), value.settings))
+    bound(workspace, Computation(value.f, map_arguments(x -> argument_keys(workspace, policy, x), value.args), value.settings))
 
 # The argument `x` with each computation in it replaced by its key. A pick of a value from a
 # computation, `Computation(pick, computation, id)`, becomes the key of that value once the
@@ -956,9 +950,6 @@ function argument_keys(workspace::Workspace, policy, x::Computation{typeof(pick)
     return computation_key(workspace, policy, Computation(pick, (c, x.args[2]), x.settings))
 end
 argument_keys(workspace::Workspace, policy, x::Computation) = computation_key(workspace, policy, x)
-argument_keys(workspace::Workspace, policy, x::Tuple) = map(v -> argument_keys(workspace, policy, v), x)
-argument_keys(workspace::Workspace, policy, x::AbstractVector) =
-    any(v -> v isa Union{Computation,Tuple,AbstractVector}, x) ? map(v -> argument_keys(workspace, policy, v), x) : x
 argument_keys(::Workspace, policy, x) = x
 
 computation_key(workspace::Workspace, ::AddComputations, value::Computation) = intern_evaluated!(workspace, value)
@@ -983,7 +974,7 @@ function intern_evaluated!(workspace::Workspace, value::Computation)::Computatio
     catalog.computation[c], catalog.evaluated[b] = b, c
     push!(catalog.written.notes, c)
     foreach(input -> add_edge!(catalog, input, c), input_keys(workspace, b.args))
-    foreach(x -> x isa ItemKey && (catalog.uses[x] += 1), b.args)
+    map_arguments(x -> x isa ItemKey ? (catalog.uses[x] += 1; x) : x, b.args)
     return c
 end
 
@@ -1019,10 +1010,7 @@ public(workspace::Workspace, x::ItemKey) =
 public(workspace::Workspace, x::Latest) = let n = workspace.catalog.ids[x.id]
     isnone(n) || workspace.catalog.versions.latest[n] == NO_COMPUTATION ? x.id : Computation(pick, public(workspace, workspace.catalog.versions.latest[n]), x.id)
 end
-public(workspace::Workspace, value::Computation) = Computation(value.f, map(x -> public(workspace, x), value.args), value.settings)
-public(workspace::Workspace, x::Tuple) = map(v -> public(workspace, v), x)
-public(workspace::Workspace, x::AbstractVector{T}) where {T} =
-    isconcretetype(T) && !(T <: Union{ComputationKey,ItemKey,Tuple,AbstractVector}) ? x : map(v -> public(workspace, v), x)
+public(workspace::Workspace, value::Computation) = Computation(value.f, map_arguments(x -> public(workspace, x), value.args), value.settings)
 public(::Workspace, x) = x
 
 # The worker of `workspace` whose job this task runs, or `nothing`.
