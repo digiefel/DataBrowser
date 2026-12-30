@@ -183,6 +183,7 @@ function interrupt_process(pid::Int)
         unsafe_store!(Ptr{UInt32}(pointer(startup)), UInt32(104))
         ok = @ccall KERNEL32.CreateProcessW(C_NULL::Ptr{UInt16}, pointer(line)::Ptr{UInt16}, C_NULL::Ptr{Cvoid}, C_NULL::Ptr{Cvoid}, 0::Cint,
             CREATE_NO_WINDOW::UInt32, C_NULL::Ptr{Cvoid}, C_NULL::Ptr{UInt16}, pointer(startup)::Ptr{UInt8}, pointer(information)::Ptr{UInt8})::Cint
+        trace("started " * string(ok))
         ok == 0 && return nothing
         @ccall KERNEL32.CloseHandle(unsafe_load(Ptr{Ptr{Cvoid}}(pointer(information)))::Ptr{Cvoid})::Cint
         @ccall KERNEL32.CloseHandle(unsafe_load(Ptr{Ptr{Cvoid}}(pointer(information) + 8))::Ptr{Cvoid})::Cint
@@ -192,10 +193,14 @@ end
 
 # Send Ctrl+C to the processes of the console of `pid`, as the second process of `interrupt_process`.
 function interrupt_console(pid::Int)
+    trace("helper")
     @ccall KERNEL32.FreeConsole()::Cint
-    check_win(@ccall(KERNEL32.AttachConsole(UInt32(pid)::UInt32)::Cint), "AttachConsole")
+    attached = @ccall KERNEL32.AttachConsole(UInt32(pid)::UInt32)::Cint
+    trace("attached " * string(attached))
+    check_win(attached, "AttachConsole")
     ignore_interrupts()
-    @ccall KERNEL32.GenerateConsoleCtrlEvent(CTRL_C_EVENT::UInt32, 0::UInt32)::Cint
+    sent = @ccall KERNEL32.GenerateConsoleCtrlEvent(CTRL_C_EVENT::UInt32, 0::UInt32)::Cint
+    trace("sent " * string(sent))
     ## Windows sends the event to the processes of the console while this one is still in it.
     Reseau.IOPoll.sleep(0.2)
     return nothing

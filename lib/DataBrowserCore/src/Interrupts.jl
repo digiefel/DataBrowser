@@ -25,6 +25,7 @@
 # Stop the code that the REPL evaluates, or the script if Julia runs no REPL. At the prompt there is nothing to
 # stop. This runs on the first thread, as that code does, so the code waits meanwhile.
 # TODO: `Base.repl_backend_task` and `Base.roottask` are internal to Julia, which uses them for the same purpose.
+trace(text::String) = (path = get(ENV, "TRACE", ""); isempty(path) && return; file = @ccall fopen(path::Cstring, "a"::Cstring)::Ptr{Cvoid}; file == C_NULL && return; line = string(time_ns()) * " " * text * "\n"; @ccall fputs(line::Cstring, file::Ptr{Cvoid})::Cint; @ccall fclose(file::Ptr{Cvoid})::Cint; return)
 function stop_user_code()
     has_repl = isdefined(Base, :active_repl_backend) && Base.active_repl_backend !== nothing
     task = has_repl ? Base.repl_backend_task() : Base.roottask
@@ -76,6 +77,7 @@ function take_interrupts(interrupted::Base.AsyncCondition)
             Base.reenable_sigint(() -> wait(interrupted))
         catch error
             error isa InterruptException || rethrow()
+            trace("take_interrupts")
             try
                 Base.invokelatest(STOP_USER_CODE[])
             catch failure

@@ -135,7 +135,9 @@ end
 
 # Ctrl+C while Julia evaluates. The REPL of the terminal where Julia started stops any code, as a signal
 # to the process does; Julia itself stops the evaluation of a further REPL.
-interrupt(relay::Relay) = relay.host == 0 ? tell(relay, 'c') : interrupt_process(relay.host)
+trace(text::String) = (path = get(ENV, "TRACE", ""); isempty(path) && return; file = @ccall fopen(path::Cstring, "a"::Cstring)::Ptr{Cvoid}; file == C_NULL && return; line = string(time_ns()) * " " * text * "\n"; @ccall fputs(line::Cstring, file::Ptr{Cvoid})::Cint; @ccall fclose(file::Ptr{Cvoid})::Cint; return)
+interrupt(relay::Relay) = (trace("relay " * string(relay.host)); interrupt_now(relay))
+interrupt_now(relay::Relay) = relay.host == 0 ? tell(relay, 'c') : interrupt_process(relay.host)
 
 # The columns that `line` takes on the screen, where a control character shows as `^` and a letter.
 line_width(line::Vector{UInt8})::Int = sum(c -> iscntrl(c) ? 2 : textwidth(c), String(copy(line)); init=0)

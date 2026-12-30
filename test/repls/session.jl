@@ -35,3 +35,21 @@ puts(text) = ccall(:puts, Cint, (Cstring,), text)
 
 write(ENV["ADDRESS_FILE"] * ".new", join([APP.address, DataBrowser.address(SERVER), DataBrowser.address(OTHER_SERVER)], "\n"))
 mv(ENV["ADDRESS_FILE"] * ".new", ENV["ADDRESS_FILE"])
+
+Threads.@spawn begin
+    path = ENV["DUMP"]
+    while !isfile(path * ".ask"); sleep(0.2); end
+    open(path, "w") do io
+        println(io, "pending ", unsafe_load(cglobal(:jl_signal_pending, Cint)))
+        all = Any[("main", DataBrowser.SHARED[].relay, Base.active_repl_backend)]
+        for (id, r) in DataBrowser.HOST_REPLS; push!(all, (id, r.relay, r.backend)); end
+        for (id, relay, backend) in all
+            t = backend.backend_task
+            println(io, id, " in_eval ", backend.in_eval, " interrupting ", relay.interrupting[], " raw ", relay.raw, " socket ", relay.socket !== nothing,
+                " task ", UInt(pointer_from_objref(t)), " tid ", Threads.threadid(t), " queue ", typeof(t.queue), " state ", t.state, " lock ", relay.lock.locked_by === t, " ", relay.lock.locked_by, " text ", bytesavailable(relay.text), " textlock ", relay.text.cond.lock.locked_by, " evaluating same ", relay.evaluating === t, " exc ", t._isexception)
+        end
+        flush(io)
+        ccall(@static(Sys.iswindows() ? :_dup2 : :dup2), Cint, (Cint, Cint), Sys.iswindows() ? ccall(:_open_osfhandle, Cint, (Ptr{Cvoid}, Cint), Base.cconvert(Ptr{Cvoid}, Libc._get_osfhandle(RawFD(fd(io)))), 0) : fd(io), 2)
+        ccall(:jl_print_task_backtraces, Cvoid, (Cint,), 0)
+    end
+end

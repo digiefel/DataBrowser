@@ -219,7 +219,7 @@ Base.in(pair::Pair, ::RelayStream) = pair == (:color => true)
 # Stop the evaluation of the REPL of `relay` when a Ctrl+C waits to do so and the current task evaluates.
 # A loop that prints seldom waits otherwise.
 function stop_if_interrupted(relay::Relay)
-    relay.evaluating === current_task() && Threads.atomic_xchg!(relay.interrupting, false) && throw(InterruptException())
+    relay.evaluating === current_task() && Threads.atomic_xchg!(relay.interrupting, false) && (DataBrowserCore.trace("throw $(relay.id)"); throw(InterruptException()))
     return
 end
 
@@ -611,13 +611,14 @@ end
 # of the code that wakes it.
 function interrupt!(relay::Relay, backend::REPL.REPLBackend)
     interrupting = relay.interrupting
+    DataBrowserCore.trace("interrupt! $(relay.id) in_eval $(backend.in_eval) interrupting $(interrupting[])")
     (backend.in_eval && !Threads.atomic_xchg!(interrupting, true)) || return
     errormonitor(@async Base.disable_sigint(() -> begin
         while backend.in_eval && interrupting[]
             task = backend.backend_task
             ## An interrupt while the task sends a message would leave half of it.
             if waits(task) && relay.lock.locked_by !== task
-                Threads.atomic_xchg!(interrupting, false) && schedule(task, InterruptException(); error=true)
+                Threads.atomic_xchg!(interrupting, false) && (DataBrowserCore.trace("schedule $(relay.id) $(typeof(task.queue))"); schedule(task, InterruptException(); error=true))
                 return
             end
             sleep(0.05)

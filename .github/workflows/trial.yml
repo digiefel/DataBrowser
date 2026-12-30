@@ -1,0 +1,32 @@
+name: trial-stop-code
+on:
+  push:
+    branches: [claude/trial-stop-code]
+jobs:
+  loop:
+    strategy:
+      fail-fast: false
+      matrix:
+        kinds: ["outer-p,outer-d", "outer-p", "a-p,a-d", "agent", "agent,a-d", "outer-p,outer-d,a-p,a-d,agent"]
+    runs-on: windows-latest
+    defaults: {run: {shell: bash}}
+    env: {JULIA_PKG_PRECOMPILE_AUTO: "0"}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: "1.13"}
+      - name: Compile and precompile
+        run: |
+          julia --startup-file=no --project=lib/DataBrowserLive -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+          julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
+          julia --startup-file=no --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle bundle lib/DataBrowserLive
+          julia --startup-file=no --project=test/repls -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+      - name: Loop
+        run: |
+          export LIVE_BUNDLE="$(cygpath -w "$PWD/bundle")"
+          code=0
+          for k in 1 2 3; do
+            export TRACE="$(cygpath -w "$PWD")\\trace$k"
+            julia --startup-file=no --project=test/repls test/repls/loop.jl "${{ matrix.kinds }}" 240 || code=1
+          done
+          exit $code
