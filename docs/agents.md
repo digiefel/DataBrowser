@@ -79,11 +79,16 @@ REPL. Then check the result, for example with `data(workspace.items["<item id>"]
 A *view* shows data in a window. Create it with its type, which says how to draw. Then set its input, its code and its state, each at its address. The window follows every assignment:
 
 ```julia
-workspace.views["<view id>"] = TableView()                                                         # how to draw; opens the window
-workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"    # which items: those selected in another view
-workspace["views/<view id>/code"] = <function>                                                     # what to do with them first, if anything
-workspace["views/<view id>/state/label"] = "<title of the window>"                                 # what the user can also change
-workspace["views/<view id>/output"]                                                                # what the window draws, in the form that the client needs
+# how to draw; opens the window
+workspace.views["<view id>"] = TableView()
+# which items: those selected in another view
+workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
+# what to do with them first, if anything
+workspace["views/<view id>/code"] = <function>
+# what the user can also change
+workspace["views/<view id>/state/label"] = "<title of the window>"
+# what the window draws, in the form that the client needs
+workspace["views/<view id>/output"]
 ```
 
 | The user wants to see | Type of the view |
