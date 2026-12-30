@@ -3,7 +3,7 @@
    everything:
 
        --background ──┐
-       --text ────────┼──▶ --bar, --desk, --face, --line, --hover, --dim, …    --background and --text in different parts
+       --text ────────┼──▶ --bar, --desk, --line, --hover, --dim, --grip      --background and --text in different parts
        --accent ──────┴──▶ --selected, --mark                                 --background and --accent
 
    `light-dark` gives a color for the light and one for the dark mode. The mode is that of the system, unless the file sets
@@ -16,20 +16,8 @@
 
   /* Bars, buttons and badges. */
   --bar: color-mix(in srgb, var(--text) 5%, var(--background));
-  /* The surface that the windows lie on, and texts and failures on it. */
+  /* The surface that the windows lie on. */
   --desk: light-dark(color-mix(in srgb, var(--text) 8%, var(--background)), color-mix(in srgb, #000000 45%, var(--background)));
-  --on-desk: var(--dim);
-  --failed-on-desk: var(--failed);
-  /* Parts that stand out from the screen as if they were solid, and their edges: the outer and the inner line on the side of
-     the light, then on the side of the shadow. */
-  --face: color-mix(in srgb, var(--text) 18%, var(--background));
-  --edge-light: light-dark(color-mix(in srgb, #ffffff 85%, var(--face)), color-mix(in srgb, #ffffff 35%, var(--face)));
-  --edge-light-inner: light-dark(color-mix(in srgb, #ffffff 40%, var(--face)), color-mix(in srgb, #ffffff 12%, var(--face)));
-  --edge-dark: light-dark(color-mix(in srgb, #000000 90%, var(--face)), color-mix(in srgb, #000000 85%, var(--face)));
-  --edge-dark-inner: light-dark(color-mix(in srgb, #000000 33%, var(--face)), color-mix(in srgb, #000000 45%, var(--face)));
-  /* The title bar of a window without the focus, where an appearance fills it, and the text on it. */
-  --idle: light-dark(color-mix(in srgb, var(--text) 58%, var(--background)), color-mix(in srgb, var(--text) 8%, var(--background)));
-  --on-idle: light-dark(var(--background), var(--dim));
   --line: color-mix(in srgb, var(--text) 15%, var(--background));
   --hover: color-mix(in srgb, var(--text) 10%, var(--background));
   /* Text that matters less. */
