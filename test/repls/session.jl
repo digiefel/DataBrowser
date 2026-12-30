@@ -53,3 +53,12 @@ Threads.@spawn begin
         ccall(:jl_print_task_backtraces, Cvoid, (Cint,), 0)
     end
 end
+
+# Stands for a task of another package that runs on the first thread, and survives the exceptions that it gets.
+@async while true
+    try
+        sleep(0.001)
+    catch
+        DataBrowser.DataBrowserCore.trace("another task got the exception")
+    end
+end

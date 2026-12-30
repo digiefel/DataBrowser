@@ -7,8 +7,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        copy: [1, 2, 3]
-        code: [main, repaired]
+        include:
+          - {code: main, kinds: "outer-p,outer-d"}
+          - {code: repaired, kinds: "outer-p,outer-d"}
+          - {code: repaired, kinds: "outer-p,outer-d", copy: 2}
+          - {code: repaired, kinds: "a-d"}
+          - {code: repaired, kinds: "a-d", copy: 2}
+          - {code: repaired, kinds: "outer-p,outer-d,a-p,a-d,agent"}
+          - {code: repaired, kinds: test}
+          - {code: repaired, kinds: test, copy: 2}
     runs-on: windows-latest
     defaults: {run: {shell: bash}}
     env: {JULIA_PKG_PRECOMPILE_AUTO: "0"}
@@ -18,7 +25,7 @@ jobs:
         with: {version: "1.13"}
       - name: Compile and precompile
         run: |
-          if [ ${{ matrix.code }} = main ]; then cp baseline/*.jl src/; fi
+          if [ ${{ matrix.code }} = main ]; then cp baseline/{REPLs,SharedREPL}.jl src/; cp baseline/Interrupts.jl lib/DataBrowserCore/src/; fi
           julia --startup-file=no --project=lib/DataBrowserLive -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
           julia --startup-file=no --project=juliac -e 'using Pkg; Pkg.add("JuliaC")'
           julia --startup-file=no --project=juliac -e 'using JuliaC; JuliaC.main(ARGS)' -- --output-exe databrowser-live --trim=safe --experimental --jl-option threads=2 --bundle bundle lib/DataBrowserLive
@@ -27,9 +34,12 @@ jobs:
         run: |
           export LIVE_BUNDLE="$(cygpath -w "$PWD/bundle")"
           good=0; bad=0; start=$SECONDS
-          while [ $((SECONDS - start)) -lt 1800 ]; do
+          while [ $((SECONDS - start)) -lt 1500 ]; do
             export TRACE="$(cygpath -w "$PWD")\\trace$good-$bad"
-            if julia --startup-file=no --project=test/repls test/repls/outer.jl > out.txt 2>&1; then good=$((good+1)); else bad=$((bad+1)); echo "=== BAD run after $good good"; head -c 300000 out.txt; fi
+            if [ ${{ matrix.kinds }} = test ]; then command="test/repls/runtests.jl"; else command="test/repls/loop.jl ${{ matrix.kinds }} 240"; fi
+            if julia --startup-file=no --project=test/repls $command > out.txt 2>&1; then good=$((good+1)); else bad=$((bad+1)); echo "=== BAD run after $good good"; tail -c 200000 out.txt; fi
+            grep -E "^(GOOD|BAD)" out.txt || true
+            echo "exceptions in another task: $(grep -c "another task" "trace$good-$bad" "trace$((good-1))-$bad" 2>/dev/null | tr '\n' ' ')"
           done
-          echo "RESULT ${{ matrix.code }} good $good bad $bad"
+          echo "RESULT ${{ matrix.code }} ${{ matrix.kinds }} good $good bad $bad"
           [ $bad = 0 ]

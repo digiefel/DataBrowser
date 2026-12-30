@@ -71,6 +71,7 @@ function share_repl!(app::DesktopApp)::Union{SharedTerminal,Nothing}
     relay.interrupt = () -> interrupt!(relay)
     DataBrowserCore.STOP_USER_CODE[] = relay.interrupt
     DataBrowserCore.pass_interrupts()
+    @static Sys.iswindows() && DataBrowserCore.take_ctrl_c()
     print_through!(relay)
     use_relay!(repl, relay)
     isempty(early) || write(relay.keys.in, early)
