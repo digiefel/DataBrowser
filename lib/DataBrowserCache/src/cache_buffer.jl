@@ -1,5 +1,5 @@
-const SEQ_COLUMN = "__mb_seq"
-const ROW_COLUMN = "__mb_row"
+const SEQ_COLUMN = "__table_seq"
+const ROW_COLUMN = "__row"
 
 @enum BufferMutationKind::UInt8 begin
     BUFFER_APPEND
@@ -229,7 +229,7 @@ _valid_cell(cells::AbstractVector{<:Union{Missing,Nothing,AbstractString,Abstrac
 """The number of rows of the table `data`."""
 _row_count(data)::Int = Tables.rowcount(Tables.columns(data))
 
-_duckdb_table_name(duckdb_table_id::UInt16)::String = "payload_$(duckdb_table_id)"
+_duckdb_table_name(duckdb_table_id::UInt16)::String = "table_$(duckdb_table_id)"
 
 function _weight end
 
@@ -1343,19 +1343,19 @@ end
 # Item data that is a table is saved as DuckDB columns. Tables with the same column names and types
 # share one DuckDB table, where the column `SEQ_COLUMN` says which of them a row belongs to:
 #
-#   DuckDB table `payload_0`, for all tables with the columns `time` and `current`:
+#   DuckDB table `table_0`, for all tables with the columns `time` and `current`:
 #
-#     __mb_seq │ __mb_row │ time │ current
-#     ─────────┼──────────┼──────┼────────
-#         7    │    1     │ 0.0  │  1.2      ┐ the table 7, of two rows
-#         7    │    2     │ 0.1  │  1.3      ┘
-#         8    │    1     │ 0.0  │  4.0      ─ the table 8, of one row
+#     __table_seq │ __row │ time │ current
+#     ────────────┼───────┼──────┼────────
+#          7      │   1   │ 0.0  │  1.2      ┐ the table 7, of two rows
+#          7      │   2   │ 0.1  │  1.3      ┘
+#          8      │   1   │ 0.0  │  4.0      ─ the table 8, of one row
 #
-# The DuckDB table `item_data` has one row for each saved table. It says under which key of the
+# The DuckDB table `stored_tables` has one row for each saved table. It says under which key of the
 # store the table is saved, and holds the fields of its `StoredTable`.
 
 # Which rows of the file are those of one saved table: the id of its DuckDB table, 0 for
-# `payload_0`, and its sequence number, which no other saved table of the file has.
+# `table_0`, and its sequence number, which no other saved table of the file has.
 const StoredTableKey = Tuple{UInt16,UInt32}
 
 # A table in the file, or in the queue of tables to write. `julia_type` is the type that the table
@@ -1401,36 +1401,36 @@ end
 
 function TableStore(writer::Writer)::TableStore
     read_connection = _take!(writer.readers)
-    ## One row for each saved table. `storage_id` and `seq` are its `StoredTableKey`, and `container`
-    ## is the `julia_type` of its `StoredTable`.
+    ## One row for each saved table: the key of its value, in `type` and `revision`, and the fields of
+    ## its `StoredTable`, whose key is in `duckdb_table` and `seq`.
     _run(writer.connection, """
-        CREATE TABLE IF NOT EXISTS item_data(
+        CREATE TABLE IF NOT EXISTS stored_tables(
             type VARCHAR,
             revision UBIGINT,
-            storage_id USMALLINT,
+            duckdb_table USMALLINT,
             seq UINTEGER,
-            container TEXT,
+            julia_type TEXT,
             rows UBIGINT,
             PRIMARY KEY (type, revision),
-            UNIQUE (storage_id, seq))""")
+            UNIQUE (duckdb_table, seq))""")
     ## One row for each DuckDB table of saved tables: its id and the columns of the tables in it.
     _run(writer.connection, """
-        CREATE TABLE IF NOT EXISTS payload_schemas(
-            storage_id USMALLINT PRIMARY KEY,
+        CREATE TABLE IF NOT EXISTS table_columns(
+            duckdb_table USMALLINT PRIMARY KEY,
             column_names VARCHAR[],
             column_types VARCHAR[])""")
     duckdb_tables = Dict{TableColumns,UInt16}()
     for row in _execute_on_duckdb_threads(
-            read_connection, "SELECT storage_id, column_names, column_types FROM payload_schemas")
+            read_connection, "SELECT duckdb_table, column_names, column_types FROM table_columns")
         columns = (
             Tuple(String(name) for name in row.column_names),
             Tuple(String(type) for type in row.column_types),
         )
-        duckdb_tables[columns] = UInt16(row.storage_id)
+        duckdb_tables[columns] = UInt16(row.duckdb_table)
     end
     max_seq = Int128(only(_execute_on_duckdb_threads(
-        read_connection, "SELECT coalesce(max(seq), 0) AS seq FROM item_data")).seq)
-    ## A flush that stopped half way leaves rows of tables that `item_data` does not list. Their
+        read_connection, "SELECT coalesce(max(seq), 0) AS seq FROM stored_tables")).seq)
+    ## A flush that stopped half way leaves rows of tables that `stored_tables` does not list. Their
     ## sequence numbers are not given out again.
     for duckdb_table_id in values(duckdb_tables)
         duckdb_table = _quote_identifier(_duckdb_table_name(duckdb_table_id))
@@ -1614,9 +1614,9 @@ function find_tables(store::TableStore, keys::AbstractVector{StoredKey})::Dict{S
         _require_open(store)
         for batch in key_batches(keys)
             for row in _execute_on_duckdb_threads(connection,
-                    "SELECT revision, storage_id, seq, container, rows FROM item_data $(batch.condition)")
+                    "SELECT revision, duckdb_table, seq, julia_type, rows FROM stored_tables $(batch.condition)")
                 found[(batch.type, UInt64(row.revision))] =
-                    StoredTable((UInt16(row.storage_id), UInt32(row.seq)), String(row.container), Int(row.rows))
+                    StoredTable((UInt16(row.duckdb_table), UInt32(row.seq)), String(row.julia_type), Int(row.rows))
             end
         end
     end
@@ -2063,13 +2063,13 @@ end
 # Delete from the file the rows of the tables `keys`.
 function _delete_tables!(connection, keys::Vector{StoredTableKey})::Nothing
     ## TODO: a cleanup outside the writes, which drops the DuckDB tables that no item uses, removes
-    ## their rows of `payload_schemas`, compacts the file, and maybe rewrites the rows in the order
+    ## their rows of `table_columns`, compacts the file, and maybe rewrites the rows in the order
     ## of the items of the workspace. Deletes here stay cheap and read nothing.
     for duckdb_table_id in unique(first.(keys))
         _delete_rows!(connection, _quote_identifier(_duckdb_table_name(duckdb_table_id)),
             NamedTuple{(Symbol(SEQ_COLUMN),)}(([seq for (id, seq) in keys if id == duckdb_table_id],)))
     end
-    return _delete_rows!(connection, "item_data", NamedTuple{(:storage_id, :seq)}(_columns_of(keys)))
+    return _delete_rows!(connection, "stored_tables", NamedTuple{(:duckdb_table, :seq)}(_columns_of(keys)))
 end
 
 function _flush_to_db!(
@@ -2093,7 +2093,7 @@ function _flush_to_db!(
         end
     end
     ## The flush has three transactions, so that several tasks can append the rows of the tables. A
-    ## reader finds a table through `item_data`, which is written last.
+    ## reader finds a table through `stored_tables`, which is written last.
     ## A write that failed may have left the rows of some tables: they go before they are written again.
     (@atomic store.writer.failed) && foreach(appends -> append!(deleted, first.(appends)), values(groups))
     _transaction(store.writer.connection) do
@@ -2104,8 +2104,8 @@ function _flush_to_db!(
             duckdb_table = _quote_identifier(_duckdb_table_name(duckdb_table_id))
             _run(store.writer.connection, "CREATE TABLE IF NOT EXISTS $duckdb_table (" *
                 "$SEQ_COLUMN UINTEGER, $ROW_COLUMN UBIGINT, $definitions)")
-            _run(store.writer.connection, "INSERT INTO payload_schemas VALUES ($duckdb_table_id, " *
-                "[$(join(sql_text.(names), ", "))], [$(join(sql_text.(types), ", "))]) ON CONFLICT (storage_id) DO NOTHING")
+            _run(store.writer.connection, "INSERT INTO table_columns VALUES ($duckdb_table_id, " *
+                "[$(join(sql_text.(names), ", "))], [$(join(sql_text.(types), ", "))]) ON CONFLICT (duckdb_table) DO NOTHING")
         end
         _delete_tables!(store.writer.connection, deleted)
     end
@@ -2138,13 +2138,13 @@ function _flush_to_db!(
             end
         end
     end
-    ## Every task finishes before the tables are listed in `item_data`, also when one fails.
+    ## Every task finishes before the tables are listed in `stored_tables`, also when one fails.
     waitall(tasks; failfast=false)
 
     _transaction(store.writer.connection) do
         entries = [(entry.stored..., key..., entry.julia_type, UInt64(_row_count(entry.table)))
             for appends in values(groups) for (key, entry) in appends]
-        _append(store.writer.connection, "item_data", _columns_of(entries))
+        _append(store.writer.connection, "stored_tables", _columns_of(entries))
     end
     return nothing
 end

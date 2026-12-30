@@ -244,12 +244,12 @@ end
         rename(from, to) = DataBrowserCache._run(store.serialized, "ALTER TABLE $from RENAME TO $to")
 
         # Without one of its tables, each write of the file fails.
-        rename("item_data", "hidden")
+        rename("stored_tables", "hidden")
         write(store, 1, table("a", [1, 2]))
         @test timedwait(() -> !isempty(errors.logs), 60) == :ok
         @test read(store, TableItem, 1).data.x == [1, 2]
 
-        rename("hidden", "item_data")
+        rename("hidden", "stored_tables")
         write(store, 2, table("b", [3, 4]))
         close(store)
         store = DuckDBStore(path)
@@ -306,8 +306,8 @@ end
         DuckDB = DataBrowserCache.DuckDB
         database = DuckDB.DB(path)
         count(table) = only(DuckDB.DBInterface.execute(database, "SELECT count(*) AS n FROM $table")).n
-        @test [count(table) for table in ("item_data", "stored_item_types", "stored_item_metadata")] == [2, 2, 2]
-        @test count("payload_0") == 2
+        @test [count(table) for table in ("stored_tables", "stored_items", "stored_item_metadata")] == [2, 2, 2]
+        @test count("table_0") == 2
         DuckDB.DBInterface.close!(database)
     end
 end
@@ -562,7 +562,7 @@ end
         close(store)
         database = DataBrowserCache.DuckDB.DB(path)
         tables = [row.table_name for row in DataBrowserCache.DBInterface.execute(database,
-            "SELECT table_name FROM information_schema.tables WHERE table_name LIKE 'payload%' AND table_name <> 'payload_schemas'")]
+            "SELECT table_name FROM information_schema.tables WHERE table_name LIKE 'table_%' AND table_name <> 'table_columns'")]
         @test sum(table -> only(DataBrowserCache.DBInterface.execute(database, "SELECT count(*) AS n FROM \"$table\"")).n,
             tables; init=0) == 1000
         close(database)
