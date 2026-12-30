@@ -1004,7 +1004,8 @@ changes as the user works in the view, such as a sort and what the user selected
       └──── the user works in a view ┘
 ```
 
-The Julia struct of a view holds its state, and its code is a method of `output`, whose arguments are the input. Each part has an address, and the input, a state and the code can also take the address of
+The Julia struct of a view holds its state, and all views of a type share a method of `output`, whose arguments are the input. A view that gets data can also have code of its own, such as a merge of its items,
+which runs before `output`. This code can be a list of choices, from which the user picks one, as from the plots of a `MakieView`. Each part has an address, and the input, a state and the code can also take the address of
 another value and follow it, so views use each other's selections and outputs. The workspace gives every view a selection and a label. An assignment to
 `workspace.views["<view id>"]` adds the view to the workspace, which keeps it across sessions in `databrowser.toml` even while no client is
 connected ([Views](views.md)).
