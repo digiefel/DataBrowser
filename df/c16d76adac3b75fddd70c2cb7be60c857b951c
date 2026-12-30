@@ -1,0 +1,33 @@
+# Julia 1.13.6; 4 threads; icelake-server; Linux/x86_64
+# engine: 2026-12-30T16:58:43.838; commit dfc16d7
+concurrent_materialize_ms           13.7382
+write_mib_s                         97.0665
+reopen_ms                           34.0145
+read_mib_s                         454.6131
+cached_materialize_ms                5.2865
+process0_exponent_memory             0.9810   limit 1.3
+process0_us_per_item_memory         48.1037   limit 80.0
+process0_bytes_per_item_memory   18844.8010   limit 30000.0
+close_s_memory                       0.7125   limit 5.0
+reopen_exponent_memory               0.1688
+reopen_us_per_item_memory            1.2851
+reopen_bytes_per_item_memory       991.8172
+process0_exponent_duckdb             1.0338   limit 1.3
+process0_us_per_item_duckdb         70.2931   limit 80.0
+process0_bytes_per_item_duckdb   23629.1460   limit 30000.0
+close_s_duckdb                       0.5433   limit 5.0
+reopen_exponent_duckdb               0.0791
+reopen_us_per_item_duckdb            1.1341
+reopen_bytes_per_item_duckdb       991.4272
+reopen_scan_s                      127.7080
+reopen_open_s                        0.0825   limit 1.0
+reopen_usable_s                      1.2590   limit 3.0
+reopen_idle_s                        1.2591
+process100ms_ratio_4t                1.0191   limit 1.2
+process100us_us_per_item_4t         60.4550   limit 80.0
+process100ms_ratio_1t                1.0518   limit 1.2
+process0_memory_bytes_per_item    9257.0829
+open_compile_s                       6.4034
+reopen_compile_s                     4.8408
+benchmark_s                        319.9830
+peak_memory_mib                   8599.4258
