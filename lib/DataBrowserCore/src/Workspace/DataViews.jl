@@ -30,7 +30,7 @@
 # (see `DataShown`), so a client draws each value with the drawing of that data view.
 
 """
-    SmartView(; views=Dict())
+    SmartView(; views=Dict(), choice="")
     SmartView(view::AbstractView)
 
 A data view that routes: it shows each value through another data view. For a value, it takes the
@@ -40,6 +40,8 @@ or else under `"Any"`, or else the one that `AbstractView(value)` gives. So
 for one type. The data view chosen for a type keeps its own state there, such as the open fields of
 a [`StructureView`](@ref).
 
+If the code of the view is a list of functions, the user picks one in a menu, and `choice` holds its label, as for a [`TableView`](@ref).
+
 ```julia
 workspace.views["<view id>"] = SmartView()
 workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
@@ -48,8 +50,9 @@ workspace["views/<view id>/state/views/Matrix{Float64}"] = ImageView()
 """
 Base.@kwdef struct SmartView <: AbstractView
     views::Dict{String,AbstractView} = Dict{String,AbstractView}()
+    choice::String = ""
 end
-SmartView(view::AbstractView) = SmartView(Dict{String,AbstractView}("Any" => view))
+SmartView(view::AbstractView) = SmartView(; views=Dict{String,AbstractView}("Any" => view))
 DataBrowserAPI.label(::SmartView) = "Data"
 DataBrowserAPI.output(value, view::SmartView) = output(value, routed(view, value))
 

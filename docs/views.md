@@ -125,7 +125,7 @@ DataBrowser provides these view types:
 | `TableView` | `:data` | `items` | `range`, `choice` |
 | `ImageView`, `TextView`, `PageView` | `:data` | `items` | `range` |
 | `StructureView` | `:data` | `items` | `range`, `expanded` |
-| `SmartView` | `:data` | `items` | `range`, `views` |
+| `SmartView` | `:data` | `items` | `range`, `views`, `choice` |
 | `CodeView` | `:code` | `code`, `items` | `views` |
 
 Each type chooses its own states. A table and a tree list items, so they have a filter and a sort. A state that only the drawing uses, such as the zoom of a plot, comes from the renderer, so its address exists once a client
@@ -651,7 +651,7 @@ items ──▶ merged ──▶ strong ──▶ output(<one table>, view) ─�
           the code of this view
 ```
 
-The code can also be a list of functions, and the view type decides what the list means. A `TableView`, a `MakieView` and a `GraficoView` run one function of the list: a button
+The code can also be a list of functions, and the view type decides what the list means. A `SmartView`, a `TableView`, a `MakieView` and a `GraficoView` run one function of the list: a button
 in the window shows the picked one, and a click on it lists them. Its label is the state `choice`, which a script can set too:
 
 ```julia

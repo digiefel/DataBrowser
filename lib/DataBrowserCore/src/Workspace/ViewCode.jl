@@ -13,7 +13,7 @@
 #
 # | The view type | What a list means |
 # |:---|:---|
-# | has a field `choice`, as `TableView`, `MakieView` and `GraficoView` have | choices: the window shows them in a menu, and the field holds the label of the picked one, or `""` for the first |
+# | has a field `choice`, as `SmartView`, `TableView`, `MakieView` and `GraficoView` have | choices: the window shows them in a menu, and the field holds the label of the picked one, or `""` for the first |
 # | has a field `code` | what its method of `output` does with `view.code` |
 # | has neither | an error, since the code is one function |
 #
