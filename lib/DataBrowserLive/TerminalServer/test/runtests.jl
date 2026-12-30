@@ -159,6 +159,52 @@ if !Sys.iswindows()
     end
 end
 
+# A prompt of two rows, the first of which fills the terminal, in the configuration of each shell.
+const PROMPTS = Dict(
+    "zsh" => ".zshrc" => raw"""
+        setopt promptsubst
+        PROMPT='~${(r:$((COLUMNS-6))::.:)} end
+        > '
+        """,
+    "fish" => ".config/fish/config.fish" => raw"""
+        function fish_prompt
+            echo '~'(string repeat -n (math $COLUMNS - 6) .) end
+            echo '> '
+        end
+        """)
+
+@testset "$shell shows its prompt once after changes of width" for shell in filter(shell -> Sys.which(shell) !== nothing, ["zsh", "fish"])
+    mktempdir() do folder
+        file, configuration = PROMPTS[shell]
+        mkpath(dirname(joinpath(folder, file)))
+        write(joinpath(folder, file), configuration)
+        server = open(desktop_app(folder))
+        page = Page(readline(server))
+        ## The rows of the screen that show a prompt, or a piece of one.
+        prompts() = filter(contains(r"[~.>]"), split(screen_text(page, "p", 1), '\n'))
+        expected(columns) = ["~" * "."^(columns - 6) * " end", ">"]
+        shows(rows) = timedwait(() -> rstrip.(prompts()) == rows, 20; pollint=0.05) === :ok
+        ask(page, 2, Dict("op" => "request", "address" => "terminal/p", "name" => "terminal.start",
+                          "arguments" => Dict("command" => shell, "rows" => 20, "columns" => 60, "env" => Dict("HOME" => folder, "ZDOTDIR" => "", "XDG_CONFIG_HOME" => ""))))
+        ## `clear` removes the greeting of fish.
+        @test timedwait(() -> length(prompts()) >= 2, 20; pollint=0.05) === :ok
+        send(page, Dict("op" => "write", "address" => "terminal/p/input", "value" => "clear\r"))
+        @test shows(expected(60))
+        for columns in (50, 40, 30, 45, 25, 70)
+            send(page, Dict("op" => "write", "address" => "terminal/p/size", "value" => Dict("rows" => 20, "columns" => columns)))
+            @test shows(expected(columns))
+        end
+        ## The output of a command stays when the size changes while the command runs.
+        send(page, Dict("op" => "write", "address" => "terminal/p/input", "value" => "clear; echo kept; sleep 1\r"))
+        @test timedwait(() -> startswith(screen_text(page, "p", 1), "kept"), 20; pollint=0.05) === :ok
+        send(page, Dict("op" => "write", "address" => "terminal/p/size", "value" => Dict("rows" => 20, "columns" => 50)))
+        @test shows(expected(50))
+        @test startswith(screen_text(page, "p", 1), "kept")
+        ask(page, 3, Dict("op" => "request", "address" => "terminal/", "name" => "server.stop", "arguments" => Dict()))
+        wait(server)
+    end
+end
+
 @testset "the folder in an OSC 7 URL" begin
     folder = TerminalServer.url_folder
     if Sys.iswindows()

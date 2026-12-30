@@ -65,6 +65,7 @@ using Reseau: TCP
 include("msgpack.jl")
 include("output.jl")
 include("pty.jl")
+include("shells.jl")
 
 const WS = HTTP.WebSockets
 
@@ -332,8 +333,12 @@ describe(terminal::Terminal) = map_value(
 
 Start a process for `terminal` on a new PTY, and save its output as it arrives.
 """
-launch(server::Server, terminal::Terminal) =
-    run!(server, terminal, spawn(terminal.command, terminal.args, terminal.folder, terminal.env, terminal.rows, terminal.columns))
+function launch(server::Server, terminal::Terminal)
+    args, env = with_marks(terminal.command, terminal.args, terminal.env, server.folder)
+    process = spawn(terminal.command, args, terminal.folder, env, terminal.rows, terminal.columns)
+    show_output(terminal, codeunits(PROMPTS_ARE_REDRAWN))
+    return run!(server, terminal, process)
+end
 
 # Run `process` as the process of `terminal`: pass it the input, and keep its output.
 function run!(server::Server, terminal::Terminal, process::TerminalProcess)
