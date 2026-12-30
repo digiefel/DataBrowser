@@ -23,6 +23,7 @@ register_item!(project, :sweep;
     process=(input, metadata) -> copy(input),
     analyze=(data, metadata) -> Dict{Symbol,Any}(:count => nrow(data)),
     collection=(data, metadata) -> (; wafer=first(split(metadata[:filename], '_')), die=metadata[:filename]),
+    store=true,
 )
 workspace = open_workspace(project)
 DataBrowserCore.wait_workspace_idle!(workspace; timeout=120)

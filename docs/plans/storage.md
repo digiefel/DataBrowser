@@ -13,11 +13,6 @@ file store tracking the files referenced by a value without forcing one universa
 Memory-mapped arrays and tables are candidates too, though no benchmark yet shows they speed up a
 workspace.
 
-Today, a `DataBrowserRecipes` project keeps everything that `process` gives in one `DuckDBStore`. It
-is meant to keep nothing by default, so that opening a project again runs `read` and `process` again
-for what the user looks at. When a function is slow, its registration then asks for the
-`DuckDBStore`, for example with `register_item!(project, :map; read=read_map, process=slow_fit, store=true)`.
-
 ## Queries over the data of values
 
 Finding items by metadata differs from querying the rows of tables stored inside those values. The
@@ -57,12 +52,11 @@ those annotations; how annotations and layouts persist remains open.
 
 ## Open work
 
-1. Keep nothing by default in `DataBrowserRecipes`, and let each registration ask for the `DuckDBStore`.
-2. Handle replacement, invalidation, missing values, errors, and interrupted work across Core and
+1. Handle replacement, invalidation, missing values, errors, and interrupted work across Core and
    stores.
-3. Define how long callers may use held values and how groups access their members after replacement
+2. Define how long callers may use held values and how groups access their members after replacement
    or close.
-4. Give concrete names and signatures to the non-repeatable source requirements listed in the
+3. Give concrete names and signatures to the non-repeatable source requirements listed in the
    vision.
-5. Cover default data shapes with supplied stores, measured on real tables, arrays, and domain
+4. Cover default data shapes with supplied stores, measured on real tables, arrays, and domain
    values.

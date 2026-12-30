@@ -1,7 +1,7 @@
 # The generated project of the session benchmark: a lab that measures devices. Its source gives
 # one source item for each measurement, as a database of an instrument would, and no file of it is
-# on disk. The registrations are the ones of an ordinary project of DataBrowserRecipes, with the
-# default stores: what `read` gives goes to the cache of the workspace, and what `process` gives to the
+# on disk. The registrations are the ones of an ordinary project of DataBrowserRecipes: what
+# `read` gives goes to the cache of the workspace, and with `store=true`, what `process` gives goes to the
 # `DuckDBStore`.
 #
 # `host.jl` includes this file, and reads from it `project`, `source` and `change!`.
@@ -78,6 +78,7 @@ register_item!(project, :iv;
     analyze=(data, metadata) -> (; peak=maximum(data.smooth), offset=data.smooth[end÷2]),
     label=(data, metadata) -> "$(metadata[:chip]) $(metadata[:site]) $(metadata[:device]) run $(metadata[:run])",
     collection=(data, metadata) -> (; chip=metadata[:chip], site=metadata[:site], device=metadata[:device]),
+    store=true,
 )
 register_plot!(project, :iv; label="IV",
     setup=(data, metadata) -> Makie.Figure(; size=(600, 400)),

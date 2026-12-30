@@ -701,7 +701,7 @@ A workspace separates the catalog, computed values, tags, and view settings acro
 | The catalog (`Catalog`) | Saved after each pass to `<folder>/catalog.lmdb`, in LMDB databases of their own for each `project_name` | Restored for the same project, except with `rebuild=true` |
 | Selections (`workspace[id] = …` and view outputs) | The `selections` database of `catalog.lmdb` | Kept, also by `rebuild=true` and a new catalog version |
 | The cache (values whose type has no store, the default) | A `MemoryCache` of the workspace, in Julia RAM, only while something still has to take them (see [What stays in the cache](#what-stays-in-the-cache)) | Lost; computations re-execute on demand when results are read |
-| `DuckDBStore` (`DataBrowserRecipes`, for what `process` gives) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk |
+| `DuckDBStore` (`DataBrowserRecipes`, for registrations that ask for it) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk |
 | Tags (`tags.txt`) | `<folder>/tags.txt`, one section per `project_name` | Written immediately by `tag!` and `untag!` |
 | Views, project config and the settings of each client, such as its window layout (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written shortly after `visualize!`, `write!` or a change of `workspace.config`, and on close |
 
@@ -1078,8 +1078,9 @@ generate standard `read`, `process`, and `label` methods on `Project{Name}` (`me
 the `detect`, `read` and `expand` callbacks. When an item registration includes `process` or
 `analyze` callbacks, these callbacks run inside `process` on the `RegisteredDataItem` items that
 `read` gives, and produce the next version of each item. A type parameter of the item, its stage,
-says how far it got, so that each `process` method takes it once. What `process` gives goes to the
-`DuckDBStore` of the project, and what `read` gives to the cache of the workspace. The items of a
+says how far it got, so that each `process` method takes it once. By default, all these values
+go to the cache of the workspace, which computes them again when something needs them later. The
+registration of a slow function can ask to keep its results in the `DuckDBStore` of the project. The items of a
 registered project are those that its registrations read, and the collections that hold them: a
 folder, or a file that `expand` splits, is no item. The read of the whole source gives the
 `SourceGroup` of every source item. A

@@ -18,8 +18,10 @@ function _precompile_project()
             return data
         end,
         analyze=(data, metadata) -> Dict{Symbol,Any}(:rows => nrow(data)),
-        ## Two levels of groups, as a lab's chips and devices, so that the groups are kept too.
+        ## Two levels of groups, as a lab's chips and devices.
         collection=(data, metadata) -> (; chip=first(split(metadata[:filename], '_')), device=metadata[:filename]),
+        ## The code of the store then compiles too.
+        store=true,
     )
     register_plot!(project, :iv; label="Voltage",
         setup=(data, metadata) -> Figure(),

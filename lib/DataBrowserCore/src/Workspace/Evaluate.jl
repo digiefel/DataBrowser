@@ -39,8 +39,8 @@
 # other Julia value. By default, a type has no store: its values go to the cache of the workspace,
 # where they stay while something still has to take them (see [`Consumers.jl`](Consumers.md)), and the
 # computation runs again when something needs its value later. A project made with
-# DataBrowserRecipes keeps what `process` gives in one `DuckDBStore`, from one session to the next. A
-# project can choose another store:
+# DataBrowserRecipes keeps the values of the registrations with `store=true` in one `DuckDBStore`, from
+# one session to the next. A project can choose a store for each type:
 #
 # ```julia
 # DataBrowserAPI.storage(::MyProject, ::Type{MyFit}, folder) = DuckDBStore(joinpath(folder, "fits.duckdb"))

@@ -14,6 +14,7 @@ struct ItemRecipe
     collection
     id
     eager::Bool
+    store::Bool
     ## The module and the line of the project's code that registered the recipe.
     mod::Module
     registered::LineNumberNode
@@ -40,6 +41,7 @@ struct CollectionRecipe
     process
     analyze
     eager::Bool
+    store::Bool
 end
 
 """
@@ -70,10 +72,21 @@ mutable struct Project{Name} <: AbstractProject
     config::ProjectConfig
 end
 
-# What `process` gives is kept in the `DuckDBStore` of the project, so it stays available when the
-# workspace opens again. What `read` gives, and every other value, is kept in the default store.
-DataBrowserAPI.storage(project::Project, ::Type{<:Union{RegisteredDataItem{<:Any,<:Processed},NamedCollection{<:Any,<:Processed}}}, folder) =
-    DuckDBStore(joinpath(folder, "$(project.name).values.duckdb"))
+# The values of the registrations with `store=true` go to the `DuckDBStore` of the project. Every other
+# value has no store, so the workspace computes it again when something needs it later.
+DataBrowserAPI.storage(project::Project, ::Type{<:RegisteredDataItem{K,S}}, folder) where {K,S<:Stage} =
+    any(r -> r.kind === K && saves(r, S), project.recipes) ? values_store(project, folder) : nothing
+DataBrowserAPI.storage(project::Project, ::Type{NamedCollection{L,S}}, folder) where {L,S<:Stage} =
+    any(r -> r.level === L && saves(r, S), project.collections) ? values_store(project, folder) : nothing
+
+values_store(project::Project, folder)::DuckDBStore = DuckDBStore(joinpath(folder, "$(project.name).values.duckdb"))
+
+# Whether the registration `r` saves its values of a stage: those that its callbacks gave, or those of
+# `read` when `process` runs no callbacks on them.
+saves(r::Union{ItemRecipe,CollectionRecipe}, ::Type{<:Processed})::Bool = r.store
+saves(r::ItemRecipe, ::Type{Read})::Bool = r.store && !has_callbacks(r)
+saves(::Union{ItemRecipe,CollectionRecipe}, ::Type{<:Stage})::Bool = false
+
 DataBrowserAPI.config(project::Project) = project.config
 DataBrowserAPI.commands(project::Project)::Vector{Command} = copy(project.commands)
 # A tree groups the items by their collections.
