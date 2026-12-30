@@ -186,7 +186,8 @@ export function dataView(el: HTMLElement, ws: Workspace, view: View, known?: { i
       const title = element('header', 'value-title')
       const type = element('span', 'value-type')
       const body = element('div', 'value-body')
-      title.append(element('span', 'value-label', item.label), type)
+      // A value that the code of the view makes, such as one table of all items, has no label.
+      title.append(...(item.label ? [element('span', 'value-label', item.label)] : []), type)
       section.append(title, body)
       const address = at(view.output, item.id)
       const redraw = async () => {

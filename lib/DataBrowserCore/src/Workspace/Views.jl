@@ -222,11 +222,11 @@ is_optional(T::Type)::Bool = T !== Any && Nothing <: T
 unset(T::Type)::Union{Nothing,ViewInput} = is_optional(T) ? nothing : ViewInput(String[])
 
 """
-    PlacedView(view, inputs, selection, range, code, choice, drawing)
+    PlacedView(view, inputs, selection, range, code, drawing)
 
 Internal. The view `view` as the workspace keeps it: with what each of its `inputs` follows, and with the id of the selection that it shares with another view, or `""` for one of its own.
 A `ValueView`, such as a `TableView`, also has a `range`, the positions of the items that its output holds, which is `nothing` for any other view.
-`code` has the choices for what the user does to the input in this view alone, such as a filter, and `choice` the label of the picked one (see [`ViewCode.jl`](ViewCode.md)). `code` is `nothing` for a view that can't have such code, and else a `Some`.
+`code` has the functions for what the user does to the input in this view alone, such as a filter (see [`ViewCode.jl`](ViewCode.md)). `code` is `nothing` for a view that can't have such code, and else a `Some`.
 `drawing` has the states that only the renderer of the view uses, such as the width of a column, each with its starting value. The renderer declares them (see [`describe_view!`](@ref)), and the code of the view never gets them.
 """
 struct PlacedView{V<:AbstractView} <: AbstractView
@@ -235,12 +235,11 @@ struct PlacedView{V<:AbstractView} <: AbstractView
     selection::String
     range::Union{Nothing,UnitRange{Int}}
     code::Union{Nothing,Some}
-    choice::String
     drawing::Vector{Pair{Symbol,Any}}
 end
-PlacedView(x::PlacedView; view=x.view, inputs=x.inputs, selection=x.selection, range=x.range, code=x.code, choice=x.choice, drawing=x.drawing) = PlacedView(view, inputs, selection, range, code, choice, drawing)
+PlacedView(x::PlacedView; view=x.view, inputs=x.inputs, selection=x.selection, range=x.range, code=x.code, drawing=x.drawing) = PlacedView(view, inputs, selection, range, code, drawing)
 PlacedView(view::AbstractView, range=nothing) = PlacedView(view, Pair{Symbol,Union{Nothing,ViewInput}}[name => unset(T) for (name, T) in view_inputs(typeof(view))], "", range,
-    takes_code(typeof(view)) ? Some(nothing) : nothing, "", Pair{Symbol,Any}[])
+    takes_code(typeof(view)) ? Some(nothing) : nothing, Pair{Symbol,Any}[])
 DataBrowserAPI.kind(x::PlacedView) = kind(x.view)
 DataBrowserAPI.label(x::PlacedView) = Base.invokelatest(DataBrowserAPI.label, x.view)
 
@@ -248,16 +247,16 @@ DataBrowserAPI.label(x::PlacedView) = Base.invokelatest(DataBrowserAPI.label, x.
 input(x::PlacedView, name::Symbol)::Union{Nothing,ViewInput} =
     (at = findfirst(given -> first(given) === name, x.inputs)) === nothing ? ViewInput(String[]) : last(x.inputs[at])
 
-# The arguments that `f`, a function such as `output`, takes before the view of `x`. The first one is what the code of this view makes of the input.
+# The arguments that `f`, a function such as `output`, takes before the view of `x`. The first one is what the picked code of this view makes of the input.
 function arguments(f, workspace::Workspace, x::PlacedView)::Vector{Any}
     given = given_arguments(f, workspace, x)
-    isempty(given) || !has_code(x) || with_code!(given, workspace, x)
+    isempty(given) || x.code === nothing || with_code!(given, workspace, x)
     return given
 end
 with_code!(given::Vector{Any}, workspace::Workspace, x::PlacedView) = given[1] = after_code(workspace, x, given[1])
 # The code of a metadata table chooses its items.
-with_code!(given::Vector{Any}, workspace::Workspace, x::PlacedView{MetadataTable}) =
-    given[2] = ViewInput(item_address.(coded_ids(workspace, x, given[2] === nothing ? keys(workspace.items) : items(workspace, given[2]))))
+with_code!(given::Vector{Any}, workspace::Workspace, x::PlacedView{MetadataTable}) = isempty(code_functions(workspace, x)) ||
+    (given[2] = ViewInput(item_address.(coded_ids(workspace, x, given[2] === nothing ? keys(workspace.items) : items(workspace, given[2])))))
 given_arguments(f, workspace::Workspace, x::PlacedView)::Vector{Any} = Any[argument(T, workspace, x, name) for (name, T) in parameters(f, typeof(x.view))]
 argument(::Type{Workspace}, workspace::Workspace, ::PlacedView, ::Symbol) = workspace
 argument(::Type{<:Union{Nothing,ViewInput}}, ::Workspace, x::PlacedView, name::Symbol) = input(x, name)
@@ -292,7 +291,7 @@ view_fields(view::AbstractView) = ViewField[ViewField(name, F, getfield(view, na
 view_fields(view::ClientView) = ViewField[ViewField(name, Any, value) for (name, value) in view.states]
 view_fields(x::PlacedView) = ViewField[(ViewField(name, ViewInput, :input, given) for (name, given) in x.inputs)...,
     ViewField(:selection, String, :selection, x.selection), ViewField(:label, String, :label, ""),
-    (x.range === nothing ? () : (ViewField(:range, UnitRange{Int}, x.range),))..., (x.code === nothing ? () : (ViewField(:code, OwnCode, something(x.code)), ViewField(:choice, String, x.choice)))..., view_fields(x.view)..., (ViewField(name, Any, :drawing, value) for (name, value) in x.drawing)...]
+    (x.range === nothing ? () : (ViewField(:range, UnitRange{Int}, x.range),))..., (x.code === nothing ? () : (ViewField(:code, OwnCode, something(x.code)),))..., view_fields(x.view)..., (ViewField(name, Any, :drawing, value) for (name, value) in x.drawing)...]
 
 # `view` with `values` in place of the values of its fields, in the order of `view_fields`. A script can define the type of a view after the tasks of the workspace started,
 # so the call runs in the latest world.
@@ -302,9 +301,9 @@ function with_fields(x::PlacedView, values)
     n = length(x.inputs)
     states, drawing = values[n+3:end-length(x.drawing)], values[end-length(x.drawing)+1:end]
     ranged = Int(x.range !== nothing)
-    before = ranged + 2 * (x.code !== nothing)
+    before = ranged + (x.code !== nothing)
     return PlacedView(with_fields(x.view, states[before+1:end]), Pair{Symbol,Union{Nothing,ViewInput}}[name => value for ((name, _), value) in zip(x.inputs, values)],
-        values[n+1], x.range === nothing ? nothing : first(states), x.code === nothing ? nothing : Some(states[ranged+1]), x.code === nothing ? "" : states[before], Pair{Symbol,Any}[name => value for ((name, _), value) in zip(x.drawing, drawing)])
+        values[n+1], x.range === nothing ? nothing : first(states), x.code === nothing ? nothing : Some(states[before]), Pair{Symbol,Any}[name => value for ((name, _), value) in zip(x.drawing, drawing)])
 end
 
 # `view` with `f(field)` in place of the value of each of its states.
@@ -320,11 +319,10 @@ Internal. An address of a value of the view with the id `view`. `string` writes 
 |:---|:---|:---|:---|
 | `:view` | none | `views/<view id>` | the view as saved in `databrowser.toml` |
 | `:output` | none | `views/<view id>/output` | what `output` gives for the view |
-| `:code` | none | `views/<view id>/code` | the choices for the code of the view (see [`ViewCode.jl`](ViewCode.md)) |
+| `:code` | none | `views/<view id>/code` | the code of the view, as a list (see [`ViewCode.jl`](ViewCode.md)) |
 | `:run` | none | `views/<view id>/run` | when that code runs, and whether the output is up to date (see [`Runs.jl`](Runs.md)) |
 | `:messages` | none | `views/<view id>/messages` | the messages between the host part and the client part of the view (see [`Messages.jl`](Messages.md)) |
 | `:output` | `:selection` | `views/<view id>/output/selection` | the items, or the parts of their data, that are selected in the view |
-| none | none | `views/<view id>/output/failed` | the items that the output leaves out because they failed (see [Items that failed](DataViews.md#Items-that-failed)) |
 | `:input` | an input | `views/<view id>/input/<input>` | what the input follows, such as `items` |
 | `:state` | a field | `views/<view id>/state/<field>` | a state, such as `sort` |
 | `:state` | `:selection` | `views/<view id>/state/selection` | what the user picked in the view |
@@ -495,8 +493,8 @@ give what it shows and what is selected in it. The REPL shows the addresses of i
 julia> workspace.views["plot"]
 MakieView "plot" · I–V
   output  views/plot/output
-  input   views/plot/input/items  views/tree/output/selection
-  state   views/plot/state/plot   "iv"
+  input   views/plot/input/items   views/tree/output/selection
+  state   views/plot/state/choice  "I–V"
 ```
 """
 struct ViewHandle
@@ -522,10 +520,10 @@ function Base.show(io::IO, ::MIME"text/plain", handle::ViewHandle)
     found = @lock views.lock haskey(views.views, x) ? (current_view(views, x), label_from(views, x)) : nothing
     found === nothing && return show(io, handle)
     view, from = found
-    print(io, type_name(view), " ", repr(x), " · ", view_label(from, x))
+    print(io, type_name(view), " ", repr(x), " · ", view_label(handle.workspace, from, x))
     values = @lock views.lock Dict(address => source for (address, source) in views.follows)
     shown(field, address) = haskey(values, address) ? "follows " * values[address] : field.role === :input ? field.value === nothing ? "every item" : described(io, field.value) :
-        field.role === :selection ? isempty(field.value) ? "" : "follows " * state_address(field.value) : field.role === :label ? repr(view_label(from, x)) : described(io, field.value)
+        field.role === :selection ? isempty(field.value) ? "" : "follows " * state_address(field.value) : field.role === :label ? repr(view_label(handle.workspace, from, x)) : described(io, field.value)
     rows = [(field.role in (:input, :code) ? field.role : :state, field_address(x, field), shown(field, field_address(x, field))) for field in view_fields(view)]
     pushfirst!(rows, (:output, string(ViewAddress(x, :output)), ""), (:output, own_selection(x), ""))
     Run in message_types(view) && insert!(rows, 3, (:run, string(ViewAddress(x, :run)), join(@lock(views.lock, run_status(views, x)), ", ")))
@@ -551,7 +549,7 @@ function Base.show(io::IO, ::MIME"text/plain", views::Views)
     print(io, length(found), " view", length(found) == 1 ? "" : "s", isempty(found) ? "" : ":")
     links(x, view) = join([["follows " * described(io, field.value) for field in view_fields(view) if field.value isa ViewInput && !isempty(field.value.addresses)];
         isempty(view.selection) ? String[] : ["shares " * view.selection]], ", ")
-    rows = [(repr(x), type_name(view), view_label(from, x), links(x, view)) for (x, view, from) in found]
+    rows = [(repr(x), type_name(view), view_label(nothing, from, x), links(x, view)) for (x, view, from) in found]
     widths = [maximum(row -> textwidth(row[column]), rows; init=0) for column in 1:3]
     for row in rows
         print(io, "\n  ", rstrip(join((rpad(row[column], widths[column] + 2) for column in 1:3)) * row[4]))
@@ -609,7 +607,7 @@ const ViewValues = Dict{Symbol,Any}
 function add_view!(workspace::Workspace, id::String, view::PlacedView, values::ViewValues)::Nothing
     views = workspace.view_table
     (isempty(id) || occursin('/', id)) && error("The id of a view cannot be empty or hold a '/': '$id'")
-    for name in (:selection, :label, :choice)
+    for name in (:selection, :label)
         count(field -> field.name === name, view_fields(view)) <= 1 || throw(ArgumentError("A $(type_name(view)) has a field '$name', which every view has already"))
     end
     @lock views.lock begin
@@ -1630,7 +1628,7 @@ function read_address(workspace::Workspace, ::Val{:views}; range=nothing, column
     end
     addresses(x, view, roles) = Dict{String,String}(String(field.name) => field_address(x, field)
         for field in view_fields(view) if field.role in roles && !(field.role === :input && field.value === nothing))
-    labels = String[view_label(found, x) for ((x, _), found) in zip(declared, from)]
+    labels = String[view_label(workspace, found, x) for ((x, _), found) in zip(declared, from)]
     table = (id=String[x for (x, _) in declared], label=labels, kind=String[kind_name(view) for (_, view) in declared],
         inputs=[addresses(x, view, (:input,)) for (x, view) in declared],
         state=[addresses(x, view, (:state, :drawing, :selection, :label)) for (x, view) in declared],
@@ -2131,7 +2129,7 @@ function put_values!(workspace::Workspace, address::String, value)::Nothing
         Dict(x => label_from(views, x) for x in keys(before))
     end
     ## A label can follow the states, and the table `views` holds the label.
-    any(x -> view_label(before[x], x) != view_label(after[x], x), keys(before)) && @lock views.lock raise!(views, "views")
+    any(x -> view_label(workspace, before[x], x) != view_label(workspace, after[x], x), keys(before)) && @lock views.lock raise!(views, "views")
     notify(views.event)
     notify(views.changed)
     return nothing
@@ -2271,11 +2269,11 @@ kind_name(view::AbstractView)::String = String(Base.invokelatest(kind, view))
 # The label of the view `x`, from what `label_from` gave. `DataBrowserAPI.label` is code of a
 # project or a script, which can be slow or wait for the workspace, so it runs outside the lock of
 # `views`. A method that fails gives the kind of the view.
-view_label(written::String, ::AbstractString)::String = written
-function view_label(view::AbstractView, x::AbstractString)::String
+view_label(_, written::String, ::AbstractString)::String = written
+function view_label(workspace::Union{Nothing,Workspace}, view::AbstractView, x::AbstractString)::String
     return try
         ## The method may come from a script that ran after this task started.
-        String(Base.invokelatest(DataBrowserAPI.label, view))
+        String(with(() -> Base.invokelatest(DataBrowserAPI.label, view), RUN_IN => workspace))
     catch error
         @error "The label of the view '$x' failed: it shows its kind" exception = (error, catch_backtrace())
         uppercasefirst(kind_name(view))
@@ -2284,6 +2282,14 @@ end
 
 # `value`, as a client or a script gives it, as the type `T` of a state.
 taken_state(T::Type, value) = value isa T ? value : StructUtils.make(T, value, ViewStyle())
+
+# Tell the clients that the label of a view changed without a change of its states, as that of a plot does with its items.
+function tell_label!(workspace::Workspace)::Nothing
+    views = workspace.view_table
+    @lock views.lock raise!(views, "views")
+    notify(views.event)
+    return nothing
+end
 
 # The addresses of the files of the project that the inputs of `view` follow.
 followed_files(view::PlacedView)::Vector{String} = String[file for (_, given) in view.inputs if given !== nothing for file in map(file_address, given.addresses) if file !== nothing]

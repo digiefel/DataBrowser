@@ -271,7 +271,7 @@ Here the subitem holds the rows 3 to 5 and both columns, after a write of
 | a view, at `views/<view id>` | `view` | `view`, the view as saved in `databrowser.toml`: an object with the view as it was declared under `view`, with the name of its type under `type`; and the addresses of its inputs and the value written to each state, under `input` and `state`. It gets a new revision when a value of the view is written |
 | an input, at `views/<view id>/input/<field>` | `items` | one row for each item, with the columns `id`, `label`, `groups`, `tags`, one for each metadata key of the workspace, and `readiness` |
 | the output of a view, at `views/<view id>/output` | `output` | `output`, what the view shows, whose tables `tables` lists as for any reply. See [The output of a view](#The-output-of-a-view) |
-| the code of a view, at `views/<view id>/code` | `table` | one row for each choice that the user has for the code of the view: `label`; `state`; `picked`, whether it is the present one; `file`, the path of its file, from the folder of `databrowser.toml` when it is in there, or an empty text; and `text`. A client picks another one with a write of its label to the state in the column `state`, which is `choice`, or `plot` for the plots of a `MakieView` |
+| the code of a view, at `views/<view id>/code` | `table` | one row for each function in the code of the view: `label`; `picked`, whether it is the one that the user picked, for a view with the state `choice`; `file`, the path of its file, from the folder of `databrowser.toml` when it is in there, or an empty text; and `text`. A client picks another one with a write of its label to the state `choice` |
 | when the code of a view runs, at `views/<view id>/run` | `run` | `mode`, which is `continuous` when the code runs at each change, or `single` when it runs only at the message `Run`; and `state`: `current`, `behind` when something changed since the last run, or `running`. The messages `Start` and `Stop` change the mode. The mode of a code view says when a value of a variable may start a run, and `behind` means that a value waits for one. |
 | an item, at `items/<item id>` | `structure` | `data` and `metadata` of the latest version of the item |
 | the data of an item, at `items/<item id>/data`, or a piece of it | the kind of the data | a part of the data; for an item that failed, the kind `failure`, with `message`, the text of the error |
@@ -494,7 +494,7 @@ that it removed by adding the result of `view.remove` under the old id:
 ```text
     {"op":"request","id":6,"address":"views/makie1","name":"view.remove","arguments":{}}  ─▶
                 ◀─ 6: {"result":{"view":{"type":"DataBrowserPlots.MakieView",...},
-                                                        "state":{"plot":"I–V",...},...}}
+                                                        "state":{"choice":"I–V",...},...}}
     {"op":"request","id":7,"address":"views",
      "name":"view.add","arguments":{"view":{"view":{...},"state":{...}},"id":"makie1"}}       ─▶
                                                       ◀─ 7: {"result":{"id":"makie1"}}
@@ -696,7 +696,6 @@ continues by the id of an item into what the view shows of its data:
 | Address | The value |
 | --- | --- |
 | `views/<view id>/output` | `total`, the number of items, and `items`, the `id` and `label` of each item, with `item` false for a value that is no item, such as one that the code of the view makes, for a view with the state `range` only of those in it |
-| `views/<view id>/output/failed` | for a view that computes one output from all its items: a table with the columns `id`, `label` and `error`, one row for each item that failed, which the output leaves out |
 | `views/<view id>/output/<item id>` | the output of the data view that shows the data of the item, read in parts |
 
 A read of `views/<view id>/output/<item id>` gives, beside the part, `shown`: `view`, the name of the data

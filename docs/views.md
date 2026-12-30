@@ -120,11 +120,12 @@ DataBrowser provides these view types:
 | --- | --- | --- | --- |
 | `MetadataTable` | `:metadata` | `items` | `range`, `columns`, `filter`, `sort`, and from the renderer `widths`, `order`, `hidden` |
 | `TreeView` | `:tree` | | `range`, `columns`, `group`, `groupby`, `expanded`, `collapsed`, `failed`, `filter`, `search`, `sort` |
-| `MakieView` | `:makie` | `items` | `plot`, and from the renderer `limits`, `size`, `plots`, `plot_transition_s` |
-| `GraficoView` | `:grafico` | `items` | from the renderer `limits`, `size`, `plot_transition_s` |
-| `TableView`, `ImageView`, `TextView`, `PageView` | `:data` | `items` | `range` |
+| `MakieView` | `:makie` | `items` | `choice`, and from the renderer `limits`, `size`, `plot_transition_s` |
+| `GraficoView` | `:grafico` | `items` | `choice`, and from the renderer `limits`, `size`, `plot_transition_s` |
+| `TableView` | `:data` | `items` | `range`, `choice` |
+| `ImageView`, `TextView`, `PageView` | `:data` | `items` | `range` |
 | `StructureView` | `:data` | `items` | `range`, `expanded` |
-| `SmartView` | `:data` | `items` | `range`, `views` |
+| `SmartView` | `:data` | `items` | `range`, `views`, `choice` |
 | `CodeView` | `:code` | `code`, `items` | `views` |
 
 Each type chooses its own states. A table and a tree list items, so they have a filter and a sort. A state that only the drawing uses, such as the zoom of a plot, comes from the renderer, so its address exists once a client
@@ -141,7 +142,7 @@ MakieView    items ──▶ a plot that the project gives ──▶ Figure ─�
 GraficoView  items ──▶ a plot made by @plot ───────────▶ Figure ──▶ Makie figure
 ```
 
-A `MakieView` shows a plot that the project gives for the type of the items, and a `GraficoView`
+A `MakieView` shows a plot that the project gives for the type of the items, or the figure that code of your own makes, and a `GraficoView`
 a plot made by `@plot` of Grafico, which the user builds in the plot editor. The state `limits`
 of both keeps the zoom of each axis, so a new figure of other items, or of the same items after
 the workspace opens again, shows the same part of each axis. As for every view, `workspace["views/<view id>/output"]` gives what a plot view shows, here with its Makie figure in the field `figure`.
@@ -151,7 +152,7 @@ The code of a `GraficoView` is its plot, and you can assign it, as a file of the
 ```julia
 workspace["views/<view id>/code"] = Address("files/plots/grafico1.jl")    # the code in this file makes the plot
 workspace["views/<view id>/code"] = @plot mapping(:data.<x column>, :data.<y column>)
-workspace["views/<view id>/code"] = [Address("files/plots/grafico1.jl"), Address("files/plots/grafico2.jl")]    # the user picks one in the title bar
+workspace["views/<view id>/code"] = [Address("files/plots/grafico1.jl"), Address("files/plots/grafico2.jl")]    # the user picks one in a menu
 ```
 
 The plot editor changes the picked plot. It writes the code of this plot to its file after each edit. For a plot without a file, the first edit makes one.
@@ -164,7 +165,7 @@ plot or edits the file:
 | --- | --- |
 | a view of a type that the project defines | the code that you gave to this view, if any, and then the methods of `output` |
 | a view of a mod without Julia code | the file of the mod |
-| a `MakieView` | the code that you gave to this view, if any, and then the plot that is picked: where it was made, such as the call of `register_plot!`, and its functions `setup` and `draw` |
+| a `MakieView` | the picked one of its functions. For a plot of the project: where it was made, such as the call of `register_plot!`, and its functions `setup` and `draw` |
 | a `GraficoView` | the file of the picked plot, or the plot printed as code until it has a file |
 | a view that comes with DataBrowser, such as a `TableView` | the code that you gave to this view, if any |
 
@@ -418,7 +419,7 @@ workspace.files["<path>"] = change                       # the file has 12
 `workspace.files["<path>"]` alone gives the text, and an assigned text replaces the whole file. `version` is another one after each change of the file. If someone edits the file between the read and the write, the write fails, since the character can
 belong to another part of the code then. Read the file again after each of your own changes too.
 
-A view type that offers a choice of code to the user gives the choices with the method `DataBrowserAPI.code(view::<view type>)`.
+A view type with a field `choice` lets the user pick one of a list of functions, and the method `DataBrowserAPI.code(view::<view type>)` gives the list that it starts with.
 
 A *data view* gets the items that it shows, and a *workspace view*, such as the tree, gets the whole workspace. A method `output(items, view)` of a data view
 can compute one output from all items, as a histogram does, or return one output for each item. DataBrowser provides five data
@@ -650,23 +651,24 @@ items ──▶ merged ──▶ strong ──▶ output(<one table>, view) ─�
           the code of this view
 ```
 
-A list holds the choices for the code. The title bar of the window shows the picked one, and a click on it lists them. The picked choice is the state `choice`, which a script can set too:
+The code can also be a list of functions, and the view type decides what the list means. A `SmartView`, a `TableView`, a `MakieView` and a `GraficoView` run one function of the list: a button
+in the window shows the picked one, and a click on it lists them. Its label is the state `choice`, which a script can set too:
 
 ```julia
 merged(items) = reduce(vcat, data.(items))                    # one table of all the items
 strong(table) = table[table.<column> .> 1, :]
 
 workspace["views/<view id>/code"] = strong ∘ merged           # `merged` runs first
-workspace["views/<view id>/code"] = [merged, strong ∘ merged] # two choices, of which the first is picked
+workspace["views/<view id>/code"] = [merged, strong ∘ merged] # a list, of which the first is picked
 workspace["views/<view id>/state/choice"] = "strong ∘ merged" # pick the other one
-code(workspace.views["<view id>"])                            # the list of choices
+code(workspace.views["<view id>"])                            # the list
 workspace["views/<view id>/code"] = nothing                   # the items as they are
 ```
 
-A choice can also be a file whose last value is a function, as in `Address("files/<path>")`. The code of another view, `Address("views/<id of another view>/code")`, makes both views have the same
-choices, and each view picks its own.
+A function can also be the last value of a file, as in `Address("files/<path>")`. The code of another view, `Address("views/<id of another view>/code")`, gives both views the same
+list, and each view picks its own function.
 
-When you save the file of a function, the view shows the new result. A code view of the view shows the functions of the picked choice in the order in which they run, and then the methods of its type. The workspace
+When you save the file of a function, the view shows the new result. A code view of the view shows the picked functions in the order in which they run, and then the methods of its type. The workspace
 saves the name of each function with its module, and the path of a file. It can't save a function without a name, such as `items -> …`.
 
 Every view that shows items or their data can have code of its own. What the code can give depends on the view:
@@ -674,9 +676,27 @@ Every view that shows items or their data can have code of its own. What the cod
 | View | What its code gives |
 | --- | --- |
 | a table, a histogram, or a view type of your own | any value that a method of `output` for this view takes |
-| a `MakieView` | the items to draw. The plots that fit these items stay in the menu of the window, with the picked one in the state `plot` |
+| a `MakieView` | the figure. Without code of your own, the list has the plots of the project that fit the items |
 | a `GraficoView` | the plot itself, so a list holds several plots or files of plots |
 | a tree or a metadata table | the items to show, in their order unless the state `sort` gives another, as that of a tree does at first. The code gets all items of the workspace, or those of the input of the table |
+
+A plot of the project is a function from items to a figure, so it goes together with functions of your own. Here, each plot draws only the first item:
+
+```julia
+first_item(items) = items[1:1]
+workspace["views/<id of a MakieView>/code"] = [plot ∘ first_item for plot in code(workspace.views["<id of a MakieView>"])]
+```
+
+To give a list another meaning, such as to run all its functions and show the results side by side, a view type of your own has a field `code` in place of `choice`. Its method of `output` then gets the items as they are, and runs the functions itself:
+
+```julia
+@kwdef struct <view type> <: AbstractView
+    code::Vector{Function} = Function[]
+end
+DataBrowserAPI.output(items, view::<view type>) = [f(items) for f in view.code]
+```
+
+A view type with neither field, such as `TreeView`, takes one function:
 
 ```julia
 large(items) = filter(item -> item isa <item type> && length(data(item)) > 1000, items)    # a group is an item too, without data
@@ -690,15 +710,11 @@ If the code of a tree or a metadata table looks at the data of the items, the wo
 The `read` or the `process` of an item can throw an error. If a view gets such an item beside others, the method of `output` and the code of the view get only the others:
 
 ```text
-items a, b, c; b failed ──▶ output([a, c], view) ──▶ views/<view id>/output           what the window shows
-                            b and its error      ──▶ views/<view id>/output/failed    "Left out 1 failed item", in the title of the window
+items a, b, c; b failed ──▶ output([a, c], view) ──▶ what the window shows
+                            b and its error      ──▶ the list of errors, which opens at the bottom left
 ```
 
-So an average or a merged table is that of the items that work. The address `views/<view id>/output/failed` gives a table of the items left out, with the columns `id`, `label` and `error`:
-
-```julia
-workspace["views/<view id>/output/failed"].error    # why each of them failed
-```
+So an average or a merged table is that of the items that work.
 
 If every item failed, the view shows the error of the first one. A view that shows each item on its own, such as a `TableView`, shows the error in the place of the item.
 
@@ -863,8 +879,7 @@ The addresses of a view and of the workspace:
 | `views/<view id>/run`, for a view that takes `Run`, `Start` and `Stop` | when the code runs, and whether the view is behind | a client or a script chooses when, a run starts or ends, or something changes after the last run |
 | `views/<view id>/state/selection` | what the user selected in the view | the user or a script selects something, in this view or in another view that shares the selection |
 | `views/<view id>/output/selection` | the items, or the parts of their data, that belong to it | the selection changes, or other items belong to it |
-| `views/<view id>/output/failed` | the items that the output leaves out because they failed | the output does |
-| `views/<view id>/code` | the choices for the code of the view | the code changes, others are assigned, or the user picks another one |
+| `views/<view id>/code` | the functions in the code of the view | the code changes, others are assigned, or the user picks another one |
 | `views/<view id>/state/<state>` | the value written last, and at first the one that the view was declared with | the view writes it |
 | `views/<view id>/output/<field>` | one field of the output, and likewise any piece of a value | it has the revision of the output, and a subscriber is called only when the piece changed |
 | `items/<item id>` | an item, with its data and metadata | the item gets a new result, label, tags, metadata or subitems |

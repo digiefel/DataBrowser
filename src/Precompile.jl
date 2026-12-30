@@ -53,7 +53,7 @@ function _precompile_browser(workspace, ids)::Nothing
             ("clients/DataBrowserLive/layout", "views", "status", "types", "views/tree/state/range", "views/tree/state/expanded",
              "views/tree/state/failed", "views/tree/output/selection", "views/metadata/state/range",
              "views/data/state/views",
-             "views/plot/state/plot"))...,
+             "views/plot/state/choice"))...,
         Dict("op" => "read", "address" => "timeline", "columns" => ["time", "reads"]),
         Dict("op" => "read", "address" => "errors", "range" => [0, 10], "columns" => ["id", "call", "summary"]),
         Dict("op" => "read", "address" => "failed", "range" => [0, 0]),

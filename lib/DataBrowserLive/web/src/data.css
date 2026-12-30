@@ -46,6 +46,7 @@
   text-overflow: ellipsis;
   color: var(--dim);
   font: 11px var(--mono);
+  line-height: inherit;
 }
 
 /* The button that picks how SmartView shows a value. */

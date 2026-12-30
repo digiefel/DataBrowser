@@ -1,15 +1,21 @@
 # # The code of one view
 #
 # Every table has the same method of `output`. A view can also have *code* of its own, a function for what the user does to the data in this view alone, such as a merge or a
-# filter. The function runs on the input, and the method of `output` gets the result. The code is a list of choices, which the window shows in a menu, and one of them is picked:
+# filter. The function runs on the input, and the method of `output` gets the result:
 #
 # ```text
-#     views/<view id>/code            [merged, strong ∘ merged]       the choices
-#     views/<view id>/state/choice    "strong ∘ merged"               the picked one, or "" for the first
-#
 #     input ──▶ merged ──▶ strong ──▶ output(result, view) ──▶ the window
-#     items     the picked code       the method for the type of the view and of the result
+#     items     strong ∘ merged       the method for the type of the view and of the result
+#               the code of the view
 # ```
+#
+# The code can also be a list of functions, and the type of the view decides what the list means:
+#
+# | The view type | What a list means |
+# |:---|:---|
+# | has a field `choice`, as `SmartView`, `TableView`, `MakieView` and `GraficoView` have | choices: the window shows them in a menu, and the field holds the label of the picked one, or `""` for the first |
+# | has a field `code` | what its method of `output` does with `view.code` |
+# | has neither | an error, since the code is one function |
 #
 # A script sets both, and `code(view)` gives the list back:
 #
@@ -18,16 +24,15 @@
 # workspace["views/<view id>/state/choice"] = "strong ∘ merged"
 # ```
 #
-# | A choice | Its label | Saved in `databrowser.toml` as |
+# | A function | Its label | Saved in `databrowser.toml` as |
 # |:---|:---|:---|
 # | a function with a name | the name | the name with its module |
 # | functions combined with `∘` | their names | their names with their modules |
 # | `Address("files/<path>")`, a file whose last value is a function | the name of the file | the address |
-# | a function without a name, `x -> …` | `function` | nothing, so the choices are gone after the workspace opens again |
+# | a function without a name, `x -> …` | `function` | nothing, so the code is gone after the workspace opens again |
 #
-# If nothing set the code of a view, the method `DataBrowserAPI.code` of its type gives the choices. For a `MakieView` they are the plots that the project has for its items, and its state `plot` says
-# which one is picked. The code that the user gives a `MakieView` runs on the items before the plot, so the state `plot` still picks the plot. The code of a `GraficoView` is its plot, or a list of plots to
-# choose from.
+# If nothing set the code of a view, the method `DataBrowserAPI.code` of its type gives it, and it runs in the same way. For a `MakieView` it is the list of plots that the project has for
+# its items: each is a function that takes the items and gives a figure. The code of a `GraficoView` is its plot, or a list of plots to choose from, and its method of `output` draws the picked one.
 #
 # A tree and a metadata table list items of the workspace, so their code gets a list of items, and gives back those to show. The states `sort` and `filter` then apply to these items, and an empty `sort` keeps the order of the code:
 #
@@ -46,6 +51,9 @@ taken_choice(code::Union{Function,Address}) = code
 taken_choice(name::AbstractString) = all(contains(r"^\S+\.\S+$"), split(name, " ∘ ")) ? String(name) : throw(ArgumentError("$(repr(name)) is not the name of a function with its module"))
 taken_choice(code) = throw(ArgumentError("The code of a view is a function, the `Address` of a file, or a list of these, not a $(typeof(code))"))
 StructUtils.make(::ViewStyle, ::Type{OwnCode}, code) = taken_code(rebuilt(code)), StructUtils.defaultstate(ViewStyle())
+
+# A function in a field of a view type, such as one of a list in its field `code`, comes back by its name.
+StructUtils.make(::ViewStyle, ::Type{Function}, name::AbstractString) = named_function(taken_choice(name)), StructUtils.defaultstate(ViewStyle())
 
 # The code as saved in `databrowser.toml`. A list without one of its choices would be another list, so it is left out whole.
 # TODO: a function without a name is lost when the workspace opens again.
@@ -66,25 +74,30 @@ choice_label(file::Address) = basename(file.text)
 # The labels of `choices`. Choices with the same label get a number.
 choice_labels(choices)::Vector{String} = (found = String[Base.invokelatest(choice_label, choice) for choice in choices]; String[count(==(label), found) == 1 ? label : "$label $(count(==(label), found[1:n]))" for (n, label) in enumerate(found)])
 
-# Of the choices that the type of `view` gives: the label of the picked one, or `""` for the first one, and the name of the state that holds it.
-picked_label(::AbstractView) = ""
-picking_state(::AbstractView) = :choice
-# The choice of `choices` with this label, or the first one for `""`.
-picked_choice(choices, label) = (at = isempty(label) ? 1 : findfirst(==(label), choice_labels(choices)); at === nothing ? nothing : get(choices, at, nothing))
+# The choice of `choices` with this label. It is the first one for `""`, and when no choice has the label, as after the items of a plot became others that have other plots. An empty list gives `nothing`.
+picked_choice(choices, label) = isempty(choices) ? nothing : choices[something(isempty(label) ? 1 : findfirst(==(label), choice_labels(choices)), 1)]
+has_choice(x::PlacedView)::Bool = hasfield(typeof(x.view), :choice)
 
-# The functions of the picked code of `x`, in the order in which they run. It is empty for a view without code of its own.
-has_code(x::PlacedView)::Bool = x.code !== nothing && something(x.code) !== nothing
-picked_code(x::PlacedView) = (choices = something(x.code); something(picked_choice(choices, x.choice), first(choices)))
-code_functions(workspace::Workspace, x::PlacedView)::Vector{Any} = has_code(x) ? functions_of(workspace, picked_code(x)) : Any[]
+# The functions in the code of `x` that run: the picked one of the list, or the only one for a view type without a field `choice`. A view type with a field `code` runs all of its list, in its own way.
+function running_code(workspace::Workspace, x::PlacedView)::Vector{Any}
+    found = has_own_code(x) ? something(x.code) : choices(workspace, x)
+    has_choice(x) && return isempty(found) ? Any[] : Any[picked_choice(found, x.view.choice)]
+    x.code === nothing || length(found) <= 1 || throw(ArgumentError("The code of a $(type_name(x.view)) is one function, not a list of $(length(found))"))
+    return found
+end
+has_own_code(x::PlacedView)::Bool = x.code !== nothing && something(x.code) !== nothing
+# The functions that run on the input of `x`, in the order in which they run. It is empty for a view without code, and for a view type with a field `code`, whose method of `output` runs the code itself.
+code_functions(workspace::Workspace, x::PlacedView)::Vector{Any} = x.code === nothing ? Any[] : reduce(vcat, functions_of.(Ref(workspace), running_code(workspace, x)); init=Any[])
 functions_of(::Workspace, f::Function) = Any[f]
 functions_of(workspace::Workspace, f::ComposedFunction) = [functions_of(workspace, f.inner); functions_of(workspace, f.outer)]
 functions_of(::Workspace, name::String) = named_functions(name)
 functions_of(workspace::Workspace, file::Address) = Any[evaluated(tried_text(workspace, file.text), chopprefix(file_address(file.text), "files/"))]
+named_function(name::String)::Function = foldl((f, g) -> g ∘ f, named_functions(name))
 named_functions(name::String) = Any[named(part)::Function for part in reverse(split(name, " ∘ "))]
 
-# The choices of the view `x`, of which `view` has the present states: those that something gave to it, or else those of its type.
+# The code of the view `x` as a list: what something gave to it, or else that of its type.
 function choices(workspace::Workspace, x::PlacedView)::Vector{Any}
-    has_code(x) && return Any[choice isa String ? foldl((f, g) -> g ∘ f, named_functions(choice)) : choice for choice in something(x.code)]
+    has_own_code(x) && return Any[choice isa String ? named_function(choice) : choice for choice in something(x.code)]
     return with(() -> Base.invokelatest(DataBrowserAPI.code, x), RUN_IN => workspace)
 end
 # The view as the workspace keeps it, with its input. A view type defines its method for its own struct, and a method for `PlacedView{<view type>}` also reads the input; the workspace is `RUN_IN[]`.
@@ -93,7 +106,7 @@ DataBrowserAPI.code(x::PlacedView) = DataBrowserAPI.code(x.view)
 """
     code(view::ViewHandle) -> Vector
 
-The choices for the code of `view`, as the address `views/<view id>/code` has them: the functions that something assigned to that address, or else the choices of the type of the view, such as the plots
+The code of `view` as a list, as the address `views/<view id>/code` has it: the functions that something assigned to that address, or else those of the type of the view, such as the plots
 that a project has for the items of a `MakieView`.
 """
 DataBrowserAPI.code(view::ViewHandle) = view_value(view.workspace, view.id, Val(:code))

@@ -30,7 +30,7 @@
 # (see `DataShown`), so a client draws each value with the drawing of that data view.
 
 """
-    SmartView(; views=Dict())
+    SmartView(; views=Dict(), choice="")
     SmartView(view::AbstractView)
 
 A data view that routes: it shows each value through another data view. For a value, it takes the
@@ -40,6 +40,8 @@ or else under `"Any"`, or else the one that `AbstractView(value)` gives. So
 for one type. The data view chosen for a type keeps its own state there, such as the open fields of
 a [`StructureView`](@ref).
 
+If the code of the view is a list of functions, the user picks one in a menu, and `choice` holds its label, as for a [`TableView`](@ref).
+
 ```julia
 workspace.views["<view id>"] = SmartView()
 workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
@@ -48,8 +50,9 @@ workspace["views/<view id>/state/views/Matrix{Float64}"] = ImageView()
 """
 Base.@kwdef struct SmartView <: AbstractView
     views::Dict{String,AbstractView} = Dict{String,AbstractView}()
+    choice::String = ""
 end
-SmartView(view::AbstractView) = SmartView(Dict{String,AbstractView}("Any" => view))
+SmartView(view::AbstractView) = SmartView(; views=Dict{String,AbstractView}("Any" => view))
 DataBrowserAPI.label(::SmartView) = "Data"
 DataBrowserAPI.output(value, view::SmartView) = output(value, routed(view, value))
 
@@ -85,7 +88,7 @@ end
 #
 # ```text
 #     items a, b, c; b failed ──▶ output([a, c], view) ──▶ views/<view id>/output
-#                                 b and its error      ──▶ views/<view id>/output/failed ──▶ the title of the window: "Left out 1 failed item"
+#                                 b and its error      ──▶ the address `errors`, and the list of errors in the window
 # ```
 #
 # If every item failed, the output is the error of the first one. A view that shows each item on its own, such as a `TableView`, shows the error in the place of the item instead,
@@ -104,17 +107,6 @@ all_failed(workspace::Workspace, ids::Vector{String})::String =
     "$(length(ids) == 1 ? "The item" : "All $(length(ids)) items") failed. $(label(workspace, first(ids))): $(failure_line(workspace, first(ids)))"
 # Why the item `x` failed, in one line. The first line of its error says which call failed, such as `Failed to process a.csv`, the second one why, and the others are the stack trace.
 failure_line(workspace::Workspace, x::AbstractString)::String = (lines = split(failure(workspace, x), '\n'); lines[min(2, end)])
-
-# The items that the output of the view `x` leaves out because they failed, as a table.
-function left_out(workspace::Workspace, x::AbstractString)
-    views = workspace.view_table
-    view = @lock views.lock ran(views, x)
-    ids = takes_data(view) ? filter(id -> readiness(workspace, id) == FAILED, input_ids(workspace, view)) : String[]
-    return (; id=ids, label=String[label(workspace, id) for id in ids], error=String[failure_line(workspace, id) for id in ids])
-end
-# Whether `output` gets the items of `x` themselves, all at once.
-# TODO: a plot made by `@plot` with data of its own reads no items, but still counts those that failed.
-takes_data(x::PlacedView)::Bool = any(((_, T),) -> !(T <: Union{Nothing,Workspace,ViewInput}), parameters(output, typeof(x.view)))
 
 # What the workspace keeps for `found`, what `output` gave: for a generator with one entry for each item, these entries, and for the items themselves, a vector of them. A generator with an
 # `if` or a second `for` gives a vector too, since its entries belong to no single item.
@@ -337,14 +329,18 @@ function default_view(::Val{:structure}, value)
 end
 
 """
-    TableView()
+    TableView(; choice="")
 
 A data view: a value as a table. An array shows as a grid of its elements, and any other value is
 cast to a table (see [`cast`](@ref DataBrowserAPI.cast)): a structure, such as a struct or a
 dictionary, has one row for each field. A user can select rows of a table that is the value itself,
 which the selection of the view then holds.
+
+If the code of the view is a list of functions, such as merges and filters, the user picks one in a menu, and `choice` holds its label (see [`DataBrowserAPI.code`](@ref)).
 """
-struct TableView <: AbstractView end
+Base.@kwdef struct TableView <: AbstractView
+    choice::String = ""
+end
 DataBrowserAPI.output(value, ::TableView) = table_output(Val(kindof(value)), value)
 table_output(::Union{Val{:table},Val{:array}}, value) = value
 table_output(_, value) = Base.invokelatest(DataBrowserAPI.cast, Val(:table), value)
@@ -414,7 +410,6 @@ const ValueView = Union{SmartView,TableView,ImageView,TextView,PageView,Structur
 DataBrowserAPI.kind(::Type{<:ValueView}) = :data
 PlacedView(view::ValueView) = PlacedView(view, 1:20)
 view_inputs(::Type{<:ValueView})::Vector{Pair{Symbol,Type}} = [:items => ViewInput]
-takes_data(x::PlacedView{<:ValueView})::Bool = has_code(x)
 # Whether a view of the type `V` can show one value, such as the data of an item, beside a list of items.
 shows_values(::Type{<:ValueView})::Bool = true
 shows_values(V::Type{<:AbstractView})::Bool = (found = view_methods(output, V); any(takes_items, found) && !all(takes_items, found))
@@ -424,7 +419,7 @@ shows_values(V::Type{<:AbstractView})::Bool = (found = view_methods(output, V); 
 # output of another view, gives one entry, `value`, for that value. So does a value that the code of the view makes, such as one table of all the items.
 function shown_output(workspace::Workspace, x::PlacedView{<:ValueView})
     given = input(x, :items)
-    has_code(x) && return shown_items(workspace, x, after_code(workspace, x, given_value(AbstractVector, workspace, given)))
+    isempty(code_functions(workspace, x)) || return shown_items(workspace, x, after_code(workspace, x, given_value(AbstractVector, workspace, given)))
     address = followed_value(workspace, given)
     address === nothing || return ShownItems(1, Any[ValueShown("value", address, x.view)])
     return shown_ids(workspace, x, items(workspace, given))

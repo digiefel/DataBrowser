@@ -28,8 +28,8 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserAPI: Address
 using DataBrowserCore: send, subscribe
-using DataBrowserCore: RunStopped, ViewWindow, Workspace, all_failed, arguments, change_shown!, choice_labels, current_view, label, processed, revision, saves, select!, selection_id, shows!, start_run!, state_address, view_to_run
-using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, area, axis_at, drawn_items, faithful_code, files_of, picked_plot, place, selected_data, unused_plot_file
+using DataBrowserCore: RunStopped, ViewWindow, Workspace, all_failed, change_shown!, choice_labels, current_view, label, processed, revision, saves, select!, selection_id, shows!, start_run!, state_address, tell_label!, view_to_run
+using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, area, axis_at, drawn_input, drawn_items, faithful_code, files_of, picked_plot, place, selected_data, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
 
@@ -67,13 +67,15 @@ mutable struct OpenPlot
     limits::Dict{String,Vector{Float64}}
     const automatic::IdDict{Makie.Axis,Makie.Rect2d}
     takes_limits::Bool
+    # The label of the view when it was drawn last, which the clients have.
+    label::String
     # The items that the figure draws, and the figure and the rectangle for which the view selected its data last.
     drawn::Vector{String}
     selected_in::Tuple{Union{Nothing,Makie.Figure},Dict{String,Vector{Float64}}}
 end
 OpenPlot(workspace::Workspace, view::String) = OpenPlot(workspace, view, ReentrantLock(), [], nothing,
     (; state="loading", message=""), Base.Event(true),
-    nothing, ReentrantLock(), nothing, Dict{String,Vector{Float64}}(), IdDict{Makie.Axis,Makie.Rect2d}(), false, String[], (nothing, Dict{String,Vector{Float64}}()))
+    nothing, ReentrantLock(), nothing, Dict{String,Vector{Float64}}(), IdDict{Makie.Axis,Makie.Rect2d}(), false, "", String[], (nothing, Dict{String,Vector{Float64}}()))
 
 mutable struct PlotWindow
     const window::ViewWindow
@@ -301,13 +303,14 @@ function draw!(plot::OpenPlot)
     end
     plot.read_at = at
     all(isclosed, shown_windows(plot)) && return
-    offer!(workspace, view, current_view(workspace, view).view, found.labels)
+    name = workspace["views/$view/state/label"]
+    name == plot.label || (plot.label = name; tell_label!(workspace))
     if found.figure === nothing
         show_nothing!(plot)
         return status!(plot, "no plot"; found.message)
     end
     ## A plot without lines is there for the user to build.
-    if is_empty(found.figure) && found.plot !== plot.opened_for
+    if is_empty(found.figure) && haskey(found, :plot) && found.plot !== plot.opened_for
         plot.opened_for = found.plot
         @lock plot.lock foreach(window -> window.editing = true, plot.windows)
     end
@@ -508,7 +511,7 @@ function take_rectangle!(plot::OpenPlot)
     own = workspace["views/$(plot.view)/output/selection"].id
     any(x -> x == own || startswith(x, "$own/"), plot.drawn) && return
     select!(workspace, plot.view, axis === nothing ? String[] :
-        (items = first(arguments(DataBrowserAPI.output, workspace, something(view_to_run(workspace, plot.view), current_view(workspace, plot.view)))); @lock(WgpuMakie.FIGURE_LOCK, selected_data(axis, area(wanted[place(axis)]), identity.(items)))))
+        (items = drawn_input(workspace, something(view_to_run(workspace, plot.view), current_view(workspace, plot.view))); @lock(WgpuMakie.FIGURE_LOCK, selected_data(axis, area(wanted[place(axis)]), identity.(items)))))
     return
 end
 
@@ -552,11 +555,5 @@ function replace_plot!(workspace, view::String, plot::Union{Address,Graphic})
     workspace["views/$view/code"] = plots
     workspace["views/$view/state/choice"] = choice_labels(plots)[at]
 end
-
-# A client offers the labels of the plots that fit the items as the values of the state `plot` of
-# a `MakieView`, which the state `plots` holds. A `GraficoView` draws a plot made by `@plot`.
-offer!(workspace, view::String, ::MakieView, labels::Vector{String}) =
-    labels == workspace["views/$view/state/plots"] || (workspace["views/$view/state/plots"] = labels)
-offer!(workspace, view::String, ::GraficoView, labels::Vector{String}) = nothing
 
 end

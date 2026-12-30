@@ -13,14 +13,14 @@ DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Start) = write_m
 DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Stop) = stop_run!(workspace, window.view_id)
 
 """
-    MakieView(; plot="")
+    MakieView(; choice="")
 
-A view of kind `:makie`: a Makie figure of its input `items`, which a plot that
-[`item_plots`](@ref) gives for the type of those items makes. A [`GraficoView`](@ref) makes its
+A view of kind `:makie`: the Makie figure that its code makes from its input `items`. A [`GraficoView`](@ref) makes its
 figure from a plot made by `@plot` and shows it the same way.
 
-- The state `plot` holds the label of the plot. While it is empty, the view shows the first plot,
-  by label, that `item_plots` gives for the items.
+- Its code is a list of functions, each of which takes the items and gives a `Figure`. The user picks one in the menu of the window, or a script writes its label to the state `choice`. Unless
+  something else was assigned to `views/<view id>/code`, they are the plots that [`item_plots`](@ref) gives for the type of the items, sorted by label.
+- As for every view, code of your own takes the place of this list. It can combine the plots of the project with other functions, as in the example. If it gives items in place of a figure, the first plot that fits draws them.
 - What the user picks is a rectangle: the state `selection` holds it, as the limits of the axis that has it, `[xmin, ymin, xmax, ymax]`. Its key is the place of the axis in the grid of the figure: `"1,2"`
   for `fig[1, 2]`, and `"1,1/2,1"` for the place `[2, 1]` of a layout at `fig[1, 1]`.
 - The output `selection` holds the data in the rectangle: a part `view(item, indices...)` of each item that the figure draws there, such as rows of a table. A figure can
@@ -28,14 +28,17 @@ figure from a plot made by `@plot` and shows it the same way.
   When the items change, the view selects again what is in the rectangle.
 
 ```julia
-workspace.views["<view id>"] = MakieView(; plot="<label of a plot>")
+workspace.views["<view id>"] = MakieView()
 workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"    # draws what is selected in another view
+workspace["views/<view id>/state/choice"] = "<label of a plot>"
+first_item(items) = items[1:1]
+workspace["views/<view id>/code"] = [plot ∘ first_item for plot in code(workspace.views["<view id>"])]    # the same plots, each of the first item alone
 workspace["views/<view id>/state/selection"] = Dict("1,1" => [0.1, 0.0, 0.3, 5.0])    # select x from 0.1 to 0.3 and y from 0 to 5
 workspace.views["<id of another view>"] = SmartView()    # shows the selected data
 workspace["views/<id of another view>/input/items"] = "views/<view id>/output/selection"
 ```
 
-The renderer adds four states that `output` does not get (see `describe_view!` of DataBrowserCore):
+The renderer adds three states that `output` does not get (see `describe_view!` of DataBrowserCore):
 
 - `limits` holds the limits of each axis that the user zoomed or panned, in the form of the selection. An axis
   without a key has its automatic limits, and a reset of its zoom removes its key. A new figure,
@@ -45,19 +48,19 @@ The renderer adds four states that `output` does not get (see `describe_view!` o
 - `size` holds the width and the height of the figure, in logical pixels. All windows of the view
   show one figure, for example on a phone and on a computer, and the window that the user works in
   writes its size here.
-- `plots` holds the labels of the plots that `item_plots` gives for the items, for a
-  client to offer as the values of `plot`. It is empty until a window shows the view.
 - `plot_transition_s` holds the seconds that the figure takes to turn into the next one, such as that of other items. While it is `nothing`, as at first,
   the setting `plot_transition_s` of the project gives this time (see [`ProjectConfig`](@ref DataBrowserAPI.ProjectConfig)).
 """
 Base.@kwdef struct MakieView <: AbstractPlotView
-    plot::String = ""
+    choice::String = ""
 end
 DataBrowserAPI.kind(::Type{MakieView}) = :makie
-# The label of the plot that the view draws, which is the first of the state `plots` until the user chooses one.
+DataBrowserAPI.label(::MakieView)::String = "Plot"
+# A view in a workspace has the label of its picked plot, once the types of its items are known.
 function DataBrowserAPI.label(x::DataBrowserCore.PlacedView{MakieView})::String
-    plots = [value for (name, value) in x.drawing if name === :plots]
-    return !isempty(x.view.plot) ? x.view.plot : isempty(plots) || isempty(only(plots)) ? "Plot" : first(only(plots))
+    RUN_IN[] === nothing && return DataBrowserAPI.label(x.view)
+    plots = DataBrowserCore.choices(RUN_IN[], x)
+    return isempty(plots) ? DataBrowserAPI.label(x.view) : DataBrowserCore.choice_label(DataBrowserCore.picked_choice(plots, x.view.choice))
 end
 
 # What the code of a `GraficoView` can be; see below.
@@ -78,7 +81,7 @@ The code of the view, at `views/<view id>/code`, is the plot itself, and an assi
 - A plot that a script made with `@plot`. The first edit in the plot editor writes its code to a new file, which the view then follows.
   The workspace saves no such plot in `databrowser.toml`, since it can hold functions and data, so a script that adds
   the view adds it again at each start.
-- A list of these. The title bar of the window shows the picked one, and lists them after a click. The state `choice` holds its label, which for a file is the name of the file. The plot editor changes the picked one.
+- A list of these. A button below the title bar of the window shows the picked one, and lists them after a click. The state `choice` holds its label, which for a file is the name of the file. The plot editor changes the picked one.
 - With `nothing`, the view draws an empty plot, for the user to build in the plot editor.
 
 The states `limits`, `size` and `plot_transition_s` of its renderer, and the selection, hold the limits of each axis, the size of the figure, the time that it takes to turn into the next one, and what the user selected, as those of a `MakieView` do.
@@ -176,14 +179,12 @@ end
     output(items, view::MakieView) -> NamedTuple
     output(items, view::GraficoView) -> NamedTuple
 
-What `view` shows: `figure`, the Makie figure of its plot and its items, or `nothing` without items or when no plot draws them, which `message` then says. Besides, `output` gives `plot`, the
-plot that makes the figure, an [`ItemPlot`](@ref) or a plot made by `@plot`; and `labels`, the
-labels of the plots that fit the items, empty for a `GraficoView`.
+What `view` shows: `figure`, the Makie figure of its items, or `nothing` without items or when no plot draws them, which `message` then says. For a `GraficoView`, `output` also gives `plot`, the
+plot made by `@plot` that makes the figure.
 
-A `MakieView` draws the plot of `item_plots` with the label of its state `plot`, or the first one.
-A `GraficoView` draws the plot of its code, or an empty plot for the plot editor. A plot made by `@plot` with data of its own draws no items.
+The picked code of a `MakieView` gives the figure. A `GraficoView` draws the picked plot of its code, or an empty plot for the plot editor. A plot made by `@plot` with data of its own draws no items.
 
-As for every view, the items that failed are left out, at `views/<view id>/output/failed`, and a view that the workspace holds has its output at the address `views/<view id>/output`, which gets a new revision when the items, the
+As for every view, the items that failed are left out, and a view that the workspace holds has its output at the address `views/<view id>/output`, which gets a new revision when the items, the
 states or the code of the view change. The figure has the size that its code gives it, and shows all of its data: the windows add the zoom and the size that the user chose. Each call of `output` runs the code of
 the plot and returns a new `Figure`, so a script can change the one that it gets. The windows of the view show one figure together, which they get from one call.
 TODO: a plot with data of its own does not follow the items in that data.
@@ -193,25 +194,24 @@ TODO: a plot made by `@plot` can hold functions, such as one in its mapping. An 
 output(workspace.views["<view id>"]).figure
 ```
 """
+DataBrowserAPI.output(figure::Makie.Figure, ::MakieView) = (; figure, message="")
 function DataBrowserAPI.output(items, view::MakieView)
     types = unique(typeof.(items))
     plots = common_plots(RUN_IN[].project, types)
-    at = chosen_plot(plots, view.plot)
-    labels = String[plot.label for plot in plots]
-    at === nothing && return (; figure=nothing, message=isempty(items) ? "" : missing_plot(types, labels, view.plot), plot=nothing, labels)
-    return (; figure=Makie.Figure(plots[at], items), message="", plot=plots[at], labels)
+    isempty(plots) || return DataBrowserAPI.output(first(plots)(items), view)
+    return (; figure=nothing, message=isempty(items) ? "" : missing_plot(types))
 end
 function DataBrowserAPI.output(items, view::GraficoView)
     plot = plot_of(RUN_IN[], picked_plot(view))
     figure = !reads_items(plot) ? Makie.Figure(plot) : isempty(items) && !draws_without_items(plot) ? nothing : Makie.Figure(plot, identity.(items))
-    return (; figure, message="", plot, labels=String[])
+    return (; figure, message="", plot)
 end
 
 # The plots and the files in the code of a `GraficoView`, and the picked one.
 plots_in(::Nothing) = Any[EMPTY_PLOT]
 plots_in(plot::Union{Address,Graphic}) = Any[plot]
 plots_in(plots::Vector) = isempty(plots) ? plots_in(nothing) : Any[plots...]
-picked_plot(view::GraficoView) = (plots = plots_in(view.code); something(DataBrowserCore.picked_choice(plots, view.choice), first(plots)))
+picked_plot(view::GraficoView) = DataBrowserCore.picked_choice(plots_in(view.code), view.choice)
 # The plot of a choice, and the paths of its files, from the folder of `databrowser.toml`.
 plot_of(_, plot::Graphic) = plot
 plot_of(workspace::Workspace, file::Address) = read_plot_file(workspace, only(files_of(file)))
@@ -224,39 +224,42 @@ DataBrowserCore.shares_output(::AbstractPlotView) = false
 # The file of the plot alone stands for its code: an edit in the plot editor defines methods, and a walk of all the code that Grafico runs would delay each one.
 DataBrowserCore.made_from(workspace::Workspace, ::GraficoView, placed) = DataBrowserCore.file_versions(workspace, placed)
 
-# The project can also give another plot under the same label, or one more plot for the same items.
-function DataBrowserCore.made_from(workspace::Workspace, view::MakieView, placed)
-    plots = plots_of(workspace, DataBrowserCore.input_ids(workspace, placed))
-    labels, at, own = String[plot.label for plot in plots], chosen_plot(plots, view.plot), DataBrowserCore.file_versions(workspace, placed)
-    drawing = at === nothing ? [] : [plots[at].setup, plots[at].draw]
-    (; hash, objects) = code_revision(Any[drawing; DataBrowserCore.code_functions(workspace, placed)])
-    return hash, objects, labels, own
+# The code of a `MakieView` alone stands for it, since a walk of the code of Makie would take long. The project can also give another plot under the same label, or one more plot for the same items.
+function DataBrowserCore.made_from(workspace::Workspace, ::MakieView, placed)
+    (; hash, objects) = code_revision(reduce(vcat, parts_of.(DataBrowserCore.code_functions(workspace, placed)); init=Any[]))
+    return hash, objects, DataBrowserCore.choice_labels(DataBrowserCore.choices(workspace, placed)), DataBrowserCore.file_versions(workspace, placed)
 end
+parts_of(f) = Any[f]
+parts_of(plot::ItemPlot) = Any[plot.setup, plot.draw]
 
-# The choices for the code of a `MakieView` are the plots that draw its items, unless the user gave it others. No plot draws a selection without items, or items whose types are not known yet.
+# The plots that draw the items of a `MakieView`. No plot draws a selection without items, or items whose types are not known yet.
 DataBrowserAPI.code(x::DataBrowserCore.PlacedView{MakieView}) = plots_of(RUN_IN[], DataBrowserCore.input_ids(RUN_IN[], x))
 DataBrowserAPI.code(view::GraficoView) = plots_in(view.code)
-DataBrowserCore.picked_label(view::MakieView) = view.plot
-DataBrowserCore.picked_label(view::GraficoView) = view.choice
-DataBrowserCore.picking_state(::MakieView) = :plot
-# A code view shows the plot also when the user gave a `MakieView` code of its own, which runs before the plot.
-function DataBrowserCore.type_code(x::DataBrowserCore.PlacedView{MakieView})
-    plots = DataBrowserAPI.code(x)
-    at = chosen_plot(plots, x.view.plot)
-    return at === nothing ? [] : DataBrowserCore.places_of(plots[at])
+# The types of the items, and so their plots, are known once the items are loaded. Without items there is nothing to draw.
+function DataBrowserCore.with_code!(given::Vector{Any}, workspace::Workspace, x::DataBrowserCore.PlacedView{MakieView})
+    isempty(given[1]) || (given[1] = DataBrowserCore.after_code(workspace, x, given[1]))
+    return nothing
 end
-DataBrowserCore.type_code(view::GraficoView) = DataBrowserCore.places_of(picked_plot(view))
+DataBrowserCore.type_code(::AbstractPlotView) = Method[]
+# TODO: `databrowser.toml` can't hold a plot of the project, so a list with one is gone after the workspace opens again.
+DataBrowserCore.stored_code(::ItemPlot) = nothing
 DataBrowserCore.choice_label(plot::ItemPlot) = plot.label
 DataBrowserCore.choice_label(::Graphic) = "plot"
 DataBrowserCore.places_of(plot::ItemPlot) = [(; at=plot.made_at, text=repr(plot.label)); collect(methods(plot.setup)); collect(methods(plot.draw))]
 DataBrowserCore.places_of(plot::Graphic) = [(; text=repr(plot))]
 
 # The data in the rectangle that the user drew. While a window shows the plot, the window finds it in its own figure.
-function DataBrowserAPI.selected(items, view::AbstractPlotView, rectangle::Dict{String,Vector{Float64}})
-    (; figure) = DataBrowserAPI.output(items, view)
-    axis = figure === nothing ? nothing : axis_at(figure, rectangle)
-    axis === nothing && return String[]
-    return selected_data(axis, area(rectangle[place(axis)]), identity.(items))
+DataBrowserAPI.selected(items, view::AbstractPlotView, rectangle::Dict{String,Vector{Float64}}) = selected_in(DataBrowserAPI.output(items, view).figure, items, rectangle)
+# The code of the view makes the figure, and the data in it belongs to the items of the input.
+function DataBrowserCore.items_picked(workspace::Workspace, x::String, view::DataBrowserCore.PlacedView{MakieView}, value)
+    figure = with(() -> DataBrowserCore.shown_output(workspace, view), DataBrowserCore.READ_VIEW => x).figure
+    return selected_in(figure, drawn_input(workspace, view), DataBrowserCore.taken_state(DataBrowserCore.pick_type(view), value))
+end
+drawn_input(workspace::Workspace, view) = first(DataBrowserCore.given_arguments(DataBrowserAPI.output, workspace, view))
+selected_in(::Nothing, items, rectangle) = String[]
+function selected_in(figure::Makie.Figure, items, rectangle)
+    axis = axis_at(figure, rectangle)
+    return axis === nothing ? String[] : selected_data(axis, area(rectangle[place(axis)]), identity.(items))
 end
 # The axis of `figure` with an entry in `limits`, or `nothing`.
 function axis_at(figure::Makie.Figure, limits)::Union{Nothing,Makie.Axis}
@@ -277,9 +280,8 @@ function place(axis::Makie.Axis)::String
     return join(places, "/")
 end
 
-# Why no plot draws items of the types `types`, for which the project has the plots `labels`.
-function missing_plot(types, labels, chosen)::String
-    isempty(labels) || return "These items have no plot '$chosen'. Their plots: $(join(labels, ", "))"
+# Why no plot draws items of the types `types`.
+function missing_plot(types)::String
     kinds = join(sort!(unique!(["`$(DataBrowserAPI.kind(T))`" for T in types])), ", ")
     return length(types) == 1 ? "The project has no plot for items of the kind $kinds" :
         "The project has no plot that draws all these items, of the kinds $kinds"
@@ -384,10 +386,7 @@ catch error
 end
 
 # The plots that fit the computed items among `ids`, from their types alone. The type of another item is not known yet, since a `process` method can change it.
-# TODO: the code of the view can leave out items, and so make another plot fit.
 plots_of(workspace::Workspace, ids) = common_plots(workspace.project, unique(DataBrowserCore.valuetype(workspace, x) for x in ids if readiness(workspace, x) == CURRENT))
-# The place in `plots` of the plot with the label `chosen`, or of the first one if it is empty.
-chosen_plot(plots, chosen::AbstractString) = findfirst(plot -> isempty(chosen) || plot.label == chosen, plots)
 
 # The plots that `item_plots` gives for every type of `types` in `project`, sorted by label. Two
 # types can give plots with one label and different functions, so a plot counts for both types only
