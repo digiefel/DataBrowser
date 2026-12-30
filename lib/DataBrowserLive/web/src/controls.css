@@ -23,6 +23,7 @@
   align-items: baseline;
   gap: 4px 6px;
   padding: 4px var(--inset);
+  background: var(--toolbar-background);
 }
 
 .toolbar + .toolbar {
@@ -49,7 +50,8 @@
   box-sizing: border-box;
   min-width: 0;
   padding: 2px 6px;
-  border: 1px solid var(--line);
+  border: var(--field-border);
+  box-shadow: var(--field-shadow);
   border-radius: var(--radius);
   outline: none;
   background: var(--background);
@@ -74,9 +76,14 @@
 
 .button {
   padding: 2px 8px;
-  border: 1px solid var(--line);
+  border: var(--button-border);
   border-radius: var(--radius);
   background: var(--bar);
+  box-shadow: var(--button-shadow);
+}
+
+.button:active {
+  box-shadow: var(--button-pressed-shadow);
 }
 
 .button:hover {

@@ -79,10 +79,11 @@
 }
 
 .value-body .header > .index {
-  box-shadow: inset -1px -1px var(--line);
+  background: var(--header-background);
+  box-shadow: var(--header-shadow);
 }
 
-.value-body .rows .row:hover > .index {
+.value-body .rows .row:not(.selected):hover > .index {
   background: var(--hover);
 }
 
@@ -94,6 +95,8 @@
 
 .value-body .rows .row.selected > div {
   background: var(--selected);
+  color: var(--on-selected);
+  --dim: var(--on-selected-dim);
 }
 
 .value-text {

@@ -1,0 +1,17 @@
+{
+  "color-scheme": "light",
+  "background": "#ffffff",
+  "text": "#000000",
+  "accent": "#000080",
+  "bar": "#c0c0c0",
+  "desk": "#008080",
+  "line": "#808080",
+  "hover": "#dfdfdf",
+  "dim": "#404040",
+  "selected": "#000080",
+  "on-selected": "#ffffff",
+  "on-selected-dim": "#dfdfdf",
+  "on-accent": "#ffffff",
+  "on-selected-accent": "#ffffff",
+  "shade": "transparent"
+}

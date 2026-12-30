@@ -93,6 +93,9 @@
 
 .tree-line.selected {
   background: var(--selected);
+  color: var(--on-selected);
+  --dim: var(--on-selected-dim);
+  --accent: var(--on-selected-accent);
 }
 
 /* The line that the keyboard moves from. */
@@ -180,7 +183,7 @@
   min-width: 140px;
   padding: 6px;
   background: var(--bar);
-  border: 1px solid var(--line);
+  border: var(--panel-border);
   border-radius: var(--panel-radius);
   box-shadow: var(--panel-shadow);
 }

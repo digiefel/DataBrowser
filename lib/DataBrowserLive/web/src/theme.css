@@ -22,6 +22,10 @@
   /* Text that matters less. */
   --dim: color-mix(in srgb, var(--text) 66%, var(--background));
   --selected: color-mix(in srgb, var(--accent) 18%, var(--background));
+  /* Text on the selected color, such text that matters less, and letters in it that stand out. */
+  --on-selected: var(--text);
+  --on-selected-dim: var(--dim);
+  --on-selected-accent: var(--accent);
   /* What the pointer is about to change, such as where a dragged window lands. */
   --mark: color-mix(in srgb, var(--accent) 18%, transparent);
   /* The line that the user drags to resize something. */

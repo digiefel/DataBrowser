@@ -57,14 +57,14 @@
   display: flex;
   justify-content: flex-end;
   min-width: 100%;
-  background: var(--background);
+  background: var(--header-background);
   box-shadow: inset 0 -1px var(--line);
   color: var(--dim);
   font-weight: 500;
 }
 
 .table .header > div {
-  box-shadow: inset -1px -1px var(--line);
+  box-shadow: var(--header-shadow);
 }
 
 /* An arrow marks the column that the rows are sorted by. */
@@ -112,8 +112,8 @@
   place-items: center;
   width: 24px;
   height: var(--row-height);
-  background: var(--background);
-  box-shadow: inset 0 -1px var(--line);
+  background: var(--header-background);
+  box-shadow: var(--header-button-shadow);
 }
 
 .table .header > button:hover {
@@ -127,6 +127,8 @@
 
 .table .rows .row.selected {
   background: var(--selected);
+  color: var(--on-selected);
+  --dim: var(--on-selected-dim);
 }
 
 /* On a phone, the first column stays in place while the others scroll sideways under it. */
@@ -140,7 +142,8 @@
 
 .table .header > .pinned {
   margin-right: auto;
-  box-shadow: inset -1px -1px var(--line);
+  background: var(--header-background);
+  box-shadow: var(--header-shadow);
 }
 
 .table .rows .row.selected > .pinned {
