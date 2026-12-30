@@ -149,7 +149,7 @@ function start!(plot::OpenPlot)::Nothing
     (; workspace, view) = plot
     ## The plot makes a new figure when the output of the view changes, and gives new limits, a new size and a new rectangle to the
     ## open figure (see `take_limits!`, `take_size!` and `take_rectangle!`).
-    subscriptions = [subscribe(_ -> notify(plot.wake), workspace, "views/$view/$part") for part in ("output", "state/limits", "state/size", "state/selection")]
+    subscriptions = [subscribe(_ -> notify(plot.wake), workspace, "views/$view/$part") for part in ("output", "state/limits", "state/size", "state/selection", "state/plot_transition_s")]
     ## The task runs on a default thread, so that the code of the plot does not hold up the
     ## messages of the clients. The plots make and change their figures one at a time, so a plot
     ## that takes long to make delays the updates of the others.
@@ -348,15 +348,20 @@ function show!(window::PlotWindow)
 end
 
 # Show `figure` in the drawing: WgpuMakie gives the messages that draw it, which go to the client. The screen of the drawing stays from one figure to the next, so
-# WgpuMakie can turn the figure before into this one, which takes the time of the setting `plot_transition_s` of the project.
+# WgpuMakie can turn the figure before into this one, which takes the seconds of `transition`.
 function display!(window::PlotWindow, drawing::Drawing, figure; toolbar=true)::Nothing
     @lock WgpuMakie.FIGURE_LOCK begin
         drawing.screen === nothing && open_screen!(window, drawing; toolbar)
-        drawing.screen.config.transition = window.plot.workspace.config.plot_transition_s
+        drawing.screen.config.transition = transition(window.plot)
         ## The figure keeps its limits, which have the zoom of the view.
         display(drawing.screen, figure; update=false)
     end
     return nothing
+end
+# How many seconds one figure takes to turn into the next: the state `plot_transition_s` of the view, or, while it is `nothing`, the setting of the project with this name.
+function transition(plot::OpenPlot)::Float64
+    own = plot.workspace["views/$(plot.view)/state/plot_transition_s"]
+    return own === nothing ? plot.workspace.config.plot_transition_s : own
 end
 function open_screen!(window::PlotWindow, drawing::Drawing; toolbar::Bool)
     (; plot) = window

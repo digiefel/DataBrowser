@@ -35,7 +35,7 @@ workspace.views["<id of another view>"] = SmartView()    # shows the selected da
 workspace["views/<id of another view>/input/items"] = "views/<view id>/output/selection"
 ```
 
-The renderer adds three states that `output` does not get (see `describe_view!` of DataBrowserCore):
+The renderer adds four states that `output` does not get (see `describe_view!` of DataBrowserCore):
 
 - `limits` holds the limits of each axis that the user zoomed or panned, in the form of the selection. An axis
   without a key has its automatic limits, and a reset of its zoom removes its key. A new figure,
@@ -47,6 +47,8 @@ The renderer adds three states that `output` does not get (see `describe_view!` 
   writes its size here.
 - `plots` holds the labels of the plots that `item_plots` gives for the items, for a
   client to offer as the values of `plot`. It is empty until a window shows the view.
+- `plot_transition_s` holds the seconds that the figure takes to turn into the next one, such as that of other items. While it is `nothing`, as at first,
+  the setting `plot_transition_s` of the project gives this time (see [`ProjectConfig`](@ref DataBrowserAPI.ProjectConfig)).
 """
 Base.@kwdef struct MakieView <: AbstractPlotView
     plot::String = ""
@@ -75,7 +77,7 @@ The code of the view, at `views/<view id>/code`, is the plot itself, and an assi
   the view adds it again at each start.
 - With `nothing`, the view draws an empty plot, for the user to build in the plot editor.
 
-The states `limits` and `size` of its renderer, and the selection, hold the limits of each axis, the size of the figure and what the user selected, as those of a `MakieView` do.
+The states `limits`, `size` and `plot_transition_s` of its renderer, and the selection, hold the limits of each axis, the size of the figure, the time that it takes to turn into the next one, and what the user selected, as those of a `MakieView` do.
 
 The plot below shows two columns of the data of each item, with a color
 for each value of a metadata key. A plot with data of its own, such as `data(table)`, draws
