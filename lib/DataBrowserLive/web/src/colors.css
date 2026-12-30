@@ -1,5 +1,5 @@
-/* The colors of a theme (theme.ts), here the colors `system`: appearance.css has the shapes and spaces. A file in the folder
-   `themes/colors` replaces some of them. Most are mixed from the first three, so a file with only these three gives a color to
+/* The colors of a theme (theme.ts): appearance.css has the shapes and spaces. The file of a theme, in the folder `themes`,
+   replaces some of them. Most are mixed from the first three, so a file with only these three gives a color to
    everything:
 
        --background ──┐
