@@ -1,31 +1,6 @@
-/* Colors follow the system's light or dark appearance. */
+/* Where the parts of the web client go. How they look is in theme.css. */
 :root {
-  color-scheme: light dark;
-  --background: light-dark(#ffffff, #15161a);
-  --bar: light-dark(#f3f4f6, #1c1e23);
-  /* The surface that the windows lie on. */
-  --desk: light-dark(#eceef2, #0c0d10);
-  --line: light-dark(#d9dce2, #2b2e36);
-  --text: light-dark(#1b1e24, #dcdfe5);
-  --dim: light-dark(#6a7180, #868c99);
-  --hover: light-dark(#e6e8ed, #282b33);
-  --accent: light-dark(#2563eb, #6aa5ff);
-  --selected: light-dark(#dce8ff, #1d3252);
-  /* The colors of code. */
-  --keyword: light-dark(#a626a4, #d08be0);
-  --function: light-dark(#2156c9, #7fb2ff);
-  --type: light-dark(#0b7285, #67c7d4);
-  --string: light-dark(#2f7d32, #98c379);
-  --number: light-dark(#b0500a, #e0a067);
-  --error: light-dark(#c62828, #f2777a);
-  /* The space between the side of a window and its text, the same in the title bar and in every view. */
-  --inset: 8px;
-  /* The space between two windows. */
-  --gap: 4px;
-  /* What the pointer can drag to resize something. */
-  --grip: color-mix(in srgb, var(--text) 40%, transparent);
-  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font: 12px/1.4 system-ui, sans-serif;
+  font: var(--size)/1.4 var(--font);
 }
 
 body {
@@ -60,7 +35,7 @@ button {
 }
 
 kbd {
-  font: 11px var(--mono);
+  font: calc(var(--size) - 1px) var(--mono);
   color: var(--dim);
 }
 
@@ -88,8 +63,8 @@ db-window {
   display: flex;
   flex-direction: column;
   background: var(--background);
-  border-radius: 8px;
-  box-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.07));
+  border-radius: var(--window-radius);
+  box-shadow: var(--window-shadow);
   overflow: hidden;
   outline: none;
 }
@@ -98,9 +73,7 @@ db-window {
    between them. */
 db-window.focused {
   z-index: -1;
-  box-shadow:
-    0 0 0 1px light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.22)),
-    0 4px 18px light-dark(rgb(0 0 0 / 0.24), rgb(0 0 0 / 0.9));
+  box-shadow: var(--focus-shadow);
 }
 
 /* While a window is dragged by its title bar, it fades, and a tinted preview shows where it would land.
@@ -123,8 +96,8 @@ db-window.carried {
   z-index: 3;
   box-sizing: border-box;
   border: 2px solid var(--accent);
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-radius: var(--radius);
+  background: var(--mark);
   pointer-events: none;
   transition: left 80ms ease-out, top 80ms ease-out, width 80ms ease-out, height 80ms ease-out;
 }
@@ -138,8 +111,15 @@ db-window > header {
   padding: 0 4px 0 var(--inset);
   gap: 6px;
   color: var(--dim);
+  background: var(--title-background);
+  box-shadow: var(--title-shadow);
   white-space: nowrap;
   overflow: hidden;
+}
+
+db-window.focused > header {
+  background: var(--focus-title-background);
+  box-shadow: var(--focus-title-shadow);
 }
 
 /* The hidden window of the pictures shows one view, outside a layout. */
@@ -149,11 +129,12 @@ body > db-window > header {
 
 db-window > header .view {
   font-weight: 500;
+  color: var(--title-text);
 }
 
 db-window.focused > header .view {
   font-weight: 600;
-  color: var(--text);
+  color: var(--focus-title-text);
 }
 
 db-window > header .rename {
@@ -172,7 +153,7 @@ db-window > header button.wire {
   align-items: center;
   gap: 4px;
   padding: 0 4px;
-  border-radius: 4px;
+  border-radius: var(--radius);
   color: var(--dim);
   cursor: grab;
   white-space: nowrap;
@@ -224,7 +205,7 @@ db-window > header button:not(.view):not(.wire) {
   width: 20px;
   height: 20px;
   margin-left: -4px;
-  border-radius: 4px;
+  border-radius: var(--radius);
   opacity: 0;
 }
 
@@ -252,7 +233,7 @@ db-window > header button.run:not([hidden]) {
 
 db-window > header button.run.behind,
 db-window.focused > header button.run.behind {
-  color: light-dark(#ffffff, #15161a);
+  color: var(--on-accent);
   background: var(--accent);
 }
 
@@ -342,9 +323,9 @@ footer {
   height: 22px;
   /* The text lies below that of the windows. The buttons add 6px. */
   padding: 0 calc(var(--gap) / 2 + var(--inset) - 6px);
-  background: var(--desk);
+  background: var(--status-background);
   color: var(--dim);
-  font-size: 11px;
+  font-size: calc(var(--size) - 1px);
 }
 
 footer button {
@@ -368,7 +349,7 @@ footer .work {
 }
 
 footer .work.failed {
-  color: light-dark(#d1343f, #f0616d);
+  color: var(--failed);
 }
 
 /* What the keys do: the start of a chord, the command that runs, or why one failed. */
@@ -383,7 +364,7 @@ footer .notice {
 }
 
 footer .notice.failed {
-  color: light-dark(#d1343f, #f0616d);
+  color: var(--failed);
 }
 
 footer .work progress {
@@ -400,15 +381,19 @@ db-picker {
   justify-content: center;
   align-items: flex-start;
   padding-top: 14vh;
-  background: light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.4));
+  background: var(--shade);
+}
+
+db-picker.clear {
+  background: none;
 }
 
 db-picker > div {
   width: min(560px, 90vw);
   background: var(--bar);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  box-shadow: 0 16px 48px rgb(0 0 0 / 0.35);
+  border-radius: var(--panel-radius);
+  box-shadow: var(--panel-shadow);
   overflow: hidden;
 }
 
@@ -423,7 +408,7 @@ db-picker label {
 
 db-picker .crumb {
   color: var(--dim);
-  font: 13px system-ui, sans-serif;
+  font: calc(var(--size) + 1px) var(--font);
 }
 
 db-picker .crumb:empty {
@@ -438,7 +423,7 @@ db-picker input {
   outline: none;
   background: none;
   color: var(--text);
-  font: 13px system-ui, sans-serif;
+  font: calc(var(--size) + 1px) var(--font);
 }
 
 db-picker ul {
@@ -455,7 +440,7 @@ db-picker li {
   gap: 10px;
   padding: 0 8px;
   line-height: 26px;
-  border-radius: 4px;
+  border-radius: var(--radius);
 }
 
 /* The name of a group of choices, such as "Running", above them. */
@@ -463,7 +448,7 @@ db-picker li.group {
   margin-top: 6px;
   padding-top: 2px;
   color: var(--accent);
-  font-size: 11px;
+  font-size: calc(var(--size) - 1px);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -496,7 +481,7 @@ db-picker .keys {
 db-picker .keys header {
   padding: 10px 12px;
   border-bottom: 1px solid var(--line);
-  font-size: 13px;
+  font-size: calc(var(--size) + 1px);
 }
 
 db-picker .keys kbd {
@@ -505,7 +490,7 @@ db-picker .keys kbd {
   padding: 1px 5px;
   border: 1px solid var(--line);
   border-bottom-width: 2px;
-  border-radius: 4px;
+  border-radius: var(--radius);
   background: var(--background);
   text-align: center;
 }
@@ -522,13 +507,13 @@ db-picker .keys .pressed {
   gap: 14px;
   height: 64px;
   color: var(--dim);
-  font-size: 13px;
+  font-size: calc(var(--size) + 1px);
 }
 
 db-picker .keys .pressed kbd {
   padding: 3px 8px;
   color: var(--text);
-  font-size: 15px;
+  font-size: calc(var(--size) + 3px);
 }
 
 db-picker .keys ul {
@@ -558,7 +543,7 @@ db-picker .keys footer {
 
 db-picker .keys footer button {
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius);
 }
 
 db-picker .keys footer button:hover {
@@ -569,7 +554,7 @@ db-picker .keys footer button:hover {
 db-picker .pair {
   width: min(400px, 90vw);
   outline: none;
-  font-size: 13px;
+  font-size: calc(var(--size) + 1px);
   line-height: 1.5;
 }
 
@@ -586,7 +571,7 @@ db-picker .pair .text {
 db-picker .pair .code {
   width: 220px;
   margin: 0 auto;
-  border-radius: 6px;
+  border-radius: var(--radius);
   overflow: hidden;
 }
 
@@ -601,7 +586,7 @@ db-picker .pair .state {
 
 db-picker .pair .note {
   color: var(--dim);
-  font-size: 12px;
+  font-size: var(--size);
 }
 
 db-picker .pair footer {
@@ -615,19 +600,19 @@ db-picker .pair footer {
 db-picker .pair footer button {
   padding: 4px 12px;
   border: 1px solid var(--line);
-  border-radius: 5px;
+  border-radius: var(--radius);
 }
 
 db-picker .pair footer button.main {
   border-color: var(--accent);
   background: var(--accent);
-  color: white;
+  color: var(--on-accent);
 }
 
 db-picker .detail {
   margin-left: auto;
   color: var(--dim);
-  font: 11px var(--mono);
+  font: calc(var(--size) - 1px) var(--mono);
 }
 
 /* A choice of a shared label, after the label. */
@@ -785,7 +770,7 @@ db-picker b {
   /* The text lies at the inset, and the background of a button under the mouse reaches 6px further. */
   margin: 2px calc(var(--inset) - 6px) 0;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius);
   color: var(--dim);
 }
 
@@ -849,7 +834,7 @@ button.choose::after {
 .code section > pre {
   margin: 0;
   padding: 0 8px;
-  font: 12px/1.5 var(--mono);
+  font: var(--size)/1.5 var(--mono);
 }
 
 /* A variable whose value a click shows. */
@@ -943,7 +928,7 @@ button.choose::after {
   width: 22px;
   height: 22px;
   margin: 5px 8px 0 0;
-  border-radius: 4px;
+  border-radius: var(--radius);
   color: var(--dim);
 }
 
@@ -970,7 +955,7 @@ button.choose::after {
   grid-column: 2;
   max-width: calc(100cqw - 72px);
   padding: 2px 8px 6px;
-  font: 12px/1.5 var(--mono);
+  font: var(--size)/1.5 var(--mono);
   white-space: pre-wrap;
 }
 
@@ -978,7 +963,7 @@ button.choose::after {
 .code .line-value {
   margin-left: 16px;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius);
   color: var(--text);
   background: var(--hover);
   cursor: pointer;
@@ -1005,7 +990,7 @@ db-window:has(header .run.behind) .code .line-value.failed {
   width: min(480px, 100cqw - 72px);
   margin: 4px 8px 8px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius);
   overflow: hidden;
 }
 
@@ -1023,7 +1008,7 @@ db-window:has(header .run.behind) .code .line-value.failed {
   right: 4px;
   width: 20px;
   height: 20px;
-  border-radius: 4px;
+  border-radius: var(--radius);
   color: var(--dim);
 }
 
@@ -1087,8 +1072,8 @@ db-status {
   max-height: calc(100vh - 60px);
   background: var(--bar);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  box-shadow: 0 16px 48px rgb(0 0 0 / 0.35);
+  border-radius: var(--panel-radius);
+  box-shadow: var(--panel-shadow);
   outline: none;
   font-variant-numeric: tabular-nums;
 }
@@ -1114,7 +1099,7 @@ db-status .status-body {
 db-status h3 {
   margin: 12px 0 4px;
   color: var(--dim);
-  font-size: 11px;
+  font-size: calc(var(--size) - 1px);
   font-weight: 600;
 }
 
@@ -1154,7 +1139,7 @@ db-status .status-timeline polyline {
 }
 
 db-status .status-timeline .pause {
-  stroke: light-dark(#d1343f, #f0616d);
+  stroke: var(--failed);
   stroke-width: 2;
   vector-effect: non-scaling-stroke;
 }
@@ -1166,13 +1151,13 @@ db-status .status-cache input {
   padding: 0 4px;
   background: none;
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius);
   color: inherit;
   font: inherit;
 }
 
 db-status .status-cache input.invalid {
-  border-color: light-dark(#d1343f, #f0616d);
+  border-color: var(--failed);
 }
 
 db-status .status-activity progress {
@@ -1218,7 +1203,7 @@ db-status td {
 
 db-status .failed,
 db-status .count {
-  color: light-dark(#d1343f, #f0616d);
+  color: var(--failed);
 }
 
 db-status input {
@@ -1226,7 +1211,7 @@ db-status input {
   width: 100%;
   padding: 4px 8px;
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius);
   outline: none;
   background: var(--background);
   color: var(--text);
@@ -1305,8 +1290,8 @@ db-status .status-message {
   overflow: auto;
   background: var(--background);
   border: 1px solid var(--line);
-  border-radius: 4px;
-  font: 11px var(--mono);
+  border-radius: var(--radius);
+  font: calc(var(--size) - 1px) var(--mono);
   white-space: pre-wrap;
 }
 
@@ -1315,7 +1300,7 @@ db-window > header .notice {
   overflow: hidden;
   margin-right: 8px;
   text-overflow: ellipsis;
-  color: light-dark(#d1343f, #f0616d);
+  color: var(--failed);
 }
 
 /* While Julia does not answer, the windows show what was there before. The terminals run in the desktop app, and go on. */
@@ -1323,7 +1308,7 @@ body.no-answer footer::before {
   content: 'No answer from Julia';
   align-self: center;
   margin-left: 6px;
-  color: light-dark(#d1343f, #f0616d);
+  color: var(--failed);
 }
 
 body.no-answer footer .work {

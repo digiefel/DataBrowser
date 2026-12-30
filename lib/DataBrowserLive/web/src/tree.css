@@ -1,8 +1,5 @@
-/* The tree: every line is as high as LINE_HEIGHT in phone.ts. The colors come from style.css. */
+/* The tree: every line is as high as LINE_HEIGHT in phone.ts. The colors come from theme.css. */
 .tree {
-  --tree-current: light-dark(#3f9d63, #4cae72);
-  --tree-failed: light-dark(#d1343f, #f0616d);
-  --tree-outdated: light-dark(#c48a12, #e0a93a);
   font-variant-numeric: tabular-nums;
 }
 
@@ -26,17 +23,17 @@
 }
 
 .tree-badge {
-  font: 11px var(--mono);
+  font: calc(var(--size) - 1px) var(--mono);
   color: var(--dim);
   background: var(--bar);
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: var(--tag-radius);
   padding: 1px 8px;
 }
 
 .tree-badge.on {
-  color: var(--tree-failed);
-  border-color: var(--tree-failed);
+  color: var(--failed);
+  border-color: var(--failed);
 }
 
 .tree-inbox {
@@ -56,7 +53,7 @@
   gap: 8px;
   padding: 2px 8px;
   color: var(--dim);
-  font-size: 11px;
+  font-size: calc(var(--size) - 1px);
 }
 
 .tree-separator::before,
@@ -134,7 +131,7 @@
 
 .tree-count {
   color: var(--dim);
-  font-size: 11px;
+  font-size: calc(var(--size) - 1px);
 }
 
 /* The readiness of an item: a filled dot when it has a result, current, outdated or failed; a ring when
@@ -150,7 +147,7 @@
 
 .tree-mark.CURRENT {
   border: 0;
-  background: var(--tree-current);
+  background: var(--current);
 }
 
 .tree-mark.WORKING {
@@ -159,12 +156,12 @@
 
 .tree-mark.OUTDATED {
   border: 0;
-  background: var(--tree-outdated);
+  background: var(--outdated);
 }
 
 .tree-mark.FAILED {
   border: 0;
-  background: var(--tree-failed);
+  background: var(--failed);
 }
 
 /* The header above the tree: the text filter, which takes the line up to the Sort button. In a narrow window, the texts
@@ -187,7 +184,7 @@
   box-sizing: border-box;
   padding: 2px 6px;
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius);
   outline: none;
   background: var(--background);
   color: var(--text);
@@ -205,7 +202,7 @@
 .tree-button {
   padding: 2px 8px;
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius);
   background: var(--bar);
   white-space: nowrap;
 }
@@ -226,7 +223,7 @@
 
 .tree-filters .tree-button {
   padding: 0 6px;
-  font-size: 11px;
+  font-size: calc(var(--size) - 1px);
   border-style: dashed;
   color: var(--dim);
 }
@@ -234,8 +231,8 @@
 .tree-chip {
   --chip: var(--dim);
   padding: 0 8px;
-  border-radius: 9px;
-  font-size: 11px;
+  border-radius: var(--tag-radius);
+  font-size: calc(var(--size) - 1px);
   background: color-mix(in srgb, var(--chip) 30%, transparent);
   white-space: nowrap;
 }
@@ -267,8 +264,8 @@
   padding: 6px;
   background: var(--bar);
   border: 1px solid var(--line);
-  border-radius: 6px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+  border-radius: var(--panel-radius);
+  box-shadow: var(--panel-shadow);
 }
 
 .tree-menu-word {

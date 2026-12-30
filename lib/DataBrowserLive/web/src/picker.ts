@@ -37,8 +37,12 @@ export function fuzzy(query: string, text: string): { score: number; at: number[
   return best
 }
 
-/** Show `choices` under a text field, and call `chosen` with the value of the one that the user picks. */
-export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (value: T) => void) {
+/**
+ * Show `choices` under a text field, and call `chosen` with the value of the one that the user picks. `over`, when given, is called
+ * with the value of each choice that the arrow keys or the typed text reach, and without a value when the user picks none.
+ * `start` is the value of the choice that the list starts at.
+ */
+export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (value: T) => void, over?: (value?: T) => void, start?: T) {
   const before = document.activeElement as HTMLElement | null
   const picker = document.createElement('db-picker')
   const panel = document.createElement('div')
@@ -52,10 +56,12 @@ export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (valu
   field.append(crumb, input)
   panel.append(field, list)
   picker.append(panel)
+  // The user watches the windows behind the list while they show each choice.
+  if (over) picker.className = 'clear'
 
   // The lines that the arrow keys go through: a choice, or a label that several choices share.
   let shown: (Choice<T> | Opened)[] = []
-  let current = 0
+  let current = Math.max(0, choices.findIndex(choice => start !== undefined && choice.value === start))
   // The label that the list shows the choices of, with their group.
   type Opened = { group: string; label: string }
   let opened: Opened | undefined
@@ -65,6 +71,7 @@ export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (valu
     picker.remove()
     before?.focus()
     if (choice) chosen(choice.value)
+    else over?.()
   }
   // Enter picks a choice, or lists the choices of a label.
   const enter = (line: Choice<T> | Opened | undefined) => {
@@ -129,6 +136,8 @@ export function pick<T>(placeholder: string, choices: Choice<T>[], chosen: (valu
       }),
     )
     list.querySelector('li.current')?.scrollIntoView({ block: 'nearest' })
+    const line = shown[current]
+    if (line && 'value' in line) over?.(line.value)
   }
 
   input.oninput = () => {

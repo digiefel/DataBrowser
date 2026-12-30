@@ -1,0 +1,9 @@
+{
+  "gap": "2px",
+  "window-radius": "0",
+  "desk": "var(--line)",
+  "window-shadow": "none",
+  "focus-shadow": "none",
+  "title-text": "color-mix(in srgb, var(--text) 50%, var(--background))",
+  "status-background": "var(--background)"
+}

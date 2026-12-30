@@ -149,7 +149,7 @@
 
 /* The row of an item that failed. */
 .table .rows .row.failed {
-  color: light-dark(#d1343f, #f0616d);
+  color: var(--failed);
 }
 
 /* The row that the keyboard moves from. */

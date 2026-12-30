@@ -1,0 +1,9 @@
+{
+  "gap": "2px",
+  "window-radius": "0",
+  "desk": "var(--line)",
+  "window-shadow": "none",
+  "focus-shadow": "none",
+  "focus-title-shadow": "inset 0 2px var(--accent)",
+  "status-background": "var(--background)"
+}

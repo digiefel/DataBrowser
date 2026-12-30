@@ -120,7 +120,8 @@ function bind(setting: unknown) {
 /** The text beside the status of the workspace: the keys of a chord pressed so far, the command that runs, or why one failed. */
 export const notice = document.createElement('span')
 notice.className = 'notice'
-function tell(text: string, failed = false) {
+/** Show `text` there. */
+export function tell(text: string, failed = false) {
   notice.textContent = notice.title = text
   notice.classList.toggle('failed', failed)
 }
