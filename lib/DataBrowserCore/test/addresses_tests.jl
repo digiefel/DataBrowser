@@ -75,6 +75,9 @@ end
         workspace["views/tree/state/selection"] = ["a", "lab/run 1"]
         @test API.members(workspace["views/tree/output/selection"]) == ["a", "lab/run 1"]
         @test API.id.(workspace["views/table/input/items"]) == ["a", "lab/run 1"]
+        ## The workspace has the item "b", but the input doesn't.
+        @test workspace["views/table/input/items/a/label"] == workspace["items/a/label"]
+        @test_throws KeyError workspace["views/table/input/items/b/label"]
         # An assigned view replaces what the user changed.
         workspace.views["table"] = MetadataTable()
         workspace["views/table/state/selection"] = ["b"]

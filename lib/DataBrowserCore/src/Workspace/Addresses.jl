@@ -290,7 +290,7 @@ struct InputItems
 end
 next_words(walk::Walk, x::InputItems) = items(walk.workspace, x.input)
 reached(walk::Walk, x::InputItems) = Some(walk.workspace[x.input])
-entered(::Walk, ::InputItems, x::AbstractString) = Some(ItemOf(x))
+entered(walk::Walk, given::InputItems, x::AbstractString) = has(walk, given, x) ? Some(ItemOf(x)) : throw(KeyError(x))
 
 # ## The settings of the clients
 struct ClientOf
