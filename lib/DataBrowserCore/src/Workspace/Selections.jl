@@ -405,8 +405,8 @@ function pick_again!(views::Views, workspace::Workspace)::Nothing
             view = current_view(workspace, x)
             found = picked(workspace, shared, items_picked(workspace, x, view, value))
             onbookkeeper(workspace) do
-                ## The user can have picked something else meanwhile.
-                same = @lock views.lock isequal(get(views.values, address, nothing), value)
+                ## Meanwhile, the user can have picked something else, or a later output can have started a search of its own.
+                same = @lock views.lock isequal(get(views.values, address, nothing), value) && get(views.picked_at, x, revision) == revision
                 same && assign_selection!(workspace, shared, found)
                 nothing
             end
