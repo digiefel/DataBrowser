@@ -1,6 +1,5 @@
-/* How the web client looks: every color, font, corner and shadow, and the spaces around the windows. The other style
-   sheets say where things go, and take their look from the variables here. A theme (theme.ts) replaces the values of some
-   of them. Most colors are mixed from the first three, so a theme with only these three has a color for everything:
+/* The colors of the web client, and nothing else: look.css has the shapes and spaces. A color theme (look.ts) replaces the
+   values of some of them. Most are mixed from the first three, so a theme with only these three has a color for everything:
 
        --background ──┐
        --text ────────┼──▶ --bar, --desk, --line, --hover, --dim, --grip      --background and --text in different parts
@@ -64,31 +63,4 @@
   --terminal-bright-magenta: light-dark(#8a63d2, #c397d8);
   --terminal-bright-cyan: light-dark(#3192aa, #70c0b1);
   --terminal-bright-white: light-dark(#2f363d, #eaeaea);
-
-  --font: system-ui, sans-serif;
-  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  /* The size of the text. Small and large texts are 1px smaller and larger. The lines of a list keep their height. */
-  --size: 12px;
-
-  /* The space between two windows, and the space between the side of a window and its text. */
-  --gap: 4px;
-  --inset: 8px;
-  /* The round corners: of a window, of a panel over the windows, of a button, and of a tag. */
-  --window-radius: 8px;
-  --panel-radius: 8px;
-  --radius: 4px;
-  --tag-radius: 9px;
-
-  /* A window, and what is different while it has the keyboard focus. The focused window lies below the others, so
-     its shadow shows only in the space between them. */
-  --window-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.07));
-  --focus-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.22)), 0 4px 18px light-dark(rgb(0 0 0 / 0.24), rgb(0 0 0 / 0.9));
-  --title-background: transparent;
-  --focus-title-background: var(--title-background);
-  --title-shadow: none;
-  --focus-title-shadow: var(--title-shadow);
-  --title-text: var(--dim);
-  --focus-title-text: var(--text);
-  --panel-shadow: 0 16px 48px rgb(0 0 0 / 0.35);
-  --status-background: var(--desk);
 }

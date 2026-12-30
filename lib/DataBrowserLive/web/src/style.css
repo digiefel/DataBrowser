@@ -1,4 +1,4 @@
-/* Where the parts of the web client go. How they look is in theme.css. */
+/* Where the parts of the web client go. How they look is in look.css and theme.css. */
 :root {
   font: var(--size)/1.4 var(--font);
 }
@@ -44,13 +44,15 @@ db-tiling {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  background: var(--screen-background);
 }
 
 db-tiling > .screen {
   position: relative;
   flex: 1;
   min-height: 0;
-  background: var(--desk);
+  /* Each window leaves half of the gap on its sides. */
+  margin: calc(var(--edge) - var(--gap) / 2);
   isolation: isolate;
 }
 
@@ -322,7 +324,7 @@ footer {
   flex: none;
   height: 22px;
   /* The text lies below that of the windows. The buttons add 6px. */
-  padding: 0 calc(var(--gap) / 2 + var(--inset) - 6px);
+  padding: 0 calc(var(--edge) + var(--inset) - 6px);
   background: var(--status-background);
   color: var(--dim);
   font-size: calc(var(--size) - 1px);

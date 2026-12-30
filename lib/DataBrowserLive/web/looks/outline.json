@@ -1,0 +1,23 @@
+{
+  "font": "system-ui, sans-serif",
+  "mono": "ui-monospace, 'SF Mono', Menlo, Consolas, monospace",
+  "size": "12px",
+  "gap": "6px",
+  "edge": "6px",
+  "inset": "8px",
+  "window-radius": "8px",
+  "panel-radius": "8px",
+  "radius": "4px",
+  "tag-radius": "9px",
+  "screen-background": "var(--desk)",
+  "status-background": "var(--desk)",
+  "window-shadow": "0 0 0 1px var(--line)",
+  "focus-shadow": "0 0 0 2px var(--accent)",
+  "title-background": "transparent",
+  "focus-title-background": "transparent",
+  "title-shadow": "none",
+  "focus-title-shadow": "none",
+  "title-text": "var(--dim)",
+  "focus-title-text": "var(--text)",
+  "panel-shadow": "0 16px 48px rgb(0 0 0 / 0.35)"
+}
