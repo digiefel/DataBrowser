@@ -690,15 +690,11 @@ If the code of a tree or a metadata table looks at the data of the items, the wo
 The `read` or the `process` of an item can throw an error. If a view gets such an item beside others, the method of `output` and the code of the view get only the others:
 
 ```text
-items a, b, c; b failed ──▶ output([a, c], view) ──▶ views/<view id>/output           what the window shows
-                            b and its error      ──▶ views/<view id>/output/failed    "Left out 1 failed item", in the title of the window
+items a, b, c; b failed ──▶ output([a, c], view) ──▶ what the window shows
+                            b and its error      ──▶ the list of errors, which opens at the bottom left
 ```
 
-So an average or a merged table is that of the items that work. The address `views/<view id>/output/failed` gives a table of the items left out, with the columns `id`, `label` and `error`:
-
-```julia
-workspace["views/<view id>/output/failed"].error    # why each of them failed
-```
+So an average or a merged table is that of the items that work.
 
 If every item failed, the view shows the error of the first one. A view that shows each item on its own, such as a `TableView`, shows the error in the place of the item.
 
@@ -863,7 +859,6 @@ The addresses of a view and of the workspace:
 | `views/<view id>/run`, for a view that takes `Run`, `Start` and `Stop` | when the code runs, and whether the view is behind | a client or a script chooses when, a run starts or ends, or something changes after the last run |
 | `views/<view id>/state/selection` | what the user selected in the view | the user or a script selects something, in this view or in another view that shares the selection |
 | `views/<view id>/output/selection` | the items, or the parts of their data, that belong to it | the selection changes, or other items belong to it |
-| `views/<view id>/output/failed` | the items that the output leaves out because they failed | the output does |
 | `views/<view id>/code` | the choices for the code of the view | the code changes, others are assigned, or the user picks another one |
 | `views/<view id>/state/<state>` | the value written last, and at first the one that the view was declared with | the view writes it |
 | `views/<view id>/output/<field>` | one field of the output, and likewise any piece of a value | it has the revision of the output, and a subscriber is called only when the piece changed |

@@ -64,10 +64,10 @@ DataBrowserAPI.output(view::<view type>) = <what the client draws>              
 A *data view*, such as a table, an image or a histogram, gets the items that it shows. A *workspace view*, such as a tree of all items, gets the whole workspace instead: the type of its
 argument is `Workspace`.
 
-An input that follows items, such as the selection of another view, gives the method a vector of these items, with their data. Items that failed are left out, and `views/<view id>/output/failed` gives them with their errors. An input that follows another value,
+An input that follows items, such as the selection of another view, gives the method a vector of these items, with their data. Items that failed are left out. An input that follows another value,
 such as the output of another view, gives that value.
 
-The fields of `view` hold the present state. The names `selection` and `label` belong to the workspace, so no field has them, and the output has no field `selection` or `failed`. The workspace keeps the result, and computes it again when the input or any field changes.
+The fields of `view` hold the present state. The names `selection` and `label` belong to the workspace, so no field has them, and the output has no field `selection`. The workspace keeps the result, and computes it again when the input or any field changes.
 A state that only the drawing uses, such as the width of a column, is no field: the renderer declares it, with its starting value. It is shared and saved in the same way, and a change of it
 only goes to the windows:
 

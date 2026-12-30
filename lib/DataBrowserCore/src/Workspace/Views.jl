@@ -324,7 +324,6 @@ Internal. An address of a value of the view with the id `view`. `string` writes 
 | `:run` | none | `views/<view id>/run` | when that code runs, and whether the output is up to date (see [`Runs.jl`](Runs.md)) |
 | `:messages` | none | `views/<view id>/messages` | the messages between the host part and the client part of the view (see [`Messages.jl`](Messages.md)) |
 | `:output` | `:selection` | `views/<view id>/output/selection` | the items, or the parts of their data, that are selected in the view |
-| none | none | `views/<view id>/output/failed` | the items that the output leaves out because they failed (see [Items that failed](DataViews.md#Items-that-failed)) |
 | `:input` | an input | `views/<view id>/input/<input>` | what the input follows, such as `items` |
 | `:state` | a field | `views/<view id>/state/<field>` | a state, such as `sort` |
 | `:state` | `:selection` | `views/<view id>/state/selection` | what the user picked in the view |

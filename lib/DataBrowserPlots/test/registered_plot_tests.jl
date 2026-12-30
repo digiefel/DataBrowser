@@ -161,7 +161,6 @@ end
         @test message("items/a"; plot="Trace") == "These items have no plot 'Trace'. Their plots: Traces"
         ## An item that failed is left out while others are drawn.
         @test message("items/a", "items/b") == ""
-        @test workspace["views/plot/output/failed"].id == ["b"]
         ## The code of the view chooses among the items before the plot draws them.
         lines_of(figure) = count(plot -> plot isa Lines, only(filter(c -> c isa Axis, figure.content)).scene.plots)
         workspace["views/plot/input/items"] = ["items/a", "items/c"]

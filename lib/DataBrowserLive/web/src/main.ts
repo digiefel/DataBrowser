@@ -205,29 +205,12 @@ class DBWindow extends HTMLElement {
       }
       this.stops.push(this.ws.subscribe(address, read), this.ws.subscribe(view.addresses.choice, read))
     }
-    // The items that failed, which the output of the view leaves out.
-    let leftOut = { text: '', title: '' }
-    if (view && inputOf(view)) {
-      const address = `views/${view.id}/output/failed`
-      this.stops.push(this.ws.subscribe(address, async () => {
-        // The view can be gone before its answer comes.
-        const reply = await this.ws.read(address, { rows: [0, 20] }).catch(() => undefined)
-        if (reply?.kind !== 'table') return
-        leftOut = { text: reply.total ? `Left out ${reply.total} failed item${reply.total === 1 ? '' : 's'}` : '', title: [...reply.table].map(item => `${item.label}: ${item.error}`).join('\n') }
-        tell()
-      }))
-    }
     // The last error by the address that the renderer followed, or '' for the renderer itself.
     const failures = new Map<string, string>()
     const failed = (address: string, message?: string) => {
       if (message === undefined) failures.delete(address)
       else failures.set(address, message)
-      tell()
-    }
-    const tell = () => {
-      const error = [...failures.values()][0]
-      notice.textContent = error ?? leftOut.text
-      notice.title = error ?? leftOut.title
+      notice.textContent = notice.title = [...failures.values()][0] ?? ''
     }
     this.tabIndex = 0
     this.replaceChildren(title, body)

@@ -181,7 +181,7 @@ labels of the plots that fit the items, empty for a `GraficoView`.
 A `MakieView` draws the plot of `item_plots` with the label of its state `plot`, or the first one.
 A `GraficoView` draws the plot of its code, or an empty plot for the plot editor. A plot made by `@plot` with data of its own draws no items.
 
-As for every view, the items that failed are left out, at `views/<view id>/output/failed`, and a view that the workspace holds has its output at the address `views/<view id>/output`, which gets a new revision when the items, the
+As for every view, the items that failed are left out, and a view that the workspace holds has its output at the address `views/<view id>/output`, which gets a new revision when the items, the
 states or the code of the view change. The figure has the size that its code gives it, and shows all of its data: the windows add the zoom and the size that the user chose. Each call of `output` runs the code of
 the plot and returns a new `Figure`, so a script can change the one that it gets. The windows of the view show one figure together, which they get from one call.
 TODO: a plot with data of its own does not follow the items in that data.

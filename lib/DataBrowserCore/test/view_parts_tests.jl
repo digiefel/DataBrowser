@@ -232,7 +232,7 @@ end
     end
 end
 
-@testitem "a view leaves out the items that failed, and says which" setup=[ViewPartsTests] begin
+@testitem "a view leaves out the items that failed" setup=[ViewPartsTests] begin
     folder = mktempdir()
     touch(joinpath(folder, "b"))
     in_workspace(folder) do workspace
@@ -240,13 +240,11 @@ end
         workspace["views/bars/input/items"] = ["items/a", "items/b", "items/c"]
         ## The numbers 1 and 3, in bars of width 2.
         @test workspace["views/bars/output"].counts == [1, 1]
-        @test workspace["views/bars/output/failed"] == (id=["b"], label=["b"], error=["no value in b"])
         workspace.views["table"] = DBCore.TableView()
         workspace["views/table/input/items"] = ["items/a", "items/b", "items/c"]
-        ## A table shows the error in the place of the item, unless its code makes one table of all.
-        @test isempty(workspace["views/table/output/failed"].id)
+        ## The code of a table gets no failed item either.
         workspace["views/table/code"] = items -> [item.name for item in items]
-        @test workspace["views/table/output/value"] == ["a", "c"] && workspace["views/table/output/failed"].id == ["b"]
+        @test workspace["views/table/output/value"] == ["a", "c"]
         ## Without an item that works, there is no output.
         workspace["views/bars/input/items"] = ["items/b"]
         @test_throws "no value in b" workspace["views/bars/output"]
