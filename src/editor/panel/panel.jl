@@ -280,8 +280,24 @@ end
 A line for the setting, with the control if it can show the value `code`, and else with a field. `columns`
 are those that the setting can take its values from, as an argument of the mapping.
 """
-property_line(panel, setting, control, code; removable = removal(setting) !== nothing, columns = NO_COLUMNS) =
-    Property(setting, control, code, name(setting) in panel.typed || !shows(control, code), removable, columns)
+function property_line(panel, setting, control, code; removable = removal(setting) !== nothing, columns = NO_COLUMNS)
+    text = unfinished_text(panel, setting)
+    typed = text !== nothing || name(setting) in panel.typed || !shows(control, code)
+    return Property(setting, control, something(text, code), typed, removable || text !== nothing, columns)
+end
+
+# The text that the user typed for the setting if it gives no value, or `nothing`. The line of the setting shows it, so that
+# the user can correct it.
+unfinished_text(panel, setting) = (kept = get(panel.state["unfinished"], name(setting), nothing); kept === nothing ? nothing : kept.code)
+
+# Remove the text that gives no value, which brings back the value from before, or else the setting.
+remove!(panel, setting) = forget_text!(panel, name(setting)) || send!(panel, removal(setting))
+# Returns whether the setting with the given name had such a text.
+function forget_text!(panel, setting)
+    is_kept = haskey(panel.state["unfinished"], setting)
+    is_kept && send!(panel, command("forget_text"; setting))
+    return is_kept
+end
 
 """
 Show the state of the figure, or the one that the panel has after a change of what it shows. For
@@ -314,9 +330,8 @@ end
 
 # Show the lines of `tab` in `page`.
 function fill_page!(panel::PlotEditor, page::Page, tab::Tab)
-    failure = panel.state["error"] === nothing ? [] : [Failure(panel.state["error"])]
     before, spare = page.rows, copy(page.spare)
-    take_rows!(panel, page, [failure; lines(panel, tab)::Vector{Any}])
+    take_rows!(panel, page, with_failures(panel, lines(panel, tab)::Vector{Any}))
     page.rows == before && return show_edges!(page)
     suspend!(page.grid)
     empty_grid!(page.grid)
@@ -327,6 +342,27 @@ function fill_page!(panel::PlotEditor, page::Page, tab::Tab)
     height = something(Makie.GridLayoutBase.determinedirsize(page.grid, Makie.GridLayoutBase.Row()), 0.0f0)
     content_height!(page.area, height + 40)
     return
+end
+
+# The lines, with each error below the line of the setting that caused it, or at the top if no line shows that setting.
+function with_failures(panel::PlotEditor, lines)
+    (; state) = panel
+    texts = Dict{Any, Vector{String}}(setting => [kept.error] for (setting, kept) in state["unfinished"])
+    failure = state["failure"]
+    failure === nothing || push!(get!(Vector{String}, texts, failure.setting), failure.text)
+    shown = Any[]
+    placed = Set{String}()
+    for line in lines
+        push!(shown, line)
+        inner = line isa Inside ? line.line : line
+        for text in pop!(texts, failing_setting(inner), String[])
+            note = Failure(text, failing_setting(inner))
+            push!(shown, line isa Inside ? Inside(note, line.color) : note)
+            push!(placed, text)
+        end
+    end
+    others = setdiff(unique!([state["error"] === nothing ? String[] : [state["error"]]; reduce(vcat, values(texts); init = String[])]), placed)
+    return [[Failure(text) for text in others]; shown]
 end
 
 focus!(field::Field) = set!(field.focused, true)
@@ -382,6 +418,7 @@ alike(::Function, ::Function) = true
 # End what the user was doing in a block that now belongs to another line.
 leave!(field::Field) = set!(field.focused, false)
 leave!(block::Union{Dropdown, ColorButton}) = set!(block.is_open, false)
+leave!(text::SelectableText) = set!(text.focused, false)
 leave!(block) = nothing
 
 # Put the rows of `page` in its grid.

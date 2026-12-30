@@ -131,6 +131,9 @@ function save_change_from_code!(editor::FigureEditor, source)
     ## The timeline itself has moved to this plot, or an animation is between two plots.
     (isequal(plot, Grafico._motion_value(channel, timeline.time[])) || plot isa Grafico._MorphedPlot) && return
     editor.is_editing = true
+    ## The figure has drawn this plot, because this function hears of it last.
+    editor.drawn, editor.failure, editor.error = plot, nothing, nothing
+    forget_texts!(editor)
     try
         Grafico.PLAYED[] === nothing && save_edit!(editor, source, :code)
     finally

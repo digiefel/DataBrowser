@@ -80,9 +80,10 @@ function argument_lines(panel, layer, entries, missing_arguments, roles)
         entry = entries[i]
         (; key, value_expr, label, transform_expr) = (; (Symbol(k) => v for (k, v) in entry)...)
         has_role = key isa String
-        setting = Mapped(layer, key, nothing, transform_expr)
-        typed = name(setting) in panel.typed || isempty(columns.options)
-        code = !typed ? value_expr : join(filter(!isnothing, [value_expr, transform_expr, label === nothing ? nothing : repr(label)]), " => ")
+        setting = Mapped(layer, key, label, transform_expr)
+        text = unfinished_text(panel, setting)
+        typed = text !== nothing || name(setting) in panel.typed || isempty(columns.options)
+        code = text !== nothing ? text : !typed ? value_expr : join(filter(!isnothing, [value_expr, transform_expr, label === nothing ? nothing : repr(label)]), " => ")
         ## A position keeps its meaning while the user drags another argument there.
         meaning = has_role ? key : something(entries[at]["argument"], "unused")
         function take_role(role)
@@ -98,10 +99,14 @@ function argument_lines(panel, layer, entries, missing_arguments, roles)
     ## The line stays while the figure doesn't take the value, so that the user can correct it.
     panel.asked !== nothing && any(entry -> panel.asked == (layer, something(entry["argument"], entry["key"])), entries) && (panel.asked = nothing)
     asked = panel.asked !== nothing && panel.asked[1] == layer && panel.asked[2] != "other" ? [panel.asked[2]] : String[]
+    ## So do the lines of the texts that give no value.
+    given = [entry["key"] for entry in entries]
+    append!(asked, [key[3] for key in keys(panel.state["unfinished"]) if key isa Tuple && key[1] === :mapping && key[2] == layer && key[3] isa String && !(key[3] in given)])
     for role in [missing_arguments; setdiff(asked, missing_arguments)]
         setting = Mapped(layer, role)
-        typed = name(setting) in panel.typed || isempty(columns.options)
-        push!(shown, Argument(setting, role, !(role in missing_arguments), nothing, typed, columns, String[], nothing, Seat(1, 1:1, nothing)))
+        text = unfinished_text(panel, setting)
+        typed = text !== nothing || name(setting) in panel.typed || isempty(columns.options)
+        push!(shown, Argument(setting, role, !(role in missing_arguments), text, typed, columns, String[], nothing, Seat(1, 1:1, nothing)))
     end
     return shown
 end
@@ -142,11 +147,13 @@ function layer_lines(panel, layer, at, layers)
     ## While the user drags a layer, all of them are closed.
     open = panel.open_item == item && !(panel.moving !== nothing && panel.moving.subject isa LayerItem)
     settings = [key => entry["expr"] for (key, entry) in layer["visual_kwargs"]]
+    ## An attribute whose first text gives no value has a line too.
+    append!(settings, [setting.key => kept.code for (setting, kept) in panel.state["unfinished"] if setting isa Visual && setting.layer == id && !any(pair -> first(pair) == setting.key, settings)])
     ## A named line of the plot, such as `f = fit(...)`, is not drawn, and keeps its place.
     text = something(layer["name"], isempty(plottype) ? "Layer" : plottype)
     seat = Seat(at, 1:length(ids), (from, to) -> command("move_layer"; layer_id = id, delta = Int(ids[to]) - Int(ids[from])))
     own = [something(entry["argument"], string(entry["key"])) => entry["value_expr"] for entry in layer["mapping"]]
-    title = ItemTitle(item, text, open ? "" : summary([own; settings]), layer["visible"], open, is_drawn ? LineCode(id) : nothing, layer["code"], item in panel.typed, is_drawn && length(ids) > 1, is_drawn ? seat : nothing)
+    title = ItemTitle(panel, item, text, open ? "" : summary([own; settings]), layer["visible"], open, is_drawn ? LineCode(id) : nothing, layer["code"], is_drawn && length(ids) > 1, is_drawn ? seat : nothing)
     open || return Any[title]
     columns = columns_of(panel)
     roles = [layer["arguments"]; ATTRIBUTE_ROLES; has_one_mapping(layers, panel.state) ? PANEL_ROLES : []; "group"]
@@ -159,7 +166,7 @@ function layer_lines(panel, layer, at, layers)
     given = [first.(settings); [entry["key"] for entry in layer["mapping"]]]
     offered = setdiff(get(ATTRIBUTES, plottype, ["color", "alpha"]), given)
     first_value(key) = last(FIRST_VALUES[findfirst(pair -> first(pair) == key, FIRST_VALUES)])
-    items = Pair{String, Any}["+ $key" => change(Visual(id, key), first_value(key)) for key in offered]
+    items = Pair{String, Any}["+ $key" => typed_change(Visual(id, key), first_value(key)) for key in offered]
     ## An argument of the layer replaces that of the plot. Few plots have a `z`.
     has_z = any(entry -> entry["argument"] == "z", panel.state["header_mapping"])
     more = setdiff(layer["arguments"], given, layer["missing_arguments"], has_z ? [] : ["z"])
@@ -205,7 +212,7 @@ function makie_plot_lines(panel, plot)
     item = PlotItem(objectid(plot))
     label = haskey(plot, :label) ? plot.label[] : nothing
     open = panel.open_item == item
-    shown = Any[ItemTitle(item, plot_name(plot), label isa AbstractString ? label : "", plot.visible[], open, nothing, "", false, false, nothing)]
+    shown = Any[ItemTitle(panel, item, plot_name(plot), label isa AbstractString ? label : "", plot.visible[], open, nothing, "", false, nothing)]
     open || return shown
     for key in PLOT_KEYS
         haskey(plot, Symbol(key)) || continue
