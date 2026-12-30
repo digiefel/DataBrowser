@@ -67,6 +67,16 @@ function mandatory_attributes(T::Type{<:Plot})
     return Dict{Symbol,Any}(pairs)
 end
 
+# Whether a plot of the type `T` has the attribute, or takes the argument or the role, `key`. Makie knows no attributes of some plot types,
+# which then take any.
+function takes_setting(T::Type{<:Plot}, key::Symbol)::Bool
+    names = Makie.attribute_names(T)
+    (names === nothing || key in names || key in Makie.attribute_name_allowlist()) && return true
+    ## `y2` is the `y` of a second axis.
+    return hardcoded_mapping(key) !== nothing || something(numbered(key), (nothing, key))[2] in argument_names(T)
+end
+takes_setting(::Nothing, key::Symbol) = true
+
 function channel_mapping end
 
 function positional_scientific_types(p::ProcessedLayer)::Vector{ScientificType}

@@ -89,7 +89,7 @@ function part_lines(panel, key, part)
         setting = part.setting(offer.key)
         return function (panel)
             offer.control isa Union{TextField, CodeField} && (panel.focus = name(setting))
-            send!(panel, change(setting, offer.first))
+            send!(panel, typed_change(setting, offer.first))
         end
     end
     isempty(offered) || push!(shown, Actions((key, part.name), ["+ $(offer.key)" => add(offer) for offer in offered]))
