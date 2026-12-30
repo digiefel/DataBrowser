@@ -20,15 +20,12 @@
 #     ESC ] 133 ; A ; redraw=1      the same, and the shell draws the whole prompt after a change of size, from now on
 #     ESC ] 133 ; C                 the prompt and the typed line end here, and the output of the command starts
 #
-# Some shells and themes print these marks themselves, such as fish 4 and powerlevel10k. For the others, the server
-# adds them to zsh and fish. Bash finds the start of its prompt after a change of width by itself, and marks would
-# only disturb it.
+# Some shells and themes mark the start of their prompt themselves, such as fish 4 and powerlevel10k, but do not say that
+# they draw it again. So the server makes each zsh and fish print the third mark once when it starts, and the
+# others at each prompt and command. It leaves bash as it is: bash finds the start of its prompt after a change of
+# width by itself, and draws only the last row of the prompt again.
 #
 # TODO: a zsh or fish that the user starts inside another shell, or over ssh, gets no marks from here.
-
-# What the terminal reads before the output of each process: a shell that marks its prompt draws the whole
-# prompt after a change of size. The second mark says that no prompt has started yet.
-const PROMPTS_ARE_REDRAWN = "\e]133;A;redraw=1\a\e]133;C\a"
 
 # zsh reads `.zshenv` first, from the folder ZDOTDIR or else the home folder. The server gives it a folder with this
 # file, which puts the ZDOTDIR of the user back, reads the user's own `.zshenv`, and adds the marks. The marks go to
@@ -46,6 +43,7 @@ if [[ -o interactive ]]; then
     typeset -ga precmd_functions preexec_functions
     precmd_functions+=(_databrowser_prompt)
     preexec_functions+=(_databrowser_command)
+    print -n '\e]133;A;redraw=1\a\e]133;C\a' >$TTY
 fi
 [[ ! -r ${ZDOTDIR-$HOME}/.zshenv ]] || source ${ZDOTDIR-$HOME}/.zshenv
 """
@@ -54,6 +52,7 @@ fi
 const FISH = raw"""
 function _databrowser_prompt --on-event fish_prompt; printf '\e]133;P\a'; end
 function _databrowser_command --on-event fish_preexec; printf '\e]133;C\a'; end
+printf '\e]133;A;redraw=1\a\e]133;C\a'
 """
 
 """
