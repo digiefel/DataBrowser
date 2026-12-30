@@ -1,0 +1,680 @@
+[[spans]]
+stop = 1.798659116843191e9
+name = "prepare"
+start = 1.798659116612374e9
+row = "run"
+[[spans]]
+stop = 1.798659123118509e9
+name = "cache"
+start = 1.798659116843211e9
+row = "cache"
+[[spans]]
+stop = 1.798659123359979e9
+name = "open 2500"
+start = 1.798659123118719e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659123533348e9
+name = "close 2500"
+start = 1.798659123360376e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659123566586e9
+name = "reopen 2500"
+start = 1.798659123533371e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659123996761e9
+name = "open 10000"
+start = 1.79865912359652e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659124559757e9
+name = "close 10000"
+start = 1.798659123998765e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659124595523e9
+name = "reopen 10000"
+start = 1.798659124559779e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659126486098e9
+name = "open 40000"
+start = 1.79865912462721e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659127301368e9
+name = "close 40000"
+start = 1.798659126501808e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659127352733e9
+name = "reopen 40000"
+start = 1.798659127301392e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659127552047e9
+name = "open 2500"
+start = 1.798659127389863e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659127859248e9
+name = "close 2500"
+start = 1.798659127552734e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659127894196e9
+name = "reopen 2500"
+start = 1.798659127859277e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659128480147e9
+name = "open 10000"
+start = 1.798659127923908e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659129074171e9
+name = "close 10000"
+start = 1.798659128483912e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.7986591291177e9
+name = "reopen 10000"
+start = 1.798659129074201e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659131890219e9
+name = "open 40000"
+start = 1.798659129145753e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659132462144e9
+name = "close 40000"
+start = 1.798659131907086e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659132504826e9
+name = "reopen 40000"
+start = 1.798659132462175e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659132544233e9
+name = "warmup"
+start = 1.79865911684321e9
+row = "run"
+[[spans]]
+stop = 1.798659132730462e9
+name = "GC"
+start = 1.798659132544252e9
+row = "run"
+[[spans]]
+stop = 1.798659134327562e9
+name = "cache"
+start = 1.798659132730475e9
+row = "cache"
+[[spans]]
+stop = 1.798659134425708e9
+name = "open 2500"
+start = 1.798659134327794e9
+row = "scaling memory"
+[[spans]]
+stop = 1.79865913458315e9
+name = "close 2500"
+start = 1.798659134426305e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659134619244e9
+name = "reopen 2500"
+start = 1.798659134583172e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659135024746e9
+name = "open 10000"
+start = 1.798659134647945e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659135451574e9
+name = "close 10000"
+start = 1.798659135028108e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659135487702e9
+name = "reopen 10000"
+start = 1.798659135451596e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659137312751e9
+name = "open 40000"
+start = 1.798659135519163e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659138231147e9
+name = "close 40000"
+start = 1.798659137328147e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659138432685e9
+name = "reopen 40000"
+start = 1.798659138231171e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659138630266e9
+name = "open 2500"
+start = 1.798659138483577e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659138939968e9
+name = "close 2500"
+start = 1.798659138630985e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659138974243e9
+name = "reopen 2500"
+start = 1.798659138939995e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659139525879e9
+name = "open 10000"
+start = 1.798659139004768e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659139954116e9
+name = "close 10000"
+start = 1.798659139529535e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659140010954e9
+name = "reopen 10000"
+start = 1.798659139954147e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659142811476e9
+name = "open 40000"
+start = 1.798659140036448e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.79865914355891e9
+name = "close 40000"
+start = 1.798659142830389e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659143599691e9
+name = "reopen 40000"
+start = 1.79865914355894e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659143648924e9
+name = "repeat 1"
+start = 1.798659132544251e9
+row = "run"
+[[spans]]
+stop = 1.798659143827825e9
+name = "GC"
+start = 1.798659143648945e9
+row = "run"
+[[spans]]
+stop = 1.798659145344376e9
+name = "cache"
+start = 1.798659143827839e9
+row = "cache"
+[[spans]]
+stop = 1.79865914553663e9
+name = "open 2500"
+start = 1.798659145344564e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659145701489e9
+name = "close 2500"
+start = 1.798659145537061e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659145737162e9
+name = "reopen 2500"
+start = 1.79865914570151e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659146148067e9
+name = "open 10000"
+start = 1.798659145770966e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659146463192e9
+name = "close 10000"
+start = 1.798659146151144e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659146498096e9
+name = "reopen 10000"
+start = 1.798659146463215e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659148434478e9
+name = "open 40000"
+start = 1.79865914653085e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659149149895e9
+name = "close 40000"
+start = 1.798659148445644e9
+row = "scaling memory"
+[[spans]]
+stop = 1.7986591491977e9
+name = "reopen 40000"
+start = 1.798659149149918e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659149397499e9
+name = "open 2500"
+start = 1.798659149238111e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659149714973e9
+name = "close 2500"
+start = 1.79865914939798e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659149749896e9
+name = "reopen 2500"
+start = 1.798659149715003e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659150445018e9
+name = "open 10000"
+start = 1.798659149780797e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.79865915086439e9
+name = "close 10000"
+start = 1.798659150448267e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659150906617e9
+name = "reopen 10000"
+start = 1.798659150864418e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659153640587e9
+name = "open 40000"
+start = 1.798659150936894e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659154419367e9
+name = "close 40000"
+start = 1.798659153658501e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659154462775e9
+name = "reopen 40000"
+start = 1.798659154419399e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659154504758e9
+name = "repeat 2"
+start = 1.798659143648944e9
+row = "run"
+[[spans]]
+stop = 1.798659154677566e9
+name = "GC"
+start = 1.79865915450478e9
+row = "run"
+[[spans]]
+stop = 1.798659156334154e9
+name = "cache"
+start = 1.798659154677581e9
+row = "cache"
+[[spans]]
+stop = 1.798659156453745e9
+name = "open 2500"
+start = 1.79865915633433e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659156606164e9
+name = "close 2500"
+start = 1.798659156454408e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659156639269e9
+name = "reopen 2500"
+start = 1.798659156606186e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659157157765e9
+name = "open 10000"
+start = 1.798659156767721e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659157475812e9
+name = "close 10000"
+start = 1.798659157160712e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659157512727e9
+name = "reopen 10000"
+start = 1.798659157475835e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659159284812e9
+name = "open 40000"
+start = 1.798659157544836e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659160339543e9
+name = "close 40000"
+start = 1.798659159302772e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659160383436e9
+name = "reopen 40000"
+start = 1.798659160339568e9
+row = "scaling memory"
+[[spans]]
+stop = 1.798659160575858e9
+name = "open 2500"
+start = 1.798659160426855e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659160887957e9
+name = "close 2500"
+start = 1.798659160576513e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659160924011e9
+name = "reopen 2500"
+start = 1.798659160887987e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659161595611e9
+name = "open 10000"
+start = 1.798659160950892e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659162023861e9
+name = "close 10000"
+start = 1.798659161599589e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.79865916206582e9
+name = "reopen 10000"
+start = 1.798659162023889e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.79865916475678e9
+name = "open 40000"
+start = 1.798659162099289e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.79865916536423e9
+name = "close 40000"
+start = 1.798659164774787e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659165409884e9
+name = "reopen 40000"
+start = 1.798659165364263e9
+row = "scaling duckdb"
+[[spans]]
+stop = 1.798659165449773e9
+name = "repeat 3"
+start = 1.79865915450478e9
+row = "run"
+[[spans]]
+stop = 1.79865930889263e9
+name = "reopen"
+start = 1.798659165543377e9
+row = "run"
+[[spans]]
+stop = 1.798659309617769e9
+name = "loop 25 × 100000 µs"
+start = 1.798659308892809e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659310355515e9
+name = "scan 25 × 100000 µs"
+start = 1.798659309617923e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659312352579e9
+name = "loop 25 × 100000 µs"
+start = 1.798659311649923e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659313153019e9
+name = "scan 25 × 100000 µs"
+start = 1.798659312352752e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659314061817e9
+name = "loop 25 × 100000 µs"
+start = 1.798659313361696e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659314769236e9
+name = "scan 25 × 100000 µs"
+start = 1.79865931406197e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659315682743e9
+name = "loop 25 × 100000 µs"
+start = 1.798659314982171e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659316426737e9
+name = "scan 25 × 100000 µs"
+start = 1.7986593156829e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659317249212e9
+name = "loop 20000 × 100 µs"
+start = 1.798659316588044e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659318956237e9
+name = "scan 20000 × 100 µs"
+start = 1.798659317249359e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659320050327e9
+name = "loop 20000 × 100 µs"
+start = 1.798659319450169e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659321754976e9
+name = "scan 20000 × 100 µs"
+start = 1.798659320050481e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659322779684e9
+name = "loop 20000 × 100 µs"
+start = 1.798659322202163e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659324515837e9
+name = "scan 20000 × 100 µs"
+start = 1.798659322779853e9
+row = "work 4t"
+[[spans]]
+stop = 1.79865932557424e9
+name = "loop 20000 × 100 µs"
+start = 1.798659324973276e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659327272862e9
+name = "scan 20000 × 100 µs"
+start = 1.798659325574398e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659327570233e9
+name = "work scans"
+start = 1.798659308892672e9
+row = "run"
+[[spans]]
+stop = 1.798659357149385e9
+name = "work 1t"
+start = 1.798659327625573e9
+row = "processes"
+[[spans]]
+stop = 1.798659335406379e9
+name = "loop 25 × 100000 µs"
+start = 1.798659332240891e9
+row = "work 1t"
+[[spans]]
+stop = 1.798659340598198e9
+name = "scan 25 × 100000 µs"
+start = 1.798659335406541e9
+row = "work 1t"
+[[spans]]
+stop = 1.79865934328327e9
+name = "loop 25 × 100000 µs"
+start = 1.798659340782735e9
+row = "work 1t"
+[[spans]]
+stop = 1.798659346118074e9
+name = "scan 25 × 100000 µs"
+start = 1.798659343283421e9
+row = "work 1t"
+[[spans]]
+stop = 1.79865934880299e9
+name = "loop 25 × 100000 µs"
+start = 1.7986593463028e9
+row = "work 1t"
+[[spans]]
+stop = 1.798659351431774e9
+name = "scan 25 × 100000 µs"
+start = 1.798659348803147e9
+row = "work 1t"
+[[spans]]
+stop = 1.798659354145006e9
+name = "loop 25 × 100000 µs"
+start = 1.798659351644092e9
+row = "work 1t"
+[[spans]]
+stop = 1.798659356773252e9
+name = "scan 25 × 100000 µs"
+start = 1.798659354145156e9
+row = "work 1t"
+[[spans]]
+stop = 1.798659381948831e9
+name = "work 4t"
+start = 1.798659357211738e9
+row = "processes"
+[[spans]]
+stop = 1.798659362744376e9
+name = "loop 25 × 100000 µs"
+start = 1.798659361704713e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659365743834e9
+name = "scan 25 × 100000 µs"
+start = 1.798659362744539e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659366684187e9
+name = "loop 25 × 100000 µs"
+start = 1.798659365984067e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659367399777e9
+name = "scan 25 × 100000 µs"
+start = 1.798659366684323e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659368471081e9
+name = "loop 25 × 100000 µs"
+start = 1.798659367770933e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659369207439e9
+name = "scan 25 × 100000 µs"
+start = 1.798659368471215e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659370066731e9
+name = "loop 25 × 100000 µs"
+start = 1.798659369365134e9
+row = "work 4t"
+[[spans]]
+stop = 1.79865937077877e9
+name = "scan 25 × 100000 µs"
+start = 1.798659370066878e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659371612384e9
+name = "loop 20000 × 100 µs"
+start = 1.798659370940881e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659373397899e9
+name = "scan 20000 × 100 µs"
+start = 1.798659371612523e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659374311817e9
+name = "loop 20000 × 100 µs"
+start = 1.798659373704677e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659376039832e9
+name = "scan 20000 × 100 µs"
+start = 1.798659374312e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659376952635e9
+name = "loop 20000 × 100 µs"
+start = 1.798659376364489e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659378713446e9
+name = "scan 20000 × 100 µs"
+start = 1.79865937695279e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659379620748e9
+name = "loop 20000 × 100 µs"
+start = 1.798659379009548e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659381372417e9
+name = "scan 20000 × 100 µs"
+start = 1.798659379620906e9
+row = "work 4t"
+[[spans]]
+stop = 1.798659381949303e9
+name = "work processes"
+start = 1.798659327570262e9
+row = "run"
+[[spans]]
+stop = 1.7986594120383e9
+name = "memory"
+start = 1.798659381949403e9
+row = "processes"
+[[spans]]
+stop = 1.798659412038719e9
+name = "memory process"
+start = 1.798659381949311e9
+row = "run"
+[[spans]]
+stop = 1.79865942525791e9
+name = "startup open"
+start = 1.798659412038814e9
+row = "processes"
+[[spans]]
+stop = 1.798659437434898e9
+name = "startup reopen"
+start = 1.798659425258007e9
+row = "processes"
+[[spans]]
+stop = 1.798659437442122e9
+name = "startup"
+start = 1.798659412038726e9
+row = "run"
+[[spans]]
+stop = 1.798659116612374e9
+name = "load"
+start = 1.798659110099613e9
+row = "run"
+[[spans]]
+stop = 1.798659438069865e9
+name = "benchmark"
+start = 1.798659110099613e9
+row = "benchmark"
