@@ -151,7 +151,7 @@ The code of a `GraficoView` is its plot, and you can assign it, as a file of the
 ```julia
 workspace["views/<view id>/code"] = Address("files/plots/grafico1.jl")    # the code in this file makes the plot
 workspace["views/<view id>/code"] = @plot mapping(:data.<x column>, :data.<y column>)
-workspace["views/<view id>/code"] = [Address("files/plots/grafico1.jl"), Address("files/plots/grafico2.jl")]    # the user picks one in the title bar
+workspace["views/<view id>/code"] = [Address("files/plots/grafico1.jl"), Address("files/plots/grafico2.jl")]    # the user picks one in a menu
 ```
 
 The plot editor changes the picked plot. It writes the code of this plot to its file after each edit. For a plot without a file, the first edit makes one.
@@ -650,7 +650,7 @@ items ──▶ merged ──▶ strong ──▶ output(<one table>, view) ─�
           the code of this view
 ```
 
-A list holds the choices for the code. The title bar of the window shows the picked one, and a click on it lists them. The picked choice is the state `choice`, which a script can set too:
+A list holds the choices for the code. A button below the title bar of the window shows the picked one, and a click on it lists them. In a `MakieView`, the button also shows the picked plot, as in `<label of the plot> ∘ strong`, and lists the plots too. The picked choice is the state `choice`, which a script can set too:
 
 ```julia
 merged(items) = reduce(vcat, data.(items))                    # one table of all the items

@@ -23,6 +23,7 @@ import { drawingStates, renderers, type DeclaredView } from './renderer'
 import { withState } from './state'
 import { loadMods, RENDERER_CHANGED } from './mods'
 import { givePictures } from './pictures'
+import { choiceButton, ownMenus } from './choices'
 import { commands, followProject, keyOf, notice, run } from './commands'
 import { several } from './list'
 import { pick, type Choice } from './picker'
@@ -187,24 +188,8 @@ class DBWindow extends HTMLElement {
         once.innerHTML = `${reply.state === 'running' ? STOP : RUN}<span>${reply.state === 'running' ? 'Stop' : 'Run'}</span>`
       }))
     }
-    // The choices for the code of the view, such as a merge or a filter: the button shows the picked one, and is there when the view has several.
-    if (view?.addresses.choice) {
-      const choose = document.createElement('button')
-      choose.className = 'choice'
-      choose.title = 'Choose the code of the view'
-      choose.hidden = true
-      notice.before(choose)
-      const address = `views/${view.id}/code`
-      const read = async () => {
-        const reply = await this.ws.read(address, { columns: ['label', 'state', 'picked'] }).catch(() => undefined)
-        const choices: { label: string; state: string; picked: boolean }[] = reply?.kind === 'table' ? reply.table.toArray() : []
-        // The plots of a `MakieView` have a menu of their own in the window.
-        choose.hidden = choices.length < 2 || choices[0].state !== 'choice'
-        choose.textContent = choices.find(({ picked }) => picked)?.label ?? ''
-        choose.onclick = () => pick('Code', choices.map(({ label, picked }) => ({ label, hint: picked ? '✓' : '', value: label })), choice => this.ws.write(view.addresses.choice, choice))
-      }
-      this.stops.push(this.ws.subscribe(address, read), this.ws.subscribe(view.addresses.choice, read))
-    }
+    const menu = view && !ownMenus.has(view.kind) ? choiceButton(this.ws, view) : undefined
+    if (menu) this.stops.push(...menu.stops)
     // The last error by the address that the renderer followed, or '' for the renderer itself.
     const failures = new Map<string, string>()
     const failed = (address: string, message?: string) => {
@@ -213,7 +198,7 @@ class DBWindow extends HTMLElement {
       notice.textContent = notice.title = [...failures.values()][0] ?? ''
     }
     this.tabIndex = 0
-    this.replaceChildren(title, body)
+    this.replaceChildren(title, ...(menu ? [menu.button] : []), body)
     // A kind without a renderer shows its name.
     const draw = view && renderers.get(view.kind)
     if (!draw) {

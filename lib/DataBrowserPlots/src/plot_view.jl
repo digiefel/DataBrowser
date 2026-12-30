@@ -76,7 +76,7 @@ The code of the view, at `views/<view id>/code`, is the plot itself, and an assi
 - A plot that a script made with `@plot`. The first edit in the plot editor writes its code to a new file, which the view then follows.
   The workspace saves no such plot in `databrowser.toml`, since it can hold functions and data, so a script that adds
   the view adds it again at each start.
-- A list of these. The title bar of the window shows the picked one, and lists them after a click. The state `choice` holds its label, which for a file is the name of the file. The plot editor changes the picked one.
+- A list of these. A button below the title bar of the window shows the picked one, and lists them after a click. The state `choice` holds its label, which for a file is the name of the file. The plot editor changes the picked one.
 - With `nothing`, the view draws an empty plot, for the user to build in the plot editor.
 
 The states `limits` and `size` of its renderer, and the selection, hold the limits of each axis, the size of the figure and what the user selected, as those of a `MakieView` do.

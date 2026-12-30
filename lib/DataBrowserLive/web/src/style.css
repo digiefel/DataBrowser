@@ -163,25 +163,6 @@ db-window > header button.wire {
   white-space: nowrap;
 }
 
-db-window > header button.choice {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 4px;
-  border-radius: 4px;
-  color: var(--dim);
-  white-space: nowrap;
-}
-
-db-window > header button.choice::after {
-  content: ' ▾';
-  white-space: pre;
-}
-
-db-window > header button.choice[hidden] {
-  display: none;
-}
-
-db-window > header button.choice:hover,
 db-window > header button.wire:hover {
   color: var(--text);
   background: var(--hover);
@@ -212,7 +193,7 @@ db-window > header .kind {
   flex: 1;
 }
 
-db-window > header button:not(.view):not(.wire):not(.choice) {
+db-window > header button:not(.view):not(.wire) {
   display: grid;
   place-items: center;
   width: 20px;
@@ -222,8 +203,8 @@ db-window > header button:not(.view):not(.wire):not(.choice) {
   opacity: 0;
 }
 
-db-window.focused > header button:not(.view):not(.wire):not(.choice),
-db-window > header:hover button:not(.view):not(.wire):not(.choice) {
+db-window.focused > header button:not(.view):not(.wire),
+db-window > header:hover button:not(.view):not(.wire) {
   opacity: 1;
 }
 
@@ -755,11 +736,12 @@ db-picker b {
   }
 }
 
+db-window > button.choose,
 .plot > button,
 .code > button {
   align-self: start;
   justify-self: start;
-  margin: 2px 4px 0;
+  margin: 2px 4px 0 2px;
   padding: 1px 6px;
   border-radius: 4px;
   color: var(--dim);
@@ -1041,6 +1023,7 @@ db-window:has(header .run.behind) .code .line-value.failed {
   background: var(--background);
 }
 
+db-window > button.choose:hover,
 .plot > button:hover {
   color: var(--text);
   background: var(--hover);
