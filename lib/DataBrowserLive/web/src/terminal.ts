@@ -46,7 +46,7 @@ const CHUNK = 1 << 19
 // that falls further behind starts again from a snapshot of the screen.
 const LIMIT = 16 << 20
 // The space around the cells, in pixels.
-const MARGIN = 6
+const MARGIN = 8
 
 // The first 16 colors on a light background. On a dark background they are those of Ghostty.
 const LIGHT = [0x24292e, 0xd73a49, 0x22863a, 0xb08800, 0x0366d6, 0x6f42c1, 0x1b7c83, 0x6a737d, 0x959da5, 0xcb2431, 0x28a745, 0xdbab09, 0x2188ff, 0x8a63d2, 0x3192aa, 0x2f363d]

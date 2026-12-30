@@ -51,6 +51,8 @@
 /* The button that picks how SmartView shows a value. */
 .value-pick {
   padding: 0 6px;
+  /* The text ends at the inset. */
+  margin-right: -6px;
   border-radius: 4px;
   line-height: 18px;
   color: var(--dim);
@@ -155,9 +157,10 @@
 /* The fields of a structure: a triangle, the name, then the value or what the value is. */
 .value-field {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
   height: 22px;
+  line-height: 22px;
   padding: 0 8px 0 4px;
   white-space: nowrap;
 }
@@ -174,13 +177,13 @@
 }
 
 .value-name {
-  font: 12px var(--mono);
+  font: 12px/22px var(--mono);
 }
 
 .value-short {
   overflow: hidden;
   text-overflow: ellipsis;
-  font: 12px var(--mono);
+  font: 12px/22px var(--mono);
   color: var(--accent);
 }
 

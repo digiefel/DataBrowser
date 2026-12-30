@@ -44,8 +44,22 @@ Evaluate a computation and its inputs, and return the result of its function. Ea
 when one computation is the input of several others. `evaluate(workspace, computation)` reuses the
 results that the workspace keeps.
 """
-evaluate(value::Computation) = Base.invokelatest(value.f, map(evaluated, value.args)...; value.settings...)
+evaluate(value::Computation) = Base.invokelatest(value.f, map_arguments(evaluated, value.args)...; value.settings...)
 evaluated(value::Computation) = evaluate(value)
-evaluated(values::Tuple) = map(evaluated, values)
-evaluated(values::AbstractVector) = isempty(computation_inputs(values)) ? values : map(evaluated, values)
 evaluated(value) = value
+
+# The argument `x` of a computation, with each value in it replaced by what `f` gives for it. A tuple or a
+# vector holds several values, also inside another one. A vector whose values stay the same is given back as it is.
+map_arguments(f, x) = f(x)
+map_arguments(f, x::Tuple) = map(v -> map_arguments(f, v), x)
+function map_arguments(f, x::AbstractVector)
+    holds_values(x) || return x
+    mapped = map(v -> map_arguments(f, v), x)
+    return all(splat(===), zip(mapped, x)) ? x : mapped
+end
+
+# Whether the tuple or vector `x` can hold an item, a source item, a computation or a key. A vector of numbers
+# cannot, whatever its length, so nothing goes through its elements.
+holds_values(::Tuple) = true
+holds_values(::AbstractVector{T}) where {T} =
+    typeintersect(T, Union{AbstractDataItem,AbstractDataSourceItem,ComputationKey,ItemKey,Latest,Tuple,AbstractVector}) !== Union{}

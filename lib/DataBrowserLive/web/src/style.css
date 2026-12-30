@@ -3,6 +3,8 @@
   color-scheme: light dark;
   --background: light-dark(#ffffff, #15161a);
   --bar: light-dark(#f3f4f6, #1c1e23);
+  /* The surface that the windows lie on. */
+  --desk: light-dark(#eceef2, #0c0d10);
   --line: light-dark(#d9dce2, #2b2e36);
   --text: light-dark(#1b1e24, #dcdfe5);
   --dim: light-dark(#6a7180, #868c99);
@@ -16,6 +18,12 @@
   --string: light-dark(#2f7d32, #98c379);
   --number: light-dark(#b0500a, #e0a067);
   --error: light-dark(#c62828, #f2777a);
+  /* The space between the side of a window and its text, the same in the title bar and in every view. */
+  --inset: 8px;
+  /* The space between two windows and around them all. It fits the round corners of the windows. */
+  --gap: 6px;
+  /* What the pointer can drag to resize something. */
+  --grip: color-mix(in srgb, var(--text) 40%, transparent);
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   font: 12px/1.4 system-ui, sans-serif;
 }
@@ -56,35 +64,45 @@ kbd {
   color: var(--dim);
 }
 
-/* The tiling layout: the screen of windows above the status bar. The lines between windows are the screen's background. */
+/* The tiling layout: the screen of windows above the status bar. The windows leave a space between them, where the screen shows. */
 db-tiling {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  background: var(--desk);
 }
 
 db-tiling > .screen {
   position: relative;
   flex: 1;
   min-height: 0;
-  background: var(--line);
+  /* Each window leaves half of the gap on its sides, and this is the other half around them all. */
+  margin: calc(var(--gap) / 2);
+  isolation: isolate;
 }
 
 db-window {
   position: absolute;
+  left: calc(var(--x) + var(--gap) / 2);
+  top: calc(var(--y) + var(--gap) / 2);
+  width: calc(var(--w) - var(--gap));
+  height: calc(var(--h) - var(--gap));
   display: flex;
   flex-direction: column;
   background: var(--background);
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.07));
+  overflow: hidden;
   outline: none;
 }
 
-/* The window with the keyboard focus has an accent frame. */
-db-window.focused::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border: 1px solid var(--accent);
-  pointer-events: none;
+/* The window with the keyboard focus casts a shadow. It lies below the other windows, so it shows only in the space
+   between them. */
+db-window.focused {
+  z-index: -1;
+  box-shadow:
+    0 0 0 1px light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.22)),
+    0 4px 18px light-dark(rgb(0 0 0 / 0.24), rgb(0 0 0 / 0.9));
 }
 
 /* While a window is dragged by its title bar, it fades, and a tinted preview shows where it would land.
@@ -113,16 +131,14 @@ db-window.carried {
   transition: left 80ms ease-out, top 80ms ease-out, width 80ms ease-out, height 80ms ease-out;
 }
 
-/* The title bar: the view's id and kind, then the buttons of the window. */
+/* The title bar: the view's label and what it follows, then the buttons of the window. */
 db-window > header {
   display: flex;
   align-items: center;
   flex: none;
-  height: 24px;
-  padding: 0 4px 0 8px;
+  height: 28px;
+  padding: 0 4px 0 var(--inset);
   gap: 6px;
-  background: var(--bar);
-  border-bottom: 1px solid var(--line);
   color: var(--dim);
   white-space: nowrap;
   overflow: hidden;
@@ -134,10 +150,11 @@ body > db-window > header {
 }
 
 db-window > header .view {
-  font-weight: 600;
+  font-weight: 500;
 }
 
 db-window.focused > header .view {
+  font-weight: 600;
   color: var(--text);
 }
 
@@ -168,6 +185,11 @@ db-window > header button.wire:hover {
   background: var(--hover);
 }
 
+/* A new code view follows nothing yet. */
+db-window > header button.wire span:empty {
+  display: none;
+}
+
 /* The wire that a drag of that button draws, and the windows at its two ends. */
 db-tiling > .screen > svg.wire {
   position: absolute;
@@ -183,14 +205,19 @@ db-tiling > .screen > svg.wire line {
   stroke-width: 2;
 }
 
-db-window.wire-source,
-db-window.wire-target {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+db-window.wire-source::after,
+db-window.wire-target::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  pointer-events: none;
 }
 
+/* The space up to the buttons. Its text, the kind of the view, does not show: the checks read it. */
 db-window > header .kind {
   flex: 1;
+  color: transparent;
 }
 
 db-window > header button:not(.view):not(.wire) {
@@ -235,10 +262,13 @@ db-window > header button[aria-pressed='true'] {
   color: var(--accent);
 }
 
+/* The content of a window. `contain` keeps everything that a view or a mod draws inside this box and below what the window
+   draws over it, whatever `position` and `z-index` it has. */
 db-window > div {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  contain: paint;
 }
 
 /* A view that this client cannot draw shows the name of its kind. */
@@ -278,9 +308,14 @@ db-tiling > .screen > .blank[hidden] {
   display: none;
 }
 
-/* A border is grabbed over the line between two windows. */
+/* The user drags the space between two windows, and a few pixels beside it, to resize them. Under the pointer, a line in
+   the middle of the space shows what moves. */
 .border {
   position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: var(--w);
+  height: var(--h);
   z-index: 2;
   cursor: row-resize;
 }
@@ -289,8 +324,16 @@ db-tiling > .screen > .blank[hidden] {
   cursor: col-resize;
 }
 
-.border:hover {
-  background: color-mix(in srgb, var(--accent) 35%, transparent);
+.border:hover::after {
+  content: '';
+  position: absolute;
+  inset: 3px 10px;
+  border-radius: 1px;
+  background: var(--grip);
+}
+
+.border.right:hover::after {
+  inset: 10px 3px;
 }
 
 /* The status bar. */
@@ -299,9 +342,9 @@ footer {
   justify-content: space-between;
   flex: none;
   height: 22px;
-  padding: 0 4px;
-  background: var(--bar);
-  border-top: 1px solid var(--line);
+  /* The text lies below that of the windows. The buttons add 6px. */
+  padding: 0 calc(var(--gap) + var(--inset) - 6px);
+  background: var(--desk);
   color: var(--dim);
   font-size: 11px;
 }
@@ -609,7 +652,7 @@ db-picker b {
 
 .plot > span {
   grid-column: 2;
-  align-self: center;
+  align-self: baseline;
   overflow: hidden;
   color: var(--dim);
   text-overflow: ellipsis;
@@ -653,9 +696,10 @@ db-picker b {
   inset: 0 -4px;
 }
 
-.plot .divider:hover::after,
-.plot .divider:active::after {
-  background: color-mix(in srgb, var(--accent) 35%, transparent);
+.plot .divider:hover,
+.plot .divider:active {
+  background: var(--grip);
+  box-shadow: 0 0 0 0.5px var(--grip);
 }
 
 @media (pointer: coarse) {
@@ -738,12 +782,18 @@ db-picker b {
 
 .plot > button,
 .code > button {
-  align-self: start;
+  align-self: baseline;
   justify-self: start;
-  margin: 2px 4px 0;
+  /* The text lies at the inset, and the background of a button under the mouse reaches 6px further. */
+  margin: 2px calc(var(--inset) - 6px) 0;
   padding: 1px 6px;
   border-radius: 4px;
   color: var(--dim);
+}
+
+/* Without a button before it, the message starts at the inset. */
+.plot > button[hidden] + span {
+  margin-left: var(--inset);
 }
 
 button.choose::after {
@@ -784,7 +834,7 @@ button.choose::after {
 
 .code p {
   margin: 0;
-  padding: 6px 10px;
+  padding: 6px var(--inset);
   color: var(--dim);
 }
 
@@ -1150,6 +1200,7 @@ db-status table {
 }
 
 db-status th {
+  padding: 0;
   color: var(--dim);
   font-weight: normal;
 }

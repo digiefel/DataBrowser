@@ -131,12 +131,12 @@ struct ResizeEditor
     width::Int
     height::Int
 end
-"From the window: what the user did with the mouse, the keyboard or the fingers on the figure numbered `figure`, in the `bytes` that the viewer of WgpuMakie gives."
+"From the window: what the user did with the mouse, the keyboard or the fingers on the drawing numbered `figure`, in the `bytes` that the viewer of WgpuMakie gives."
 struct Input
     figure::Int
     bytes::Vector{UInt8}
 end
-"From the window: it has drawn the first `count` messages `Draw` of the figure numbered `figure`. While it lags behind, WgpuMakie combines the changes of the figure into one message."
+"From the window: it has drawn the first `count` messages `Draw` of the drawing numbered `figure`. While it lags behind, WgpuMakie combines the changes of the figure into one message."
 struct Drawn
     figure::Int
     count::Int
@@ -146,7 +146,7 @@ struct ShowEditor
     shown::Bool
 end
 
-"To the window: the next `bytes` for the viewer of WgpuMakie. A `figure` with another number is a new one, which takes the place of the figure before it. With `editor`, it is that of the plot editor."
+"To the window: the next `bytes` for the viewer of WgpuMakie. The messages with the same number `figure` build on each other, also when the view gets another figure. One with another number starts a new drawing, which takes the place of the one before. With `editor`, it is that of the plot editor."
 struct Draw
     figure::Int
     editor::Bool
