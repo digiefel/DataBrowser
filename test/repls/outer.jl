@@ -1,0 +1,160 @@
+# Test the REPLs as a user meets them, on macOS, Linux and Windows. A second desktop app stands
+# for the terminal emulator of the user: Julia starts in it, and shares its REPL with the first one. The test then
+# types into both and reads both screens.
+#
+#     second app      ══ terminal "outer" ══ Julia ── desktop app ══ terminal "main": the same REPL
+#            ▲                                             │     ╘══ terminals "a" and "b": further REPLs
+#            └──────────────── the test ───────────────────┘
+#
+# Install the packages first. The desktop app runs from its source, or from the folder that the
+# variable LIVE_BUNDLE names, which holds the compiled app:
+#
+#     julia --project=lib/DataBrowserLive -e 'using Pkg; Pkg.instantiate()'
+#     julia --project=test/repls -e 'using Pkg; Pkg.instantiate()'
+#     julia --project=test/repls test/repls/runtests.jl
+using Test
+const LIVE = joinpath(@__DIR__, "..", "..", "lib", "DataBrowserLive")
+include(joinpath(LIVE, "TerminalServer", "test", "page.jl"))
+
+# A number for the next message of a page.
+const LAST_NUMBER = Ref(0)
+number() = LAST_NUMBER[] += 1
+
+request(page, address, name, arguments=Dict()) =
+    ask(page, number(), Dict("op" => "request", "address" => address, "name" => name, "arguments" => arguments))
+type(page, id, text) = send(page, Dict("op" => "write", "address" => "terminal/$id/input", "value" => text))
+enter(page, id, line) = type(page, id, line * "\r")
+state(page, id) = ask(page, number(), Dict("op" => "read", "address" => "terminal/$id/status"))["fields"][1]["value"]
+screen(page, id) = state(page, id) == "absent" ? "" : screen_text(page, id, number())
+
+# Whether `done()` holds within `timeout` seconds.
+function soon(done; timeout=20)
+    stop = time() + timeout
+    while time() < stop
+        done() && return true
+        sleep(0.05)
+    end
+    return false
+end
+# Whether `accepts` soon accepts the screen of terminal `id`; print the screen if not.
+function shows(accepts::Function, page, id; timeout=20)
+    soon(() -> accepts(screen(page, id)); timeout) && return true
+    println("The screen of the terminal ", id, ":\n", screen(page, id))
+    return false
+end
+shows(page, id, wanted; timeout=20) = shows(text -> occursin(wanted, text), page, id; timeout)
+# Clear the screen at a prompt.
+function clear(page, id)
+    type(page, id, "\f")
+    return shows(text -> strip(text) == "julia>", page, id)
+end
+
+# A program that asks for a name, with the slashes that a command of Julia needs on Windows.
+const ASK_NAME = "run(`$(replace(first(Base.julia_cmd().exec), '\\' => '/')) --startup-file=no -e " *
+    "'print(\"name?\"); println(\"Hello \", readline(), \" \", stdin isa Base.TTY, stdout isa Base.TTY)'`)"
+# A computation that never waits.
+const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
+
+@testset "REPLs" begin
+    folder = mktempdir()
+    julia = first(Base.julia_cmd().exec)
+    server = open(desktop_app(folder))
+    user = Page(readline(server))
+    file = joinpath(folder, "address")
+    try
+        request(user, "terminal/outer", "terminal.start", Dict("command" => julia, "rows" => 30, "columns" => 100,
+            "args" => ["--startup-file=no", "--banner=no", "--threads=2,1", "--project=$(@__DIR__)"], "env" => Dict("ADDRESS_FILE" => file, "DUMP" => joinpath(folder, "dump"), "TRACE" => ENV["TRACE"], "LIVE_BUNDLE" => get(ENV, "LIVE_BUNDLE", ""))))
+        @test shows(user, "outer", "julia>"; timeout=60)
+        enter(user, "outer", "include($(repr(joinpath(@__DIR__, "session.jl"))));")
+        soon(() -> isfile(file) || occursin("ERROR", screen(user, "outer")); timeout=120)
+        isfile(file) || error("Julia did not share its REPL:\n" * screen(user, "outer"))
+        address, agents, other_agents = readlines(file)
+        agents, other_agents = replace.((agents, other_agents), "ws:" => "http:")
+        app = Page(address)
+
+        @testset "the REPL where Julia started" begin
+            @test shows(app, "main", "julia>")
+            @test clear(app, "main")
+            ## Each side shows what the other one types.
+            enter(app, "main", "40 + 2")
+            @test shows(app, "main", r"^42"m) && shows(user, "outer", r"^42"m)
+            enter(user, "outer", "50 + 5")
+            @test shows(app, "main", r"^55"m) && shows(user, "outer", r"^55"m)
+            enter(user, "outer", "displaysi\t(stdout)")
+            @test shows(user, "outer", "(30, 100)")
+            enter(user, "outer", "\"same revision: \$(same_revision())\"")
+            @test shows(user, "outer", "same revision: true")
+        end
+
+        for (page, id) in [(user, "outer")]
+            @testset "$id" begin
+                if id != "outer"
+                    enter(user, "outer", "DataBrowser.request(REPLS, \"repl/$id\", \"repl.start\", Dict(\"rows\" => 30, \"columns\" => 100))")
+                    @test shows(app, id, "julia>"; timeout=60)
+                end
+                @test clear(page, id)
+                ## Code reads a line, which the terminal shows and lets the user correct.
+                enter(page, id, "line = readline()")
+                sleep(1)
+                enter(page, id, "wrng\x7f\x7f\x7frong")
+                @test shows(page, id, "\"wrong\"")
+                ## A program gets the terminal.
+                enter(page, id, ASK_NAME)
+                @test shows(page, id, r"^name\?"m; timeout=60)
+                enter(page, id, "Ada")
+                @test shows(page, id, r"Hello Ada truetrue"; timeout=60)
+                @test clear(page, id)
+                ## After a program that ends at once, the prompt gets each key as it comes again: Ctrl+A goes
+                ## to the start of the line, and Ctrl+K deletes the line.
+                for _ in 1:5
+                    enter(page, id, "run(`$(Sys.iswindows() ? "cmd /c exit" : "true")`);")
+                    sleep(0.5)
+                    type(page, id, "1 + 2\x01\x0b")
+                    enter(page, id, "3 + 4")
+                    @test shows(text -> endswith(strip(text), "julia> 3 + 4\n7\n\njulia>") && !occursin("^A", text), page, id)
+                    @test clear(page, id)
+                end
+                ## Ctrl+C stops code that waits, and the REPL goes on.
+                enter(page, id, "sleep(1000)")
+                sleep(1)
+                ## The line typed meanwhile runs after it.
+                enter(page, id, "\"typed \" * \"ahead\"")
+                sleep(1)
+                type(page, id, "\x03")
+                @test shows(page, id, "InterruptException") && shows(page, id, "\"typed ahead\"")
+                @test clear(page, id)
+                ## Ctrl+C also stops a loop that prints or displays all the time.
+                for print in ("println(\"x\")", "display(1)")
+                    enter(page, id, "while true; $print; end")
+                    sleep(1)
+                    open(io -> println(io, "== press ", id, " ", print, " ", time_ns()), ENV["TRACE"], "a")
+                    type(page, id, "\x03")
+                    stopped = shows(page, id, "InterruptException")
+                    if !stopped
+                        println("FAILED at ", print); touch(joinpath(folder, "dump.ask")); sleep(15)
+                        for f in (joinpath(folder, "dump"), ENV["TRACE"]); isfile(f) && (println("--- ", f); println(join(last(readlines(f), 1500), "\n"))); end
+                        exit(3)
+                    end
+                    enter(page, id, "\"stopped\" * \"!\"")
+                    @test shows(page, id, "stopped!")
+                    ## The control sequences clear the screen, then the lines above it.
+                    enter(page, id, "print(\"\\e[H\\e[2J\\e[3J\")")
+                    @test clear(page, id)
+                end
+                enter(page, id, "Threads.@spawn println(\"from a \" * \"task\"); sleep(1)")
+                @test shows(page, id, "from a task")
+            end
+        end
+
+        @testset "the end" begin
+            enter(user, "outer", "atexit(() -> println(\"good\" * \"bye\")); exit()")
+            @test shows(user, "outer", "goodbye")
+            ## The desktop app ends once nothing is connected to it any more.
+            close(app.socket)
+            @test soon(() -> state(user, "outer") == "exited")
+        end
+    finally
+        request(user, "terminal/", "server.stop")
+        timedwait(() -> process_exited(server), 10) === :ok || kill(server)
+    end
+end
