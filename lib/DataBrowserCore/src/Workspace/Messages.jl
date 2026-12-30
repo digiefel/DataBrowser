@@ -15,11 +15,11 @@
 # Every message arrives, in the order in which it was sent. The states and the output of a view are different: they are values at addresses, and a client that reads one gets only the
 # latest. So what every window shows, and what the workspace saves, is a state, and what happens once is a message.
 #
-# Messages have the address `view/<view id>/messages`. A subscription to it opens a window, and its end closes the window. A script, or a
+# Messages have the address `views/<view id>/messages`. A subscription to it opens a window, and its end closes the window. A script, or a
 # button outside the view, sends a message for which no window stays open:
 #
 # ```julia
-# send(views(workspace)["<view id>"], Run())
+# send(workspace.views["<view id>"], Run())
 # ```
 
 """
@@ -50,10 +50,10 @@ Send `message` to the client part of a view in `window`, the window that a metho
 Send `message` to the host part of `view`, and give what its method of [`receive`](@ref DataBrowserAPI.receive) gives:
 
 ```julia
-view = views(workspace)["<view id>"]
+view = workspace.views["<view id>"]
 messages(view)                # what the view takes, such as Run, Start and Stop
 wait(send(view, Run()))       # `Run` gives a task, which ends when the items of the view have their data
-read(workspace, "view/<view id>/output")
+read(workspace, "views/<view id>/output")
 ```
 """
 send(window::ViewWindow, message)::Nothing = ((@atomic window.closed) || window.give(message); nothing)
@@ -87,7 +87,8 @@ function taken_message(workspace::Workspace, x::AbstractString, value)
     T, values = types[at], value["fields"]
     return Base.invokelatest(T, (taken_state(type, values[String(field)]) for (field, type) in zip(fieldnames(T), fieldtypes(T)))...)
 end
-write!(window::ViewWindow, ::AbstractString, value)::Nothing = (deliver(window, taken_message(window.workspace, window.view_id, value)); nothing)
+# A client sends a message through its window, and to a view without one.
+Base.setindex!(window::ViewWindow, value, ::AbstractString) = (deliver(window, taken_message(window.workspace, window.view_id, value)); window)
 
 """
     messages(view::ViewHandle)
@@ -101,7 +102,7 @@ messages(view)   # [(type = MoveTo, fields = (position = Float64,), help = "Move
 messages(view::ViewHandle) = [(; type=T, fields=NamedTuple{fieldnames(T)}(fieldtypes(T)), help=strip(string(Base.invokelatest(Base.Docs.doc, T))))
                               for T in message_types(declared(view.workspace, view.id))]
 # The view as the workspace keeps it, without its present states: its type says what it takes.
-declared(workspace::Workspace, x::AbstractString)::AbstractView = @lock workspace.views.lock workspace.views.views[x]
+declared(workspace::Workspace, x::AbstractString)::AbstractView = @lock workspace.view_table.lock workspace.view_table.views[x]
 function message_types(view::AbstractView)::Vector{Type}
     receivers = Base.invokelatest(methods, receive, Tuple{Workspace,typeof(receiver_of(view)),Any,Any})
     types = unique!(Type[T for method in receivers for T in Base.uniontypes(fieldtype(Base.unwrap_unionall(method.sig), 5))])

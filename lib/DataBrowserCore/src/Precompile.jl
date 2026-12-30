@@ -67,24 +67,24 @@ function precompile_engine()::Nothing
             for project in (PrecompileProject(nothing), PrecompileProject(joinpath(folder, "values.duckdb")))
                 workspace = open_workspace(project)
                 wait_workspace_idle!(workspace)
-                workspace_status(workspace)
-                ids = sort!(items(workspace))
+                workspace.status
+                ids = sort!(keys(workspace.items))
                 materialize_items(workspace, ids)
-                tree = visualize!(workspace, TreeView(); id="tree", replace=true)
-                visualize!(workspace, MetadataTable(; selection=selection(tree)); id="metadata", replace=true)
-                select!(tree, ids[1:2])
+                workspace.views["tree"] = TreeView()
+                workspace.views["metadata"] = MetadataTable(; selection=workspace["views/tree/output/selection"])
+                workspace["views/tree/output/selection"] = ids[1:2]
                 wait_workspace_idle!(workspace)
                 close_workspace!(workspace)
                 ## Open it again: now the items come from the cache, and a window reads what it shows
                 ## first, as before the workspace closed.
                 workspace = open_workspace(project)
-                foreach(address -> read(workspace, address), ("client/DataBrowserLive/layout", "views", "status", "grouptypes", "tags", "metadata"))
-                read(workspace, "view/tree/output"; range=1:100)
+                foreach(address -> read(workspace, address), ("clients/DataBrowserLive/layout", "views", "status", "grouptypes", "tags", "metadata"))
+                read(workspace, "views/tree/output"; range=1:100)
                 foreach(("range", "expanded", "failed", "collapsed", "sort", "groupby", "filter")) do state
-                    read(workspace, "view/tree/state/$state")
+                    read(workspace, "views/tree/state/$state")
                 end
-                read(workspace, "view/tree/output/selection")
-                read(workspace, "view/metadata/output"; range=1:50, sort="label DESC")
+                read(workspace, "views/tree/output/selection")
+                read(workspace, "views/metadata/output"; range=1:50, sort="label DESC")
                 read(workspace, "inbox"; range=1:100)
                 read(workspace, "failed"; range=1:0)
                 wait_workspace_idle!(workspace)
@@ -92,8 +92,8 @@ function precompile_engine()::Nothing
                 changed = idkey(published(workspace), ids[1])
                 post!(() -> (push!(workspace.changed, changed); nothing), workspace)
                 wait_workspace_idle!(workspace)
-                read(workspace, "view/tree/output"; range=1:100)
-                workspace[sort!(items(workspace))]
+                read(workspace, "views/tree/output"; range=1:100)
+                workspace.items[sort!(keys(workspace.items))]
                 close_workspace!(workspace)
             end
         finally

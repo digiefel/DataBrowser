@@ -111,18 +111,18 @@ const follow = (address, f) => {
 let shown = []
 if (process.env.PROBE_WINDOWS !== '0') {
   follow('views', () => client.read('views'))
-  follow('view/tree/output', async () => {
-    const reply = await client.read('view/tree/output', { range: [0, 60] })
+  follow('views/tree/output', async () => {
+    const reply = await client.read('views/tree/output', { range: [0, 60] })
     shown = tableFromIPC(reply.output.items).toArray().map(row => String(row.id))
   })
   follow('inbox', () => client.read('inbox', { range: [0, 24] }))
   follow('failed', () => client.read('failed', { range: [0, 24] }))
-  follow('view/metadata/output', () => client.read('view/metadata/output', { range: [0, 40] }))
+  follow('views/metadata/output', () => client.read('views/metadata/output', { range: [0, 40] }))
   follow('status', () => client.read('status'))
   follow('types', () => client.read('types'))
   follow('timeline', () => client.read('timeline', { columns: ['reads', 'processes', 'workers', 'bookkeeper', 'gc', 'queued', 'gap', 'given'] }))
   follow('errors', () => client.read('errors', { range: [0, 30], columns: ['id', 'call', 'summary'] }))
-  follow('view/data/output')
+  follow('views/data/output')
   // A user who clicks an item of the tree each second: until the tree knows the selection, and
   // until the data of the item is there.
   ;(async () => {
@@ -130,13 +130,13 @@ if (process.env.PROBE_WINDOWS !== '0') {
       await sleep(1000)
       if (!shown.length) continue
       const x = shown[(n += 7) % shown.length]
-      await note('click', async () => { await client.write('view/tree/output/selection', [x]); await client.read('view/tree/output/selection') })
+      await note('click', async () => { await client.write('views/tree/output/selection', [x]); await client.read('views/tree/output/selection') })
       await note('data of the clicked item', async () => {
         while (!stop) {
-          const before = revisions['view/data/output']
-          const reply = await client.read(`view/data/output/${encodeURIComponent(x)}`, { rows: [0, 40] })
+          const before = revisions['views/data/output']
+          const reply = await client.read(`views/data/output/${encodeURIComponent(x)}`, { rows: [0, 40] })
           if (!reply.working) return
-          while (revisions['view/data/output'] === before && !stop) await sleep(5)
+          while (revisions['views/data/output'] === before && !stop) await sleep(5)
         }
       })
     }

@@ -47,34 +47,34 @@ function _precompile_browser(workspace, ids)::Nothing
     first_ids = first(ids, 2)
     messages = Dict{String,Any}[
         (Dict("op" => "subscribe", "address" => address) for address in
-            ("views", "client/DataBrowserLive/layout", "status", "failed", "inbox", "view/tree/output", "view/tree/output/selection",
-             "view/tree/state/expanded", "view/metadata/output", "view/data/output"))...,
+            ("views", "clients/DataBrowserLive/layout", "status", "failed", "inbox", "views/tree/output", "views/tree/output/selection",
+             "views/tree/state/expanded", "views/metadata/output", "views/data/output"))...,
         (Dict("op" => "read", "address" => address) for address in
-            ("client/DataBrowserLive/layout", "views", "status", "types", "view/tree/state/range", "view/tree/state/expanded",
-             "view/tree/state/failed", "view/tree/output/selection", "view/metadata/state/range",
-             "view/data/state/views", "view/plot/state/plots",
-             "view/plot/state/plot"))...,
+            ("clients/DataBrowserLive/layout", "views", "status", "types", "views/tree/state/range", "views/tree/state/expanded",
+             "views/tree/state/failed", "views/tree/output/selection", "views/metadata/state/range",
+             "views/data/state/views", "views/plot/state/plots",
+             "views/plot/state/plot"))...,
         Dict("op" => "read", "address" => "timeline", "columns" => ["time", "reads"]),
         Dict("op" => "read", "address" => "errors", "range" => [0, 10], "columns" => ["id", "call", "summary"]),
         Dict("op" => "read", "address" => "failed", "range" => [0, 0]),
         Dict("op" => "read", "address" => "inbox", "range" => [0, 24]),
-        Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 99]),
-        Dict("op" => "write", "address" => "view/tree/state/expanded", "value" => String[]),
-        Dict("op" => "write", "address" => "view/tree/output/selection", "value" => first_ids),
+        Dict("op" => "read", "address" => "views/tree/output", "range" => [0, 99]),
+        Dict("op" => "write", "address" => "views/tree/state/expanded", "value" => String[]),
+        Dict("op" => "write", "address" => "views/tree/output/selection", "value" => first_ids),
         ## A part of the data of an item that the user selects, which the other windows highlight.
-        Dict("op" => "write", "address" => "view/data/output/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
-        Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 2], "columns" => ["id"]),
-        Dict("op" => "read", "address" => "view/tree/output", "range" => [0, 20], "columns" => ["label"]),
-        Dict("op" => "write", "address" => "view/tree/state/range", "value" => [0, 40]),
-        Dict("op" => "read", "address" => "view/metadata/output", "range" => [0, 0]),
-        Dict("op" => "read", "address" => "view/metadata/output", "range" => [0, 50], "columns" => ["id", "readiness", "label"]),
-        Dict("op" => "write", "address" => "view/metadata/state/sort", "value" => "label DESC"),
-        Dict("op" => "read", "address" => "view/metadata/state/sort"),
-        Dict("op" => "read", "address" => "view/metadata/output", "range" => [0, 50], "columns" => ["id", "readiness", "label"], "sort" => "label DESC"),
+        Dict("op" => "write", "address" => "views/data/output/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
+        Dict("op" => "read", "address" => "views/tree/output", "range" => [0, 2], "columns" => ["id"]),
+        Dict("op" => "read", "address" => "views/tree/output", "range" => [0, 20], "columns" => ["label"]),
+        Dict("op" => "write", "address" => "views/tree/state/range", "value" => [0, 40]),
+        Dict("op" => "read", "address" => "views/metadata/output", "range" => [0, 0]),
+        Dict("op" => "read", "address" => "views/metadata/output", "range" => [0, 50], "columns" => ["id", "readiness", "label"]),
+        Dict("op" => "write", "address" => "views/metadata/state/sort", "value" => "label DESC"),
+        Dict("op" => "read", "address" => "views/metadata/state/sort"),
+        Dict("op" => "read", "address" => "views/metadata/output", "range" => [0, 50], "columns" => ["id", "readiness", "label"], "sort" => "label DESC"),
         ## The SmartView: its items, then what it shows of each item, whole and as no part.
-        Dict("op" => "read", "address" => "view/data/output"),
-        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.escape_word(id))") for id in first_ids)...,
-        (Dict("op" => "read", "address" => "view/data/output/$(DataBrowserCore.escape_word(id))", "rows" => [0, 0],
+        Dict("op" => "read", "address" => "views/data/output"),
+        (Dict("op" => "read", "address" => "views/data/output/$(DataBrowserCore.escape_word(id))") for id in first_ids)...,
+        (Dict("op" => "read", "address" => "views/data/output/$(DataBrowserCore.escape_word(id))", "rows" => [0, 0],
             "ranges" => [[0, 0]], "range" => [0, 0], "fields" => [0, 0]) for id in first_ids)...,
         Dict("op" => "read", "address" => DataBrowserCore.item_address(first(filter(id -> endswith(id, ".csv"), ids))) * "/subitems"),
     ]
@@ -109,12 +109,12 @@ end
 # Open a window of a plot with its plot editor, draw plots of the selected items in it as DataBrowserLive does, zoom
 # them, and hide and show a layer of each, so that the first plot, zoom and edit of a session come from compiled code.
 function _precompile_plot(workspace)::Nothing
-    address = "view/plot/messages"
+    address = "views/plot/messages"
     state, drawn = Ref(""), Dict{Bool,Tuple{Int,Int}}()
     ## What the client gets: the status, and for the figure and the plot editor, its number and the number of its messages.
     given(message::DataBrowserPlots.Status) = state[] = message.state
     given((; editor, figure)::DataBrowserPlots.Draw) = drawn[editor] = (figure, first(get(drawn, editor, (0, 0))) == figure ? last(drawn[editor]) + 1 : 1)
-    sends(window, message) = DataBrowserCore.write!(window, address,
+    sends(window, message) = (window[address] =
         Dict("type" => string(nameof(typeof(message))), "fields" => Dict{String,Any}(String(name) => getfield(message, name) for name in fieldnames(typeof(message)))))
     ## Wait for a message of the figure or of the plot editor, and confirm it.
     function receive(window, editor)
@@ -132,10 +132,10 @@ function _precompile_plot(workspace)::Nothing
             visual(Scatter)
         end),
     )
-        visualize!(workspace, GraficoView(plot; items="view/tree/output/selection"); id="plot", replace=true)
+        workspace.views["plot"] = GraficoView(plot; items="views/tree/output/selection")
         state[] = "loading"
         empty!(drawn)
-        DataBrowserCore.write!(workspace, "view/plot/state/size", [600, 400])
+        workspace["views/plot/state/size"] = [600, 400]
         window = DataBrowserCore.subscribe(given, workspace, address)
         sends(window, DataBrowserPlots.Open())
         timedwait(() -> state[] != "loading", 120)
@@ -157,8 +157,8 @@ function _precompile_plot(workspace)::Nothing
         ## The user drags a rectangle over the left half of a 2D plot, which selects rows of the items.
         for axis in filter(block -> block isa Axis, figure.content)
             (x, y), (width, height) = axis.finallimits[].origin, axis.finallimits[].widths
-            DataBrowserCore.write!(workspace, "view/plot/state/rectangle", Dict(DataBrowserPlots.place(axis) => [x, y, x + width / 2, y + height]))
-            timedwait(() -> !isempty(members(selection(views(workspace)["plot"]))), 60) === :ok || error("The rectangle of the precompile workload selects nothing")
+            workspace["views/plot/state/rectangle"] = Dict(DataBrowserPlots.place(axis) => [x, y, x + width / 2, y + height])
+            timedwait(() -> !isempty(members(workspace["views/plot/output/selection"])), 60) === :ok || error("The rectangle of the precompile workload selects nothing")
         end
         close(window)
     end
@@ -168,11 +168,11 @@ end
 # Show the code of the plot of the selected items, and the value of a variable in it, so that the first click on a variable
 # of a plot does not wait for the compiler.
 function _precompile_code(workspace)::Nothing
-    visualize!(workspace, MakieView(; items="view/tree/output/selection"); id="plot", replace=true)
+    workspace.views["plot"] = MakieView(; items="views/tree/output/selection")
     views = Dict{String,DataBrowserCore.AbstractDataView}("2/axis" => SmartView())
-    visualize!(workspace, CodeView(; code="view/plot/code", views); id="code", replace=true)
-    read(workspace, "view/code/output")
-    isempty(read(workspace, "view/code/output/shown/2%2Faxis").shown.type) && error("The precompile workload got no value of a variable")
+    workspace.views["code"] = CodeView(; code="views/plot/code", views)
+    read(workspace, "views/code/output")
+    isempty(read(workspace, "views/code/output/shown/2%2Faxis").shown.type) && error("The precompile workload got no value of a variable")
     return nothing
 end
 
@@ -192,18 +192,18 @@ function _precompile_engine()::Nothing
             project = _precompile_project()
             workspace = open_workspace(project)
             wait_workspace_idle!(workspace)
-            workspace_status(workspace)
-            ids = sort!(items(workspace))
-            workspace[ids]
+            workspace.status
+            ids = sort!(keys(workspace.items))
+            workspace.items[ids]
             _precompile_browser(workspace, ids)
-            select!(views(workspace)["tree"], filter(endswith(".csv"), ids)[1:2])
+            workspace["views/tree/output/selection"] = filter(endswith(".csv"), ids)[1:2]
             _precompile_plot(workspace)
             _precompile_code(workspace)
             close_workspace!(workspace)
             # Open the folder again: now the items come from the cache.
             workspace = open_workspace(project)
             wait_workspace_idle!(workspace)
-            workspace[items(workspace)]
+            workspace.items[keys(workspace.items)]
             close_workspace!(workspace)
         end
     finally

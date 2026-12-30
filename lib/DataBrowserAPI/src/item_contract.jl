@@ -72,7 +72,7 @@ members(::AbstractGroup)
 The ids of the groups that `item` belongs to, such as the device that a measurement names in its
 metadata. `item` is then a member of each of these groups, as if the group listed the id of `item`
 in its [`members`](@ref); neither their order nor repeats count. The default gives no ids. This is
-a method of the same function as `groups(workspace, id)`, which gives the groups that hold an item
+about what the item itself says: `workspace["items/<item id>/groups"]` gives all the groups that hold it
 in a workspace.
 
 An id can name any item as a group, and the tree shows `item` under it, but only a value of a
@@ -116,13 +116,6 @@ Base.hash(item::AbstractDataItem, h::UInt) = hash((typeof(item), data(item), met
 
 
 """
-    select!(view, ids)
-
-Select the items with the ids `ids` in `view`, a view of a workspace.
-"""
-function select! end
-
-"""
     selection(view) -> Selection
 
 What is selected in `view`, a view of a workspace.
@@ -145,7 +138,7 @@ ids of items, and `Selection{SubItem}` those of parts of the data of items, such
 `nothing`.
 
 A view in which something can be selected has a field `selection` of one of these two types. What is selected is a part
-of the output of the view, at the address `view/<view id>/output/selection`. The workspace computes the rest of
+of the output of the view, at the address `views/<view id>/output/selection`. The workspace computes the rest of
 the output with [`output`](@ref), and the view sends the workspace what the user selects. So
 a new selection leaves the rest of the output as it is, and `output` returns no field named `selection`.
 
@@ -157,16 +150,16 @@ The field takes one of these values when you add the view:
   views then select together. A view of items and a view of parts of data cannot share a selection.
 
 ```julia
-view = visualize!(workspace, <view type>(; selection=Selection(["<item id>"])); id="<view id>")
-visualize!(workspace, <view type>(; items="view/<view id>/output/selection"); id="<id of another view>")    # shows what is selected in `view`
-visualize!(workspace, <view type>(; selection=selection(view)); id="<id of another view>")                  # shares the selection of `view`
+workspace.views["<view id>"] = <view type>(; selection=Selection(["<item id>"]))
+workspace.views["<id of another view>"] = <view type>(; items="views/<view id>/output/selection")    # shows what is selected in the first view
+workspace.views["<id of another view>"] = <view type>(; selection=selection(workspace.views["<view id>"]))    # shares its selection
 ```
 
 [`selection`](@ref) gives what is selected now, as a `Selection` with an id.
-`workspace[id] = Selection(ids)` gives a selection an id of your own, and the views that take
-`workspace[id]` share it.
+`workspace.items["<selection id>"] = Selection(ids)` gives a selection an id of your own, and the views that take
+`workspace.items["<selection id>"]` share it.
 
-The workspace keeps a selection out of the groups of its members: the tree, `groups(workspace, id)`
+The workspace keeps a selection out of the groups of its members: the tree, `workspace["items/<item id>/groups"]`
 and the calls of `process` on groups leave it out, so that selecting an item never moves it.
 """
 struct Selection{T<:AbstractDataItem} <: AbstractGroup
@@ -197,7 +190,7 @@ and `parentindices(sub)` where `sub` is in the data of `item`, as the data of `s
 can also be a value of a type that a package defines, with a method of `view` for it.
 
 The subitem has no id yet: its id is `""` until the workspace gives it one, with
-`workspace[id] = view(item, indices...)`. It has the metadata of its parent, and counts as the
+`workspace.items["<item id>"] = view(item, indices...)`. It has the metadata of its parent, and counts as the
 same kind of item for plots, through [`label`](@ref) of its type. It belongs to no group of its
 parent: [`groups`](@ref) gives no ids. A `process` method takes the subitems of one item type with
 a signature such as `process(project::MyProject, sub::SubItem{<:MyMeasurement})`.

@@ -109,7 +109,7 @@ Each one leads to the next, so that nothing is written twice:
 │ when to use DataBrowser, and  │   │ how to run code; the running  │   │ what each function does       │
 │ how to get the guide          │   │ DataBrowser sends it          │   │                               │
 └───────────────────────────────┘   └───────────────────────────────┘   └───────────────────────────────┘
-  a copy in the settings of the       from the version that runs, with    `?visualize!`
+  a copy in the settings of the       from the version that runs, with    `?query`
   agent: `cat`                        the REPLs that run now:
                                       `curl -s "$DATABROWSER_URL"`
 ```

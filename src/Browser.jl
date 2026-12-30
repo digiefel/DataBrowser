@@ -306,10 +306,10 @@ const DEFAULT_CONFIG = joinpath(@__DIR__, "default.toml")
 
 # Add the views of the default config to `workspace`, unless it has views already.
 function setup_views!(workspace)::Nothing
-    isempty(read(workspace, "views").table.id) || return nothing
+    isempty(workspace.views) || return nothing
     config = TOML.parsefile(DEFAULT_CONFIG)
     for id in config["order"]
-        visualize!(workspace, config["views"][id]; id)
+        workspace.views[id] = config["views"][id]
     end
     return nothing
 end

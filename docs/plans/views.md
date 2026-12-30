@@ -103,16 +103,16 @@ function DataBrowserAPI.output(workspace, view::GraphView)
     chosen = first(view.selection, view.count)
     links = Tuple{String,String}[]   # from each group to one of its members
     for id in chosen
-        append!(links, [(group, id) for group in groups(workspace, id)])
-        append!(links, [(id, member) for member in first(members(workspace, id), view.count)])
+        append!(links, [(group, id) for group in workspace[item_address(id) * "/groups"]])
+        append!(links, [(id, member) for member in first(workspace[item_address(id) * "/members"], view.count)])
     end
     links = first(unique(links), view.count)
     ids = union(chosen, first.(links), last.(links))
-    return (; ids, labels=[label(workspace, id) for id in ids], links)
+    return (; ids, labels=[workspace[item_address(id) * "/label"] for id in ids], links)
 end
 ```
 
-A graph opened with `visualize!(workspace, GraphView(; selection=selection(tree)))` shares the
+A graph added with `workspace.views["graph"] = GraphView(; selection=workspace["views/tree/output/selection"])` shares the
 selection of the tree: a click on an item in the graph also selects it in the tree, and the graph
 then shows the links of that item. The client calculates where the items go, so dragging one needs no
 call to Julia. `count` limits the size of the graph, even when a group has a million members.
@@ -199,8 +199,7 @@ computations (section 3), and section 7 lists the names used in JavaScript. Thes
 | --- | --- |
 | `GraphView`, `SignalView`, `MeshView` | new types of view |
 | the state fields shown above | hold what a window asks for |
-| `members(workspace, id)` | a new method, which returns the ids of the members of a group from Core's tables, without loading data. `groups(workspace, id)` exists today, but is internal; it becomes public |
-| `write!(tree; state...)`, `subscribe(f, tree)` | new methods for the `ViewHandle` that `visualize!` returns, here called `tree`, so that a script or a Julia client needs no addresses, as `output(tree; state...)` today |
+| the address `items/<item id>/members` | gives the ids of the members of a group from Core's tables, without loading data, as `items/<item id>/groups` gives its groups today |
 
 `workspace[input]`, the value of an input, should leave out items that failed,
 so that one failed item does not hide the others, and Core sends the names of the failed items and
@@ -242,7 +241,7 @@ functions of a filter are called by name in the same way (section 4.1):
 ```json
 {"op": "request", "id": 3, "address": "computations", "name": "computation.add",
  "arguments": {"function": "Main.together",
-               "args": [{"address": "view/tree/output/selection"}]}}
+               "args": [{"address": "views/tree/output/selection"}]}}
 ```
 
 The reply is the address of the computation, `computation/<key>`, which the client can then give to
@@ -290,7 +289,7 @@ data of the item `run 12`.
    (section 5). If the range has changed, DBLive sends this message. The example writes it as JSON:
 
    ```json
-   {"op": "read", "request": 12, "replaces": 11, "address": "view/data/output/items/run 12/output",
+   {"op": "read", "request": 12, "replaces": 11, "address": "views/data/output/items/run 12/output",
     "state": {"from": 49283072, "to": 51380224, "pieces": 8000}, "known": "9f3c"}
    ```
 
@@ -323,7 +322,7 @@ struct, as it does today.
 ### 3.5 Where output is computed
 
 Loading data from a store for a view should move to the workers, which already compute its output. When a newer request replaces an output that waits in `workspace[input]` or
-`workspace[ids]`, Core should end the wait, with the cancellation tokens that Core already uses.
+`workspace.items[ids]`, Core should end the wait, with the cancellation tokens that Core already uses.
 
 ### 3.6 When Core computes output again
 
@@ -332,9 +331,9 @@ and DBLive sends the request again for each subscription:
 
 | Address | Its revision goes up after a change of |
 | --- | --- |
-| `"view/<id>/output/items/<item id>/output"` | the value, the view used for it, its saved state or its code |
-| `"view/<id>/output"`, with inputs | the items of an input, the result of a computation that is an input, the fields of the view or its code |
-| `"view/<id>/output"`, without inputs | any item or tag in the workspace, or the fields of the view or its code |
+| `"views/<view id>/output/items/<item id>/output"` | the value, the view used for it, its saved state or its code |
+| `"views/<view id>/output"`, with inputs | the items of an input, the result of a computation that is an input, the fields of the view or its code |
+| `"views/<view id>/output"`, without inputs | any item or tag in the workspace, or the fields of the view or its code |
 
 Nothing needs to be declared for this. The inputs of a view say what it depends on, and a view
 without inputs depends on the whole workspace. For that reason, `GraphView` has a selection and no
@@ -352,7 +351,7 @@ The coarse output in section 5 always covers the whole signal, so panning never 
 | a click | DBLive marks the item at once and writes the selection. Each view that uses the selection gets a new revision. If the plot takes a second to draw, it takes one worker, and the tree still answers from another one. |
 | a pan | Section 5: the renderer draws from the output that it has. |
 | an edit to a renderer | DBLive loads the file again and calls `render` with the same state and the same output. |
-| a script | `write!(tree; search="run")` changes every window of the view, and `output(tree)` returns the output. |
+| a script | `workspace["views/tree/state/search"] = "run"` changes every window of the view, and `workspace["views/tree/output"]` returns the output. |
 
 ## 4. Filtering and sorting
 
@@ -367,14 +366,14 @@ Not everyone knows SQL. A Julia client, the REPL included, can write a filter as
 translates the list into the SQL of the state `filter`:
 
 ```julia
-write!(tree; filter=[
+workspace["views/tree/state/filter"] = [
     :pulse => >=(2),                    # the metadata value `pulse` is at least 2
     :wafer => contains("w1"),           # the metadata value `wafer` contains "w1"
     :tags  => !∋("check"),              # the item does not have the tag `check`
     :date  => >=(Date(2026, 11, 5)),    # after `using Dates`
     promising,                          # a named function of the whole item
-])
-read(workspace, "view/tree/state/filter")   # "pulse >= 2 AND contains(wafer, 'w1') AND …"
+]
+workspace["views/tree/state/filter"]   # "pulse >= 2 AND contains(wafer, 'w1') AND …"
 ```
 
 Nothing in this syntax is new. Julia already gives `>=(2)`, the function `x -> x >= 2`, as an object
@@ -552,7 +551,7 @@ plot = @plot mapping(:period, :radius) begin
     visual(Scatter)
     f * visual(Lines)
 end
-found = results(plot, workspace[ids])            # the fits that the plot also uses
+found = results(plot, workspace.items[ids])      # the fits that the plot also uses
 found.f.a                                        # the value of `a` for each group
 DataFrame(found.f)                               # a `Result` is already a Tables.jl table
 ```
@@ -582,8 +581,9 @@ each value of `brightness` gets its item's value of `star`:
 ```julia
 together(stars) = flatten(DataFrame(star = [metadata(x)[:star] for x in stars],
                                      brightness = [data(x).brightness for x in stars]), :brightness)
-stars = Computation(together, selection(tree))
-visualize!(workspace, TableView(); items=stars, id="stars")
+stars = Computation(together, workspace["views/tree/output/selection"])
+workspace.views["stars"] = TableView()
+workspace["views/stars/input/items"] = stars
 ```
 
 `together` runs on a worker. The workspace updates and keeps its result, which has no metadata of
@@ -644,7 +644,7 @@ and replace the addresses of today's `view` and the argument `rt`, beside `view.
 
 | Name | What it is or does |
 | --- | --- |
-| `view.selected`, `view.select(selection)` | what is selected, and a function to change it: the ids of items, or in a `SmartView`, the indices of data, as `write!` takes them today |
+| `view.selected`, `view.select(selection)` | what is selected, and a function to change it: the ids of items, or in a `SmartView`, the indices of data, in the form that a client writes today |
 | `view.subscribe(state, draw)` | asks for output and calls `draw` after each new output, change of `view.state` or `view.selected`, or change of size. It returns a *subscription*: `.output` holds the last output, and `.change(state)` asks for another output, unless the state is the same as before. |
 | `view.read(state)` | returns a promise of one output, such as all rows for an export |
 | `view.show(el, name)` | draws a value inside this view: the item with the id `name` in a `SmartView`, or the field `name` in a data view. The value gets its own data view. |
@@ -760,16 +760,15 @@ DBLive. Signing in to the site happens in the web view, whose profile keeps it.
 | Where | Change | Deleted |
 | --- | --- | --- |
 | DataBrowserAPI | | `kind`, `cast`, `ViewInput` |
-| Core | state for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; `members` and `groups` as described above; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input |
+| Core | state for its data views; the address `computation/<key>` of each computation that a view or a client uses, the address `computations` and the request `computation.add`; the members of a group at its address; conditions in Julia, `search`, and named functions in SQL; values for views kept up to a total size, and wrapped once as a table if they are one; an end to waits for replaced reads | reading an input by its address; the keywords of `read` that slice values or turn them into others (`rows`, `columns`, `ranges`, `mime` and `as`), and `part`, which does the slicing, where workspace addresses don't use them; the separate code for each type of input |
 | the host | `state`, `replaces`, `known` and `unchanged`; replies to writes; typed arrays and figures in any output | |
 | DataBrowserPlots and Grafico | the state `mime` of `MakieView` and `GraficoView`; `results` | the state field `plots` |
 | DBLive | `view` with its functions, for module and page mods; `export` and `commands` of a mod; extensions for other web apps; a picker for conditions | `display` and the empty read that learns the kind of each output |
 
-The existing functions `visualize!`, `select!`, `selection` and selections of
-parts of data still work as they do today. `SmartView` still highlights selected data, through the
-existing read of `item/<id>/subitems`, and sends the indices that the user selects.
-`write!(workspace, "view/<id>", state)` changes several state fields at once, and a write to
-`view/<id>/state/views/<type>` changes the state of the data view saved for that type of data. In
+A script still adds views, selects items and selects parts of data as it does today. `SmartView` still highlights selected data, through the
+existing read of `items/<item id>/subitems`, and sends the indices that the user selects.
+A dictionary written to `views/<view id>/state` changes several state fields at once, and a write to
+`views/<view id>/state/views/<type>` changes the state of the data view saved for that type of data. In
 `viewtypes`, the column `kind` goes away. In the window, `TreeView` uses the column names of
 `columns`, and a command such as "select the members" reads only the ids with
 `view.read({ group, count, columns: ['id'] })`.
@@ -794,10 +793,10 @@ existing read of `item/<id>/subitems`, and sends the indices that the user selec
 The first step adds one new view and leaves every existing view as it is. It builds:
 
 1. `view.select` and `view.subscribe`, in DBLive, for this view;
-2. `groups(workspace, id)` and `members(workspace, id)`;
+2. the address `items/<item id>/members`;
 3. `GraphView` and the mod of section 7.1.
 
-With a line such as `visualize!(workspace, GraphView(; selection=selection(tree)))`, the result can
+With a line such as `workspace.views["graph"] = GraphView(; selection=workspace["views/tree/output/selection"])`, the result can
 be seen beside the tree in `examples/planets.jl`. A click on a star in the tree shows its links in
 the graph, and a click in the graph selects an item in the tree. An edit to either file shows up
 without a restart.

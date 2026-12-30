@@ -140,7 +140,7 @@ end
 
 # Save a picture of the view `id` for an agent, and give the path of the file with the errors of the page.
 function view_picture(workspace, pictures::Pictures, id::String, width::Int, height::Int)::Tuple{Int,String}
-    known = collect(String, keys(views(workspace)))
+    known = keys(workspace.views)
     id in known || return 404, "No view `$id`. " * (isempty(known) ? "The workspace has none." : "The views: " * join(known, ", ") * ".")
     size = clamp.((width, height), 1, PICTURE_LIMIT)
     (; bytes, complete, errors) = picture(pictures, id, size...)

@@ -8,7 +8,7 @@
 # |:------------------------------------|:---------------------------------------|:------|:------------------------------------|
 # | `materialize_items(workspace, ids)` | the latest version of each value       | yes   | nothing new                         |
 # | `evaluate(workspace, computation)`  | the result of a computation            | yes   | the computation, until it closes    |
-# | `workspace[id] = view(item, i...)`  | the item `id`, a part of `item`        | no    | its computation, until `delete!`    |
+# | `items[id] = view(item, i...)`      | the item `id`, a part of `item`        | no    | its computation, until `delete!`    |
 #
 # ## Revisions
 #
@@ -442,7 +442,7 @@ function fetch_argument(workspace::Workspace, x::Stored)
     result = recompute_unstored!(workspace, x.computation)
     return x.id == "" ? result : pick(result, x.id)
 end
-# A vector of values is narrowed to the types of the values, as `workspace[ids]` gives it, so that
+# A vector of values is narrowed to the types of the values, as `workspace.items[ids]` gives it, so that
 # the function can dispatch on them.
 fetch_argument(workspace::Workspace, xs::Vector{Stored}) = identity.(fetch_stored(workspace, xs))
 function fetch_stored(workspace::Workspace, xs::Vector{Stored})::Vector{Any}
@@ -471,7 +471,7 @@ function fetch_argument(workspace::Workspace, x::Reported)
 end
 fetch_argument(workspace::Workspace, xs::Vector{Reported}) = fetch_reported(workspace, xs)
 fetch_argument(workspace::Workspace, x::Tuple) = map(v -> fetch_argument(workspace, v), x)
-# A vector that holds values to read is narrowed to the types of the values, as `workspace[ids]` gives
+# A vector that holds values to read is narrowed to the types of the values, as `workspace.items[ids]` gives
 # it, so that the function can dispatch on them. Any other vector, such as the `Members` of a group,
 # is passed as it is.
 fetch_argument(workspace::Workspace, x::AbstractVector) =
@@ -700,7 +700,7 @@ end
 #
 # The workspace looks 50 times a second for saved files that Revise tracks, and asks Revise to load
 # them, even when the REPL is idle. It checks the code right after a load, and twice a second
-# otherwise; `evaluate`, `workspace[ids]` and `materialize_items` do the same check first
+# otherwise; `evaluate`, `workspace.items[ids]` and `materialize_items` do the same check first
 # when a method was defined since the last check. When the code revision of a signature changed, its
 # computations become stale, and with them every computation that reads them: source items are read
 # again, as if the source had changed them, and items are processed again when a window shows them, a
@@ -789,7 +789,7 @@ function check_code!(workspace::Workspace)::Nothing
             end
         end
         ## The views ask again for the inputs whose computations are stale now.
-        notify(workspace.views.event)
+        notify(workspace.view_table.event)
     end
     return nothing
 end
@@ -876,7 +876,7 @@ end
 #   Computation(fit, item)  ──bound──▶  fit(the latest value a/1 that has a result)
 # ```
 #
-# A vector of items, as `workspace[ids]` gives it, stands for the latest version of each item in the
+# A vector of items, as `workspace.items[ids]` gives it, stands for the latest version of each item in the
 # same way. `computation(workspace, id)` gives the computation of the latest version of a value. A visualizer computes its value again when the `revision` of its input
 # changes.
 #
@@ -1023,7 +1023,7 @@ end
 # the jobs that the wait needs on its own task (see `nested_job!`), and sleeps only while other
 # workers run them.
 function waited(ready, workspace::Workspace)::Nothing
-    items = workspace.items
+    items = workspace.item_table
     @lock(items.lock, ready()) && return nothing
     worker = this_worker(workspace)
     worker === nothing || onbookkeeper(() -> waiting!(workspace, worker, 1), workspace)
@@ -1085,17 +1085,17 @@ function evaluate(workspace::Workspace, value::Computation)
 end
 
 """
-    workspace[id] = view(item, indices...)
+    workspace.items[id] = view(item, indices...)
 
 Make the part of the data of `item` at `indices` an item of `workspace` with the id `id`, such as
 the rows of a table that the user selects:
 
 ```julia
-measurement = workspace["<item id>"]
-workspace["peak"] = view(measurement, 3:5, :)
-data(workspace["peak"])                    # view(data(measurement), 3:5, :)
-workspace["peak"] = view(measurement, 8:9, :)
-delete!(workspace, "peak")
+measurement = workspace.items["<item id>"]
+workspace.items["peak"] = view(measurement, 3:5, :)
+data(workspace.items["peak"])                    # view(data(measurement), 3:5, :)
+workspace.items["peak"] = view(measurement, 8:9, :)
+delete!(workspace.items, "peak")
 ```
 
 The item is an item of the workspace like any other: it has versions, the calls of `process` take
@@ -1105,53 +1105,40 @@ a new version too, and the calls of `process` that take it become stale. The wor
 item at once, ahead of background work, so that every window that shows the data of `item`
 highlights the part that it holds.
 
-The workspace keeps the item until `delete!(workspace, id)`, also in the next session. The item
+The workspace keeps the item until `delete!(workspace.items, id)`, also in the next session. The item
 belongs to no group of `item`, and goes to no store: the workspace makes it again from `item`
 when something needs it.
-"""
-function Base.setindex!(workspace::Workspace, sub::SubItem, x::AbstractString)::Workspace
-    value = Computation(SubItem, String(x), Latest(parent(sub)), sub.indices)
-    onbookkeeper(workspace) do
-        request!(workspace.catalog, assign!(workspace, String(x), value), INTERACTIVE)
-        reselected!(workspace, x)
-    end
-    return workspace
-end
 
-"""
-    workspace[id] = Selection(members)
+    workspace.items[id] = Selection(members)
 
 Make a selection of the items `members` an item of `workspace` with the id `id`. The views that
-take `workspace[id]` as their selection, or as an input, share it and follow it. The selection
+take this item as their selection, or as an input, share it and follow it. The selection
 belongs to no group of its members.
 
 ```julia
-workspace["<selection id>"] = Selection(["<item id>"])
-visualize!(workspace, <view type>(; selection=workspace["<selection id>"]); id="<view id>")    # shares the selection
-visualize!(workspace, <view type>(; items="item/<selection id>"); id="<id of another view>")   # follows it
-workspace["<selection id>"] = Selection(["<another item id>"])    # both views show it
-members(workspace["<selection id>"])                              # ["<another item id>"]
-delete!(workspace, "<selection id>")
+workspace.items["<selection id>"] = Selection(["<item id>"])
+workspace.views["<view id>"] = <view type>(; selection=workspace.items["<selection id>"])    # shares the selection
+workspace.views["<id of another view>"] = <view type>(; items="items/<selection id>")        # follows it
+workspace.items["<selection id>"] = Selection(["<another item id>"])                         # both views show it
 ```
-
-The workspace keeps the item until `delete!(workspace, id)`, also in the next session.
 """
-function Base.setindex!(workspace::Workspace, selection::Selection, x::AbstractString)::Workspace
+Base.setindex!(items_of::Contents{:items}, item::Union{SubItem,Selection}, x::AbstractString) =
+    (change!(items_of.workspace, items_of, x, item); items_of)
+
+function change!(workspace::Workspace, ::Contents{:items}, x::AbstractString, sub::SubItem)::Nothing
+    value = Computation(SubItem, String(x), Latest(parent(sub)), sub.indices)
+    return onbookkeeper(workspace) do
+        request!(workspace.catalog, assign!(workspace, String(x), value), INTERACTIVE)
+        reselected!(workspace, x)
+    end
+end
+change!(workspace::Workspace, ::Contents{:items}, x::AbstractString, selection::Selection)::Nothing =
     onbookkeeper(() -> assign_selection!(workspace, String(x), copy(selection.members)), workspace)
-    return workspace
-end
 
-"""
-    delete!(workspace, id)
-
-Remove the item `id` that `workspace[id] = view(item, indices...)` or
-`workspace[id] = Selection(members)` gave, with the results of the calls of `process` that took
-it. A selection leaves with the subitems that views made for it.
-"""
-function Base.delete!(workspace::Workspace, x::AbstractString)::Workspace
-    onbookkeeper(() -> unassign_selection!(workspace, String(x)), workspace)
-    return workspace
-end
+# Remove an item that was assigned, with the results of the calls of `process` that took it. A selection leaves with the subitems that
+# views made for it.
+Base.delete!(items_of::Contents{:items}, x::AbstractString) =
+    (onbookkeeper(() -> unassign_selection!(items_of.workspace, String(x)), items_of.workspace); items_of)
 
 """
     computation(workspace, id) -> Computation

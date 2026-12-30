@@ -79,75 +79,78 @@ end
             @test timedwait(() -> !(found[] = read(workspace, address; asked...)).working, 30) === :ok
             return found[]
         end
-        @test DBCore.Tables.columntable(ready("item/frame/data"; rows=1:2, columns=["current"]).table) == (; current=[1, 2])
-        @test ready("item/frame/data/current"; ranges=[2:3]).values == [2, 3]
-        @test ready("item/note/data"; range=1:6).text == "résum"
-        @test ready("item/image/data"; ranges=[1:2, 1:2]).values == VALUES["image"][1:2, 1:2]
-        @test ready("item/model/data").kind == :structure
-        @test startswith(String(ready("item/model/data"; mime="text/plain").bytes), "sin (generic function")
-        @test ready("item/bytes/data"; range=2:3).bytes == b"yt"
+        @test DBCore.Tables.columntable(ready("items/frame/data"; rows=1:2, columns=["current"]).table) == (; current=[1, 2])
+        @test ready("items/frame/data/current"; ranges=[2:3]).values == [2, 3]
+        @test ready("items/note/data"; range=1:6).text == "résum"
+        @test ready("items/image/data"; ranges=[1:2, 1:2]).values == VALUES["image"][1:2, 1:2]
+        @test ready("items/model/data").kind == :structure
+        @test startswith(String(ready("items/model/data"; mime="text/plain").bytes), "sin (generic function")
+        @test ready("items/bytes/data"; range=2:3).bytes == b"yt"
         # A read takes the time of the part that it returns.
-        @test ready("item/huge/data"; ranges=[1:3, 1:10^5:10^6]).values == value("huge")[1:3, 1:10^5:10^6]
-        @test ready("item/trace/data/points"; ranges=[1:1]).values == [1.0 2.0]
-        @test ready("item/settings/data/probe/tip").text == "W"
-        @test ready("item/settings/metadata/type").text == "Dict{String, Any}"
+        @test ready("items/huge/data"; ranges=[1:3, 1:10^5:10^6]).values == value("huge")[1:3, 1:10^5:10^6]
+        @test ready("items/trace/data/points"; ranges=[1:1]).values == [1.0 2.0]
+        @test ready("items/settings/data/probe/tip").text == "W"
+        @test ready("items/settings/metadata/type").text == "Dict{String, Any}"
         # The data of the cube is the result of `process`.
-        @test ready("item/cube/data"; ranges=[1:1, 1:1, 1:2]).values == 2 .* VALUES["cube"][1:1, 1:1, 1:2]
+        @test ready("items/cube/data"; ranges=[1:1, 1:1, 1:2]).values == 2 .* VALUES["cube"][1:1, 1:1, 1:2]
         # An item that failed gives its error in place of its data, also in a piece of it.
-        @test occursin("broken on purpose", ready("item/broken/data"; ranges=[1:2]).message)
-        @test occursin("broken on purpose", ready("item/broken/data/x").message)
+        @test occursin("broken on purpose", ready("items/broken/data"; ranges=[1:2]).message)
+        @test occursin("broken on purpose", ready("items/broken/data/x").message)
 
         # The SmartView lists its items, and gives the data of each through the data view that fits it.
-        DBCore.visualize!(workspace, DBCore.SmartView(); items=DBCore.item_address.(NAMES), id="data")
-        address = "view/data/input/items"
+        workspace.views["data"] = DBCore.SmartView()
+        workspace["views/data/input/items"] = DBCore.item_address.(NAMES)
+        address = "views/data/input/items"
         @test read(workspace, address).kind == :items
         rows = read(workspace, address; columns=["id", "readiness"]).table
         @test rows.readiness[findfirst(==("broken"), rows.id)] == "FAILED"
-        listed = read(workspace, "view/data/output").output
+        listed = read(workspace, "views/data/output").output
         @test listed.total == length(NAMES) && [entry.id for entry in listed.items] == NAMES
         # A read of no part gives how the value is shown, whatever its size.
-        shown(name) = ready("view/data/output/$name"; rows=1:0, ranges=[1:0], range=1:0, fields=1:0).shown
+        shown(name) = ready("views/data/output/$name"; rows=1:0, ranges=[1:0], range=1:0, fields=1:0).shown
         views = Dict(name => last(split(shown(name).view, '.')) for name in NAMES if name != "broken")
         @test views == Dict("frame" => "TableView", "cube" => "TableView", "huge" => "TableView", "image" => "TableView",
             "note" => "TextView", "bytes" => "TextView", "model" => "TextView", "trace" => "StructureView", "settings" => "StructureView")
         @test shown("note").type == "String"
         @test "DataBrowserCore.ImageView" in shown("image").views
-        @test ready("view/data/output/frame"; rows=1:1, columns=["current"]).table.current == [1]
-        @test ready("view/data/output/model"; range=1:3).text == "sin"
-        @test occursin("broken on purpose", ready("view/data/output/broken").message)
+        @test ready("views/data/output/frame"; rows=1:1, columns=["current"]).table.current == [1]
+        @test ready("views/data/output/model"; range=1:3).text == "sin"
+        @test occursin("broken on purpose", ready("views/data/output/broken").message)
         # A field of a structure shows through the data view that fits its value.
-        @test ready("view/data/output/trace/points"; ranges=[1:0]).shown.view == "DataBrowserCore.TableView"
-        @test ready("view/data/output/trace/points"; ranges=[1:1]).values == [1.0 2.0]
+        @test ready("views/data/output/trace/points"; ranges=[1:0]).shown.view == "DataBrowserCore.TableView"
+        @test ready("views/data/output/trace/points"; ranges=[1:1]).values == [1.0 2.0]
         # The user chooses another data view for a type.
-        DBCore.write!(workspace, "view/data/state/views/Matrix{UInt8}", Dict("type" => "DataBrowserCore.ImageView"))
+        workspace["views/data/state/views/Matrix{UInt8}"] = Dict("type" => "DataBrowserCore.ImageView")
         @test shown("image").view == "DataBrowserCore.ImageView"
-        @test ready("view/data/state/views/Matrix{UInt8}").kind == :structure
+        @test ready("views/data/state/views/Matrix{UInt8}").kind == :structure
         # A cast of a structure to a table, by the data view.
-        DBCore.write!(workspace, "view/data/state/views", Dict{String,DataBrowserAPI.AbstractDataView}("Dict{String, Any}" => DBCore.TableView()))
-        @test sort(ready("view/data/output/settings"; columns=["name"]).table.name) == ["channels", "gain", "probe"]
+        workspace["views/data/state/views"] = Dict{String,DataBrowserAPI.AbstractDataView}("Dict{String, Any}" => DBCore.TableView())
+        @test sort(ready("views/data/output/settings"; columns=["name"]).table.name) == ["channels", "gain", "probe"]
         @test shown("image").view == "DataBrowserCore.TableView"
         # A write of `nothing` to the entry of a type takes the choice back.
-        DBCore.write!(workspace, "view/data/state/views/Dict{String, Any}", nothing)
+        workspace["views/data/state/views/Dict{String, Any}"] = nothing
         @test shown("settings").view == "DataBrowserCore.StructureView"
 
         # Every data view follows its items, and shows each through itself.
-        DBCore.visualize!(workspace, DBCore.TableView(); items=["item/frame", "item/settings"], id="table")
-        @test ready("view/table/output").output.total == 2
-        @test ready("view/table/output/settings"; rows=1:0).shown.view == "DataBrowserCore.TableView"
-        @test isempty(ready("view/table/output/settings"; rows=1:0).shown.views)
+        workspace.views["table"] = DBCore.TableView()
+        workspace["views/table/input/items"] = ["items/frame", "items/settings"]
+        @test ready("views/table/output").output.total == 2
+        @test ready("views/table/output/settings"; rows=1:0).shown.view == "DataBrowserCore.TableView"
+        @test isempty(ready("views/table/output/settings"; rows=1:0).shown.views)
 
         # A subscriber of the entry of an item wakes when its data is there, and not at a change of another item.
-        DBCore.visualize!(workspace, DBCore.SmartView(); items=["item/settings", "item/note"], id="late")
+        workspace.views["late"] = DBCore.SmartView()
+        workspace["views/late/input/items"] = ["items/settings", "items/note"]
         # The item is loaded already, as in a window that shows it.
-        DBCore.subscribe(_ -> nothing, workspace, "item/settings/data")
-        ready("item/settings/data")
+        DBCore.subscribe(_ -> nothing, workspace, "items/settings/data")
+        ready("items/settings/data")
         kinds = Channel{Symbol}(Inf)
-        DBCore.subscribe(workspace, "view/late/output/settings") do _
-            found = read(workspace, "view/late/output/settings")
+        DBCore.subscribe(workspace, "views/late/output/settings") do _
+            found = read(workspace, "views/late/output/settings")
             found.working || put!(kinds, found.kind)
         end
         @test take!(kinds) == :structure
-        @test timedwait(() -> !read(workspace, "view/late/output/note").working, 30) === :ok
+        @test timedwait(() -> !read(workspace, "views/late/output/note").working, 30) === :ok
         sleep(0.5)
         @test !isready(kinds)
     finally

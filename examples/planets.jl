@@ -13,7 +13,7 @@
 # The script ends when the window closes. With `julia -i`, the REPL stays open on `workspace`.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, Selection, selection, visualize!, write!, item_address, GraficoView, TreeView
+using DataBrowser: wait_workspace_idle!, Selection, item_address, GraficoView, TreeView
 using CSV
 using DataFrames: DataFrame
 using Grafico, Makie
@@ -86,7 +86,7 @@ register_item!(project, :star; eager=true,
 
 workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
-all_stars = sort(filter(x -> endswith(x, ".csv"), items(workspace)))
+all_stars = sort(filter(x -> endswith(x, ".csv"), keys(workspace.items)))
 
 over_time = @plot mapping(:data.time => "Time (days)", :data.brightness => "Brightness"; color = binned(:star) => "Star") begin
     visual(Scatter; markersize = 4)
@@ -97,17 +97,23 @@ end
 planets = @plot mapping(:period => "Period (days)", :radius => "Radius of the planet / radius of the star") begin
     visual(Scatter; markersize = 14)
 end
-tree = visualize!(workspace, TreeView(; expanded=[stars], selection=Selection(all_stars[1:2])); id="tree", replace=true, label="Stars")
-visualize!(workspace, GraficoView(over_time; items="view/tree/output/selection"); id="time", replace=true, label="Brightness over time")
-visualize!(workspace, GraficoView(one_orbit; items="view/tree/output/selection"); id="orbit", replace=true, label="One orbit")
-visualize!(workspace, GraficoView(planets; items=item_address.(all_stars)); id="planets", replace=true, label="All planets")
+workspace.views["tree"] = TreeView(; expanded=[stars], selection=Selection(all_stars[1:2]))
+workspace.views["time"] = GraficoView(over_time; items="views/tree/output/selection")
+workspace.views["orbit"] = GraficoView(one_orbit; items="views/tree/output/selection")
+workspace.views["planets"] = GraficoView(planets; items=item_address.(all_stars))
+
+# The names that the windows show.
+workspace["views/tree/label"] = "Stars"
+workspace["views/time/label"] = "Brightness over time"
+workspace["views/orbit/label"] = "One orbit"
+workspace["views/planets/label"] = "All planets"
 
 # How the windows of DataBrowserLive, the desktop client, divide the screen. Each window has an id
 # of its own, and `ratio` is the share of the first part of a split.
 window(view) = (; id="w-$view", view)
 split(direction, ratio, first, second) = (; split=direction, ratio, first, second)
-write!(workspace, "client/DataBrowserLive/layout", split("right", 0.16, window("tree"),
-    split("down", 0.5, window("time"), split("right", 0.5, window("orbit"), window("planets")))))
+workspace["clients/DataBrowserLive/layout"] = split("right", 0.16, window("tree"),
+    split("down", 0.5, window("time"), split("right", 0.5, window("orbit"), window("planets"))))
 
 browser = open_browser(workspace)
 while !isinteractive() && isopen(browser)

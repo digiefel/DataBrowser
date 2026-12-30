@@ -3,11 +3,11 @@
 # A *script* is a Julia file of the project that no Julia code has loaded, for example one that exports a figure. A code view that shows a script can run it:
 #
 # ```text
-#     ids = items(workspace)                    ids = [...]     a click on `ids` shows the value
+#     ids = keys(workspace.items)                     ids = [...]     a click on `ids` shows the value
 #     for id in ids
-#         peak = maximum(data(workspace[id]).y) peak = 3.02     from the last pass
+#         peak = maximum(data(workspace.items[id]).y) peak = 3.02     from the last pass
 #     end
-#     save("<file name>.svg", figure)           UndefVarError   the error shows below its line, and the script ends there
+#     save("<file name>.svg", figure)                 UndefVarError   the error shows below its line, and the script ends there
 # ```
 #
 # The mode of a code view (see [`Runs.jl`](Runs.md)) says when its script runs:
@@ -40,7 +40,7 @@ function is_script(workspace::Workspace, path::AbstractString)::Bool
     endswith(path, ".jl") && isfile(path) || return false
     @lock(SCRIPTS, path in SCRIPTS[]) && return true
     startswith(path, joinpath(workspace.folder, "mods", "")) && return false
-    views = @lock workspace.views.lock [x for (x, view) in workspace.views.views if !(view isa CodeView) && !haskey(workspace.views.code_files, x)]
+    views = @lock workspace.view_table.lock [x for (x, view) in workspace.view_table.views if !(view isa CodeView) && !haskey(workspace.view_table.code_files, x)]
     for x in views
         try
             ## This finds the files of the code of the view.
@@ -50,7 +50,7 @@ function is_script(workspace::Workspace, path::AbstractString)::Bool
             error isa InterruptException && rethrow()
         end
     end
-    code = [file_path(workspace, file) for files in @lock(workspace.views.lock, collect(values(workspace.views.code_files))) for file in files]
+    code = [file_path(workspace, file) for files in @lock(workspace.view_table.lock, collect(values(workspace.view_table.code_files))) for file in files]
     return !any(file -> file !== nothing && samefile_as(path, file), [CodeRevisions.loaded_files(); code]) && isempty(methods_in(path))
 end
 
@@ -63,7 +63,7 @@ a script that changed is behind.
 code_runs!(workspace::Workspace, x::AbstractString) = code_runs!(workspace, declared(workspace, x), String(x))
 code_runs!(::Workspace, ::AbstractView, _) = nothing
 function code_runs!(workspace::Workspace, view::CodeView, x::String)::ViewRuns
-    views = workspace.views
+    views = workspace.view_table
     script = @lock views.lock haskey(views.runs, x) ? views.runs[x].script : nothing
     path = script === nothing ? shown_path(workspace, view) : script.path
     script === nothing && path !== nothing && !is_script(workspace, path) && (path = nothing)
@@ -95,7 +95,7 @@ end
 
 # Start the script of the code view `x` if it changed since its last run and the mode is `continuous`.
 function run_changed_script!(workspace::Workspace, x::String)::Nothing
-    views, runs = workspace.views, code_runs!(workspace, x)
+    views, runs = workspace.view_table, code_runs!(workspace, x)
     @lock(views.lock, runs.script !== nothing && runs.behind && runs.computing == 0 && !is_single(views, x)) || return nothing
     @atomic views.tasks += 1
     errormonitor(Threads.@spawn try
@@ -113,7 +113,7 @@ function receive(workspace, ::CodeView, window, ::Run)
 end
 receive(workspace, ::CodeView, window, ::Start) = write_mode!(workspace, window.view_id, "continuous")
 function receive(workspace, ::CodeView, window, ::Stop)
-    x, views = window.view_id, workspace.views
+    x, views = window.view_id, workspace.view_table
     runs = code_runs!(workspace, x)
     shown = @lock views.lock stopped_view(views, x)
     shown !== nothing && @lock(views.lock, run_state(views.runs[shown])) == "running" && return stop_run!(workspace, shown)
@@ -128,7 +128,7 @@ function receive(workspace, ::CodeView, window, ::Stop)
 end
 # Write the mode of the code view `x`.
 function write_mode!(workspace::Workspace, ::CodeView, x::String, mode::String)::Nothing
-    views, runs = workspace.views, code_runs!(workspace, x)
+    views, runs = workspace.view_table, code_runs!(workspace, x)
     return change_mode!(workspace, x, mode) do address
         ## `continuous` is the default, except for a script.
         mode == "single" || runs.script !== nothing ? (views.values[address] = mode) : delete!(views.values, address)
@@ -142,7 +142,7 @@ end
 
 # Run the script of the code view `x`, after its run before has ended.
 function run_script!(workspace::Workspace, x::String)::Nothing
-    views, runs = workspace.views, code_runs!(workspace, x)
+    views, runs = workspace.view_table, code_runs!(workspace, x)
     path, number = @lock views.lock begin
         runs.script === nothing && return nothing
         change_run!(() -> (runs.computing = 1; runs.needs_run = false; runs.run_number += 1), views, x)
@@ -216,7 +216,7 @@ function defines_function(node)::Bool
     return found[]
 end
 function record_new_functions!(workspace::Workspace, x::String)::Nothing
-    @lock(workspace.views.lock, x in workspace.views.watched.runs) || return nothing
+    @lock(workspace.view_table.lock, x in workspace.view_table.watched.runs) || return nothing
     Base.invokelatest(renew_recorders!, workspace)
     recording = RECORDING[]
     @lock recording.lock union!(recording.recorders, recorders_in_use())
@@ -270,7 +270,7 @@ function script_values(workspace::Workspace, x::String)::Dict{String,Any}
     names = value_names(script_places(text))
     behind = script.text != text
     ## In the mode `continuous`, the values of the last run stay until the next run has ended.
-    behind && @lock(workspace.views.lock, is_single(workspace.views, x)) && return Dict{String,Any}(name => WAITS for name in names)
+    behind && @lock(workspace.view_table.lock, is_single(workspace.view_table, x)) && return Dict{String,Any}(name => WAITS for name in names)
     reason = behind ? WAITS : Failure(script.failure === nothing ? "No value: the script did not get to it" : "No value: the script failed")
     return Dict{String,Any}(name => get(script.values, name, reason) for name in names)
 end

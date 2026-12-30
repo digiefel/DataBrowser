@@ -26,12 +26,12 @@ using DataBrowserCache: ProjectCacheSchemaError, MemoryCache, drop!, safe_copy, 
 import DataBrowserCache
 import DataBrowserCache: query, read_tables, checkpoint!, edit!, ItemDatabase, ItemRow, ValueRow, SavedRow, SavedMetadata, rebuilt, ValueEdit, read_values, saved_values, metadata_types
 import DataBrowserAnnotations: Tags
-import DataBrowserAnnotations.Tags: Tag, TagState, Untagged
+import DataBrowserAnnotations.Tags: Tag, TagState
 using DataBrowserAPI: ComputationExecution
 import DataBrowserAPI: last_execution, cache_info
 using DataBrowserAPI: AbstractStore
 import DataBrowserAPI: computation, inputs, evaluate
-using DataBrowserAPI: ProjectConfig, settings, byte_count
+using DataBrowserAPI: ProjectConfig, explanation, settings, byte_count
 using DataBrowserAPI: Command, commands
 import DataBrowserAPI
 import DataBrowserAPI:
@@ -62,7 +62,6 @@ import DataBrowserAPI:
     project_name,
     sources,
     items,
-    select!,
     selection,
     watch_source
 import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, kind, client_states, output, code, receive,
@@ -105,7 +104,7 @@ WorkspaceCounts()::WorkspaceCounts = WorkspaceCounts(0, 0, 0, 0)
 """
 A single snapshot of everything a watcher needs to show about a workspace's background work.
 
-A script gets it from [`workspace_status`](@ref). A client reads the address `status`, which gives the
+A script gets it from `workspace.status`. A client reads the address `status`, which gives the
 same `level`, `label`, `detail` and `busy`, with the number of the errors and other counts. The status is
 computed again only after the workspace changed.
 
@@ -477,7 +476,7 @@ end
 WatchedRuns() = WatchedRuns(Dict(), Set(), Dict())
 
 """
-The views of a workspace, by their ids and in the order in which `visualize!` added them, with the
+The views of a workspace, by their ids and in the order in which they were added, with the
 values written to their outputs and states. The workspace saves them in the file `databrowser.toml` between sessions. See
 [`Views.jl`](Workspace/Views.md).
 """
@@ -498,9 +497,6 @@ mutable struct Views
     ## The items whose data each place shows, such as the output or an input of a view; see `shows!`.
     const shown::Dict{String,Set{IdKey}}
     const lost::Vector{Pair{String,Any}}
-    ## Under `lock`: for each view that a script added with ids selected at first, a hash of these ids. It shows whether
-    ## the script gives other ids the next time, also in a later session; see `visualize!`.
-    const starts::Dict{String,String}
     unsaved::Bool
     ## Under `lock`: whether the last write of `databrowser.toml` failed, as when the disk is full.
     failed::Bool
@@ -788,7 +784,7 @@ Base.@kwdef mutable struct EngineState
     @atomic dropping::Bool
     ## The store that the project chooses for each result type, and the cache of the types without one.
     const stores::Stores
-    const items::Items
+    const item_table::Items
     ## The orders of the items of the views, under its lock.
     const orders::Base.Lockable{ViewOrders,ReentrantLock} = Base.Lockable(ViewOrders())
     const cache::WorkspaceCache
@@ -798,8 +794,8 @@ Base.@kwdef mutable struct EngineState
     ## The tasks that `stop!` waits for; see `track_task!`.
     const background_tasks::Base.Lockable{Vector{Task},ReentrantLock} = Base.Lockable(Task[])
     ## The last computed status with the generation it reflects, replaced as one value so that
-    ## concurrent callers of `workspace_status` never pair a status with the wrong generation.
-    @atomic status::Pair{Int,WorkspaceStatus}
+    ## concurrent readers of `workspace.status` never pair a status with the wrong generation.
+    @atomic last_status::Pair{Int,WorkspaceStatus}
     const cancel_source::CancellationTokenSource = CancellationTokenSource()
     closed::Bool = false
     ## What the engine did in each second; see `Timeline.jl`.
@@ -830,36 +826,51 @@ items of the project, such as its files, and processes the data in the backgroun
 resulting items and the views that show them, and follows changes to the files and to the code of the
 project until [`close_workspace!`](@ref).
 
-Each item has an *id*, a text such as `"data/a.csv"`, and `workspace[id]` is the item with that id:
+Everything in it is under one of the properties below, and also at an *address*, the same path written as one text. For example, each item
+has an *id*, a text such as `"a.csv"`:
 
 ```julia
 workspace = open_workspace(project)
-ids = items(workspace)        # the id of every item
-item = workspace[ids[1]]      # one item
-data(item)                    # its data
+keys(workspace.items)                          # the id of every item
+item = workspace.items["<item id>"]            # one item
+data(item)                                     # its data
+workspace["items/<item id>/data"]              # the same data, by its address
+workspace.views["<view id>"] = TreeView()      # adds a view
+workspace["views/<view id>/label"] = "Files"   # changes its label
+delete!(workspace.views, "<view id>")          # removes it
 ```
+
+In an address each `/` starts a new word, so a `/` inside an id is written `%2F`: the item `lab/a.csv` is at `items/lab%2Fa.csv`, and
+`workspace.items["lab/a.csv"]` takes the id as it is. In the REPL, Tab completes an address and shows what can follow.
 
 # Properties
 
 | Property | Value |
 |:---|:---|
-| `workspace.project` | The project, as `open_workspace` got it. |
-| `workspace.folder` | The folder that holds the catalog and `databrowser.toml` of the project. |
+| `workspace.views` | The views, each a [`ViewHandle`](@ref), by id. |
+| `workspace.items` | The items, by id. `workspace.items[ids]` gives several at once. |
+| `workspace.files` | The files of the project, by path. |
+| `workspace.tags` | The tags, each a [`Tag`](@ref), by name. |
+| `workspace.modules` | The modules that can be switched off, by name, and whether each is on. |
+| `workspace.clients` | The settings of each client, such as its layout, by the name of the client. |
+| `workspace.status` | The work in progress, the number of items and the errors, a [`WorkspaceStatus`](@ref). |
+| `workspace.errors` | The errors, by the id of the item. |
+| `workspace.commands` | The commands of the project. [`run_command`](@ref) runs one. |
 | `workspace.config` | The settings of the project, a [`ProjectConfig`](@ref). Assign to one to change it. |
-| `workspace.views` | The list of the views. [`views`](@ref) gives each view by its id. |
+| `workspace.project` | The project, as `open_workspace` got it. |
 
-The other fields are internal, and can change in any version.
+[`Addresses.jl`](code/lib/DataBrowserCore/src/Workspace/Addresses.md) lists the addresses below these. The other fields are internal, and can change in any version.
 
 # Functions
 
 | Function | Result |
 |:---|:---|
-| `items(workspace)`, [`query`](@ref) | The ids of every item, or a table that SQL selects from the items. |
-| [`workspace_status`](@ref) | The work in progress, the number of items and the errors. |
+| `workspace[address]`, `workspace[address] = value` | The value at an address, or a new value there. |
+| `haskey(workspace, address)`, `delete!(workspace, address)` | Whether something is there, and its removal. |
+| [`query`](@ref) | A table that SQL selects from the items. |
 | [`wait_workspace_idle!`](@ref) | Returns when the background work is done. |
-| [`views`](@ref), [`visualize!`](@ref), [`unvisualize!`](@ref) | Get, add and remove views. |
 | [`send`](@ref), [`messages`](@ref) | Send a message to a view, such as `Run()`, which computes its output once, and list those that it takes. |
-| [`tags`](@ref), [`tag!`](@ref), [`untag!`](@ref) | Get, add and remove the tags of items. |
+| [`subscribe`](@ref) | Calls a function each time the value at an address changes. |
 """
 mutable struct Workspace
     ## Held for the whole of `modify_workspace!` and `close_workspace!`, so that one waits for the
@@ -868,19 +879,33 @@ mutable struct Workspace
     ## The shared state, and the lock that its writers take; see `share!`.
     @atomic shared::Shared
     const shared_lock::ReentrantLock
-    const views::Views
+    const view_table::Views
     ## Increased on every change: each publish of the items or of the shared state takes the next
     ## number as its generation.
     const generation::Base.Threads.Atomic{Int}
     @atomic engine::EngineState
 end
 
+"""
+    Contents{name}
+
+What a workspace holds under one name, as a dictionary: `workspace.items` is a `Contents{:items}`, and its keys are the ids of the
+items. The other names are `views`, `files`, `tags`, `modules` and `clients`. See [`Addresses.jl`](Workspace/Addresses.md).
+"""
+struct Contents{name} <: AbstractDict{String,Any}
+    workspace::Workspace
+end
+
 # The fields of `Workspace` itself; every other property is a field of its `engine`.
 own_field(name::Symbol)::Bool =
-    name === :lifecycle_lock || name === :shared || name === :shared_lock || name === :views || name === :generation || name === :engine
+    name === :lifecycle_lock || name === :shared || name === :shared_lock || name === :view_table || name === :generation || name === :engine
 
 @inline Base.getproperty(workspace::Workspace, name::Symbol) =
-    own_field(name) ? getfield(workspace, name) : getfield(getfield(workspace, :engine, :acquire), name)
+    own_field(name) ? getfield(workspace, name) :
+    name in (:views, :items, :files, :tags, :modules, :clients) ? Contents{name}(workspace) :
+    name === :status ? WorkspaceStatus(workspace) : name === :errors ? WorkspaceStatus(workspace).errors :
+    name === :commands ? Base.invokelatest(commands, workspace.project) :
+    getfield(getfield(workspace, :engine, :acquire), name)
 @inline Base.getproperty(workspace::Workspace, name::Symbol, order::Symbol) =
     own_field(name) ? getfield(workspace, name, order) : getfield(getfield(workspace, :engine, :acquire), name, order)
 @inline function Base.setproperty!(workspace::Workspace, name::Symbol, x)
@@ -897,23 +922,15 @@ end
 end
 # Tab in the REPL lists the public properties, which the docstring of `Workspace` describes.
 Base.propertynames(::Workspace, private::Bool=false) = private ?
-    (filter(own_field, fieldnames(Workspace))..., fieldnames(EngineState)...) : (:config, :folder, :project, :views)
+    (filter(own_field, fieldnames(Workspace))..., fieldnames(EngineState)...) :
+    (:views, :items, :files, :tags, :status, :errors, :commands, :modules, :clients, :config, :project)
 
 # What a package of views, such as DataBrowserPlots, calls besides the functions that DataBrowserCore
-# exports: the project of a workspace and whether it is saved, the readiness and the type of its
-# items, the items of a view input, the current states of a view, the items that a window shows,
+# exports: whether a workspace is saved, the readiness of its items, the items of a view input, the current states of a view, the items that a window shows,
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
-public project, saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, readiness, valuetype, items,
+public saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, items,
     label, processed, current_view, shows!, revision, made_from, file_versions, shares_output, change_shown!, start_run!, RunStopped, stored, function_name, id, add_module!, add_renderers!
-
-"""
-    project(workspace) -> AbstractProject
-
-The project of `workspace`, as `open_workspace` got it. Its folder is
-`DataBrowserAPI.project_folder(project(workspace))`.
-"""
-project(workspace::Workspace)::AbstractProject = workspace.project
 
 # Create the state of `project` in `folder` with its sources `opened` and its `config`, with the
 # computations that its catalog in `saved` has. The lock of the project, `locked`, is held already.
@@ -958,11 +975,11 @@ function EngineState(
     ## `@kwdef` gives no defaults to atomic fields.
     return EngineState(;
         project, folder, saved_folder=saved, locked, catalog, config,
-        sleeping=false, stopping=false, first_call=nothing, code_changes=0, work=(0, 0, 0), deleting=0, dropping=false, status=-1 => WorkspaceStatus(),
+        sleeping=false, stopping=false, first_call=nothing, code_changes=0, work=(0, 0, 0), deleting=0, dropping=false, last_status=-1 => WorkspaceStatus(),
         cache_limit=byte_count(config.cache_memory_limit),
         stores=Stores(project, saved, cache_state, config),
         ## Opening `catalog.duckdb` takes milliseconds, which opening does not wait for.
-        items=Items(catalog, Threads.@spawn(item_table(saved, project, catalog_file, base)), base,
+        item_table=Items(catalog, Threads.@spawn(item_table(saved, project, catalog_file, base)), base,
             @atomic(catalog_file.generation),
             byte_count(config.store_write_memory_limit, Val(:store_write_memory_limit))),
         cache=cache_state, catalog_file,
@@ -1001,15 +1018,15 @@ function finish_opening!(workspace::Workspace)::Nothing
     end
     isempty(left) || post!(() -> in_slices!(leave, workspace, 1, () -> length(catalog.ids), save_sources!), workspace)
     ## Each view saved in `databrowser.toml` follows its states.
-    foreach(id -> stated!(workspace, id, workspace.views.views[id]), workspace.views.order)
+    foreach(id -> stated!(workspace, id, workspace.view_table.views[id]), workspace.view_table.order)
     restore_selections!(workspace)
     restore_outputs!(workspace)
     workspace.pending_sources = nothing
     ## Windows and scripts start from the items of the catalog.
-    @atomic workspace.items.version = Version(catalog, catalog.errors, WorkspaceCounts(), 0)
+    @atomic workspace.item_table.version = Version(catalog, catalog.errors, WorkspaceCounts(), 0)
     notify(workspace.opened)
     ## A sorted read of a window waits for `catalog.duckdb`, so its writer starts first.
-    track_task!(workspace, Threads.@spawn write_items!(workspace.items, workspace))
+    track_task!(workspace, Threads.@spawn write_items!(workspace.item_table, workspace))
     ## Each source starts to report, and its task to compare what it reports with `catalog.lmdb`, on
     ## the default threads. What these tasks ask of the bookkeeper runs once it finished opening.
     foreach(opened -> track_task!(workspace, Threads.@spawn watch!(workspace, opened)), workspace.sources)
@@ -1038,7 +1055,7 @@ when opening failed.
 function published(workspace::Workspace)::Version
     wait(workspace.opened)
     workspace.pending_sources === nothing || error("The workspace failed to open: ", something(workspace.failure, "closed"))
-    return @atomic workspace.items.version
+    return @atomic workspace.item_table.version
 end
 
 """
@@ -1067,33 +1084,28 @@ end
 # Pretty printing
 # ---------------------------------------------------------------------------
 
-# The number of items that `items(workspace)` lists, which would read all of their ids from disk.
-items_count(workspace::Workspace)::Int = length(published(workspace).catalog.versions)
-
 Base.show(io::IO, workspace::Workspace) = print(
     io,
-    "Workspace(", project_name(workspace.project), ", ", items_count(workspace), " items)",
+    "Workspace(", project_name(workspace.project), ", ", length(workspace.items), " items)",
 )
 
 function Base.show(io::IO, ::MIME"text/plain", workspace::Workspace)
-    ## Each part with the call that shows more of it.
-    status = workspace_status(workspace)
+    ## Each part with the property that shows more of it.
+    status = workspace.status
     rows = [
         ("folder", workspace.folder * (saves(workspace) ? "" : " (saves nothing)"), ""),
         ("sources", join((opened.id for opened in workspace.sources), ", "), ""),
-        ("status", workspace.closed ? "Closed" : status.label, "workspace_status(workspace)"),
-        ("items", string(items_count(workspace)), "items(workspace)"),
-        ("errors", string(length(status.errors)), "workspace_status(workspace).errors"),
-        ("views", string(length(views(workspace))), "workspace.views"),
-        ("tags", string(length(tags(workspace))), "tags(workspace)"),
+        ("status", workspace.closed ? "Closed" : status.label, "workspace.status"),
+        ("errors", string(length(status.errors)), "workspace.errors"),
+        ((name, string(length(getproperty(workspace, Symbol(name)))), "workspace.$name") for name in ("items", "views", "files", "tags", "commands", "clients"))...,
+        ("modules", "$(count(values(workspace.modules))) on", "workspace.modules"),
         ("config", "", "workspace.config"),
-        ("modules", "$(count(values(modules(workspace)))) on", "modules(workspace)"),
     ]
     print(io, "Workspace · ", project_name(workspace.project))
     width = maximum(row -> isempty(row[3]) ? 0 : textwidth(row[2]), rows)
-    for (part, value, call) in rows
-        print(io, "\n  ", rpad(part, 9), isempty(call) ? value : rpad(value, width + 3))
-        printstyled(io, call; color=:light_black)
+    for (part, value, more) in rows
+        print(io, "\n  ", rpad(part, 9), isempty(more) ? value : rpad(value, width + 3))
+        printstyled(io, more; color=:light_black)
     end
 end
 
@@ -1102,7 +1114,6 @@ end
 Base.Docs.getdoc(::Workspace) = Base.Docs.doc(Workspace)
 
 include("Workspace/Items.jl")
-include("Workspace/Tags.jl")
 include("Workspace/Reading.jl")
 include("Workspace/Engine.jl")
 include("Workspace/Consumers.jl")
@@ -1113,6 +1124,8 @@ include("Workspace/Operations.jl")
 include("Workspace/Status.jl")
 include("Workspace/Values.jl")
 include("Workspace/Views.jl")
+include("Workspace/Addresses.jl")
+include("Workspace/Tags.jl")
 include("Workspace/DataViews.jl")
 include("Workspace/Files.jl")
 include("Workspace/Lists.jl")

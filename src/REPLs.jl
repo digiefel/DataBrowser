@@ -747,6 +747,7 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)::HostREPL
             frontend.interface = REPL.setup_interface(frontend)
             extension = REPL.load_pkg()
             extension isa Module && Base.invokelatest(extension.repl_init, frontend)
+            complete_addresses!(frontend)
             Base.invokelatest(REPL.run_frontend, frontend, REPL.REPLBackendRef(backend))
         catch error
             error isa Union{EOFError,Base.IOError} || rethrow()
