@@ -40,6 +40,7 @@ The documentation of every function is in Julia. Send `?` and a name as the code
 function for the first time. `names(DataBrowser)` lists the functions of DataBrowser.
 
 ```julia
+using DataBrowser: data, id            # Grafico has another `data`
 workspace                              # what the workspace holds, and where
 keys(workspace.items)                  # the id of every item
 item = workspace.items["<item id>"]    # one item
@@ -82,7 +83,7 @@ workspace.views["<view id>"] = TableView()                                      
 workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"    # which items: those selected in another view
 workspace["views/<view id>/code"] = <function>                                                     # what to do with them first, if anything
 workspace["views/<view id>/state/label"] = "<title of the window>"                                 # what the user can also change
-workspace["views/<view id>/output"]                                                                # the result, which you only read
+workspace["views/<view id>/output"]                                                                # what the window draws, in the form that the client needs
 ```
 
 | The user wants to see | Type of the view |
@@ -97,6 +98,7 @@ workspace["views/<view id>/output"]                                             
 | The user says | You run |
 | --- | --- |
 | "What is open?" | `workspace.views` |
+| "The items that I selected" | `workspace["views/<id of the tree>/output/selection"]` |
 | "Show these two items" | `workspace["views/<view id>/input/items"] = ["items/<item id>", "items/<item id>"]`, with `%2F` for each `/` in an id |
 | "Select this item in the tree" | `workspace["views/<id of the tree>/state/selection"] = ["<item id>"]` |
 | "Sort the table by date" | `workspace["views/<id of a MetadataTable>/state/sort"] = "<metadata key> DESC"`, in SQL |
@@ -108,14 +110,20 @@ To see every address of a view with its value, run `workspace.views["<view id>"]
 
 ### Merge or filter the data of one view
 
-Write a function that takes the items, and assign it. The view shows what the function returns:
+Write a function that takes the items, and assign it. The view shows what the function returns. Expect any selection of the user: no items, or a group, which is an item without data.
 
 ```julia
-merged(items) = reduce(vcat, data.(items))    # one table of all items
+using DataBrowser: data, id
+using DataFrames: DataFrame, insertcols
+function merged(items)
+    tables = [insertcols(data(item), :item => id(item)) for item in items if data(item) isa DataFrame]
+    return isempty(tables) ? DataFrame() : reduce(vcat, tables)
+end
+merged(workspace["views/<view id>/input/items"])    # the result for the items of the view
 workspace["views/<view id>/code"] = merged
 ```
 
-A group is an item too, and its data is `nothing`, so leave it out if the user may select one. `workspace["views/<view id>/code"] = nothing` shows the items as they are again. Do not change `process` for this: it changes the data for every view.
+`workspace["views/<view id>/code"] = nothing` shows the items as they are again. Do not change `process` for this: it changes the data for every view.
 
 ### Draw a plot
 
@@ -127,6 +135,7 @@ function compared(items)
     figure = Figure()
     axis = Axis(figure[1, 1])
     for item in items
+        data(item) isa DataFrame || continue
         lines!(axis, data(item).<x column>, data(item).<y column>)
     end
     return figure
@@ -154,7 +163,7 @@ Look at the view after each change. The answer is the path of a picture, and the
 curl -s "$DATABROWSER_URL/view/<view id>"
 ```
 
-The workspace saves the view, but only the name of its function. So write the function into a file of the project, or it is gone when Julia ends. A function without a name, such as `items -> …`, is never saved.
+The workspace saves the view, with the name of its function. To keep the function too, write it into a file, and include that file in the file of the project, before `open_workspace`. A function without a name, such as `items -> …`, is never saved.
 
 ## Make a new type of view
 
