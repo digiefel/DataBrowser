@@ -79,7 +79,7 @@ end
 # How a plot is drawn: all of its pieces, without the hidden ones, as a line with fewer points, from the newest piece on, from the farthest
 # piece on, or as pixels, where the markers that are too
 # large for that are drawn as rectangles.
-@enum Way::UInt32 ALL_PIECES IN_PARTS WITH_FEWER_POINTS NEWEST_FIRST FARTHEST_FIRST AS_PIXELS GATHERED_AS_PIXELS SPREAD_AS_PIXELS SMALL_AS_PIXELS
+@enum Way::UInt32 ALL_PIECES IN_PARTS WITH_FEWER_POINTS NEWEST_FIRST FARTHEST_FIRST GATHERED_AS_PIXELS SPREAD_AS_PIXELS SMALL_AS_PIXELS
 
 # The ticks of an axis, as `Ticks` in WgpuMakie's `names.jl` explains them.
 struct Ticks <: Record
@@ -164,7 +164,7 @@ struct Plot <: Record
     visible::Bool
     overdraw::Bool
     opaque::Bool
-    # Whether its colors are mixed without an order, as Makie's `transparency = true` asks: see `draw_transparent!`.
+    # Whether it hides nothing, as Makie's `transparency = true` asks: see `draw_transparent!`.
     transparency::Bool
     # Whether `smooth.wgsl` smooths its edges.
     fxaa::Bool
@@ -192,6 +192,9 @@ struct Plot <: Record
     are_small_balls::Bool
     # Whether only the nearest marker in each place is drawn.
     keeps_nearest::Bool
+    # For markers drawn as pixels, the number of the plot whose buffer has these pixels, and a number made from all plots that share it: see `share_pixels!`.
+    holder::Int
+    sharing::UInt64
     selection::Selection
     # A number that changes with the letters or markers of the plot, and its ticks: see `between.jl`.
     letters::Int
@@ -475,7 +478,7 @@ struct Core <: Record
     px::Float32
     # Where the lower left corner of the figure is in the picture, in pixels.
     corner::NTuple{2, Float32}
-    # The size of the textures for plots with `transparency = true`, which exist once a figure has one.
+    # The size of the textures for plots that `draw_transparent!` draws, which exist once a figure has one.
     sum_size::NTuple{2, Int}
     # The size of the texture for large plots that are drawn from their newest piece on, or (0, 0), the number of rounds of this frame, and the round
     # that the texture has. `newest_figure` is the figure of that round if the next frame can use it again.
@@ -493,6 +496,7 @@ struct Core <: Record
     farthest::UInt32
     farthest_group::UInt32
     farthest_size::NTuple{2, Int}
+    has_farthest_group::Bool
     # Whether that buffer has room for the nearest marker at each place, which `find_nearest!` needs.
     has_places::Bool
     # The plot whose nearest markers it has, by the buffer of its bits, or 0. They stay right until the plot or its camera changes.
@@ -533,6 +537,8 @@ struct Core <: Record
     answered::Int
     # The size of the textures on which each frame is drawn, or (0, 0) while the core has given them back: see `drop_frame!`.
     frame_size::NTuple{2, Int}
+    # Whether the whole frame is drawn with one `render!`: see `draw_groups!`.
+    is_in_one_pass::Bool
     # Whether the frame has edges for `smooth.wgsl`: see `choose_smoothing!`.
     smooths::Bool
     # How many colors each pixel of the frame has, 1 or 4.
@@ -553,9 +559,9 @@ function open_core(largest_buffer::Int, mixes_values::Bool, is_first::Bool = tru
     region = core.region
     figure = new!(region, Figure(region))
     store!(address(core), Core(load(Region, address(region)), figure, Items{At{Figure}}(region),
-        Between(Region(), core.between.region, figure, 0, 0, (0, 0)), At{Play}(0), 0, 0, Items{UInt32}(region), Index(region), Items{SharedPipeline}(region), FIRST_FREE + UInt32(2), (0, 0), 0, (0, 0), (0, 0), (0, 0), 0, 0, At{Figure}(0), (0, 0), false, false, (0, 0), FIRST_FREE, FIRST_FREE + UInt32(1), (0, 0), false, NOTHING, 0, largest_buffer, mixes_values, is_first, parts, false,
+        Between(Region(), core.between.region, figure, 0, 0, (0, 0)), At{Play}(0), 0, 0, Items{UInt32}(region), Index(region), Items{SharedPipeline}(region), FIRST_FREE + UInt32(2), (0, 0), 0, (0, 0), (0, 0), (0, 0), 0, 0, At{Figure}(0), (0, 0), false, false, (0, 0), FIRST_FREE, FIRST_FREE + UInt32(1), (0, 0), false, false, NOTHING, 0, largest_buffer, mixes_values, is_first, parts, false,
         Reader(0, 0, 0), Items{UInt8}(region), Answer(0, 0, 0), Items{UInt8}(region), Items{Float32}(region), Items{Float32}(region), Items{UInt32}(region), Items{Source}(region),
-        Items{Binding}(region), Items{Ranked}(region), Items{Ranked}(region), Items{Int}(region), Items{At{Ordering}}(region), Items{UInt32}(region), Items{Movement}(region), 0, (0, 0), false, 1))
+        Items{Binding}(region), Items{Ranked}(region), Items{Ranked}(region), Items{Int}(region), Items{At{Ordering}}(region), Items{UInt32}(region), Items{Movement}(region), 0, (0, 0), true, false, 1))
     push!(core.states, figure)
     return core
 end
@@ -803,7 +809,7 @@ function new_plot!(core::At{Core}, region::At{Region}, kind::Int)
     lengths = Lengths(new_id!(core), 0, (new_id!(core), new_id!(core), new_id!(core)), (0, 0, 0))
     selection = Selection(0, 0, false, false, new_id!(core), new_id!(core), (new_id!(core), new_id!(core)), new_id!(core), new_id!(core), new_id!(core), new_id!(core), new_id!(core), new_id!(core),
         new_id!(core))
-    plot = new!(region, Plot(true, kind, 0, 0, 0, true, false, false, false, false, false, false, false, false, false, 0, 0, false, (0, 0), 0, false, ALL_PIECES, false, false, false, selection, 0, 0, FADES, false, Ticks(region), Step(region), Painter(region), Painter(region), -1, new_id!(core), 0, Items{Float32}(region), Items{UInt32}(region),
+    plot = new!(region, Plot(true, kind, 0, 0, 0, true, false, false, false, false, false, false, false, false, false, 0, 0, false, (0, 0), 0, false, ALL_PIECES, false, false, false, 0, 0, selection, 0, 0, FADES, false, Ticks(region), Step(region), Painter(region), Painter(region), -1, new_id!(core), 0, Items{Float32}(region), Items{UInt32}(region),
         true, 0, false, new_id!(core), new_id!(core), 0, 0, new_id!(core), lengths, 0, false))
     set_all!(plot.values, 0, 4 * KINDS[kind].rows)
     set_all!(plot.arrays, 0, length(KINDS[kind].attributes))

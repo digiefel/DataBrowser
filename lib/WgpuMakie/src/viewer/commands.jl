@@ -24,6 +24,7 @@
     WRITE
     FILL
     CLEAR
+    COPY
     DROP_BUFFER
     TEXTURE
     DROP_TEXTURE
@@ -33,6 +34,7 @@
     DROP_GROUP
     COMPUTE
     DISPATCH
+    DISPATCH_INDIRECT
     RENDER
     VIEWPORT
     START_RUN
@@ -123,6 +125,9 @@ const COPIED, TEXTURE_BINDING, STORAGE_BINDING, ATTACHMENT = 0x0001, 0x0004, 0x0
 # Not in WebGPU either: each frame clears the texture before it draws on it. So figures of the same size can use one texture, because the graphics card draws their
 # frames one after the other. The host of a webpage does that.
 const ONE_FRAME = 0x00010000
+# The texture is only for one `render!`, and what is on it is lost at the end. So a graphics card that shares its memory with the processor, as in a Mac, needs no memory
+# for it: it draws the frame one small tile after the other, and keeps the pixels of a tile inside the chip. This is the number of wgpu.
+const ONE_PASS = 0x00020000
 
 "Make a buffer of `size` bytes on the graphics card."
 buffer!(list, id, size, usage) = command!(list, BUFFER, id, size, usage)
@@ -173,6 +178,9 @@ fill!(list, buffer, array, count) = command!(list, FILL, buffer, array, count)
 
 "Fill a buffer with zeros."
 clear!(list, buffer) = command!(list, CLEAR, buffer)
+
+"Copy `size` bytes from the byte `offset` of one buffer to the start of another. The first one needs the usage `READ_BACK`."
+copy!(list, from, offset, to, size) = command!(list, COPY, from, offset, to, size)
 
 drop_buffer!(list, id) = command!(list, DROP_BUFFER, id)
 
@@ -311,6 +319,9 @@ compute!(list) = command!(list, COMPUTE)
 "Run a computation `x` times `y` times `z` times, each time for as many values as its shader says."
 dispatch!(list, pipeline, group, x, y = 1, z = 1) = command!(list, DISPATCH, pipeline, group, x, y, z)
 
+"The same with `x`, `y` and `z` as the three whole numbers in the buffer `counts`, so that the graphics card decides how much it computes."
+dispatch_indirect!(list, pipeline, group, counts) = command!(list, DISPATCH_INDIRECT, pipeline, group, counts)
+
 # A texture to draw on. The colors that it has stay, or the picture starts with the color `clear`.
 struct Attachment
     texture::UInt32
@@ -324,9 +335,10 @@ attachment(texture, clear) = Attachment(texture, true, clear)
 """
 Start to draw on `attachments`, with the depths or counters in the texture `depth` if there is one. They start at
 `far`, or stay if it is `nothing`. With depths and counters, the depths start at 1 and the counters at `far`, and both are lost at the end.
+If the texture has several colors for each pixel and is `shown`, the screen gets their mean at the end, and the colors themselves are lost.
 """
-function render!(list, attachments...; depth = NOTHING, far = nothing)
-    return command!(list, RENDER, (depth, far !== nothing, far === nothing ? 0.0f0 : Float32(far), length(attachments))) do
+function render!(list, attachments...; depth = NOTHING, far = nothing, shown = false)
+    return command!(list, RENDER, (depth, far !== nothing, far === nothing ? 0.0f0 : Float32(far), shown, length(attachments))) do
         for a in attachments
             word!(list, (a.texture, a.clears, a.clear))
         end
