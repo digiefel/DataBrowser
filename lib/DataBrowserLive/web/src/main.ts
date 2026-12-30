@@ -5,6 +5,9 @@
 // TODO: detach a window into an OS window, and show a layout inside a window.
 // TODO: the zoomed window and the focused window are kept by each client and lost at a restart.
 
+import './appearance.css'
+import './colors.css'
+import './controls.css'
 import './style.css'
 import { MENU, phone } from './phone'
 import './metadata'
@@ -24,6 +27,7 @@ import { withState } from './state'
 import { loadMods, RENDERER_CHANGED } from './mods'
 import { givePictures } from './pictures'
 import { choiceButton, ownMenus } from './choices'
+import { followTheme } from './theme'
 import { commands, followProject, keyOf, notice, run } from './commands'
 import { several } from './list'
 import { pick, type Choice } from './picker'
@@ -290,6 +294,8 @@ class DBTiling extends HTMLElement {
   views = new Map<string, DeclaredView>()
   // The label of each view, by its id.
   labels = new Map<string, string>()
+  // The last write of a label, which ends once the workspace has it.
+  renaming: Promise<unknown> = Promise.resolve()
   // The ids of the views that had the keyboard focus, the latest first.
   recent: string[] = []
   // The layout on screen, which the workspace keeps; `undefined` when the screen has no window.
@@ -368,6 +374,8 @@ class DBTiling extends HTMLElement {
       // The answer to this client's own write changes nothing; applying it would replace the tree under a drag.
       // TODO: a layout from elsewhere that arrives during a drag still replaces the tree.
       if (text && same(JSON.parse(text), this.echo)) return
+      // From now on, the same layout as in the last write is a change too.
+      this.echo = undefined
       this.layout = text ? (JSON.parse(text) ?? undefined) : undefined
       this.loaded.layout = true
       this.render()
@@ -627,7 +635,9 @@ class DBTiling extends HTMLElement {
           if (!terminal(view)) {
             if (label) this.labels.set(view, label)
             this.render()
-            return ws.write(`views/${view}/state/label`, label)
+            const written = ws.write(`views/${view}/state/label`, label)
+            this.renaming = written.catch(() => {})
+            return written
           }
           change(root => {
             for (const leaf of leaves(root)) if (leaf.view === view) leaf.label = label || undefined
@@ -1109,9 +1119,13 @@ class DBTiling extends HTMLElement {
       (leaf.view === 'terminal/main' ? 'main REPL' : leaf.view === 'repl/agent' ? 'agent REPL' : leaf.view.startsWith('repl/') ? `REPL ${number || ''}`.trim() : 'terminal')
   }
 
-  // Read the views of the workspace, and show them.
-  async list() {
+  // Read the views of the workspace, and show them. Views that were read before the user renamed one would bring back
+  // its old label, so they are read again.
+  async list(): Promise<void> {
+    const renaming = this.renaming
+    await renaming
     const views = await readViews(ws)
+    if (renaming !== this.renaming) return this.list()
     this.views = new Map(views.map(({ view }) => [view.id, view]))
     this.labels = new Map(views.map(({ view, label }) => [view.id, label]))
     this.loaded.views = true
@@ -1172,11 +1186,13 @@ class DBTiling extends HTMLElement {
     if (!this.rects.has(this.zoomed)) this.zoomed = ''
     this.blank.hidden = all.length > 0
 
-    // Each edge is rounded to a whole pixel, and windows leave one pixel between them for the line.
+    // Each edge is rounded to a whole pixel. The style sheet leaves the space `--gap` between two windows, so each gives up half of it on every side.
     const width = this.screen.clientWidth
     const height = this.screen.clientHeight
     const box = (el: HTMLElement, left: number, top: number, right: number, bottom: number) =>
-      Object.assign(el.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` })
+      {
+      for (const [name, value] of Object.entries({ x: left, y: top, w: right - left, h: bottom - top })) el.style.setProperty(`--${name}`, `${value}px`)
+    }
     for (const leaf of all) {
       let window = this.windows.get(leaf.id)
       if (!window) {
@@ -1190,7 +1206,7 @@ class DBTiling extends HTMLElement {
       window.name(this.label(leaf))
       if (!terminal(leaf.view)) window.source(this.source(leaf.view))
       const { x, y, w, h } = this.zoomed === leaf.id ? { x: 0, y: 0, w: 1, h: 1 } : this.rects.get(leaf.id)!
-      box(window, Math.round(x * width), Math.round(y * height), Math.round((x + w) * width) - (x + w < 1 ? 1 : 0), Math.round((y + h) * height) - (y + h < 1 ? 1 : 0))
+      box(window, Math.round(x * width), Math.round(y * height), Math.round((x + w) * width), Math.round((y + h) * height))
       window.hidden = this.zoomed !== '' && this.zoomed !== leaf.id
       window.classList.toggle('focused', leaf.id === this.focused)
       for (const [name, on] of [['window.zoom', this.zoomed === leaf.id], ['select.several', several.on]] as const) {
@@ -1211,8 +1227,8 @@ class DBTiling extends HTMLElement {
       border.className = `border ${split.split}`
       border.dataset.index = String(index)
       border.hidden = this.zoomed !== ''
-      if (split.split === 'right') box(border, Math.round((x + w * split.ratio) * width) - 4, Math.round(y * height), Math.round((x + w * split.ratio) * width) + 3, Math.round((y + h) * height))
-      else box(border, Math.round(x * width), Math.round((y + h * split.ratio) * height) - 4, Math.round((x + w) * width), Math.round((y + h * split.ratio) * height) + 3)
+      if (split.split === 'right') box(border, Math.round((x + w * split.ratio) * width) - 4, Math.round(y * height), Math.round((x + w * split.ratio) * width) + 4, Math.round((y + h) * height))
+      else box(border, Math.round(x * width), Math.round((y + h * split.ratio) * height) - 4, Math.round((x + w) * width), Math.round((y + h * split.ratio) * height) + 4)
       this.screen.append(border)
     })
 
@@ -1268,6 +1284,7 @@ if (window.databrowserPictures) {
   // One window in the corner of the page shows each view. `style.css` hides its title bar.
   const window = document.createElement('db-window') as DBWindow
   document.body.append(window)
+  followTheme(ws)
   givePictures(ws, async (ws, { view: id, width, height }) => {
     Object.assign(window.style, { left: '0', top: '0', width: `${width}px`, height: `${height}px` })
     window.ws = ws
@@ -1276,5 +1293,6 @@ if (window.databrowserPictures) {
   })
 } else {
   loadMods(ws)
+  followTheme(ws)
   customElements.define('db-tiling', DBTiling)
 }

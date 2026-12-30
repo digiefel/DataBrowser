@@ -1,0 +1,129 @@
+/* The controls that every view uses, so that they look and behave alike in all of them. A view puts its controls below its
+   title bar in an element with the class `toolbar`, and gives each control its class:
+
+       ┌─────────────────────────────────────────────────────┐
+       │ Tree                                                │
+       │ [Filter              ] [Group by: None] [Sort: label]│   field, then two of the class button in one of the class buttons
+       │ (check) (+ Filter)                                  │   two of the class chip
+       ├─────────────────────────────────────────────────────┤
+
+   In a narrow window, a field keeps room to type: the controls that no longer fit beside it go to the next line. The
+   controls inside `buttons` stay on one line, where a long text is cut short.
+
+       ┌─────────────────────────┐
+       │ Tree                    │
+       │ [Filter                ]│
+       │ [Group by: N…] [Sort: …]│
+       │ (check) (+ Filter)      │
+       ├─────────────────────────┤ */
+.toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  padding: 4px var(--inset);
+}
+
+.toolbar + .toolbar {
+  padding-top: 0;
+}
+
+/* A line divides the last toolbar from the content. */
+.toolbar:not(:has(+ .toolbar)) {
+  border-bottom: 1px solid var(--line);
+}
+
+.toolbar > .field {
+  flex: 1 1 10ch;
+}
+
+.toolbar > .buttons {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* A field for text. */
+.field {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  outline: none;
+  background: var(--background);
+  color: var(--text);
+  font: inherit;
+}
+
+.field:focus {
+  border-color: var(--accent);
+}
+
+.button,
+.menu,
+.chip {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.button {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bar);
+}
+
+.button:hover {
+  background: var(--hover);
+}
+
+/* A button that shows what is chosen, with ▾ after it, and opens a list. Its text lies in line with the texts around it, and
+   its background under the pointer reaches 6px further. */
+.menu {
+  margin: 0 -6px;
+  padding: 0 6px;
+  border-radius: var(--radius);
+  color: var(--dim);
+}
+
+.menu:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+/* A tag or a condition, in the color `--chip`. A click hides what it stands for, then shows it alone. A chip with the class
+   `add` adds one. */
+.chip {
+  --chip: var(--dim);
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--tag-radius);
+  font-size: calc(var(--size) - 1px);
+  background: color-mix(in srgb, var(--chip) 30%, transparent);
+}
+
+.chip.hide {
+  background: color-mix(in srgb, var(--chip) 12%, transparent);
+  color: var(--dim);
+}
+
+.chip.only {
+  background: color-mix(in srgb, var(--chip) 55%, transparent);
+  font-weight: 600;
+}
+
+.chip.add {
+  border: 1px dashed var(--line);
+  background: var(--bar);
+  color: var(--dim);
+}
+
+.chip.add:hover {
+  background: var(--hover);
+}
