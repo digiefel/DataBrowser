@@ -153,6 +153,9 @@ end
         write(path, replace(read(path, String), "double(x) = 2x" => "double(x) = 3x"))
         @test seen("total", 12) === :ok
 
+        # The values can be there before the workspace has compared the code of the views, and an edit starts one more run then.
+        DBCore.check_outputs!(workspace)
+
         # A new function that the code does not call starts no run.
         runs() = objectid(API.output(view).variables[1])
         before = runs()
