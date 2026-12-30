@@ -53,8 +53,13 @@ Base.@kwdef struct MakieView <: AbstractPlotView
     choice::String = ""
 end
 DataBrowserAPI.kind(::Type{MakieView}) = :makie
-# The button below the title bar has the label of the picked plot.
 DataBrowserAPI.label(::MakieView)::String = "Plot"
+# A view in a workspace has the label of its picked plot, once the types of its items are known.
+function DataBrowserAPI.label(x::DataBrowserCore.PlacedView{MakieView})::String
+    RUN_IN[] === nothing && return DataBrowserAPI.label(x.view)
+    plots = DataBrowserCore.choices(RUN_IN[], x)
+    return isempty(plots) ? DataBrowserAPI.label(x.view) : DataBrowserCore.choice_label(DataBrowserCore.picked_choice(plots, x.view.choice))
+end
 
 # What the code of a `GraficoView` can be; see below.
 const PlotCode = Union{Nothing,Address,Graphic,Vector{Union{Address,Graphic}}}

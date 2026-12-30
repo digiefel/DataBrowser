@@ -186,8 +186,10 @@ end
         workspace["views/plot/state/choice"] = "counted"
         @test title() == "2 items"
         @test DataBrowserCore.choice_labels(code(view)) == ["Traces ∘ first_item", "counted"]
+        ## The view has the label of its picked plot.
+        @test workspace["views/plot/state/label"] == "counted"
         workspace["views/plot/code"] = nothing
-        @test title() == "D1, D2"
+        @test title() == "D1, D2" && workspace["views/plot/state/label"] == "Traces"
     finally
         close_workspace!(workspace)
     end

@@ -491,7 +491,7 @@ give what it shows and what is selected in it. The REPL shows the addresses of i
 
 ```julia-repl
 julia> workspace.views["plot"]
-MakieView "plot" · Plot
+MakieView "plot" · I–V
   output  views/plot/output
   input   views/plot/input/items   views/tree/output/selection
   state   views/plot/state/choice  "I–V"
@@ -520,10 +520,10 @@ function Base.show(io::IO, ::MIME"text/plain", handle::ViewHandle)
     found = @lock views.lock haskey(views.views, x) ? (current_view(views, x), label_from(views, x)) : nothing
     found === nothing && return show(io, handle)
     view, from = found
-    print(io, type_name(view), " ", repr(x), " · ", view_label(from, x))
+    print(io, type_name(view), " ", repr(x), " · ", view_label(handle.workspace, from, x))
     values = @lock views.lock Dict(address => source for (address, source) in views.follows)
     shown(field, address) = haskey(values, address) ? "follows " * values[address] : field.role === :input ? field.value === nothing ? "every item" : described(io, field.value) :
-        field.role === :selection ? isempty(field.value) ? "" : "follows " * state_address(field.value) : field.role === :label ? repr(view_label(from, x)) : described(io, field.value)
+        field.role === :selection ? isempty(field.value) ? "" : "follows " * state_address(field.value) : field.role === :label ? repr(view_label(handle.workspace, from, x)) : described(io, field.value)
     rows = [(field.role in (:input, :code) ? field.role : :state, field_address(x, field), shown(field, field_address(x, field))) for field in view_fields(view)]
     pushfirst!(rows, (:output, string(ViewAddress(x, :output)), ""), (:output, own_selection(x), ""))
     Run in message_types(view) && insert!(rows, 3, (:run, string(ViewAddress(x, :run)), join(@lock(views.lock, run_status(views, x)), ", ")))
@@ -549,7 +549,7 @@ function Base.show(io::IO, ::MIME"text/plain", views::Views)
     print(io, length(found), " view", length(found) == 1 ? "" : "s", isempty(found) ? "" : ":")
     links(x, view) = join([["follows " * described(io, field.value) for field in view_fields(view) if field.value isa ViewInput && !isempty(field.value.addresses)];
         isempty(view.selection) ? String[] : ["shares " * view.selection]], ", ")
-    rows = [(repr(x), type_name(view), view_label(from, x), links(x, view)) for (x, view, from) in found]
+    rows = [(repr(x), type_name(view), view_label(nothing, from, x), links(x, view)) for (x, view, from) in found]
     widths = [maximum(row -> textwidth(row[column]), rows; init=0) for column in 1:3]
     for row in rows
         print(io, "\n  ", rstrip(join((rpad(row[column], widths[column] + 2) for column in 1:3)) * row[4]))
@@ -1628,7 +1628,7 @@ function read_address(workspace::Workspace, ::Val{:views}; range=nothing, column
     end
     addresses(x, view, roles) = Dict{String,String}(String(field.name) => field_address(x, field)
         for field in view_fields(view) if field.role in roles && !(field.role === :input && field.value === nothing))
-    labels = String[view_label(found, x) for ((x, _), found) in zip(declared, from)]
+    labels = String[view_label(workspace, found, x) for ((x, _), found) in zip(declared, from)]
     table = (id=String[x for (x, _) in declared], label=labels, kind=String[kind_name(view) for (_, view) in declared],
         inputs=[addresses(x, view, (:input,)) for (x, view) in declared],
         state=[addresses(x, view, (:state, :drawing, :selection, :label)) for (x, view) in declared],
@@ -2129,7 +2129,7 @@ function put_values!(workspace::Workspace, address::String, value)::Nothing
         Dict(x => label_from(views, x) for x in keys(before))
     end
     ## A label can follow the states, and the table `views` holds the label.
-    any(x -> view_label(before[x], x) != view_label(after[x], x), keys(before)) && @lock views.lock raise!(views, "views")
+    any(x -> view_label(workspace, before[x], x) != view_label(workspace, after[x], x), keys(before)) && @lock views.lock raise!(views, "views")
     notify(views.event)
     notify(views.changed)
     return nothing
@@ -2269,11 +2269,11 @@ kind_name(view::AbstractView)::String = String(Base.invokelatest(kind, view))
 # The label of the view `x`, from what `label_from` gave. `DataBrowserAPI.label` is code of a
 # project or a script, which can be slow or wait for the workspace, so it runs outside the lock of
 # `views`. A method that fails gives the kind of the view.
-view_label(written::String, ::AbstractString)::String = written
-function view_label(view::AbstractView, x::AbstractString)::String
+view_label(_, written::String, ::AbstractString)::String = written
+function view_label(workspace::Union{Nothing,Workspace}, view::AbstractView, x::AbstractString)::String
     return try
         ## The method may come from a script that ran after this task started.
-        String(Base.invokelatest(DataBrowserAPI.label, view))
+        String(with(() -> Base.invokelatest(DataBrowserAPI.label, view), RUN_IN => workspace))
     catch error
         @error "The label of the view '$x' failed: it shows its kind" exception = (error, catch_backtrace())
         uppercasefirst(kind_name(view))
@@ -2282,6 +2282,14 @@ end
 
 # `value`, as a client or a script gives it, as the type `T` of a state.
 taken_state(T::Type, value) = value isa T ? value : StructUtils.make(T, value, ViewStyle())
+
+# Tell the clients that the label of a view changed without a change of its states, as that of a plot does with its items.
+function tell_label!(workspace::Workspace)::Nothing
+    views = workspace.view_table
+    @lock views.lock raise!(views, "views")
+    notify(views.event)
+    return nothing
+end
 
 # The addresses of the files of the project that the inputs of `view` follow.
 followed_files(view::PlacedView)::Vector{String} = String[file for (_, given) in view.inputs if given !== nothing for file in map(file_address, given.addresses) if file !== nothing]

@@ -274,7 +274,7 @@ function field_value(walk::Walk, at::ViewAddress)
 end
 field_value(walk::Walk, ::ViewAddress, field::ViewField, ::Val{:input}) =
     field.value === nothing || followed_value(walk.workspace, field.value) === nothing ? InputItems(something(field.value, ViewInput(String[]))) : walk.workspace[field.value]
-field_value(walk::Walk, at::ViewAddress, ::ViewField, ::Val{:label}) = view_label(@lock(walk.workspace.view_table.lock, label_from(walk.workspace.view_table, at.view)), at.view)
+field_value(walk::Walk, at::ViewAddress, ::ViewField, ::Val{:label}) = view_label(walk.workspace, @lock(walk.workspace.view_table.lock, label_from(walk.workspace.view_table, at.view)), at.view)
 # A client gets what is selected in the form that it writes.
 field_value(walk::Walk, at::ViewAddress, ::ViewField, ::Val{:selection}) =
     at.part === :output && waits(walk) ? selection(ViewHandle(walk.workspace, at.view)) : at.part === :output ? written_selection(walk.workspace, at.view) : picked_value(walk.workspace, at.view)

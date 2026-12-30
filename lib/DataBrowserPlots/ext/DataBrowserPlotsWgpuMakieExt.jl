@@ -28,7 +28,7 @@ module DataBrowserPlotsWgpuMakieExt
 import DataBrowserAPI, DataBrowserCore, DataBrowserPlots, WgpuMakie
 using DataBrowserAPI: Address
 using DataBrowserCore: send, subscribe
-using DataBrowserCore: RunStopped, ViewWindow, Workspace, all_failed, change_shown!, choice_labels, current_view, label, processed, revision, saves, select!, selection_id, shows!, start_run!, state_address, view_to_run
+using DataBrowserCore: RunStopped, ViewWindow, Workspace, all_failed, change_shown!, choice_labels, current_view, label, processed, revision, saves, select!, selection_id, shows!, start_run!, state_address, tell_label!, view_to_run
 using DataBrowserPlots: AbstractPlotView, Draw, Drawn, GraficoView, Input, MakieView, Open, ResizeEditor, ShowEditor, Status, area, axis_at, drawn_input, drawn_items, faithful_code, files_of, picked_plot, place, selected_data, unused_plot_file
 using DataBrowserPlots.Grafico: Graphic, graphic, plot_editor
 using WgpuMakie: Makie
@@ -67,13 +67,15 @@ mutable struct OpenPlot
     limits::Dict{String,Vector{Float64}}
     const automatic::IdDict{Makie.Axis,Makie.Rect2d}
     takes_limits::Bool
+    # The label of the view when it was drawn last, which the clients have.
+    label::String
     # The items that the figure draws, and the figure and the rectangle for which the view selected its data last.
     drawn::Vector{String}
     selected_in::Tuple{Union{Nothing,Makie.Figure},Dict{String,Vector{Float64}}}
 end
 OpenPlot(workspace::Workspace, view::String) = OpenPlot(workspace, view, ReentrantLock(), [], nothing,
     (; state="loading", message=""), Base.Event(true),
-    nothing, ReentrantLock(), nothing, Dict{String,Vector{Float64}}(), IdDict{Makie.Axis,Makie.Rect2d}(), false, String[], (nothing, Dict{String,Vector{Float64}}()))
+    nothing, ReentrantLock(), nothing, Dict{String,Vector{Float64}}(), IdDict{Makie.Axis,Makie.Rect2d}(), false, "", String[], (nothing, Dict{String,Vector{Float64}}()))
 
 mutable struct PlotWindow
     const window::ViewWindow
@@ -301,6 +303,8 @@ function draw!(plot::OpenPlot)
     end
     plot.read_at = at
     all(isclosed, shown_windows(plot)) && return
+    name = workspace["views/$view/state/label"]
+    name == plot.label || (plot.label = name; tell_label!(workspace))
     if found.figure === nothing
         show_nothing!(plot)
         return status!(plot, "no plot"; found.message)
