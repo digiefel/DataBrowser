@@ -78,7 +78,8 @@ end
 """
     take_interrupts(interrupted)
 
-Wait for `interrupted`, take the exception that Julia holds or the Ctrl+C of [`on_ctrl_c`](@ref), and stop the code of the user, again and again.
+Wait for `interrupted`, take the exception that Julia holds or the Ctrl+C of [`on_ctrl_c`](@ref), and stop the code of
+the user, again and again.
 """
 function take_interrupts(interrupted::Base.AsyncCondition)
     while true

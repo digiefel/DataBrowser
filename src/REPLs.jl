@@ -54,18 +54,17 @@ const PRINTED_KEPT = 1 << 20
 """
     Relay
 
-The connection of a REPL to its relay. `repl` is the *frontend*, the part of Julia's REPL that reads the
-keys and draws the prompt, `backend` the part that evaluates its inputs, and `evaluating` the task that does so.
-The frontend reads
-the pipe `keys` and prints into `text`. In the REPL of the terminal where Julia started, it prints into
-the pipe `output` instead, which also takes what C libraries print. `size` holds the rows and columns of
-the terminal, and `raw` whether the relay sends each key as it comes, as the prompt needs, or whole lines.
-`process` is the number of the relay's process and `path` that of its terminal on macOS and Linux, which are
-known once `connected` is notified. The relay answers `granted` when a program can have the terminal,
-`programs` holds the programs that have it, and `interrupt` stops the evaluation after Ctrl+C.
-`interrupting` is true while a Ctrl+C waits to do so.
-While an agent runs code (`AgentInterface.jl`), `printed` also takes what the code prints, and
-`typed` holds the keys that the user types meanwhile, which the frontend gets once the code ends.
+The connection of a REPL to its relay. `repl` is the *frontend*, the part of Julia's REPL that reads the keys
+and draws the prompt, `backend` the part that evaluates its inputs, and `evaluating` the task that does so. The
+frontend reads the pipe `keys` and prints into `text`. In the REPL of the terminal where Julia started, it
+prints into the pipe `output` instead, which also takes what C libraries print. `size` holds the rows and
+columns of the terminal, and `raw` whether the relay sends each key as it comes, as the prompt needs, or whole
+lines. `process` is the number of the relay's process and `path` that of its terminal on macOS and Linux, which
+are known once `connected` is notified. The relay answers `granted` when a program can have the terminal,
+`programs` holds the programs that have it, and `interrupt` stops the evaluation after Ctrl+C. `interrupting` is
+true while a Ctrl+C waits to do so. While an agent runs code (`AgentInterface.jl`), `printed` also takes what
+the code prints, and `typed` holds the keys that the user types meanwhile, which the frontend gets once the code
+ends.
 """
 mutable struct Relay
     const id::String
@@ -522,8 +521,8 @@ end
 
 # The display of the REPLs of the host, one for all of them in Julia's list of displays. It shows a
 # value in the REPL that runs the input. For other code it throws a `MethodError`, after which Julia
-# tries the next display of its list, such as the terminal where Julia started. A loop there that displays values
-# stops here after Ctrl+C.
+# tries the next display of its list, such as the terminal where Julia started. After Ctrl+C, a loop that displays
+# values in that terminal stops here.
 struct REPLsDisplay <: AbstractDisplay end
 Base.display(d::REPLsDisplay, x) = display(d, MIME("text/plain"), x)
 function Base.display(d::REPLsDisplay, mime::MIME"text/plain", x)
