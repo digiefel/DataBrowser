@@ -448,6 +448,7 @@ end
             attached = @ccall "kernel32".AttachConsole((process % UInt32)::UInt32)::Cint
             ## A process that changes its console loses its handler of Ctrl+C, and Ctrl+C would then end it.
             @ccall jl_install_sigint_handler()::Cvoid
+            DataBrowserCore.take_ctrl_c()
             return attached != 0
         end
         @lock CONSOLE_LOCK begin
@@ -644,16 +645,19 @@ end
 # exception, since it stops itself once it has printed.
 # FIXME: the task may also wait for other Julia code, as in `take!(channel)`. The lock of such a condition is not
 # reachable from the task, so code that wakes it at this very moment can still change the list.
-# TODO: the I/O lock and the lists of tasks are internal to Julia.
+# TODO: the I/O lock, the lists of tasks and `cond_wait`, the tasks that wait for a lock, are internal to Julia.
 function stop_waiting(task::Task, relay::Relay)::Bool
     Base.iolock_begin()
     try
+        ## The list is read once: the task may leave it at any moment.
+        queue = task.queue
+        prints = any(lock -> queue === lock.cond_wait.waitq, (relay.lock, relay.text.cond.lock))
         ## An interrupt while the task sends a message would leave half of it.
-        (waits(task) && relay.lock.locked_by !== task && !prints(task, relay)) || return false
+        (waits(task, queue) && !prints && relay.lock.locked_by !== task) || return false
         Threads.atomic_xchg!(relay.interrupting, false) || return true
         next = Base.workqueue_for(Threads.threadid())
         ## Other threads add tasks to the list of this thread, under its lock.
-        task.queue === next.queue && Base.list_deletefirst!(next, task)
+        queue === next.queue && Base.list_deletefirst!(next, task)
         schedule(task, InterruptException(); error=true)
         return true
     finally
@@ -661,17 +665,13 @@ function stop_waiting(task::Task, relay::Relay)::Bool
     end
 end
 
-# Whether `task` waits, and this thread can throw into it. A task without a queue runs or waits for the system, as in
+# Whether `task`, which stands in the list `queue`, waits, and this thread can throw into it. A task without a list runs or waits for the system, as in
 # a write to a full pipe. On the thread of the current task it can only wait, since one task at a time runs there.
-function waits(task::Task)::Bool
-    thread, queue = Threads.threadid(task), task.queue
+function waits(task::Task, queue)::Bool
+    thread = Threads.threadid(task)
     thread == Threads.threadid() && return task !== current_task()
     return queue isa Base.IntrusiveLinkedList{Task} && (thread == 0 || queue !== Base.workqueue_for(thread).queue)
 end
-
-# Whether `task` waits for a lock that printing in the REPL of `relay` takes.
-# TODO: `cond_wait`, the list of the tasks that wait for a lock, is internal to Julia.
-prints(task::Task, relay::Relay) = any(lock -> task.queue === lock.cond_wait.waitq, (relay.lock, relay.text.cond.lock))
 
 # Start the REPL `id` in a terminal of the desktop app, with `rows` and `columns`. A REPL with the id of
 # one from an earlier session prints below its old screen, which the desktop app saved.

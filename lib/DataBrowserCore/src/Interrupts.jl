@@ -19,8 +19,16 @@
 #                                                                                        stops `sleep`
 # ```
 #
-# TODO: a task of another package that waited last still gets the exception, such as the task of HTTP that
-# reads the connection of a client. After each message, though, a protected task answers it, and waits last.
+# A task of another package can still get the exception, such as the task of HTTP that reads the connection of a
+# client. On Windows this is common while code prints: a write there waits, and meanwhile the first thread turns to
+# such tasks. So on Windows, DataBrowser takes Ctrl+C before Julia does, once it shares the REPL of the terminal:
+#
+# ```text
+#   Ctrl+C ──▶ take_interrupts runs within 0.2 s?  ── yes ──▶ it stops the code of the user
+#                                                  └─ no ───▶ the first thread computes: Julia throws into that code
+# ```
+#
+# TODO: on macOS and Linux, a task of another package that waited last still gets the exception.
 
 # Stop the code that the REPL evaluates, or the script if Julia runs no REPL. At the prompt there is nothing to
 # stop. This runs on the first thread, as that code does, so the code waits meanwhile.
@@ -40,6 +48,9 @@ const STOP_USER_CODE = Ref{Any}(stop_user_code)
 # What wakes `take_interrupts`, once that task runs, and the lock that guards it.
 const INTERRUPTED = Ref{Union{Nothing,Base.AsyncCondition}}(nothing)
 const INTERRUPTED_LOCK = ReentrantLock()
+
+# Whether a Ctrl+C that `on_ctrl_c` got waits for `take_interrupts`.
+const CTRL_C = Threads.Atomic{Bool}(false)
 
 """
     pass_interrupts()
@@ -67,20 +78,21 @@ end
 """
     take_interrupts(interrupted)
 
-Wait for `interrupted`, take the exception that Julia holds, and stop the code of the user, again and again.
+Wait for `interrupted`, take the exception that Julia holds or the Ctrl+C of [`on_ctrl_c`](@ref), and stop the code of the user, again and again.
 """
 function take_interrupts(interrupted::Base.AsyncCondition)
     while true
         try
             ## Julia throws the exception here, and nowhere else in this task.
             Base.reenable_sigint(() -> wait(interrupted))
+            Threads.atomic_xchg!(CTRL_C, false) || continue
         catch error
             error isa InterruptException || rethrow()
-            try
-                Base.invokelatest(STOP_USER_CODE[])
-            catch failure
-                @error "Ctrl+C could not stop the code" exception=(failure, catch_backtrace())
-            end
+        end
+        try
+            Base.invokelatest(STOP_USER_CODE[])
+        catch failure
+            @error "Ctrl+C could not stop the code" exception=(failure, catch_backtrace())
         end
     end
 end
@@ -103,4 +115,35 @@ function look_for_interrupts()
     @ccall uv_unref(handle::Ptr{Cvoid})::Cvoid
     Base.iolock_end()
     return
+end
+
+@static if Sys.iswindows()
+    """
+        on_ctrl_c(event) -> Cint
+
+    Ask [`take_interrupts`](@ref) to stop the code of the user, and give 1 once it did. If it does not run within 0.2 s, the
+    code computes on the first thread: give 0, and Windows calls the function of Julia, which throws into that code. Windows
+    calls this function at Ctrl+C, on a thread of its own.
+    """
+    function on_ctrl_c(event::UInt32)::Cint
+        event == 0 || return Cint(0)  # CTRL_C_EVENT
+        CTRL_C[] = true
+        @ccall uv_async_send((INTERRUPTED[]::Base.AsyncCondition).handle::Ptr{Cvoid})::Cint
+        for _ in 1:20
+            @ccall gc_safe=true "kernel32".Sleep(10::UInt32)::Cvoid
+            CTRL_C[] || return Cint(1)
+        end
+        return Cint(!Threads.atomic_xchg!(CTRL_C, false))
+    end
+
+    """
+        take_ctrl_c()
+
+    Let Windows call [`on_ctrl_c`](@ref) before the function of Julia at Ctrl+C. [`pass_interrupts`](@ref) must run first, and a
+    process that changes its console needs this call again.
+    """
+    function take_ctrl_c()::Nothing
+        @ccall "kernel32".SetConsoleCtrlHandler(@cfunction(on_ctrl_c, Cint, (UInt32,))::Ptr{Cvoid}, 1::Cint)::Cint
+        return nothing
+    end
 end
