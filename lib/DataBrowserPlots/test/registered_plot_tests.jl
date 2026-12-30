@@ -140,7 +140,7 @@ end
         shows(starts...) = (found = [piece.text for piece in read(workspace, "views/code/output").output.pieces]; length(found) == length(starts) && all(startswith.(found, starts)))
         @test [plot.label for plot in DataBrowserAPI.code(workspace.views["plot"])] == ["Line", "Points"]
         @test timedwait(() -> shows("DataBrowserRecipes.register_plot!(project, :numbers; label=\"Line\"", "new_figure(", "draw_line("), 30) === :ok
-        workspace["views/plot/state/choice"] = "Points"
+        workspace["views/plot/state/choice"] = Dict("numbers" => "Points")
         @test timedwait(() -> shows("DataBrowserRecipes.register_plot!(project, :numbers; label=\"Points\"", "new_figure(", "draw_points("), 30) === :ok
     finally
         close_workspace!(workspace)
@@ -183,13 +183,39 @@ end
         counted(items) = (figure = Figure(); Axis(figure[1, 1]; title="$(length(items)) items"); figure)
         workspace["views/plot/code"] = [only(code(view)) ∘ first_item, counted]
         @test title() == "D1"
-        workspace["views/plot/state/choice"] = "counted"
+        workspace["views/plot/state/choice"] = Dict("PlotTestTrace" => "counted")
         @test title() == "2 items"
         @test DataBrowserCore.choice_labels(code(view)) == ["Traces ∘ first_item", "counted"]
         ## The view has the label of its picked plot.
         @test workspace["views/plot/state/label"] == "counted"
         workspace["views/plot/code"] = nothing
         @test title() == "D1, D2" && workspace["views/plot/state/label"] == "Traces"
+    finally
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "a MakieView has a picked plot for each type of item" setup=[RegisteredPlotTests] begin
+    import DataBrowserRecipes, DataBrowserAPI
+    folder = mktempdir()
+    foreach(name -> write(joinpath(folder, name), "1"), ["a.long", "a.short"])
+    project = DataBrowserRecipes.define_project("two types"; sources=[folder], config=DataBrowserAPI.ProjectConfig(save=false))
+    for (kind, labels) in (:long => ["Line", "Points", "Mean"], :short => ["Bars", "Mean"])
+        DataBrowserRecipes.register_item!(project, kind; detect=file -> endswith(file.filepath, ".$kind"), read=file -> [1.0, 2.0])
+        foreach(label -> DataBrowserRecipes.register_plot!(project, kind; label, setup=(data, metadata) -> Figure(), draw=(data, metadata, figure) -> Axis(figure[1, 1]; title=label)), labels)
+    end
+    workspace = open_workspace(project)
+    try
+        DataBrowserCore.wait_workspace_idle!(workspace)
+        item(kind) = DataBrowserCore.item_address(only(x for x in keys(workspace.items) if DataBrowserAPI.kind(typeof(workspace.items[x])) === kind))
+        workspace.views["plot"] = MakieView()
+        function title(kind)
+            workspace["views/plot/input/items"] = [item(kind)]
+            return only(filter(c -> c isa Axis, output(workspace.views["plot"]).figure.content)).title[]
+        end
+        @test title(:long) == "Line" && title(:short) == "Bars"
+        workspace["views/plot/state/choice"] = Dict("long" => "Points", "short" => "Mean")
+        @test title(:long) == "Points" && title(:short) == "Mean" && title(:long) == "Points"
     finally
         close_workspace!(workspace)
     end

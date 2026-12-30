@@ -494,7 +494,7 @@ julia> workspace.views["plot"]
 MakieView "plot" · I–V
   output  views/plot/output
   input   views/plot/input/items   views/tree/output/selection
-  state   views/plot/state/choice  "I–V"
+  state   views/plot/state/choice  {"iv":"I–V"}
 ```
 """
 struct ViewHandle

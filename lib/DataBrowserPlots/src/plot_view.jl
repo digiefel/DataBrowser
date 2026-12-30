@@ -18,8 +18,8 @@ DataBrowserAPI.receive(workspace, ::AbstractPlotView, window, ::Stop) = stop_run
 A view of kind `:makie`: the Makie figure that its code makes from its input `items`. A [`GraficoView`](@ref) makes its
 figure from a plot made by `@plot` and shows it the same way.
 
-- Its code is a list of functions, each of which takes the items and gives a `Figure`. The user picks one in the menu of the window, or a script writes its label to the state `choice`. Unless
-  something else was assigned to `views/<view id>/code`, they are the plots that [`item_plots`](@ref) gives for the type of the items, sorted by label.
+- Its code is a list of functions, each of which takes the items and gives a `Figure`. The user picks one in the menu of the window. The state `choice` has the label of the picked one for each type of item, under its [`kind`](@ref DataBrowserAPI.kind), so that the plot of
+  one type stays when the user looks at another. A type without a label has the first function. For items of several types, a pick counts for each of them. Unless something else was assigned to `views/<view id>/code`, they are the plots that [`item_plots`](@ref) gives for the type of the items, sorted by label.
 - As for every view, code of your own takes the place of this list. It can combine the plots of the project with other functions, as in the example. If it gives items in place of a figure, the first plot that fits draws them.
 - What the user picks is a rectangle: the state `selection` holds it, as the limits of the axis that has it, `[xmin, ymin, xmax, ymax]`. Its key is the place of the axis in the grid of the figure: `"1,2"`
   for `fig[1, 2]`, and `"1,1/2,1"` for the place `[2, 1]` of a layout at `fig[1, 1]`.
@@ -30,7 +30,7 @@ figure from a plot made by `@plot` and shows it the same way.
 ```julia
 workspace.views["<view id>"] = MakieView()
 workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"    # draws what is selected in another view
-workspace["views/<view id>/state/choice"] = "<label of a plot>"
+workspace["views/<view id>/state/choice"] = Dict("<type of the items>" => "<label of a plot>")
 first_item(items) = items[1:1]
 workspace["views/<view id>/code"] = [plot ∘ first_item for plot in code(workspace.views["<view id>"])]    # the same plots, each of the first item alone
 workspace["views/<view id>/state/selection"] = Dict("1,1" => [0.1, 0.0, 0.3, 5.0])    # select x from 0.1 to 0.3 and y from 0 to 5
@@ -50,7 +50,7 @@ The renderer adds two states that `output` does not get (see `describe_view!` of
   writes its size here.
 """
 Base.@kwdef struct MakieView <: AbstractPlotView
-    choice::String = ""
+    choice::Dict{String,String} = Dict{String,String}()
 end
 DataBrowserAPI.kind(::Type{MakieView}) = :makie
 DataBrowserAPI.label(::MakieView)::String = "Plot"
@@ -58,7 +58,7 @@ DataBrowserAPI.label(::MakieView)::String = "Plot"
 function DataBrowserAPI.label(x::DataBrowserCore.PlacedView{MakieView})::String
     RUN_IN[] === nothing && return DataBrowserAPI.label(x.view)
     plots = DataBrowserCore.choices(RUN_IN[], x)
-    return isempty(plots) ? DataBrowserAPI.label(x.view) : DataBrowserCore.choice_label(DataBrowserCore.picked_choice(plots, x.view.choice))
+    return isempty(plots) ? DataBrowserAPI.label(x.view) : DataBrowserCore.choice_label(DataBrowserCore.picked_choice(RUN_IN[], x, plots))
 end
 
 # What the code of a `GraficoView` can be; see below.
@@ -196,7 +196,7 @@ DataBrowserAPI.output(figure::Makie.Figure, ::MakieView) = (; figure, message=""
 function DataBrowserAPI.output(items, view::MakieView)
     types = unique(typeof.(items))
     plots = common_plots(RUN_IN[].project, types)
-    isempty(plots) || return DataBrowserAPI.output(first(plots)(items), view)
+    isempty(plots) || return DataBrowserAPI.output(DataBrowserCore.picked_choice(plots, label_for(view, kinds_of(types), [plot.label for plot in plots]))(items), view)
     return (; figure=nothing, message=isempty(items) ? "" : missing_plot(types))
 end
 function DataBrowserAPI.output(items, view::GraficoView)
@@ -233,6 +233,13 @@ parts_of(plot::ItemPlot) = Any[plot.setup, plot.draw]
 # The plots that draw the items of a `MakieView`. No plot draws a selection without items, or items whose types are not known yet.
 DataBrowserAPI.code(x::DataBrowserCore.PlacedView{MakieView}) = plots_of(RUN_IN[], DataBrowserCore.input_ids(RUN_IN[], x))
 DataBrowserAPI.code(view::GraficoView) = plots_in(view.code)
+# The label that `view` has for items of these kinds: the first one that is among `labels`.
+label_for(view::MakieView, kinds, labels)::String = something(iterate(view.choice[kind] for kind in kinds if get(view.choice, kind, nothing) in labels), ("",))[1]
+kinds_of(types)::Vector{String} = sort!(unique!(String[string(DataBrowserAPI.kind(T)) for T in types]))
+kinds_of(workspace::Workspace, x) = kinds_of(types_of(workspace, DataBrowserCore.input_ids(workspace, x)))
+DataBrowserCore.picked_label(workspace::Workspace, x::DataBrowserCore.PlacedView{MakieView}, labels) = label_for(x.view, kinds_of(workspace, x), labels)
+DataBrowserCore.choice_with(workspace::Workspace, x::DataBrowserCore.PlacedView{MakieView}, label) =
+    (kinds = kinds_of(workspace, x); isempty(kinds) ? nothing : merge(x.view.choice, Dict(kind => label for kind in kinds)))
 # The types of the items, and so their plots, are known once the items are loaded. Without items there is nothing to draw.
 function DataBrowserCore.with_code!(given::Vector{Any}, workspace::Workspace, x::DataBrowserCore.PlacedView{MakieView})
     isempty(given[1]) || (given[1] = DataBrowserCore.after_code(workspace, x, given[1]))
@@ -384,7 +391,8 @@ catch error
 end
 
 # The plots that fit the computed items among `ids`, from their types alone. The type of another item is not known yet, since a `process` method can change it.
-plots_of(workspace::Workspace, ids) = common_plots(workspace.project, unique(DataBrowserCore.valuetype(workspace, x) for x in ids if readiness(workspace, x) == CURRENT))
+plots_of(workspace::Workspace, ids) = common_plots(workspace.project, types_of(workspace, ids))
+types_of(workspace::Workspace, ids) = unique(DataBrowserCore.valuetype(workspace, x) for x in ids if readiness(workspace, x) == CURRENT)
 
 # The plots that `item_plots` gives for every type of `types` in `project`, sorted by label. Two
 # types can give plots with one label and different functions, so a plot counts for both types only
