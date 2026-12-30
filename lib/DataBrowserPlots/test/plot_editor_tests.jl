@@ -220,6 +220,42 @@ end
     end
 end
 
+@testitem "the user picks one of several plots, and the plot editor changes that one" setup=[PlotEditorTests, PlotWindows] begin
+    using DataBrowserCore: Address
+    folder = mktempdir()
+    project = EditorTestProject(EditorTestSource(EditorTestSweep[]), folder)
+    workspace = open_workspace(project)
+    waits(f) = timedwait(f, 60; pollint=0.01) === :ok
+    lines = "@plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end"
+    choices(workspace) = (table = read(workspace, "views/plot/code").table; [String(label) => picked for (label, picked) in zip(table.label, table.picked)])
+    try
+        mkpath(joinpath(folder, "plots"))
+        write(joinpath(folder, "plots", "a.jl"), lines)
+        workspace.views["plot"] = GraficoView()
+        workspace["views/plot/code"] = [Address("files/plots/a.jl"), @plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end]
+        workspace["views/plot/state/choice"] = "plot"
+        @test choices(workspace) == ["a.jl" => false, "plot" => true]
+        window = open_window(workspace)
+        @test waits(() -> figure(window) !== nothing)
+        editor_command(window, Dict("cmd" => "add_layer", "plottype_expr" => "Scatter"))
+        @test waits(() -> choices(workspace) == ["a.jl" => false, "plot.jl" => true])
+        @test occursin("Scatter", read(joinpath(folder, "plots", "plot.jl"), String))
+        workspace["views/plot/state/choice"] = "a.jl"
+        shown() = string(workspace["views/plot/output"].plot)
+        @test !occursin("Scatter", shown())
+        @test read(joinpath(folder, "plots", "a.jl"), String) == lines
+    finally
+        close_workspace!(workspace)
+    end
+    ## The files and the picked one are there after the workspace opens again.
+    workspace = open_workspace(project)
+    try
+        @test choices(workspace) == ["a.jl" => true, "plot.jl" => false]
+    finally
+        close_workspace!(workspace)
+    end
+end
+
 @testitem "a copy of a view keeps the plot that a script made" setup=[PlotEditorTests, PlotWindows] begin
     workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir()))
     try

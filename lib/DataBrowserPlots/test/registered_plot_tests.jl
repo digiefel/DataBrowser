@@ -70,9 +70,9 @@ end
         ## The ids of the traces exist once the source has reported them.
         DataBrowserCore.wait_workspace_idle!(workspace)
         ## `output` gives what a view shows: the Makie figure of the plot of its items.
-        found = output(workspace, ViewInput(["items/b", "items/a"]), MakieView())
+        shown(view) = (workspace.views["plot"] = view; workspace["views/plot/input/items"] = ["items/b", "items/a"]; output(workspace.views["plot"]))
+        found = shown(MakieView())
         @test found.labels == ["Traces"]
-        @test isempty(found.waiting) && found.drawn == ["b", "a"]
         drawn = found.figure
         axis = only(filter(c -> c isa Axis, drawn.content))
         @test axis.title[] == "D2, D1"
@@ -82,8 +82,7 @@ end
             visual(Lines)
         end
         for plot in (own, own + own, Graphic([own own]))
-            found = output(workspace, ViewInput(["items/b", "items/a"]), GraficoView(plot))
-            @test isempty(found.drawn) && found.figure isa Figure
+            @test shown(GraficoView(plot)).figure isa Figure
         end
         ## The plot editor lists the metadata and the fields of the data of the first item.
         columns = Grafico.sample_columns(workspace.items[["a"]])
@@ -149,24 +148,37 @@ end
 end
 
 @testitem "a view without a figure says why" setup=[RegisteredPlotTests] begin
-    project = PlotTestProject(PlotTestSource([PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "broken", [3.0])]))
+    project = PlotTestProject(PlotTestSource([PlotTestTrace("a", "D1", [1.0, 2.0]), PlotTestTrace("b", "broken", [3.0]), PlotTestTrace("c", "D2", [4.0])]))
     workspace = open_workspace(project)
     try
         DataBrowserCore.wait_workspace_idle!(workspace)
-        message(items...; plot="") = output(workspace, ViewInput([items...]), MakieView(; plot)).message
+        function message(items...; plot="")
+            workspace.views["plot"] = MakieView(; plot)
+            workspace["views/plot/input/items"] = String[items...]
+            return output(workspace.views["plot"]).message
+        end
         @test message("items/a") == ""
         @test message("items/a"; plot="Trace") == "These items have no plot 'Trace'. Their plots: Traces"
         ## An item that failed is left out while others are drawn.
         @test message("items/a", "items/b") == ""
-        @test message("items/b") == "The item failed. b: the device is broken"
+        @test workspace["views/plot/output/failed"].id == ["b"]
+        ## The code of the view chooses among the items before the plot draws them.
+        lines_of(figure) = count(plot -> plot isa Lines, only(filter(c -> c isa Axis, figure.content)).scene.plots)
+        workspace["views/plot/input/items"] = ["items/a", "items/c"]
+        @test lines_of(output(workspace.views["plot"]).figure) == 2
+        first_item(items) = items[1:1]
+        workspace["views/plot/code"] = [first_item, identity]
+        @test lines_of(output(workspace.views["plot"]).figure) == 1
+        workspace["views/plot/state/choice"] = "identity"
+        @test lines_of(output(workspace.views["plot"]).figure) == 2
+        @test_throws "The item failed. b: the device is broken" message("items/b")
         ## An empty selection needs no explanation.
         @test message() == ""
     finally
         close_workspace!(workspace)
     end
     ## A plot registered for another kind, as after a typing error, draws no item.
-    found = (; ids=["c"], drawn=["c"], failed=String[], types=Set{Type}([PlotTestTrace]), labels=String[], chosen="")
-    @test DataBrowserPlots.missing_figure(nothing, found) == "The project has no plot for items of the kind `PlotTestTrace`"
+    @test DataBrowserPlots.missing_plot([PlotTestTrace], String[], "") == "The project has no plot for items of the kind `PlotTestTrace`"
 end
 
 @testitem "items of several types take only the plots that every type shares" setup=[RegisteredPlotTests] begin

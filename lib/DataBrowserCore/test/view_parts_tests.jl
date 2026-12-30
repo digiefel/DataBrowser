@@ -23,7 +23,8 @@ API.id(x::Union{NumberFile,Number}) = x.name
 API.label(x::Union{NumberFiles,NumberFile}) = API.id(x)
 API.fingerprint(::NumberFile) = 1
 API.watch_source(::NumberFiles, on_change; cancel_token) = on_change(API.SourceChanges(NumberFile.(["a", "b", "c", "d", "e"]); complete=true))
-API.read(::NumbersProject, ::NumberFiles, file::NumberFile) = Number(file.name)
+# The read of an item fails if the folder of the project has a file with its name.
+API.read(project::NumbersProject, ::NumberFiles, file::NumberFile) = ispath(joinpath(project.folder, file.name)) ? error("no value in $(file.name)") : Number(file.name)
 API.data(x::Number) = Int(only(x.name)) - Int('a') + 1
 
 # A view as its author writes it: the struct is the state, and the first argument of `output` is the input. Each bar counts the numbers
@@ -231,6 +232,27 @@ end
     end
 end
 
+@testitem "a view leaves out the items that failed, and says which" setup=[ViewPartsTests] begin
+    folder = mktempdir()
+    touch(joinpath(folder, "b"))
+    in_workspace(folder) do workspace
+        workspace.views["bars"] = Bars()
+        workspace["views/bars/input/items"] = ["items/a", "items/b", "items/c"]
+        ## The numbers 1 and 3, in bars of width 2.
+        @test workspace["views/bars/output"].counts == [1, 1]
+        @test workspace["views/bars/output/failed"] == (id=["b"], label=["b"], error=["no value in b"])
+        workspace.views["table"] = DBCore.TableView()
+        workspace["views/table/input/items"] = ["items/a", "items/b", "items/c"]
+        ## A table shows the error in the place of the item, unless its code makes one table of all.
+        @test isempty(workspace["views/table/output/failed"].id)
+        workspace["views/table/code"] = items -> [item.name for item in items]
+        @test workspace["views/table/output/value"] == ["a", "c"] && workspace["views/table/output/failed"].id == ["b"]
+        ## Without an item that works, there is no output.
+        workspace["views/bars/input/items"] = ["items/b"]
+        @test_throws "no value in b" workspace["views/bars/output"]
+    end
+end
+
 @testitem "a view has code of its own, which adds to the output of its type" setup=[ViewPartsTests] begin
     using DataBrowserCore: Address, TableView, TextView
     Base.@kwdef struct Letters <: API.AbstractView
@@ -265,8 +287,6 @@ end
         workspace["views/changed/code"] = [reverse, reverse ∘ reverse]
         workspace["views/changed/state/choice"] = "reverse ∘ reverse"
         @test shown("changed") == "a-b-c" && shown("plain") == "c+b+a"
-        workspace.views["tree"] = DBCore.TreeView()
-        @test_throws Exception workspace["views/tree/code"] = sorted
     end
     in_workspace(folder) do workspace
         @test workspace["views/changed/output"] == "a-b-c" && workspace["views/plain/output"] == "c+b+a"
@@ -274,6 +294,31 @@ end
         @test workspace["views/changed/output"] == "c-b-a"
         workspace["views/changed/code"] = nothing
         @test workspace["views/changed/output"] == "a-b-c"
+    end
+end
+
+@testitem "the code of a tree and of a metadata table chooses the items that they show" setup=[ViewPartsTests] begin
+    in_workspace() do workspace
+        DBCore.wait_workspace_idle!(workspace)
+        workspace.views["tree"] = DBCore.TreeView(; sort="")
+        workspace.views["table"] = DBCore.MetadataTable()
+        shown(view) = String[x for x in (view == "tree" ? workspace["views/tree/output"].items.id : workspace["views/table/output"].cells.id)]
+        ## The items of the workspace are the numbers and the group of their source.
+        large(items) = filter(item -> item isa ViewPartsTests.Number && API.data(item) > 3, items)
+        for view in ("tree", "table")
+            all = shown(view)
+            @test issubset(["a", "b", "c", "d", "e"], all)
+            workspace["views/$view/code"] = [large, reverse ∘ large]
+            @test shown(view) == ["d", "e"]
+            workspace["views/$view/state/choice"] = "reverse ∘ large"
+            @test shown(view) == ["e", "d"]
+            workspace["views/$view/code"] = nothing
+            @test shown(view) == all
+        end
+        ## The code of a metadata table gets the items of its input.
+        workspace["views/table/input/items"] = ["items/a", "items/d"]
+        workspace["views/table/code"] = large
+        @test shown("table") == ["d"]
     end
 end
 

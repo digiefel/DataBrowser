@@ -70,7 +70,8 @@ makedocs(
     clean=true,
     sitename="DataBrowser",
     # The API page holds every public docstring, so it is larger than the limit for a page.
-    format=Documenter.HTML(prettyurls=false, size_threshold_ignore=["api.md"]),
+    # The page of a long Julia file is also larger than the 200 KiB that Documenter allows.
+    format=Documenter.HTML(prettyurls=false, size_threshold=400 * 1024, size_threshold_ignore=["api.md"]),
     doctest=false,
     checkdocs=:none,
     # TODO: an error again once `AbstractDataItem` has a docstring and the public docstrings link

@@ -1004,7 +1004,7 @@ changes as the user works in the view, such as a sort and what the user selected
       └──── the user works in a view ┘
 ```
 
-The Julia struct of a view holds its state, and all views of a type share a method of `output`, whose arguments are the input. A view that gets data can also have code of its own, such as a merge of its items,
+The Julia struct of a view holds its state, and all views of a type share a method of `output`, whose arguments are the input. A view can also have code of its own, such as a merge of its items,
 which runs before `output`. This code can be a list of choices, from which the user picks one, as from the plots of a `MakieView`. Each part has an address, and the input, a state and the code can also take the address of
 another value and follow it, so views use each other's selections and outputs. The workspace gives every view a selection and a label. An assignment to
 `workspace.views["<view id>"]` adds the view to the workspace, which keeps it across sessions in `databrowser.toml` even while no client is
@@ -1022,7 +1022,7 @@ A background task (`tell!`) follows the workspace and the assignments, and gives
 
 A *data view*, such as a table, an image or a histogram, gets the items that it shows, and a *workspace view*, such as the tree, gets the whole
 workspace. The first argument of `output` tells the two apart. A data view can compute one output from all its items, or return one output for each item. In the second case, the first items show while the
-others still load, and an item that fails leaves the others. A project adds a way to look at its data with one type and one method of `output`. A `SmartView` is a data
+others still load, and an item that fails leaves the others. An output of all items leaves out those that failed, and the window says so. A project adds a way to look at its data with one type and one method of `output`. A `SmartView` is a data
 view that routes each value to the data view that the user chose for its type, or a default one.
 
 `serve(workspace)` in `DataBrowser` lets clients follow, read and write the values at these addresses over a WebSocket,

@@ -251,9 +251,13 @@ input(x::PlacedView, name::Symbol)::Union{Nothing,ViewInput} =
 # The arguments that `f`, a function such as `output`, takes before the view of `x`. The first one is what the code of this view makes of the input.
 function arguments(f, workspace::Workspace, x::PlacedView)::Vector{Any}
     given = given_arguments(f, workspace, x)
-    isempty(given) || !has_code(x) || (given[1] = after_code(workspace, x, given[1]))
+    isempty(given) || !has_code(x) || with_code!(given, workspace, x)
     return given
 end
+with_code!(given::Vector{Any}, workspace::Workspace, x::PlacedView) = given[1] = after_code(workspace, x, given[1])
+# The code of a metadata table chooses its items.
+with_code!(given::Vector{Any}, workspace::Workspace, x::PlacedView{MetadataTable}) =
+    given[2] = ViewInput(item_address.(coded_ids(workspace, x, given[2] === nothing ? keys(workspace.items) : items(workspace, given[2]))))
 given_arguments(f, workspace::Workspace, x::PlacedView)::Vector{Any} = Any[argument(T, workspace, x, name) for (name, T) in parameters(f, typeof(x.view))]
 argument(::Type{Workspace}, workspace::Workspace, ::PlacedView, ::Symbol) = workspace
 argument(::Type{<:Union{Nothing,ViewInput}}, ::Workspace, x::PlacedView, name::Symbol) = input(x, name)
@@ -320,6 +324,7 @@ Internal. An address of a value of the view with the id `view`. `string` writes 
 | `:run` | none | `views/<view id>/run` | when that code runs, and whether the output is up to date (see [`Runs.jl`](Runs.md)) |
 | `:messages` | none | `views/<view id>/messages` | the messages between the host part and the client part of the view (see [`Messages.jl`](Messages.md)) |
 | `:output` | `:selection` | `views/<view id>/output/selection` | the items, or the parts of their data, that are selected in the view |
+| none | none | `views/<view id>/output/failed` | the items that the output leaves out because they failed (see [Items that failed](DataViews.md#Items-that-failed)) |
 | `:input` | an input | `views/<view id>/input/<input>` | what the input follows, such as `items` |
 | `:state` | a field | `views/<view id>/state/<field>` | a state, such as `sort` |
 | `:state` | `:selection` | `views/<view id>/state/selection` | what the user picked in the view |
@@ -648,6 +653,7 @@ function remove_values!(views::Views, id::String, view::PlacedView)::Nothing
         delete!(views.follows, address)
     end
     delete!(views.picked_at, id)
+    delete!(views.coded, id)
     return nothing
 end
 
@@ -829,8 +835,8 @@ followed_value(::Workspace, ::Nothing) = nothing
 """
     getindex(workspace, input::ViewInput)
 
-The value of `input`, as the `output` of a view gets it: the items that it gives, as
-`workspace.items[ids]` gives them, or the value that it follows, such as the output of another view. A
+The value of `input`: the items that it gives, as
+`workspace.items[ids]` gives them, so an item that failed throws its error, or the value that it follows, such as the output of another view. A
 view that follows the output of another view so runs the code of that view first, and waits for its
 result:
 
@@ -1885,7 +1891,9 @@ function view_output(x::OutputRead)
         run() = with(() -> shown_output(x.workspace, view), READ_VIEW => x.output.view_id)
         found = view isa PlacedView{CodeView} ? run() : recorded(() -> with_first(x.workspace, run()), x.workspace, x.output.view_id)
         ## The address of such a field would be that of the selection.
-        hasproperty(found, :selection) && error("The output of a $(type_name(view)) has a field 'selection', which every view has already")
+        for name in (:selection, :failed)
+            hasproperty(found, name) && error("The output of a $(type_name(view)) has a field '$name', which every view has already")
+        end
         return found
     catch error
         @lock views.lock views.thrown[x.output.view_id] = x.output.form => error
@@ -1894,7 +1902,7 @@ function view_output(x::OutputRead)
 end
 
 # What the code of `x` gives for its input and its state. `DataViews.jl` has the method for a `ValueView`.
-shown_output(workspace::Workspace, x::PlacedView) = listed(workspace, x, Base.invokelatest(output, arguments(output, workspace, x)..., x.view))
+shown_output(workspace::Workspace, x::PlacedView) = listed(workspace, x, with(() -> Base.invokelatest(output, arguments(output, workspace, x)..., x.view), RUN_IN => workspace))
 
 """
     shares_output(view::AbstractView) -> Bool
@@ -2484,7 +2492,7 @@ function Views(project::AbstractProject, folder::String)
     views = Views(ReentrantLock(), Dict{String,AbstractView}(), String[], Dict{String,Any}(), Dict{String,Int}(),
         Dict{String,Vector{Subscription}}(), Any[], Dict{String,Set{IdKey}}(), Pair{String,Any}[], false, false, nothing => ComputationKey[], Wake(), Base.Event(true), false, Dict{String,FileWatching.FolderMonitor}(),
         Dict{String,AbstractView}(), 0, Dict{String,Vector{ComputationKey}}(), Dict{String,Pair{String,Any}}(), Dict{String,Vector{String}}(), Dict{String,Tuple{Int,Any}}(),
-        Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}(), Set{String}(), Dict{String,ViewRuns}(), Dict{String,Any}(), WatchedRuns(), Dict{String,String}(), Dict{String,Int}(), Dict{Symbol,Vector{Pair{Symbol,Any}}}(), 0)
+        Dict{String,@NamedTuple{text::String, tried::String, used::Float64}}(), Set{String}(), Dict{String,ViewRuns}(), Dict{String,Any}(), WatchedRuns(), Dict{String,String}(), Dict{String,Int}(), Dict{String,Any}(), Dict{Symbol,Vector{Pair{Symbol,Any}}}(), 0)
     path = joinpath(folder, SETTINGS_FILENAME)
     table = isfile(path) ? get(TOML.parsefile(path), project_name(project), nothing) : nothing
     table === nothing || union!(views.modules_off, (name for (name, on) in get(table, "modules", Dict()) if !on))

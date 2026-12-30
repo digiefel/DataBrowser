@@ -246,14 +246,15 @@ field(view::ViewHandle, name::AbstractString) = Symbol(name) in VIEW_PARTS ? Vie
 function next_words(walk::Walk, at::ViewAddress)
     at.part in (:input, :state) && at.name === Symbol("") && return field_names(walk.workspace, at)
     words = next_words(walk, value_at(walk, at))
-    return has_selection(walk, at) ? ["selection"; words] : words
+    return is_output(at) ? ["selection"; "failed"; words] : words
 end
-# The selection is a part of the output that needs no other part of it.
-has(walk::Walk, at::ViewAddress, name) = name == "selection" && has_selection(walk, at) || name in next_words(walk, at)
-has_selection(::Walk, at::ViewAddress)::Bool = at == ViewAddress(at.view, :output)
+# The selection and the items that failed are parts of the output that need no other part of it.
+has(walk::Walk, at::ViewAddress, name) = is_output(at) && name in ("selection", "failed") || name in next_words(walk, at)
+is_output(at::ViewAddress)::Bool = at == ViewAddress(at.view, :output)
 field_names(workspace::Workspace, at::ViewAddress) = String[String(field.name) for field in view_fields(declared(workspace, at.view)) if field.role in (at.part === :input ? (:input,) : (:state, :drawing, :selection, :label))]
 entered(walk::Walk, at::ViewAddress, name::AbstractString) =
     at.name === Symbol("") && (at.part in (:input, :state) || at.part === :output && name == "selection") ? Some(ViewAddress(at.view, at.part, Symbol(name))) :
+    is_output(at) && name == "failed" ? Some(left_out(walk.workspace, at.view)) :
     entered(walk, value_at(walk, at), name)
 reached(walk::Walk, at::ViewAddress) = reached(walk, value_at(walk, at))
 # The value at `at`, or the [`InputItems`](@ref) of an input that follows items, which nothing has loaded yet.

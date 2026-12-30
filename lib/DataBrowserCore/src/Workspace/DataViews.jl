@@ -58,7 +58,7 @@ DataBrowserAPI.output(value, view::SmartView) = output(value, routed(view, value
 routed(view::AbstractView, _) = view
 routed(view::SmartView, value) = chosen(view.views, value)
 
-# The items of an input, as `output` gets them. They are computed and loaded at the first look at one of them, so a generator over them costs nothing. A function
+# The items of an input, as `output` gets them, without those that failed. They are computed and loaded at the first look at one of them, so a generator over them costs nothing. A function
 # loads them, because with a `Workspace` here, the code revision of the output would follow the code of the whole workspace.
 struct GivenItems <: AbstractVector{AbstractDataItem}
     ids::Vector{String}
@@ -67,15 +67,54 @@ struct GivenItems <: AbstractVector{AbstractDataItem}
 end
 # An output can hold the items, for example in a function. A copy of `load` would copy the workspace.
 DataBrowserCache.safe_copy(x::GivenItems, ::Ref{Int}) = x
-Base.size(x::GivenItems) = size(x.ids)
+# The number of items is known once each is computed or failed, so `length(items)` waits for them.
+Base.size(x::GivenItems) = size(loaded_items(x))
 loaded_items(x::GivenItems)::Vector = x.loaded[] === nothing ? (x.loaded[] = x.load()) : x.loaded[]
 Base.getindex(x::GivenItems, n::Int) = loaded_items(x)[n]
 Base.iterate(x::GivenItems, state...) = iterate(loaded_items(x), state...)
 # What an argument of the type `T` gets for the input `given`: a method for a list of one type of items, such as `Vector{<item type>}`, gets that list.
 function given_value(T::Type, workspace::Workspace, given::ViewInput)
-    followed_value(workspace, given) === nothing && GivenItems <: T || return workspace[given]
-    return GivenItems(items(workspace, given), () -> workspace[given], Ref{Union{Nothing,Vector}}(nothing))
+    followed_value(workspace, given) === nothing || return workspace[given]
+    ids = items(workspace, given)
+    return GivenItems <: T ? GivenItems(ids, () -> working_items(workspace, ids), Ref{Union{Nothing,Vector}}(nothing)) : working_items(workspace, ids)
 end
+
+# ## Items that failed
+#
+# A `read` or a `process` can fail for some of the items that a view gets. The view then computes its output from the others:
+#
+# ```text
+#     items a, b, c; b failed ──▶ output([a, c], view) ──▶ views/<view id>/output
+#                                 b and its error      ──▶ views/<view id>/output/failed ──▶ the title of the window: "Left out 1 failed item"
+# ```
+#
+# If every item failed, the output is the error of the first one. A view that shows each item on its own, such as a `TableView`, shows the error in the place of the item instead,
+# and a tree or a metadata table lists the item.
+
+# The items `ids`, without those that failed. It waits until each is computed or failed.
+function working_items(workspace::Workspace, ids::Vector{String})::Vector
+    present = filter(x -> haskey(workspace.items, x), ids)
+    wait_settled(workspace, present)
+    working = filter(x -> readiness(workspace, x) != FAILED, present)
+    isempty(working) && !isempty(present) && error(all_failed(workspace, present))
+    return workspace.items[working]
+end
+# What a view says when all of its items, `ids`, failed.
+all_failed(workspace::Workspace, ids::Vector{String})::String =
+    "$(length(ids) == 1 ? "The item" : "All $(length(ids)) items") failed. $(label(workspace, first(ids))): $(failure_line(workspace, first(ids)))"
+# Why the item `x` failed, in one line. The first line of its error says which call failed, such as `Failed to process a.csv`, the second one why, and the others are the stack trace.
+failure_line(workspace::Workspace, x::AbstractString)::String = (lines = split(failure(workspace, x), '\n'); lines[min(2, end)])
+
+# The items that the output of the view `x` leaves out because they failed, as a table.
+function left_out(workspace::Workspace, x::AbstractString)
+    views = workspace.view_table
+    view = @lock views.lock ran(views, x)
+    ids = takes_data(view) ? filter(id -> readiness(workspace, id) == FAILED, input_ids(workspace, view)) : String[]
+    return (; id=ids, label=String[label(workspace, id) for id in ids], error=String[failure_line(workspace, id) for id in ids])
+end
+# Whether `output` gets the items of `x` themselves, all at once.
+# TODO: a plot made by `@plot` with data of its own reads no items, but still counts those that failed.
+takes_data(x::PlacedView)::Bool = any(((_, T),) -> !(T <: Union{Nothing,Workspace,ViewInput}), parameters(output, typeof(x.view)))
 
 # What the workspace keeps for `found`, what `output` gave: for a generator with one entry for each item, these entries, and for the items themselves, a vector of them. A generator with an
 # `if` or a second `for` gives a vector too, since its entries belong to no single item.
@@ -84,7 +123,7 @@ listed(::Workspace, ::PlacedView, found::GivenItems) = loaded_items(found)
 listed(::Workspace, ::PlacedView, found::Union{Base.Generator,Iterators.Flatten}) = collect(found)
 # TODO: this takes the label of every item, also of those beyond the screen.
 listed(workspace::Workspace, x::PlacedView, found::Base.Generator{GivenItems}) =
-    ShownItems(length(found), Any[ItemShown(id, label(workspace, id), x.view, found.f) for id in found.iter.ids])
+    ShownItems(length(found.iter.ids), Any[ItemShown(id, label(workspace, id), x.view, found.f) for id in found.iter.ids])
 
 """
     ItemShown(id, label, view, f)
@@ -375,6 +414,7 @@ const ValueView = Union{SmartView,TableView,ImageView,TextView,PageView,Structur
 DataBrowserAPI.kind(::Type{<:ValueView}) = :data
 PlacedView(view::ValueView) = PlacedView(view, 1:20)
 view_inputs(::Type{<:ValueView})::Vector{Pair{Symbol,Type}} = [:items => ViewInput]
+takes_data(x::PlacedView{<:ValueView})::Bool = has_code(x)
 # Whether a view of the type `V` can show one value, such as the data of an item, beside a list of items.
 shows_values(::Type{<:ValueView})::Bool = true
 shows_values(V::Type{<:AbstractView})::Bool = (found = view_methods(output, V); any(takes_items, found) && !all(takes_items, found))

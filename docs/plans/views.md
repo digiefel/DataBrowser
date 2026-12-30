@@ -180,9 +180,7 @@ computations (section 3), and section 7 lists the names used in JavaScript. Thes
 | the state fields shown above | hold what a window asks for |
 | the address `items/<item id>/members` | gives the ids of the members of a group from Core's tables, without loading data, as `items/<item id>/groups` gives its groups today |
 
-`workspace[input]`, the value of an input, should leave out items that failed,
-so that one failed item does not hide the others, and Core sends the names of the failed items and
-their errors to the window. Inside `output`, `workspace[input]` gives the values that Core keeps for views,
+Inside `output`, `workspace[input]` gives the values that Core keeps for views,
 so panning never loads them again. Views share those values, so a view must not change them.
 
 ## 3. Computations, and one request from the client to Julia and back
@@ -815,26 +813,7 @@ These smaller variants of the proposed model were also considered:
 
 ## 10. Choices to make
 
-1. **How a plot gets the data and the metadata of several items.** Take a plot of the I–V sweeps
-   of the selected devices: one line for each item, from its data, with a color for each value of
-   its metadata `device`. Its author wants to write only this, with plain Julia values:
-
-   ```julia
-   draw(sweeps, devices)    # sweeps: the data of each item, any Julia value; devices: its metadata
-   ```
-
-   Neither kind of view gives that:
-
-   | | gets | handles by itself |
-   | --- | --- | --- |
-   | data view, `output(data, view)` | the data of one item | nothing |
-   | workspace view, `output(workspace, view)` | the whole workspace | which items are computed, running or failed; asking for the others; loading their data; keeping it in the cache |
-
-   This is a fault of the contract. Because neither kind fits, the plot views had to become
-   workspace views, and DataBrowserPlots now copies what Core does for the other views (its
-   `fitting`). The open question is how a view asks for the data and the metadata of several
-   items, and only the parts it uses, while Core does the waiting and the loading.
-2. **Who draws a view, the host or the client.** Today the two draw differently:
+1. **Who draws a view, the host or the client.** Today the two draw differently:
 
    ```text
    plot:   Julia host: data ──▶ Makie figure ──▶ WgpuMakie messages ──▶ client: viewer draws them
@@ -850,18 +829,18 @@ These smaller variants of the proposed model were also considered:
    every view: an I–V plot with fits wants Julia, a table of a million rows wants to scroll in the
    client. The open question is how one view contract covers both, and how an author chooses
    without writing a view twice.
-3. **Zoom and scrolling between items.** In this proposal, all values of the same type in a
+2. **Zoom and scrolling between items.** In this proposal, all values of the same type in a
    `SmartView` share them. They stay as they are when another item is selected, which helps to
    compare similar signals or images. The other choice is to save them for each item. Each one then
    opens where the user left it, but the settings file grows with each item viewed.
-4. **Conditions that are turned off.** The state `filter` holds the SQL of the conditions that
+3. **Conditions that are turned off.** The state `filter` holds the SQL of the conditions that
    apply, and a window keeps the ones that are turned off until it closes. To keep them after
    reopening, they need a second list in the state, which scripts can also change.
-5. **Computations before the plot.** A plot's `output` calls `Figure`, whose `apply` lines call
+4. **Computations before the plot.** A plot's `output` calls `Figure`, whose `apply` lines call
    `evaluate`, so Core learns of them only while the plot's output runs, and runs them one after the
    other. If Grafico returned these computations first, Core could compute them in parallel before the
    output.
-6. **Functions that a client writes in its own language.** Today a client can only name functions
+5. **Functions that a client writes in its own language.** Today a client can only name functions
    that the host has (section 3.3). Core could also run a function that a client sends as a
    WebAssembly module, a compiled program that any language can produce and that runs the same on
    every system. Such a module reads and writes only its own block of memory. Core can put the

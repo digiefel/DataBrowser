@@ -541,6 +541,8 @@ mutable struct Views
     ## picked in it, the revision of its output for which the items that belong to it were found. See `follow!` and `pick!`.
     const follows::Dict{String,String}
     const picked_at::Dict{String,Int}
+    ## Under `lock`: the items that the code of a tree or a metadata table chose, by the id of the view, with what they were computed from (see `coded_ids`).
+    const coded::Dict{String,Any}
     ## Under `lock`: for each kind of view, the states that only its renderer uses, each with its starting value; see `describe_view!`.
     const drawing::Dict{Symbol,Vector{Pair{Symbol,Any}}}
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
@@ -936,7 +938,7 @@ Base.propertynames(::Workspace, private::Bool=false) = private ?
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
 public saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, items,
-    label, processed, current_view, shows!, revision, made_from, file_versions, shares_output, change_shown!, start_run!, RunStopped, stored, function_name, id, add_module!, add_renderers!
+    label, processed, current_view, view_to_run, input_ids, all_failed, readiness, RUN_IN, arguments, shows!, revision, made_from, file_versions, shares_output, change_shown!, start_run!, RunStopped, stored, function_name, id, add_module!, add_renderers!
 
 # Create the state of `project` in `folder` with its sources `opened` and its `config`, with the
 # computations that its catalog in `saved` has. The lock of the project, `locked`, is held already.
