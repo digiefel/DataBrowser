@@ -8,11 +8,11 @@
 #
 # The drag changes `response.jl`. Save a change of any of these files while the window is open, and the window shows it. In the terminal in the window,
 #
-#     write!(workspace, "modules", Dict("pulse.jl" => false))
+#     workspace.modules["pulse.jl"] = false
 #
-# switches the module in `pulse.jl` off, and then the two numbers of the pulse have a slider each. `modules(workspace)` lists all modules.
+# switches the module in `pulse.jl` off, and then the two numbers of the pulse have a slider each. `workspace.modules` lists all modules.
 using DataBrowser, Revise
-using DataBrowser: wait_workspace_idle!, item_address, visualize!, write!, modules, MakieView, CodeView
+using DataBrowser: wait_workspace_idle!, item_address, MakieView, CodeView
 
 # Revise loads each saved change of the code.
 includet(joinpath(@__DIR__, "response.jl"))
@@ -30,9 +30,9 @@ register_plot!(project, :filter; label="Response", setup=(data, metadata) -> Fig
 
 workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
-visualize!(workspace, MakieView(; items=item_address.(filter(endswith(".txt"), items(workspace)))); id="plot")
-visualize!(workspace, CodeView(; code="view/plot/code"); id="code")
-write!(workspace, "client/DataBrowserLive/layout", (; split="right", ratio=0.5, first=(; id="w-plot", view="plot"), second=(; id="w-code", view="code")))
+workspace.views["plot"] = MakieView(; items=item_address.(filter(endswith(".txt"), keys(workspace.items))))
+workspace.views["code"] = CodeView(; code="views/plot/code")
+workspace["clients/DataBrowserLive/layout"] = (; split="right", ratio=0.5, first=(; id="w-plot", view="plot"), second=(; id="w-code", view="code"))
 
 browser = open_browser(workspace)
 while !isinteractive() && isopen(browser)

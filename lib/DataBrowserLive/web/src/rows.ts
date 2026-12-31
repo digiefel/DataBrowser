@@ -7,7 +7,7 @@
 // at the release, the view writes the selection to its output once. The workspace makes it a
 // subitem of the item. A view without an output `selection` selects no rows.
 //
-// The address item/<id>/subitems gives every subitem of an item, also one that a script made, with
+// The address items/<id>/subitems gives every subitem of an item, also one that a script made, with
 // its positions in each dimension as ranges. The view reads it each time it draws the item, and
 // tints the cells on screen that a subitem holds, in a table or a grid.
 // TODO: select elements of an array, a rectangle of an image, characters of a text and fields of a structure.
@@ -121,7 +121,7 @@ export function rowSelection(el: HTMLElement, rt: Runtime, view: View) {
 
     /** Read the subitems of the item `id`, and mark the cells that they hold: a cell at a row and a column, and at the first element of every other dimension. */
     readSubitems: async (id: string) => {
-      const reply = await rt.read(at('item', id, 'subitems')).catch(() => undefined)
+      const reply = await rt.read(at('items', id, 'subitems')).catch(() => undefined)
       if (reply?.kind !== 'subitems' || !reply.subitems.length) held.delete(id)
       else {
         const { subitems } = reply

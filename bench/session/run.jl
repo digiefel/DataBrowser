@@ -29,7 +29,7 @@ const WATCH = get(ENV, "SESSION_WATCH_TREE", "1") == "1"
 const OUT = mkpath(joinpath(@__DIR__, "..", "results", "session-$(REAL ? "real" : ITEMS)-$(THREADS)t" *
     (haskey(ENV, "SESSION_TREE_MIB") ? "-tree$(ENV["SESSION_TREE_MIB"])" : "") * (WATCH ? "" : "-unwatched") * (TRACE ? "-trace" : "")))
 const FOLDER = REAL ? dirname(PROJECT) : mktempdir()
-const TREE, DATA = "view/tree/output", "view/data/output"
+const TREE, DATA = "views/tree/output", "views/data/output"
 # The address of the output of the data view that shows the data of the item `x` in the view `data`:
 # the address of the output of the view continues into it, with `/` and `%` of the id written as
 # `%2F` and `%25`.
@@ -115,7 +115,7 @@ host answers the messages of a client in their order, so the page is of the new 
 """
 function change_tree(client, state, value)
     started = time()
-    write!(client, "view/tree/state/$state", value)
+    write!(client, "views/tree/state/$state", value)
     reply = read(client, TREE; range=[0, PAGE])
     return time() - started, reply
 end
@@ -136,7 +136,7 @@ function spread(session, name, seconds; fields...)
     record(session, name, median(sorted); n=length(sorted), p95=sorted[ceil(Int, 0.95length(sorted))], max=sorted[end], fields...)
 end
 
-select!(client, ids) = write!(client, "view/tree/output/selection", ids)
+select!(client, ids) = write!(client, "views/tree/output/selection", ids)
 
 # The windows that DataBrowserLive opens, and the first reply of each.
 function connect(host, session)
@@ -146,9 +146,9 @@ function connect(host, session)
         record(session, "host $name", t - host.started; (v === nothing ? () : (Symbol(k) => x for (k, x) in v if k == "compile"))...)
     end
     client = Client(value["address"])
-    foreach(address -> subscribe(client, address), ("views", "client/DataBrowserLive/layout", "status", "failed", "inbox", TREE,
-        "view/tree/output/selection", "view/tree/state/expanded", "view/metadata/output", DATA))
-    foreach(address -> read(client, address), ("client/DataBrowserLive/layout", "views", "status"))
+    foreach(address -> subscribe(client, address), ("views", "clients/DataBrowserLive/layout", "status", "failed", "inbox", TREE,
+        "views/tree/output/selection", "views/tree/state/expanded", "views/metadata/output", DATA))
+    foreach(address -> read(client, address), ("clients/DataBrowserLive/layout", "views", "status"))
     record(session, "client connected", time() - host.started)
     return client
 end
@@ -216,7 +216,7 @@ Select `ids`; the seconds until the plot window `window` has the messages that d
 Each figure has a `start` of its own, the number of messages before it.
 """
 function plot!(client, ids, window)
-    address = "view/plot/output"
+    address = "views/plot/output"
     opened = revision(client, address; window) >= 0
     start = opened ? read(client, address; window)["start"] : -1
     started = time()

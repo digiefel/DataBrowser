@@ -152,7 +152,7 @@ function record!(timeline::Timeline, workspace)::Nothing
                     (timeline.windows[timeline.count % WINDOWS + 1] = window)
                 timeline.count += 1
             end
-            views = workspace.views
+            views = workspace.view_table
             @lock views.lock views.revisions["timeline"] = get(views.revisions, "timeline", 0) + 1
             notify(views.event)
             stopping && break

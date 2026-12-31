@@ -45,16 +45,16 @@ DataBrowserAPI.process(::ChipsProject, ::Sweep{:read}) = [
 export ChipsProject, Sweep, DBCore, DataBrowserAPI
 end
 
-@testitem "workspace[ids] gives the items as the project made them" setup=[SelectionTests] begin
+@testitem "workspace.items[ids] gives the items as the project made them" setup=[SelectionTests] begin
     workspace = DBCore.open_workspace(ChipsProject())
     try
         DBCore.wait_workspace_idle!(workspace; timeout=20)
-        sweeps = workspace[["IV_A", "IV_B"]]
+        sweeps = workspace.items[["IV_A", "IV_B"]]
         @test sweeps isa Vector{Sweep{:processed}}
         @test DataBrowserAPI.id.(sweeps) == ["IV_A", "IV_B"]
         @test [DataBrowserAPI.data(x).V for x in sweeps] == [[0.0, 1.0], [0.0, 2.0]]
-        @test isempty(workspace[String[]])
-        @test_throws KeyError workspace[["IV_A", "IV_C"]]
+        @test isempty(workspace.items[String[]])
+        @test_throws KeyError workspace.items[["IV_A", "IV_C"]]
     finally
         DBCore.close_workspace!(workspace)
     end
@@ -69,9 +69,9 @@ end
         @test isequal(found("SELECT gap FROM items WHERE id LIKE 'IV%' ORDER BY id").gap, [5.0, missing])
         sweeps() = found("SELECT id FROM items WHERE id LIKE 'IV%' AND id NOT IN (SELECT id FROM tags WHERE tag = 'bad') ORDER BY id").id
         @test sweeps() == ["IV_A", "IV_B"]
-        # A query shows the tags that `tag!` wrote before it returned.
-        DBCore.tag!(workspace, DBCore.Tag("bad"))
-        DBCore.tag!(workspace, "IV_A", "bad")
+        # A query shows the tags assigned just before it.
+        workspace.tags["bad"] = DBCore.Tag("bad")
+        workspace["tags/bad/items"] = ["IV_A"]
         @test sweeps() == ["IV_B"]
     finally
         DBCore.close_workspace!(workspace)
@@ -82,7 +82,7 @@ end
     workspace = DBCore.open_workspace(ChipsProject())
     try
         DBCore.wait_workspace_idle!(workspace; timeout=20)
-        sweeps = workspace[["IV_A", "IV_B"]]
+        sweeps = workspace.items[["IV_A", "IV_B"]]
         top(xs; scale) = (top = scale * maximum(maximum(DataBrowserAPI.data(x).V) for x in xs), count = length(xs))
         @test DBCore.evaluate(workspace, DBCore.Computation(top, sweeps; scale=2)) == (top=4.0, count=2)
     finally

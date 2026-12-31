@@ -33,7 +33,7 @@ else
 end
 # To test whether the memory limit of the tables behind the tree causes a result: another limit, in MiB.
 if haskey(ENV, "SESSION_TREE_MIB")
-    table = fetch(workspace.items.table)
+    table = fetch(workspace.item_table.table)
     @lock table.reading parentmodule(typeof(table))._run(table.reader, "SET memory_limit = '$(ENV["SESSION_TREE_MIB"]) MiB'")
 end
 say("opened", JSON.json((; compile=compiled())))

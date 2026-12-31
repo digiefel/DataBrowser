@@ -429,7 +429,7 @@ How far the work for a computation is, and so for each item whose latest version
 
 # The kinds of computations: the read of a source item, or of the source (the source group), the
 # three calls of `process` (see [`Pipeline.jl`](Pipeline.md)), a computation given to `evaluate`, and
-# a computation that `workspace[id] = view(item, indices...)` assigns to an item.
+# a computation that `workspace.items[id] = view(item, indices...)` assigns to an item.
 const READ, PROCESS, GROUP, MEMBER, EVALUATE, ASSIGNED = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05
 
 """

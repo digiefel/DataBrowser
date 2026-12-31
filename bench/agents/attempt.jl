@@ -17,7 +17,7 @@
 # `view.png` with the picture of the view.
 include("story.jl")
 using DataBrowser, Logging
-using DataBrowser: close_workspace!, write!
+using DataBrowser: close_workspace!
 import JSON, Revise
 
 include("../../lib/DataBrowserLive/test/from_source.jl")
@@ -104,7 +104,7 @@ end
 
 # Show the view `id` alone in a window, and open the page.
 function open_page(host::Host, id)
-    write!(host.workspace, "client/DataBrowserLive/layout", (; id="w-$id", view=id))
+    host.workspace["clients/DataBrowserLive/layout"] = (; id="w-$id", view=id)
     return Tool(host, open(`node $(joinpath(@__DIR__, "page.mjs")) $(DataBrowser.address(host.server)) $(joinpath(host.folder, "mods"))`, "r+"), id, "w-$id")
 end
 
@@ -165,7 +165,7 @@ function make_tool(host::Host, story, requests::Requests, results, agent, follow
     first_view = Ref{Union{Nothing,Int}}(nothing)
     working = Ref(true)
     watching = Threads.@spawn while working[] && first_view[] === nothing
-        isempty(views(host.workspace)) || (first_view[] = seconds())
+        isempty(host.workspace.views) || (first_view[] = seconds())
         sleep(0.5)
     end
     answers = [send(host, Cmd(Base.shell_split(k == 1 ? agent : followup)), message) for (k, message) in enumerate(story.messages)]
@@ -203,8 +203,8 @@ function main(name, results, agent, followup=agent)
     checks = try
         ## Without `handover.jl`, the tool is the view that the agent added last.
         id = if isempty(story.handover)
-            isempty(views(host.workspace)) && error("the agent added no view")
-            String(last(collect(keys(views(host.workspace)))))
+            isempty(host.workspace.views) && error("the agent added no view")
+            last(keys(host.workspace.views))
         else
             Base.include(Main, joinpath(folder, "handover.jl"))
             Base.invokelatest(getglobal, Main, :view_id)

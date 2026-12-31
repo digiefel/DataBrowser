@@ -1,6 +1,6 @@
 # Data model: reaching the values of selected items
 
-[Architecture](../ARCHITECTURE.md) describes `Selection`, `query` and `workspace[ids]` as built
+[Architecture](../ARCHITECTURE.md) describes `Selection`, `query` and `workspace.items[ids]` as built
 today, and the [vision](../vision.md) sets the settled direction. How scripts and plots access the
 members of a selected group, and whether group levels become metadata, remain open.
 

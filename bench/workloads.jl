@@ -174,7 +174,7 @@ end
 """Wait for engine completion and reject timeouts/errors. Close separately waits for disk writes."""
 function settle!(ws)
     DataBrowserCore.wait_workspace_idle!(ws; timeout=BENCH_TIMEOUT)
-    status = DataBrowserCore.workspace_status(ws)
+    status = ws.status
     status.busy && error("Benchmark workspace timed out")
     status.level === :error && error("Benchmark workspace failed: $status")
     isempty(status.errors) || error("Benchmark failures: $(status.errors)")
@@ -242,7 +242,7 @@ function measure_scaling(sources, store::Symbol)
                 end
                 push!(scan_s, scan)
                 push!(scan_bytes, Base.gc_bytes() - allocated)
-                sort(setdiff(DataBrowserCore.items(ws), [id(source)])) == ids || error("Incorrect indexed items")
+                sort(setdiff(keys(ws.items), [id(source)])) == ids || error("Incorrect indexed items")
                 push!(close_s, span(() -> @elapsed(DataBrowserCore.close_workspace!(ws)), "scaling $store", "close $(length(ids))"))
                 callback_counts(project) == (length(ids), length(ids)) || error("Unexpected scan callbacks")
                 project = BenchProject(; source, values=file, eager=true)
@@ -255,7 +255,7 @@ function measure_scaling(sources, store::Symbol)
                 end
                 push!(reopen_s, reopen)
                 push!(reopen_bytes, Base.gc_bytes() - allocated)
-                sort(setdiff(DataBrowserCore.items(ws), [id(source)])) == ids || error("Reopen lost items")
+                sort(setdiff(keys(ws.items), [id(source)])) == ids || error("Reopen lost items")
                 callback_counts(project) == (0, 0) || error("Reopen reran user callbacks")
             finally
                 ws === nothing || DataBrowserCore.close_workspace!(ws)
@@ -441,7 +441,7 @@ function measure_cache(source)
                 ws = DataBrowserCore.open_workspace(project)
                 settle!(ws)
             end
-            sort(setdiff(DataBrowserCore.items(ws), [id(source)])) == sort(ids) || error("Restore lost items")
+            sort(setdiff(keys(ws.items), [id(source)])) == sort(ids) || error("Restore lost items")
             read_s = timed_materialize(ws, ids, PAYLOAD_ROWS)
             cached_samples = [timed_materialize(ws, selected, PAYLOAD_ROWS) for _ in 1:SELECTION_REPEATS]
             settle!(ws)
@@ -467,18 +467,18 @@ tags and the metadata keys; the failed items and the inbox; and the values that 
 the data of the selected items and the metadata of the fixed ones.
 """
 function client!(ws, selected, fixed)
-    foreach(address -> DataBrowserCore.read(ws, address), ("client/DataBrowserLive/layout", "views", "status"))
-    DataBrowserCore.read(ws, "view/tree/output"; range=1:TREE_ROWS)
+    foreach(address -> DataBrowserCore.read(ws, address), ("clients/DataBrowserLive/layout", "views", "status"))
+    DataBrowserCore.read(ws, "views/tree/output"; range=1:TREE_ROWS)
     for state in ("range", "expanded", "failed", "collapsed", "sort", "groupby", "filter", "search")
-        DataBrowserCore.read(ws, "view/tree/state/$state")
+        DataBrowserCore.read(ws, "views/tree/state/$state")
     end
-    DataBrowserCore.read(ws, "view/tree/output/selection")
+    DataBrowserCore.read(ws, "views/tree/output/selection")
     foreach(address -> DataBrowserCore.read(ws, address), ("grouptypes", "tags", "metadata"))
     DataBrowserCore.read(ws, "failed"; range=1:0)
     DataBrowserCore.read(ws, "inbox"; range=1:TREE_ROWS)
     ## The two plots of the selected items, and the plot of the metadata of the fixed items.
     foreach(API.data, DataBrowserCore.materialize_items(ws, selected))
-    ws[fixed]
+    ws.items[fixed]
     return nothing
 end
 
@@ -493,10 +493,10 @@ end
     local listed
     try
         settle!(ws)
-        DataBrowserCore.visualize!(ws, DataBrowserCore.TreeView(; selection=API.Selection(selected)); id="tree", replace=true)
-        DataBrowserCore.read(ws, "view/tree/output"; range=1:TREE_ROWS)
+        ws.views["tree"] = DataBrowserCore.TreeView(; selection=API.Selection(selected))
+        DataBrowserCore.read(ws, "views/tree/output"; range=1:TREE_ROWS)
         settle!(ws)
-        listed = length(DataBrowserCore.items(ws))
+        listed = length(ws.items)
     finally
         DataBrowserCore.close_workspace!(ws)
     end
@@ -522,7 +522,7 @@ function measure_reopen(n=REOPEN_ITEMS)
         ws = DataBrowserCore.open_workspace(project)
         try
             open_s = time() - started
-            length(DataBrowserCore.items(ws)) == listed || error("The reopened workspace does not list every item")
+            length(ws.items) == listed || error("The reopened workspace does not list every item")
             client!(ws, selected, fixed)
             usable_s = time() - started
             settle!(ws)

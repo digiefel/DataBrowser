@@ -22,11 +22,12 @@ end
     using DataBrowserCore
     workspace = open_workspace(CommandProject(false))
     try
-        @test [command.name for command in commands(workspace)] == ["count", "fail"]
+        @test [command.name for command in workspace.commands] == ["count", "fail"]
         table = read(workspace, "commands").table
         @test table.name == ["count", "fail"]
         @test table.title == ["Count the selected items", "fail"]
-        tree = visualize!(workspace, TreeView(); id="tree")
+        workspace.views["tree"] = TreeView()
+        tree = workspace.views["tree"]
         @test run_command(workspace, "count") == 0
         @test run_command(workspace, "count"; view=tree) == 0
         @test_throws ErrorException run_command(workspace, "fail")
@@ -66,10 +67,10 @@ end
     keys = Dict("Ctrl+K G" => "count", "Alt+/" => "window.zoom", "Alt+Z" => "")
     try
         workspace = open_workspace(CommandProject(true))
-        write!(workspace, "client/DataBrowserLive/keys", keys)
+        workspace["clients/DataBrowserLive/keys"] = keys
         close_workspace!(workspace)
         workspace = open_workspace(CommandProject(true))
-        @test JSON.parse(read(workspace, "client/DataBrowserLive/keys").text) == keys
+        @test JSON.parse(read(workspace, "clients/DataBrowserLive/keys").text) == keys
         close_workspace!(workspace)
     finally
         Base.set_active_project(environment)

@@ -25,6 +25,11 @@ its own. The design is in
 | `web/src/phone.ts`, `web/src/phone.css` | What the web client does differently on a phone: screens to swipe through, the menu of a window, and sizes for a finger |
 | `web/src/pair.ts` | The button that pairs a device, such as a phone, and its panel with the QR code |
 | `web/src/commands.ts` | Commands, the keys that run them, and the command palette |
+| `web/src/settings.ts` | The settings screen, with a line for each setting of the project and each module that the host lists |
+| `web/src/theme.ts` | Shows the chosen theme and color scheme, and has the commands that choose them |
+| `web/src/appearance.css`, `web/themes/` | The themes: the fonts, corners, shadows and spaces, and which color goes where |
+| `web/src/colors.css`, `web/colors/` | The color schemes |
+| `web/src/controls.css` | The controls that every view uses: a toolbar, and the fields, buttons, menus and chips in it |
 | `web/src/picker.ts` | The picker: a list that filters as the user types |
 | `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write`, `request` and `open`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
 | `web/src/renderer.ts` | The renderers of this client, one for each kind of view |
@@ -58,8 +63,7 @@ selected, such as rows of a table, nothing is selected in the copy at first.
 A new view that you pick with Alt+O shows the items selected in the window that you used last, and
 in a new tree or metadata table, you select the same items as there.
 
-Closing the last window of a view removes the view from the workspace, for every client, as
-`unvisualize!` does in Julia, and undo brings back the window and the view as they were. To show
+Closing the last window of a view removes the view from the workspace, for every client, and undo brings back the window and the view as they were. To show
 one view in two windows, mirror the window:
 
 ```text
@@ -71,9 +75,9 @@ one view in two windows, mirror the window:
                     two views                                  one view
 ```
 
-Every view of the workspace has a window. A view that a script adds with `visualize!` while the
+Every view of the workspace has a window. A view that a script adds while the
 client runs gets a window, which takes half of the largest window and leaves the focus where it
-was, and the windows of a view that a script removes with `unvisualize!` close.
+was, and the windows of a view that a script removes close.
 
 Cmd+Z undoes the last change of the windows: a split, a close, a choice in the view picker, a
 mirror, a move, a swap or a moved border; Cmd+Shift+Z redoes it. On Linux and Windows, the keys
@@ -82,7 +86,7 @@ a REPL that undo brings back starts again, without its old output, since closing
 stopped it.
 
 The workspace stores the layout with the settings of this client, at the address
-`client/DataBrowserLive/layout`, so the arrangement survives a restart, and every DataBrowserLive
+`clients/DataBrowserLive/layout`, so the arrangement survives a restart, and every DataBrowserLive
 connected to the workspace shows the same one. Another client keeps a layout of its own. The value
 of the layout is a tree, or `null` for a screen without windows. A window is `{ id, view }`, where `view` is the id of the view it shows,
 and the first window of a view has the id `w-<view>`. A *split* divides its area between two
@@ -123,6 +127,7 @@ and Cmd the Command key.
 | `Alt+T` | `terminal.new` | Open a new terminal in a window below the focused one |
 | `Alt+R` | `repl.new` | Open a new REPL of the workspace in a window below the focused one |
 | `Alt+C` | `metadata.columns` | Pick a column of the metadata table in the focused window, to hide it or show it again |
+| `Cmd+,` | `settings.open` | Open the settings screen, or close it; `Ctrl+,` on Linux and Windows |
 | | `keys.change` | Choose the keys of a command |
 
 The arrow keys work in place of `H`, `J`, `K` and `L`.
@@ -213,9 +218,26 @@ opens the list of the data views that can show the value. The choice then applie
 that type in the view, and "Automatic" takes it back. If a value cannot show in the chosen way, the
 view shows the error, and the button still changes the choice.
 
+### Change the settings
+
+Cmd+, or Ctrl+, opens the settings screen, and so does "Settings" in the command palette. On a phone,
+it is in the menu of a window. The screen shows:
+
+- each setting of the project, such as the most memory that the cache takes, with what it does. A click on an
+  explanation that goes on shows the rest;
+- each module that you can switch off, such as the color picker of the code view;
+- the button that changes the keys.
+
+A change counts at once. If the workspace refuses a value, the screen says why, and Escape gives the
+last value back. "Reset" shows beside a setting that differs from the code of the project, and
+brings back the value that the code gives. The windows stay usable while the screen is open.
+
+The screen lists what the workspace holds, so a new setting or module shows without a change of the client:
+see `ProjectConfig` in [the API](../../docs/api.md#Project-config).
+
 ### Choose the keys
 
-Run "Change keys" from the command palette, pick a command, press the keys that should run it, and
+Run "Change keys" from the command palette or from the settings, pick a command, press the keys that should run it, and
 press Enter. The new keys take the place of the ones that the command had, and the panel lists the
 other commands that lose their keys. If you press several keys one after the other, they become a
 *chord*, a sequence of keys that runs one command, such as Ctrl+K and then G. If you press Enter
@@ -236,8 +258,7 @@ You can also edit the file while the project is closed. While it is open, a scri
 and the windows follow at once. The dictionary replaces the whole table of the file:
 
 ```julia
-using DataBrowser: write!
-write!(workspace, "client/DataBrowserLive/keys", Dict("Alt+G" => "tag-good", "Alt+Z" => ""))
+workspace["clients/DataBrowserLive/keys"] = Dict("Alt+G" => "tag-good", "Alt+Z" => "")
 ```
 
 A key is written as its modifiers, `Ctrl`, `Alt`, `Cmd` and `Shift`, and then its place on a US
@@ -259,11 +280,11 @@ items that are selected in the view:
 
 ```julia
 using DataBrowser
-using DataBrowser: Tag, tag!, members, selection
+using DataBrowser: Tag, members, selection
 
 function tag_good(workspace, view)
-    tag!(workspace, Tag("good"))
-    tag!(workspace, members(selection(view)), "good")
+    haskey(workspace.tags, "good") || (workspace.tags["good"] = Tag("good"))
+    workspace["tags/good/items"] = union(workspace["tags/good/items"], members(selection(view)))
 end
 register_command!(project, "tag-good"; title="Tag as good", run=tag_good)
 ```
@@ -274,7 +295,7 @@ function while the project is open, the next press of the key runs the new code.
 
 The function runs in the Julia process of the workspace, and DataBrowserLive stays usable
 meanwhile. The status bar shows the title until the function returns, or the error if it fails; the
-Julia REPL also shows the stack trace. From Julia, `commands(workspace)` lists the commands of the
+Julia REPL also shows the stack trace. From Julia, `workspace.commands` lists the commands of the
 project, and `run_command(workspace, "tag-good"; view)` runs one.
 
 ## Run
@@ -421,7 +442,18 @@ name of the type, such as `'Note'`, or for a Julia type also its full name, such
 `'Main.Counter'`. `state`, which a mod for a Julia type leaves out, gives the starting value of each
 state. DataBrowserLive calls `render(el, rt, view)` to
 draw a view in the element `el`, as it calls its own renderers, which [Add a renderer](#add-a-renderer)
-describes. The module runs inside the web client, so it can use its styles. It can import other
+describes. The module runs inside the web client, so it can use its styles, such as `color: var(--accent)` for a color of
+`web/src/colors.css`, and the classes of `web/src/controls.css` for its controls:
+
+```js
+el.innerHTML = `
+  <div class="toolbar">
+    <input class="field" placeholder="Filter">
+    <div class="buttons"><button class="button">Sort: label</button></div>
+  </div>`
+```
+
+The toolbar then looks like the one of the tree, in every theme, and fits a narrow window. It can import other
 modules only by their full address, such as `https://esm.sh/d3`.
 
 A *page* is an HTML file. Its line `<meta name="databrowser-view" content="Counter">` says which type
