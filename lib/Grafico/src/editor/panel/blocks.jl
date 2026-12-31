@@ -280,6 +280,8 @@ Makie.@Block NumberSlider begin
         low_is_automatic = false
         "Whether the block lies over others, as in an open list, so that they get none of its events."
         covers = false
+        "Whether the user types the number in its box."
+        typing = false
         "How many times the user has clicked a number without a box."
         clicks = 0
     end
@@ -321,32 +323,36 @@ function Makie.initialize_block!(slider::NumberSlider)
 
     handle = lift((b, track, low, high, value) -> Rect2f(side(place(track, low, high, value)) - 4, middle(b) - 8, 9, 16), scene, bbox, track, slider.low, slider.high, slider.value)
     poly!(scene, handle; color = lift(p -> p.text, scene, slider.palette), strokewidth = 0, inspectable = false)
-    ## The digits that the user has typed in the box, or `nothing` while the user doesn't type there.
-    typed = Observable{Union{Nothing, String}}(nothing)
+    (; typing) = slider
     has_box = slider.low_is_automatic[]
     is_automatic = lift((value, low) -> has_box && value <= low, scene, slider.value, slider.low)
-    ## Until the user types a digit, the box shows the number from before.
-    shown_text = lift(scene, slider.value, is_automatic, typed) do value, automatic, typed
-        typed === nothing || isempty(typed) || return typed
-        return automatic ? "auto" : number_code(value, slider.step[])
-    end
-    text_color = lift(scene, slider.palette, is_automatic, typed) do p, automatic, typed
-        typed === nothing ? (automatic ? p.error : p.text) : isempty(typed) ? p.dim : p.text
-    end
+    shown_text = lift((value, automatic) -> automatic ? "auto" : number_code(value, slider.step[]), scene, slider.value, is_automatic)
     box = lift(scene, bbox) do b
         ## The middle of its edge, which is one point wide, is at half a point.
         Rect2f(round(maximum(b)[1]) - 8.5 - BOX_SIZE[1], middle(b) - BOX_SIZE[2] / 2, BOX_SIZE...)
     end
     if has_box
         poly!(scene, box; color = lift(p -> p.ground, scene, slider.palette), strokewidth = 1, inspectable = false,
-            strokecolor = lift((p, automatic, typed) -> typed !== nothing ? p.text : automatic ? p.error : p.edge, scene, slider.palette, is_automatic, typed))
-        ## The cursor is after the typed digits.
-        text_end = lift((b, text, typed) -> minimum(b)[1] + widths(b)[1] / 2 + (isempty(something(typed, "")) ? -1 : 1) * text_width(text, CODE_FONT, box_fontsize(text)) / 2, scene, box, shown_text, typed)
-        poly!(scene, lift((b, x) -> Rect2f(round(x), minimum(b)[2] + 3, 1, widths(b)[2] - 6), scene, box, text_end); color = lift(p -> p.text, scene, slider.palette),
-            strokewidth = 0, visible = lift(!isnothing, scene, typed), inspectable = false)
+            strokecolor = lift((p, automatic, typing) -> typing ? p.text : automatic ? p.error : p.edge, scene, slider.palette, is_automatic, typing))
+        ## The first digit replaces the number from before.
+        fits(letter) = isdigit(letter) && (length(number.text[]) < 5 || number.cursors[][1].anchor != number.cursors[][1].head)
+        number = Makie.editabletext!(scene, shown_text[]; position = lift(box -> Point2f(minimum(box) + widths(box) / 2), scene, box), align = (:center, :center), focused = typing,
+            color = lift((p, automatic, typing) -> automatic && !typing ? p.error : p.text, scene, slider.palette, is_automatic, typing), font = CODE_FONT, fontsize = box_fontsize(shown_text[]),
+            cursor_color = lift(p -> p.text, scene, slider.palette), space = :pixel, multiline = false, manage_focus = false, input_filter = fits, on_submit = _ -> end_typing!())
+        on(text -> set!(number.fontsize, box_fontsize(text)), scene, number.text)
+        ## Makie draws the selection and the cursor outside of the coordinates of the scene, so they don't follow it above an open list.
+        on(scene, scene.transformation.model; update = true) do model
+            foreach(plot -> translate!(plot, 0, 0, model[3, 4]), (first(number.plots), last(number.plots)))
+        end
+        onany(scene, shown_text, typing) do text, typing
+            typing || (number.cursors[] = [Makie.EditCursor(0)]; number.arg1 = text)
+            typing && (number.cursors[] = [Makie.EditCursor(0, length(text))])
+        end
+        on(has_keyboard -> has_keyboard || end_typing!(), scene, Makie.events(scene).hasfocus)
+    else
+        text!(scene, lift(b -> Point2f(maximum(b)[1] - 8, middle(b)), scene, bbox); text = shown_text, color = lift(p -> p.text, scene, slider.palette),
+            font = CODE_FONT, fontsize = 12, align = (:right, :center), inspectable = false)
     end
-    text!(scene, lift((b, box) -> has_box ? Point2f(minimum(box) + widths(box) / 2) : Point2f(maximum(b)[1] - 8, middle(b)), scene, bbox, box); text = shown_text, color = text_color,
-        font = CODE_FONT, fontsize = has_box ? lift(box_fontsize, scene, shown_text) : 12, align = (has_box ? :center : :right, :center), inspectable = false)
 
     ## A press becomes a drag when the pointer moves to the side. A finger that moves up or down scrolls the panel.
     start = Ref{Union{Nothing, Point2f}}(nothing)
@@ -362,8 +368,10 @@ function Makie.initialize_block!(slider::NumberSlider)
         return
     end
     function end_typing!()
-        digits, typed[] = typed[], nothing
-        isempty(something(digits, "")) || pick!(max(parse(Float64, digits), slider.low[]))
+        typing[] || return
+        value = tryparse(Float64, number.text[])
+        typing[] = false
+        value === nothing || pick!(max(value, slider.low[]))
         return
     end
     ev = Makie.events(scene)
@@ -380,7 +388,7 @@ function Makie.initialize_block!(slider::NumberSlider)
         start[] === nothing && return Consume(false)
         if !held[]
             on_number = position[1] > track[][2] + 8
-            on_number ? (has_box ? (typed[] = "") : (slider.clicks[] += 1)) : choose!(position[1])
+            on_number ? (has_box ? (typing[] = true) : (slider.clicks[] += 1)) : choose!(position[1])
         end
         start[], held[] = nothing, false
         return Consume(true)
@@ -394,19 +402,6 @@ function Makie.initialize_block!(slider::NumberSlider)
             held[] = true
         end
         choose!(pointer(scene)[1])
-        return Consume(true)
-    end
-    has_box || return slider
-    on(scene, ev.unicode_input; priority) do letter
-        typed[] === nothing && return Consume(false)
-        isdigit(letter) && length(typed[]) < 5 && (typed[] *= letter)
-        return Consume(true)
-    end
-    on(scene, ev.keyboardbutton; priority) do event
-        (typed[] === nothing || event.action == Keyboard.release) && return Consume(false)
-        event.key == Keyboard.backspace && (typed[] = chop(typed[]))
-        event.key == Keyboard.escape && (typed[] = nothing)
-        event.key in (Keyboard.enter, Keyboard.kp_enter) && end_typing!()
         return Consume(true)
     end
     return slider

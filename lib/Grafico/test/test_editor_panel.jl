@@ -269,6 +269,12 @@ end
     events(user).keyboardbutton[] = Makie.KeyEvent(Keyboard.enter, Keyboard.press)
     @test has_code(user, "mapping(:a, binned(:b, 1500) => \"Length\")")
     @test list().is_open[]
+    drag(user, place(right_end - 25, 3))
+    foreach(digit -> events(user).unicode_input[] = digit, "12")
+    events(user).keyboardbutton[] = Makie.KeyEvent(Keyboard.left, Keyboard.press)
+    events(user).unicode_input[] = '3'
+    events(user).keyboardbutton[] = Makie.KeyEvent(Keyboard.enter, Keyboard.press)
+    @test has_code(user, "mapping(:a, binned(:b, 132) => \"Length\")")
 
     ## Another column keeps the bins without the name.
     count = list().bins[]

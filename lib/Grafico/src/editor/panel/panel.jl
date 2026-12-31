@@ -537,7 +537,7 @@ function listen_to_bar!(panel::PlotEditor, tabs)
     on(panel.figure.scene, events.keyboardbutton) do event
         control = !isdisjoint(events.keyboardstate, (Keyboard.left_control, Keyboard.right_control, Keyboard.left_super, Keyboard.right_super))
         ## In a text field, the user types, and has not sent the edit yet.
-        typing = any(block -> block isa Field && block.focused[], blocks(panel))
+        typing = any(block -> block isa Field && block.focused[] || block isa Dropdown && block.is_open[], blocks(panel))
         (event.action == Keyboard.press && control && !typing) || return Consume(false)
         shift = !isdisjoint(events.keyboardstate, (Keyboard.left_shift, Keyboard.right_shift))
         event.key == Keyboard.z && send!(panel, command("seek"; to = shift ? "next_step" : "previous_step"))

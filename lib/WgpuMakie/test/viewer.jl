@@ -1314,6 +1314,16 @@ end
     @test picture(fig; msaa)[50, 50][1:3] == (0x00, 0x00, 0xff)
 end
 
+# An Apple chip has limited room for the triangles of a frame, and saves the pixels in memory when it is full: see `ONE_PASS` in `commands.jl`. Without that memory, the frame is empty, or never finished.
+Sys.isapple() && @testset "A frame shows a line of ten million points that crosses itself everywhere" begin
+    random = Makie.Random.Xoshiro(1)
+    scaled(v) = (v .- minimum(v)) ./ (maximum(v) - minimum(v))
+    walk() = 1000 .* scaled(cumsum(randn(random, Float32, 10_000_000)))
+    fig = Figure(size = (1000, 1000))
+    lines!(Scene(fig.scene; camera = campixel!), walk(), walk(); color = :red)
+    @test count_color(picture(fig), :red) > 10_000
+end
+
 @testset "In space, a line with `transparency = true` shows what is nearer on top, in any order of the plots" begin
     function middle(heights)
         fig = Figure(size = (100, 100))
@@ -1450,6 +1460,18 @@ end
         @test mixed(fxaa = true)
         @test mixed(msaa = true)
     end
+end
+
+@testset "`fxaa = false` in one plot leaves out that plot: $name" for (name, plot!) in (
+        "lines!" => lines!, "scatter!" => (ax, points; options...) -> scatter!(ax, points; markersize = 40, options...), "scatterlines!" => scatterlines!)
+    function colors(; options...)
+        fig, scene = pixels_scene()
+        plot!(scene, [Point2f(10, 25), Point2f(80, 60)]; color = :black, options...)
+        ## Another plot that `fxaa` smooths, in the color of the background.
+        mesh!(scene, Rect2f(90, 90, 5, 5); color = :white, shading = NoShading)
+        return length(unique(picture(fig; gbaa = false, fxaa = true, msaa = false)))
+    end
+    @test colors(fxaa = false) == 2 < colors()
 end
 
 @testset "A line of a quarter of a pixel has no gaps" begin
