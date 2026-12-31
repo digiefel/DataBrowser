@@ -99,8 +99,8 @@ shows the same state in every window of the view.
 | --- | --- |
 | comes from elsewhere, such as the selected items or the result of another view | input: an argument of `output`, before the view |
 | the user changes it, and the result depends on it | state: a field of the struct, with a default |
-| the user changes it, and only the drawing depends on it, such as a color or a zoom | state of the drawing: `state` in the JavaScript file. A change does not run `output` |
-| follows from the others | output: compute it in Julia, never in JavaScript |
+| the user changes it, and only the drawing depends on it, such as a color, a zoom or a threshold that colors points | state of the drawing: `state` in the JavaScript file. A change does not run `output`, and it is saved as well |
+| is computed from the data | output: compute it in Julia, not in JavaScript |
 | what the user picks, for other views to show | `selection`, which every view has |
 | matters only while the mouse moves | a variable in `render` |
 
@@ -192,7 +192,8 @@ export default {
 }
 ```
 
-Draw only in the functions that you give to `view.follow`, so that a change by another window or by a script shows too. If the output is long, follow a part of it:
+Draw only in the functions that you give to `view.follow`, so that a change by another window or by a script shows too.
+Follow the output on its own: its value comes as the argument of the function, while `view.state` has the states. If the output is long, follow a part of it:
 `const show = view.follow('output/<field>', draw, { from: 1, to: 100 })`, then `show({ from: 101, to: 200 })` after a scroll. For the colors of the theme, use
 `var(--text)`, `var(--background)`, `var(--line)` and `var(--accent)`.
 
@@ -200,7 +201,7 @@ If the view is a Makie figure, write no JavaScript: assign a function that retur
 
 ### 4. Open it
 
-Both files load when you save them, and again after each change:
+Both files load a few seconds after you save them, and again after each change. `workspace.modules["histogram.jl"]` is `true` once the first one is loaded. This opens a window for the user:
 
 ```julia
 workspace.views["<view id>"] = Histogram.HistogramView()
@@ -212,19 +213,20 @@ workspace["views/<view id>/input/items"] = "views/<id of the tree>/output/select
 ### 5. Check it
 
 ```julia
+using DataBrowser: DataBrowserAPI, data
+view, items = Histogram.HistogramView(), workspace["views/<view id>/input/items"]
+DataBrowserAPI.output(items, view)                        # what `render` gets
+DataBrowserAPI.output([], view)                           # the user selected nothing
+data.(DataBrowserAPI.selected(items, view, 3))            # the rows behind the third bar
+workspace["views/<view id>/state/bins"] = 5               # as if the user moved the slider
 workspace.views["<view id>"]                              # every address of the view, with its value
-workspace["views/<view id>/output"]                       # what `output` gives, or its error
-workspace["views/<view id>/state/bins"] = 5               # does the output follow?
-workspace["views/<view id>/state/selection"] = 3          # as a click on the third bar
-workspace["views/<view id>/output/selection"]             # the parts that belong to it
 ```
 
 ```sh
-curl -s "$DATABROWSER_URL/view/<view id>"                 # the path of a picture, which you open, and the errors of both files
+curl -s "$DATABROWSER_URL/view/<view id>"                 # the path of a picture, which you open, and the errors of the view
 ```
 
-Also try it without items: give a view of your own with another id the input `String[]`, and remove it afterwards with `delete!(workspace.views, "<view id>")`. DataBrowser leaves out items that failed.
-You can't use the mouse in the window, so ask the user to try what needs it, and say what you could not check.
+DataBrowser leaves out items that failed. You can't use the mouse in the window, so ask the user to try what needs it, and say what you could not check.
 
 More is in the folder that `pkgdir(DataBrowser)` gives: `docs/views.md`, and "Mods" in `lib/DataBrowserLive/README.md`, also for a view that is a whole web page.
 
