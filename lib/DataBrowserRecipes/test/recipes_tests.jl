@@ -156,10 +156,10 @@ end
             workspace = open_workspace(project)
             try
                 wait_workspace_idle!(workspace; timeout=60)
-                item = only(workspace[["files/1.dat"]])
+                item = only(workspace.items[["files/1.dat"]])
                 @test data(item) == (x=10, device=40)
                 @test metadata(item)[:wafer] == 60
-                @test isempty(workspace_status(workspace).errors)
+                @test isempty(workspace.errors)
             finally
                 close_workspace!(workspace)
             end
