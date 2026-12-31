@@ -82,12 +82,17 @@ A *view* shows something in a window. You write two functions, and DataBrowser r
 - `render`, in JavaScript, draws it, and turns what the user does into new values.
 
 ```text
- input: data from elsewhere                          state: values that the user changes
-        │                                                   │            ▲
-        └────────────────▶ output(items, view) ◀────────────┘            │ view.write({ bins: 40 })
-                                   │                                     │
-                                   ▼ a value, such as (; counts, low, high)
-                           render(el, view) ─── the user clicks or drags ┘
+input: data from elsewhere
+  │   state: what the user can change
+  │     │
+  ▼     ▼
+output(items, view) ◀───────────┐
+  │                             │ new state:
+  │ a value, such as            │ view.write
+  │ (; counts, low, high)       │ ({ bins: 40 })
+  ▼                             │
+render(el, view) ───────────────┘
+        the user clicks or drags
 ```
 
 When the input or the state changes, DataBrowser calls `output` again and gives the result to `render`. It also saves the state, and
