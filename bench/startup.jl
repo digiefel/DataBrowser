@@ -27,7 +27,7 @@ register_item!(project, :sweep;
 )
 workspace = open_workspace(project)
 DataBrowserCore.wait_workspace_idle!(workspace; timeout=120)
-DataBrowser._precompile_browser(workspace, sort!(DataBrowserCore.items(workspace)))
+DataBrowser._precompile_browser(workspace, sort!(keys(workspace.items)))
 seconds = (first(Base.cumulative_compile_time_ns()) - compiled) / 1e9
 close_workspace!(workspace)
 open(io -> TOML.print(io, Dict("compile_s" => seconds)), output, "w")

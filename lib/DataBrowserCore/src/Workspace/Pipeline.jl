@@ -309,7 +309,7 @@ end
 
 # ## Items assigned to computations
 #
-# `workspace[id] = view(item, indices...)` assigns a computation to the item `id`,
+# `workspace.items[id] = view(item, indices...)` assigns a computation to the item `id`,
 # `Computation(SubItem, id, Latest(parent), indices)`: the computation gives the item, as the read of
 # a source item gives its items, and the calls of `process` take its versions. `Latest(parent)`
 # stands for the latest version of the parent, so the computation becomes stale when the parent gets
@@ -1267,8 +1267,8 @@ end
     join!(workspace, m, g)
 
 Make the membership of `m` in the group `g` follow its count, by their id keys: `m` joins `g` when
-some value states it, and leaves it when none does. The trees and the group processes of `g`
-follow.
+some value states it, and leaves it when none does. The trees and the group processes of `g`, and
+of the groups above it, follow.
 """
 function join!(workspace::Workspace, m::IdKey, g::IdKey)::Nothing
     catalog = workspace.catalog
@@ -1283,6 +1283,11 @@ function join!(workspace::Workspace, m::IdKey, g::IdKey)::Nothing
     for version in catalog.versions[g]
         call = find_call(catalog, GROUP, g, version)
         call == NO_COMPUTATION || sync_group_call_member!(workspace, call, m, held ? 1 : -1)
+    end
+    ## So do the group processes of the groups above `g` that take the members of `g` in its place.
+    for call in collect(catalog.group_calls[g])
+        taken = catalog.group_members[call].versions[g]
+        taken.edge == NO_EDGE && sync_group_call_member!(workspace, call, m, held ? 1 : -1)
     end
     ## A group that no call gives shows while it has members.
     had == haskey(catalog.members, g) || (sync_item_row!(workspace, g); push!(catalog.joins, g))
@@ -1609,7 +1614,8 @@ function sync_group_call_member!(workspace::Workspace, group::ComputationKey, x:
                     (v == NO_ITEM ? runs(version) : catalog.value_type[v] <: taken.T) && (after = version; break)
                 end
             end
-            after == NO_COMPUTATION && read != NO_COMPUTATION && runs(read) && (after = read)
+            ## A read that just gave its value counts as running until `settle!`.
+            after == NO_COMPUTATION && read != NO_COMPUTATION && runs(read) && find_value(workspace, read, x) == NO_ITEM && (after = read)
         end
         ## The id, which stays the same in the next session, makes the revision.
         term = after == NO_COMPUTATION ? UInt64(0) : value_revision(catalog.ids[x], catalog.result[after])
@@ -1641,36 +1647,42 @@ function sync_group_call_member!(workspace::Workspace, group::ComputationKey, x:
 end
 
 """
+    ask_members!(workspace, group, p) -> Vector{ComputationKey}
     ask_members!(workspace, group)
 
-Request, at the priority of the request of the group process `group`, each member value that it
-takes once computed: the latest version of the value that does not come from the result of
+Request each member value that the group process `group` takes once computed, and return the
+computations requested: the latest version of the value that does not come from the result of
 `group`, and the read of a source item when it is not current. The group process then waits
-for these, and runs once with all its members. `propagate!` calls it for each group process that a
-request reaches.
+for these, and runs once with all its members. Without the priority `p`, the priority is that of the
+request of `group`, and nothing happens if `group` has none or is done. `propagate!` calls it so for
+each group process that a request reaches.
 """
 function ask_members!(workspace::Workspace, group::ComputationKey)::Nothing
     catalog = workspace.catalog
     p = catalog.request[group]
-    (p == 0 || catalog.state[group] in (COMPUTED, ERRORED, REMOVED)) && return nothing
+    p == 0 || catalog.state[group] in (COMPUTED, ERRORED, REMOVED) || ask_members!(workspace, group, p)
+    return nothing
+end
+function ask_members!(workspace::Workspace, group::ComputationKey, p::UInt8)::Vector{ComputationKey}
+    catalog, requested = workspace.catalog, ComputationKey[]
     taken = get(catalog.group_members, group, nothing)
-    taken === nothing && return nothing
+    taken === nothing && return requested
     for x in collect(keys(taken.versions))
         asked = false
         for version in catalog.versions[x]
             reads(workspace, version, group) && continue
-            done(catalog, version) || (request!(catalog, version, p); asked = true)
+            done(catalog, version) || (request!(catalog, version, p); push!(requested, version); asked = true)
             break
         end
         read = catalog.read[x]
-        read != NO_COMPUTATION && !done(catalog, read) && (request!(catalog, read, p); asked = true)
+        read != NO_COMPUTATION && !done(catalog, read) && (request!(catalog, read, p); push!(requested, read); asked = true)
         asked || continue
         ## The group process now takes the version that runs, and waits for it.
         sync_group_call_member!(workspace, group, x)
         edge = get(taken.versions, x, (edge=NO_EDGE,)).edge
         edge == NO_EDGE || mark_edge_pending!(catalog, edge)
     end
-    return nothing
+    return requested
 end
 
 """

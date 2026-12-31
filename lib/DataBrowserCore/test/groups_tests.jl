@@ -131,12 +131,12 @@ function in_workspace(f, root, depot)
     end
 end
 
-total(ws, x) = get(DBCore.metadata(ws, x), :total, nothing)
+total(ws, x) = get(ws[item_address(x) * "/metadata"], :total, nothing)
 # Report the files of the source of `ws` as they are now, and wait until the workspace has done the work.
 changed(ws) = (scan!(only(ws.sources).source); wait_workspace_idle!(ws; timeout=20))
 # The id of the source group of the workspace.
 whole(ws) = API.id(only(ws.sources).source)
-share(ws, x) = get(DBCore.metadata(ws, x), :share, nothing)
+share(ws, x) = get(ws[item_address(x) * "/metadata"], :share, nothing)
 # The ids that the SQL statement `sql` finds in the tables of the items.
 found(ws, sql) = DBCore.query(ws, sql).id
 
@@ -223,7 +223,7 @@ end
         root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
         write_files(root)
         in_workspace(root, depot) do ws
-            @test Set(DBCore.items(ws)) == Set([whole(ws), "files/run/a.dat", "files/run/b.dat", "files/c.dat", "files/run"])
+            @test Set(keys(ws.items)) == Set([whole(ws), "files/run/a.dat", "files/run/b.dat", "files/c.dat", "files/run"])
             @test found(ws, "SELECT id FROM items WHERE id NOT IN (SELECT member_id FROM members)") == [whole(ws)]
             # The folder holds the readings of the files in it.
             @test found(ws, "SELECT member_id AS id FROM members WHERE group_id = 'files/run' ORDER BY id") == ["files/run/a.dat", "files/run/b.dat"]
@@ -298,14 +298,14 @@ end
         write_files(root)
         write(joinpath(root, "c.dat"), "c x")
         in_workspace(root, depot) do ws
-            @test !isempty(workspace_status(ws).errors)
-            @test DBCore.readiness(ws, whole(ws)) == DBCore.FAILED
+            @test !isempty(ws.errors)
+            @test ws[item_address(whole(ws)) * "/readiness"] == DBCore.FAILED
 
             write(joinpath(root, "c.dat"), "c 4")
             changed(ws)
             @test share(ws, "files/c.dat") == 0.5
             @test total(ws, whole(ws)) == 8
-            @test isempty(workspace_status(ws).errors)
+            @test isempty(ws.errors)
         end
     end; end
 end
@@ -315,10 +315,10 @@ end
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do; mktempdir() do dir
         root, depot = mkpath(joinpath(dir, "files")), mkpath(joinpath(dir, "depot"))
         write(joinpath(root, "a.dat"), "a 1\na 2")
-        in_workspace(ws -> (@test Set(DBCore.items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)), root, depot)
+        in_workspace(ws -> (@test Set(keys(ws.items)) == Set([whole(ws), "files/a.dat"]) && !isempty(ws.errors)), root, depot)
         reads = READS[]
         in_workspace(root, depot) do ws
-            @test Set(DBCore.items(ws)) == Set([whole(ws), "files/a.dat"]) && !isempty(workspace_status(ws).errors)
+            @test Set(keys(ws.items)) == Set([whole(ws), "files/a.dat"]) && !isempty(ws.errors)
             @test READS[] == reads
         end
     end; end
@@ -345,15 +345,15 @@ end
 
 @testitem "two calls that give a version of one item at one depth both show the conflict" setup=[GroupTests] begin
     conflict_workspace(false) do ws
-        @test length(workspace_status(ws).errors) == 2
-        @test API.data(ws["files/run/a.dat"]).value == [1.0]
+        @test length(ws.errors) == 2
+        @test API.data(ws.items["files/run/a.dat"]).value == [1.0]
     end
 end
 
 @testitem "a group process that takes the result of a member process of its group fails the project instead of running without end" setup=[GroupTests] begin
     ROUNDS[] = 0
     conflict_workspace(true) do ws
-        @test !isempty(workspace_status(ws).errors)
+        @test !isempty(ws.errors)
         @test ROUNDS[] <= 4
     end
 end

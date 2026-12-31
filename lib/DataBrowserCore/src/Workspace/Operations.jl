@@ -143,8 +143,8 @@ end
 function save_all(workspace::Workspace)::Nothing
     ## A `tags.txt` that could not be read stays as it is.
     isempty((@atomic workspace.shared).tags_error) && change_tags!(identity, workspace)
-    @lock workspace.views.lock workspace.views.unsaved = true
-    save(workspace.views, workspace)
+    @lock workspace.view_table.lock workspace.view_table.unsaved = true
+    save(workspace.view_table, workspace)
     return nothing
 end
 
@@ -187,7 +187,7 @@ end
 function start!(workspace::Workspace)::Nothing
     ## After a rebuild, the tasks of the views start again. The bookkeeper is not running yet, so if the workspace
     ## closes while it opens, this comes before `stop!`.
-    @atomic workspace.views.closed = false
+    @atomic workspace.view_table.closed = false
     start_workers!(workspace)
     return nothing
 end
@@ -196,12 +196,12 @@ end
 # once the bookkeeper has finished opening (see `finish_opening!`). If the workspace closes before that,
 # each of these tasks ends as soon as it starts.
 function start_tasks!(workspace::Workspace)::Nothing
-    track_task!(workspace, Threads.@spawn :interactive Base.disable_sigint(() -> tell!(workspace.views, workspace)))
+    track_task!(workspace, Threads.@spawn :interactive Base.disable_sigint(() -> tell!(workspace.view_table, workspace)))
     follow_modules(workspace)
     ## A rebuild stopped following the files that subscribers and the code of views need.
-    views = workspace.views
+    views = workspace.view_table
     foreach(address -> follow_file(workspace, address), @lock views.lock union(keys(views.subscriptions), values(views.code_files)...))
-    track_task!(workspace, Threads.@spawn save!(workspace.views, workspace))
+    track_task!(workspace, Threads.@spawn save!(workspace.view_table, workspace))
     track_task!(workspace, Threads.@spawn :interactive Base.disable_sigint(() -> record!(workspace.timeline, workspace)))
     track_task!(workspace, watch_code(workspace))
     return nothing
@@ -214,12 +214,12 @@ end
 function stop!(workspace::Workspace)::Nothing
     cancel(workspace.cancel_source)
     notify(workspace.timeline.wake)
-    close(workspace.items)
-    @atomic workspace.views.closed = true
-    unfollow_files(workspace.views)
-    @lock workspace.views.lock (empty!(workspace.views.watched.wanted); forget_values!(workspace.views))
-    notify(workspace.views.event)
-    notify(workspace.views.changed)
+    close(workspace.item_table)
+    @atomic workspace.view_table.closed = true
+    unfollow_files(workspace.view_table)
+    @lock workspace.view_table.lock (empty!(workspace.view_table.watched.wanted); forget_values!(workspace.view_table))
+    notify(workspace.view_table.event)
+    notify(workspace.view_table.changed)
     for task in lock(copy, workspace.background_tasks)
         ## On SIGTERM, Julia runs the hook of `open_workspace` in the task that thread 1 runs, which
         ## can be one of these. That task cannot finish before this function returns.
@@ -231,11 +231,11 @@ function stop!(workspace::Workspace)::Nothing
         end
     end
     lock(empty!, workspace.background_tasks)
-    save(workspace.views, workspace)
+    save(workspace.view_table, workspace)
     stop_workers!(workspace)
     ## The items and the tags that changed since the task `write_items!` stopped reach their tables
     ## too.
-    items, catalog = workspace.items, workspace.catalog
+    items, catalog = workspace.item_table, workspace.catalog
     try
         hand_rows!(workspace)
         write_items!(workspace, Version(catalog, catalog.errors, WorkspaceCounts(), (@atomic items.version).generation + 1),
@@ -277,7 +277,7 @@ end
 Internal. Replace the [`Shared`](@ref) state of `workspace` with the current one merged with
 `change(shared)`, a named tuple of the parts that change, at the next generation, and wake
 [`tell!`](@ref) and the writer of `catalog.duckdb`. Writers take `workspace.shared_lock`, one at a time, and `change` runs under it,
-so that `tag!` writes `tags.txt` in the order of the changes.
+so that the workspace writes `tags.txt` in the order of the changes.
 """
 function share!(change::Function, workspace::Workspace)::Nothing
     @lock workspace.shared_lock begin
@@ -286,8 +286,8 @@ function share!(change::Function, workspace::Workspace)::Nothing
             merge(shared, change(shared), (; generation=Threads.atomic_add!(workspace.generation, 1) + 1))
     end
     ## `write_items!` copies the tags, and `query` waits for it.
-    @lock workspace.items.lock notify(workspace.items.published)
-    notify(workspace.views.event)
+    @lock workspace.item_table.lock notify(workspace.item_table.published)
+    notify(workspace.view_table.event)
     return nothing
 end
 
@@ -310,7 +310,7 @@ the write buffer, and closing the workspace drains it.
 """
 function wait_workspace_idle!(workspace::Workspace; timeout::Real=60)::Workspace
     deadline = time() + Float64(timeout)
-    items = workspace.items
+    items = workspace.item_table
     ## The call waits for a pass of the bookkeeper that starts after it and finds no work left: a pass
     ## that runs already may have taken a step, such as `relieve_memory!`, before the last change.
     idle = @lock items.lock begin
@@ -638,7 +638,7 @@ function watch_code(workspace::Workspace)::Task
                 end
                 if FILE_LOADS[] != files
                     files = FILE_LOADS[]
-                    notify(workspace.views.event)
+                    notify(workspace.view_table.event)
                 end
                 if CODE_LOADS[] != loads || time() - checked >= 0.5
                     loads, checked = CODE_LOADS[], time()
@@ -652,7 +652,7 @@ function watch_code(workspace::Workspace)::Task
                         age = code_age()
                         Base.invokelatest(check_outputs!, workspace)
                         ## The view types and the commands of the project can be others now.
-                        notify(workspace.views.event)
+                        notify(workspace.view_table.event)
                     end
                 end
             catch error
@@ -678,12 +678,12 @@ generation(workspace::Workspace)::Int = workspace.generation[]
 """
     changed!(workspace)
 
-Record that the workspace changed, for `generation` and `workspace_status`, and wake the
+Record that the workspace changed, for `generation` and `workspace.status`, and wake the
 bookkeeper, which publishes the change, and the task that tells the subscribers of `status`.
 """
 function changed!(workspace::Workspace)::Nothing
     Base.Threads.atomic_add!(workspace.generation, 1)
     wake_bookkeeper!(workspace)
-    notify(workspace.views.event)
+    notify(workspace.view_table.event)
     return nothing
 end

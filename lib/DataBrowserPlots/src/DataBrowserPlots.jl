@@ -16,7 +16,7 @@ module DataBrowserPlots
 import DataBrowserAPI
 import DataBrowserAPI: @timed_dbg
 import DataBrowserCore
-using DataBrowserCore: Computation, Workspace
+using DataBrowserCore: Computation, Workspace, item_address
 using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserAPI: AbstractDataItem, SubItem
 using Base.ScopedValues: ScopedValue, with
@@ -29,7 +29,7 @@ include("plots.jl")
 include("plot_view.jl")
 include("plot_selection.jl")
 
-# A plot reads items, such as those of `workspace[ids]`, by paths: `:data.V` is the column or field
+# A plot reads items, such as those of `workspace.items[ids]`, by paths: `:data.V` is the column or field
 # `V` of the data of each item, and `:Chip` its metadata `Chip`. A path that starts with `id`,
 # `label` or `groups` reads these properties of the item. An item without the metadata key gives
 # `missing`.

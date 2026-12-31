@@ -27,6 +27,7 @@ export const commands = new Map<string, Command>()
 
 const DEFAULTS: Record<string, string> = {
   'Alt+P': 'palette.open',
+  'Mod+,': 'settings.open',
   'Mod+Z': 'window.undo',
   'Mod+Shift+Z': 'window.redo',
   'Alt+O': 'window.open-view',
@@ -120,14 +121,15 @@ function bind(setting: unknown) {
 /** The text beside the status of the workspace: the keys of a chord pressed so far, the command that runs, or why one failed. */
 export const notice = document.createElement('span')
 notice.className = 'notice'
-function tell(text: string, failed = false) {
+/** Show `text` there. */
+export function tell(text: string, failed = false) {
   notice.textContent = notice.title = text
   notice.classList.toggle('failed', failed)
 }
 bind({})
 
 // The address of the keys in the workspace: a setting of the client DataBrowserLive.
-const KEYS = 'client/DataBrowserLive/keys'
+const KEYS = 'clients/DataBrowserLive/keys'
 
 // The commands of the project, as the host lists them, and the function that runs one of them.
 let hosted: { name: string; title: string }[] = []

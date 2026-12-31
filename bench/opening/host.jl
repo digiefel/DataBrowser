@@ -7,7 +7,7 @@ say("started")
 const REAL = haskey(ENV, "SESSION_REAL")
 using Revise
 using DataBrowser
-using DataBrowser: JSON, visualize!, selection, TreeView, MetadataTable, SmartView, MakieView
+using DataBrowser: JSON, selection, TreeView, MetadataTable, SmartView, MakieView
 import Profile, Libdl
 using DataBrowser: DataBrowserCore
 const CLOCK = Libdl.dlopen(LIBRARY)
@@ -38,10 +38,12 @@ else
 end
 say("opened")
 # The views that `open_browser` adds to a workspace without views; a project that keeps others gets the missing ones.
-const VIEWS = read(workspace, "views").table.id
-"tree" in VIEWS || visualize!(workspace, TreeView(); id="tree")
-"metadata" in VIEWS || visualize!(workspace, MetadataTable(; selection=selection(DataBrowserCore.ViewHandle(workspace, "tree"))); id="metadata")
-"data" in VIEWS || visualize!(workspace, SmartView(); items="view/tree/output/selection", id="data")
+haskey(workspace.views, "tree") || (workspace.views["tree"] = TreeView())
+haskey(workspace.views, "metadata") || (workspace.views["metadata"] = MetadataTable(; selection=selection(workspace.views["tree"])))
+if !haskey(workspace.views, "data")
+    workspace.views["data"] = SmartView()
+    workspace["views/data/input/items"] = "views/tree/output/selection"
+end
 const server = DataBrowser.serve(workspace)
 say("served", JSON.json((; address=DataBrowser.address(server), threads=(Threads.nthreads(:default), Threads.nthreads(:interactive)), gcthreads=Threads.ngcthreads())))
 

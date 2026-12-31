@@ -2,9 +2,9 @@
 // `databrowser.toml`. DataBrowserLive loads each one while it runs, and loads it again each time the
 // file is saved:
 //
-//     mods/note.js   saved ──▶ host: file/mods/ and file/mods/note.js ──▶ import ──▶ windows of Note draw again
-//     mods/note.html saved ──▶ host: file/mods/ and file/mods/note.html ──▶ a page in a frame of each window of Note
-//     mods/typst/x.js saved ──▶ host: file/mods/typst/ and file/mods/typst/x.js ──▶ mods/typst/index.html in a frame again
+//     mods/note.js   saved ──▶ host: files/mods/ and files/mods/note.js ──▶ import ──▶ windows of Note draw again
+//     mods/note.html saved ──▶ host: files/mods/ and files/mods/note.html ──▶ a page in a frame of each window of Note
+//     mods/typst/x.js saved ──▶ host: files/mods/typst/ and files/mods/typst/x.js ──▶ mods/typst/index.html in a frame again
 //
 // A mod that is a folder is an HTML mod, the page `index.html` in it. The page loads the other files
 // of the folder by their paths, such as `<script src="x.js">`, from the address `/mods/typst/` at
@@ -80,7 +80,7 @@ function pageMod(source: string, base?: string): Loaded[] {
   return [{ type, state, draw: (el, rt, view) => frame(el, rt, view, page) }]
 }
 
-// Follow each file in the folder at `folder`, such as `file/mods/typst/`, and in its folders, and call
+// Follow each file in the folder at `folder`, such as `files/mods/typst/`, and in its folders, and call
 // `changed` once after the files change. Return the function that stops following them.
 function followFolder(rt: Runtime, folder: string, changed: () => unknown): () => void {
   const stops = new Map<string, () => void>()
@@ -322,8 +322,8 @@ export function loadMods(rt: Runtime) {
     packages = loaded.flat()
     apply()
   })
-  rt.subscribe('file/mods/', async () => {
-    const names = ((await rt.read('file/mods/').catch(() => undefined)) as (Reply & { kind: 'array' }) | undefined)?.values ?? []
+  rt.subscribe('files/mods/', async () => {
+    const names = ((await rt.read('files/mods/').catch(() => undefined)) as (Reply & { kind: 'array' }) | undefined)?.values ?? []
     const present = new Set(Array.from(names, String).filter(name => /\.js$|\.html$|\/$/.test(name)))
     for (const [name, mod] of mods) if (!present.has(name)) mod.stop(), mods.delete(name)
     for (const name of present) {
@@ -334,7 +334,7 @@ export function loadMods(rt: Runtime) {
       // folder by their paths. It loads again when any file in the folder changes.
       if (name.endsWith('/')) {
         const load = async () => {
-          const reply = await rt.read(`file/mods/${name}index.html`).catch(() => undefined)
+          const reply = await rt.read(`files/mods/${name}index.html`).catch(() => undefined)
           if (reply?.kind !== 'text' || !reply.text) return console.error(`The mod mods/${name} has no index.html`)
           try {
             mod.loaded = await described(rt, pageMod(reply.text, new URL(`mods/${name}`, document.baseURI).href), `mods/${name}index.html`)
@@ -343,11 +343,11 @@ export function loadMods(rt: Runtime) {
           }
           apply()
         }
-        mod.stop = followFolder(rt, `file/mods/${name}`, settled(load))
+        mod.stop = followFolder(rt, `files/mods/${name}`, settled(load))
         continue
       }
-      mod.stop = rt.subscribe(`file/mods/${name}`, async () => {
-        const reply = await rt.read(`file/mods/${name}`)
+      mod.stop = rt.subscribe(`files/mods/${name}`, async () => {
+        const reply = await rt.read(`files/mods/${name}`)
         if (reply.kind !== 'text' || !reply.text) return
         try {
           mod.loaded = await described(rt, name.endsWith('.js') ? await moduleMod(reply.text, `mods/${name}`) : pageMod(reply.text), `mods/${name}`)

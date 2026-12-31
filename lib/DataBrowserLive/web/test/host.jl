@@ -7,7 +7,7 @@
 # code in the REPL.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, Selection, select!, selection, visualize!, write!, TreeView, MetadataTable, MakieView, serve
+using DataBrowser: wait_workspace_idle!, Selection, TreeView, MetadataTable, MakieView, serve
 using CSV
 using DataFrames: DataFrame
 using Makie
@@ -36,12 +36,12 @@ register_plot!(project, :iv; label="I–V",
 
 workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
-files = sort(filter(x -> endswith(x, ".csv"), items(workspace)))
+files = sort(filter(x -> endswith(x, ".csv"), keys(workspace.items)))
 # The tree shows every item under its groups, and the table and the plot show the items selected
 # in it.
-tree = visualize!(workspace, TreeView(; selection=Selection(files)); id="tree")
-visualize!(workspace, MetadataTable(; items="view/tree/output/selection"); id="table")
-visualize!(workspace, MakieView(; items="view/tree/output/selection"); id="plot")
+workspace.views["tree"] = TreeView(; selection=Selection(files))
+workspace.views["table"] = MetadataTable(; items="views/tree/output/selection")
+workspace.views["plot"] = MakieView(; items="views/tree/output/selection")
 
 # The checks draw the pictures of agents in a page of their own, so no hidden window opens.
 DataBrowser.window_open(::Nothing) = true

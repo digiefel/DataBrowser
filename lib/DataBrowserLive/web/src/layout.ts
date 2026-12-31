@@ -1,6 +1,6 @@
 // The tiling layout as a value: a tree of splits that divides the screen among windows.
-// The shell keeps this value in the workspace at the address `client/DataBrowserLive/layout`,
-// and the layout of a phone at `client/DataBrowserLivePhone/layout`.
+// The shell keeps this value in the workspace at the address `clients/DataBrowserLive/layout`,
+// and the layout of a phone at `clients/DataBrowserLivePhone/layout`.
 
 /**
  * A window: `id` names the window, and `view` is the id of the view it shows, or the address of a

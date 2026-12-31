@@ -165,9 +165,9 @@ other items. A place that closes shows none: `shows!(workspace, place, String[])
 shows!(workspace::Workspace, place::AbstractString, ids::AbstractVector{<:AbstractString})::Nothing =
     shows!(workspace, place, Set{IdKey}(n for x in ids for n in (workspace.catalog.ids[x],) if !isnone(n)))
 function shows!(workspace::Workspace, place::AbstractString, after::Set{IdKey})::Nothing
-    shown = workspace.views.shown
+    shown = workspace.view_table.shown
     ## The functions reach the bookkeeper in the order of the changes, under the lock.
-    @lock workspace.views.lock begin
+    @lock workspace.view_table.lock begin
         before = get(Set{IdKey}, shown, place)
         (before == after || workspace.failure !== nothing) && return nothing
         isempty(after) ? delete!(shown, place) : (shown[String(place)] = after)

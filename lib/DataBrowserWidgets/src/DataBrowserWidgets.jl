@@ -6,7 +6,7 @@ Widgets for the values that are written out in the code of a project: a slider f
 
 The package stands on top of the code view and uses only what any mod can use: `DataBrowserCore.code_parts` puts a view into the code, `as_code` turns
 the view into code again, and `web/widgets.js` draws the views as a mod does. Each group of widgets is a module that the user can switch off, as
-`modules(workspace)` shows.
+`workspace.modules` shows.
 
 A project adds a widget for a type of its own with three methods, and a mod that draws it:
 

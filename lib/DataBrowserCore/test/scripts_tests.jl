@@ -1,6 +1,6 @@
 @testitem "a code view runs a script at `Run`, and after each save once someone chose so" begin
     using DataBrowserAPI, DataBrowserCore
-    using DataBrowserCore: CodeView, Failure, items, output, send, visualize!, write!
+    using DataBrowserCore: CodeView, Failure, output, send
     import DataBrowserAPI
     folder = mktempdir()
     result = joinpath(folder, "result.txt")
@@ -10,7 +10,6 @@
     save(text) = write(joinpath(folder, "total.jl"), text)
     ## A variable may have the name of the file.
     save("""
-        using DataBrowserCore: items
         double(x) = begin
             twice = 2x
             twice
@@ -20,20 +19,21 @@
             part = double(n)
             global total += part
         end
-        write(joinpath(@__DIR__, "result.txt"), string(total, " in ", length(items(workspace))))
+        write(joinpath(@__DIR__, "result.txt"), string(total, " in ", length(keys(workspace.items))))
         """)
     write(joinpath(folder, "other.jl"), "write(joinpath(@__DIR__, \"other.txt\"), \"\")")
     workspace = open_workspace(ScriptsProject())
     ## A script runs in `Main`, where the REPL has the workspace.
     @eval Main workspace = $workspace
     waits(f) = timedwait(f, 20; pollint=0.02) === :ok
-    state() = read(workspace, "view/code/run").state
+    state() = read(workspace, "views/code/run").state
     try
-        view = visualize!(workspace, CodeView(; code="file/total.jl"); id="code")
+        workspace.views["code"] = CodeView(; code="files/total.jl")
+        view = workspace.views["code"]
         value(name, f="top-level") = output(view).variables[f][name]
         ## To show a script does not run it.
         output(view)
-        @test read(workspace, "view/code/run").mode == "single" && state() == "behind" && !isfile(result)
+        @test read(workspace, "views/code/run").mode == "single" && state() == "behind" && !isfile(result)
         wait(send(view, Run()))
         @test read(result, String) == "12 in 0" && state() == "current"
         @test (value("total"), value("total:1"), value("part"), value("n")) == (12, 0, 6, 3)
@@ -63,28 +63,28 @@
         @test waits(() -> value("a") == 4)
         save("a = 4 + 1\n")
         @test waits(() -> value("a") == 5)
-        write!(workspace, "view/code/input/code", "file/other.jl")
+        workspace["views/code/input/code"] = "files/other.jl"
         output(view)
-        @test read(workspace, "view/code/run").mode == "single" && !isfile(joinpath(folder, "other.txt"))
+        @test read(workspace, "views/code/run").mode == "single" && !isfile(joinpath(folder, "other.txt"))
 
         ## The other file is shown before anything reads the code view, as after a restart of Julia.
-        write!(workspace, "view/code/input/code", "file/total.jl")
+        workspace["views/code/input/code"] = "files/total.jl"
         send(view, Start())
-        write!(workspace, "view/code/input/code", "file/other.jl")
-        @test read(workspace, "view/code/run").mode == "single"
+        workspace["views/code/input/code"] = "files/other.jl"
+        @test read(workspace, "views/code/run").mode == "single"
         ## A script that is gone says so, and stays readable.
         wait(send(view, Run()))
         rm(joinpath(folder, "other.jl"))
-        @test read(workspace, "view/code/run").state == "behind"
+        @test read(workspace, "views/code/run").state == "behind"
         wait(send(view, Run()))
-        @test read(workspace, "view/code/run").state == "current"
+        @test read(workspace, "views/code/run").state == "current"
         ## A Julia file of the folder `mods` is no script, also when it is off.
         mkpath(joinpath(folder, "mods"))
         write(joinpath(folder, "mods", "part.jl"), "module Part end")
-        write!(workspace, "view/code/input/code", "file/mods/part.jl")
+        workspace["views/code/input/code"] = "files/mods/part.jl"
         @test output(view).script === nothing
         ## A code view outside the workspace has the code alone.
-        @test only(output(workspace, CodeView(; code="file/total.jl")).pieces).text == "a = 4 + 1\n"
+        @test only(output(workspace, CodeView(; code="files/total.jl")).pieces).text == "a = 4 + 1\n"
     finally
         close_workspace!(workspace)
     end
@@ -93,15 +93,16 @@
     save("a = 5 + 1\n")
     workspace = open_workspace(ScriptsProject())
     try
-        send(visualize!(workspace, CodeView(; code="file/total.jl"); id="again"), Start())
+        workspace.views["again"] = CodeView(; code="files/total.jl")
+        send(workspace.views["again"], Start())
     finally
         close_workspace!(workspace)
     end
     save("a = 6 + 1\n")
     workspace = open_workspace(ScriptsProject())
     try
-        view = DataBrowserCore.views(workspace)["again"]
-        @test read(workspace, "view/again/run").mode == "continuous"
+        view = workspace.views["again"]
+        @test read(workspace, "views/again/run").mode == "continuous"
         @test waits(() -> output(view).variables["top-level"]["a"] == 7)
     finally
         close_workspace!(workspace)

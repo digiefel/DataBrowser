@@ -105,7 +105,7 @@ end
 
 # The ids of the members of `group`, sorted.
 held(ws, group) = sort(DBCore.query(ws, "SELECT member_id FROM members WHERE group_id = '$group'").member_id)
-value(ws, x) = haskey(ws, x) ? API.data(ws[x]) : nothing
+value(ws, x) = haskey(ws.items, x) ? API.data(ws.items[x]) : nothing
 listed(ws, x) = value(ws, x * ":names")
 # Report the files as they are now, and wait until the workspace has done the work.
 settle(ws) = (scan!(only(ws.sources).source); wait_workspace_idle!(ws; timeout=20))
@@ -125,7 +125,7 @@ end
         write_file("y.dat", "point b 2 G")
         settle(ws)
         @test held(ws, "G") == ["a", "b", "c"]
-        @test !haskey(ws, "G")
+        @test !haskey(ws.items, "G")
 
         # Two files give the bag B, equal but for its members: one bag, with the members of both,
         # which its process takes in the order of their ids.
@@ -148,7 +148,7 @@ end
         @test held(ws, "B") == ["b"] && listed(ws, "B") == "b" && held(ws, "G") == []
         write_file("y.dat", "point b 2")
         settle(ws)
-        @test !haskey(ws, "B") && held(ws, "B") == []
+        @test !haskey(ws.items, "B") && held(ws, "B") == []
     end
 end
 
@@ -157,15 +157,15 @@ end
         write_file("x.dat", "point a 1\nbag B 1 a")
         write_file("y.dat", "point b 2\nbag B 2 b")
         settle(ws)
-        @test !isempty(workspace_status(ws).errors) && !haskey(ws, "B")
+        @test !isempty(ws.errors) && !haskey(ws.items, "B")
         write_file("y.dat", "point b 2\nbag B 1 b")
         settle(ws)
-        @test isempty(workspace_status(ws).errors) && held(ws, "B") == ["a", "b"]
+        @test isempty(ws.errors) && held(ws, "B") == ["a", "b"]
         # Points too: equal ones are one point, and different ones conflict.
         write_file("x.dat", "point a 1\npoint p 5\npoint q 1")
         write_file("y.dat", "point b 2\npoint p 5\npoint q 2")
         settle(ws)
-        @test value(ws, "p") == 5 && !haskey(ws, "q") && !isempty(workspace_status(ws).errors)
+        @test value(ws, "p") == 5 && !haskey(ws.items, "q") && !isempty(ws.errors)
     end
 end
 
@@ -192,7 +192,7 @@ end
         settle(workspace)
         members_of = Dict("B" => ["x.dat"], "C" => ["x.dat", "y"])
         for (group, members) in members_of
-            received_by_process = split(API.data(workspace["$group:names"]), ",")
+            received_by_process = split(API.data(workspace.items["$group:names"]), ",")
             @test received_by_process == members
         end
     end

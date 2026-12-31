@@ -10,10 +10,10 @@
 # ```text
 #     the view opens         Julia compiles the function once, with a `Tuned` object in place of the constant
 #
-#     while it moves         write!(…; new="11", trial=true) ──▶ the object gets the value 11 ──▶ the plot draws again
-#                            write!(…; new="13", trial=true) ──▶ the object gets the value 13 ──▶ the plot draws again
+#     while it moves         a write with new="11", trial=true ──▶ the object gets the value 11 ──▶ the plot draws again
+#                            a write with new="13", trial=true ──▶ the object gets the value 13 ──▶ the plot draws again
 #
-#     when the user lets go  write!(…; new="13") ──▶ the file has 13
+#     when the user lets go  a write with new="13" ──▶ the file has 13
 #
 #     later                  Julia loads the function from the file, and the object is gone
 # ```
@@ -60,7 +60,7 @@ function write_file(workspace::Workspace, address::AbstractString, change::Union
     end
     ## The code views read the file again.
     Threads.atomic_add!(FILE_LOADS, 1)
-    notify(workspace.views.event)
+    notify(workspace.view_table.event)
     return nothing
 end
 
@@ -72,7 +72,7 @@ Internal. The text of the file at `address`, with the value that the user tries 
 """
 function tried_text(workspace::Workspace, address::AbstractString)::String
     text = read_file(workspace, address, 0).text
-    trial = @lock workspace.views.lock get(workspace.views.trials, file_address(address), nothing)
+    trial = @lock workspace.view_table.lock get(workspace.view_table.trials, file_address(address), nothing)
     ## Any change of the file ends the trial.
     return trial !== nothing && trial.text == text ? trial.tried : text
 end
@@ -81,7 +81,7 @@ end
 function try_text!(workspace::Workspace, address::AbstractString, text::String, tried::String)::Nothing
     ## The mouse left the choices, so the views show the file again.
     tried == text && return end_trials!(workspace, address)
-    views, file = workspace.views, file_address(address)
+    views, file = workspace.view_table, file_address(address)
     @lock views.lock begin
         views.trials[file] = (; text, tried, used=time())
         raise!(views, file)
@@ -94,7 +94,7 @@ end
 end_trials!(workspace::Workspace, address::AbstractString)::Nothing = end_trials!((file, _) -> file == file_address(address), workspace)
 end_old_trials!(workspace::Workspace)::Nothing = end_trials!((_, trial) -> time() - trial.used > TUNING_KEPT, workspace)
 function end_trials!(ends, workspace::Workspace)::Nothing
-    views = workspace.views
+    views = workspace.view_table
     @lock views.lock begin
         ended = String[file for (file, trial) in views.trials if ends(file, trial)]
         isempty(ended) && return nothing

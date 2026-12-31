@@ -1,19 +1,19 @@
 // The declaration is in Julia: kind :code, input code. The input follows the address of the code: that
-// of another view, `view/<view id>/code`, or a file of the project, such as `file/plots/plot.jl`. The output of
+// of another view, `views/<view id>/code`, or a file of the project, such as `files/plots/plot.jl`. The output of
 // the view has the field `pieces`, a list of pieces of code, each with its file, the line where it starts, its text, its
 // variables, and what each part of the text is, such as a keyword or a string, which the host reads with Julia's own parser:
 //
-//     view/<view id>/output ──▶ show ──▶ the place of each piece, then line numbers and code
+//     views/<view id>/output ──▶ show ──▶ the place of each piece, then line numbers and code
 //
 // The variables whose value the host can give are underlined. A click on one shows its value, and
 // another click hides it. The state `views` says which variables are open, so every window of the view opens the
 // same ones. A value that fits in one line stands at the end of the line of its variable, also a list or a matrix of numbers, as a small
 // drawing of it. Any other stands below the line:
 //
-//     12   total = sum(data)   48.2           click ──▶ view/<view id>/state/views/2%2Ftotal = a SmartView
+//     12   total = sum(data)   48.2           click ──▶ views/<view id>/state/views/2%2Ftotal = a SmartView
 //          ─────                                                │
 //     13   smooth = DataFrame(…)                                ▼
-//          ──────                                view/<view id>/output/shown/2%2Ftotal, whose reply has the
+//          ──────                                views/<view id>/output/shown/2%2Ftotal, whose reply has the
 //        ┌─────────────────────────────┐         text of the line under `shown.line`, or null
 //        │ smooth   DataFrame  900 × 2 │
 //        │ …                           │
@@ -26,7 +26,7 @@
 // line, drawn by the renderer or the mod for its type. The states of this view are in the code, so when the view writes them, the host changes the code. Each
 // window opens its own views:
 //
-//     14   width = 12              the slider moves ──▶ request `part.change` at `file/<path>` {version, first, last, state: {text: '12'}, trial: true}
+//     14   width = 12              the slider moves ──▶ request `part.change` at `files/<path>` {version, first, last, state: {text: '12'}, trial: true}
 //                                                       the plot draws with 12, and the file still has 9
 //        0 ─────●────── 18
 //                                  the user lets go ──▶ the same request without `trial`: the file has 12
@@ -35,7 +35,7 @@
 // the project.
 //
 // TODO: typing in the code, with completions from the host. The host
-// already saves a text that a client writes to the address of the file, `file/<path>`.
+// already saves a text that a client writes to the address of the file, `files/<path>`.
 
 import { dataView, element, pickView } from './data'
 import { sketch } from './sketch'
@@ -51,7 +51,7 @@ const TEXT = /\.(jl|toml|js|mjs|ts|html|css|md|typ|py|sql|json|txt)$/i
 // List the files and folders in `folder`, such as `plots/`, and call `chosen` with the path of the file that the user
 // picks. A picked folder lists its own files. The host lists one folder at a time, since a folder of data can be very large.
 async function choose(rt: Runtime, folder: string, chosen: (file: string) => void) {
-  const names: string[] = whole(await rt.read(`file/${folder}`))
+  const names: string[] = whole(await rt.read(`files/${folder}`))
   const above = folder && [{ label: '../', value: folder.replace(/[^/]+\/$/, '') }]
   const listed = names.filter(name => name.endsWith('/') || TEXT.test(name)).map(name => ({ label: name, value: folder + name }))
   pick(folder ? `File in ${folder}` : 'File of the project', [...listed, ...(above || [])], path => {
@@ -176,7 +176,7 @@ export default renderer('code', (el, rt, view) => {
   const body = document.createElement('div')
   file.className = 'choose'
   file.title = 'Choose the file'
-  file.textContent = followed.startsWith('file/') ? followed.slice('file/'.length) : 'Choose a file'
+  file.textContent = followed.startsWith('files/') ? followed.slice('files/'.length) : 'Choose a file'
   el.append(file, body)
   const say = (text: string) => {
     const note = document.createElement('p')
@@ -184,7 +184,7 @@ export default renderer('code', (el, rt, view) => {
     body.replaceChildren(note)
   }
   file.onclick = () =>
-    choose(rt, '', path => rt.write(`view/${view.id}/input/code`, `file/${path}`)).catch(error => say(error.message))
+    choose(rt, '', path => rt.write(`views/${view.id}/input/code`, `files/${path}`)).catch(error => say(error.message))
   // Each open variable, by its path: its value at the end of the line and below it, one of them hidden, and the end of the subscriptions of that value.
   const opened = new Map<string, { line: HTMLElement; box: HTMLElement; stops: (() => void)[]; again?: () => void }>()
   let views: Record<string, unknown> = {}
@@ -224,7 +224,7 @@ export default renderer('code', (el, rt, view) => {
       // The places in the text are other ones after a save, so the next change waits for the new code.
       const code = new Promise<void>(done => (arrived = done))
       let refused: string | undefined
-      const asked = rt.request(`file/${piece.file}`, 'part.change', { ...where, ...change }) as Promise<{ text: string; sample: string; version: string }>
+      const asked = rt.request(`files/${piece.file}`, 'part.change', { ...where, ...change }) as Promise<{ text: string; sample: string; version: string }>
       answered = asked.then(({ version }) => ownVersions.add(version)).catch(() => {})
       try {
         const { text, sample, version } = await asked
@@ -402,7 +402,7 @@ export default renderer('code', (el, rt, view) => {
       }
       return draw()
     }
-    if (followed.startsWith('file/') && !script && !view.follows.items && !(path in views)) el.dispatchEvent(new CustomEvent('db-take-items', { bubbles: true }))
+    if (followed.startsWith('files/') && !script && !view.follows.items && !(path in views)) el.dispatchEvent(new CustomEvent('db-take-items', { bubbles: true }))
     rt.write(at(view.addresses.views, path), path in views ? null : { type: 'DataBrowserCore.SmartView', views: {} })
   }
   // A mod for the view of a part loaded or went away: draw these parts again.

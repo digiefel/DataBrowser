@@ -40,10 +40,11 @@ figure from a plot made by `@plot` and shows it the same way.
   When the items change, the view selects again what is in the rectangle.
 
 ```julia
-visualize!(workspace, MakieView(; items="view/<id of the view to follow>/output/selection"); id="<view id>")    # draws what is selected in another view
-write!(workspace, "view/<view id>/state/plot", "<label of a plot>")
-write!(workspace, "view/<view id>/state/rectangle", Dict("1,1" => [0.1, 0.0, 0.3, 5.0]))    # select x from 0.1 to 0.3 and y from 0 to 5
-visualize!(workspace, SmartView(); items="view/<view id>/output/selection", id="<id of another view>")    # shows the selected data
+workspace.views["<view id>"] = MakieView(; items="views/<id of the view to follow>/output/selection")    # draws what is selected in another view
+workspace["views/<view id>/state/plot"] = "<label of a plot>"
+workspace["views/<view id>/state/rectangle"] = Dict("1,1" => [0.1, 0.0, 0.3, 5.0])    # select x from 0.1 to 0.3 and y from 0 to 5
+workspace.views["<id of another view>"] = SmartView()    # shows the selected data
+workspace["views/<id of another view>/input/items"] = "views/<view id>/output/selection"
 ```
 """
 struct MakieView <: AbstractPlotView
@@ -89,7 +90,7 @@ that data in place of the items:
 plot = @plot mapping(:data.<x column>, :data.<y column>; color = binned(:<metadata key>)) begin
     visual(Scatter; markersize = 4)
 end
-visualize!(workspace, GraficoView(plot; items="view/<id of the view to follow>/output/selection"); id="<view id>")
+workspace.views["<view id>"] = GraficoView(plot; items="views/<id of the view to follow>/output/selection")
 ```
 """
 struct GraficoView <: AbstractPlotView
@@ -190,14 +191,14 @@ A `MakieView` draws the plot of `item_plots` with the label of its state `plot`,
 A `GraficoView` draws the plot of its file, or else the plot that a script gave it, or else an
 empty plot for the plot editor. A plot made by `@plot` with data of its own draws no items.
 
-As for every view, a view that the workspace holds has its output at the address `view/<view id>/output`, which gets a new revision when the items, the
+As for every view, a view that the workspace holds has its output at the address `views/<view id>/output`, which gets a new revision when the items, the
 states or the code of the view change. The figure has the size and the zoom of the windows of the view, from the states `size` and `limits`. Each call of `output` runs the code of
 the plot and returns a new `Figure`, so a script can change the one that it gets. The windows of the view show one figure together, which they get from one call.
 TODO: a plot with data of its own does not follow the items in that data.
 TODO: a plot made by `@plot` can hold functions, such as one in its mapping. An edit of such a function gives no new revision.
 
 ```julia
-output(workspace, MakieView(; items="item/<item id>")).figure
+output(workspace, MakieView(; items="items/<item id>")).figure
 ```
 """
 DataBrowserAPI.output(workspace::Workspace, view::MakieView) =
@@ -274,7 +275,7 @@ function missing_figure(workspace, found)::String
     if isempty(found.drawn)
         x = first(found.failed)
         count = length(found.failed)
-        return "$(count == 1 ? "The item" : "All $count items") failed. $(DataBrowserCore.label(workspace, x)): $(item_error(workspace, x))"
+        return "$(count == 1 ? "The item" : "All $count items") failed. $(workspace[item_address(x) * "/label"]): $(item_error(workspace, x))"
     end
     isempty(found.labels) || return "These items have no plot '$(found.chosen)'. Their plots: $(join(found.labels, ", "))"
     kinds = join(sort!(unique!(["`$(DataBrowserAPI.kind(T))`" for T in found.types])), ", ")
@@ -285,7 +286,7 @@ end
 # Why the item `x` failed, in one line. The first line of its error says which call failed, such as
 # `Failed to process a.csv`, the second one why, and the others are the stack trace.
 function item_error(workspace, x)::String
-    lines = split(read(workspace, DataBrowserCore.item_address(x) * "/data").message, '\n')
+    lines = split(workspace[item_address(x) * "/failure"], '\n')
     return lines[min(2, end)]
 end
 
@@ -304,7 +305,7 @@ path from the folder of `databrowser.toml`, such as `plots/grafico1.jl`. The cod
 the code, the plot has that value and the file does not.
 """
 function read_plot_file(workspace, file::AbstractString)::Graphic
-    code = DataBrowserCore.tried_text(workspace, "file/$file")
+    code = DataBrowserCore.tried_text(workspace, "files/$file")
     kept = @lock PLOT_FILES_LOCK get(get(PLOT_FILES, workspace, Dict()), file, nothing)
     kept !== nothing && first(kept) == code && return last(kept)
     plot = plot_of_code(code, file)
@@ -335,7 +336,7 @@ Write the code of `plot` to `file`, a path from the folder of `databrowser.toml`
 TODO: the file belongs to the user. Change only the part of the code that an edit changes, and
 keep their formatting, comments and variables, as docs/plot-editor.md describes.
 """
-write_plot_file(workspace, file::AbstractString, plot::Graphic) = DataBrowserCore.write!(workspace, "file/$file", plot_code(plot))
+write_plot_file(workspace, file::AbstractString, plot::Graphic) = (workspace.files[file] = plot_code(plot); nothing)
 
 # The text of the file of `plot`.
 plot_code(plot::Graphic)::String = "# The plot editor of DataBrowser writes this file after each edit.\n$(repr(plot))\n"
@@ -356,7 +357,7 @@ end
 # A path for the code of a new plot of the view `view`, such as `plots/grafico1.jl`, which no file has yet.
 function unused_plot_file(workspace, view::AbstractString)::String
     file, n = "plots/$view.jl", 1
-    while ispath(joinpath(DataBrowserAPI.project_folder(DataBrowserCore.project(workspace)), file))
+    while ispath(joinpath(DataBrowserAPI.project_folder(workspace.project), file))
         n += 1
         file = "plots/$view-$n.jl"
     end
@@ -395,15 +396,15 @@ TODO: a selection of groups alone is computed even when no plot draws groups.
 function fitting(workspace, ids::AbstractVector{<:AbstractString}, chosen::Union{AbstractString,Graphic})
     drawn, failed, waiting, types = String[], String[], String[], Set{Type}()
     for x in ids
-        readiness = DataBrowserCore.readiness(workspace, x)
+        readiness = workspace[item_address(x) * "/readiness"]
         if readiness == DataBrowserCore.CURRENT
             push!(drawn, x)
-            push!(types, DataBrowserCore.valuetype(workspace, x))
+            push!(types, workspace[item_address(x) * "/type"])
         else
             push!(readiness == DataBrowserCore.FAILED ? failed : waiting, x)
         end
     end
-    return (; ids, chosen, drawn, types, failed, waiting, chosen_plot(DataBrowserCore.project(workspace), chosen, types, waiting)...)
+    return (; ids, chosen, drawn, types, failed, waiting, chosen_plot(workspace.project, chosen, types, waiting)...)
 end
 
 # The plot that draws items of the types `types`, and the labels of the plots that fit them. A plot

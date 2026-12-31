@@ -242,13 +242,13 @@ register_item!(project, :loop;
     read=file -> (data=DataFrame(CSV.File(file.filepath)), metadata=read_header(file.filepath)))
 workspace = open_workspace(project)            # one live opening
 
-tree  = visualize!(workspace, TreeView(); id="tree")
+workspace.views["tree"] = TreeView()
 loops = @plot mapping(:data.voltage, :data.polarization; color=:device) * visual(Lines)
-visualize!(workspace, GraficoView(loops; items="view/tree/output/selection"); id="loops")
+workspace.views["loops"] = GraficoView(loops; items="views/tree/output/selection")
 
 ids = query(workspace, "SELECT id FROM items WHERE polarity = 'up'").id
-select!(tree, ids)                             # the plot follows the tree, and draws these items
-measured = workspace[ids]                      # the items, each as the project made it
+workspace["views/tree/output/selection"] = ids    # the plot follows the tree, and draws these items
+measured = workspace.items[ids]                   # the items, each as the project made it
 ```
 
 Here `read_header` is a function of the user, which reads the metadata of a file.
@@ -257,17 +257,18 @@ A client dispatches the same kinds of actions when users click, drag, or edit pl
 workflows store actions in package-owned terms rather than private widget state.
 
 Each view in which the user can select something has a selection, which other views can follow or
-share. `select!(tree, ids)` changes the selection of the view `tree`, and works without a client.
-The views that follow or share it update after a change from either the REPL or a client, and the
+share. The selection has an *address*, as everything in a workspace does: a text that says where a value is, as a path says where
+a file is. For the view `tree`, the address is `views/tree/output/selection`. An assignment to this address changes the selection, and works without a client.
+The views that follow or share the selection update after a change from either the REPL or a client, and the
 other selections stay as they are. Public operations name the view that they change, so they never
-depend on the focus of a client. `workspace[ids]`
+depend on the focus of a client. `workspace.items[ids]`
 returns the items themselves, each as the project made it: it moves any unprocessed items ahead of
 other work, waits for them, and throws if an item failed. Because the workspace
 holds the views and their values, REPL code and the controls of a client share the live workspace
 instead of copying its state.
 
-Rerunning the script opens the same project again, with the views and settings that the user changed
-since.
+Rerunning the script opens the same project again. Each view that the script assigns then looks as the script says, and the
+other views and the settings are as the user left them.
 
 ## 6. Near-Term Architecture: the DataBrowser package family
 
@@ -281,7 +282,7 @@ and `DataBrowserCore` holds the workspace and commands every interface calls.**
 DataBrowserAPI     the surface every extension implements: the contracts of a project, a source,
                    an item, a group, a computation, a store and a view, the pipeline
                    contract (`read` and `process`), and the generic functions that several
-                   packages extend, such as `evaluate`, `select!` and `selection`.
+                   packages extend, such as `evaluate` and `selection`.
                    Payload-agnostic; tiny deps.
 DataBrowserProfiling  instrumentation / traces (leaf: traces don't reference item identity)
 DataBrowserAnnotations : tags / notes / spatial-layout model, attached to item identities
@@ -290,8 +291,8 @@ DataBrowserRecipes → API, Sources, Cache : the callback dialect (define_projec
                    as a client of the pipeline contract, plus premade recipes (CSV first)
 DataBrowserCache   → API : persistence (DuckDB where it fits); keyed by project
 DataBrowserCore    → API, Annotations, Cache : the workspace and its commands
-                   (open_workspace, getindex, query, select!, tag!, …), the catalog, the views with
-                   their values (visualize!, subscribe, read, write!),
+                   (open_workspace, query, …), reading and writing by address, the catalog,
+                   the views with their values,
                    background work, project save/load, provenance, REPL, and the runtime that
                    drives a project's callbacks through read → process; base support
                    for common data shapes such as tables, vectors, arrays, and image-like data; shapes
@@ -431,7 +432,7 @@ as agent tools, keeping every interface consistent by construction. Each client 
 views with the renderers it has: the desktop client in windows that can close while the view stays
 in the workspace, and a terminal as text or images.
 
-Scripts call the same functions as the controls of a client, such as `select!(tree, ids)`.
+Scripts change the same values as the controls of a client, such as what is selected in a view.
 
 Commands cover opening projects, scanning files, loading and listing items, inspecting summaries,
 running processors, creating and updating views, exporting figures and data, querying cache

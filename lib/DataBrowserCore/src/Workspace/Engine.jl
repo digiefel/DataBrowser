@@ -670,7 +670,7 @@ function bookkeep!(workspace::Workspace)::Nothing
         if failure isa CapturedException
             changed!(workspace)
             ## When the opening failed, `tell!` never started.
-            workspace.pending_sources === nothing || track_task!(workspace, Threads.@spawn :interactive Base.disable_sigint(() -> tell_status!(workspace.views, workspace)))
+            workspace.pending_sources === nothing || track_task!(workspace, Threads.@spawn :interactive Base.disable_sigint(() -> tell_status!(workspace.view_table, workspace)))
         end
         try
             pass!(workspace; dispatch=false)
@@ -693,7 +693,7 @@ that deletes them from their stores, and publish a version when something change
 """
 function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     catalog, reports = workspace.catalog, Any[]
-    @atomic workspace.items.passes += 1
+    @atomic workspace.item_table.passes += 1
     busy = false
     if !isempty(workspace.inbox)
         functions = @lock workspace.inbox_lock (found = copy(workspace.inbox); empty!(workspace.inbox); found)
@@ -720,7 +720,7 @@ function pass!(workspace::Workspace; dispatch::Bool=true)::Bool
     dispatch || foreach(remake -> notify(remake.turn), values(workspace.remaking))
     if dispatch
         busy |= revoke!(workspace)
-        waits = held(workspace.items)
+        waits = held(workspace.item_table)
         for worker in workspace.workers
             given = false
             ## A worker whose job waits for other results gets no other job.
@@ -843,7 +843,7 @@ end
     nested_job!(workspace, worker) -> Job
 
 Internal. The next job that the job of `worker` can run on its own task while it waits for other
-results, as when the function of a computation calls [`evaluate`](@ref) or reads `workspace[ids]`:
+results, as when the function of a computation calls [`evaluate`](@ref) or reads `workspace.items[ids]`:
 a job of the priority `INTERACTIVE`, which the computation that it waits for gave to the
 computations that it needs, or `NO_JOB`. The bookkeeper runs it.
 
@@ -984,10 +984,10 @@ end
 # At the end of a pass of the bookkeeper: when it found no work and none is left, keep its number for
 # `wait_workspace_idle!`.
 function record_pass!(workspace::Workspace, busy::Bool)::Nothing
-    items = workspace.items
+    items = workspace.item_table
     quiet = !busy && workspace.running == 0 && isempty(workspace.catalog.queue) && isempty(workspace.forgotten) &&
         (@atomic workspace.deleting) == 0 && !(@atomic workspace.dropping) && sources_listed(workspace) &&
-        (@atomic items.checked) && handled(workspace.views.event) && (@atomic workspace.views.tasks) == 0
+        (@atomic items.checked) && handled(workspace.view_table.event) && (@atomic workspace.view_table.tasks) == 0
     ## Without a reader that waits, a pass takes no lock.
     (quiet || busy) || return nothing
     @lock items.lock begin

@@ -288,9 +288,9 @@ end
             # Without a store, the value is made again, once for calls that follow each other at once.
             @test cached ? counter.processes[] == before : counter.processes[] > before
             before = counter.processes[]
-            shown = workspace["sample"]
+            shown = workspace.items["sample"]
             shown.data.signal[1] = 123
-            @test workspace["sample"].data.signal == [2, 4, 6]
+            @test workspace.items["sample"].data.signal == [2, 4, 6]
             # Without a store, the value is made again, once for calls that follow each other at once.
             @test cached ? counter.processes[] == before : counter.processes[] > before
         finally
@@ -311,12 +311,12 @@ end
                 workspace = DBCore.open_workspace(project)
                 try
                     DBCore.wait_workspace_idle!(workspace)
-                    @test workspace["sample"].data.signal == [2, 4, 6]
+                    @test workspace.items["sample"].data.signal == [2, 4, 6]
                     # Calls that follow each other at once share one computation, so wait for the
                     # workspace to drop the value first.
                     DBCore.wait_workspace_idle!(workspace)
                     before = project.project.processes[]
-                    workspace[["sample"]]
+                    workspace.items[["sample"]]
                     @test project.project.processes[] == before + (retain ? 0 : 1)
                 finally
                     DBCore.close_workspace!(workspace)
@@ -333,11 +333,11 @@ end
     workspace = DBCore.open_workspace(VectorValueProject())
     try
         DBCore.wait_workspace_idle!(workspace)
-        value = workspace["vector"]
+        value = workspace.items["vector"]
         @test value isa VectorValueItem
         @test value.calibration == 2.5
         value.data[1] = 99
-        @test workspace["vector"].data == [1.0, 2.0, 3.0]
+        @test workspace.items["vector"].data == [1.0, 2.0, 3.0]
     finally
         DBCore.close_workspace!(workspace)
     end
@@ -390,7 +390,7 @@ end
         @test execution.duration >= 0
         @test last_execution(workspace, value) === execution
         # The message of a failed computation names the items among its arguments by their ids.
-        item = workspace["sample"]
+        item = workspace.items["sample"]
         message = try evaluate(workspace, Computation(failing_fit, item)); "" catch error; sprint(showerror, error) end
         @test occursin("failing_fit(\"sample\")", message)
     finally
@@ -434,7 +434,7 @@ end
             write(path, "3 4")
             scan!(only(workspace.sources).source)
             DBCore.wait_workspace_idle!(workspace)
-            @test workspace["vector"].data == [6.0, 8.0]
+            @test workspace.items["vector"].data == [6.0, 8.0]
             @test evaluate(workspace, step).data == [3.0, 4.0]
         finally
             DBCore.close_workspace!(workspace)
@@ -522,7 +522,7 @@ end
         workspace = DBCore.open_workspace(ReplayProject(root))
         try
             DBCore.wait_workspace_idle!(workspace)
-            item = workspace["vector"]
+            item = workspace["items/vector"]
             first_item(x::Union{Tuple,AbstractVector}) = first_item(first(x))
             first_item(x) = x
             total(x) = sum(first_item(x).data)
@@ -629,7 +629,7 @@ end
                 workspace = DBCore.open_workspace(SharingProject(name, joinpath(depot, "values.duckdb")))
                 try
                     DBCore.wait_workspace_idle!(workspace)
-                    @test workspace["sample"].data.signal == [length(name)]
+                    @test workspace.items["sample"].data.signal == [length(name)]
                 finally
                     DBCore.close_workspace!(workspace)
                 end
@@ -674,7 +674,7 @@ end
             workspace = DBCore.open_workspace(project)
             try
                 DBCore.wait_workspace_idle!(workspace)
-                @test_throws ErrorException workspace[["sample"]]
+                @test_throws ErrorException workspace.items[["sample"]]
             finally
                 DBCore.close_workspace!(workspace)
             end
@@ -682,7 +682,7 @@ end
             workspace = DBCore.open_workspace(project)
             try
                 DBCore.wait_workspace_idle!(workspace)
-                @test workspace["sample"].data.signal == [2, 4, 6]
+                @test workspace.items["sample"].data.signal == [2, 4, 6]
             finally
                 DBCore.close_workspace!(workspace)
             end
@@ -700,7 +700,7 @@ end
             workspace = DBCore.open_workspace(project)
             try
                 DBCore.wait_workspace_idle!(workspace; timeout=60)
-                @test workspace["f2000"].data.signal == [2000]
+                @test workspace.items["f2000"].data.signal == [2000]
                 @test project.ahead[] < 1000
             finally
                 DBCore.close_workspace!(workspace)

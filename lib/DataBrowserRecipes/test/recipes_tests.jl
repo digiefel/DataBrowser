@@ -6,7 +6,7 @@ using DataFrames: DataFrame
 import DataBrowserSources
 import DataBrowserCache
 using DataBrowserSources: DirectorySource
-using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, select, visualize!, write!, TreeView, workspace_status, query
+using DataBrowserCore: open_workspace, close_workspace!, wait_workspace_idle!, select, TreeView, query
 
 struct RecipeSource <: AbstractDataSource end
 struct RecipeFile <: AbstractDataSourceItem
@@ -15,7 +15,7 @@ end
 DataBrowserAPI.id(f::RecipeFile) = basename(f.filepath)
 DataBrowserAPI.label(f::RecipeFile) = basename(f.filepath)
 
-export DataBrowserAPI, DataBrowserCache, DataBrowserSources, DataFrame, DirectorySource, RecipeFile, RecipeSource, TreeView, close_workspace!, data, eager, id, items, label, members, metadata, open_source, open_workspace, output, process, query, reconstruct, visualize!, wait_workspace_idle!, workspace_status, write!
+export DataBrowserAPI, DataBrowserCache, DataBrowserSources, DataFrame, DirectorySource, RecipeFile, RecipeSource, TreeView, close_workspace!, data, eager, id, label, members, metadata, open_source, open_workspace, output, process, query, reconstruct, wait_workspace_idle!
 
 end
 
@@ -119,27 +119,50 @@ end
             ## The depth of each line of the tree, once the workspace has placed the items under
             ## their groups, a batch at a time after a read; the group of the source is left out.
             function placed()
-                read(workspace, "view/tree/output")
+                read(workspace, "views/tree/output")
                 wait_workspace_idle!(workspace; timeout=60)
-                tree = read(workspace, "view/tree/output").output.items
+                tree = read(workspace, "views/tree/output").output.items
                 return Dict(x => depth for (x, depth) in zip(tree.id, tree.depth) if x != "files")
             end
             ## The tree shows the collections, with the items under them: the folder `sub` and the
             ## files that `expand` splits are no items, and the file that failed is a failed read.
-            visualize!(workspace, TreeView(); id="tree")
-            write!(workspace, "view/tree/state/expanded",
-                ["files/wafer:W1", "files/wafer:W1/device:a.dat", "files/wafer:W1/device:b.dat", "files/wafer:W1/device:c.one"])
+            workspace.views["tree"] = TreeView()
+            workspace["views/tree/state/expanded"] =
+                ["files/wafer:W1", "files/wafer:W1/device:a.dat", "files/wafer:W1/device:b.dat", "files/wafer:W1/device:c.one"]
             @test placed() == Dict("files/wafer:W1" => 0,
                 "files/wafer:W1/device:a.dat" => 1, "files/a.dat#trace:1" => 2, "files/a.dat#trace:2" => 2,
                 "files/wafer:W1/device:b.dat" => 1, "files/sub/b.dat#trace:3" => 2, "files/wafer:W1/device:c.one" => 1, "files/c.one" => 2)
             @test read(workspace, "failed").table.id == ["files/bad.dat"] && read(workspace, "inbox").total == 0
-            entries = workspace[["files/a.dat#trace:1", "files/a.dat#trace:2", "files/sub/b.dat#trace:3"]]
+            entries = workspace.items[["files/a.dat#trace:1", "files/a.dat#trace:2", "files/sub/b.dat#trace:3"]]
             @test [data(entry).x for entry in entries] == [[3], [4], [4]]
             @test [metadata(entry)[:count] for entry in entries] == [2, 2, 1]
             @test [metadata(entry)[:rank] for entry in entries] == [1, 2, 1]
             @test all(metadata(entry)[:wafer_count] == 4 for entry in entries)
         finally
             close_workspace!(workspace)
+        end
+    end
+end
+
+@testitem "a script gets the data that the collections give an item, whatever is eager" setup=[RecipeTests] begin
+    mktempdir() do root
+        foreach(n -> write(joinpath(root, "$n.dat"), "$n"), 1:3)
+        for items in (false, true), devices in (false, true), wafers in (false, true)
+            project = define_project("eager $items $devices $wafers"; sources=[DirectorySource(root; name="files")], config=DataBrowserAPI.ProjectConfig(save=false))
+            register_item!(project, :trace; read=file -> parse(Int, read(file.filepath, String)), process=(x, _) -> 10x,
+                collection=(x, _) -> (wafer="W", device=isodd(x) ? "odd" : "even"), eager=items)
+            register_collection!(project, :device; process=(xs, _) -> [(x, device=sum(xs)) for x in xs], eager=devices)
+            register_collection!(project, :wafer; analyze=(xs, _) -> [Dict(:wafer => sum(xs)) for _ in xs], eager=wafers)
+            workspace = open_workspace(project)
+            try
+                wait_workspace_idle!(workspace; timeout=60)
+                item = only(workspace.items[["files/1.dat"]])
+                @test data(item) == (x=10, device=40)
+                @test metadata(item)[:wafer] == 60
+                @test isempty(workspace.errors)
+            finally
+                close_workspace!(workspace)
+            end
         end
     end
 end
@@ -157,7 +180,7 @@ end
         workspace = open_workspace(project)
         try
             wait_workspace_idle!(workspace; timeout=60)
-            entries = workspace[["files/a.dat#trace:1", "files/a.dat#trace:2"]]
+            entries = workspace.items[["files/a.dat#trace:1", "files/a.dat#trace:2"]]
             @test all(metadata(entry)[:wafer_count] == 2 for entry in entries)
         finally
             close_workspace!(workspace)
@@ -222,7 +245,7 @@ end
         workspaces = [open_workspace(project) for project in projects]
         try
             foreach(workspace -> wait_workspace_idle!(workspace; timeout=20), workspaces)
-            @test [label(workspace, "files/a.dat") for workspace in workspaces] == ["first", "second"]
+            @test [workspace["items/files%2Fa.dat/label"] for workspace in workspaces] == ["first", "second"]
         finally
             foreach(close_workspace!, workspaces)
         end
@@ -237,7 +260,7 @@ end
         workspace = open_workspace(project)
         try
             wait_workspace_idle!(workspace; timeout=20)
-            message = last(only(workspace_status(workspace).errors))
+            message = last(only(workspace.errors))
             @test all(name -> occursin(name, message), ("a.dat", "`expand`", "`pulses`", "found 4 pulses"))
         finally
             close_workspace!(workspace)
@@ -254,10 +277,10 @@ end
         workspace = open_workspace(project)
         try
             wait_workspace_idle!(workspace; timeout=60)
-            visualize!(workspace, TreeView(); id="tree")
-            read(workspace, "view/tree/output")
+            workspace.views["tree"] = TreeView()
+            read(workspace, "views/tree/output")
             wait_workspace_idle!(workspace; timeout=60)
-            @test Set(read(workspace, "view/tree/output").output.items.id) ⊇ Set(["files/a.dat#trace:1", "files/a.dat#trace:2"])
+            @test Set(read(workspace, "views/tree/output").output.items.id) ⊇ Set(["files/a.dat#trace:1", "files/a.dat#trace:2"])
         finally
             close_workspace!(workspace)
         end
@@ -265,15 +288,16 @@ end
 end
 
 @testitem "a registered command runs on a view, and registering its name again replaces it" setup=[RecipeTests] begin
-    using DataBrowserCore: commands, run_command
+    using DataBrowserCore: run_command
     project = define_project("commands"; sources=[], config=DataBrowserAPI.ProjectConfig(save=false))
     register_command!(project, "greet"; title="Greet", run=(workspace, view) -> "hello")
     workspace = open_workspace(project)
     try
         @test run_command(workspace, "greet") == "hello"
         register_command!(project, "greet"; title="Greet the view", run=(workspace, view) -> "hello $(id(view))")
-        @test only(commands(workspace)).title == "Greet the view"
-        @test run_command(workspace, "greet"; view=visualize!(workspace, TreeView(); id="tree")) == "hello tree"
+        @test only(workspace.commands).title == "Greet the view"
+        workspace.views["tree"] = TreeView()
+        @test run_command(workspace, "greet"; view=workspace.views["tree"]) == "hello tree"
     finally
         close_workspace!(workspace)
     end
@@ -298,7 +322,7 @@ end
             workspace = open_workspace(project)
             wait_workspace_idle!(workspace; timeout=60)
             while isready(runs); take!(runs); end
-            @test data(only(workspace[["files/$file"]])) == [1 2]
+            @test data(only(workspace.items[["files/$file"]])) == [1 2]
             wait_workspace_idle!(workspace; timeout=60)
             close_workspace!(workspace)
             return sort!([take!(runs) for _ in 1:Base.n_avail(runs)])

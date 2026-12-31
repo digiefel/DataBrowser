@@ -1,0 +1,73 @@
+/* The color scheme `system`: a value for each color that a theme can use, by what the color is for. The other color schemes are
+   files in the folder `colors`, which replace some of them (theme.ts). Most are mixed from the first three, so a file with only
+   these three gives a color to everything:
+
+       --background ──┐
+       --text ────────┼──▶ --bar, --desk, --line, --hover, --dim, --grip      --background and --text in different parts
+       --accent ──────┴──▶ --selected, --mark                                 --background and --accent
+
+   `light-dark` gives a color for the light and one for the dark mode. The mode is that of the system, unless the file sets
+   `color-scheme` to `light` or `dark`. */
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#ffffff, #15161a);
+  --text: light-dark(#1b1e24, #dcdfe5);
+  --accent: light-dark(#2563eb, #6aa5ff);
+
+  /* Bars, buttons and badges. */
+  --bar: color-mix(in srgb, var(--text) 5%, var(--background));
+  /* The surface that the windows lie on. */
+  --desk: light-dark(color-mix(in srgb, var(--text) 8%, var(--background)), color-mix(in srgb, #000000 45%, var(--background)));
+  --line: color-mix(in srgb, var(--text) 15%, var(--background));
+  --hover: color-mix(in srgb, var(--text) 10%, var(--background));
+  /* Text that matters less. */
+  --dim: color-mix(in srgb, var(--text) 66%, var(--background));
+  --selected: color-mix(in srgb, var(--accent) 18%, var(--background));
+  /* What the pointer is about to change, such as where a dragged window lands. */
+  --mark: color-mix(in srgb, var(--accent) 18%, transparent);
+  /* The line that the user drags to resize something. */
+  --grip: color-mix(in srgb, var(--text) 40%, transparent);
+  /* Text on the accent color. */
+  --on-accent: var(--background);
+  /* The page of a value, which is made for white paper. */
+  --paper: #ffffff;
+  /* What lies between the windows and a panel over them, such as the command palette. */
+  --shade: light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.4));
+
+  /* The line around a window and around the one with the keyboard focus, and the shadows of that window and of a panel. */
+  --outline: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.07));
+  --focus-outline: light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.22));
+  --focus-shade: light-dark(rgb(0 0 0 / 0.24), rgb(0 0 0 / 0.9));
+  --panel-shade: rgb(0 0 0 / 0.35);
+
+  /* The state of an item, and errors. */
+  --current: light-dark(#3f9d63, #4cae72);
+  --outdated: light-dark(#c48a12, #e0a93a);
+  --failed: light-dark(#d1343f, #f0616d);
+
+  /* Code. */
+  --keyword: light-dark(#a626a4, #d08be0);
+  --function: light-dark(#2156c9, #7fb2ff);
+  --type: light-dark(#0b7285, #67c7d4);
+  --string: light-dark(#2f7d32, #98c379);
+  --number: light-dark(#b0500a, #e0a067);
+  --error: light-dark(#c62828, #f2777a);
+
+  /* The 16 colors that a program in a terminal can name. */
+  --terminal-black: light-dark(#24292e, #1d1f21);
+  --terminal-red: light-dark(#d73a49, #cc6666);
+  --terminal-green: light-dark(#22863a, #b5bd68);
+  --terminal-yellow: light-dark(#b08800, #f0c674);
+  --terminal-blue: light-dark(#0366d6, #81a2be);
+  --terminal-magenta: light-dark(#6f42c1, #b294bb);
+  --terminal-cyan: light-dark(#1b7c83, #8abeb7);
+  --terminal-white: light-dark(#6a737d, #c5c8c6);
+  --terminal-bright-black: light-dark(#959da5, #666666);
+  --terminal-bright-red: light-dark(#cb2431, #d54e53);
+  --terminal-bright-green: light-dark(#28a745, #b9ca4a);
+  --terminal-bright-yellow: light-dark(#dbab09, #e7c547);
+  --terminal-bright-blue: light-dark(#2188ff, #7aa6da);
+  --terminal-bright-magenta: light-dark(#8a63d2, #c397d8);
+  --terminal-bright-cyan: light-dark(#3192aa, #70c0b1);
+  --terminal-bright-white: light-dark(#2f363d, #eaeaea);
+}

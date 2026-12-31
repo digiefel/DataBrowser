@@ -197,8 +197,8 @@ metadata. For one file `"a.csv"`, five steps lead from discovery to a client rea
    the edge table. Entry `1` in `items` now points its latest computation to `2` while keeping
    `ItemKey(1)` as its latest available value, so trees and tables immediately display `RawTrace`'s
    label and metadata with readiness `UNPROCESSED` (or `WORKING` when `RawTrace` is `eager`).
-5. **On-demand `process` and reading data (`workspace[ids]`, `materialize_items`, `loaded`).** When a
-   script evaluates `workspace["a.csv"]` or a client reads `"a.csv"`'s data in a
+5. **On-demand `process` and reading data (`workspace.items[ids]`, `loaded`).** When a
+   script evaluates `workspace.items["a.csv"]` or a client reads `"a.csv"`'s data in a
    view, the workspace raises computation `2` to top priority (`INTERACTIVE`), ahead of remaining
    source reads and background processing. The bookkeeper builds computation `2`'s job with a
    `Stored` for `ItemKey(1)`, and the worker reads a copy of `RawTrace` from its store. It runs `process(project, raw_trace)` and returns
@@ -401,7 +401,8 @@ other)` returns `false` in constant time whenever `height[c] <= height[other]`:
   own code retains.
 - **Member `process` (`MEMBER`).** For each group holding item `x` and each version `v` of `x`,
   `sync_member_call!` checks whether `process` accepts `(project, v, g_latest)`, where `g_latest`
-  is the deepest version of `group` independent of the member call itself. To bound the chain on a
+  is the deepest version of `group` independent of the member call itself. This call exists only
+  once the group has that version, so a request for `x` also requests the versions of its groups. To bound the chain on a
   single group, `sync_member_call!` skips adding a `MEMBER` call for `group` when `v` already came
   from a `MEMBER` call of `group`. Likewise, if a `GROUP` call on `g` would take a member version
   whose upstream chain includes a `MEMBER` call for `g`, `Members` throws an error and fails the
@@ -512,7 +513,7 @@ read from `catalog.value[x]` (the deepest version that already has a result):
 The engine schedules `MISSING` and `STALE` computations by priority in
 `catalog.queue` (`PriorityQueue`), popped highest-priority first and LIFO within each level:
 
-1. `INTERACTIVE`: computations needed by `workspace[ids]`, `materialize_items`, `evaluate`, a view loading item data (`loaded`), or the output of a view;
+1. `INTERACTIVE`: computations needed by `workspace.items[ids]`, `evaluate`, a view loading item data (`loaded`), or the output of a view;
 2. all `READ` computations, including the read of the whole source;
 3. `PROCESS`, `GROUP`, and `MEMBER` computations that take an
    `eager` value, enabled once the initial source scan finishes.
@@ -679,7 +680,7 @@ and clears its outputs; `settle!` then wakes downstream readers in `propagate!`:
   source-item id and label with `type = Any`, empty metadata, and `readiness == FAILED`. When a
   `PROCESS`, `GROUP`, or `MEMBER` call is `ERRORED`, any shallower `COMPUTED` version of that id
   continues supplying `label`, `valuetype`, and `metadata` while `readiness` reports `FAILED` and
-  `workspace[ids]` throws the error.
+  `workspace.items[ids]` throws the error.
 - **Store write failures.** If a store's `write(place, at, value)` throws in the worker that runs
   the job, the job fails, and `apply_done!` marks the computation `ERRORED` with `saved=false`
   (`catalog.revision[c] = 0`) so the next session runs it again. By contrast,
@@ -699,11 +700,11 @@ A workspace separates the catalog, computed values, tags, and view settings acro
 | State | Where it lives | Across Julia restarts |
 | --- | --- | --- |
 | The catalog (`Catalog`) | Saved after each pass to `<folder>/catalog.lmdb`, in LMDB databases of their own for each `project_name` | Restored for the same project, except with `rebuild=true` |
-| Selections (`workspace[id] = …` and view outputs) | The `selections` database of `catalog.lmdb` | Kept, also by `rebuild=true` and a new catalog version |
+| Selections, which a user makes in a view or a script assigns | The `selections` database of `catalog.lmdb` | Kept, also by `rebuild=true` and a new catalog version |
 | The cache (values whose type has no store, the default) | A `MemoryCache` of the workspace, in Julia RAM, only while something still has to take them (see [What stays in the cache](#what-stays-in-the-cache)) | Lost; computations re-execute on demand when results are read |
 | `DuckDBStore` (`DataBrowserRecipes`, for registrations that ask for it) | `<folder>/<project name>.values.duckdb` (or project-chosen path) | Kept on disk |
-| Tags (`tags.txt`) | `<folder>/tags.txt`, one section per `project_name` | Written immediately by `tag!` and `untag!` |
-| Views, project config and the settings of each client, such as its window layout (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written shortly after `visualize!`, `write!` or a change of `workspace.config`, and on close |
+| Tags (`tags.txt`) | `<folder>/tags.txt`, one section per `project_name` | Written at each change of a tag |
+| Views, project config and the settings of each client, such as its window layout (`databrowser.toml`) | `<folder>/databrowser.toml`, one section per `project_name` | Written shortly after each change, and on close |
 
 The default folder is that of the Julia environment that is active when the project opens.
 `define_project` of DataBrowserRecipes keeps the folder of the environment that is active when it is
@@ -745,7 +746,7 @@ data only while something still has to take it, a *consumer*:
 | --- | --- |
 | A computation that runs or waits to run, for the data of its inputs | It is computed, or nothing asks for it |
 | A view, for the items whose data it shows | It shows other items, or its last window closes |
-| A script that waits for items, as in `workspace[id]` | It has them |
+| A script that waits for items, as in `workspace.items[id]` | It has them |
 
 When the last consumer is done, the data leaves in the same pass of the bookkeeper. So what `read`
 gives leaves at once when no `process` takes it, and else once each `process` that is `eager` or
@@ -762,8 +763,8 @@ The setting `cache_memory_limit` says how much data the cache holds at most. It
 matters only when the consumers together need more, such as 100 selected items of 50 MB: the
 workspace then drops some of the data, and makes it again when its consumer takes it.
 The setting is part of the config of the project, `workspace.config`, a [`ProjectConfig`](api.md#Project-config).
-Change it there, as in `workspace.config.cache_memory_limit = "2 GB"`, or in the Status window of the
-browser. The workspace follows it at once, and saves it in `databrowser.toml`:
+Change it there, as in `workspace.config.cache_memory_limit = "2 GB"`, or on the settings screen of
+DataBrowserLive. The workspace follows it at once, and saves it in `databrowser.toml`:
 
 ```toml
 [wafers.config]
@@ -885,21 +886,19 @@ selections, and runs everything again.
 Scripts and views read workspace state through two atomic snapshots alongside the lock-free `Catalog`
 columns (`Items.jl`, `Operations.jl`):
 
-- **`workspace.items.version` (`Version`).** Holds references to `Catalog`'s item columns (`id`,
+- **`workspace.item_table.version` (`Version`).** Holds references to `Catalog`'s item columns (`id`,
   `latest`, `type`, `value`, `GroupIds`, `SourceIds`), the `PersistentDict` of `errors`, `WorkspaceCounts`, and the
   publish `generation`. `publish!` installs a new `Version` when items, errors, or active-work
   status changed together with one of three timing conditions: work just started, work just ended,
   or some time has passed since the previous publish, so that a scan does not publish once for each
-  item (`bookkeep!` also wakes to publish changes that wait during a long worker job). Direct lookup functions (`items`, `haskey`, `label`, `valuetype`,
-  `source_item_id`, `metadata`, `readiness`, `failure`, and `workspace_status`) read
-  `@atomic workspace.items.version` without waiting.
+  item (`bookkeep!` also wakes to publish changes that wait during a long worker job). The ids of the items, what the workspace knows about an item
+  without its data, such as its label and its readiness, and `workspace.status` come from this `Version`, without waiting.
 - **`catalog.assigned`.** A `Base.PersistentDict` from the id of each assigned item, such as a
   selection, to its computation. The bookkeeper replaces it at each assignment, and any task reads
   it with an atomic load.
 - **`workspace.shared` (`Shared`).** The *shared state* is an immutable named tuple holding the
-  tags loaded from `tags.txt`. `tag!` and `untag!` take `workspace.shared_lock` one writer at a time,
-  persist tag edits to `tags.txt` first, and atomically install a merged `Shared` tuple via
-  `share!`.
+  tags loaded from `tags.txt`. To change a tag, a task takes `workspace.shared_lock`,
+  saves the change to `tags.txt`, and then atomically installs a merged `Shared` tuple via `share!`.
 
 ```mermaid
 flowchart LR
@@ -907,7 +906,7 @@ flowchart LR
     bookkeeper["bookkeeper"]
     tables["Catalog<br/>(Columns)"]
     subgraph lockfree["read with atomic loads"]
-        version["items.version:<br/>published Version & Columns"]
+        version["item_table.version:<br/>published Version & Columns"]
         shared["workspace.shared:<br/>tags"]
     end
     tell["tell! task:<br/>view revisions & subscribers"]
@@ -917,8 +916,8 @@ flowchart LR
     workers -- "outs, done" --> bookkeeper
     bookkeeper -- "writes in place" --> tables
     bookkeeper -- "publishes" --> version
-    callers -- "post! / onbookkeeper<br/>(evaluate, select!, write!)" --> bookkeeper
-    callers -- "tag!, untag!" --> shared
+    callers -- "post! / onbookkeeper<br/>(evaluate, a new selection)" --> bookkeeper
+    callers -- "a change of a tag" --> shared
     version --> tell
     shared --> tell
     lockfree --> callers
@@ -933,7 +932,7 @@ Every publish of a `Version` or replacement of the shared state increments the w
 A script reads a workspace in two steps. `query(workspace, sql)` runs SQL on the tables of the items in
 `catalog.duckdb`, the file that holds the labels, metadata, states, groups and tags of every item, and
 gives the result as a `DataFrame`. It waits until that file shows every change published before the call, so a
-script that calls `tag!` and then `query` sees its own tag. `workspace[ids]` then gives the items
+script that tags items and then calls `query` sees its own tag. `workspace.items[ids]` then gives the items
 themselves, each as the project made it, with its data: it asks for the items that are not computed
 yet ahead of background work, waits for them, and reads them from their stores:
 
@@ -944,19 +943,19 @@ sequenceDiagram
     participant W as workspace
     C->>D: query(workspace, "SELECT id FROM items WHERE device = 'D2'")
     D-->>C: ids, with no data
-    C->>W: workspace[ids]
+    C->>W: workspace.items[ids]
     Note over W: computes the items not computed yet,<br/>reads them from their stores
     W-->>C: Vector{IVCurve}
 ```
 
-- **Assigned items (`workspace[id] = view(item, indices...)`, `workspace[id] = Selection(ids)`).**
+- **Assigned items (`workspace.items[id] = view(item, indices...)`, `workspace.items[id] = Selection(ids)`).**
   `assign!` adds an `ASSIGNED` computation for `id`, whose data item arguments stand for the latest
   version of their ids (`catalog.followers`), so the item gets a new version when its parent does,
   and when `id` gets another computation, which takes the rows of the one before. A view with a
   field `selection` has a `Selection` under the address of that part of its output,
-  `"view/<view id>/output/selection"`, or under the id of the selection that it shares. `select!`, which
-  waits for the bookkeeper, and `write!`, which does not, assign this `Selection` and one `SubItem`
-  `"<selection id>/<item id>"` for each item with a selected part. The `Selection` is the only copy
+  `"views/<view id>/output/selection"`, or under the id of the selection that it shares. A new
+  selection at that address assigns this `Selection` and one `SubItem`
+  `"<selection id>/<item id>"` for each item with a selected part, and waits for the bookkeeper. The `Selection` is the only copy
   of what is selected: outputs and inputs hold its id and read its members from
   `catalog.assigned`. `reselected!` gives a new revision to every output and input that uses it, and
   `release_selections!` removes one made for an output once no view uses it. `catalog.lmdb` keeps each assigned computation in its `selections`
@@ -964,7 +963,7 @@ sequenceDiagram
   again when the workspace opens. A view or a script that assigns a `SubItem` requests it at
   `INTERACTIVE`; the worker that makes it describes its `parent` and `parentindices`, which
   `set_parent!` keeps in the `subitems` of the parent, and the address of the parent gets a new revision,
-  while the views that show the parent keep their output, since its data is the same. A read of `[id, "subitems"]` gives them to a
+  while the views that show the parent keep their output, since its data is the same. A read of `items/<item id>/subitems` gives them to a
   client, and requests the subitems that are stale.
 - **Waiting for idle (`wait_workspace_idle!`).** Blocks until a bookkeeper pass completes with zero
   running jobs, zero queued computations, zero pending or active `delete_from_stores!` tasks,
@@ -998,20 +997,20 @@ byte size.
 
 A view (`AbstractView`) is a Julia struct whose fields declare its `ViewInput` inputs, which hold
 the addresses of what they follow, such as a selection, an item or the output of another view, its `Selection`, the part of its output that holds what is selected in it, and
-its persisted state fields (such as `sort` or `expanded`). `visualize!(workspace, view; id)` registers the view in
+its persisted state fields (such as `sort` or `expanded`). An assignment to `workspace.views["<view id>"]` adds the view to
 the workspace, which keeps it across sessions in `databrowser.toml` even while no client is
 connected ([Views](views.md)). `output(workspace, view)` returns what a view shows: each type of view that lists items
 has a method of it, which takes its items from one internal function, `page`.
 
-Every input, output, and state of a view has an *address*, a string such as
-`view/<view id>/input/items`, and a revision that increases on each change. An address continues
-into its value, as the path of a file continues into a folder: `view/<view id>/output/total` is one
-field of the output, and `item/<item id>/data` is the data of an item. Three functions access them:
-`subscribe(f, workspace, address)` calls `f` whenever the value at the address changes, a piece of
-a value included; `read(workspace, address; asked...)` returns the part of the value that a window
-needs, and never waits for an item to compute or load; and `write!(workspace, address, value)`
-updates an output, a state, or a setting of a client. A background task (`tell!`) follows the workspace and the
-writes, and gives a new revision only to the values that changed.
+Everything that a workspace holds has an *address*, a text such as `views/<view id>/input/items`, and an address continues
+into its value, as the path of a file continues into a folder: `views/<view id>/output/total` is one
+field of the output of a view, and `items/<item id>/data` is the data of an item. A script reads the value at an address with
+`workspace[<address>]`, and an assignment changes it. The views, the items, the files and the tags are also in dictionaries, such as
+`workspace.views`, by their ids.
+
+A client uses the same addresses. The value at an address has a revision, a number that increases at each change, and a client
+subscribes to the address to learn about each new one. It then reads the part of the value that a window needs, and never waits for an item to compute or load.
+A background task (`tell!`) follows the workspace and the assignments, and gives a new revision only to the values that changed.
 
 A data view (`AbstractDataView`) turns one value into what a client draws, such as a table or an
 image. Like any view, it follows a selection and shows the data of each of its items; the workspace
@@ -1019,19 +1018,19 @@ gives every data view its items, the part on screen and the rows that a user sel
 adds a way to look at its data with one type and one method of `output`. A `SmartView` is a data
 view that routes each value to the data view that the user chose for its type, or a default one.
 
-`serve(workspace)` in `DataBrowser` exposes `subscribe`, `read`, and `write!` over a WebSocket
+`serve(workspace)` in `DataBrowser` lets clients follow, read and write the values at these addresses over a WebSocket,
 through the *runtime interface*, a MessagePack and Arrow IPC protocol
 ([the runtime interface](runtime-interface.md)):
 
 ```text
-    project script                the workspace                 serve                  DataBrowserLive
-    ──────────────                ─────────────                 ─────                  ───────────────
-    visualize!(workspace, view) ▶ views, values, and      ◀───▶ runtime interface ◀──▶ shell: windows, layout,
-    subscribe, read, write!   ◀─▶ revisions of inputs,          on a WebSocket         commands, key bindings
-                                  outputs, and states                                  renderers: table, tree,
-                                       │                                               plot, value, terminal
-                                       ▼
-                                  databrowser.toml
+    project script                             the workspace                 serve                  DataBrowserLive
+    ──────────────                             ─────────────                 ─────                  ───────────────
+    workspace.views["<view id>"] = view   ──▶  views, values, and      ◀───▶ runtime interface ◀──▶ shell: windows, layout,
+    workspace["views/<view id>/output"]   ◀──  revisions of inputs,          on a WebSocket         commands, key bindings
+                                               outputs, and states                                  renderers: table, tree,
+                                                    │                                               plot, value, terminal
+                                                    ▼
+                                               databrowser.toml
 ```
 
 `DataBrowserLive` is the desktop client: a web page in TypeScript, which `open_browser` shows in a
