@@ -74,22 +74,163 @@ when Julia ends. After you save a changed function in a file, DataBrowser loads 
 A new call such as `register_plot!(project, …)` does not run by itself: write it into the file, and also send it to the
 REPL. Then check the result, for example with `data(workspace.items["<item id>"])`.
 
-## Show data in a view
+## Write a view
 
-A *view* shows data in a window. Create it with its type, which says how to draw. Then set its input, its code and its state, each at its address. The window follows every assignment:
+A *view* shows something in a window. You write two functions, and DataBrowser runs them:
+
+- `output`, in Julia, computes what to show.
+- `render`, in JavaScript, draws it, and turns what the user does into new values.
+
+```text
+ input: data from elsewhere                          state: values that the user changes
+        │                                                   │            ▲
+        └────────────────▶ output(items, view) ◀────────────┘            │ view.write({ bins: 40 })
+                                   │                                     │
+                                   ▼ a value, such as (; counts, low, high)
+                           render(el, view) ─── the user clicks or drags ┘
+```
+
+When the input or the state changes, DataBrowser calls `output` again and gives the result to `render`. It also saves the state, and
+shows the same state in every window of the view.
+
+### 1. Decide where each value belongs
+
+| The value | Where it goes |
+| --- | --- |
+| comes from elsewhere, such as the selected items or the result of another view | input: an argument of `output`, before the view |
+| the user changes it, and the result depends on it | state: a field of the struct, with a default |
+| the user changes it, and only the drawing depends on it, such as a color or a zoom | state of the drawing: `state` in the JavaScript file. A change does not run `output` |
+| follows from the others | output: compute it in Julia, never in JavaScript |
+| what the user picks, for other views to show | `selection`, which every view has |
+| matters only while the mouse moves | a variable in `render` |
+
+Look at the data first: `data(workspace.items["<item id>"])`.
+
+### 2. Compute in Julia
+
+This view shows how often each current occurs in the selected files. The user changes the number of bars, and a click on a bar selects its rows.
+Each view type gets a file with one module in the folder `mods`, next to `databrowser.toml`:
 
 ```julia
-# how to draw; opens the window
-workspace.views["<view id>"] = TableView()
-# which items: those selected in another view
-workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
-# what to do with them first, if anything
-workspace["views/<view id>/code"] = <function>
-# what the user can also change
-workspace["views/<view id>/state/label"] = "<title of the window>"
-# what the window draws, in the form that the client needs
-workspace["views/<view id>/output"]
+# mods/histogram.jl
+module Histogram
+using DataBrowser: DataBrowserAPI, data
+
+Base.@kwdef struct HistogramView <: DataBrowserAPI.AbstractView
+    bins::Int = 20
+end
+
+# `items` holds what the user selected: maybe nothing, and maybe a group, whose data is `nothing`.
+measured(items) = [item for item in items if data(item) !== nothing]
+function edges(items, view)
+    currents = reduce(vcat, [data(item).current for item in measured(items)]; init=Float64[])
+    low, high = isempty(currents) ? (0.0, 1.0) : extrema(currents)
+    return range(low, high; length=view.bins + 1)
+end
+bar(current, edges) = clamp(searchsortedlast(edges, current), 1, length(edges) - 1)
+
+function DataBrowserAPI.output(items, view::HistogramView)
+    at = edges(items, view)
+    counts = zeros(Int, view.bins)
+    for item in measured(items), current in data(item).current
+        counts[bar(current, at)] += 1
+    end
+    return (; counts, low=first(at), high=last(at))
+end
+
+# The rows that belong to the bar that the user picked, as parts of the items.
+function DataBrowserAPI.selected(items, view::HistogramView, picked::Integer)
+    at = edges(items, view)
+    return [Base.view(item, findall(current -> bar(current, at) == picked, data(item).current), :) for item in measured(items)]
+end
+end
 ```
+
+Return only what the window draws, as numbers, texts, arrays, tables and named tuples of these. Leave out `selected` if the user picks nothing, or picks whole items: then write
+their ids to `selection`. A view without an input has the method `output(view)`, and one with two inputs `output(items, reference, view)`.
+
+### 3. Draw in JavaScript
+
+```js
+// mods/histogram.js
+export default {
+  view: 'HistogramView',
+  state: { color: '#2563eb' },
+  render(el, view) {
+    el.innerHTML = `
+      <div class="toolbar"><div class="buttons">
+        <input type="range" min="2" max="100"> <input type="color"> <span></span>
+      </div></div>
+      <div style="display: flex; align-items: flex-end; gap: 1px; height: calc(100% - 60px)"></div>`
+    const [slider, color] = el.querySelectorAll('input')
+    const [range, bars] = [el.querySelector('span'), el.lastElementChild]
+
+    // What the user does becomes a new value of a state.
+    slider.oninput = () => view.write({ bins: Number(slider.value) })
+    color.oninput = () => view.write({ color: color.value })
+
+    // Each value is drawn at first, and again after each change, whoever made it.
+    const mark = () => [...bars.children].forEach((bar, k) => {
+      bar.style.background = view.state.color
+      bar.style.opacity = view.state.selection === k + 1 ? 1 : 0.5
+    })
+    view.follow('bins', () => (slider.value = view.state.bins))
+    view.follow('color', () => (color.value = view.state.color))
+    view.follow(['color', 'selection'], mark)
+    view.follow('output', ({ counts, low, high }) => {
+      const highest = Math.max(...counts, 1)
+      bars.replaceChildren(...Array.from(counts, (count, k) => {
+        const bar = document.createElement('div')
+        bar.style.cssText = `flex: 1; height: ${(100 * count) / highest}%`
+        bar.onclick = () => view.write({ selection: k + 1 })    // Julia counts from 1
+        return bar
+      }))
+      range.textContent = `${low.toFixed(2)} to ${high.toFixed(2)}`
+      mark()
+    })
+  },
+}
+```
+
+Draw only in the functions that you give to `view.follow`, so that a change by another window or by a script shows too. If the output is long, follow a part of it:
+`const show = view.follow('output/<field>', draw, { from: 1, to: 100 })`, then `show({ from: 101, to: 200 })` after a scroll. For the colors of the theme, use
+`var(--text)`, `var(--background)`, `var(--line)` and `var(--accent)`.
+
+If the view is a Makie figure, write no JavaScript: assign a function that returns a figure to a `MakieView`, as [below](#show-data-in-a-view-that-exists).
+
+### 4. Open it
+
+Both files load when you save them, and again after each change:
+
+```julia
+workspace.views["<view id>"] = Histogram.HistogramView()
+workspace["views/<view id>/input/items"] = "views/<id of the tree>/output/selection"    # the items that the user selects there
+```
+
+`workspace.views` lists the views with their ids. The view and its state come back when the project opens again.
+
+### 5. Check it
+
+```julia
+workspace.views["<view id>"]                              # every address of the view, with its value
+workspace["views/<view id>/output"]                       # what `output` gives, or its error
+workspace["views/<view id>/state/bins"] = 5               # does the output follow?
+workspace["views/<view id>/state/selection"] = 3          # as a click on the third bar
+workspace["views/<view id>/output/selection"]             # the parts that belong to it
+```
+
+```sh
+curl -s "$DATABROWSER_URL/view/<view id>"                 # the path of a picture, which you open, and the errors of both files
+```
+
+Also try it without items: give a view of your own with another id the input `String[]`, and remove it afterwards with `delete!(workspace.views, "<view id>")`. DataBrowser leaves out items that failed.
+You can't use the mouse in the window, so ask the user to try what needs it, and say what you could not check.
+
+More is in the folder that `pkgdir(DataBrowser)` gives: `docs/views.md`, and "Mods" in `lib/DataBrowserLive/README.md`, also for a view that is a whole web page.
+
+## Show data in a view that exists
+
+If one of these types shows what the user wants, write no new one:
 
 | The user wants to see | Type of the view |
 | --- | --- |
@@ -97,48 +238,19 @@ workspace["views/<view id>/output"]
 | the data as a table | `TableView()` |
 | the metadata, with one row for each item | `MetadataTable()` |
 | a plot | `MakieView()` |
-| all items by group | `TreeView()`, without an input |
 | the code that makes another view | `CodeView()`, with the input `input/code` in place of `input/items` |
 
-| The user says | You run |
-| --- | --- |
-| "What is open?" | `workspace.views` |
-| "The items that I selected" | `workspace["views/<id of the tree>/output/selection"]` |
-| "Show these two items" | `workspace["views/<view id>/input/items"] = ["items/<item id>", "items/<item id>"]`, with `%2F` for each `/` in an id |
-| "Select this item in the tree" | `workspace["views/<id of the tree>/state/selection"] = ["<item id>"]` |
-| "Sort the table by date" | `workspace["views/<id of a MetadataTable>/state/sort"] = "<metadata key> DESC"`, in SQL |
-| "Only those above 300 K" | `workspace["views/<id of a MetadataTable>/state/filter"] = "<metadata key> > 300"`, in SQL |
-| "Show me the code of this plot" | `workspace["views/<id of a CodeView>/input/code"] = "views/<id of the plot>/code"` |
-| "Close what you opened" | `delete!(workspace.views, "<view id>")`, only for views that you added |
-
-To see every address of a view with its value, run `workspace.views["<view id>"]`.
-
-The `output` of a `TableView` or a `SmartView` is a list with an entry for each item, not a table. Get a table from it by the name of its entry: `workspace["views/<view id>/output/<item id>"]`, or `workspace["views/<view id>/output/value"]` for the table that the code of the view made.
-
-### Merge or filter the data of one view
-
-Write a function that takes the items, and assign it. The view shows what the function returns. Expect any selection of the user: no items, or a group, which is an item without data.
+Open it as in step 4. To merge or filter the items first, or to draw another plot than those of the project, give the view a function of the items, its *code*:
 
 ```julia
 using DataBrowser: data, id
 using DataFrames: DataFrame, insertcols
-function merged(items)
+using DataBrowser.WgpuMakie
+function merged(items)                             # for a `TableView`: one table
     tables = [insertcols(data(item), :item => id(item)) for item in items if data(item) isa DataFrame]
     return isempty(tables) ? DataFrame() : reduce(vcat, tables)
 end
-merged(workspace["views/<view id>/input/items"])    # the result for the items of the view
-workspace["views/<view id>/code"] = merged
-```
-
-`workspace["views/<view id>/code"] = nothing` shows the items as they are again. Do not change `process` for this: it changes the data for every view.
-
-### Draw a plot
-
-Without code, a `MakieView` draws the plots that the project has for its items. For another plot, assign a function that returns a figure:
-
-```julia
-using DataBrowser.WgpuMakie
-function compared(items)
+function compared(items)                           # for a `MakieView`: one figure
     figure = Figure()
     axis = Axis(figure[1, 1])
     for item in items
@@ -147,112 +259,11 @@ function compared(items)
     end
     return figure
 end
-workspace.views["<view id>"] = MakieView()
-workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
-workspace["views/<view id>/code"] = compared
+workspace["views/<view id>/code"] = merged
 ```
 
-### Let the user choose
-
-Assign a list of functions to a `SmartView`, a `TableView` or a `MakieView`. The window shows their names in a menu:
-
-```julia
-largest(table) = table[[argmax(table.<column>)], :]
-workspace["views/<view id>/code"] = [merged, largest ∘ merged]    # `largest ∘ merged` runs `merged` first
-workspace["views/<view id>/state/choice"] = "largest ∘ merged"    # pick one yourself, in a `SmartView` or a `TableView`
-```
-
-### Check and keep it
-
-Look at the view after each change. The answer is the path of a picture, and the errors:
-
-```sh
-curl -s "$DATABROWSER_URL/view/<view id>"
-```
-
-The workspace saves the view, with the name of its function. To keep the function too, write it into a file, and include that file in the file of the project, before `open_workspace`. A function without a name, such as `items -> …`, is never saved.
-
-## Make a new type of view
-
-If the user wants a tool, such as something to draw in or to move with the mouse, make a new type of view. It has two parts. In Julia, a struct
-holds its *states*, the values that the user changes and the workspace saves, and `output` computes from them. In
-JavaScript, a *mod* draws the result in the window, in a file of the folder `mods` of the project. When the mod writes a state, `output` runs again:
-
-```text
-┌──────────────────────┐   state    ┌──────────────────────┐
-│ mods/wave.js         │───────────▶│ wave.jl              │
-│ draws in the window  │◀───────────│ computes in Julia    │
-└──────────────────────┘   output   └──────────────────────┘
-```
-
-This view shows a sine wave, and a slider changes its frequency. Its Julia part, `wave.jl`:
-
-```julia
-using DataBrowser: DataBrowserAPI
-
-Base.@kwdef struct WaveView <: DataBrowserAPI.AbstractView
-    frequency::Float64 = 2.0                       # a state, with its starting value
-end
-DataBrowserAPI.output(view::WaveView) = (; heights=[sin(view.frequency * x) for x in range(0, 2π, 200)])
-```
-
-Its mod, `mods/wave.js`:
-
-```js
-export default {
-  view: 'WaveView',
-  render(el, view) {
-    el.innerHTML = '<input type="range" min="1" max="10" step="0.1"><br><canvas width="400" height="200"></canvas>'
-    const [slider, canvas] = [el.querySelector('input'), el.querySelector('canvas')]
-    slider.oninput = () => view.write({ frequency: Number(slider.value) })
-    view.follow(['frequency'], () => (slider.value = view.state.frequency))
-    view.follow('output/heights', heights => {       // one field of the output, at first and after each change
-      const pen = canvas.getContext('2d')
-      pen.clearRect(0, 0, 400, 200)
-      pen.beginPath()
-      heights.forEach((height, k) => pen.lineTo(2 * k, 100 - 90 * height))
-      pen.stroke()
-    })
-  },
-}
-```
-
-If the view shows data, its method takes the data as an argument before the view, its *input*, and an assignment says where the input comes from:
-
-```julia
-DataBrowserAPI.output(items, view::<view type>) = <what the mod draws, computed from the items>
-workspace["views/<view id>/input/items"] = "views/<id of another view>/output/selection"    # the items selected in another view
-```
-
-Include `wave.jl` in the file of the project, before `open_workspace`, so that the saved view comes back. Then load it now,
-and add the view:
-
-```julia
-include("wave.jl")
-workspace.views["<view id>"] = WaveView()
-```
-
-The window of the view opens at once, and draws again each time you save the mod. Look at it after each change: this
-gives the path of a PNG file, which you open, and the errors of the mod. DataBrowser draws the view for this picture in a
-window of its own, with the values and mods of this moment, so you need not wait, and a scroll or a zoom that the user made
-only in their window is not in it.
-
-```sh
-curl -s "$DATABROWSER_URL/view/<view id>"
-```
-
-You can read and change in Julia what the mod reads and changes, to check the computation and to see how the view looks
-in another state:
-
-```julia
-workspace["views/<view id>/state/frequency"] = 3.0
-workspace["views/<view id>/output/heights"]
-```
-
-You can't use the mouse in the window, so ask the user to try what needs it, and say what you could not check.
-
-More is in the folder that `pkgdir(DataBrowser)` gives: `docs/views.md` describes inputs, such as the items selected in a tree, and
-"Mods" in `lib/DataBrowserLive/README.md` describes mods that are a whole web page.
+A list of functions gives the user a menu, and `nothing` removes the code. The workspace saves the name of the function, so write the function into a file that the file of the project includes before
+`open_workspace`. A function without a name is not saved. Do not change `process` for this: it changes the data for every view.
 
 ## Make a widget for a value in the code
 

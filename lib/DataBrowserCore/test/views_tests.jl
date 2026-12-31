@@ -566,12 +566,15 @@ end
         @test shows(3)
         save("factor::Int = 1; offset::Int = 10", "view.factor + view.offset")
         @test shows(13)
+        # The first struct again: its views print as they did before the edit.
+        save("factor::Int = 1", "view.factor")
+        @test shows(3)
     finally
         DBCore.close_workspace!(workspace)
     end
     workspace = DBCore.open_workspace(ScaleProject())
     try
-        @test shows(13)
+        @test shows(3)
     finally
         DBCore.close_workspace!(workspace)
     end

@@ -166,6 +166,8 @@ function check_outputs!(workspace::Workspace)::Nothing
     views = workspace.view_table
     ## An edit of the fields of a struct makes a new type with the same name. Each view of the old type becomes one of the new type, with its input and the values of its states.
     edited = @lock views.lock [x => stored(workspace, x) for (x, view) in views.views if is_replaced(typeof(view.view))]
+    ## A kept output has a key with the text of its view, which can be the same for both types.
+    isempty(edited) || onbookkeeper(() -> foreach(((x, _),) -> foreach(c -> forget_output!(workspace, c), pop!(views.kept, x, ComputationKey[])), edited), workspace)
     foreach(((x, entry),) -> workspace.views[x] = entry, edited)
     ## An edit can give `output` other arguments, which are the inputs of the view.
     @lock views.lock for (x, view) in views.views
