@@ -50,7 +50,7 @@ end
 # of a view that has other items than those of the workspace are positions in these items.
 list_ids(workspace::Workspace, order::ViewOrder, at::ListKey, found::Vector{Int32})::Vector{String} =
     order.request.given !== nothing && at[1] === missing ? order.request.given[abs.(found)] :
-    (ids = (@atomic workspace.items.version).columns.id; String[ids[IdKey(abs(n))] for n in found])
+    (ids = (@atomic workspace.item_table.version).columns.id; String[ids[IdKey(abs(n))] for n in found])
 
 # The catalog that holds the saved orders, or `nothing`.
 orders_file(workspace::Workspace)::Union{Nothing,CatalogFile} = @lock workspace.orders workspace.orders[].file
@@ -77,7 +77,7 @@ end
 # Find the orders that the last session saved, once: each stays in `catalog.lmdb` until a read of its
 # view. Without the tables of the last session, delete them.
 function open_orders!(workspace::Workspace)::Nothing
-    table = fetch(workspace.items.table)
+    table = fetch(workspace.item_table.table)
     @lock workspace.orders begin
         orders, file = workspace.orders[], workspace.catalog_file
         orders.opened && return nothing
@@ -563,7 +563,7 @@ next call writes the same changes.
 """
 function save_orders!(workspace::Workspace, file::CatalogFile)::Nothing
     @atomic file.orders_changed = false
-    present = @lock workspace.views.lock Set(keys(workspace.views.views))
+    present = @lock workspace.view_table.lock Set(keys(workspace.view_table.views))
     views = @lock workspace.orders copy(filter!(found -> found.first in present, workspace.orders[].views))
     written, freed, entries = Tuple{ViewOrder,OrderBlock,Vector{Int32}}[], UInt64[], Pair{String,Vector{UInt8}}[]
     ## The orders to save, each with the blocks to delete, which the orders get back when the write fails.

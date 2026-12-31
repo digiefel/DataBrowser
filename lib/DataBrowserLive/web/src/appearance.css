@@ -1,0 +1,35 @@
+/* The theme `cards`: the shapes and spaces, and which color goes where. The other themes are files in the folder `themes`, with a
+   value for each of these variables, because they fit each other: after a change of one, check the others too. Each color is a
+   variable of colors.css (theme.ts). */
+:root {
+  --font: system-ui, sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  /* The size of the text. Small and large texts are 1px smaller and larger. The lines of a list keep their height. */
+  --size: 12px;
+
+  /* The space between two windows, the space around them all, and the space between the side of a window and its text. */
+  --gap: 6px;
+  --edge: 6px;
+  --inset: 8px;
+  /* The round corners: of a window, of a panel over the windows, of a button, and of a tag. */
+  --window-radius: 8px;
+  --panel-radius: 8px;
+  --radius: 4px;
+  --tag-radius: 9px;
+
+  /* What shows between the windows and around them, and the background of the status bar. */
+  --screen-background: var(--desk);
+  --status-background: var(--desk);
+
+  /* A window, and what is different while it has the keyboard focus. The focused window lies below the others, so
+     its shadow shows only in the space between them. */
+  --window-shadow: 0 0 0 1px var(--outline);
+  --focus-shadow: 0 0 0 1px var(--focus-outline), 0 4px 18px var(--focus-shade);
+  --title-background: transparent;
+  --focus-title-background: transparent;
+  --title-shadow: none;
+  --focus-title-shadow: none;
+  --title-text: var(--dim);
+  --focus-title-text: var(--text);
+  --panel-shadow: 0 16px 48px var(--panel-shade);
+}

@@ -32,8 +32,8 @@
 # piece, counted from 1:
 #
 # ```text
-#     view/<id of the code view>/output/parts/<piece>/<part>/output
-#     view/<id of the code view>/output/parts/<piece>/<part>/output/selection
+#     views/<id of the code view>/output/parts/<piece>/<part>/output
+#     views/<id of the code view>/output/parts/<piece>/<part>/output/selection
 # ```
 #
 # TODO: after an edit that adds a part above, the same address belongs to another part.
@@ -171,8 +171,7 @@ struct PartView
     workspace::Workspace
     view::AbstractView
 end
-opened(workspace::Workspace, x::CodePart) = PartView(workspace, x.view)
-reached(walk::Walk, x::CodePart) = Some(opened(walk.workspace, x))
+reached(walk::Walk, x::CodePart) = Some(PartView(walk.workspace, x.view))
 field(x::PartView, name::AbstractString) =
     name == "output" ? PartOutput(x.workspace, x.view) : error("A $(nameof(typeof(x.view))) in the code has no '$name'")
 
@@ -182,7 +181,7 @@ struct PartOutput
     view::AbstractView
 end
 output_of(x::PartOutput; asked...) = Base.invokelatest(output, x.workspace, with_values(x.view, symbol_keys(asked)))
-resolved(::Workspace, x::PartOutput) = output_of(x)
+resolved(x::PartOutput) = output_of(x)
 function field(x::PartOutput, name::AbstractString)
     name == "selection" && Base.invokelatest(applicable, selection, x.workspace, x.view) && return Base.invokelatest(selection, x.workspace, x.view)
     return field(output_of(x), name)

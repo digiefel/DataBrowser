@@ -15,10 +15,10 @@
 # A change is anything that the result comes from: the code, the items selected, their data, or a state of the view. A view in the
 # mode `single` keeps all of them as they were at its last run, or when it stopped, so its result stays whole: a plot never shows new items with old code.
 #
-# The mode and how far the view is have the address `view/<view id>/run`:
+# The mode and how far the view is have the address `views/<view id>/run`:
 #
 # ```text
-#     read(workspace, "view/<view id>/run")    (; mode = "single", state = "behind")
+#     read(workspace, "views/<view id>/run")    (; mode = "single", state = "behind")
 #
 #     state    current    the result has everything that changed; always so in the mode `continuous`
 #              behind     something changed since the last run
@@ -33,7 +33,7 @@
 #     Run ────────── takes the ids of the items and the states of the view
 #                ── waits until each of these items is computed, or failed          the view shows its old result
 #                ── keeps them as those of the last run
-#                ── gives `view/<view id>/output` a new revision ──▶ each window reads the output, which runs the code
+#                ── gives `views/<view id>/output` a new revision ──▶ each window reads the output, which runs the code
 # ```
 #
 # A code view shows the latest code in both modes. Its runs give the values of its variables (see [`Variables.jl`](Variables.md)), or are those of a script (see
@@ -71,7 +71,7 @@ run_status(views::Views, x::AbstractString) =
 # Forget the runs of the view `x`, as when it leaves or shows something else. A script that runs ends before its next statement.
 end_runs!(views::Views, x::AbstractString)::Nothing = (haskey(views.runs, x) && (pop!(views.runs, x).run_number += 1); nothing)
 
-# Change what the view `x` keeps, and give `view/<x>/run` a new revision if it reads otherwise then. The caller holds the lock of the views.
+# Change what the view `x` keeps, and give `views/<x>/run` a new revision if it reads otherwise then. The caller holds the lock of the views.
 function change_run!(change, views::Views, x::AbstractString)
     before = run_status(views, x)
     result = change()
@@ -84,8 +84,8 @@ function LastRun(workspace::Workspace, view::AbstractView)::LastRun
     stamp = hash(state_values(view))
     values = map(view_fields(view)) do (; value)
         value isa ViewInput || return value
-        follows = followed_value(workspace.views, value) !== nothing
-        stamp = hash(follows ? origin(workspace.views, workspace, value) : revision(workspace, items(workspace, value)), stamp)
+        follows = followed_value(workspace.view_table, value) !== nothing
+        stamp = hash(follows ? origin(workspace.view_table, workspace, value) : revision(workspace, items(workspace, value)), stamp)
         return follows ? value : ViewInput(item_address.(items(workspace, value)))
     end
     return LastRun(with_fields(view, values), stamp, Dict())
@@ -96,7 +96,7 @@ state_values(view::AbstractView)::Vector{Any} = Any[value for (; role, value) in
 # is `true`. In the mode `single`, the view compares its items and states with those of its last run, and is behind if one differs. With `needs_run`, it is behind until its next run,
 # as after a change of its code (see `check_outputs!`).
 function raise_output!(workspace::Workspace, x::AbstractString; needs_run::Bool=false)::Bool
-    views = workspace.views
+    views = workspace.view_table
     @lock views.lock begin
         runs = single_runs(views, x)
         runs === nothing && (raise!(views, string(ViewAddress(x, :output))); return true)
@@ -106,7 +106,7 @@ function raise_output!(workspace::Workspace, x::AbstractString; needs_run::Bool=
 end
 function compare!(workspace::Workspace, x::AbstractString, runs::ViewRuns; needs_run::Bool=false)::Nothing
     runs.needs_run |= needs_run
-    runs.behind = runs.needs_run || LastRun(workspace, view_for_output(workspace.views, x)).stamp != runs.last.stamp
+    runs.behind = runs.needs_run || LastRun(workspace, view_for_output(workspace.view_table, x)).stamp != runs.last.stamp
     return nothing
 end
 
@@ -148,7 +148,7 @@ output_revision(views::Views, x::AbstractString)::Int = get(views.revisions, str
 
 # Remember what the output of the view `x` is made from, as `view` runs. The first run at a revision counts: a later one could hide a change that the windows have not heard of.
 function remember_code!(workspace::Workspace, x::AbstractString, view::AbstractView)::Nothing
-    views = workspace.views
+    views = workspace.view_table
     at = @lock views.lock output_revision(views, x)
     first(@lock views.lock get(views.made, x, (-1, nothing))) == at && return nothing
     code_places(workspace, x, view)
@@ -159,7 +159,7 @@ end
 
 # Give the output of each view a new revision if its code changed since it ran. A view in the mode `single` is behind then.
 function check_outputs!(workspace::Workspace)::Nothing
-    views = workspace.views
+    views = workspace.view_table
     latest = @lock views.lock [(x, at, ran(views, x)) for (x, (at, _)) in views.made if output_revision(views, x) == at]
     for (x, at, view) in latest
         now = code_now(workspace, view)
@@ -184,7 +184,7 @@ Call `change()`, which changes states or the code of the view `x` in a way that 
 the output before and after: windows that showed the first one show the second one too, and everything else that follows the output reads it again. A view that is behind stays behind.
 """
 function change_shown!(change, workspace::Workspace, x::AbstractString)::Pair{Int,Int}
-    views = workspace.views
+    views = workspace.view_table
     return @lock views.lock begin
         runs, before = single_runs(views, x), output_revision(views, x)
         current = runs === nothing || runs.last !== nothing && run_state(runs) == "current"
@@ -205,7 +205,7 @@ function write_mode!(workspace::Workspace, ::AbstractView, x::String, mode::Stri
     ## Whether the items that a view shows when it stops are computed or failed. Otherwise the view is behind at once.
     ready = mode == "continuous" || all(is_settled(workspace), input_ids(workspace, current_view(workspace, x)))
     outputs, at = mode == "single" ? current_outputs(workspace, x) : (nothing, 0)
-    views = workspace.views
+    views = workspace.view_table
     return change_mode!(workspace, x, mode) do address
         if mode == "single"
             views.values[address] = mode
@@ -223,7 +223,7 @@ function write_mode!(workspace::Workspace, ::AbstractView, x::String, mode::Stri
 end
 # Call `change` with the address of the mode of the view `x`, if the mode is another one than `mode`, and tell the windows and the file of the views.
 function change_mode!(change, workspace::Workspace, x::String, mode::String)::Nothing
-    views = workspace.views
+    views = workspace.view_table
     @lock views.lock begin
         run_status(views, x).mode == mode && return nothing
         change_run!(() -> change(string(ViewAddress(x, :run))), views, x)
@@ -238,7 +238,7 @@ end
 # The outputs of the view `x` that the workspace has for its present code and items, by the values of the states, with the revision of the address of the output.
 # So a view that stops shows what it showed, also when its code changes before the next read.
 function current_outputs(workspace::Workspace, x::AbstractString)
-    views, catalog = workspace.views, workspace.catalog
+    views, catalog = workspace.view_table, workspace.catalog
     at = @lock views.lock get(views.revisions, string(ViewAddress(x, :output)), 0)
     stored = onbookkeeper(workspace) do
         [state_values(catalog.computation[c].args[1].view) => Stored(workspace, c) for c in get(views.kept, x, ComputationKey[])
@@ -249,7 +249,7 @@ end
 
 # Compute the output of the view `x` once. The task that this function gives ends when the items have their data. From then on, a read of the output runs the code with them.
 function start_run!(workspace::Workspace, x::AbstractString)::Task
-    views = workspace.views
+    views = workspace.view_table
     runs, number, taken = @lock views.lock begin
         runs = single_runs(views, x)
         runs === nothing || change_run!(() -> (runs.waiting = true; runs.computing = 0; runs.run_number += 1), views, x)
@@ -273,13 +273,13 @@ function start_run!(workspace::Workspace, x::AbstractString)::Task
                 raise!(views, string(ViewAddress(x, :output)))
             end
             notify(views.event)
-            @lock workspace.items.lock notify(workspace.items.published)
+            @lock workspace.item_table.lock notify(workspace.item_table.published)
         end
     end)
 end
 
 input_ids(workspace::Workspace, view::AbstractView)::Vector{String} = String[id for (; value) in view_fields(view) if value isa ViewInput for id in items(workspace, value)]
-is_settled(workspace::Workspace) = id -> !haskey(workspace, id) || readiness(workspace, id) in (CURRENT, FAILED)
+is_settled(workspace::Workspace) = id -> !haskey(workspace.items, id) || readiness(workspace, id) in (CURRENT, FAILED)
 
 # Wait until each of the items `ids` is computed or failed. An item that leaves the workspace, or a workspace that closes, ends the wait for it.
 function wait_settled(workspace::Workspace, ids::Vector{String})::Nothing
@@ -295,7 +295,7 @@ end
 # has not ended, they keep the result before it, and the view is behind.
 # TODO: Julia can't end a function that computes without a pause. If the code of the view already runs, it runs to its end, and its result is left out.
 function stop_run!(workspace::Workspace, x::String)::Nothing
-    views = workspace.views
+    views = workspace.view_table
     @lock(views.lock, is_single(views, x)) || return write_mode!(workspace, x, "single")
     @lock views.lock begin
         runs = single_runs(views, x)
@@ -304,7 +304,7 @@ function stop_run!(workspace::Workspace, x::String)::Nothing
             runs.waiting, runs.computing, runs.needs_run, runs.behind = false, 0, true, true
         end
     end
-    @lock workspace.items.lock notify(workspace.items.published)
+    @lock workspace.item_table.lock notify(workspace.item_table.published)
     return nothing
 end
 
@@ -321,7 +321,7 @@ Base.showerror(io::IO, error::RunStopped) = print(io, "The view '", error.view, 
 # Call `f()`, which runs the code of the view `x`, and give its result, or `nothing` if a `Stop` or another run came in the meantime.
 # A view in the mode `single` is `running` meanwhile.
 function run_code(f, workspace::Workspace, x::AbstractString)
-    views = workspace.views
+    views = workspace.view_table
     runs, number = @lock views.lock begin
         runs = single_runs(views, x)
         runs === nothing || change_run!(() -> runs.computing += 1, views, x)
@@ -343,7 +343,7 @@ Internal. The view `x` as its code should take it: with its present states, or i
 yet; its first run then starts, and gives the address of the output a new revision at its end.
 """
 function view_to_run(workspace::Workspace, x::AbstractString)::Union{Nothing,AbstractView}
-    views = workspace.views
+    views = workspace.view_table
     @lock views.lock begin
         runs = single_runs(views, x)
         runs === nothing && return current_view(views, x)
@@ -358,7 +358,7 @@ end
 
 # The output of a view in the mode `single`, from its last run: `given` makes the view with the values of the states that the reader gives.
 function last_output(given, workspace::Workspace, x::AbstractString, runs::ViewRuns)
-    views = workspace.views
+    views = workspace.view_table
     if runs.last === nothing
         @lock(views.lock, runs.waiting) || start_run!(workspace, x)
         waited(() -> runs.last !== nothing || !runs.waiting, workspace)

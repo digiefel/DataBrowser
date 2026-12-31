@@ -15,14 +15,14 @@
         for k in 1:3
             Threads.@spawn begin
                 sleep(1)
-                visualize!(workspace, TreeView(); id="view $k")  # the workspace works while the code of the user waits
+                workspace.views["view $k"] = TreeView()  # the workspace works while the code of the user waits
                 sleep(0.3)
                 ccall(:kill, Cint, (Cint, Cint), getpid(), Base.SIGINT)
             end
             println(try sleep(10); "not stopped" catch error; typeof(error) end)
         end
         while isready(heard); take!(heard); end
-        visualize!(workspace, TreeView(); id="last")
+        workspace.views["last"] = TreeView()
         println(timedwait(() -> isready(heard), 10))
         close_workspace!(workspace)
         """

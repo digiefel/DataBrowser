@@ -8,7 +8,7 @@
 # type in `values`.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, Selection, visualize!, TreeView, MetadataTable, MakieView, SmartView, serve, tag!, Tag
+using DataBrowser: wait_workspace_idle!, Selection, TreeView, MetadataTable, MakieView, SmartView, serve, Tag
 using DataFrames: DataFrame
 using Makie
 
@@ -64,12 +64,13 @@ register_plot!(project, :run; label="Signal",
 
 workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
-tag!(workspace, Tag("check"; color="#d62728"))
-tag!(workspace, "files/north/run 2.run", "check")
-visualize!(workspace, TreeView(; selection=Selection(["files/north/run 1.run"])); id="tree")
-visualize!(workspace, MetadataTable(; items="view/tree/output/selection"); id="table")
-visualize!(workspace, SmartView(); items="view/tree/output/selection", id="data")
-visualize!(workspace, MakieView(; items="view/tree/output/selection"); id="plot")
+workspace.tags["check"] = Tag("check"; color="#d62728")
+workspace["tags/check/items"] = ["files/north/run 2.run"]
+workspace.views["tree"] = TreeView(; selection=Selection(["files/north/run 1.run"]))
+workspace.views["table"] = MetadataTable(; items="views/tree/output/selection")
+workspace.views["data"] = SmartView()
+workspace["views/data/input/items"] = "views/tree/output/selection"
+workspace.views["plot"] = MakieView(; items="views/tree/output/selection")
 
 # The desktop app DataBrowserLive gives each REPL its terminal. Here it runs from its source, so the
 # checks need no build of it.

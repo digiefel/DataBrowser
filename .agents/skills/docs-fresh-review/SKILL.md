@@ -131,22 +131,22 @@ rule justifies a sentence that sounds unnatural.
    its kind, so that the line makes sense to someone who sees nothing else. If the context doesn't
    show where the thing comes from, write the code that gets it, with a placeholder in angle brackets
    that says what to fill in. A specific name is fine once the same example has created it, as in
-   `tree = visualize!(workspace, TreeView(); id="tree")` followed by `select!(tree, …)`.
-   - `select!(orbit, …)`, `select!(value, …)` → `select!(view, …)`
+   `workspace.views["tree"] = TreeView()` followed by `workspace["views/tree/output/selection"]`.
+   - `output(orbit)`, `output(value)` → `output(view)`
    - the same line, when nothing before it shows where `view` comes from →
-     `select!(views(workspace)["<view id>"], …)`
-   - a type invented to stand for any view, `visualize!(workspace, StageView())` → the abstract type,
-     `visualize!(workspace, view::AbstractView)`
-   - `Merged`, `"view/merged/output"`, with nothing before it that says what is merged or why → say it with
+     `output(workspace.views["<view id>"])`
+   - a type invented to stand for any view, `workspace.views["<view id>"] = StageView()` → the abstract type,
+     `workspace.views["<view id>"] = view::AbstractView`
+   - `Merged`, `"views/merged/output"`, with nothing before it that says what is merged or why → say it with
      the known concepts: "one view computes a value from the selected items, and another view shows it"
    - `monday.csv`, a file made up for the example → "an item", or `<item id>`
    - "a plot shows the items selected in the tree", for what any two views can do → "a view shows
-     what is selected in another view", with `view/<view id>/input/items` for the first view and
-     `view/<id of the view to follow>/output/selection` for the second
-   - `data(workspace["stars/Star 04.csv"])` → `data(item)`, or `data(workspace["<item id>"])`
+     what is selected in another view", with `views/<view id>/input/items` for the first view and
+     `views/<id of the view to follow>/output/selection` for the second
+   - `data(workspace.items["stars/Star 04.csv"])` → `data(item)`, or `data(workspace.items["<item id>"])`
    - `save("one-orbit.svg", …)` → `save("<file name>.svg", …)`
-   - `"view/data1/input/items/map 3/data"` → `"view/<view id>/input/items/<item id>/data"`
-   - `terminal/x`, `view/<id>`, `view/{view}` → `terminal/<terminal id>`, `view/<view id>`
+   - `"views/data1/input/items/map 3/data"` → `"views/<view id>/input/items/<item id>/data"`
+   - `terminal/x`, `views/<id>`, `views/{view}` → `terminal/<terminal id>`, `views/<view id>`
    - "`output` ignores the zoom of plots" → "`output` leaves out the settings that only the client
      applies, for example the zoom of a plot"
 

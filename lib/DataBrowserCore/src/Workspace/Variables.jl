@@ -4,7 +4,7 @@
 # value and the item, are two results of one run:
 #
 # ```text
-#     view/<id of the plot>/code ──┐                a click on `peak`, or a read of view/<id of the code view>/output/variables/2/peak
+#     views/<id of the plot>/code ──┐                a click on `peak`, or a read of views/<id of the code view>/output/variables/2/peak
 #                                  ▼                  │
 #     the code view: the functions `setup` and `draw`  ▼
 #                                       `draw` gets a recorder ──▶ `draw` runs once more ──┬──▶ the figure of the plot
@@ -67,14 +67,14 @@ const RunKey = Union{String,ComputationKey,OwnRun}
 Give `f()`, which is the run `run`: the code of a view, with its id, or of a computation. If a code view asked for values of this run, keep them, and tell it.
 """
 function recorded(f, workspace::Workspace, run::RunKey)
-    views, watched = workspace.views, workspace.views.watched
+    views, watched = workspace.view_table, workspace.view_table.watched
     wanted, number = @lock views.lock (run in watched.runs, run_number(views, run))
     ## The code of an item can run during the run of a view that reads it.
     wanted || return RECORDING[] === nothing ? f() : with(f, RECORDING => nothing)
     return recording(f) do kept
         @lock views.lock run in watched.runs && run_number(views, run) == number && keep_recording!(views, run, kept)
         notify(views.event)
-        @lock workspace.items.lock notify(workspace.items.published)
+        @lock workspace.item_table.lock notify(workspace.item_table.published)
     end
 end
 # A run that `Stop` ended, or that another one replaced, has no result.
@@ -123,7 +123,7 @@ end
 function runs_of(workspace::Workspace, x::String, view::CodeView, methods::Vector{Method})::Vector{RunKey}
     shown = shown_view(view)
     if shown !== nothing
-        alone = view.items !== nothing || @lock(workspace.views.lock, workspace.views.views[shown]) isa OnItems
+        alone = view.items !== nothing || @lock(workspace.view_table.lock, workspace.view_table.views[shown]) isa OnItems
         return RunKey[alone ? OwnRun(x, shown) : shown]
     end
     code_runs!(workspace, x).script === nothing || return RunKey[x]
@@ -146,7 +146,7 @@ calls_method(code::CodeRevision, method::Method)::Bool = (name = content(code_me
 
 # The computations that made the first of the items `ids` and that can call `method`, the last one first. A failed one counts too, so that the user sees the values before the error.
 function behind(workspace::Workspace, ids::Vector{String}, method::Method)::Vector{ComputationKey}
-    (isempty(ids) || !haskey(workspace, first(ids))) && return ComputationKey[]
+    (isempty(ids) || !haskey(workspace.items, first(ids))) && return ComputationKey[]
     wait_settled(workspace, [first(ids)])
     return onbookkeeper(workspace) do
         catalog, found = workspace.catalog, ComputationKey[]
@@ -162,7 +162,7 @@ end
 
 # The views whose code can call `method`.
 function views_that_run(workspace::Workspace, x::String, method::Method)::Vector{RunKey}
-    declared = @lock workspace.views.lock [id => view for (id, view) in workspace.views.views if !(view isa CodeView)]
+    declared = @lock workspace.view_table.lock [id => view for (id, view) in workspace.view_table.views if !(view isa CodeView)]
     found = RunKey[]
     for (id, view) in declared
         roots = Any[place for place in methods_to_show(workspace, current_view(workspace, id)) if place isa Method]
@@ -267,15 +267,15 @@ function function_values(workspace::Workspace, x::String, view::CodeView, key::S
         at === nothing || return values_in(found, own[at])
     end
     waits || return values_in(found, first(own))
-    @lock workspace.views.lock change_run!(() -> (mine = get!(ViewRuns, workspace.views.runs, x); mine.needs_run = mine.behind = true), workspace.views, x)
-    notify(workspace.views.event)
+    @lock workspace.view_table.lock change_run!(() -> (mine = get!(ViewRuns, workspace.view_table.runs, x); mine.needs_run = mine.behind = true), workspace.view_table, x)
+    notify(workspace.view_table.event)
     return Dict{String,Any}(name => WAITS for name in every)
 end
 
 # Say that the code view `x` shows values of the functions `functions`, each with its methods, which come from one of `runs`, and give the recorders of each function. If the code view showed
 # other code before, nothing wants the values of that code any more. The recorders come last, since a recorder that nothing wants yet can be taken out by another code view.
 function want_values!(workspace::Workspace, x::String, view::CodeView, functions::Dict{String,Vector{Method}}, runs::Vector{RunKey})::Dict{String,Vector{Recorder}}
-    views, watched = workspace.views, workspace.views.watched
+    views, watched = workspace.view_table, workspace.view_table.watched
     @lock views.lock begin
         haskey(views.views, x) || error("The workspace has no view '$x'")
         code = repr(view.code)
@@ -297,7 +297,7 @@ Internal. Put recorders into the functions that Julia defined again since, as af
 the new code does, so the next run of a function has the values of its variables.
 """
 function renew_recorders!(workspace::Workspace)::Nothing
-    for (x, wanted) in @lock workspace.views.lock collect(workspace.views.watched.wanted)
+    for (x, wanted) in @lock workspace.view_table.lock collect(workspace.view_table.watched.wanted)
         view = try
             current_view(workspace, x)
         catch
@@ -331,7 +331,7 @@ end
 
 # What the last run `run` gave for the functions with `recorders`. If it has nothing about them, it runs once more. The answer is `nothing` when the user holds this run back.
 function recording_of(workspace::Workspace, x::String, run::RunKey, recorders::Vector{Recorder}; asked::Bool)::Union{Nothing,Recording}
-    views = workspace.views
+    views = workspace.view_table
     function latest()
         found = @lock views.lock get(views.watched.recordings, run, nothing)
         return found !== nothing && all(recorder -> covers(found, recorder), recorders) && is_latest(workspace, x, run, found) ? found : nothing
@@ -353,8 +353,8 @@ function recording_of(workspace::Workspace, x::String, run::RunKey, recorders::V
 end
 
 # Whether the user holds back the run `run`, so that the code view `x` can't start it: the view that runs is in the mode `single`, or this code view is.
-holds_back(workspace::Workspace, x::String, run::RunKey; asked::Bool)::Bool = @lock workspace.views.lock begin
-    views = workspace.views
+holds_back(workspace::Workspace, x::String, run::RunKey; asked::Bool)::Bool = @lock workspace.view_table.lock begin
+    views = workspace.view_table
     !asked && is_single(views, x) || run isa String && single_runs(views, run) !== nothing
 end
 
@@ -362,17 +362,17 @@ is_latest(::Workspace, _, _, ::Recording) = true
 # A run for a code view alone follows the output of the view, and the items and the code of the code view.
 is_latest(workspace::Workspace, x::String, run::OwnRun, found::Recording) = found.stamp == own_stamp(workspace, x, run)
 function own_stamp(workspace::Workspace, x::String, run::OwnRun)
-    views = workspace.views
-    view, revisions = @lock views.lock (views.views[x], map(address -> get(views.revisions, address, 0), ("view/$(run.view)/output", "view/$x/input/items")))
+    views = workspace.view_table
+    view, revisions = @lock views.lock (views.views[x], map(address -> get(views.revisions, address, 0), ("views/$(run.view)/output", "views/$x/input/items")))
     return revisions, code_revision(Any[place for place in methods_to_show(workspace, taken_view(workspace, run.view, view.items)) if place isa Method]).hash
 end
 
 # Run the output of a view again. A window draws its plot again at the new revision, and else this computes the output.
 function run_again!(workspace::Workspace, _, run::String, latest)
-    @lock workspace.views.lock raise_output!(workspace, run)
-    notify(workspace.views.event)
+    @lock workspace.view_table.lock raise_output!(workspace, run)
+    notify(workspace.view_table.event)
     waited(() -> latest() !== nothing || !draws_itself(workspace, run), workspace)
-    latest() === nothing && compute(workspace, run, @lock workspace.views.lock view_for_output(workspace.views, run))
+    latest() === nothing && compute(workspace, run, @lock workspace.view_table.lock view_for_output(workspace.view_table, run))
 end
 # The call of an item runs again, and its result is left out: the workspace has it already.
 function run_again!(workspace::Workspace, _, run::ComputationKey, _)
@@ -382,11 +382,11 @@ function run_again!(workspace::Workspace, _, run::ComputationKey, _)
 end
 function run_again!(workspace::Workspace, x::String, run::OwnRun, _)
     stamp = own_stamp(workspace, x, run)
-    view = @lock workspace.views.lock workspace.views.views[x]
+    view = @lock workspace.view_table.lock workspace.view_table.views[x]
     try
         recorded(() -> run_once(workspace, taken_view(workspace, run.view, view.items)), workspace, run)
     finally
-        @lock workspace.views.lock haskey(workspace.views.watched.recordings, run) && (workspace.views.watched.recordings[run].stamp = stamp)
+        @lock workspace.view_table.lock haskey(workspace.view_table.watched.recordings, run) && (workspace.view_table.watched.recordings[run].stamp = stamp)
     end
 end
 # A data view shows each of its items with a call of its own. The code runs on the first item that did not fail, once its data is computed.
@@ -396,15 +396,15 @@ function run_once(workspace::Workspace, x::OnItems)
     ids = items(workspace, x.items)
     for id in ids[within(x.range, length(ids))]
         processed(workspace, [id]) || return nothing
-        readiness(workspace, id) == FAILED || return Base.invokelatest(output, data(only(workspace[[id]])), x.view)
+        readiness(workspace, id) == FAILED || return Base.invokelatest(output, data(workspace.items[id]), x.view)
     end
     return nothing
 end
 
 # Whether the view `x` has a host part that calls `output` itself at each new revision, as a plot has while a window of it is open. A code view then waits for it instead of running the code once more.
-draws_itself(workspace::Workspace, x::String)::Bool = @lock workspace.views.lock haskey(workspace.views.hosts, x)
+draws_itself(workspace::Workspace, x::String)::Bool = @lock workspace.view_table.lock haskey(workspace.view_table.hosts, x)
 # Whether a read of the output of the view `x` would run its code because something changed since it ran.
-is_outdated(workspace::Workspace, x::String)::Bool = @lock workspace.views.lock first(get(workspace.views.made, x, (-1, nothing))) != output_revision(workspace.views, x)
+is_outdated(workspace::Workspace, x::String)::Bool = @lock workspace.view_table.lock first(get(workspace.view_table.made, x, (-1, nothing))) != output_revision(workspace.view_table, x)
 
 # ## Run in a code view
 
@@ -416,7 +416,7 @@ end
 
 # Run each function whose values the code view `x` shows once more.
 function run_values!(workspace::Workspace, x::String)::Nothing
-    views, watched = workspace.views, workspace.views.watched
+    views, watched = workspace.view_table, workspace.view_table.watched
     mine = code_runs!(workspace, x)
     stopped, functions, number = @lock views.lock begin
         change_run!(() -> mine.computing += 1, views, x)

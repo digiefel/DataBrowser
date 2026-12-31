@@ -29,7 +29,6 @@ end
 @testitem "a read that waits holds back no other message of its client" begin
     using DataBrowser
     using DataBrowser: DataBrowserAPI, DataBrowserCore, HTTP, MsgPack
-    using DataBrowser.DataBrowserCore: visualize!
 
     struct EmptyProject <: DataBrowserAPI.AbstractProject end
     DataBrowserAPI.project_name(::EmptyProject) = "empty"
@@ -45,7 +44,7 @@ end
     DataBrowserAPI.output(::DataBrowserCore.Workspace, ::Held) = (wait(RELEASED); (; count=[1]))
 
     workspace = open_workspace(EmptyProject())
-    visualize!(workspace, Held(); id="held")
+    workspace.views["held"] = Held()
     server = DataBrowser.serve(workspace)
     ## If the read holds back the others, it ends after this time and its answer comes first.
     release = Timer(_ -> notify(RELEASED), 30)
@@ -54,9 +53,9 @@ end
             send(message) = HTTP.WebSockets.send(socket, MsgPack.pack(message))
             ## The number of the next answer, and the answer. Every answer here fits in one part.
             next() = (part = HTTP.WebSockets.receive(socket); (Int(only(reinterpret(UInt32, part[1:4]))), MsgPack.unpack(part[6:end])))
-            send(Dict("op" => "read", "id" => 1, "address" => "view/held/output"))
-            send(Dict("op" => "write", "id" => 2, "address" => "client/DataBrowserLive/layout", "value" => "left"))
-            send(Dict("op" => "read", "id" => 3, "address" => "client/DataBrowserLive/layout"))
+            send(Dict("op" => "read", "id" => 1, "address" => "views/held/output"))
+            send(Dict("op" => "write", "id" => 2, "address" => "clients/DataBrowserLive/layout", "value" => "left"))
+            send(Dict("op" => "read", "id" => 3, "address" => "clients/DataBrowserLive/layout"))
             answers = Dict(next() for _ in 1:2)
             @test keys(answers) == Set([2, 3])
             ## The read gives the value written just before it.
@@ -67,7 +66,7 @@ end
             send(Dict("op" => "read", "id" => 4, "address" => "views", "part" => Dict("range" => 5)))
             id, reply = next()
             @test id == 4 && reply["op"] == "error"
-            send(Dict("op" => "read", "id" => 5, "address" => "client/DataBrowserLive/layout"))
+            send(Dict("op" => "read", "id" => 5, "address" => "clients/DataBrowserLive/layout"))
             @test first(next()) == 5
         end
     finally
@@ -93,7 +92,7 @@ end
     ]
 
     workspace = open_workspace(CommandedProject())
-    visualize!(workspace, TreeView(); id="tree")
+    workspace.views["tree"] = TreeView()
     server = DataBrowser.serve(workspace)
     ## If the command holds back the read, it ends after this time and its answer comes first.
     release = Timer(_ -> notify(FINISH), 30)
@@ -152,14 +151,14 @@ end
             ask(Dict("op" => "read", "id" => 1, "address" => "viewtypes"))
             ## The client is connected when the user runs the script.
             include(joinpath(folder, "later.jl"))
-            @eval visualize!($workspace, Later(); id="later")
-            @test ask(Dict("op" => "read", "id" => 2, "address" => "view/later/output", "part" => Dict("count" => 4)))["output"]["twice"] == 8
+            @eval $workspace.views["later"] = Later()
+            @test ask(Dict("op" => "read", "id" => 2, "address" => "views/later/output", "part" => Dict("count" => 4)))["output"]["twice"] == 8
             ## A window sends the view a message with a value, and gets one back.
-            found = only(message for message in messages(views(workspace)["later"]) if nameof(message.type) == :Add)
+            found = only(message for message in messages(workspace.views["later"]) if nameof(message.type) == :Add)
             @test found.fields == (; amount=Int) && found.help == "Add an amount to the count."
-            HTTP.WebSockets.send(socket, MsgPack.pack(Dict("op" => "subscribe", "id" => 3, "address" => "view/later/messages")))
+            HTTP.WebSockets.send(socket, MsgPack.pack(Dict("op" => "subscribe", "id" => 3, "address" => "views/later/messages")))
             add = Dict("type" => "Add", "fields" => Dict("amount" => 2))
-            @test ask(Dict("op" => "write", "id" => 4, "address" => "view/later/messages", "window" => 3, "value" => add)) == Dict("type" => "Add", "fields" => Dict("amount" => 3), "tables" => [])
+            @test ask(Dict("op" => "write", "id" => 4, "address" => "views/later/messages", "window" => 3, "value" => add)) == Dict("type" => "Add", "fields" => Dict("amount" => 3), "tables" => [])
         end
     finally
         close(server)
@@ -263,12 +262,41 @@ end
     workspace = open_workspace(NewProject())
     try
         DataBrowser.setup_views!(workspace)
-        added = keys(views(workspace))
+        added = keys(workspace.views)
         @test !isempty(added)
         ## A view that the user removed stays away.
-        unvisualize!(workspace, "plot")
+        delete!(workspace.views, "plot")
         DataBrowser.setup_views!(workspace)
-        @test keys(views(workspace)) == setdiff(added, ["plot"])
+        @test keys(workspace.views) == setdiff(added, ["plot"])
+    finally
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "Tab at the prompt completes the address of a workspace, one word at a time" begin
+    using DataBrowser
+    using DataBrowser: REPL
+    using DataBrowser.REPL: LineEdit
+    project = define_project("addresses"; sources=[mktempdir()], config=ProjectConfig(save=false))
+    workspace = open_workspace(project)
+    terminal = REPL.Terminals.TTYTerminal("dumb", IOBuffer(), IOBuffer(), IOBuffer())
+    repl = REPL.LineEditREPL(terminal, false)
+    DataBrowser.complete_addresses!(repl)
+    prompt = first(repl.interface.modes)
+    here = @__MODULE__
+    function completed(typed)
+        state = LineEdit.init_state(terminal, prompt)
+        write(state.input_buffer, typed)
+        found, _, _ = LineEdit.complete_line(prompt.complete, state, here)
+        return [x.completion for x in found]
+    end
+    try
+        workspace.views["tree"] = TreeView()
+        @test completed("workspace[\"vi") == ["views"]
+        @test completed("workspace[\"views") == completed("workspace[\"views/") == ["views/tree"]
+        @test "views/tree/output/selection" in completed("workspace[\"views/tree/output/s")
+        @test isempty(completed("workspace[\"nothing/"))
+        @test "println" in completed("printl")
     finally
         close_workspace!(workspace)
     end

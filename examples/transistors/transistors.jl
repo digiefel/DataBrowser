@@ -27,7 +27,7 @@
 # The script ends when the window closes. With `julia -i`, the REPL stays open on `workspace`.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, Selection, selection, visualize!, write!, item_address, TreeView, MetadataTable, MakieView, GraficoView
+using DataBrowser: wait_workspace_idle!, Selection, selection, item_address, TreeView, MetadataTable, MakieView, GraficoView
 using DataFrames: DataFrame, groupby, nrow
 using Grafico, Makie
 
@@ -186,26 +186,29 @@ end
 # ## Open the window
 workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
-gate_sweeps = sort(filter(endswith("IDVG).mdm"), items(workspace)))
+gate_sweeps = sort(filter(endswith("IDVG).mdm"), keys(workspace.items)))
 
-# The tree lists the gate sweeps first, from the shortest channel to the longest. `"view/tree/output/selection"`
+# The tree lists the gate sweeps first, from the shortest channel to the longest. `"views/tree/output/selection"`
 # is the address of the files selected in it, so the plot of the curves follows the tree. The table
 # selects together with the tree, and its filter leaves out the folder `data`.
-tree = visualize!(workspace, TreeView(; selection=Selection(gate_sweeps[[1, end]]), sort="sweep DESC, length, width");
-    id="tree", replace=true, label="Files")
-visualize!(workspace, MakieView(; items="view/tree/output/selection"); id="curves", replace=true)
-visualize!(workspace, GraficoView(thresholds; items=item_address.(gate_sweeps)); id="thresholds", replace=true, label="Threshold voltage")
-visualize!(workspace, MetadataTable(; selection=selection(tree), filter="length > 0", sort="sweep DESC, length, width",
+workspace.views["tree"] = TreeView(; selection=Selection(gate_sweeps[[1, end]]), sort="sweep DESC, length, width")
+workspace.views["curves"] = MakieView(; items="views/tree/output/selection")
+workspace.views["thresholds"] = GraficoView(thresholds; items=item_address.(gate_sweeps))
+workspace.views["metadata"] = MetadataTable(; selection=selection(workspace.views["tree"]), filter="length > 0", sort="sweep DESC, length, width",
     order=["label", "length", "width", "threshold", "current_per_width"], widths=Dict("label" => 260.0),
-    hidden=["id", "readiness", "groups", "tags", "filename", "sweep"]);
-    id="metadata", replace=true, label="Results")
+    hidden=["id", "readiness", "groups", "tags", "filename", "sweep"])
+
+# The names that the windows show. The window of the curves shows the name of its plot.
+workspace["views/tree/label"] = "Files"
+workspace["views/thresholds/label"] = "Threshold voltage"
+workspace["views/metadata/label"] = "Results"
 
 # How the windows of DataBrowserLive, the desktop client, divide the screen. Each window has an id
 # of its own, and `ratio` is the share of the first part of a split.
 window(view) = (; id="w-$view", view)
 split_screen(direction, ratio, first, second) = (; split=direction, ratio, first, second)
-write!(workspace, "client/DataBrowserLive/layout", split_screen("right", 0.28, window("tree"),
-    split_screen("down", 0.62, split_screen("right", 0.5, window("curves"), window("thresholds")), window("metadata"))))
+workspace["clients/DataBrowserLive/layout"] = split_screen("right", 0.28, window("tree"),
+    split_screen("down", 0.62, split_screen("right", 0.5, window("curves"), window("thresholds")), window("metadata")))
 
 browser = open_browser(workspace)
 while !isinteractive() && isopen(browser)

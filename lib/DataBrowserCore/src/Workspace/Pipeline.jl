@@ -309,7 +309,7 @@ end
 
 # ## Items assigned to computations
 #
-# `workspace[id] = view(item, indices...)` assigns a computation to the item `id`,
+# `workspace.items[id] = view(item, indices...)` assigns a computation to the item `id`,
 # `Computation(SubItem, id, Latest(parent), indices)`: the computation gives the item, as the read of
 # a source item gives its items, and the calls of `process` take its versions. `Latest(parent)`
 # stands for the latest version of the parent, so the computation becomes stale when the parent gets

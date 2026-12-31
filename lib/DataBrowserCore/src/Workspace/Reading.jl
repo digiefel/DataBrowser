@@ -1,21 +1,21 @@
 # A script reads a workspace in two steps. `query(workspace, sql)` finds items by their labels,
 # metadata, states, groups and tags: it runs SQL on the tables of the items in `catalog.duckdb`
 # ([`Catalog.jl`](Catalog.md)) and gives the result as a `DataFrame`, which holds no data of items.
-# Then `workspace[ids]` gives the items with those ids, each as the project made it, with its data.
+# Then `workspace.items[ids]` gives the items with those ids, each as the project made it, with its data.
 # For two measurements of the type `IVCurve`, `IV_A` of the device `D2` and `IV_B` of the device
 # `D3`:
 #
 # ```julia
 # found = query(workspace, "SELECT id, device FROM items WHERE device IN ('D2', 'D3') ORDER BY id")
 # found.id                       # ["IV_A", "IV_B"]
-# curves = workspace[found.id]   # Vector{IVCurve}
+# curves = workspace.items[found.id]   # Vector{IVCurve}
 # data(curves[1])                # the data of IV_A, such as (V = [0.0, 1.0], I = [0.0, 1e-3])
 # ```
 #
-# The ids can also come from anywhere else, such as `items(workspace)`, which gives the ids of every
-# item, or the members of a selection: `workspace[members(selection(tree))]`.
+# The ids can also come from anywhere else, such as `keys(workspace.items)`, which gives the ids of every
+# item, or the members of a selection: `workspace.items[members(selection(view))]`.
 #
-# `workspace[id]` and `workspace[ids]` *ask for* the items that are not computed yet: they move
+# `workspace.items[id]` and `workspace.items[ids]` *ask for* the items that are not computed yet: they move
 # these items to the front of the background work, wait for them, and throw the error of an item
 # that failed. An item is *computed* when its *latest version*, the result of the last function
 # call that gives the item, such as its `process` after its `read`, is ready ([`Items.jl`](Items.md)
@@ -25,37 +25,29 @@
 #
 # Besides whole items, a window can show a part of the data of one item, such as the rows of a
 # table that the user selects in a table window. `view(item, indices...)` gives that part as a
-# `SubItem` of DataBrowserAPI, and `workspace[id] = view(item, indices...)` makes it an item of the
+# `SubItem` of DataBrowserAPI, and `workspace.items[id] = view(item, indices...)` makes it an item of the
 # workspace with the id `id` (see [`Evaluate.jl`](Evaluate.md)).
 
 """
-    workspace[id] -> AbstractDataItem
-    workspace[ids] -> Vector
+    workspace.items[id] -> AbstractDataItem
+    workspace.items[ids] -> Vector
 
 The latest version of the item `id`, as its project made it; or the items with the ids `ids`, in
 the same order, in a vector whose element type is the narrowest type of the items, such as
 `Vector{IVCurve}`:
 
 ```julia
-measurement = workspace["IV_A"]
-measurements = workspace[["IV_A", "IV_B"]]
+measurement = workspace.items["IV_A"]
+measurements = workspace.items[["IV_A", "IV_B"]]
 ```
 
 The workspace moves the items that are not computed yet to the front of the background work, and
 waits for them. When an item failed, it throws an error with the message of its failure, without
 waiting for the other items, and for an id that it does not have, a `KeyError`. To find ids by
 labels, metadata, states, groups or tags, use [`query`](@ref).
-
-The address `"view/<view id>/output/selection"` is the id of what is selected in a view, and gives the same
-[`Selection`](@ref) as [`selection`](@ref). It is empty when nothing was selected yet:
-
-```julia
-selected = workspace["view/<view id>/output/selection"]
-workspace[members(selected)]    # the selected items, or the selected parts of their data
-```
 """
-Base.getindex(workspace::Workspace, x::AbstractString)::AbstractDataItem = only(workspace[[x]])
-function Base.getindex(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Vector
+function Base.getindex(items_of::Contents{:items}, ids::AbstractVector{<:AbstractString})::Vector
+    workspace = items_of.workspace
     found = Union{Nothing,AbstractDataItem}[found === nothing ? nothing : copy(found) for found in (selection(workspace, x) for x in ids)]
     others = findall(isnothing, found)
     found[others] = materialize_items(workspace, ids[others])

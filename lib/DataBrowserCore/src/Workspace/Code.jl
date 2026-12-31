@@ -1,6 +1,6 @@
 # # The code of a view
 #
-# The address `view/<view id>/code` holds the Julia code that makes what a view shows, as a list of
+# The address `views/<view id>/code` holds the Julia code that makes what a view shows, as a list of
 # pieces, each with its `file`, the `line` where it starts, and its `text`. The function
 # `DataBrowserAPI.code` of the view says where that code is, and this file finds the text:
 #
@@ -18,9 +18,9 @@
 # so the view shows other code as soon as the user chooses another plot, or saves the file:
 #
 # ```text
-#     view/<view id>/code ──┐
-#                           ├──▶ view/<id of the code view>/input/code ──▶ its output, a list of pieces
-#     file/<path> ──────────┘
+#     views/<view id>/code ──┐
+#                           ├──▶ views/<id of the code view>/input/code ──▶ its output, a list of pieces
+#     files/<path> ──────────┘
 # ```
 #
 # A code view can also show the value that each variable got when the code last ran, in the code or in another
@@ -31,9 +31,9 @@
 
 A view of kind `:code`, which shows code. Its input `code` follows the address of that code:
 
-- `view/<view id>/code` is the code that makes what another view shows, such as the function that draws
+- `views/<view id>/code` is the code that makes what another view shows, such as the function that draws
   the plot of a `MakieView` (see [`DataBrowserAPI.code`](@ref)).
-- `file/<path>` is a file of the project, such as `file/plots/plot.jl` (see [`Files.jl`](Files.md)).
+- `files/<path>` is a file of the project, such as `files/plots/plot.jl` (see [`Files.jl`](Files.md)).
 
 The values of the variables come from the last run of the code (see [`Variables.jl`](Variables.md)). For a view, that is the run that made what
 the view shows. With the input `items`, the code runs for this code view alone, on these items. For a file, `items` holds one item, and
@@ -51,7 +51,7 @@ The output is `(; pieces, variables, shown, script)`:
   starts, and the character; the text; the variables in it; which characters of the text are a keyword, a string and so on (see
   [`code_colors`](@ref)); and the parts with a view that changes them (see [`CodePart`](@ref)), none for a file outside the project. A file is one piece. The list is empty when `code` is `nothing`, or when the
   view that it follows shows no code of the project, such as a tree, or a plot view without items.
-- `variables` leads to the value of each variable: `view/<view id>/output/variables/1/total` is
+- `variables` leads to the value of each variable: `views/<view id>/output/variables/1/total` is
   an address that any view can follow, and `variables[1]["total"]` is that value in Julia. In a file, the name of the function
   replaces the number: `variables["process"]["total"]`. If the function gives `total`
   a value at several places, this is the last one, and `total:1` is the value from the first place. When something first reads a value,
@@ -63,12 +63,13 @@ The output is `(; pieces, variables, shown, script)`:
 The output gets a new revision when the code or the items change, also when a text editor saves the file of the code.
 
 ```julia
-view = visualize!(workspace, CodeView(; code="view/<id of the view to follow>/code"); id="<id of the code view>")
+workspace.views["<view id>"] = CodeView(; code="views/<id of the view to follow>/code")
+view = workspace.views["<view id>"]
 output(view).pieces[1].text                                                          # the code, as text
 output(view).variables[1]["<name>"]                                                  # the value of a variable
-write!(workspace, "view/<id of the code view>/state/views/1%2F<name>", SmartView())  # show it in the code
-write!(workspace, "view/<id of the code view>/input/code", "file/<path>")            # show a file instead
-write!(workspace, "view/<id of the code view>/input/items", ["item/<item id>"])      # with the values for this item
+workspace["views/<view id>/state/views/1%2F<name>"] = SmartView()                     # show it in the code
+workspace["views/<view id>/input/code"] = "files/<path>"                              # show a file instead
+workspace["views/<view id>/input/items"] = ["items/<item id>"]                        # with the values for this item
 output(view).variables["process"]["<name>"]                                          # of a variable in the function `process`
 ```
 """
@@ -95,20 +96,20 @@ function DataBrowserAPI.output(workspace::Workspace, view::CodeView)
     script === nothing || foreach(piece -> sort!(prepend!(piece.variables, script_variables(piece.text))), pieces)
     functions = unique!(String[first(eachsplit(path, '/')) for piece in pieces for (_, _, path) in piece.variables])
     return CodeOutput(pieces, Variables(key -> x == "" ? error("The workspace does not have this code view, so its variables have no values") : function_values(workspace, x, view, key), functions), ShownVariables(x, view.views), CodeParts(pieces),
-        script === nothing ? nothing : (; error=@lock(workspace.views.lock, run_status(workspace.views, x)).state == "current" ? script.failure : nothing))
+        script === nothing ? nothing : (; error=@lock(workspace.view_table.lock, run_status(workspace.view_table, x)).state == "current" ? script.failure : nothing))
 end
 
 const CodePiece = @NamedTuple{file::String, version::String, line::Int, start::Int, text::String, variables::Vector{Tuple{Int,Int,String}}}
 CodePiece(file, line, text) = CodePiece((file, text_version(text), line, 1, text, []))
 # The parts of `piece` with a view: only in a Julia file of the project, since a view changes the file, and not in one of a package elsewhere.
 function parts_of(workspace::Workspace, piece)::Vector{CodePart}
-    path = endswith(piece.file, ".jl") ? file_path(workspace, "file/" * piece.file) : nothing
+    path = endswith(piece.file, ".jl") ? file_path(workspace, "files/" * piece.file) : nothing
     return path === nothing || !isfile(path) ? CodePart[] : all_code_parts(piece.text, module_of(path, piece.line, piece.text))
 end
 code_pieces(::Workspace, ::Nothing) = CodePiece[]
 code_pieces(pieces::Vector{CodePiece}, _) = pieces
 code_pieces(text::AbstractString, address) =
-    [CodePiece(file_address(address) === nothing ? "" : chopprefix(file_address(address), "file/"), 1, text)]
+    [CodePiece(file_address(address) === nothing ? "" : chopprefix(file_address(address), "files/"), 1, text)]
 # A Julia file that is loaded also has the variables of its functions.
 function code_pieces(workspace::Workspace, address::String)
     found = code_pieces(workspace[ViewInput(address)], address)
@@ -116,7 +117,7 @@ function code_pieces(workspace::Workspace, address::String)
     path === nothing || !isfile(path) || length(found) != 1 || append!(only(found).variables, file_variables(path, only(found).text))
     return found
 end
-code_pieces(_, address) = throw(ArgumentError("A code view shows the code of a view, at 'view/<view id>/code', or a text, such as a file at 'file/<path>', and '$address' is none"))
+code_pieces(_, address) = throw(ArgumentError("A code view shows the code of a view, at 'views/<view id>/code', or a text, such as a file at 'files/<path>', and '$address' is none"))
 
 """
     code_colors(file, text) -> Vector{Tuple{Int,Int,Symbol}}
@@ -168,12 +169,12 @@ DataBrowserAPI.code(::Workspace, view::ClientView) = isempty(view.file) ? Method
 function code_places(workspace::Workspace, x::AbstractString, view::AbstractView)::Vector
     places = Base.invokelatest(DataBrowserAPI.code, workspace, view)
     files = String[file for file in map(whole_file, places) if file !== nothing]
-    @lock workspace.views.lock workspace.views.code_files[x] = files
+    @lock workspace.view_table.lock workspace.view_table.code_files[x] = files
     foreach(file -> follow_file(workspace, file), files)
     return places
 end
 
-# The value at `view/<x>/code`.
+# The value at `views/<x>/code`.
 function view_code(workspace::Workspace, x::AbstractString)::Vector{CodePiece}
     places = code_places(workspace, x, current_view(workspace, x))
     pieces = CodePiece[]
@@ -187,11 +188,11 @@ function view_code(workspace::Workspace, x::AbstractString)::Vector{CodePiece}
     return pieces
 end
 whole_file(::Any) = nothing
-whole_file(place::NamedTuple{(:file,)}) = file_address("file/" * place.file)
+whole_file(place::NamedTuple{(:file,)}) = file_address("files/" * place.file)
 
 # The text of one place that `DataBrowserAPI.code` gives, the `number`th.
 code_piece(::Workspace, place::NamedTuple{(:text,)}, _) = CodePiece("", 1, place.text)
-code_piece(workspace::Workspace, place::NamedTuple{(:file,)}, _) = CodePiece(place.file, 1, read_file(workspace, "file/" * place.file, 0).text)
+code_piece(workspace::Workspace, place::NamedTuple{(:file,)}, _) = CodePiece(place.file, 1, read_file(workspace, "files/" * place.file, 0).text)
 function code_piece(workspace::Workspace, method::Method, number)
     (; file, version, first_line, start, text, line) = method_source(method)
     inside = relpath(file, workspace.folder)
@@ -437,7 +438,7 @@ value_name(place::VariablePlace) = String(split(place.path, '/'; limit=2)[2])
     ShownVariables(view_id, views)
 
 Internal. The variables that the code view `view_id` shows in the code, each with its data view, by the path of the variable.
-The address `view/<view id>/output/shown/<path>` gives the value of a variable as its data view shows it, in the form that an item has in
+The address `views/<view id>/output/shown/<path>` gives the value of a variable as its data view shows it, in the form that an item has in
 the output of a data view, so a client draws both in the same way.
 """
 struct ShownVariables
@@ -446,7 +447,7 @@ struct ShownVariables
 end
 function field(x::ShownVariables, path::AbstractString)
     view = get(() -> error("The code view shows no variable '$path'"), x.views, path)
-    return VariableShown(ValueShown(path, "view/$(x.view_id)/output/variables/$path", view))
+    return VariableShown(ValueShown(path, "views/$(x.view_id)/output/variables/$path", view))
 end
 
 """
@@ -475,9 +476,9 @@ Base.show(io::IO, x::Variables) = print(io, "the values of the variables, such a
     CodeOutput(pieces, variables, shown, parts)
 
 Internal. The output of a [`CodeView`](@ref). A read of it gives the pieces alone. Its address continues into the
-values of the variables, as `view/<view id>/output/variables/2/peak`, and into what the data view of a
-variable shows, as `view/<view id>/output/shown/2%2Fpeak`, and into the output and the selection of a view in the code, as
-`view/<view id>/output/parts/1/3/output` for the third part of the first piece.
+values of the variables, as `views/<view id>/output/variables/2/peak`, and into what the data view of a
+variable shows, as `views/<view id>/output/shown/2%2Fpeak`, and into the output and the selection of a view in the code, as
+`views/<view id>/output/parts/1/3/output` for the third part of the first piece.
 """
 struct CodeOutput{P}
     pieces::P
