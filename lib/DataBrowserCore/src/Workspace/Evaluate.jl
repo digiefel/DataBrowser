@@ -1281,20 +1281,64 @@ function processed(workspace::Workspace, ids::AbstractVector{<:AbstractString}):
     return false
 end
 
-# Request the latest version of each of `ids` that is not computed, and return whether one is not;
-# throw the error of one that failed, and for an id that the workspace does not have.
-function request_items!(workspace::Workspace, ids)::Bool
-    catalog, waiting = workspace.catalog, false
+# Whether a call of `process` is missing or stale: else each value has its latest version.
+calls_left(catalog::Catalog)::Bool = any(catalog.counts[Int(kind) + 1, Int(state) + 1] > 0 for kind in (PROCESS, GROUP, MEMBER) for state in (MISSING, STALE))
+
+"""
+    request_items!(workspace, ids) -> Vector{ComputationKey}
+
+Request the latest version of each of `ids` that is not computed, and return the computations
+requested. Throw the error of one that failed, and for an id that the workspace does not have.
+
+A member `process` gives a later version of an item once the `process` of its group ran. For
+example, the item `a` is in the group `g`:
+
+```text
+  read(a) ──▶ a ──────────────────────────────┐
+                                              ├──▶ process(a, g) ──▶ a, a later version
+  read(g) ──▶ g ──▶ process(g, [a, b]) ──▶ g ─┘
+```
+
+The call `process(a, g)` exists only once `process(g, [a, b])` gave its result, because the type of
+the result says which method takes it. So when a method of `process` may take a version of an item
+and a group, a request of the item also requests the latest version of its groups, and in the same
+way of the groups that hold these. An eager `process` of a group can run before that of its members:
+its request then requests the members too (see [`ask_members!`](@ref)), and it runs again with them.
+"""
+function request_items!(workspace::Workspace, ids)::Vector{ComputationKey}
+    catalog, waiting = workspace.catalog, ComputationKey[]
+    ## The groups to visit, and those met so far.
+    groups, met = IdKey[], Set{IdKey}()
+    function visit(n)
+        c = catalog.versions.latest[n]
+        if !done(catalog, c)
+            request!(catalog, c, INTERACTIVE)
+            push!(waiting, c)
+            return nothing
+        end
+        calls_left(catalog) || return nothing
+        for version in collect(catalog.versions[n])
+            catalog.kind[version] == GROUP && append!(waiting, ask_members!(workspace, version, INTERACTIVE))
+        end
+        takes_group = any(version -> catalog.process_methods[catalog.type_number[find_value(workspace, version, n)]].with_group, catalog.versions[n])
+        takes_group && for g in catalog.groups[n]
+            g in met || (push!(met, g); push!(groups, g))
+        end
+    end
     for x in ids
         n = catalog.ids[x]
         isnone(n) && throw(KeyError(x))
-        catalog.versions.latest[n] == NO_COMPUTATION && error("The workspace has no value with the id \"$x\"")
         c = catalog.versions.latest[n]
+        c == NO_COMPUTATION && error("The workspace has no value with the id \"$x\"")
         catalog.state[c] == ERRORED && error(last(catalog.errors[c]))
         haskey(catalog.lost, c) && throw(LostSourceItem(catalog.lost[c]))
-        done(catalog, c) && continue
-        request!(catalog, c, INTERACTIVE)
-        waiting = true
+        visit(n)
+    end
+    ## A group that failed or left gives the items no later version.
+    while !isempty(groups)
+        g = pop!(groups)
+        c = catalog.versions.latest[g]
+        c == NO_COMPUTATION || catalog.state[c] == ERRORED || haskey(catalog.lost, c) || visit(g)
     end
     return waiting
 end
@@ -1304,15 +1348,17 @@ end
 
 Ask for the values `ids` ahead of background work, wait until the latest version of each is
 computed, and return the version of the items where they are. A failed value throws its error.
+The latest version of an item can come from the groups that hold it (see
+[`request_items!`](@ref)).
 """
 function wait_processed(workspace::Workspace, ids::AbstractVector{<:AbstractString})::Version
     check_code!(workspace)
     catalog = workspace.catalog
-    idkeys = IdKey[]
-    while onbookkeeper(() -> request_items!(workspace, ids), workspace)
-        isempty(idkeys) && (idkeys = IdKey[catalog.ids[x] for x in ids])
-        ## A later version that nothing asks for yet, as a `process` that a `read` added, is asked for.
-        waited(() -> all(n -> done(catalog, catalog.versions.latest[n]), idkeys) || !all(n -> asked(catalog, catalog.versions.latest[n]), idkeys), workspace)
+    ## Each result can add a later version, as a `process` that a `read` added, which is requested next.
+    while true
+        waiting = onbookkeeper(() -> request_items!(workspace, ids), workspace)
+        isempty(waiting) && break
+        waited(() -> all(c -> done(catalog, c), waiting) || !all(c -> asked(catalog, c), waiting), workspace)
     end
     return published(workspace)
 end
