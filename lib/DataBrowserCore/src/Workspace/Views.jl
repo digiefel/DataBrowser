@@ -2510,7 +2510,7 @@ function Views(project::AbstractProject, folder::String)
     end
     for x in get(table, "order", String[])
         entry = get(get(table, "views", Dict()), x, Dict{String,Any}())
-        found = restored(views, entry, "the view '$x' of $path")
+        found = Base.invokelatest(restored, views, entry, "the view '$x' of $path")
         if found === nothing
             declared = get(entry, "view", Dict())
             haskey(declared, "described") ||

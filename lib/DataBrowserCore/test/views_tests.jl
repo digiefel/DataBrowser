@@ -543,6 +543,40 @@ end
     end
 end
 
+@testitem "views: a view of a type in `mods` keeps its values after an edit of its struct, and in the next session" setup=[ViewTests] begin
+    folder = mktempdir()
+    struct ScaleProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.sources(::ScaleProject) = []
+    DataBrowserAPI.project_folder(::ScaleProject) = folder
+    save(fields, result) = write(joinpath(mkpath(joinpath(folder, "mods")), "scale.jl"), """
+        module Scale
+        import DataBrowserAPI
+        Base.@kwdef struct ScaleView <: DataBrowserAPI.AbstractView
+            $fields
+        end
+        DataBrowserAPI.output(view::ScaleView) = $result
+        end
+        """)
+    save("factor::Int = 1", "view.factor")
+    workspace = DBCore.open_workspace(ScaleProject())
+    shows(value) = timedwait(() -> try workspace["views/scale/output"] == value catch; false end, 20) === :ok
+    try
+        Base.invokelatest(() -> workspace.views["scale"] = Main.Scale.ScaleView())
+        workspace["views/scale/state/factor"] = 3
+        @test shows(3)
+        save("factor::Int = 1; offset::Int = 10", "view.factor + view.offset")
+        @test shows(13)
+    finally
+        DBCore.close_workspace!(workspace)
+    end
+    workspace = DBCore.open_workspace(ScaleProject())
+    try
+        @test shows(13)
+    finally
+        DBCore.close_workspace!(workspace)
+    end
+end
+
 @testitem "views: each project has the modules of its own mods, only while it is open" setup=[ViewTests] begin
     struct ToolsProject <: DataBrowserAPI.AbstractProject
         folder::String

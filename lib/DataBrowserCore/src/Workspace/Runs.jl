@@ -164,6 +164,9 @@ end
 # Give the output of each view a new revision if its code changed since it ran. A view in the mode `single` is behind then.
 function check_outputs!(workspace::Workspace)::Nothing
     views = workspace.view_table
+    ## An edit of the fields of a struct makes a new type with the same name. Each view of the old type becomes one of the new type, with its input and the values of its states.
+    edited = @lock views.lock [x => stored(workspace, x) for (x, view) in views.views if is_replaced(typeof(view.view))]
+    foreach(((x, entry),) -> workspace.views[x] = entry, edited)
     ## An edit can give `output` other arguments, which are the inputs of the view.
     @lock views.lock for (x, view) in views.views
         given = [name => get(Dict(view.inputs), name, unset(T)) for (name, T) in view_inputs(typeof(view.view))]
@@ -180,6 +183,8 @@ function check_outputs!(workspace::Workspace)::Nothing
     notify(views.event)
     return nothing
 end
+# Whether the name of the type `T` now stands for another type.
+is_replaced(T::Type)::Bool = Base.invokelatest(isdefined, parentmodule(T), nameof(T)) && Base.invokelatest(getglobal, parentmodule(T), nameof(T)) !== Base.typename(T).wrapper
 # The view `x` as it last ran. The caller holds the lock of the views.
 function ran(views::Views, x::AbstractString)::AbstractView
     runs = single_runs(views, x)
