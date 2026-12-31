@@ -1953,6 +1953,7 @@ end
 # method `output` of the view gets a copy with these values. A method defined after this task started can be called too.
 function compute_output(workspace::Workspace, x::AbstractString, given::NamedTuple)
     views = workspace.view_table
+    renew_views!(workspace)
     taken(view) = with_states(view) do field
         haskey(given, field.name) || return copy_state(field.value)
         try

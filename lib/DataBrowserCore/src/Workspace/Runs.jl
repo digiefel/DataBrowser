@@ -164,11 +164,7 @@ end
 # Give the output of each view a new revision if its code changed since it ran. A view in the mode `single` is behind then.
 function check_outputs!(workspace::Workspace)::Nothing
     views = workspace.view_table
-    ## An edit of the fields of a struct makes a new type with the same name. Each view of the old type becomes one of the new type, with its input and the values of its states.
-    edited = @lock views.lock [x => stored(workspace, x) for (x, view) in views.views if is_replaced(typeof(view.view))]
-    ## A kept output has a key with the text of its view, which can be the same for both types.
-    isempty(edited) || onbookkeeper(() -> foreach(((x, _),) -> foreach(c -> forget_output!(workspace, c), pop!(views.kept, x, ComputationKey[])), edited), workspace)
-    foreach(((x, entry),) -> workspace.views[x] = entry, edited)
+    renew_views!(workspace)
     ## An edit can give `output` other arguments, which are the inputs of the view.
     @lock views.lock for (x, view) in views.views
         given = [name => get(Dict(view.inputs), name, unset(T)) for (name, T) in view_inputs(typeof(view.view))]
@@ -183,6 +179,20 @@ function check_outputs!(workspace::Workspace)::Nothing
         end
     end
     notify(views.event)
+    return nothing
+end
+# An edit of the fields of a struct makes a new type with the same name. Give each view of the old type the new one, with its input and the values of its states. A load of a file in
+# progress ends first, since Julia has only some of its methods until then.
+function renew_views!(workspace::Workspace)::Nothing
+    views = workspace.view_table
+    @lock Revise.revise_lock begin
+        edited = @lock views.lock [x => stored(workspace, x) for (x, view) in views.views if is_replaced(typeof(view.view))]
+        isempty(edited) && return nothing
+        ## A kept output has a key with the text of its view, which can be the same for both types.
+        onbookkeeper(() -> foreach(((x, _),) -> foreach(c -> forget_output!(workspace, c), pop!(views.kept, x, ComputationKey[])), edited), workspace)
+        ## The load can have ended after this task started, and the new type is in the latest world only.
+        foreach(((x, entry),) -> Base.invokelatest(setindex!, workspace.views, entry, x), edited)
+    end
     return nothing
 end
 # Whether the name of the type `T` now stands for another type.
