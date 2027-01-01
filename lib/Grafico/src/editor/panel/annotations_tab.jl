@@ -67,7 +67,7 @@ function annotation_lines(panel, annotation)
     code = Meta.parse(text; raise = false)
     kind = annotation_kind(code)
     setting = LineCode(id)
-    title = ItemTitle(item, something(kind, "Shape"), "", annotation["visible"], open, setting, text, item in panel.typed, true, nothing)
+    title = ItemTitle(panel, item, something(kind, "Shape"), "", annotation["visible"], open, setting, text, true, nothing)
     kind === nothing && return Any[title]
     names, offered = last(ANNOTATIONS[findfirst(pair -> first(pair) == kind, ANNOTATIONS)])
     numbers = [setting_code(call.args[i]) for (call, i) in _numbers(code)]
@@ -75,12 +75,12 @@ function annotation_lines(panel, annotation)
     places = min(length(names), length(numbers))
     ## The rectangle of a Grafico plot has its size in the keywords `w` and `h`.
     kind == "Rectangle" && !isempty(given) && first(first(given)) == "w" && (places = 2)
-    shown = Any[ItemTitle(item, kind, open ? "" : summary([names[1:places] .=> numbers[1:places]; given]), annotation["visible"], open, setting, text, item in panel.typed, true, nothing)]
+    shown = Any[ItemTitle(panel, item, kind, open ? "" : summary([names[1:places] .=> numbers[1:places]; given]), annotation["visible"], open, setting, text, true, nothing)]
     open || return shown
     append!(shown, [property_line(panel, AnnotationSetting(id, text, i, names[i]), CodeField(), numbers[i]) for i in 1:places])
     append!(shown, [property_line(panel, AnnotationSetting(id, text, key, key), attribute_control(key), value) for (key, value) in given])
     first_value(key) = last(FIRST_VALUES[findfirst(pair -> first(pair) == key, FIRST_VALUES)])
-    adds = ["+ $key" => change(AnnotationSetting(id, text, key, key), first_value(key)) for key in setdiff(offered, first.(given))]
+    adds = ["+ $key" => typed_change(AnnotationSetting(id, text, key, key), first_value(key)) for key in setdiff(offered, first.(given))]
     isempty(adds) || push!(shown, Actions((:annotation, id), adds))
     return with_edge(shown, LAYER_COLOR)
 end

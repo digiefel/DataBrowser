@@ -426,17 +426,21 @@ function _update_native_layout!(layout, specification, reusable, current)
             same = [entries for (content, entries) in drawn if isequal(content, hook.content)]
             length(same) == 1 && (child_spec.kwargs[:entrygroups] = only(same))
         end
-        drawn_before = copy(reusable)
+        drawn_before = Any[first(drawn_block) for (_, drawn_block) in reusable]
+        parent = Makie.GridLayoutBase.top_parent(layout)
+        blocks_before = copy(_blocks(parent))
         try
             Makie.update_gridlayout!(layout, specification, reusable, current)
         catch
-            ## Makie forgets the block that it was changing when the error came, which would then stay in the
-            ## figure below the one that the next drawing adds. The blocks that it had changed can be reused.
+            ## Makie forgets the block or the grid that it was making or changing when the error came, which would
+            ## then stay in the figure on top of what the next drawing adds. A broken axis there would also make
+            ## each later drawing fail. The blocks that Makie had finished can be reused.
             append!(reusable, current)
-            for (_, drawn_block) in drawn_before
-                block = first(drawn_block)
-                block isa Makie.Block && !any(((_, (other, _)),) -> other === block, reusable) && delete!(block)
+            is_known(part) = any(((_, (other, _)),) -> other === part, reusable)
+            for part in [drawn_before; setdiff(_blocks(parent), blocks_before)]
+                part isa Makie.Block && !is_known(part) && delete!(part)
             end
+            foreach(Makie.GridLayoutBase.remove_from_gridlayout!, filter(content -> content.content isa Makie.GridLayout && !is_known(content.content), layout.content))
             rethrow()
         end
         for ((_, _, child_spec), (block, plots)) in current
@@ -464,6 +468,10 @@ function _update_native_layout!(layout, specification, reusable, current)
         end
     end
 end
+
+# The blocks of the parent of a layout. A layout can also stand in a `Scene`, which has no list of its blocks.
+_blocks(figure::Figure) = figure.content
+_blocks(::Any) = Any[]
 
 # Draws the plot specs of an axis, in place of the code of Makie that does so. `drawn` holds each spec
 # that the axis shows next to its plot in `scene`. A drawn plot takes a new spec if both have the same

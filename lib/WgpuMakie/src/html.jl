@@ -27,7 +27,7 @@
 function Makie.backend_show(screen::Screen, io::IO, ::MIME"text/html", scene::Scene, figure = nothing)
     figure = Makie.get_figure(something(figure, Some(scene)))
     ## JavaScript can draw moments between two figures, for which their parts need names.
-    description = Description(; transitions = true)
+    description = Description(; transitions = true, smoothing(screen.config)...)
     @lock FIGURE_LOCK begin
         picture = IOBuffer()
         PNGFiles.save(picture, Makie.colorbuffer(screen; figure))
@@ -239,6 +239,8 @@ end
 # different sizes can't change.
 size_part(plot, values) = nothing
 function size_part(plot::Scatter, values)
+    ## Markers `FastPixel()` have no rectangle that changes with `markersize`.
+    haskey(values, "size") && haskey(values, "offset") || return nothing
     markersize, rectangle = plot.markersize[], (; size = values["size"], offset = values["offset"])
     ## Makie gives one size as a width and a height.
     is_one = markersize isa VecTypes{2} && markersize[1] == markersize[2] > 0 && !any(value -> value isa Many, rectangle)

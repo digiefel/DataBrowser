@@ -71,14 +71,22 @@ function shorten(text, font, fontsize, width)
     return start(something(findlast(n -> text_width(start(n), font, fontsize) <= width, 1:length(text)), 0))
 end
 
-# `text` with line breaks between words, so that it fits in `width` points, or the first `lines` lines of it.
+# `text` with line breaks between words, or inside a word that is longer than a line, so that it fits in `width` points. It
+# ends with "…" after the first `lines` lines.
 function wrap(text, font, fontsize, width; lines)
+    fits(text) = text_width(text, font, fontsize) <= width
     broken = [""]
     for word in split(text)
         longer = isempty(broken[end]) ? String(word) : broken[end] * " " * word
-        text_width(longer, font, fontsize) <= width ? (broken[end] = longer) : push!(broken, String(word))
+        fits(longer) && (broken[end] = longer; continue)
+        isempty(broken[end]) || push!(broken, "")
+        for letter in word
+            fits(broken[end] * letter) || push!(broken, "")
+            broken[end] *= letter
+        end
     end
-    return join((shorten(line, font, fontsize, width) for line in first(broken, lines)), '\n')
+    length(broken) > lines && (broken = [broken[1:(lines - 1)]; shorten(broken[lines] * " " * broken[lines + 1], font, fontsize, width)])
+    return join(broken, '\n')
 end
 
 """
@@ -247,6 +255,9 @@ end
 """
 A number that the user drags along a line, from `low` to `high` in steps of `step`. While the user
 drags, `picked` gets each new number.
+
+If `low_is_automatic` is true, a box around the number lets the user type it, up to five digits. A click on the box starts it, and
+Enter or a click beside the box ends it. The digits can make a number above `high`. Escape brings back the number from before.
 """
 Makie.@Block NumberSlider begin
     @attributes begin
@@ -263,55 +274,126 @@ Makie.@Block NumberSlider begin
         step = 0.1
         value = 0.0
         picked = 0.0
-        "How many times the user has clicked the number."
+        "Whether the small numbers get more of the line than the large ones, with a mark at each power of ten. `low` has to be positive then."
+        logarithmic = false
+        "Whether `low` stands for automatic. Its mark then has the letter A below, and the box of the number is red, with the text `auto`."
+        low_is_automatic = false
+        "Whether the block lies over others, as in an open list, so that they get none of its events."
+        covers = false
+        "Whether the user types the number in its box."
+        typing = false
+        "How many times the user has clicked a number without a box."
         clicks = 0
     end
 end
 
 const NUMBER_WIDTH = 40     # of the number at the right of a slider, in points
+const BOX_SIZE = (34, 17)   # of the box in which the user types the number
 
 function Makie.initialize_block!(slider::NumberSlider)
     scene = slider.blockscene
     bbox = slider.layoutobservables.computedbbox
     ## The part of the block in which the middle of the handle moves.
-    track = lift(b -> (minimum(b)[1] + 9, max(maximum(b)[1] - NUMBER_WIDTH - 8, minimum(b)[1] + 10)), scene, bbox)
-    middle(b) = minimum(b)[2] + widths(b)[2] / 2
-    poly!(scene, lift((b, (left, right)) -> Rect2f(left, middle(b) - 1, right - left, 2), scene, bbox, track);
-        color = lift(p -> p.edge, scene, slider.palette), strokewidth = 0, inspectable = false)
-    handle = lift(scene, bbox, track, slider.low, slider.high, slider.value) do bbox, (left, right), low, high, value
-        Rect2f(left + (right - left) * clamp((value - low) / (high - low), 0, 1) - 4, middle(bbox) - 8, 8, 16)
+    track = lift(scene, bbox) do b
+        left = minimum(b)[1] + 9
+        (left, max(maximum(b)[1] - NUMBER_WIDTH - (slider.low_is_automatic[] ? 16 : 8), left + 1))
     end
+    ## On a logarithmic slider, equal distances multiply the number by the same factor.
+    scaled(x) = slider.logarithmic[] ? log(x) : float(x)
+    unscaled(x) = slider.logarithmic[] ? exp(x) : x
+    place((left, right), low, high, value) = left + (right - left) * clamp((scaled(value) - scaled(low)) / (scaled(high) - scaled(low)), 0, 1)
+    number_at((left, right), low, high, x) = unscaled(scaled(low) + clamp((x - left) / (right - left), 0, 1) * (scaled(high) - scaled(low)))
+    ## The marks and their numbers need room below the line.
+    middle(b) = round(minimum(b)[2] + widths(b)[2] / 2) + (slider.logarithmic[] ? 5 : 0)
+    ## The left side of a mark at `x`, which is one point wide. The line, its marks and the handle all start and end at whole points,
+    ## so their edges are sharp and meet: the line ends with the mark of the highest number.
+    side(x) = round(x - 0.5)
+    poly!(scene, lift((b, (left, right)) -> Rect2f(side(left), middle(b) - 1, side(right) + 1 - side(left), 2), scene, bbox, track);
+        color = lift(p -> p.edge, scene, slider.palette), strokewidth = 0, inspectable = false)
+    ## The marks are at the powers of ten, with their number below, or `A` for automatic.
+    if slider.logarithmic[]
+        first_number, last_number = slider.low[], slider.high[]
+        powers = 10.0 .^ (ceil(Int, log10(first_number)):floor(Int, log10(last_number)))
+        mark(track, number) = side(place(track, first_number, last_number, number))
+        poly!(scene, lift((b, track) -> [Rect2f(mark(track, n), middle(b) - 7, 1, 6) for n in powers], scene, bbox, track);
+            color = lift(p -> p.edge, scene, slider.palette), strokewidth = 0, inspectable = false)
+        text!(scene, lift((b, track) -> [Point2f(mark(track, n) + 0.5, middle(b) - 8) for n in powers], scene, bbox, track); text = [slider.low_is_automatic[] && n == first_number ? "A" : number_code(n, 1) for n in powers],
+            color = lift(p -> p.dim, scene, slider.palette), font = CODE_FONT, fontsize = 8, align = (:center, :top), inspectable = false)
+    end
+
+    handle = lift((b, track, low, high, value) -> Rect2f(side(place(track, low, high, value)) - 4, middle(b) - 8, 9, 16), scene, bbox, track, slider.low, slider.high, slider.value)
     poly!(scene, handle; color = lift(p -> p.text, scene, slider.palette), strokewidth = 0, inspectable = false)
-    text!(scene, lift(b -> Point2f(maximum(b)[1] - 8, middle(b)), scene, bbox); text = lift(v -> number_code(v, slider.step[]), scene, slider.value),
-        color = lift(p -> p.text, scene, slider.palette), font = CODE_FONT, fontsize = 12, align = (:right, :center), inspectable = false)
+    (; typing) = slider
+    has_box = slider.low_is_automatic[]
+    is_automatic = lift((value, low) -> has_box && value <= low, scene, slider.value, slider.low)
+    shown_text = lift((value, automatic) -> automatic ? "auto" : number_code(value, slider.step[]), scene, slider.value, is_automatic)
+    box = lift(scene, bbox) do b
+        ## The middle of its edge, which is one point wide, is at half a point.
+        Rect2f(round(maximum(b)[1]) - 8.5 - BOX_SIZE[1], middle(b) - BOX_SIZE[2] / 2, BOX_SIZE...)
+    end
+    if has_box
+        poly!(scene, box; color = lift(p -> p.ground, scene, slider.palette), strokewidth = 1, inspectable = false,
+            strokecolor = lift((p, automatic, typing) -> typing ? p.text : automatic ? p.error : p.edge, scene, slider.palette, is_automatic, typing))
+        ## The first digit replaces the number from before.
+        fits(letter) = isdigit(letter) && (length(number.text[]) < 5 || number.cursors[][1].anchor != number.cursors[][1].head)
+        number = Makie.editabletext!(scene, shown_text[]; position = lift(box -> Point2f(minimum(box) + widths(box) / 2), scene, box), align = (:center, :center), focused = typing,
+            color = lift((p, automatic, typing) -> automatic && !typing ? p.error : p.text, scene, slider.palette, is_automatic, typing), font = CODE_FONT, fontsize = box_fontsize(shown_text[]),
+            cursor_color = lift(p -> p.text, scene, slider.palette), space = :pixel, multiline = false, manage_focus = false, input_filter = fits, on_submit = _ -> end_typing!())
+        on(text -> set!(number.fontsize, box_fontsize(text)), scene, number.text)
+        ## Makie draws the selection and the cursor outside of the coordinates of the scene, so they don't follow it above an open list.
+        on(scene, scene.transformation.model; update = true) do model
+            foreach(plot -> translate!(plot, 0, 0, model[3, 4]), (first(number.plots), last(number.plots)))
+        end
+        onany(scene, shown_text, typing) do text, typing
+            typing || (number.cursors[] = [Makie.EditCursor(0)]; number.arg1 = text)
+            typing && (number.cursors[] = [Makie.EditCursor(0, length(text))])
+        end
+        on(has_keyboard -> has_keyboard || end_typing!(), scene, Makie.events(scene).hasfocus)
+    else
+        text!(scene, lift(b -> Point2f(maximum(b)[1] - 8, middle(b)), scene, bbox); text = shown_text, color = lift(p -> p.text, scene, slider.palette),
+            font = CODE_FONT, fontsize = 12, align = (:right, :center), inspectable = false)
+    end
 
     ## A press becomes a drag when the pointer moves to the side. A finger that moves up or down scrolls the panel.
     start = Ref{Union{Nothing, Point2f}}(nothing)
     held = Ref(false)
     function choose!(x)
-        left, right = track[]
         (; low, high, step) = slider
-        value = low[] + clamp((x - left) / (right - left), 0, 1) * (high[] - low[])
-        value = clamp(round(value / step[]) * step[], low[], high[])
+        pick!(clamp(round(number_at(track[], low[], high[], x) / step[]) * step[], low[], high[]))
+    end
+    function pick!(value)
         value == slider.value[] && return
         slider.value[] = value
         slider.picked[] = value
         return
     end
+    function end_typing!()
+        typing[] || return
+        value = tryparse(Float64, number.text[])
+        typing[] = false
+        value === nothing || pick!(max(value, slider.low[]))
+        return
+    end
     ev = Makie.events(scene)
-    on(scene, ev.mousebutton; priority = 60) do event
+    ## An open list takes its events with priority 80.
+    priority = slider.covers[] ? 90 : 60
+    on(scene, ev.mousebutton; priority) do event
         event.button == Mouse.left || return Consume(false)
         position = pointer(scene)
         if event.action == Mouse.press
+            end_typing!()
             position in bbox[] && (start[] = position)
-            return Consume(false)
+            return Consume(slider.covers[] && position in bbox[])
         end
         start[] === nothing && return Consume(false)
-        held[] || (position[1] > track[][2] + 8 ? (slider.clicks[] += 1) : choose!(position[1]))
+        if !held[]
+            on_number = position[1] > track[][2] + 8
+            on_number ? (has_box ? (typing[] = true) : (slider.clicks[] += 1)) : choose!(position[1])
+        end
         start[], held[] = nothing, false
         return Consume(true)
     end
-    on(scene, ev.mouseposition; priority = 60) do _
+    on(scene, ev.mouseposition; priority) do _
         start[] === nothing && return Consume(false)
         x, y = pointer(scene) - start[]
         if !held[]
@@ -324,6 +406,9 @@ function Makie.initialize_block!(slider::NumberSlider)
     end
     return slider
 end
+
+# Five digits need smaller letters to fit in the box.
+box_fontsize(text) = length(text) > 4 ? 10 : 12
 
 # The number as code, at a multiple of `step`: `9`, `9.5` or `0.82`.
 function number_code(value, step)
