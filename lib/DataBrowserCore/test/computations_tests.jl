@@ -522,7 +522,7 @@ end
         workspace = DBCore.open_workspace(ReplayProject(root))
         try
             DBCore.wait_workspace_idle!(workspace)
-            item = workspace["vector"]
+            item = workspace["items/vector"]
             first_item(x::Union{Tuple,AbstractVector}) = first_item(first(x))
             first_item(x) = x
             total(x) = sum(first_item(x).data)

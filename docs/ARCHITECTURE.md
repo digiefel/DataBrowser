@@ -401,7 +401,8 @@ other)` returns `false` in constant time whenever `height[c] <= height[other]`:
   own code retains.
 - **Member `process` (`MEMBER`).** For each group holding item `x` and each version `v` of `x`,
   `sync_member_call!` checks whether `process` accepts `(project, v, g_latest)`, where `g_latest`
-  is the deepest version of `group` independent of the member call itself. To bound the chain on a
+  is the deepest version of `group` independent of the member call itself. This call exists only
+  once the group has that version, so a request for `x` also requests the versions of its groups. To bound the chain on a
   single group, `sync_member_call!` skips adding a `MEMBER` call for `group` when `v` already came
   from a `MEMBER` call of `group`. Likewise, if a `GROUP` call on `g` would take a member version
   whose upstream chain includes a `MEMBER` call for `g`, `Members` throws an error and fails the
