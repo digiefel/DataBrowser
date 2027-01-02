@@ -72,7 +72,7 @@
 
 """
     TreeView(; range=1:100, columns=String[], group="", groupby=Dict(), expanded=String[],
-        collapsed=String[], failed="hide", filter="", search="", sort="label", selection=Selection([]))
+        collapsed=String[], failed="hide", filter="", search="", sort="label")
 
 A view of kind `:tree`: a tree of every item that the sources and `process` give, in which a group holds
 its members, for the groups that the tree groups by. Items that a script or a view assigns, such as a
@@ -118,10 +118,8 @@ shows collapsed inside itself.
   leaves them out, `"show"` shows them under their groups, and `"only"` shows them alone, one on
   each line. The address `failed` lists them, and the address `inbox` lists the source items whose
   read has given no result yet, which no tree shows.
-- The output `selection` holds the ids of the items selected in the tree, as a [`Selection`](@ref).
-  `TreeView(; selection=Selection(ids))` gives the ids that are selected at first.
 
-`output(workspace, tree)` gives `(; total, items)`. `items` is a table of the items in `range`, from
+`output(workspace, tree)` gives `(; total, items, metadata)`. `items` is a table of the items in `range`, from
 the top of the tree down: an item that shows under two groups is there twice. Its columns are
 `id`; `label`; `depth`, which is 0 at the first level; `group`, whether ids show under the item, as under a
 group that the tree groups by; `expanded`; `count`, the number of the ids that show under the item;
@@ -150,7 +148,6 @@ of the sort or of the filter, the next read sorts every item. So does a change o
 filter compares an item with others, as `pulse > (SELECT avg(pulse) FROM items)` does.
 """
 Base.@kwdef struct TreeView <: AbstractView
-    selection::Selection{AbstractDataItem} = Selection{AbstractDataItem}()
     range::UnitRange{Int} = 1:100
     columns::Vector{String} = String[]
     group::String = ""
@@ -234,11 +231,16 @@ function placement(workspace::Workspace, catalog::Catalog, x::IdKey; listed::Boo
     return found, kinds === nothing ? kind : join(sort!(kinds), '\n')
 end
 
-function DataBrowserAPI.output(workspace::Workspace, tree::TreeView)
+takes_code(::Type{TreeView})::Bool = true
+DataBrowserAPI.output(workspace::Workspace, tree::TreeView) = tree_output(workspace, tree, nothing)
+# The code of the view chooses the items at the first level of the tree. A group among them shows its members as usual.
+shown_output(workspace::Workspace, x::PlacedView{TreeView}) = tree_output(workspace, x.view, isempty(code_functions(workspace, x)) ? nothing : coded_ids(workspace, x, keys(workspace.items)))
+function tree_output(workspace::Workspace, tree::TreeView, given::Union{Nothing,Vector{String}})
     (; failed) = tree
-    found = page(workspace; tree.range, tree.sort, filter=search_filter(tree.filter, tree.search), tree.expanded, tree.collapsed, tree.group,
+    found = page(workspace; tree.range, tree.sort, filter=search_filter(tree.filter, tree.search), tree.expanded, tree.collapsed, tree.group, given,
         shelf=failed == "only" ? "failed" : failed == "show" ? "all" : "tree", groupby=failed == "only" ? nothing : tree.groupby)
-    return (; found.total, items=tree_items(workspace, found, tree.columns))
+    ## A client offers the metadata keys for the filter and the sort.
+    return (; found.total, items=tree_items(workspace, found, tree.columns), metadata=read_address(workspace, Val(:metadata)).table)
 end
 
 # The text of each readiness, so that an item takes no new string for it.

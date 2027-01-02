@@ -4,7 +4,7 @@ const WIDTH = 400, HEIGHT = 300
 
 export default {
   view: 'FieldView',
-  render(el, rt, view) {
+  render(el, view, ws) {
     const canvas = document.createElement('canvas')
     canvas.style.cssText = 'width: 100%; height: 100%; display: block'
     el.replaceChildren(canvas)
@@ -31,8 +31,8 @@ export default {
       if (!held) shapes = view.state.shapes.map(shape => Array.from(shape))
       draw()
     })
-    rt.subscribe(view.output, async () => {
-      const { values, shape: [nx, ny] } = await rt.read(view.output + '/potential')
+    ws.subscribe(view.output, async () => {
+      const { values, shape: [nx, ny] } = await ws.read(view.output + '/potential')
       field.width = nx
       field.height = ny
       const image = new ImageData(nx, ny)

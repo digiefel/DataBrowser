@@ -55,8 +55,8 @@ single_runs(views::Views, x::AbstractString)::Union{Nothing,ViewRuns} =
         runs
     end : nothing
 # Whether the mode of the view holds back its output. That of a code view holds back only the values in it: the code is always the latest.
-keeps_output(::AbstractView) = true
-keeps_output(::CodeView) = false
+keeps_output(::PlacedView) = true
+keeps_output(::PlacedView{CodeView}) = false
 function is_single(views::Views, x::AbstractString)::Bool
     mode, runs = get(views.values, string(ViewAddress(x, :run)), ""), get(views.runs, x, nothing)
     ## A script runs at each save only when someone chose so.
@@ -81,7 +81,7 @@ end
 
 # `view` with the items that its inputs hold now, as a run that has no outputs yet. The caller holds the lock of the views.
 function LastRun(workspace::Workspace, view::AbstractView)::LastRun
-    stamp = hash(state_values(view))
+    stamp = hash(:LastRun)
     values = map(view_fields(view)) do (; value)
         value isa ViewInput || return value
         follows = followed_value(workspace.view_table, value) !== nothing
@@ -90,7 +90,7 @@ function LastRun(workspace::Workspace, view::AbstractView)::LastRun
     end
     return LastRun(with_fields(view, values), stamp, Dict())
 end
-state_values(view::AbstractView)::Vector{Any} = Any[value for (; role, value) in view_fields(view) if role === :state]
+state_values(view::AbstractView)::Vector{Any} = Any[field.value for field in view_fields(view) if is_state(field)]
 
 # Something that the output of the view `x` comes from changed. A view in the mode `continuous` gets a new revision of its output, and the answer
 # is `true`. In the mode `single`, the view compares its items and states with those of its last run, and is behind if one differs. With `needs_run`, it is behind until its next run,
@@ -106,7 +106,10 @@ function raise_output!(workspace::Workspace, x::AbstractString; needs_run::Bool=
 end
 function compare!(workspace::Workspace, x::AbstractString, runs::ViewRuns; needs_run::Bool=false)::Nothing
     runs.needs_run |= needs_run
-    runs.behind = runs.needs_run || LastRun(workspace, view_for_output(workspace.view_table, x)).stamp != runs.last.stamp
+    views, last = workspace.view_table, runs.last
+    now = LastRun(workspace, view_for_output(views, x))
+    runs.behind = runs.needs_run || now.stamp != last.stamp ||
+        !isequal(state_values(now.view), state_values(last.view))
     return nothing
 end
 
@@ -121,25 +124,26 @@ end
 # ```
 
 """
-    made_from(workspace, view::AbstractView)
+    made_from(workspace, view::AbstractView, placed)
 
-A value that is another one when `output` can give something else for `view`, although its items and states are the same. The default follows the methods of `output` for the type of
+A value that is another one when `output` can give something else for `view`, although its items and states are the same. `placed` is the view in the workspace, with its inputs. The default follows the methods of `output` for the type of
 the view, with all that they call, and the files that [`DataBrowserAPI.code`](@ref) gives. A view type whose output runs other code, such as a plot of the project, has a method of its own.
 """
-function made_from(workspace::Workspace, view::AbstractView)
-    (; hash, objects) = code_revision(code_roots(workspace.project, Tuple{typeof(view_output),OutputOf{typeof(view)}}, view_output))
-    return hash, objects, file_versions(workspace, view)
+function made_from(workspace::Workspace, view::AbstractView, placed)
+    roots = code_roots(workspace.project, Tuple{typeof(view_output),OutputOf{typeof(placed)}}, view_output)
+    (; hash, objects) = code_revision([roots; [f for given in running_code(workspace, placed) if given isa CodeFunction for f in functions_of(workspace, given)]])
+    return hash, objects, file_versions(workspace, placed)
 end
 # A code view follows the code that it shows as its input.
-made_from(::Workspace, ::CodeView) = nothing
+made_from(::Workspace, ::CodeView, _) = nothing
 
 # The versions of the files whose code `view` runs, each with the value that the user tries in it.
-file_versions(workspace::Workspace, view::AbstractView) =
-    [text_version(tried_text(workspace, file)) for file in map(whole_file, DataBrowserAPI.code(workspace, view)) if file !== nothing]
+file_versions(workspace::Workspace, view::PlacedView) =
+    [text_version(tried_text(workspace, file)) for file in map(whole_file, code_of(workspace, view)) if file !== nothing]
 
 # Code that fails gives its error, so that a repair counts as a change.
 code_now(workspace::Workspace, view::AbstractView) = try
-    Base.invokelatest(made_from, workspace, view)
+    Base.invokelatest(made_from, workspace, view.view, view)
 catch error
     sprint(showerror, error)
 end
@@ -160,6 +164,12 @@ end
 # Give the output of each view a new revision if its code changed since it ran. A view in the mode `single` is behind then.
 function check_outputs!(workspace::Workspace)::Nothing
     views = workspace.view_table
+    renew_views!(workspace)
+    ## An edit can give `output` other arguments, which are the inputs of the view.
+    @lock views.lock for (x, view) in views.views
+        given = [name => get(Dict(view.inputs), name, unset(T)) for (name, T) in view_inputs(typeof(view.view))]
+        first.(given) == first.(view.inputs) || place_view!(workspace, x, with_inputs(view, given))
+    end
     latest = @lock views.lock [(x, at, ran(views, x)) for (x, (at, _)) in views.made if output_revision(views, x) == at]
     for (x, at, view) in latest
         now = code_now(workspace, view)
@@ -171,6 +181,22 @@ function check_outputs!(workspace::Workspace)::Nothing
     notify(views.event)
     return nothing
 end
+# An edit of the fields of a struct makes a new type with the same name. Give each view of the old type the new one, with its input and the values of its states. A load of a file in
+# progress ends first, since Julia has only some of its methods until then.
+function renew_views!(workspace::Workspace)::Nothing
+    views = workspace.view_table
+    @lock Revise.revise_lock begin
+        edited = @lock views.lock [x => stored(workspace, x) for (x, view) in views.views if is_replaced(typeof(view.view))]
+        isempty(edited) && return nothing
+        ## A kept output has a key with the text of its view, which can be the same for both types.
+        onbookkeeper(() -> foreach(((x, _),) -> foreach(c -> forget_output!(workspace, c), pop!(views.kept, x, ComputationKey[])), edited), workspace)
+        ## The load can have ended after this task started, and the new type is in the latest world only.
+        foreach(((x, entry),) -> Base.invokelatest(setindex!, workspace.views, entry, x), edited)
+    end
+    return nothing
+end
+# Whether the name of the type `T` now stands for another type.
+is_replaced(T::Type)::Bool = Base.invokelatest(isdefined, parentmodule(T), nameof(T)) && Base.invokelatest(getglobal, parentmodule(T), nameof(T)) !== Base.typename(T).wrapper
 # The view `x` as it last ran. The caller holds the lock of the views.
 function ran(views::Views, x::AbstractString)::AbstractView
     runs = single_runs(views, x)
@@ -347,9 +373,7 @@ function view_to_run(workspace::Workspace, x::AbstractString)::Union{Nothing,Abs
     @lock views.lock begin
         runs = single_runs(views, x)
         runs === nothing && return current_view(views, x)
-        runs.last === nothing || return with_states(runs.last.view) do field
-            is_client_state(runs.last.view, field.name) ? copy_state(views.values[field_address(x, field)]) : field.value
-        end
+        runs.last === nothing || return with_states(field -> copy_state(field.value), runs.last.view)
         runs.waiting && return nothing
     end
     start_run!(workspace, x)

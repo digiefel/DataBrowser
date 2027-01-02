@@ -493,7 +493,8 @@ end
     local listed
     try
         settle!(ws)
-        ws.views["tree"] = DataBrowserCore.TreeView(; selection=API.Selection(selected))
+        ws.views["tree"] = DataBrowserCore.TreeView()
+        ws["views/tree/state/selection"] = selected
         DataBrowserCore.read(ws, "views/tree/output"; range=1:TREE_ROWS)
         settle!(ws)
         listed = length(ws.items)

@@ -42,20 +42,21 @@ import { sketch } from './sketch'
 import { pick } from './picker'
 import { RENDERER_CHANGED } from './mods'
 import { renderer, renderers, type View } from './renderer'
+import { followOutput } from './state'
 import { at, output, whole } from './runtime'
-import type { Runtime } from './runtime'
+import type { Workspace } from './runtime'
 
 // The files that hold code or other text to read. A project can also hold its data, whose files this leaves out.
 const TEXT = /\.(jl|toml|js|mjs|ts|html|css|md|typ|py|sql|json|txt)$/i
 
 // List the files and folders in `folder`, such as `plots/`, and call `chosen` with the path of the file that the user
 // picks. A picked folder lists its own files. The host lists one folder at a time, since a folder of data can be very large.
-async function choose(rt: Runtime, folder: string, chosen: (file: string) => void) {
-  const names: string[] = whole(await rt.read(`files/${folder}`))
+async function choose(ws: Workspace, folder: string, chosen: (file: string) => void) {
+  const names: string[] = whole(await ws.read(`files/${folder}`))
   const above = folder && [{ label: '../', value: folder.replace(/[^/]+\/$/, '') }]
   const listed = names.filter(name => name.endsWith('/') || TEXT.test(name)).map(name => ({ label: name, value: folder + name }))
   pick(folder ? `File in ${folder}` : 'File of the project', [...listed, ...(above || [])], path => {
-    if (!path || path.endsWith('/')) choose(rt, path, chosen)
+    if (!path || path.endsWith('/')) choose(ws, path, chosen)
     else chosen(path)
   })
 }
@@ -169,7 +170,7 @@ function show(el: HTMLElement, pieces: Piece[], open: (path: string) => boolean,
   )
 }
 
-export default renderer('code', (el, rt, view) => {
+export default renderer('code', (el, view, ws) => {
   el.classList.add('code')
   const followed = view.follows.code ?? ''
   const file = document.createElement('button')
@@ -184,7 +185,7 @@ export default renderer('code', (el, rt, view) => {
     body.replaceChildren(note)
   }
   file.onclick = () =>
-    choose(rt, '', path => rt.write(`views/${view.id}/input/code`, `files/${path}`)).catch(error => say(error.message))
+    choose(ws, '', path => ws.write(`views/${view.id}/input/code`, `files/${path}`)).catch(error => say(error.message))
   // Each open variable, by its path: its value at the end of the line and below it, one of them hidden, and the end of the subscriptions of that value.
   const opened = new Map<string, { line: HTMLElement; box: HTMLElement; stops: (() => void)[]; again?: () => void }>()
   let views: Record<string, unknown> = {}
@@ -224,7 +225,7 @@ export default renderer('code', (el, rt, view) => {
       // The places in the text are other ones after a save, so the next change waits for the new code.
       const code = new Promise<void>(done => (arrived = done))
       let refused: string | undefined
-      const asked = rt.request(`files/${piece.file}`, 'part.change', { ...where, ...change }) as Promise<{ text: string; sample: string; version: string }>
+      const asked = ws.request(`files/${piece.file}`, 'part.change', { ...where, ...change }) as Promise<{ text: string; sample: string; version: string }>
       answered = asked.then(({ version }) => ownVersions.add(version)).catch(() => {})
       try {
         const { text, sample, version } = await asked
@@ -262,7 +263,7 @@ export default renderer('code', (el, rt, view) => {
     const end = () => {
       for (const stop of stops.splice(0)) stop()
     }
-    const collecting: Runtime = { ...rt, subscribe: (...given) => (stops.push(rt.subscribe(...given)), stops.at(-1)!) }
+    const collecting: Workspace = { ...ws, subscribe: (...given) => (stops.push(ws.subscribe(...given)), stops.at(-1)!) }
     // While a finger or a mouse button is down in the view, each new value is a trial, and the last one is saved when the user lets go.
     let pressed = false
     let tried = false
@@ -279,6 +280,7 @@ export default renderer('code', (el, rt, view) => {
     }
     window.addEventListener('pointerup', release, true)
     window.addEventListener('pointercancel', release, true)
+    // These are the fields of its struct. TODO: a view in the code lacks the states that only its renderer declares, since the code has no place for them.
     let state = { ...part.state }
     // The states that the code had last, and whether the plot shows others, which the user only looks at.
     let saved = state
@@ -289,7 +291,7 @@ export default renderer('code', (el, rt, view) => {
       end()
       const followers: { names: string[]; f: () => unknown }[] = []
       const inner: View = {
-        ...view, id: `${view.id}${path}`, kind: part.kind, output: at(view.output, 'parts', String(number + 1), String(i + 1), 'output'), inputs: {}, outputs: {}, addresses: {}, follows: {}, selects: {}, state,
+        ...view, id: `${view.id}${path}`, kind: part.kind, output: at(view.output, 'parts', String(number + 1), String(i + 1), 'output'), inputs: {}, addresses: {}, follows: {}, selects: { id: '', of: 'parts' }, state,
         write(values, { trial = false } = {}) {
           if (ended) return
           Object.assign(state, values)
@@ -299,16 +301,19 @@ export default renderer('code', (el, rt, view) => {
           shownOnly = true
           send(path, { state: { ...state }, trial: true })
         },
-        follow(names, f) {
-          followers.push({ names, f })
+        follow(names, f, part) {
+          // The output is that of the values in the code, for the states that the user has moved on to.
+          if (typeof names === 'string' && names.split('/')[0] === 'output') return followOutput(collecting, inner, names, f, part)
+          followers.push({ names: [names].flat(), f })
           f()
+          return () => {}
         },
       }
       const drawn = document.createElement('div')
       if (back.isConnected) back.previousElementSibling!.replaceWith(drawn)
       else box.append(drawn, back)
       try {
-        const stop = renderers.get(part.kind)!(drawn, collecting, inner)
+        const stop = renderers.get(part.kind)!(drawn, inner, collecting)
         if (typeof stop === 'function') stops.push(stop as () => void)
       } catch (error: any) {
         drawn.replaceChildren(element('p', 'refused', String(error.message ?? error)))
@@ -351,7 +356,7 @@ export default renderer('code', (el, rt, view) => {
     const stops: (() => void)[] = []
     // The host gives the value of the variable as it gives an item in the output of a data view.
     const views = at(view.addresses.views, path, 'views')
-    dataView(body, { ...rt, subscribe: (address, f) => (stops.push(rt.subscribe(address, f)), stops.at(-1)!) }, { ...view, output: at(view.output, 'shown'), outputs: {}, addresses: { views } }, [{ id: path, label: name }], shown => {
+    dataView(body, { ...ws, subscribe: (address, f) => (stops.push(ws.subscribe(address, f)), stops.at(-1)!) }, { ...view, output: at(view.output, 'shown'), addresses: { views } }, [{ id: path, label: name }], shown => {
       const text = shown?.line ?? null
       const drawing = shown?.sketch
       line.hidden = text === null && !drawing
@@ -361,7 +366,7 @@ export default renderer('code', (el, rt, view) => {
       line.classList.toggle('failed', shown!.failed)
       line.title = shown!.failed ? '' : drawing ? `${shown!.type}. Click to show it below the line` : `${shown!.type}. Click to choose a data view`
       // With a data view of its own, the value stands below the line, and `Automatic` in the list of data views brings it back.
-      line.onclick = shown!.failed ? null : () => (drawing ? rt.write(at(views, shown!.type), { type: shown!.view }) : pickView(rt, views, shown!))
+      line.onclick = shown!.failed ? null : () => (drawing ? ws.write(at(views, shown!.type), { type: shown!.view }) : pickView(ws, views, shown!))
     })
     const added = { line, box, stops }
     opened.set(path, added)
@@ -403,7 +408,7 @@ export default renderer('code', (el, rt, view) => {
       return draw()
     }
     if (followed.startsWith('files/') && !script && !view.follows.items && !(path in views)) el.dispatchEvent(new CustomEvent('db-take-items', { bubbles: true }))
-    rt.write(at(view.addresses.views, path), path in views ? null : { type: 'DataBrowserCore.SmartView', views: {} })
+    ws.write(at(view.addresses.views, path), path in views ? null : { type: 'DataBrowserCore.SmartView', views: {} })
   }
   // A mod for the view of a part loaded or went away: draw these parts again.
   const redraw = ({ detail: kind }: CustomEvent<string>) => {
@@ -418,9 +423,9 @@ export default renderer('code', (el, rt, view) => {
   // The output gets a new revision after each change that could change the code, and mostly the code stays the same.
   // Drawing it again would lose what the user selected in it.
   let drawn = ''
-  rt.subscribe(view.output, async () => {
+  ws.subscribe(view.output, async () => {
     try {
-      const [found, stored] = await Promise.all([output(rt, view.output, {}), rt.read(view.addresses.views).then(whole)])
+      const [found, stored] = await Promise.all([output(ws, view.output, {}), ws.read(view.addresses.views).then(whole)])
       const next = JSON.stringify([found.pieces, found.script, Object.keys(stored)])
       if (next === drawn) return
       // The answer to a change says which version the file got from it.

@@ -23,8 +23,8 @@ struct ColorView <: AbstractView
     color::String
 end
 DataBrowserCore.as_code(view::ColorView) = view.text
-DataBrowserAPI.output(_, ::ColorView) = listed(:color)
-DataBrowserAPI.selection(_, view::ColorView) = parse(RGBAf, view.color)
+DataBrowserAPI.output(::ColorView) = listed(:color)
+DataBrowserAPI.selection(view::ColorView) = parse(RGBAf, view.color)
 sample(view::ColorView) = view.color[1:7]
 
 choices(::Val{:color}) = COLORS()
@@ -64,7 +64,7 @@ struct IntervalView <: AbstractView
     high::String
 end
 DataBrowserCore.as_code(view::IntervalView) = Expr(:call, :.., Meta.parse(view.low), Meta.parse(view.high))
-DataBrowserAPI.output(_, view::IntervalView) = Makie.:(..)(Meta.parse(view.low), Meta.parse(view.high))
+DataBrowserAPI.output(view::IntervalView) = Makie.:(..)(Meta.parse(view.low), Meta.parse(view.high))
 widget(::typeof(Makie.:(..)), low::Real, high::Real) = (text, _) -> IntervalView(strip.(split(text, ".."; limit=2))...)
 
 choices(::Val{:marker}) = MARKERS

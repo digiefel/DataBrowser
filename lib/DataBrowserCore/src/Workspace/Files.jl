@@ -166,7 +166,7 @@ function follow_file(workspace::Workspace, address::AbstractString)::Nothing
             foreach(address -> follow_file(workspace, address), inside)
             is_code = @lock views.lock begin
                 for address in (changed, listed, inside...)
-                    (haskey(views.subscriptions, address) || any(view -> address in followed_files(view), values(views.views))) && raise!(views, address)
+                    (haskey(views.subscriptions, address) || address in values(views.follows) || any(view -> address in followed_files(view), values(views.views))) && raise!(views, address)
                 end
                 ## The file is the code of a view, as for a `GraficoView`.
                 for (x, files) in views.code_files

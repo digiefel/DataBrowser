@@ -136,7 +136,7 @@ function spread(session, name, seconds; fields...)
     record(session, name, median(sorted); n=length(sorted), p95=sorted[ceil(Int, 0.95length(sorted))], max=sorted[end], fields...)
 end
 
-select!(client, ids) = write!(client, "views/tree/output/selection", ids)
+select!(client, ids) = write!(client, "views/tree/state/selection", ids)
 
 # The windows that DataBrowserLive opens, and the first reply of each.
 function connect(host, session)

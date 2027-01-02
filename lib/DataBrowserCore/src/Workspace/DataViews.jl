@@ -1,93 +1,46 @@
 # # Data views
 #
-# A *data view* shows one value, such as the data of an item: a table, an image, a text. It is a
-# struct under [`AbstractDataView`](@ref DataBrowserAPI.AbstractDataView) whose fields are its state,
-# and its method `output(value, view)` gives what a client needs to draw the value. In the
-# workspace, a data view is a view as any other: it follows a selection, and its output holds one
-# value for each item, the output of the data view for the data of that item. The author of the data
-# view writes only its own state and `output`, and the workspace gives every data view the same three
-# more fields with the struct `OnItems`:
+# A *data view* gets the items that it shows. A histogram computes one output from all of them. The views on this page, such as a
+# table or an image, show each item on its own instead, so their output holds one value for each item. So does the output of a view of a project whose
+# method returns a generator, as `(table(item) for item in items)`:
 #
 # ```text
-#     workspace.views["<view id>"] = view::AbstractDataView
+#     workspace.views["<view id>"] = view::AbstractView
 #     workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/output/selection"
 #
 #     views/<view id>/output              the items: (; total=2, items=[(id, label), …])
-#     views/<view id>/output/<item id>    output(data of the item, view), read in parts
+#     views/<view id>/output/<item id>    what the view shows of the item, read in parts
 #     views/<view id>/state/range         the positions of the items that the output holds
 #     views/<view id>/output/selection    the parts of the data that the user selected
 # ```
 #
 # The output of the view holds no data: its computation lists the items, and a read that reaches an
-# item loads its data then, without waiting (see `loaded`). The output of the data view is computed
+# item loads its data then, without waiting (see `loaded`). What the view shows of an item is computed
 # at each read of the item, since most data views give the value itself, or a cast of it:
 #
 # ```text
 #     read views/<view id>/output/<item id>; rows=1:30
 #       └─▶ the output of the view (kept) ──▶ the item ──▶ loaded: its data
-#             └─▶ output(data, view) ──▶ the first 30 rows
+#             └─▶ output(data, view), or the entry of the generator for the item ──▶ the first 30 rows
 # ```
 #
 # A [`SmartView`](@ref) is a data view that routes: for each value, it gives the output of the data
 # view that the user chose for the type of the value, or else of the one that
-# `AbstractDataView(value)` gives. The reply of a read of an item says which data view gave the output
+# `AbstractView(value)` gives. The reply of a read of an item says which data view gave the output
 # (see `DataShown`), so a client draws each value with the drawing of that data view.
 
 """
-    OnItems(view; items=String[], selection=Selection{SubItem}(), range=1:20)
-
-Internal. The data view `view` with the items that it shows, as the workspace holds it: `workspace.views["<view id>"] = view` adds
-`OnItems(view)`, which shows no items until its input `items` gets an address.
-
-`items` is the input whose items it shows, `selection` the output that holds the parts of their data that the user selected,
-as the [`SubItem`](@ref DataBrowserAPI.SubItem)s of a [`Selection`](@ref), and `range` the state that
-says which items the output holds: those at these positions of the input, counted from 1. The fields
-of `view` are the other states, at `views/<view id>/state/<name>`.
-
-Its kind is `:data` for every data view, and its output gives `(; total, items)`: `total` is the
-number of the items of the input, and `items` the `id` and the `label` of each item in `range`. The
-address of the output continues by the id of an item into the output of the data view for the data
-of that item (see `DataShown`). When the input follows a value that names no items, such as the
-output of another view, the output holds one entry, `value`, for that value.
-"""
-struct OnItems{V<:AbstractDataView} <: AbstractView
-    view::V
-    items::ViewInput
-    selection::Selection{SubItem}
-    range::UnitRange{Int}
-end
-OnItems(view::AbstractDataView; items=String[], selection=Selection{SubItem}(), range=1:20) =
-    OnItems(view, convert(ViewInput, items), convert(Selection{SubItem}, selection), convert(UnitRange{Int}, range))
-DataBrowserAPI.kind(::Type{<:OnItems}) = :data
-DataBrowserAPI.label(x::OnItems) = Base.invokelatest(DataBrowserAPI.label, x.view)
-type_name(x::OnItems) = string(nameof(typeof(x.view)))
-
-# The fields of a data view in the workspace: the three that every data view has, then its own, which
-# are its states.
-view_fields(x::OnItems) = ViewField[ViewField(:items, ViewInput, x.items), ViewField(:selection, Selection{SubItem}, x.selection),
-    ViewField(:range, UnitRange{Int}, x.range),
-    (ViewField(name, F, :state, getfield(x.view, name)) for (name, F) in zip(fieldnames(typeof(x.view)), fieldtypes(typeof(x.view))))...]
-with_fields(x::OnItems, values) = OnItems(typeof(x.view)(values[4:end]...), values[1], values[2], values[3])
-# The workspace saves the data view in `databrowser.toml` with its type, its own fields and the three others.
-stored(x::OnItems) = merge(stored(x.view), Dict{String,Any}("items" => stored(x.items), "selection" => stored(x.selection), "range" => stored(x.range)))
-
-# The view that a script and a client add for a type: a data view goes into the workspace with
-# the fields of `OnItems`.
-as_view(view::AbstractView) = view
-as_view(view::AbstractDataView) = OnItems(view)
-
-change!(workspace::Workspace, views_of::Contents{:views}, id::AbstractString, view::AbstractDataView)::Nothing = change!(workspace, views_of, id, as_view(view))
-
-"""
-    SmartView(; views=Dict())
-    SmartView(view::AbstractDataView)
+    SmartView(; views=Dict(), choice="")
+    SmartView(view::AbstractView)
 
 A data view that routes: it shows each value through another data view. For a value, it takes the
 data view that `views` holds under the name of the type of the value, such as `"Matrix{Float64}"`,
-or else under `"Any"`, or else the one that `AbstractDataView(value)` gives. So
+or else under `"Any"`, or else the one that `AbstractView(value)` gives. So
 `SmartView(TableView())` shows every value as a table, and the user can choose another data view
 for one type. The data view chosen for a type keeps its own state there, such as the open fields of
 a [`StructureView`](@ref).
+
+If the code of the view is a list of functions, the user picks one in a menu, and `choice` holds its label, as for a [`TableView`](@ref).
 
 ```julia
 workspace.views["<view id>"] = SmartView()
@@ -95,63 +48,118 @@ workspace["views/<view id>/input/items"] = "views/<id of the view to follow>/out
 workspace["views/<view id>/state/views/Matrix{Float64}"] = ImageView()
 ```
 """
-Base.@kwdef struct SmartView <: AbstractDataView
-    views::Dict{String,AbstractDataView} = Dict{String,AbstractDataView}()
+Base.@kwdef struct SmartView <: AbstractView
+    views::Dict{String,AbstractView} = Dict{String,AbstractView}()
+    choice::String = ""
 end
-SmartView(view::AbstractDataView) = SmartView(Dict{String,AbstractDataView}("Any" => view))
+SmartView(view::AbstractView) = SmartView(; views=Dict{String,AbstractView}("Any" => view))
 DataBrowserAPI.label(::SmartView) = "Data"
 DataBrowserAPI.output(value, view::SmartView) = output(value, routed(view, value))
 
 # The data view that shows `value` in `view`: `view` itself, or for a `SmartView`, the data view
 # that it chooses for the value.
-routed(view::AbstractDataView, _) = view
+routed(view::AbstractView, _) = view
 routed(view::SmartView, value) = chosen(view.views, value)
 
-function DataBrowserAPI.output(workspace::Workspace, x::OnItems)
-    total, entries = shown_entries(workspace, x.items, x)
-    return ShownItems(total, entries)
+# The items of an input, as `output` gets them, without those that failed. They are computed and loaded at the first look at one of them, so a generator over them costs nothing. A function
+# loads them, because with a `Workspace` here, the code revision of the output would follow the code of the whole workspace.
+struct GivenItems <: AbstractVector{AbstractDataItem}
+    ids::Vector{String}
+    load::Function
+    loaded::Ref{Union{Nothing,Vector}}
+end
+# An output can hold the items, for example in a function. A copy of `load` would copy the workspace.
+DataBrowserCache.safe_copy(x::GivenItems, ::Ref{Int}) = x
+# The number of items is known once each is computed or failed, so `length(items)` waits for them.
+Base.size(x::GivenItems) = size(loaded_items(x))
+loaded_items(x::GivenItems)::Vector = x.loaded[] === nothing ? (x.loaded[] = x.load()) : x.loaded[]
+Base.getindex(x::GivenItems, n::Int) = loaded_items(x)[n]
+Base.iterate(x::GivenItems, state...) = iterate(loaded_items(x), state...)
+# What an argument of the type `T` gets for the input `given`: a method for a list of one type of items, such as `Vector{<item type>}`, gets that list.
+function given_value(T::Type, workspace::Workspace, given::ViewInput)
+    followed_value(workspace, given) === nothing || return workspace[given]
+    ids = items(workspace, given)
+    return GivenItems <: T ? GivenItems(ids, () -> working_items(workspace, ids), Ref{Union{Nothing,Vector}}(nothing)) : working_items(workspace, ids)
 end
 
-# The number of the items of `input`, and the entries of those in the range of `x`, each of which a
-# read reaches as `reached` gives it.
-function shown_entries(workspace::Workspace, input::ViewInput, x::OnItems)
-    address = followed_value(workspace, input)
-    address === nothing || return 1, Any[ValueShown("value", address, x.view)]
-    ids = items(workspace, input)
-    return length(ids), Any[ItemShown(id, label(workspace, id), x.view) for id in ids[within(x.range, length(ids))]]
+# ## Items that failed
+#
+# A `read` or a `process` can fail for some of the items that a view gets. The view then computes its output from the others:
+#
+# ```text
+#     items a, b, c; b failed ──▶ output([a, c], view) ──▶ views/<view id>/output
+#                                 b and its error      ──▶ the address `errors`, and the list of errors in the window
+# ```
+#
+# If every item failed, the output is the error of the first one. A view that shows each item on its own, such as a `TableView`, shows the error in the place of the item instead,
+# and a tree or a metadata table lists the item.
+
+# The items `ids`, without those that failed. It waits until each is computed or failed.
+function working_items(workspace::Workspace, ids::Vector{String})::Vector
+    present = filter(x -> haskey(workspace.items, x), ids)
+    wait_settled(workspace, present)
+    working = filter(x -> readiness(workspace, x) != FAILED, present)
+    isempty(working) && !isempty(present) && error(all_failed(workspace, present))
+    return workspace.items[working]
 end
+# What a view says when all of its items, `ids`, failed.
+all_failed(workspace::Workspace, ids::Vector{String})::String =
+    "$(length(ids) == 1 ? "The item" : "All $(length(ids)) items") failed. $(label(workspace, first(ids))): $(failure_line(workspace, first(ids)))"
+# Why the item `x` failed, in one line. The first line of its error says which call failed, such as `Failed to process a.csv`, the second one why, and the others are the stack trace.
+failure_line(workspace::Workspace, x::AbstractString)::String = (lines = split(failure(workspace, x), '\n'); lines[min(2, end)])
+
+# What the workspace keeps for `found`, what `output` gave: for a generator with one entry for each item, these entries, and for the items themselves, a vector of them. A generator with an
+# `if` or a second `for` gives a vector too, since its entries belong to no single item.
+listed(::Workspace, ::PlacedView, found) = found
+listed(::Workspace, ::PlacedView, found::GivenItems) = loaded_items(found)
+listed(::Workspace, ::PlacedView, found::Union{Base.Generator,Iterators.Flatten}) = collect(found)
+# TODO: this takes the label of every item, also of those beyond the screen.
+listed(workspace::Workspace, x::PlacedView, found::Base.Generator{GivenItems}) =
+    ShownItems(length(found.iter.ids), Any[ItemShown(id, label(workspace, id), x.view, found.f) for id in found.iter.ids])
 
 """
-    ItemShown(id, label, view)
+    ItemShown(id, label, view, f)
 
-Internal. The entry of the item `id` in the output of a data view `view` of the workspace. It holds
-no data: a read that reaches it loads the data of the item, and gives it as the data view shows it
-(see `reached`).
+Internal. The entry of the item `id` in the output of the view `view` of the workspace. It holds
+no data: a read that reaches it loads the data of the item, and gives it as the view shows it, `f(item)`, or
+`output(data(item), view)` if `f` is `nothing` (see `reached`).
 """
 struct ItemShown
     id::String
     label::String
-    view::AbstractDataView
+    view::AbstractView
+    f::Any
 end
+# A copy of the function would copy the items and the workspace behind them.
+DataBrowserCache.safe_copy(x::ItemShown, ::Ref{Int}) = x
 
 # The entry `id` of the output of a data view for the value at `address`, which its input follows, such as
 # the output of another view.
 struct ValueShown
     id::String
     address::String
-    view::AbstractDataView
+    view::AbstractView
 end
 
-# What a read of the whole output gives for an entry: its id and its label.
-brief(x::ItemShown) = (; x.id, x.label)
-brief(x::ValueShown) = (; x.id, label="")
+# The entry `id` of the output of a data view for `value`, which the code of this view made.
+struct ValueMade
+    id::String
+    label::String
+    value::Any
+    view::AbstractView
+end
+
+# What a read of the whole output gives for an entry: its id, its label, and whether it is an item of the workspace, in which the user can select parts.
+brief(x::ItemShown) = (; x.id, x.label, item=true)
+brief(x::ValueShown) = (; x.id, label="", item=false)
+brief(x::ValueMade) = (; x.id, x.label, item=false)
 
 """
     ShownItems(total, items)
 
 Internal. The output of a data view of the workspace: `total`, the number of the items of its input,
 and `items`, the entry of each item in its range, in the order of the input, with the `id` and the
-`label` of the item. A client gets `(; total, items)` with the id and the label of each item, and the
+`label` of the item. A client gets `(; total, items)` with the id and the label of each item and whether it is an item of the workspace, and the
 address of the output continues by the id of an item into what the data view shows of it.
 """
 struct ShownItems
@@ -175,7 +183,7 @@ function reached(walk::Walk, x::ItemShown)
     value = item isa Failure ? item : Base.invokelatest(data, item)
     view = Base.invokelatest(routed, x.view, value)
     push!(walk.pinned, (x.id, at, repr(view)))
-    return Some(shown(value, view, x.view))
+    return Some(x.f === nothing ? shown(value, view, x.view) : shown(value, view, x.view, () -> x.f(item)))
 end
 # The value at the address of `x`, as its data view shows it. A read of it computes the value,
 # such as the output of the view that it follows, and waits for it.
@@ -183,6 +191,7 @@ function reached(walk::Walk, x::ValueShown)
     value = value_or_failure(walk.workspace, x.address)
     return Some(shown(value, Base.invokelatest(routed, x.view, value), x.view))
 end
+reached(::Walk, x::ValueMade) = Some(shown(x.value, Base.invokelatest(routed, x.view, x.value), x.view))
 
 # The value at `address`, or the error of its computation.
 value_or_failure(workspace::Workspace, address::AbstractString) = try
@@ -192,9 +201,9 @@ catch error
 end
 
 # The data view that `views`, the state of a `SmartView`, holds for `value`, or else the one that
-# `AbstractDataView` gives.
-chosen(views::Dict{String,AbstractDataView}, value) =
-    get(() -> get(() -> Base.invokelatest(AbstractDataView, value), views, "Any"), views, printed(typeof(value)))
+# `AbstractView` gives.
+chosen(views::Dict{String,AbstractView}, value) =
+    get(() -> get(() -> Base.invokelatest(AbstractView, value), views, "Any"), views, printed(typeof(value)))
 
 """
     DataShown
@@ -224,17 +233,18 @@ end
 kindof(x::DataShown) = kindof(x.output)
 part(x::DataShown; asked...) = merge(part(x.output; asked...), (; shown=(; x.view, x.type, x.views, x.itself, x.state)))
 field(x::DataShown, name::AbstractString) = field(x.output, name)
+resolved(x::DataShown) = x.output
 
 # `value` as the data view `view` shows it, in the view `whole`, which is `view` or a `SmartView`
 # that chose it.
-function shown(value, view::AbstractDataView, whole::AbstractDataView=view)
+function shown(value, view::AbstractView, whole::AbstractView=view, compute=() -> output(value, view))
     found = value isa Failure ? value : try
-        Base.invokelatest(output, value, view)
+        Base.invokelatest(compute)
     catch error
         Failure(sprint(showerror, error))
     end
     names = value isa Failure || !(whole isa SmartView) ? String[] :
-        [qualified(T) for T in concrete_types(AbstractDataView) if T !== SmartView && Base.invokelatest(applicable, output, value, T())]
+        [qualified(T) for T in concrete_types(AbstractView) if T !== SmartView && shows_values(T) && Base.invokelatest(applicable, output, value, T())]
     return DataShown(found, qualified(typeof(view)), printed(typeof(value)), names, found === value, stored(view))
 end
 
@@ -287,7 +297,7 @@ end
 
 # A data view comes back from `databrowser.toml` and from a client as the table that `stored`
 # gives, with the name of its type under `type`.
-StructUtils.make(::ViewStyle, ::Type{AbstractDataView}, x::AbstractDict) = rebuilt(x), StructUtils.defaultstate(ViewStyle())
+StructUtils.make(::ViewStyle, ::Type{AbstractView}, x::AbstractDict) = rebuilt(x), StructUtils.defaultstate(ViewStyle())
 
 # ## The data views of DataBrowserCore
 #
@@ -306,7 +316,7 @@ StructUtils.make(::ViewStyle, ::Type{AbstractDataView}, x::AbstractDict) = rebui
 #     any other structure                        StructureView
 # ```
 
-DataBrowserAPI.AbstractDataView(value) = default_view(Val(kindof(value)), value)
+DataBrowserAPI.AbstractView(value) = default_view(Val(kindof(value)), value)
 default_view(::Val{:table}, _) = TableView()
 default_view(::Val{:array}, _) = TableView()
 default_view(::Union{Val{:text},Val{:bytes},Val{:scalar},Val{:failure}}, _) = TextView()
@@ -319,14 +329,18 @@ function default_view(::Val{:structure}, value)
 end
 
 """
-    TableView()
+    TableView(; choice="")
 
 A data view: a value as a table. An array shows as a grid of its elements, and any other value is
 cast to a table (see [`cast`](@ref DataBrowserAPI.cast)): a structure, such as a struct or a
 dictionary, has one row for each field. A user can select rows of a table that is the value itself,
-which the output `selection` of the view then holds.
+which the selection of the view then holds.
+
+If the code of the view is a list of functions, such as merges and filters, the user picks one in a menu, and `choice` holds its label (see [`DataBrowserAPI.code`](@ref)).
 """
-struct TableView <: AbstractDataView end
+Base.@kwdef struct TableView <: AbstractView
+    choice::String = ""
+end
 DataBrowserAPI.output(value, ::TableView) = table_output(Val(kindof(value)), value)
 table_output(::Union{Val{:table},Val{:array}}, value) = value
 table_output(_, value) = Base.invokelatest(DataBrowserAPI.cast, Val(:table), value)
@@ -340,7 +354,7 @@ is cast to an array when it is none (see [`cast`](@ref DataBrowserAPI.cast)), as
 third dimension of 3 or 4 elements holds the colors red, green, blue and opacity. A client reads a
 large array at a lower resolution.
 """
-struct ImageView <: AbstractDataView end
+struct ImageView <: AbstractView end
 DataBrowserAPI.output(value, ::ImageView) =
     kindof(value) === :array || any(mime -> showable(mime, value), ("image/png", "image/svg+xml")) ? value :
     Base.invokelatest(DataBrowserAPI.cast, Val(:array), value)
@@ -351,7 +365,7 @@ DataBrowserAPI.output(value, ::ImageView) =
 A data view: a value as text. A text, bytes and a single value, such as a number, are their own
 output, and any other value gives the text that the REPL prints for it, cut to one screen.
 """
-struct TextView <: AbstractDataView end
+struct TextView <: AbstractView end
 DataBrowserAPI.output(value, ::TextView) = text_output(Val(kindof(value)), value)
 text_output(::Union{Val{:text},Val{:bytes},Val{:scalar}}, value) = value
 text_output(_, value) = represented(value, "text/plain")
@@ -362,7 +376,7 @@ text_output(_, value) = represented(value, "text/plain")
 A data view: the HTML page that `show` writes for a value and the MIME type `text/html`, as text. A
 client shows the page without running its scripts.
 """
-struct PageView <: AbstractDataView end
+struct PageView <: AbstractView end
 DataBrowserAPI.output(value, ::PageView) = represented(value, "text/html")
 
 """
@@ -370,12 +384,12 @@ DataBrowserAPI.output(value, ::PageView) = represented(value, "text/html")
 
 A data view: the fields of a structure, such as a struct or a dictionary, one for each line. Its
 output lists the fields as a read of a structure gives them, and the address of a field continues
-into it: it gives the value of the field as the data view that `AbstractDataView` gives for it shows
+into it: it gives the value of the field as the data view that `AbstractView` gives for it shows
 it (see `DataShown`), so a field that holds a structure opens to its own fields. The state `expanded`
 holds the open fields: each entry is the id of the item and the names that lead to the field, joined
 by `/`, such as `"<item id>/points"`.
 """
-Base.@kwdef struct StructureView <: AbstractDataView
+Base.@kwdef struct StructureView <: AbstractView
     expanded::Vector{String} = String[]
 end
 DataBrowserAPI.output(value, ::StructureView) = Fields(value)
@@ -388,5 +402,32 @@ kindof(::Fields) = :structure
 part(x::Fields, ::Val{:structure}; asked...) = part(x.value, Val(:structure); asked...)
 function field(x::Fields, name::AbstractString)
     value = field(x.value, name)
-    return shown(value, Base.invokelatest(AbstractDataView, value))
+    return shown(value, Base.invokelatest(AbstractView, value))
 end
+
+# The views of DataBrowserCore that show the data of each item, whatever its type. One renderer draws them all.
+const ValueView = Union{SmartView,TableView,ImageView,TextView,PageView,StructureView}
+DataBrowserAPI.kind(::Type{<:ValueView}) = :data
+PlacedView(view::ValueView) = PlacedView(view, 1:20)
+view_inputs(::Type{<:ValueView})::Vector{Pair{Symbol,Type}} = [:items => ViewInput]
+# Whether a view of the type `V` can show one value, such as the data of an item, beside a list of items.
+shows_values(::Type{<:ValueView})::Bool = true
+shows_values(V::Type{<:AbstractView})::Bool = (found = view_methods(output, V); any(takes_items, found) && !all(takes_items, found))
+
+# The output of a `ValueView` is the list of the items in its range, each of which a
+# read reaches as `reached` gives it. An input that follows a value that names no items, such as the
+# output of another view, gives one entry, `value`, for that value. So does a value that the code of the view makes, such as one table of all the items.
+function shown_output(workspace::Workspace, x::PlacedView{<:ValueView})
+    given = input(x, :items)
+    isempty(code_functions(workspace, x)) || return shown_items(workspace, x, after_code(workspace, x, given_value(AbstractVector, workspace, given)))
+    address = followed_value(workspace, given)
+    address === nothing || return ShownItems(1, Any[ValueShown("value", address, x.view)])
+    return shown_ids(workspace, x, items(workspace, given))
+end
+shown_ids(workspace::Workspace, x::PlacedView, ids) =
+    ShownItems(length(ids), Any[ItemShown(id, label(workspace, id), x.view, nothing) for id in ids[within(x.range, length(ids))]])
+shown_items(::Workspace, x::PlacedView, value) = ShownItems(1, Any[ValueMade("value", "", value, x.view)])
+shown_items(workspace::Workspace, x::PlacedView, given::GivenItems) = shown_ids(workspace, x, given.ids)
+shown_items(::Workspace, x::PlacedView, made::AbstractVector{<:AbstractDataItem}) =
+    ShownItems(length(made), Any[ValueMade(id(item), DataBrowserAPI.label(item), data(item), x.view) for item in made[within(x.range, length(made))]])
+

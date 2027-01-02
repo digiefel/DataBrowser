@@ -120,7 +120,19 @@ Base.hash(item::AbstractDataItem, h::UInt) = hash((typeof(item), data(item), met
 
 What is selected in `view`, a view of a workspace.
 
-    selection(workspace, view::AbstractView)
+    selection(<input>..., view::AbstractView, picked)
+
+The items, or the parts of their data, that belong to what the user picked in `view`. The renderer of the view writes what the user picked to `views/<view id>/state/selection`, and
+other views follow the result at `views/<view id>/output/selection`.
+
+A view in which the user picks items or parts of their data needs no method. If the user picks something else, such as a bar of a histogram, the view defines a method,
+which takes the same input as [`output`](@ref):
+
+```julia
+DataBrowserAPI.selection(items, view::<view type>, bar) = <the parts `view(item, indices...)` of the items with a value in the bar>
+```
+
+    selection(view::AbstractView)
 
 The value that the user chose in `view`, one of those that its [`output`](@ref) gives. A view that opens below a value in
 the code, such as a list of line styles for `linestyle = :dash`, defines this method, since the code holds the chosen value. That list has all line styles as
@@ -129,49 +141,27 @@ its output, and `:dash` as its selection.
 function selection end
 
 """
-    Selection(ids)
-    Selection{AbstractDataItem}()
-    Selection{SubItem}()
+    Selection(id, members)
 
-What is selected in a view, as a group whose members are the selected items: `Selection{AbstractDataItem}` holds the
-ids of items, and `Selection{SubItem}` those of parts of the data of items, such as rows of a table. Its data is
-`nothing`.
+What is selected in a view, as a group whose `members` are the ids of the selected items, or of the selected parts of their data, such as rows of a table. Its data is
+`nothing`. [`selection`](@ref) gives it for a view of a workspace, and so does the address `views/<view id>/output/selection`.
 
-A view in which something can be selected has a field `selection` of one of these two types. What is selected is a part
-of the output of the view, at the address `views/<view id>/output/selection`. The workspace computes the rest of
-the output with [`output`](@ref), and the view sends the workspace what the user selects. So
-a new selection leaves the rest of the output as it is, and `output` returns no field named `selection`.
-
-The field takes one of these values when you add the view:
-
-- `Selection(ids)` gives the view a selection of its own, with the ids that are selected at first. Without
-  ids, as `Selection{SubItem}()` gives it, nothing is selected at first.
-- A selection that has an id, such as `selection(view)` of another view, is the selection of this view too. Both
-  views then select together. A view of items and a view of parts of data cannot share a selection.
+The workspace gives every view a selection. What the user picks is a state, at `views/<view id>/state/selection`, and what belongs to it is a part of the output:
 
 ```julia
-workspace.views["<view id>"] = <view type>(; selection=Selection(["<item id>"]))
-workspace.views["<id of another view>"] = <view type>(; items="views/<view id>/output/selection")    # shows what is selected in the first view
-workspace.views["<id of another view>"] = <view type>(; selection=selection(workspace.views["<view id>"]))    # shares its selection
+workspace["views/<view id>/state/selection"] = ["<item id>"]                             # selects an item
+workspace["views/<view id>/state/selection"] = [view(item, 3:5, :)]                      # selects a part of its data
+workspace["views/<id of another view>/input/items"] = "views/<view id>/output/selection"    # shows what is selected in the first view
+workspace["views/<id of another view>/state/selection"] = Address("views/<view id>/state/selection")    # both views select together
 ```
 
-[`selection`](@ref) gives what is selected now, as a `Selection` with an id.
-`workspace.items["<selection id>"] = Selection(ids)` gives a selection an id of your own, and the views that take
-`workspace.items["<selection id>"]` share it.
-
-The workspace keeps a selection out of the groups of its members: the tree, `workspace["items/<item id>/groups"]`
-and the calls of `process` on groups leave it out, so that selecting an item never moves it.
+A new selection leaves the rest of the output as it is, so `output` returns no field named `selection`. A selection joins no group of its members, so that selecting an item never moves it in a tree.
 """
-struct Selection{T<:AbstractDataItem} <: AbstractGroup
+struct Selection <: AbstractGroup
     id::String
     members::Vector{String}
 end
-Selection(id::AbstractString, members::AbstractVector{<:AbstractString}) = Selection{AbstractDataItem}(id, members)
-Selection(members::AbstractVector{<:AbstractString}) = Selection("", members)
-Selection{T}() where {T} = Selection{T}("", String[])
-Base.convert(::Type{Selection{T}}, selection::Selection) where {T} = Selection{T}(selection.id, selection.members)
-Base.convert(::Type{Selection{T}}, selection::Selection{T}) where {T} = selection
-Base.copy(selection::Selection) = typeof(selection)(selection.id, copy(selection.members))
+Base.copy(selection::Selection) = Selection(selection.id, copy(selection.members))
 
 id(selection::Selection) = selection.id
 members(selection::Selection) = selection.members

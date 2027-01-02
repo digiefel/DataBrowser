@@ -124,7 +124,7 @@ end
         @test shown("image").view == "DataBrowserCore.ImageView"
         @test ready("views/data/state/views/Matrix{UInt8}").kind == :structure
         # A cast of a structure to a table, by the data view.
-        workspace["views/data/state/views"] = Dict{String,DataBrowserAPI.AbstractDataView}("Dict{String, Any}" => DBCore.TableView())
+        workspace["views/data/state/views"] = Dict{String,DataBrowserAPI.AbstractView}("Dict{String, Any}" => DBCore.TableView())
         @test sort(ready("views/data/output/settings"; columns=["name"]).table.name) == ["channels", "gain", "probe"]
         @test shown("image").view == "DataBrowserCore.TableView"
         # A write of `nothing` to the entry of a type takes the choice back.

@@ -26,7 +26,7 @@
 # The script ends when the window closes. With `julia -i`, the REPL stays open on `workspace`.
 using DataBrowser
 # The functions that a client of the workspace calls, beside those of a project script.
-using DataBrowser: wait_workspace_idle!, Selection, selection, query, item_address, Tag, TreeView, MetadataTable, GraficoView
+using DataBrowser: wait_workspace_idle!, Address, query, item_address, Tag, TreeView, MetadataTable, GraficoView
 using Grafico, Makie
 
 # ## Make one item for each penguin
@@ -91,18 +91,22 @@ end
 # The plot of the bills always shows every penguin. The plot of the bodies follows the tree, where
 # all the penguins are selected at first.
 measured = setdiff(penguins, unmeasured)
-workspace.views["tree"] = TreeView(; selection=Selection(measured), sort="species, number")
-workspace.views["bills"] = GraficoView(bills; items=item_address.(measured))
-workspace.views["bodies"] = GraficoView(bodies; items="views/tree/output/selection")
-workspace.views["metadata"] = MetadataTable(; selection=selection(workspace.views["tree"]), filter="species IS NOT NULL", sort="body_mass_g DESC",
-    order=["label", "island", "sex", "year", "body_mass_g", "flipper_length_mm", "bill_length_mm", "bill_depth_mm"],
-    hidden=["id", "readiness", "groups", "filename", "species", "number"])
+workspace.views["tree"] = TreeView(; sort="species, number")
+workspace["views/tree/state/selection"] = measured
+workspace.views["bills"] = GraficoView(bills)
+workspace["views/bills/input/items"] = item_address.(measured)
+workspace.views["bodies"] = GraficoView(bodies)
+workspace["views/bodies/input/items"] = "views/tree/output/selection"
+workspace.views["metadata"] = MetadataTable(; filter="species IS NOT NULL", sort="body_mass_g DESC",
+    columns=["label", "island", "sex", "year", "body_mass_g", "flipper_length_mm", "bill_length_mm", "bill_depth_mm"])
+# The table and the tree share what is selected.
+workspace["views/metadata/state/selection"] = Address("views/tree/state/selection")
 
 # The names that the windows show.
-workspace["views/tree/label"] = "Penguins"
-workspace["views/bills/label"] = "Bills of all penguins"
-workspace["views/bodies/label"] = "Bodies of the selected penguins"
-workspace["views/metadata/label"] = "Measurements"
+workspace["views/tree/state/label"] = "Penguins"
+workspace["views/bills/state/label"] = "Bills of all penguins"
+workspace["views/bodies/state/label"] = "Bodies of the selected penguins"
+workspace["views/metadata/state/label"] = "Measurements"
 
 # How the windows of DataBrowserLive, the desktop client, divide the screen, as in the project on
 # transistors.

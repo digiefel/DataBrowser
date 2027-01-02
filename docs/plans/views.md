@@ -20,8 +20,8 @@ from a script. This page makes the computation the one way in which Core works o
 - A client can add a computation of its own from functions that the host already has, such as the
   text of a sort, or a function of the project by its name.
 
-A *workspace view* reads the workspace, and a *data view* reads one value, such as a table, an image
-or a signal, for each of the items that the user selects:
+A *workspace view* reads the workspace, and a *data view* reads the data of the items that the user selects, such as
+tables, images or signals:
 
 ```text
    project author        view author                       view author or client author
@@ -40,7 +40,7 @@ or a signal, for each of the items that the user selects:
 The Julia part of a data view is a struct and a method of `output`, as for `TextView`:
 
 ```julia
-struct TextView <: AbstractDataView end
+struct TextView <: AbstractView end
 DataBrowserAPI.output(text::AbstractString, ::TextView) = text
 ```
 
@@ -61,46 +61,18 @@ needs only its Julia code in a client that has a Makie backend (section 7).
 
 ## 2. The contract
 
-### 2.1 The fields of a view
-
-The fields of a view have these roles:
-
-- In a workspace view, an *input* is a field that says which items the view is about. It holds
-  either a list of ids or a `Computation` whose result is the items (section 3.1).
-- The field `selection` can hold a selection of any type that the view chooses. A view without this field
-  has an empty selection.
-- Every other field is *state*, such as the sort order or the range on screen. All fields of a data
-  view are state; Core gives every data view its input `items` and its `selection`.
-
-The method `output` takes no keywords, because the state of a view already says what it returns. A
-renderer knows the size of its window and what is on screen, so it gives the values of some state
-fields with each request. Core puts them in a copy of the view, converts each one to the type of its
-field, and calls the author's method with the copy. The values of one request are never saved. To
-keep values, such as the last zoom, the renderer also *writes* them to the state, and the workspace
-saves them as it does today. A script can use the same fields to get exactly what the window shows:
-
-```julia
-output(workspace, TreeView(; range=101:150))         # 50 items through TreeView, from item 101
-output(signal, SignalView(; from=2e6, to=3e6))       # what a window zoomed to that range needs
-```
-
-Each state field needs a default, which `Base.@kwdef` gives. The default is also the value in an
-older saved view that lacks the field. Core finds view types by their methods of `output`, and refers
-to each one by its name, such as `SignalView`. So the method of `kind` goes away.
-
-### 2.2 A new workspace view
+### 2.1 A new workspace view
 
 A graph shows how the selected items are linked, so it uses the groups and members of each item.
 Here is the whole Julia part of the view:
 
 ```julia
-Base.@kwdef struct GraphView <: AbstractView
-    selection::Vector{String} = String[]   # the ids of the selected items
+@kwdef struct GraphView <: AbstractView
     count::Int = 200                 # the largest number of links to return
 end
 
-function DataBrowserAPI.output(workspace, view::GraphView)
-    chosen = first(view.selection, view.count)
+function DataBrowserAPI.output(workspace::Workspace, items::ViewInput, view::GraphView)
+    chosen = first(DataBrowserAPI.items(workspace, items), view.count)    # the ids of the items of the input
     links = Tuple{String,String}[]   # from each group to one of its members
     for id in chosen
         append!(links, [(group, id) for group in workspace[item_address(id) * "/groups"]])
@@ -112,12 +84,19 @@ function DataBrowserAPI.output(workspace, view::GraphView)
 end
 ```
 
-A graph added with `workspace.views["graph"] = GraphView(; selection=workspace["views/tree/output/selection"])` shares the
-selection of the tree: a click on an item in the graph also selects it in the tree, and the graph
+The graph below follows the selection of the tree, and shares it:
+
+```julia
+workspace.views["graph"] = GraphView()
+workspace["views/graph/input/items"] = "views/tree/output/selection"
+workspace["views/graph/state/selection"] = Address("views/tree/state/selection")
+```
+
+A click on an item in the graph then also selects it in the tree, and the graph
 then shows the links of that item. The client calculates where the items go, so dragging one needs no
 call to Julia. `count` limits the size of the graph, even when a group has a million members.
 
-### 2.3 Data views with state
+### 2.2 Data views with state
 
 In this proposal, a data view has state that says which part of the value to return, such as its
 zoom, so its `output` does the slicing and the keywords of `read` that slice, such as `rows` and
@@ -135,7 +114,7 @@ the original `DataFrame`, with its own HTML.
 Here are four data views with state:
 
 ```julia
-Base.@kwdef struct TableView <: AbstractDataView
+Base.@kwdef struct TableView <: AbstractView
     first::Int = 1                       # the first row to return
     count::Int = 100                     # the largest number of rows to return
     columns::Vector{String} = String[]   # the columns to return; empty returns all
@@ -148,7 +127,7 @@ function DataBrowserAPI.output(table::Tables.Columns, view::TableView)
     return (; view.first, total, names, cells=[Tables.getcolumn(table, Symbol(name))[rows] for name in names])
 end
 
-Base.@kwdef struct ImageView <: AbstractDataView
+Base.@kwdef struct ImageView <: AbstractView
     top::Float64 = 1                     # the part of the image to return
     bottom::Float64 = Inf
     left::Float64 = 1
@@ -164,7 +143,7 @@ function DataBrowserAPI.output(image::AbstractMatrix{<:Real}, view::ImageView)
         values=Float32.(@view image[rows[1:step:end], columns[1:step:end]]))
 end
 
-Base.@kwdef struct SignalView <: AbstractDataView
+Base.@kwdef struct SignalView <: AbstractView
     from::Float64 = 1                    # the positions to return
     to::Float64 = Inf
     pieces::Int = 4000                   # how many pieces to divide them into, at most
@@ -180,7 +159,7 @@ end
 
 using GeometryBasics: Mesh, coordinates, faces
 
-struct MeshView <: AbstractDataView end
+struct MeshView <: AbstractView end
 DataBrowserAPI.output(mesh::Mesh, ::MeshView) =
     (; points=stack(coordinates(mesh)), triangles=stack(convert.(Int32, convert.(Int, face)) for face in faces(mesh)))
 ```
@@ -190,7 +169,7 @@ keeps all of a mesh and turns it without a call to Julia. Rows and columns are p
 image views only. Each view decides which state describes the output that it needs, so the
 contract works for any data.
 
-### 2.4 New names
+### 2.3 New names
 
 The rest of this page also defines the conditions of a filter, `results`, and the names of
 computations (section 3), and section 7 lists the names used in JavaScript. These are all the other new Julia names:
@@ -201,9 +180,7 @@ computations (section 3), and section 7 lists the names used in JavaScript. Thes
 | the state fields shown above | hold what a window asks for |
 | the address `items/<item id>/members` | gives the ids of the members of a group from Core's tables, without loading data, as `items/<item id>/groups` gives its groups today |
 
-`workspace[input]`, the value of an input, should leave out items that failed,
-so that one failed item does not hide the others, and Core sends the names of the failed items and
-their errors to the window. Inside `output`, `workspace[input]` gives the values that Core keeps for views,
+Inside `output`, `workspace[input]` gives the values that Core keeps for views,
 so panning never loads them again. Views share those values, so a view must not change them.
 
 ## 3. Computations, and one request from the client to Julia and back
@@ -594,19 +571,16 @@ With long signals, such a function would copy every value. The view below return
 screen, and shows each item in the color of its metadata:
 
 ```julia
-Base.@kwdef struct SignalsView <: AbstractView
-    items::Union{Vector{String},Computation} = String[]
+@kwdef struct SignalsView <: AbstractView
     color::Symbol = :label                      # the metadata key, or the column, of the colors
     from::Float64 = 1
     to::Float64 = Inf
     pieces::Int = 4000
 end
 
-function DataBrowserAPI.output(workspace, view::SignalsView)
-    table = workspace[view.items]
+function DataBrowserAPI.output(items, view::SignalsView)
     signal = SignalView(view.from, view.to, view.pieces)
-    return [(; label, color, output(values, signal)...)
-        for (label, color, values) in zip(table.label, getproperty(table, view.color), data(table))]
+    return [(; label=label(item), color=metadata(item)[view.color], output(data(item), signal)...) for item in items]
 end
 ```
 
@@ -635,12 +609,12 @@ The object that a mod exports gets these keys:
 
 | Key | Required? | What it is, and why it is there |
 | --- | --- | --- |
-| `render(el, view)` | yes | draws the view in the element `el`, with the object `view` below in place of `rt` and the addresses. DBLive calls it once for each window, or for each value in a `SmartView`. A page mod gets the same object as `databrowser.view`, through its bridge. |
+| `render(el, view, ws)` | yes | draws the view in the element `el`, with the object `view` below in place of the addresses. `ws` is the workspace, for addresses such as `tags` and `inbox`. DBLive calls it once for each window, or for each value in a `SmartView`. A page mod gets the same object as `databrowser.view`, through its bridge. |
 | `export(view)` | no | returns a `Blob` to save as a file. Without it, DBLive saves a screenshot. JavaScript allows this name for a function in an object, although a function declaration can't use it. |
 | `commands` | no | commands for the palette and for keys, by name. Each has a `title`, and a function `run(view)` that gets the view of the active window. Today's commands have the same form, but `run` gets no view. |
 
 `render` gets the object `view`. Its functions are named like the Julia functions that they lead to,
-and replace the addresses of today's `view` and the argument `rt`, beside `view.state` and `view.write` as they are today:
+and replace the addresses of today's `view`, beside `view.state` and `view.write` as they are today:
 
 | Name | What it is or does |
 | --- | --- |
@@ -648,7 +622,6 @@ and replace the addresses of today's `view` and the argument `rt`, beside `view.
 | `view.subscribe(state, draw)` | asks for output and calls `draw` after each new output, change of `view.state` or `view.selected`, or change of size. It returns a *subscription*: `.output` holds the last output, and `.change(state)` asks for another output, unless the state is the same as before. |
 | `view.read(state)` | returns a promise of one output, such as all rows for an export |
 | `view.show(el, name)` | draws a value inside this view: the item with the id `name` in a `SmartView`, or the field `name` in a data view. The value gets its own data view. |
-| `view.runtime` | today's `rt`, for addresses of the workspace such as `tags` and `inbox` |
 
 A subscription has no output until the first reply. `draw` runs only once there is output, and at
 most once per frame, however many subscriptions share it. When a value has no data view with a
@@ -796,7 +769,7 @@ The first step adds one new view and leaves every existing view as it is. It bui
 2. the address `items/<item id>/members`;
 3. `GraphView` and the mod of section 7.1.
 
-With a line such as `workspace.views["graph"] = GraphView(; selection=workspace["views/tree/output/selection"])`, the result can
+With the lines of section 2.1, the result can
 be seen beside the tree in `examples/planets.jl`. A click on a star in the tree shows its links in
 the graph, and a click in the graph selects an item in the tree. An edit to either file shows up
 without a restart.
@@ -833,34 +806,14 @@ These smaller variants of the proposed model were also considered:
 | `output(workspace, view; keywords...)` | The view author can't know how large the window is, so the renderer has to choose the values. Julia does not give Core the types of keywords. If a client sends `3`, an author's keyword `from::Float64` throws an error. The same value would also need both a keyword and a state field that saves it. |
 | output that Core works out at each request and does not keep | Each window and each request calls `output` again, a revision says only that something changed, and the work has no priority among the other computations. |
 | a separate type for each request | It would hold a second list of the same fields, such as the range of the signal and the saved zoom. |
-| one supertype, with Core telling the two apart by their methods of `output` | It saves one name. But a view with only `output(data, view)` would still need fields for items and selections, and so know about items. |
 | data views that also receive metadata | Section 6.3. |
-| a function that says whether a view can show a value | A method of `output` already says so, and `AbstractDataView(data)` chooses the default. |
+| a function that says whether a view can show a value | A method of `output` already says so, and `AbstractView(data)` chooses the default. |
 | one copy of state for each window | A view that is shown in two windows should look the same in both. Splitting a window already copies its view, when each should have its own state. |
 | values that clients can turn into other types, as `cast` does today | Multiple dispatch gives each view a method for each type it can show. To use another value, a function makes it. |
 
 ## 10. Choices to make
 
-1. **How a plot gets the data and the metadata of several items.** Take a plot of the I–V sweeps
-   of the selected devices: one line for each item, from its data, with a color for each value of
-   its metadata `device`. Its author wants to write only this, with plain Julia values:
-
-   ```julia
-   draw(sweeps, devices)    # sweeps: the data of each item, any Julia value; devices: its metadata
-   ```
-
-   Neither kind of view gives that:
-
-   | | gets | handles by itself |
-   | --- | --- | --- |
-   | data view, `output(data, view)` | the data of one item | nothing |
-   | workspace view, `output(workspace, view)` | the whole workspace | which items are computed, running or failed; asking for the others; loading their data; keeping it in the cache |
-
-   This is a fault of the contract. Because neither kind fits, the plot views had to become
-   workspace views, and DataBrowserPlots now copies what Core does for the other views (its
-   `fitting`). The open question is how a view asks for the data and the metadata of several
-   items, and only the parts it uses, while Core does the waiting and the loading.
-2. **Who draws a view, the host or the client.** Today the two draw differently:
+1. **Who draws a view, the host or the client.** Today the two draw differently:
 
    ```text
    plot:   Julia host: data ──▶ Makie figure ──▶ WgpuMakie messages ──▶ client: viewer draws them
@@ -876,18 +829,18 @@ These smaller variants of the proposed model were also considered:
    every view: an I–V plot with fits wants Julia, a table of a million rows wants to scroll in the
    client. The open question is how one view contract covers both, and how an author chooses
    without writing a view twice.
-3. **Zoom and scrolling between items.** In this proposal, all values of the same type in a
+2. **Zoom and scrolling between items.** In this proposal, all values of the same type in a
    `SmartView` share them. They stay as they are when another item is selected, which helps to
    compare similar signals or images. The other choice is to save them for each item. Each one then
    opens where the user left it, but the settings file grows with each item viewed.
-4. **Conditions that are turned off.** The state `filter` holds the SQL of the conditions that
+3. **Conditions that are turned off.** The state `filter` holds the SQL of the conditions that
    apply, and a window keeps the ones that are turned off until it closes. To keep them after
    reopening, they need a second list in the state, which scripts can also change.
-5. **Computations before the plot.** A plot's `output` calls `Figure`, whose `apply` lines call
+4. **Computations before the plot.** A plot's `output` calls `Figure`, whose `apply` lines call
    `evaluate`, so Core learns of them only while the plot's output runs, and runs them one after the
    other. If Grafico returned these computations first, Core could compute them in parallel before the
    output.
-6. **Functions that a client writes in its own language.** Today a client can only name functions
+5. **Functions that a client writes in its own language.** Today a client can only name functions
    that the host has (section 3.3). Core could also run a function that a client sends as a
    WebAssembly module, a compiled program that any language can produce and that runs the same on
    every system. Such a module reads and writes only its own block of memory. Core can put the

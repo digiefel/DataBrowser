@@ -52,7 +52,7 @@ const PALETTE = [...NAMES, ...NAMES.map(name => `bright-${name}`)].map(name => `
 
 const hex = (color: number) => `#${color.toString(16).padStart(6, '0')}`
 
-export default renderer('terminal', async (el, rt, view) => {
+export default renderer('terminal', async (el, view, ws) => {
   // The terminal of the window, also for the REPL `repl/<id>`.
   const repl = view.id.startsWith('repl/')
   const address = repl ? `terminal/${view.id.slice(5)}` : view.id
@@ -163,7 +163,7 @@ export default renderer('terminal', async (el, rt, view) => {
   // The title that the program set last.
   let title = ''
   let size = fit()
-  const shared = new SharedSize(el, () => [fit().rows, fit().columns], () => [size.rows, size.columns], ([rows, columns]) => rt.write(`${address}/size`, { rows, columns }))
+  const shared = new SharedSize(el, () => [fit().rows, fit().columns], () => [size.rows, size.columns], ([rows, columns]) => ws.write(`${address}/size`, { rows, columns }))
   // Start the emulator again to read the output from the position `from`: empty, or with the
   // screen of `snapshot`, which ends at `from`.
   let snapshotted = false
@@ -179,7 +179,7 @@ export default renderer('terminal', async (el, rt, view) => {
   }
   // Start from the snapshot of the screen. The result says whether it did.
   const fromScreen = async () => {
-    const reply = await rt.read(`${address}/screen`).catch(() => undefined)
+    const reply = await ws.read(`${address}/screen`).catch(() => undefined)
     if (reply?.kind !== 'snapshot' || !el.isConnected) return false
     restart(Number(reply.position), reply.bytes)
     return true
@@ -249,7 +249,7 @@ export default renderer('terminal', async (el, rt, view) => {
   const read = async () => {
     for (;;) {
       // The read fails while the server does not hold the terminal.
-      const reply = await rt.read(`${address}/output`, { range: [Math.max(position, 0), position < 0 ? 0 : position + CHUNK] }).catch(() => undefined)
+      const reply = await ws.read(`${address}/output`, { range: [Math.max(position, 0), position < 0 ? 0 : position + CHUNK] }).catch(() => undefined)
       if (reply?.kind !== 'bytes' || !el.isConnected) return
       kept = reply.start ?? 0
       let bytes = reply.bytes
@@ -280,7 +280,7 @@ export default renderer('terminal', async (el, rt, view) => {
       if (!reply.bytes.length) return
     }
   }
-  rt.subscribe(`${address}/output`, () => queue(read))
+  ws.subscribe(`${address}/output`, () => queue(read))
 
   const resize = () => {
     if (state === 'running') shared.update()
@@ -295,15 +295,15 @@ export default renderer('terminal', async (el, rt, view) => {
   const start = async (name: 'terminal.open' | 'terminal.start') => {
     if (address === 'terminal/main') return void (status.textContent = 'No main REPL')
     const started = repl
-      ? rt.request(view.id, 'repl.start', fit())
-      : rt.request(address, name, { command: '', args: [], folder: window.databrowserFolder ?? '', outputs: window.databrowserTerminalOutputs ?? '', env: { DATABROWSER_URL: window.databrowser!.replace(/^ws/, 'http') }, limit: LIMIT, ...fit() })
+      ? ws.request(view.id, 'repl.start', fit())
+      : ws.request(address, name, { command: '', args: [], folder: window.databrowserFolder ?? '', outputs: window.databrowserTerminalOutputs ?? '', env: { DATABROWSER_URL: window.databrowser!.replace(/^ws/, 'http') }, limit: LIMIT, ...fit() })
     await started.catch(error => (status.textContent = error.message))
   }
   again.addEventListener('click', () => void start('terminal.start'))
   again.addEventListener('pointerdown', event => event.stopPropagation())
   // A process that exited, also while no client ran, closes the windows that show it.
-  rt.subscribe(`${address}/status`, async () => {
-    state = whole(await rt.read(`${address}/status`)).state
+  ws.subscribe(`${address}/status`, async () => {
+    state = whole(await ws.read(`${address}/status`)).state
     again.hidden = state !== 'ended'
     // A restored terminal prints nothing until it starts: the window reads its screen now.
     if (state === 'ended' && position < 0) queue(read)
@@ -337,7 +337,7 @@ export default renderer('terminal', async (el, rt, view) => {
     if (emulator.scrolled()) emulator.scroll('bottom')
     if (input.value) (input.value = ''), emulator.deselect()
     resize()
-    rt.write(`${address}/input`, text)
+    ws.write(`${address}/input`, text)
     draw()
   }
   // The mouse selects text while its left button is down.

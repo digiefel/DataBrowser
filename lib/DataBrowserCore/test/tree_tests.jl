@@ -90,7 +90,8 @@ end
     workspace = DBCore.open_workspace(TreeProject(TreeSource()))
     try
         DBCore.wait_workspace_idle!(workspace; timeout=20)
-        workspace.views["tree"] = DBCore.TreeView(; selection=API.Selection(["a"]))
+        workspace.views["tree"] = DBCore.TreeView()
+        workspace["views/tree/state/selection"] = ["a"]
         tree = workspace.views["tree"]
         lines(; state...) = API.output(tree; state...)
 
@@ -127,10 +128,11 @@ end
 
         # The output holds what is selected, which a view that shares the selection shows too.
         @test read(workspace, "views/tree/output/selection").values == ["a"]
-        workspace.views["table"] = DBCore.MetadataTable(; selection=DBCore.selection(tree))
-        workspace["views/tree/output/selection"] = ["b", "c"]
+        workspace.views["table"] = DBCore.MetadataTable()
+        workspace["views/table/state/selection"] = API.Address("views/tree/state/selection")
+        workspace["views/tree/state/selection"] = ["b", "c"]
         @test read(workspace, "views/table/output/selection").values == ["b", "c"]
-        workspace["views/table/output/selection"] = ["c"]
+        workspace["views/table/state/selection"] = ["c"]
         DBCore.wait_workspace_idle!(workspace; timeout=20)
         @test DBCore.members(DBCore.selection(tree)) == ["c"]
     finally

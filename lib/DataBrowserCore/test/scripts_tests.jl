@@ -1,5 +1,6 @@
 @testitem "a code view runs a script at `Run`, and after each save once someone chose so" begin
     using DataBrowserAPI, DataBrowserCore
+    using DataBrowserAPI: ViewInput
     using DataBrowserCore: CodeView, Failure, output, send
     import DataBrowserAPI
     folder = mktempdir()
@@ -28,7 +29,8 @@
     waits(f) = timedwait(f, 20; pollint=0.02) === :ok
     state() = read(workspace, "views/code/run").state
     try
-        workspace.views["code"] = CodeView(; code="files/total.jl")
+        workspace.views["code"] = CodeView()
+        workspace["views/code/input/code"] = "files/total.jl"
         view = workspace.views["code"]
         value(name, f="top-level") = output(view).variables[f][name]
         ## To show a script does not run it.
@@ -84,7 +86,7 @@
         workspace["views/code/input/code"] = "files/mods/part.jl"
         @test output(view).script === nothing
         ## A code view outside the workspace has the code alone.
-        @test only(output(workspace, CodeView(; code="files/total.jl")).pieces).text == "a = 4 + 1\n"
+        @test only(output(workspace, ViewInput("files/total.jl"), ViewInput(String[]), CodeView()).pieces).text == "a = 4 + 1\n"
     finally
         close_workspace!(workspace)
     end
@@ -93,7 +95,8 @@
     save("a = 5 + 1\n")
     workspace = open_workspace(ScriptsProject())
     try
-        workspace.views["again"] = CodeView(; code="files/total.jl")
+        workspace.views["again"] = CodeView()
+        workspace["views/again/input/code"] = "files/total.jl"
         send(workspace.views["again"], Start())
     finally
         close_workspace!(workspace)

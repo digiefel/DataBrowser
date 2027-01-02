@@ -9,7 +9,7 @@
 // the view are read again, and a picture shows everything that the agent wrote before it asked. The window stays, because
 // opening the viewer of a plot takes longer than anything else.
 
-import type { Runtime, Window } from './runtime'
+import type { Workspace, Window } from './runtime'
 import { frames, loadMods, sources } from './mods'
 
 /** How long a view can take until its picture, in milliseconds. The first plot of a Julia process can take 10 seconds. */
@@ -17,7 +17,7 @@ const LONGEST = 30000
 
 // The connection of the page to the host. It counts what the view still waits for: reads, writes and requests without
 // an answer, the function calls of its subscriptions, and values that the host still computes.
-class Counted implements Runtime {
+class Counted implements Workspace {
   // `begun` counts all of them, also those that ended.
   private begun = 0
   private waiting = 0
@@ -29,7 +29,7 @@ class Counted implements Runtime {
   // For each subscription, the function that makes it again.
   private subscriptions = new Set<() => void>()
 
-  constructor(private rt: Runtime) {}
+  constructor(private ws: Workspace) {}
 
   private async wait<T>(work: Promise<T>): Promise<T> {
     this.begun++
@@ -50,7 +50,7 @@ class Counted implements Runtime {
     else this.late.delete(address)
   }
 
-  subscribe: Runtime['subscribe'] = (address, f) => {
+  subscribe: Workspace['subscribe'] = (address, f) => {
     let stop = () => {}
     let last: Promise<unknown> = Promise.resolve()
     const start = () => {
@@ -67,7 +67,7 @@ class Counted implements Runtime {
         first()
         return called
       }
-      const unsubscribe = this.rt.subscribe(address, call, first)
+      const unsubscribe = this.ws.subscribe(address, call, first)
       stop = () => {
         unsubscribe()
         first()
@@ -85,16 +85,16 @@ class Counted implements Runtime {
       stop()
     }
   }
-  read: Runtime['read'] = (address, part) =>
-    this.wait(this.rt.read(address, part).then(reply => (this.note(address, reply.working, reply.revision), reply)))
-  write: Runtime['write'] = (address, value) => this.wait(this.rt.write(address, value))
-  open: Runtime['open'] = (view, receive, begin) => {
+  read: Workspace['read'] = (address, part) =>
+    this.wait(this.ws.read(address, part).then(reply => (this.note(address, reply.working, reply.revision), reply)))
+  write: Workspace['write'] = (address, value) => this.wait(this.ws.write(address, value))
+  open: Workspace['open'] = (view, receive, begin) => {
     const name = `window ${++this.windows}`
     const counted = (window: Window): Window => ({ ...window, send: (type, fields) => this.wait(window.send(type, fields)) })
     let window: Window
     const start = () => {
       window?.close()
-      window = counted(this.rt.open(view, message => {
+      window = counted(this.ws.open(view, message => {
         // The message `Status` of a plot says whether a later one is on its way.
         if ('working' in message.fields) this.note(name, message.fields.working)
         return this.wait(Promise.resolve(receive(message)))
@@ -112,7 +112,7 @@ class Counted implements Runtime {
       },
     }
   }
-  request: Runtime['request'] = (address, name, args) => this.wait(this.rt.request(address, name, args))
+  request: Workspace['request'] = (address, name, args) => this.wait(this.ws.request(address, name, args))
 
   // Subscribe again to everything, so that every value is read again.
   again() {
@@ -150,7 +150,7 @@ function textOf(error: any): string {
 }
 
 /** Draw each view that the host asks for, with `show`. */
-export function givePictures(host: Runtime, show: (rt: Runtime, asked: { view: string; width: number; height: number }) => Promise<void>) {
+export function givePictures(host: Workspace, show: (ws: Workspace, asked: { view: string; width: number; height: number }) => Promise<void>) {
   const log = console.error
   console.error = (...values) => (log(...values), errors.add(values.map(textOf).join(' ')))
   window.addEventListener('error', event => {
@@ -159,10 +159,10 @@ export function givePictures(host: Runtime, show: (rt: Runtime, asked: { view: s
   })
   window.addEventListener('unhandledrejection', event => errors.add(textOf(event.reason)))
 
-  const rt = new Counted(host)
+  const ws = new Counted(host)
   let readAgain = () => {
-    loadMods(rt)
-    readAgain = () => rt.again()
+    loadMods(ws)
+    readAgain = () => ws.again()
   }
   host.subscribe('pictures', async () => {
     const reply = await host.read('pictures')
@@ -172,9 +172,9 @@ export function givePictures(host: Runtime, show: (rt: Runtime, asked: { view: s
     const drawn = async () => {
       readAgain()
       // A mod is there before the view draws, so that it draws once.
-      await rt.quiet(false)
-      await show(rt, JSON.parse(reply.text))
-      await rt.quiet(true)
+      await ws.quiet(false)
+      await show(ws, JSON.parse(reply.text))
+      await ws.quiet(true)
       return true
     }
     const late = new Promise<boolean>(resolve => setTimeout(() => resolve(false), LONGEST))

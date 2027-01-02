@@ -36,12 +36,10 @@ end
     DataBrowserAPI.config(::EmptyProject) = DataBrowserAPI.ProjectConfig(save=false)
 
     ## A view whose output waits until the test lets it end.
-    Base.@kwdef struct Held <: DataBrowserAPI.AbstractView
-        selection::Vector{String} = String[]
-    end
+    struct Held <: DataBrowserAPI.AbstractView end
     DataBrowserAPI.kind(::Type{Held}) = :held
     const RELEASED = Base.Event()
-    DataBrowserAPI.output(::DataBrowserCore.Workspace, ::Held) = (wait(RELEASED); (; count=[1]))
+    DataBrowserAPI.output(::Held) = (wait(RELEASED); (; count=[1]))
 
     workspace = open_workspace(EmptyProject())
     workspace.views["held"] = Held()
@@ -136,7 +134,7 @@ end
         end
         Later() = Later(1)
         DataBrowserAPI.kind(::Type{Later}) = :later
-        DataBrowserAPI.output(workspace, view::Later) = (; twice=2view.count)
+        DataBrowserAPI.output(view::Later) = (; twice=2view.count)
         "Add an amount to the count."
         struct Add
             amount::Int

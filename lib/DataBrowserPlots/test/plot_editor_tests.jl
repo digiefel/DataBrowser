@@ -50,7 +50,7 @@ function plot_of_closed_workspace(folder::AbstractString)::Grafico.Graphic
     return plot
 end
 
-export @plot, DataBrowserCore, EditorTestProject, EditorTestSource, EditorTestSweep, Grafico, Graphic, Lines, Scatter, Selection, close_workspace!, data, height, id, mapping, open_workspace, plot_of_closed_workspace, subscribe, text, visual, wait_workspace_idle!, width
+export @plot, DataBrowserCore, EditorTestProject, EditorTestSource, EditorTestSweep, Grafico, Graphic, Lines, Scatter, close_workspace!, data, height, id, mapping, open_workspace, plot_of_closed_workspace, subscribe, text, visual, wait_workspace_idle!, width
 
 end
 
@@ -58,19 +58,22 @@ end
     sweeps = [EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0]), EditorTestSweep("b", "D2", [0.0, 1.0, 2.0], [3.0, 4.0, 5.0])]
     project = EditorTestProject(EditorTestSource(sweeps), mktempdir())
     workspace = open_workspace(project)
-    file() = @lock workspace.view_table.lock workspace.view_table.values["views/plot/state/file"]
+    ## The path of the file of the plot, or "" without one.
+    file() = only(read(workspace, "views/plot/code").table.file)
     code() = read(joinpath(project.folder, file()), String)
     try
         DataBrowserCore.wait_workspace_idle!(workspace)
-        workspace.items["shown"] = Selection(["a", "b"])
-        workspace.views["plot"] = GraficoView(; items="items/shown")
+        workspace.views["table"] = DataBrowserCore.MetadataTable()
+        workspace["views/table/state/selection"] = ["a", "b"]
+        workspace.views["plot"] = GraficoView()
+        workspace["views/plot/input/items"] = "views/table/output/selection"
         window = open_window(workspace)
 
         ## A view without a plot draws an empty one, which has no lines, so its figure opens with the plot
         ## editor, a second figure. The editor lists the paths of the items: their metadata and the columns of their data.
         @test timedwait(() -> state(window) == "drawn", 60) === :ok
         @test file() == ""
-        @test read(workspace, "views/plot/label").text == "Plot"
+        @test read(workspace, "views/plot/state/label").text == "Plot"
         @test window.status.editing
         tell(window, DataBrowserPlots.ResizeEditor(300, 300))
         @test timedwait(() -> window.editor != 0, 60) === :ok
@@ -80,11 +83,11 @@ end
         ## plot still has no lines.
         drawn = window.figure
         tell(window, DataBrowserPlots.ShowEditor(false))
-        workspace.items["shown"] = Selection(["b"])
+        workspace["views/table/state/selection"] = ["b"]
         @test timedwait(() -> window.figure != drawn && state(window) == "drawn", 60) === :ok
         @test !window.status.editing
         drawn = window.figure
-        workspace.items["shown"] = Selection(["a", "b"])
+        workspace["views/table/state/selection"] = ["a", "b"]
         @test timedwait(() -> window.figure != drawn && state(window) == "drawn", 60) === :ok
 
         ## Each edit draws in the same figure, and the code of the edited plot goes to the file.
@@ -103,7 +106,7 @@ end
         @test window.figure == drawn
 
         ## A change of the items draws the plot of the file in a new figure.
-        workspace.items["shown"] = Selection(["b"])
+        workspace["views/table/state/selection"] = ["b"]
         @test timedwait(() -> window.figure != drawn && state(window) == "drawn", 60) === :ok
 
         ## A change of the file, as from a text editor, draws its plot in a new figure.
@@ -140,13 +143,13 @@ end
     try
         @test file() == "plots/plot.jl"
         DataBrowserCore.wait_workspace_idle!(workspace)
-        workspace.items["shown"] = Selection(["a"])
+        workspace["views/table/state/selection"] = ["a"]
         window = open_window(workspace)
         @test timedwait(() -> state(window) == "drawn", 60) === :ok
         ## A closed window draws nothing more.
         close(window)
         last = window.figure
-        workspace.items["shown"] = Selection(["b"])
+        workspace["views/table/state/selection"] = ["b"]
         sleep(1)
         @test window.figure == last
     finally
@@ -162,9 +165,11 @@ end
     add_layer(window, type) = editor_command(window, Dict("cmd" => "add_layer", "plottype_expr" => type))
     try
         DataBrowserCore.wait_workspace_idle!(workspace)
-        workspace.items["shown"] = Selection(["a"])
+        workspace.views["table"] = DataBrowserCore.MetadataTable()
+        workspace["views/table/state/selection"] = ["a"]
         plot = @plot mapping(:data.x, :data.y) begin visual(Lines) end
-        workspace.views["plot"] = GraficoView(plot; items="items/shown")
+        workspace.views["plot"] = GraficoView(plot)
+        workspace["views/plot/input/items"] = "views/table/output/selection"
         view = workspace.views["plot"]
         window = open_window(workspace)
         @test waits(() -> figure(window) !== nothing)
@@ -178,7 +183,7 @@ end
         @test run_is("current")
         @test figure(window) == kept
         ## The edit says nothing about other items that the user selected before it.
-        workspace.items["shown"] = Selection(["b"])
+        workspace["views/table/state/selection"] = ["b"]
         @test waits(() -> run_is("behind"))
         add_layer(window, "Lines")
         sleep(1)
@@ -215,14 +220,52 @@ end
     end
 end
 
-@testitem "a copy of a view keeps the plot that a script made" setup=[PlotEditorTests] begin
+@testitem "the user picks one of several plots, and the plot editor changes that one" setup=[PlotEditorTests, PlotWindows] begin
+    using DataBrowserCore: Address
+    folder = mktempdir()
+    project = EditorTestProject(EditorTestSource(EditorTestSweep[]), folder)
+    workspace = open_workspace(project)
+    waits(f) = timedwait(f, 60; pollint=0.01) === :ok
+    lines = "@plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end"
+    choices(workspace) = (table = read(workspace, "views/plot/code").table; [String(label) => picked for (label, picked) in zip(table.label, table.picked)])
+    try
+        mkpath(joinpath(folder, "plots"))
+        write(joinpath(folder, "plots", "a.jl"), lines)
+        workspace.views["plot"] = GraficoView()
+        workspace["views/plot/code"] = [Address("files/plots/a.jl"), @plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end]
+        workspace["views/plot/state/choice"] = "plot"
+        @test choices(workspace) == ["a.jl" => false, "plot" => true]
+        window = open_window(workspace)
+        @test waits(() -> figure(window) !== nothing)
+        editor_command(window, Dict("cmd" => "add_layer", "plottype_expr" => "Scatter"))
+        @test waits(() -> choices(workspace) == ["a.jl" => false, "plot.jl" => true])
+        @test occursin("Scatter", read(joinpath(folder, "plots", "plot.jl"), String))
+        workspace["views/plot/state/choice"] = "a.jl"
+        shown() = string(workspace["views/plot/output"].plot)
+        @test !occursin("Scatter", shown())
+        @test read(joinpath(folder, "plots", "a.jl"), String) == lines
+    finally
+        close_workspace!(workspace)
+    end
+    ## The files and the picked one are there after the workspace opens again.
+    workspace = open_workspace(project)
+    try
+        @test choices(workspace) == ["a.jl" => true, "plot.jl" => false]
+    finally
+        close_workspace!(workspace)
+    end
+end
+
+@testitem "a copy of a view keeps the plot that a script made" setup=[PlotEditorTests, PlotWindows] begin
     workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir()))
     try
         workspace.views["plot"] = GraficoView(@plot mapping(1:3, [2.0, 4.0, 6.0]) begin visual(Lines) end)
-        workspace["views/plot/label"] = "Line"
+        workspace["views/plot/state/label"] = "Line"
         workspace.views["copy"] = workspace.views["plot"]
-        @test workspace["views/copy/state/plot"] === workspace["views/plot/state/plot"] !== nothing
-        @test workspace["views/copy/label"] == "Line"
+        code(view) = only(read(workspace, "views/$view/code").table.text)
+        @test code("copy") == code("plot") && occursin("Lines", code("copy"))
+        @test workspace["views/copy/state/label"] == "Line"
+        declare_states(workspace)
         workspace["views/copy/state/limits"] = Dict("1,1" => [0.0, 0.0, 1.0, 1.0])
         @test isempty(workspace["views/plot/state/limits"])
     finally
@@ -234,14 +277,15 @@ end
     sweeps = [EditorTestSweep("a", "D1", [0.0, 1.0], [1.0, 2.0])]
     folder = mktempdir()
     workspace = open_workspace(EditorTestProject(EditorTestSource(sweeps), folder, false))
-    plot() = @lock workspace.view_table.lock get(workspace.view_table.values, "views/plot/state/plot", nothing)
+    code() = only(read(workspace, "views/plot/code").table.text)
     try
         DataBrowserCore.wait_workspace_idle!(workspace)
-        workspace.views["plot"] = GraficoView(; items=["items/a"])
+        workspace.views["plot"] = GraficoView()
+        workspace["views/plot/input/items"] = ["items/a"]
         window = open_window(workspace)
         @test timedwait(() -> state(window) == "drawn", 60) === :ok
         editor_command(window, Dict("cmd" => "add_layer", "plottype_expr" => "Scatter"))
-        @test timedwait(() -> plot() isa Graphic && occursin("Scatter", repr(plot())), 60) === :ok
+        @test timedwait(() -> occursin("Scatter", code()), 60) === :ok
         @test isempty(readdir(folder))
     finally
         close_workspace!(workspace)
@@ -280,9 +324,9 @@ end
     end
     try
         plot = @plot mapping([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) begin visual(Lines) end
-        workspace.views["plot"] = GraficoView(; plot)
+        workspace.views["plot"] = GraficoView(plot)
         open_window(workspace; each=scroll_at_once)
-        @test timedwait(() -> !isempty(DataBrowserCore.current_view(workspace, "plot").limits), 60) === :ok
+        @test timedwait(() -> !isempty(workspace["views/plot/state/limits"]), 60) === :ok
     finally
         close_workspace!(workspace)
     end
@@ -291,13 +335,13 @@ end
 @testitem "all windows of a plot show one figure, with the size that a window gave last" setup=[PlotEditorTests, PlotWindows] begin
     using DataBrowserCore: output
     using WgpuMakie
-    using Makie: Axis, Rect2d, reset_limits!
+    using Makie: Axis, Rect2d
     workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir(), false))
     waits(f) = timedwait(f, 60; pollint=0.01) === :ok
     axis(figure) = only(block for block in figure.content if block isa Axis)
     try
         plot = @plot mapping([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) begin visual(Lines) end
-        workspace.views["plot"] = GraficoView(; plot)
+        workspace.views["plot"] = GraficoView(plot)
         view = workspace.views["plot"]
         computer = open_window(workspace; size=[600, 400])
         @test waits(() -> state(computer) == "drawn")
@@ -315,11 +359,10 @@ end
         sleep(0.5)
         @test size(shown.scene) == (300, 500)
 
-        ## A script gets a figure of its own, with the size and the zoom, also after Makie prepares the figure for a file.
+        ## A script gets a figure of its own, without the size and the zoom of the windows.
         own = output(view).figure
         @test own !== shown && own !== output(view).figure
-        reset_limits!(axis(own))
-        @test size(own.scene) == (300, 500) && axis(own).targetlimits[] == Rect2d(2, 2, 1, 3)
+        @test size(own.scene) != (300, 500) && axis(own).targetlimits[] ≈ automatic
 
         close(computer)
         workspace["views/plot/state/limits"] = Dict()
@@ -336,13 +379,13 @@ end
     workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir(), false))
     try
         plot = @plot mapping([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) begin visual(Scatter) end
-        workspace.views["plot"] = GraficoView(; plot)
+        workspace.views["plot"] = GraficoView(plot)
         window = open_window(workspace)
         @test timedwait(() -> state(window) == "drawn", 60) === :ok
         editor_command(window, Dict("cmd" => "set_mapping", "layer_id" => nothing, "role" => "color", "value_expr" => "[1.0, 2.0, 3.0]"))
         @test editor_command(window, Dict("cmd" => "read_state"))["error"] === nothing
         @test any(block -> block isa Colorbar, blocks(window))
-        limits() = DataBrowserCore.current_view(workspace, "plot").limits
+        limits() = workspace["views/plot/state/limits"]
         @test isempty(limits())
         axis = only(block for block in blocks(window) if block isa Axis)
         @lock WgpuMakie.FIGURE_LOCK axis.targetlimits[] = Rect2d(1, 2, 1, 3)

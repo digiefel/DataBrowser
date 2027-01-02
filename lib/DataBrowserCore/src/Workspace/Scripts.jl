@@ -40,7 +40,7 @@ function is_script(workspace::Workspace, path::AbstractString)::Bool
     endswith(path, ".jl") && isfile(path) || return false
     @lock(SCRIPTS, path in SCRIPTS[]) && return true
     startswith(path, joinpath(workspace.folder, "mods", "")) && return false
-    views = @lock workspace.view_table.lock [x for (x, view) in workspace.view_table.views if !(view isa CodeView) && !haskey(workspace.view_table.code_files, x)]
+    views = @lock workspace.view_table.lock [x for (x, view) in workspace.view_table.views if !(view isa PlacedView{CodeView}) && !haskey(workspace.view_table.code_files, x)]
     for x in views
         try
             ## This finds the files of the code of the view.
@@ -62,7 +62,7 @@ a script that changed is behind.
 """
 code_runs!(workspace::Workspace, x::AbstractString) = code_runs!(workspace, declared(workspace, x), String(x))
 code_runs!(::Workspace, ::AbstractView, _) = nothing
-function code_runs!(workspace::Workspace, view::CodeView, x::String)::ViewRuns
+function code_runs!(workspace::Workspace, view::PlacedView{CodeView}, x::String)::ViewRuns
     views = workspace.view_table
     script = @lock views.lock haskey(views.runs, x) ? views.runs[x].script : nothing
     path = script === nothing ? shown_path(workspace, view) : script.path
@@ -127,7 +127,7 @@ function receive(workspace, ::CodeView, window, ::Stop)
     return write_mode!(workspace, x, "single")
 end
 # Write the mode of the code view `x`.
-function write_mode!(workspace::Workspace, ::CodeView, x::String, mode::String)::Nothing
+function write_mode!(workspace::Workspace, ::PlacedView{CodeView}, x::String, mode::String)::Nothing
     views, runs = workspace.view_table, code_runs!(workspace, x)
     return change_mode!(workspace, x, mode) do address
         ## `continuous` is the default, except for a script.

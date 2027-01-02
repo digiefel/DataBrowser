@@ -207,17 +207,18 @@ Base.@constprop :aggressive cell(workspace::Workspace, x::AbstractString, name::
     cell(published(workspace), x, name, default)
 
 # `workspace.items` holds the items by their ids. Its keys are the ids, in no particular order. Groups are items too, such as the group
-# of everything that a source gives. So is what the user selects in a view, from the first time that something is selected there: the
-# selection has the id `"views/<view id>/output/selection"`.
+# of everything that a source gives. What is selected in a view is a group for the workspace alone, and no key.
 function Base.keys(items_of::Contents{:items})::Vector{String}
-    columns = published(items_of.workspace).columns
-    return [columns.id[x] for x in eachindex(columns.id) if columns.version[x] != NO_COMPUTATION]
+    columns, selections = published(items_of.workspace).columns, selections_of(items_of.workspace)
+    return [columns.id[x] for x in eachindex(columns.id) if columns.version[x] != NO_COMPUTATION && !(columns.id[x] in selections)]
 end
-Base.length(items_of::Contents{:items})::Int = length(published(items_of.workspace).catalog.versions)
+Base.length(items_of::Contents{:items})::Int = length(published(items_of.workspace).catalog.versions) - length(selections_of(items_of.workspace))
+# The ids of the selections that the workspace has.
+selections_of(workspace::Workspace)::Set{String} = Set{String}(x for (x, value) in (@atomic workspace.catalog.assigned) if value.f === Selection)
 # The ids that come from the browser, such as the items selected in it or a view that it saved, can include items that the workspace does
-# not have yet, or no longer has. The selection of a view counts as an item, also when nothing was selected yet.
+# not have yet, or no longer has.
 Base.haskey(items_of::Contents{:items}, x::AbstractString)::Bool = let workspace = items_of.workspace
-    !isnone(idkey(published(workspace), x)) || selection(workspace, x) !== nothing
+    !isnone(idkey(published(workspace), x)) && selection(workspace, x) === nothing
 end
 
 # TODO(query model): the browser reads the groups that hold an item with the internal `groups`,

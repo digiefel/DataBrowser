@@ -40,6 +40,7 @@ The documentation of every function is in Julia. Send `?` and a name as the code
 function for the first time. `names(DataBrowser)` lists the functions of DataBrowser.
 
 ```julia
+using DataBrowser: data, id            # Grafico has another `data`
 workspace                              # what the workspace holds, and where
 keys(workspace.items)                  # the id of every item
 item = workspace.items["<item id>"]    # one item
@@ -56,7 +57,7 @@ assignment changes it:
 
 ```julia
 workspace["views/<view id>/output/selection"]                     # what is selected in a view
-workspace["views/<view id>/output/selection"] = ["<item id>"]     # select one item there
+workspace["views/<view id>/state/selection"] = ["<item id>"]      # select one item there
 workspace["items/<item id>/error"]                                # why one item failed
 ```
 
@@ -73,82 +74,203 @@ when Julia ends. After you save a changed function in a file, DataBrowser loads 
 A new call such as `register_plot!(project, …)` does not run by itself: write it into the file, and also send it to the
 REPL. Then check the result, for example with `data(workspace.items["<item id>"])`.
 
-## Make a view
+## Write a view
 
-If the user wants a tool, such as something to draw in or to move with the mouse, make a new type of view. It has two parts. In Julia, a struct
-holds its *states*, the values that the user changes and the workspace saves, and `output` computes from them. In
-JavaScript, a *mod* draws the result in the window, in a file of the folder `mods` of the project. When the mod writes a state, `output` runs again:
+A *view* shows something in a window. You write two functions, and DataBrowser runs them:
+
+- `output`, in Julia, computes what to show.
+- `render`, in JavaScript, draws it, and turns what the user does into new values.
 
 ```text
-┌──────────────────────┐   state    ┌──────────────────────┐
-│ mods/wave.js         │───────────▶│ wave.jl              │
-│ draws in the window  │◀───────────│ computes in Julia    │
-└──────────────────────┘   output   └──────────────────────┘
+input: data from elsewhere
+  │   state: what the user can change
+  │     │
+  ▼     ▼
+output(items, view) ◀───────────┐
+  │                             │ new state:
+  │ a value, such as            │ view.write
+  │ (; counts, low, high)       │ ({ bins: 40 })
+  ▼                             │
+render(el, view) ───────────────┘
+        the user clicks or drags
 ```
 
-This view shows a sine wave, and a slider changes its frequency. Its Julia part, `wave.jl`:
+When the input or the state changes, DataBrowser calls `output` again and gives the result to `render`. It also saves the state, and
+shows the same state in every window of the view.
+
+### 1. Decide where each value belongs
+
+| The value | Where it goes |
+| --- | --- |
+| comes from elsewhere, such as the selected items or the result of another view | input: an argument of `output`, before the view |
+| the user changes it, and the result depends on it | state: a field of the struct, with a default |
+| the user changes it, and only the drawing depends on it, such as a color, a zoom or a threshold that colors points | state of the drawing: `state` in the JavaScript file. A change does not run `output`, and it is saved as well |
+| is computed from the data | output: compute it in Julia, not in JavaScript |
+| what the user picks, for other views to show | `selection`, which every view has |
+| matters only while the mouse moves | a variable in `render` |
+
+Look at the data first: `data(workspace.items["<item id>"])`.
+
+### 2. Compute in Julia
+
+This view shows how often each current occurs in the selected files. The user changes the number of bars, and a click on a bar selects its rows.
+Each view type gets a file with one module in the folder `mods`, next to `databrowser.toml`:
 
 ```julia
-using DataBrowser: DataBrowserAPI
+# mods/histogram.jl
+module Histogram
+using DataBrowser: DataBrowserAPI, data
 
-Base.@kwdef struct WaveView <: DataBrowserAPI.AbstractView
-    frequency::Float64 = 2.0                       # a state, with its starting value
+Base.@kwdef struct HistogramView <: DataBrowserAPI.AbstractView
+    bins::Int = 20
 end
-DataBrowserAPI.kind(::Type{WaveView}) = :wave      # a name of its own for each type
-DataBrowserAPI.output(workspace, view::WaveView) = (; heights=[sin(view.frequency * x) for x in range(0, 2π, 200)])
+
+# `items` holds what the user selected: maybe nothing, and maybe a group, whose data is `nothing`.
+measured(items) = [item for item in items if data(item) !== nothing]
+function edges(items, view)
+    currents = reduce(vcat, [data(item).current for item in measured(items)]; init=Float64[])
+    low, high = isempty(currents) ? (0.0, 1.0) : extrema(currents)
+    return range(low, high; length=view.bins + 1)
+end
+bar(current, edges) = clamp(searchsortedlast(edges, current), 1, length(edges) - 1)
+
+function DataBrowserAPI.output(items, view::HistogramView)
+    at = edges(items, view)
+    counts = zeros(Int, view.bins)
+    for item in measured(items), current in data(item).current
+        counts[bar(current, at)] += 1
+    end
+    return (; counts, low=first(at), high=last(at))
+end
+
+# The rows that belong to the bar that the user picked, as parts of the items.
+function DataBrowserAPI.selection(items, view::HistogramView, picked::Integer)
+    at = edges(items, view)
+    return [Base.view(item, findall(current -> bar(current, at) == picked, data(item).current), :) for item in measured(items)]
+end
+end
 ```
 
-Its mod, `mods/wave.js`:
+Return only what the window draws, as numbers, texts, arrays, tables and named tuples of these. Leave out `selection` if the user picks nothing, or picks whole items: then write
+their ids to `selection`. A view without an input has the method `output(view)`, and one with two inputs `output(items, reference, view)`.
+
+### 3. Draw in JavaScript
 
 ```js
+// mods/histogram.js
 export default {
-  view: 'WaveView',
-  render(el, rt, view) {
-    el.innerHTML = '<input type="range" min="1" max="10" step="0.1"><br><canvas width="400" height="200"></canvas>'
-    const [slider, canvas] = [el.querySelector('input'), el.querySelector('canvas')]
-    slider.oninput = () => view.write({ frequency: Number(slider.value) })
-    view.follow(['frequency'], () => (slider.value = view.state.frequency))
-    rt.subscribe(view.output, async () => {
-      const { values } = await rt.read(view.output + '/heights')     // one field of the output
-      const pen = canvas.getContext('2d')
-      pen.clearRect(0, 0, 400, 200)
-      pen.beginPath()
-      values.forEach((height, k) => pen.lineTo(2 * k, 100 - 90 * height))
-      pen.stroke()
+  view: 'HistogramView',
+  state: { color: '#2563eb' },
+  render(el, view) {
+    el.innerHTML = `
+      <div class="toolbar"><div class="buttons">
+        <input type="range" min="2" max="100"> <input type="color"> <span></span>
+      </div></div>
+      <div style="display: flex; align-items: flex-end; gap: 1px; height: calc(100% - 60px)"></div>`
+    const [slider, color] = el.querySelectorAll('input')
+    const [range, bars] = [el.querySelector('span'), el.lastElementChild]
+
+    // What the user does becomes a new value of a state.
+    slider.oninput = () => view.write({ bins: Number(slider.value) })
+    color.oninput = () => view.write({ color: color.value })
+
+    // Each value is drawn at first, and again after each change, whoever made it.
+    const mark = () => [...bars.children].forEach((bar, k) => {
+      bar.style.background = view.state.color
+      bar.style.opacity = view.state.selection === k + 1 ? 1 : 0.5
+    })
+    view.follow('bins', () => (slider.value = view.state.bins))
+    view.follow('color', () => (color.value = view.state.color))
+    view.follow(['color', 'selection'], mark)
+    view.follow('output', ({ counts, low, high }) => {
+      const highest = Math.max(...counts, 1)
+      bars.replaceChildren(...Array.from(counts, (count, k) => {
+        const bar = document.createElement('div')
+        bar.style.cssText = `flex: 1; height: ${(100 * count) / highest}%`
+        bar.onclick = () => view.write({ selection: k + 1 })    // Julia counts from 1
+        return bar
+      }))
+      range.textContent = `${low.toFixed(2)} to ${high.toFixed(2)}`
+      mark()
     })
   },
 }
 ```
 
-Include `wave.jl` in the file of the project, before `open_workspace`, so that the saved view comes back. Then load it now,
-and add the view:
+Draw only in the functions that you give to `view.follow`, so that a change by another window or by a script shows too.
+Follow the output on its own: its value comes as the argument of the function, while `view.state` has the states. If the output is long, follow a part of it:
+`const show = view.follow('output/<field>', draw, { from: 1, to: 100 })`, then `show({ from: 101, to: 200 })` after a scroll. For the colors of the theme, use
+`var(--text)`, `var(--background)`, `var(--line)` and `var(--accent)`.
+
+If the view is a Makie figure, write no JavaScript: assign a function that returns a figure to a `MakieView`, as [below](#show-data-in-a-view-that-exists).
+
+### 4. Open it
+
+Both files load a few seconds after you save them, and again after each change. `workspace.modules["histogram.jl"]` is `true` once the first one is loaded. This opens a window for the user:
 
 ```julia
-include("wave.jl")
-workspace.views["<view id>"] = WaveView()
+workspace.views["<view id>"] = Histogram.HistogramView()
+workspace["views/<view id>/input/items"] = "views/<id of the tree>/output/selection"    # the items that the user selects there
 ```
 
-The window of the view opens at once, and draws again each time you save the mod. Look at it after each change: this
-gives the path of a PNG file, which you open, and the errors of the mod. DataBrowser draws the view for this picture in a
-window of its own, with the values and mods of this moment, so you need not wait, and a scroll or a zoom that the user made
-only in their window is not in it.
+`workspace.views` lists the views with their ids. The view and its state come back when the project opens again.
+
+### 5. Check it
+
+```julia
+using DataBrowser: DataBrowserAPI, data
+view, items = Histogram.HistogramView(), workspace["views/<view id>/input/items"]
+DataBrowserAPI.output(items, view)                        # what `render` gets
+DataBrowserAPI.output([], view)                           # the user selected nothing
+data.(DataBrowserAPI.selection(items, view, 3))            # the rows behind the third bar
+workspace["views/<view id>/state/bins"] = 5               # as if the user moved the slider
+workspace.views["<view id>"]                              # every address of the view, with its value
+```
 
 ```sh
-curl -s "$DATABROWSER_URL/view/<view id>"
+curl -s "$DATABROWSER_URL/view/<view id>"                 # the path of a picture, which you open, and the errors of the view
 ```
 
-You can read and change in Julia what the mod reads and changes, to check the computation and to see how the view looks
-in another state:
+DataBrowser leaves out items that failed. You can't use the mouse in the window, so ask the user to try what needs it, and say what you could not check.
+
+More is in the folder that `pkgdir(DataBrowser)` gives: `docs/views.md`, and "Mods" in `lib/DataBrowserLive/README.md`, also for a view that is a whole web page.
+
+## Show data in a view that exists
+
+If one of these types shows what the user wants, write no new one:
+
+| The user wants to see | Type of the view |
+| --- | --- |
+| the data of the items, in the way that fits it | `SmartView()` |
+| the data as a table | `TableView()` |
+| the metadata, with one row for each item | `MetadataTable()` |
+| a plot | `MakieView()` |
+| the code that makes another view | `CodeView()`, with the input `input/code` in place of `input/items` |
+
+Open it as in step 4. To merge or filter the items first, or to draw another plot than those of the project, give the view a function of the items, its *code*:
 
 ```julia
-workspace["views/<view id>/state/frequency"] = 3.0
-workspace["views/<view id>/output/heights"]
+using DataBrowser: data, id
+using DataFrames: DataFrame, insertcols
+using DataBrowser.WgpuMakie
+function merged(items)                             # for a `TableView`: one table
+    tables = [insertcols(data(item), :item => id(item)) for item in items if data(item) isa DataFrame]
+    return isempty(tables) ? DataFrame() : reduce(vcat, tables)
+end
+function compared(items)                           # for a `MakieView`: one figure
+    figure = Figure()
+    axis = Axis(figure[1, 1])
+    for item in items
+        data(item) isa DataFrame || continue
+        lines!(axis, data(item).<x column>, data(item).<y column>)
+    end
+    return figure
+end
+workspace["views/<view id>/code"] = merged
 ```
 
-You can't use the mouse in the window, so ask the user to try what needs it, and say what you could not check.
-
-More is in the folder that `pkgdir(DataBrowser)` gives: `docs/views.md` describes inputs, such as the items selected in a tree, and
-"Mods" in `lib/DataBrowserLive/README.md` describes mods that are a whole web page.
+A list of functions gives the user a menu, and `nothing` removes the code. The workspace saves the name of the function, so write the function into a file that the file of the project includes before
+`open_workspace`. A function without a name is not saved. Do not change `process` for this: it changes the data for every view.
 
 ## Make a widget for a value in the code
 
@@ -168,7 +290,7 @@ struct PulseView <: AbstractView
 end
 DataBrowserWidgets.widget(::Type{Pulse}, width::Real, height::Real) = PulseView(width, height)
 DataBrowserCore.as_code(view::PulseView) = :(Pulse($(view.width), $(view.height)))
-DataBrowserAPI.output(_, view::PulseView) = Pulse(view.width, view.height)
+DataBrowserAPI.output(view::PulseView) = Pulse(view.width, view.height)
 end
 ```
 
@@ -178,7 +300,7 @@ A mod draws it, as it draws any other view:
 // mods/pulse.js
 export default {
   view: 'PulseView',
-  render(el, rt, view) {
+  render(el, view) {
     const slider = Object.assign(document.createElement('input'), { type: 'range', max: 8, step: 0.1 })
     view.follow(['width'], () => (slider.value = view.state.width))
     slider.oninput = () => view.write({ width: Number(slider.value) })
@@ -193,7 +315,8 @@ other code, such as a tuple. This opens the code of a plot, where the user finds
 
 ```julia
 using DataBrowser: CodeView
-workspace.views["<id of the code view>"] = CodeView(; code="views/<view id>/code")
+workspace.views["<id of the code view>"] = CodeView()
+workspace["views/<id of the code view>/input/code"] = "views/<view id>/code"
 ```
 
 ## Pair a device

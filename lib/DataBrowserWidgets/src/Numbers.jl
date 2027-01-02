@@ -16,7 +16,7 @@ struct NumberView <: AbstractView
     name::String
 end
 DataBrowserCore.as_code(view::NumberView) = view.text
-DataBrowserAPI.output(_, view::NumberView) = Meta.parse(view.text)
+DataBrowserAPI.output(view::NumberView) = Meta.parse(view.text)
 ## A number such as `0x1f` is mostly a code, and seldom a quantity, so it has no widget.
 widget(::Union{AbstractFloat,Signed,Rational}) = NumberView
 

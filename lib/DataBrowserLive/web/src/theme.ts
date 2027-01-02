@@ -27,7 +27,7 @@ import design from './appearance.css?raw'
 import colors from './colors.css?raw'
 import { commands, tell } from './commands'
 import { pick } from './picker'
-import { whole, type Reply, type Runtime } from './runtime'
+import { whole, type Reply, type Workspace } from './runtime'
 
 type Values = Record<string, string>
 
@@ -81,15 +81,15 @@ function show(themeName = theme.chosen ?? theme.first, schemeName = scheme.chose
 }
 
 /** Follow the theme and the color scheme that the workspace holds, and the files of the project. */
-export function followTheme(rt: Runtime) {
+export function followTheme(ws: Workspace) {
   const offer = (of: Choice, setting: string, title: string, label: string, preview: (name?: string) => void, current: () => string) => {
     const address = `clients/DataBrowserLive/${setting}`
-    rt.subscribe(address, async () => {
-      const text = await rt.read(address).then(whole, () => undefined)
+    ws.subscribe(address, async () => {
+      const text = await ws.read(address).then(whole, () => undefined)
       of.chosen = (typeof text === 'string' && JSON.parse(text)) || undefined
       show()
     })
-    followFiles(rt, `files/${of.folder}/`, of.own)
+    followFiles(ws, `files/${of.folder}/`, of.own)
     // While the user goes through the list, the windows show each one.
     commands.set(`${setting}.choose`, {
       title,
@@ -100,7 +100,7 @@ export function followTheme(rt: Runtime) {
           // The windows keep it before the workspace has answered.
           of.chosen = name
           show()
-          rt.write(address, name)
+          ws.write(address, name)
         }
         pick(label, names.map(name => ({ label: name, hint: name === now ? 'current' : undefined, value: name })), choose, preview, [now])
       },
@@ -112,10 +112,10 @@ export function followTheme(rt: Runtime) {
 }
 
 /** Keep the values of each JSON file in `folder` in `files`, by the name of the file. */
-function followFiles(rt: Runtime, folder: string, files: Map<string, Values>) {
+function followFiles(ws: Workspace, folder: string, files: Map<string, Values>) {
   const followed = new Map<string, () => void>()
-  rt.subscribe(folder, async () => {
-    const reply = (await rt.read(folder).catch(() => undefined)) as (Reply & { kind: 'array' }) | undefined
+  ws.subscribe(folder, async () => {
+    const reply = (await ws.read(folder).catch(() => undefined)) as (Reply & { kind: 'array' }) | undefined
     const present = new Set(Array.from(reply?.values ?? [], String).filter(file => file.endsWith('.json')))
     for (const [file, stop] of followed) {
       if (present.has(file)) continue
@@ -126,8 +126,8 @@ function followFiles(rt: Runtime, folder: string, files: Map<string, Values>) {
     }
     for (const file of present) {
       if (followed.has(file)) continue
-      followed.set(file, rt.subscribe(folder + file, async () => {
-        const reply = await rt.read(folder + file)
+      followed.set(file, ws.subscribe(folder + file, async () => {
+        const reply = await ws.read(folder + file)
         if (reply.kind !== 'text' || !reply.text) return
         try {
           files.set(nameOf(file), JSON.parse(reply.text))

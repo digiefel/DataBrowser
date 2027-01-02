@@ -16,13 +16,14 @@
 # | Address | Value | Assign to it |
 # |:---|:---|:---|
 # | `views/<view id>` | the view, a [`ViewHandle`](@ref) | a view, or a view as saved in `databrowser.toml` |
-# | `views/<view id>/label` | its label | a text, or `""` for the label that its type gives |
-# | `views/<view id>/input/<field>` | the items or the value that the input follows | the address to follow, or a list of addresses of items |
-# | `views/<view id>/state/<field>` | the state | a value of the type of the field |
+# | `views/<view id>/input/<input>` | the items or the value that the input follows | the address to follow, or a list of addresses of items |
+# | `views/<view id>/state/<field>` | the state | a value of the type of the field, or an `Address` to follow |
+# | `views/<view id>/state/label` | its label | a text, or `""` for the label that its type gives |
+# | `views/<view id>/state/selection` | what the user picked | ids of items, parts that `view(item, indices...)` gives, what [`selection`](@ref DataBrowserAPI.selection) takes for the view, or the `Address` of the selection of another view |
 # | `views/<view id>/output` | what the view shows, as [`output`](@ref) computes it | |
-# | `views/<view id>/output/selection` | what is selected, a [`Selection`](@ref) | a `Selection`, ids of items, or parts that `view(item, indices...)` gives |
-# | `views/<view id>/code` | the code of the project that makes the output | |
-# | `items/<item id>` | the item | `view(item, indices...)` or a `Selection` |
+# | `views/<view id>/output/selection` | what belongs to the pick of the user, a [`Selection`](@ref) | |
+# | `views/<view id>/code` | the code that makes the output | the code of this view alone: a function, its text, the `Address` of a file, or a list of these; for a type with a field `code`, such as a `GraficoView`, a value of that field |
+# | `items/<item id>` | the item | `view(item, indices...)` |
 # | `items/<item id>/data` | its data | |
 # | `items/<item id>/metadata`, `…/label`, `…/type`, `…/source`, `…/groups`, `…/readiness`, `…/error`, `…/subitems` | what the workspace knows about it, without its data | |
 # | `items/<item id>/tags` | the names of its tags | a list of names |
@@ -239,19 +240,19 @@ function field(views_of::Contents{:views}, x::AbstractString)
     haskey(views_of, x) || error("The workspace has no view with the id '$x'")
     return ViewHandle(views_of.workspace, x)
 end
-const VIEW_PARTS = (:output, :label, :input, :state, :code, :run, :messages)
+const VIEW_PARTS = (:output, :input, :state, :code, :run, :messages)
 next_words(::Walk, ::ViewHandle) = String[String(part) for part in VIEW_PARTS]
 field(view::ViewHandle, name::AbstractString) = Symbol(name) in VIEW_PARTS ? ViewAddress(view.id, Symbol(name)) : error("A view has no '$name'")
 
 function next_words(walk::Walk, at::ViewAddress)
     at.part in (:input, :state) && at.name === Symbol("") && return field_names(walk.workspace, at)
     words = next_words(walk, value_at(walk, at))
-    return has_selection(walk, at) ? ["selection"; words] : words
+    return is_output(at) ? ["selection"; words] : words
 end
 # The selection is a part of the output that needs no other part of it.
-has(walk::Walk, at::ViewAddress, name) = name == "selection" && has_selection(walk, at) || name in next_words(walk, at)
-has_selection(walk::Walk, at::ViewAddress)::Bool = at == ViewAddress(at.view, :output) && selection(walk.workspace, "$at/selection") !== nothing
-field_names(workspace::Workspace, at::ViewAddress) = String[String(field.name) for field in view_fields(declared(workspace, at.view)) if field.role === at.part]
+has(walk::Walk, at::ViewAddress, name) = is_output(at) && name == "selection" || name in next_words(walk, at)
+is_output(at::ViewAddress)::Bool = at == ViewAddress(at.view, :output)
+field_names(workspace::Workspace, at::ViewAddress) = String[String(field.name) for field in view_fields(declared(workspace, at.view)) if field.role in (at.part === :input ? (:input,) : (:state, :drawing, :selection, :label))]
 entered(walk::Walk, at::ViewAddress, name::AbstractString) =
     at.name === Symbol("") && (at.part in (:input, :state) || at.part === :output && name == "selection") ? Some(ViewAddress(at.view, at.part, Symbol(name))) :
     entered(walk, value_at(walk, at), name)
@@ -260,8 +261,7 @@ reached(walk::Walk, at::ViewAddress) = reached(walk, value_at(walk, at))
 value_at(walk::Walk, at::ViewAddress) = at.name === Symbol("") ? view_value(walk.workspace, at.view, Val(at.part)) : field_value(walk, at)
 
 view_value(workspace::Workspace, x::String, ::Val{:output}) = compute_output(workspace, x, (;))
-view_value(workspace::Workspace, x::String, ::Val{:label}) = view_label(@lock(workspace.view_table.lock, label_from(workspace.view_table, x)), x)
-view_value(workspace::Workspace, x::String, ::Val{:code}) = view_code(workspace, x)
+view_value(workspace::Workspace, x::String, ::Val{:code}) = choices(workspace, current_view(workspace, x))
 view_value(workspace::Workspace, x::String, ::Val{:run}) = (code_runs!(workspace, x); @lock(workspace.view_table.lock, run_status(workspace.view_table, x)))
 view_value(workspace::Workspace, x::String, ::Val{:messages}) = messages(ViewHandle(workspace, x))
 view_value(workspace::Workspace, x::String, ::Val{part}) where {part} =
@@ -269,14 +269,17 @@ view_value(workspace::Workspace, x::String, ::Val{part}) where {part} =
 
 # The value of the input, the state or the selection at `at`.
 function field_value(walk::Walk, at::ViewAddress)
-    workspace, address = walk.workspace, string(at)
-    view, name = @lock workspace.view_table.lock located(workspace.view_table, address)
-    declared = view_field(view, name).value
-    declared isa ViewInput && return followed_value(workspace, declared) === nothing ? InputItems(declared) : workspace[declared]
-    ## A client gets a selection in the form that it writes.
-    declared isa Selection && waits(walk) && return selection(ViewHandle(workspace, at.view))
-    return copy_state(@lock workspace.view_table.lock address_value(workspace, address))
+    (; workspace) = walk
+    _, field = @lock workspace.view_table.lock located(workspace.view_table, string(at))
+    return field_value(walk, at, field, Val(field.role))
 end
+field_value(walk::Walk, ::ViewAddress, field::ViewField, ::Val{:input}) =
+    field.value === nothing || followed_value(walk.workspace, field.value) === nothing ? InputItems(something(field.value, ViewInput(String[]))) : walk.workspace[field.value]
+field_value(walk::Walk, at::ViewAddress, ::ViewField, ::Val{:label}) = view_label(walk.workspace, @lock(walk.workspace.view_table.lock, label_from(walk.workspace.view_table, at.view)), at.view)
+# A client gets what is selected in the form that it writes.
+field_value(walk::Walk, at::ViewAddress, ::ViewField, ::Val{:selection}) =
+    at.part === :output && waits(walk) ? selection(ViewHandle(walk.workspace, at.view)) : at.part === :output ? written_selection(walk.workspace, at.view) : picked_value(walk.workspace, at.view)
+field_value(walk::Walk, at::ViewAddress, ::ViewField, ::Val) = copy_state(@lock walk.workspace.view_table.lock walk.workspace.view_table.values[string(at)])
 
 """
     InputItems(input)

@@ -140,7 +140,7 @@ const button = (text: string, f: (event: MouseEvent) => void, className = 'butto
   return b
 }
 
-export default renderer('tree', (el, rt, view) => {
+export default renderer('tree', (el, view, ws) => {
   // The spacer has the height of the whole tree, and holds only the visible lines.
   // TODO: a tree of several million lines is taller than a browser allows an element to be.
   const main = document.createElement('div')
@@ -207,14 +207,15 @@ export default renderer('tree', (el, rt, view) => {
     el,
     scroller: main,
     spacer,
-    rt,
+    ws,
     view,
     height: LINE_HEIGHT,
     show: async (rows, chosen, cursor) => {
       // The host refuses an order or a filter that is no SQL, and the tree shows why in place of its lines.
       let refused = ''
-      const found = await output(rt, view.output, { range: rows }).catch(error => ((refused = String(error.message)), { total: 0 }))
+      const found = await output(ws, view.output, { range: rows }).catch(error => ((refused = String(error.message)), { total: 0 }))
       if (!found) return undefined
+      if (found.metadata) keys = found.metadata.toArray().map((row: any) => ({ key: String(row.key), range: Boolean(row.range), number: Boolean(row.number) }))
       first = rows[0]
       shown = found.items?.toArray().map(toLine) ?? []
       empty.textContent = refused || 'No matches'
@@ -227,7 +228,7 @@ export default renderer('tree', (el, rt, view) => {
       return { total: found.total, count: shown.length }
     },
     ids: async rows => {
-      const range = await output(rt, view.output, { range: rows, columns: ['id'] })
+      const range = await output(ws, view.output, { range: rows, columns: ['id'] })
       return range ? idsOf(range.items) : []
     },
     keydown: event => keydown(event),
@@ -365,7 +366,7 @@ export default renderer('tree', (el, rt, view) => {
   // Select the items that pass the filters, from every line of the tree.
   // TODO(scale): the read gives every line; ask the host for the ids that pass instead.
   const selectPassing = async () => {
-    const found = await output(rt, view.output, { range: [0, list.total], columns: ['id', 'passes'] })
+    const found = await output(ws, view.output, { range: [0, list.total], columns: ['id', 'passes'] })
     if (found) list.choose([...new Set<string>(found.items.toArray().filter((row: any) => row.passes).map((row: any) => String(row.id)))])
   }
 
@@ -379,7 +380,7 @@ export default renderer('tree', (el, rt, view) => {
     const close = menu(event.clientX, event.clientY, [
       button('Select members', async () => {
         close()
-        const found = await output(rt, view.output, { group: line.id, range: [0, line.count], columns: ['id'] })
+        const found = await output(ws, view.output, { group: line.id, range: [0, line.count], columns: ['id'] })
         if (found) list.choose(idsOf(found.items))
       }),
     ])
@@ -398,7 +399,7 @@ export default renderer('tree', (el, rt, view) => {
     for (let searched = 0; searched < total; ) {
       const at = (start + searched) % total
       const end = Math.min(at + 1000, total)
-      const labels = await output(rt, view.output, { range: [at, end], columns: ['label'] })
+      const labels = await output(ws, view.output, { range: [at, end], columns: ['label'] })
       const found = labels ? labels.items.toArray().findIndex((row: any) => String(row.label).toLowerCase().startsWith(letters)) : -1
       if (found >= 0) return list.select(at + found)
       searched += end - at
@@ -415,8 +416,8 @@ export default renderer('tree', (el, rt, view) => {
   }
   badge.onclick = () => view.write({ failed: NEXT[state.failed ?? 'hide'] ?? 'hide' })
   view.follow(['failed'], drawBadge)
-  rt.subscribe('failed', async () => {
-    const batch = await rt.read('failed', { range: [0, 0] })
+  ws.subscribe('failed', async () => {
+    const batch = await ws.read('failed', { range: [0, 0] })
     failures = batch.kind === 'items' ? batch.total : 0
     drawBadge()
   })
@@ -431,7 +432,7 @@ export default renderer('tree', (el, rt, view) => {
     if (!inbox.hidden && !inboxList.clientHeight) return
     const read = ++inboxReads
     const visible = around(inboxList, inboxList.scrollTop, LINE_HEIGHT)
-    const batch = await rt.read('inbox', { range: visible })
+    const batch = await ws.read('inbox', { range: visible })
     if (batch.kind !== 'items' || read !== inboxReads) return
     inbox.hidden = batch.total === 0
     inbox.querySelector('.tree-separator')!.textContent = `Inbox (${batch.total.toLocaleString('en-US')})`
@@ -442,7 +443,7 @@ export default renderer('tree', (el, rt, view) => {
   inboxList.onscroll = drawInbox
   // The inbox draws again once it has its height: when it opens, and when the tree shows again.
   new ResizeObserver(drawInbox).observe(inboxList)
-  rt.subscribe('inbox', drawInbox)
+  ws.subscribe('inbox', drawInbox)
   lines.onclick = event => {
     const target = event.target as HTMLElement
     const line = target.closest<HTMLElement>('.tree-line')
@@ -476,8 +477,8 @@ export default renderer('tree', (el, rt, view) => {
   view.follow(['expanded', 'collapsed', 'sort', 'groupby', 'filter', 'search', 'failed'], draw)
   view.follow(['sort'], drawSort)
   view.follow(['groupby'], drawGroup)
-  rt.subscribe('grouptypes', async () => {
-    const batch = await rt.read('grouptypes')
+  ws.subscribe('grouptypes', async () => {
+    const batch = await ws.read('grouptypes')
     kinds = batch.kind === 'table' ? batch.table.toArray().map(row => ({ kind: String(row.kind), label: String(row.label), groupby: Boolean(row.groupby) })) : []
     drawGroup()
   })
@@ -494,14 +495,10 @@ export default renderer('tree', (el, rt, view) => {
   view.follow(['search'], () => {
     if (document.activeElement !== field) field.value = state.search ?? ''
   })
-  // The tags and the metadata keys of the workspace, which the filter bar and the Sort menu offer.
-  rt.subscribe('tags', async () => {
-    const batch = await rt.read('tags')
+  // The tags of the workspace, which the filter bar offers.
+  ws.subscribe('tags', async () => {
+    const batch = await ws.read('tags')
     known = batch.kind === 'table' ? batch.table.toArray().map(row => ({ name: String(row.name), color: String(row.color) })) : []
     drawFilters()
-  })
-  rt.subscribe('metadata', async () => {
-    const batch = await rt.read('metadata')
-    keys = batch.kind === 'table' ? batch.table.toArray().map(row => ({ key: String(row.key), range: Boolean(row.range), number: Boolean(row.number) })) : []
   })
 })

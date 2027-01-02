@@ -133,15 +133,15 @@ DataBrowserSources.SourceDirectory
 
 ### View types
 
-A view is a struct whose fields give its inputs, its outputs and its state, and `output` computes
-what it shows. [Views](views.md) explains how to declare a view and where its inputs come from.
+A view is a struct that holds its state, and a method of `output` computes
+what it shows from its input and its state. [Views](views.md) explains how to declare a view and where its inputs come from.
 
 ```@docs
 DataBrowserAPI.AbstractView
-DataBrowserAPI.AbstractDataView
 DataBrowserAPI.kind
 DataBrowserAPI.output
-DataBrowserAPI.client_states
+DataBrowserAPI.selection
+DataBrowserAPI.Address
 DataBrowserAPI.code
 DataBrowserAPI.ViewInput
 DataBrowserAPI.cast
@@ -182,7 +182,7 @@ DataBrowserCore.item_address
 
 ```@docs
 Base.getindex(::DataBrowserCore.Contents{:items}, ::AbstractVector{<:AbstractString})
-Base.setindex!(::DataBrowserCore.Contents{:items}, ::Union{DataBrowserAPI.SubItem,DataBrowserAPI.Selection}, ::AbstractString)
+Base.setindex!(::DataBrowserCore.Contents{:items}, ::DataBrowserAPI.SubItem, ::AbstractString)
 DataBrowserCore.query
 ```
 
@@ -309,7 +309,7 @@ Grafico.@plot
 Grafico.@invisible
 DataBrowserPlots.ItemPlot
 DataBrowserPlots.item_plots
-DataBrowserPlots.Makie.Figure(::DataBrowserPlots.ItemPlot, ::DataBrowserCore.Workspace, ::AbstractVector{<:AbstractString})
+DataBrowserPlots.Makie.Figure(::DataBrowserPlots.ItemPlot, ::AbstractVector)
 DataBrowserPlots.AbstractPlotView
 DataBrowserPlots.MakieView
 DataBrowserPlots.GraficoView

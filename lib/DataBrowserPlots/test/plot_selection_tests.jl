@@ -50,7 +50,7 @@ end
 
 @testitem "the rectangle in a plot selects data for other views, in every window and for new items" setup=[PlotWindows] begin
     import DataBrowserAPI, DataBrowserCore, DataBrowserRecipes
-    using DataBrowserCore: Selection, close_workspace!, current_view, open_workspace, selection, wait_workspace_idle!
+    using DataBrowserCore: close_workspace!, open_workspace, selection, wait_workspace_idle!
     using DataBrowserPlots, Makie, WgpuMakie
     folder = mktempdir()
     write(joinpath(folder, "a.txt"), "1.5")
@@ -66,30 +66,41 @@ end
     try
         wait_workspace_idle!(workspace)
         a, b = sort!(filter(x -> DataBrowserAPI.data(workspace.items[x]) isa AbstractMatrix, keys(workspace.items)); by=x -> workspace[DataBrowserCore.item_address(x) * "/label"])
-        workspace.items["shown"] = Selection([a])
-        workspace.views["plot"] = MakieView(; items="items/shown", plot="Line")
+        workspace.views["table"] = DataBrowserCore.MetadataTable()
+        workspace["views/table/state/selection"] = [a]
+        workspace.views["plot"] = MakieView()
+        workspace["views/plot/input/items"] = "views/table/output/selection"
         view = workspace.views["plot"]
         chosen() = workspace.items[selection(view).members]
         rows() = [parent(x) => x.indices[1] for x in chosen() if x isa DataBrowserAPI.SubItem]
         rectangle(window) = WgpuMakie.selection(window.window.host.plot.figure)
+        ## A script can give the rectangle while no window shows the plot.
+        workspace["views/plot/state/selection"] = Dict("1,1" => [1.5, 0.0, 3.5, 5.0])
+        @test rows() == [a => [2, 3]]
         one, two = open_window(workspace), open_window(workspace)
         @test waits(() -> figure(one) !== nothing && figure(two) !== nothing)
         ## A script can select too, and the plot leaves it.
-        workspace["views/plot/output/selection"] = [Base.view(workspace.items[a], [1], :)]
+        workspace["views/plot/state/selection"] = [Base.view(workspace.items[a], [1], :)]
         @test rows() == [a => [1]]
 
         ## The user draws a rectangle in one window. x from 1.5 to 3.5, y from 0 to 5.
         @lock WgpuMakie.FIGURE_LOCK rectangle(one)[] = (; axis=only(blocks(one)), limits=Rect2d(1.5, 0, 2, 5))
         @test waits(() -> rows() == [a => [2, 3]])
-        @test current_view(workspace, "plot").rectangle == Dict("1,1" => [1.5, 0.0, 3.5, 5.0])
+        @test workspace["views/plot/state/selection"] == Dict("1,1" => [1.5, 0.0, 3.5, 5.0])
+        ## The same rectangle comes again after a script selected something else, before the plot takes the selection of the script.
+        @lock WgpuMakie.FIGURE_LOCK begin
+            workspace["views/plot/state/selection"] = [Base.view(workspace.items[a], [1], :)]
+            workspace["views/plot/state/selection"] = Dict("1,1" => [1.5, 0.0, 3.5, 5.0])
+        end
+        @test waits(() -> rows() == [a => [2, 3]])
         ## Another item is drawn too, and a larger rectangle holds one of its rows.
-        workspace.items["shown"] = Selection([a, b])
-        workspace["views/plot/state/rectangle"] = Dict("1,1" => [1.5, 0.0, 3.5, 25.0])
+        workspace["views/table/state/selection"] = [a, b]
+        workspace["views/plot/state/selection"] = Dict("1,1" => [1.5, 0.0, 3.5, 25.0])
         @test waits(() -> sort(rows()) == sort([a => [2, 3], b => [2]]))
         @test waits(() -> rectangle(two)[] !== nothing && rectangle(two)[].limits == Rect2d(1.5, 0, 2, 25))
 
         ## The mean of the items is in no item, so its points are the selection.
-        workspace["views/plot/state/plot"] = "Mean"
+        workspace["views/plot/state/choice"] = Dict("iv" => "Mean")
         @test waits(() -> selection(view).members == ["views/plot/output/selection/points"])
         @test DataBrowserAPI.data(only(chosen())) == (x=[2.0], y=[12.0])
         ## The end of the selection.

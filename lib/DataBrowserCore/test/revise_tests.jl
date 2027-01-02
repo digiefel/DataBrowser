@@ -56,7 +56,7 @@ end
     path = joinpath(root, "halves.jl")
     code = """
         # What a `Halves` shows.
-        function API.output(workspace::DBCore.Workspace, view::Halves)
+        function API.output(view::Halves)
             half = view.x / 2
             return (; half)
         end"""
@@ -66,7 +66,8 @@ end
     try
         workspace.views["halves"] = Halves(4)
         workspace.views["tree"] = DBCore.TreeView()
-        workspace.views["code"] = DBCore.CodeView(; code="views/halves/code")
+        workspace.views["code"] = DBCore.CodeView()
+        workspace["views/code/input/code"] = "views/halves/code"
         shown = Channel{Any}(Inf)
         DBCore.subscribe(_ -> put!(shown, read(workspace, "views/code/output").output.pieces), workspace, "views/code/output")
         # The next output that `is_new` accepts.
@@ -99,14 +100,12 @@ end
     import DataBrowserCore as DBCore
     path = joinpath(mktempdir(), "lengths.jl")
     write(path, """
-        struct Lengths <: API.AbstractView
-            items::API.ViewInput
-        end
+        struct Lengths <: API.AbstractView end
         API.kind(::Type{Lengths}) = :lengths
         double(x) = 2x
 
-        function API.output(workspace::DBCore.Workspace, view::Lengths; unit=1)
-            lengths = [length(id) for id in DBCore.items(workspace, view.items)]
+        function API.output(workspace::DBCore.Workspace, items::API.ViewInput, view::Lengths; unit=1)
+            lengths = [length(id) for id in DBCore.items(workspace, items)]
             for (place, σ) in enumerate(lengths)
                 last = σ * unit
             end
@@ -119,14 +118,16 @@ end
     Revise.includet(@__MODULE__, path)
     workspace = open_workspace(define_project("variables"; sources=[], config=API.ProjectConfig(save=false)))
     try
-        workspace.views["lengths"] = Lengths(["items/abc", "items/abcde"])
-        workspace.views["code"] = DBCore.CodeView(; code="views/lengths/code")
+        workspace.views["lengths"] = Lengths()
+        workspace["views/lengths/input/items"] = ["items/abc", "items/abcde"]
+        workspace.views["code"] = DBCore.CodeView()
+        workspace["views/code/input/code"] = "views/lengths/code"
         view = workspace.views["code"]
         piece = only(read(workspace, "views/code/output").output.pieces)
         # Each variable of the function once, where it first gets a value. `x` and `id` are of other functions.
         letters = collect(piece.text)
         @test [join(letters[first:last]) for (first, last, _) in piece.variables] ==
-            ["workspace", "view", "unit", "lengths", "place", "σ", "last", "total", "half"]
+            ["workspace", "items", "view", "unit", "lengths", "place", "σ", "last", "total", "half"]
         paths = Dict(join(letters[first:last]) => path for (first, last, path) in piece.variables)
         value(name) = API.output(view).variables[1][name]
         @test value("lengths") == [3, 5] && value("unit") == 1 && value("total") == 16 && value("half") == 8.0
@@ -142,7 +143,7 @@ end
         workspace["views/code/state/views/" * API.escape_word(paths["lengths"]) * "/views/Vector{Int64}"] = DBCore.TextView()
         @test endswith(read(workspace, inside).shown.view, "TextView")
         workspace["views/code/state/views/" * API.escape_word(paths["lengths"])] = nothing
-        @test isempty(DBCore.current_view(workspace, "code").views)
+        @test isempty(DBCore.current_view(workspace, "code").view.views)
 
         # The code runs again for other items, and after an edit of a function that it calls.
         seen(name, expected) = timedwait(() -> isequal(try value(name) catch end, expected), 20; pollint=0.02)
@@ -209,24 +210,27 @@ end
     workspace = open_workspace(Readings())
     try
         DBCore.wait_workspace_idle!(workspace; timeout=30)
-        workspace.items["selected"] = DBCore.Selection(["abc"])
-        workspace.views["code"] = DBCore.CodeView(; code="files/readings.jl", items="items/selected")
+        workspace.views["table"] = DBCore.MetadataTable()
+        workspace["views/table/state/selection"] = ["abc"]
+        workspace.views["code"] = DBCore.CodeView()
+        workspace["views/code/input/code"] = "files/readings.jl"
+        workspace["views/code/input/items"] = "views/table/output/selection"
         view = workspace.views["code"]
         value(name, f="process") = API.output(view).variables[f][name]
         seen(expected, name...) = timedwait(() -> isequal(try value(name...) catch end, expected), 20; pollint=0.02) === :ok
         @test value("numbers") == [3, 1] && value("total") == 4
         # A function that `process` calls.
         @test value("found", "largest") == 3
-        workspace.items["selected"] = DBCore.Selection(["abcdef"])
+        workspace["views/table/state/selection"] = ["abcdef"]
         @test seen(7, "total")
         @test value("found", "largest") == 6
         # An item that failed shows what led to the error.
-        workspace.items["selected"] = DBCore.Selection(["broken one"])
+        workspace["views/table/state/selection"] = ["broken one"]
         @test seen(10, "top") && occursin("no signal", value("total").message)
 
         # In the mode single, an item that has no values yet waits for `Run`.
         DBCore.send(view, DBCore.Stop())
-        workspace.items["selected"] = DBCore.Selection(["abc"])
+        workspace["views/table/state/selection"] = ["abc"]
         @test timedwait(() -> value("total") === DBCore.WAITS, 20; pollint=0.02) === :ok
         @test read(workspace, "views/code/run").state == "behind"
         wait(DBCore.send(view, DBCore.Run()))
@@ -252,7 +256,7 @@ end
     path = joinpath(root, "scaled.jl")
     code = """
         # µ takes two bytes.
-        API.output(workspace::DBCore.Workspace, view::Scaled) = shifted(view.x) * 2
+        API.output(view::Scaled) = shifted(view.x) * 2
         function shifted(x; offset=10)
             return x + offset
         end
@@ -276,7 +280,8 @@ end
     try
         workspace.views["scaled"] = Base.invokelatest(getglobal(mod, :Scaled), 1)
         view = workspace.views["scaled"]
-        workspace.views["code"] = DBCore.CodeView(; code="files/scaled.jl")
+        workspace.views["code"] = DBCore.CodeView()
+        workspace["views/code/input/code"] = "files/scaled.jl"
         code_view = workspace.views["code"]
         ## Between the end of an old method and the new one, the output is an error.
         shown() = try API.output(view) catch error; error end
@@ -341,11 +346,12 @@ end
     import DataBrowserCore as DBCore
     path = joinpath(mktempdir(), "doubled.jl")
     write(path, """
-        struct Doubled <: API.AbstractDataView end
-        function API.output(value, view::Doubled)
+        struct Doubled <: API.AbstractView end
+        function API.output(value::NamedTuple, view::Doubled)
             twice = 2 .* value.x
             return twice
-        end""")
+        end
+        API.output(items::AbstractVector{<:API.AbstractDataItem}, view::Doubled) = (API.output(API.data(item), view) for item in items)""")
     Revise.includet(@__MODULE__, path)
     project = define_project("data view"; sources=[Source()], config=API.ProjectConfig(save=false))
     register_item!(project, :sample; detect=_ -> true, read=_ -> (x=[1, 2],))
@@ -356,7 +362,8 @@ end
         for (id, input) in ("items" => ["items/$item"], "value" => "items/$item")
             workspace.views[id] = Doubled()
             workspace["views/$id/input/items"] = input
-            workspace.views["code of $id"] = DBCore.CodeView(; code="views/$id/code")
+            workspace.views["code of $id"] = DBCore.CodeView()
+            workspace["views/code of $id/input/code"] = "views/$id/code"
             view = workspace.views["code of $id"]
             @test timedwait(() -> isequal(API.output(view).variables[1]["twice"], [2, 4]), 20; pollint=0.02) === :ok
         end
@@ -405,7 +412,8 @@ end
     workspace = open_workspace(define_project("steps"; sources=[], config=API.ProjectConfig(save=false)))
     try
         workspace.views["steps"] = Steps(["items/abc"])
-        workspace.views["code"] = DBCore.CodeView(; code="views/steps/code")
+        workspace.views["code"] = DBCore.CodeView()
+        workspace["views/code/input/code"] = "views/steps/code"
         view = workspace.views["code"]
         piece = only(API.output(view).pieces)
         letters = collect(piece.text)

@@ -199,8 +199,8 @@ labels, metadata, and data only when code accesses them.
 agent/MCP tools. Every command has a name, inputs, outputs, errors, help text, and predictable
 effects, and is inspectable so agents can discover available actions.
 
-**View.** A *view* shows a part of the workspace: its state, its inputs and outputs, or the code
-that runs it. A view is declared in Julia with its kind, its inputs, its outputs and its persisted
+**View.** A *view* shows a part of the workspace: its state, its items and results, or the code
+that runs it. A view has an input, a state, code and an output: the code computes the output from the input, which the view only reads, and from the state, which the user changes. A view is declared in Julia with its code and its persisted
 state, and it stays in the workspace whether or not it is on screen. A *renderer* draws one kind of
 view, and each client shows the kinds of view it has a renderer for; a *window* is a view shown on
 screen. [Views](views.md) describes the views built today, and the
@@ -244,10 +244,11 @@ workspace = open_workspace(project)            # one live opening
 
 workspace.views["tree"] = TreeView()
 loops = @plot mapping(:data.voltage, :data.polarization; color=:device) * visual(Lines)
-workspace.views["loops"] = GraficoView(loops; items="views/tree/output/selection")
+workspace.views["loops"] = GraficoView(loops)
+workspace["views/loops/input/items"] = "views/tree/output/selection"
 
 ids = query(workspace, "SELECT id FROM items WHERE polarity = 'up'").id
-workspace["views/tree/output/selection"] = ids    # the plot follows the tree, and draws these items
+workspace["views/tree/state/selection"] = ids     # the plot follows the tree, and draws these items
 measured = workspace.items[ids]                   # the items, each as the project made it
 ```
 
@@ -256,9 +257,9 @@ Here `read_header` is a function of the user, which reads the metadata of a file
 A client dispatches the same kinds of actions when users click, drag, or edit plot options, so saved
 workflows store actions in package-owned terms rather than private widget state.
 
-Each view in which the user can select something has a selection, which other views can follow or
-share. The selection has an *address*, as everything in a workspace does: a text that says where a value is, as a path says where
-a file is. For the view `tree`, the address is `views/tree/output/selection`. An assignment to this address changes the selection, and works without a client.
+Every view has a selection, which other views can follow or
+share. What the user selected has an *address*, as everything in a workspace does: a text that says where a value is, as a path says where
+a file is. For the view `tree`, the address is `views/tree/state/selection`. An assignment to this address changes the selection, and works without a client.
 The views that follow or share the selection update after a change from either the REPL or a client, and the
 other selections stay as they are. Public operations name the view that they change, so they never
 depend on the focus of a client. `workspace.items[ids]`

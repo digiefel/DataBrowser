@@ -1,12 +1,11 @@
-// The declarations are in Julia: kind :makie, input items, state plot, plots, limits and size; kind
-// :grafico, input items, state plot, file, limits and size. Both views show a Makie figure.
+// The declarations are in Julia: kind :makie, input items; kind :grafico, input items, code. Both views show a Makie figure, and the states limits
+// and size are of this renderer.
 //
-// A MakieView shows a plot that the project gives for the type of its items. Its state `plots`
-// holds the labels of the plots that fit the items, and the command `plot.choose` writes the one
-// that the user picks among them to the state `plot`.
+// A MakieView shows the figure of its picked code, such as a plot that the project gives for the type of its items. The button for the choices is the same as for every other view, here in the row above the
+// figure (see `choices.ts`).
 //
-// A GraficoView shows a plot made by `@plot`, which the user builds in the plot editor. Its state
-// `file` holds the path of the file whose code makes the plot, such as
+// A GraficoView shows a plot made by `@plot`, which the user builds in the plot editor. Its code
+// can be a file whose last value is the plot, such as
 // `plots/grafico1.jl`, and the button with the name of the file opens a code view of the plot
 // beside the window.
 //
@@ -23,23 +22,15 @@
 
 import { device } from '../../../WgpuMakie/web/host.js'
 import { openViewer } from '../../../WgpuMakie/web/window.js'
+import { choiceButton, followChoices, listed, ownMenus, type CodeChoice } from './choices'
 import { commands } from './commands'
 import { pick } from './picker'
 import { renderer, type View } from './renderer'
-import { whole, type Message, type Runtime, type Window } from './runtime'
+import { whole, type Message, type Workspace, type Window } from './runtime'
 import { sized } from './size'
 
 const SIZE = 'clients/DataBrowserLive/editor'
 const MIN_WIDTH = 200
-
-// For each plot on screen, the function that opens the picker of its plots.
-const choosers = new WeakMap<Element, () => void>()
-
-// Choose the plot of the focused window among the plots that fit its items.
-commands.set('plot.choose', {
-  title: 'Choose plot',
-  run: () => choosers.get(document.querySelector('db-window.focused .plot')!)?.(),
-})
 
 // Show the plot editor of the focused window, a GraficoView, or hide it.
 commands.set('plot.edit', {
@@ -47,50 +38,47 @@ commands.set('plot.edit', {
   run: () => document.querySelector<HTMLButtonElement>('db-window.focused .plot > .edit')?.click(),
 })
 
-// The button that opens the picker of the plots of a MakieView.
-function makie(el: HTMLElement, view: View): HTMLElement {
-  const chosen = document.createElement('button')
-  chosen.className = 'choose'
-  chosen.dataset.command = 'plot.choose'
-  // The host draws the plot of the state `plot`, or the first plot that fits while the state is empty.
-  const plots = (): string[] => (view.state.plots ?? []).map(String)
-  view.follow(['plots', 'plot'], () => {
-    const { plot } = view.state
-    chosen.textContent = (plot ? plots().find(value => value === plot) : plots()[0]) ?? 'Plot'
-  })
-  choosers.set(el, () =>
-    pick(
-      'Plot',
-      plots().map(value => ({ label: value, value })),
-      plot => view.write({ plot }),
-    ),
-  )
-  return chosen
-}
-
 // The button with the name of the file of a GraficoView, which opens the code of the file beside
-// the window. A view gets its file at the first edit in the plot editor.
-function grafico(el: HTMLElement, view: View): HTMLElement {
+// the window. A view gets its file at the first edit in the plot editor. If the view has several plots or
+// files, the button lists them, and its last entry opens the code.
+function grafico(el: HTMLElement, ws: Workspace, view: View): HTMLElement {
   const code = document.createElement('button')
-  code.title = 'Show the code of the plot'
-  view.follow(['file'], () => {
-    const file: string = view.state.file ?? ''
-    code.textContent = file.split('/').at(-1)!
-    code.hidden = !file
+  const address = `views/${view.id}/code`
+  const open = () => el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', inputs: { code: address } } }))
+  let choices: CodeChoice[] = []
+  let file = ''
+  const show = () => {
+    code.className = choices.length ? 'choose' : ''
+    code.title = choices.length ? 'Choose the plot' : 'Show the code of the plot'
+    code.textContent = choices.find(({ picked }) => picked)?.label ?? file.split('/').at(-1)!
+    code.hidden = !choices.length && !file
+  }
+  followChoices(ws, view, found => {
+    choices = found.length > 1 ? found : []
+    show()
+  })
+  ws.subscribe(address, async () => {
+    const reply = await ws.read(address, { columns: ['file', 'picked'] })
+    const picked = reply.kind === 'table' ? reply.table.toArray().find(choice => choice.picked) : undefined
+    file = String(picked?.file ?? '')
+    show()
   })
   code.onclick = event => {
     event.stopPropagation()
-    el.dispatchEvent(new CustomEvent('db-open', { bubbles: true, detail: { kind: 'code', inputs: { code: `views/${view.id}/code` } } }))
+    if (!choices.length) return open()
+    pick('Plot', [...listed(choices, ws, view), { label: 'Show the code', group: 'Code', value: open }], run => run())
   }
   return code
 }
+for (const kind of ['makie', 'grafico']) ownMenus.add(kind)
 
-renderer('makie', (el, rt, view) => draw(el, rt, view, makie(el, view)))
-renderer('grafico', (el, rt, view) => draw(el, rt, view, grafico(el, view), true))
+// The zoom of each axis and the size of the figure.
+renderer('makie', (el, view, ws) => draw(el, ws, view, choiceButton(ws, view).button), { limits: {}, size: [] })
+renderer('grafico', (el, view, ws) => draw(el, ws, view, grafico(el, ws, view), true), { limits: {}, size: [] })
 
 // Draw the figure of the view in `el`, below `button` and the status, with a spinner until it shows. If the
 // view is `editable`, the button Edit is there too.
-function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, editable = false) {
+function draw(el: HTMLElement, ws: Workspace, view: View, button: HTMLElement, editable = false) {
   const status = document.createElement('span')
   const edit = document.createElement('button')
   edit.className = 'edit'
@@ -110,7 +98,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
   const divider = document.createElement('div')
   divider.className = 'divider'
   figures.append(figure, divider, editor)
-  if (editable) resize(figures, divider, editor, rt)
+  if (editable) resize(figures, divider, editor, ws)
   // A spinner in the middle of the figure while the host draws it and its viewer opens.
   const loading = document.createElement('i')
   loading.className = 'loading'
@@ -153,8 +141,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
     }
     loading.hidden = fields.state !== 'loading'
     // The message says why there is no figure. A long one is cut off, so the tooltip shows all of it.
-    status.textContent = fields.message || failure || (fields.state === 'drawn' && fields.failures ? `${fields.failures} failed` : '')
-    status.title = fields.message || failure
+    status.textContent = status.title = fields.message || failure
     edit.classList.toggle('on', (editing = fields.editing))
     editor.hidden = !editing
     if (!editing) controls.clear()
@@ -166,7 +153,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
     if (width && height) to?.send('ResizeEditor', { width, height })
   }
   const open = () => {
-    window = rt.open(view.id, receive, window => {
+    window = ws.open(view.id, receive, window => {
       window.send('Open', {})
       if (editing) window.send('ShowEditor', { shown: true })
       tellSize(window)
@@ -190,7 +177,7 @@ function draw(el: HTMLElement, rt: Runtime, view: View, button: HTMLElement, edi
 }
 
 // Let the user drag `divider` to resize `editor`, which is at the right of the figure or, in a narrow window, below it.
-function resize(figures: HTMLElement, divider: HTMLElement, editor: HTMLElement, rt: Runtime) {
+function resize(figures: HTMLElement, divider: HTMLElement, editor: HTMLElement, ws: Workspace) {
   type Size = { width?: number; height?: number }
   let size: Size = {}
   let dragged: Size | undefined
@@ -214,15 +201,15 @@ function resize(figures: HTMLElement, divider: HTMLElement, editor: HTMLElement,
   }
   // The workspace gets the size once, at the end.
   divider.onpointerup = () => {
-    if (dragged && dragged !== size) rt.write(SIZE, (size = dragged))
+    if (dragged && dragged !== size) ws.write(SIZE, (size = dragged))
     dragged = undefined
   }
   divider.onpointercancel = () => {
     dragged = undefined
     show(size)
   }
-  rt.subscribe(SIZE, async () => {
-    size = JSON.parse(whole(await rt.read(SIZE)) ?? '{}')
+  ws.subscribe(SIZE, async () => {
+    size = JSON.parse(whole(await ws.read(SIZE)) ?? '{}')
     if (!dragged) show(size)
   })
 }

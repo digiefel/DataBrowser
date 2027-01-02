@@ -1108,21 +1108,8 @@ highlights the part that it holds.
 The workspace keeps the item until `delete!(workspace.items, id)`, also in the next session. The item
 belongs to no group of `item`, and goes to no store: the workspace makes it again from `item`
 when something needs it.
-
-    workspace.items[id] = Selection(members)
-
-Make a selection of the items `members` an item of `workspace` with the id `id`. The views that
-take this item as their selection, or as an input, share it and follow it. The selection
-belongs to no group of its members.
-
-```julia
-workspace.items["<selection id>"] = Selection(["<item id>"])
-workspace.views["<view id>"] = <view type>(; selection=workspace.items["<selection id>"])    # shares the selection
-workspace.views["<id of another view>"] = <view type>(; items="items/<selection id>")        # follows it
-workspace.items["<selection id>"] = Selection(["<another item id>"])                         # both views show it
-```
 """
-Base.setindex!(items_of::Contents{:items}, item::Union{SubItem,Selection}, x::AbstractString) =
+Base.setindex!(items_of::Contents{:items}, item::SubItem, x::AbstractString) =
     (change!(items_of.workspace, items_of, x, item); items_of)
 
 function change!(workspace::Workspace, ::Contents{:items}, x::AbstractString, sub::SubItem)::Nothing
@@ -1132,9 +1119,6 @@ function change!(workspace::Workspace, ::Contents{:items}, x::AbstractString, su
         reselected!(workspace, x)
     end
 end
-change!(workspace::Workspace, ::Contents{:items}, x::AbstractString, selection::Selection)::Nothing =
-    onbookkeeper(() -> assign_selection!(workspace, String(x), copy(selection.members)), workspace)
-
 # Remove an item that was assigned, with the results of the calls of `process` that took it. A selection leaves with the subitems that
 # views made for it.
 Base.delete!(items_of::Contents{:items}, x::AbstractString) =

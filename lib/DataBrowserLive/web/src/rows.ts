@@ -4,8 +4,8 @@
 // click with Shift every row from the last one clicked, and a click with Cmd or Ctrl adds rows to
 // the selection or removes one. Cmd-A selects every row of every table, and Escape or a click
 // beside the rows clears the selection. While the mouse drags, only this window marks the rows;
-// at the release, the view writes the selection to its output once. The workspace makes it a
-// subitem of the item. A view without an output `selection` selects no rows.
+// at the release, the view writes the rows to its state `selection` once. The workspace makes a
+// subitem of the item from them. A value in the code of a code view has no such state, so its rows cannot be selected.
 //
 // The address items/<id>/subitems gives every subitem of an item, also one that a script made, with
 // its positions in each dimension as ranges. The view reads it each time it draws the item, and
@@ -13,7 +13,7 @@
 // TODO: select elements of an array, a rectangle of an image, characters of a text and fields of a structure.
 
 import type { View } from './renderer'
-import { at, whole, type Runtime, type Span } from './runtime'
+import { at, whole, type Workspace, type Span } from './runtime'
 
 // Whether one of `spans`, sorted ranges that do not overlap, holds the position `at`.
 const within = (spans: Span[], at: number) => {
@@ -30,10 +30,10 @@ const within = (spans: Span[], at: number) => {
 }
 
 /** The selected rows of the data view `view`, which draws in `el`. */
-export function rowSelection(el: HTMLElement, rt: Runtime, view: View) {
-  const output = view.outputs.selection as string | undefined
+export function rowSelection(el: HTMLElement, ws: Workspace, view: View) {
+  const picked = view.addresses.selection as string | undefined
   // The rows that this view selects in the table of each item, counted from 0, or 'all', as its
-  // output `selection` holds them. While the mouse drags across the rows of a table, `dragging`
+  // state `selection` holds them. While the mouse drags across the rows of a table, `dragging`
   // holds the rows from where it started to where it is, which this window marks until the
   // release; with `adding`, the rows join the selection, and otherwise they replace it.
   let chosen = new Map<string, Set<number> | 'all'>()
@@ -48,14 +48,14 @@ export function rowSelection(el: HTMLElement, rt: Runtime, view: View) {
   const markAll = () => {
     for (const [body, grid] of grids) body.isConnected ? grid.mark() : grids.delete(body)
   }
-  // Write the selection to the output: for each item, the rows counted from 1, as in Julia, and every column.
+  // Write the state: for each item, the rows counted from 1, as in Julia, and every column.
   // TODO(scale): a range of rows is written as the list of its rows.
   const commit = () => {
-    if (output) rt.write(output, Object.fromEntries([...chosen].map(([id, rows]) => [id, [rows === 'all' ? ':' : [...rows].sort((a, b) => a - b).map(row => row + 1), ':']])))
+    if (picked) ws.write(picked, Object.fromEntries([...chosen].map(([id, rows]) => [id, [rows === 'all' ? ':' : [...rows].sort((a, b) => a - b).map(row => row + 1), ':']])))
     markAll()
   }
 
-  if (output) {
+  if (picked) {
     // A press beside the rows of a table clears the selection; a press on a button or on a scroll bar keeps it.
     el.addEventListener('pointerdown', event => {
       const target = event.target as HTMLElement
@@ -80,15 +80,15 @@ export function rowSelection(el: HTMLElement, rt: Runtime, view: View) {
       }
     }
     parent?.addEventListener('keydown', pressed)
-    // The selection can also change in the host, or in another window of the view. The output holds,
+    // The selection can also change in the host, or in another window of the view. The state holds,
     // for each item, the rows and then the columns.
-    rt.subscribe(output, async () => {
-      const reply = await rt.read(output)
+    ws.subscribe(picked, async () => {
+      const reply = await ws.read(picked)
       const next = new Map<string, Set<number> | 'all'>()
       if (reply.kind === 'structure')
         for (const { name } of reply.fields) {
           // An item that left the selection meanwhile has no rows; the next revision lists the others.
-          const rows = (await rt.read(at(output, name)).then(whole, () => null))?.[0]
+          const rows = (await ws.read(at(picked, name)).then(whole, () => null))?.[0]
           if (rows === ':') next.set(name, 'all')
           else if (Array.isArray(rows)) next.set(name, new Set(rows.map(row => Number(row) - 1)))
         }
@@ -100,7 +100,7 @@ export function rowSelection(el: HTMLElement, rt: Runtime, view: View) {
   return {
     /** Mark the table or the grid in `body`, which shows the data of the item `id`, with `mark` after each change. */
     add: (body: HTMLElement, id: string, selectable: boolean, mark: () => void) => {
-      grids.set(body, { id, selectable: selectable && !!output, mark })
+      grids.set(body, { id, selectable: selectable && !!picked, mark })
     },
     remove: (body: HTMLElement) => {
       grids.delete(body)
@@ -121,7 +121,7 @@ export function rowSelection(el: HTMLElement, rt: Runtime, view: View) {
 
     /** Read the subitems of the item `id`, and mark the cells that they hold: a cell at a row and a column, and at the first element of every other dimension. */
     readSubitems: async (id: string) => {
-      const reply = await rt.read(at('items', id, 'subitems')).catch(() => undefined)
+      const reply = await ws.read(at('items', id, 'subitems')).catch(() => undefined)
       if (reply?.kind !== 'subitems' || !reply.subitems.length) held.delete(id)
       else {
         const { subitems } = reply

@@ -13,14 +13,38 @@
 //     this window      width 80 ──▶ width 90 ───────────────────────▶ 90
 //     the workspace         └─────▶ 80 ──▶ "80" arrives after 90: ignored
 
-import type { DeclaredView, View } from './renderer'
-import { whole, type Runtime } from './runtime'
+import type { DeclaredView, Entries, View } from './renderer'
+import { whole, type Part, type Reply, type Workspace } from './runtime'
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
-/** The view `declared` with `state`, `write` and `follow`, for one window that reaches the workspace through `rt`. */
-export function withState(rt: Runtime, declared: DeclaredView): View {
-  const addresses: Record<string, string> = { ...declared.addresses, ...declared.outputs }
+/**
+ * Follow the output of a view, or a piece of it, for `View.follow`: `f` gets its value, or the entries `part` of it. A view that lists items takes these entries
+ * as its state `range`, if it has one, and any other value takes them in the terms of its kind.
+ */
+export function followOutput(ws: Workspace, view: DeclaredView, name: string, f: (value: any) => unknown, part?: Entries): (part: Entries) => void {
+  const address = view.output + name.slice('output'.length)
+  const asked = (): Part => {
+    if (!part || (name === 'output' && !('range' in view.addresses))) return {}
+    const range: [number, number] = [part.from - 1, part.to]
+    return name === 'output' ? { range } : { range, rows: range, ranges: [range], fields: range }
+  }
+  const draw = async () => f(value(await ws.read(address, asked())))
+  ws.subscribe(address, draw)
+  return next => {
+    part = next
+    draw().catch(console.error)
+  }
+}
+const value = (reply: Reply): any => {
+  if (reply.kind === 'failure') throw new Error(reply.message)
+  return reply.kind === 'output' ? reply.output : reply.kind === 'table' ? reply.table : whole(reply)
+}
+const isOutput = (names: string | string[]): names is string => typeof names === 'string' && /^output(\/|$)/.test(names)
+
+/** The view `declared` with `state`, `write` and `follow`, for one window that reaches the workspace through `ws`. */
+export function withState(ws: Workspace, declared: DeclaredView): View {
+  const { addresses } = declared
   const state: Record<string, any> = {}
   const followers: { names: string[]; f: () => unknown }[] = []
   // For each followed state: the number of writes of this window, how many of them the workspace has not
@@ -41,7 +65,7 @@ export function withState(rt: Runtime, declared: DeclaredView): View {
   const read = async (name: string): Promise<unknown> => {
     const own = entry(name)
     const before = own.writes
-    const value = whole(await rt.read(at(name)))
+    const value = whole(await ws.read(at(name)))
     if (own.unanswered) return (own.again = true)
     if (own.writes !== before) return read(name)
     if (name in state && same(state[name], value)) return
@@ -60,7 +84,7 @@ export function withState(rt: Runtime, declared: DeclaredView): View {
         state[name] = values[name]
         own.writes++
         own.unanswered++
-        rt.write(address, values[name]).then(refused => {
+        ws.write(address, values[name]).then(refused => {
           // The workspace keeps its value when it refuses a write, so the state returns to it.
           own.again ||= refused !== undefined
           if (--own.unanswered || !own.again) return
@@ -70,11 +94,14 @@ export function withState(rt: Runtime, declared: DeclaredView): View {
       }
       changed(names)
     },
-    follow(names, f) {
+    follow(asked, f, part) {
+      if (isOutput(asked)) return followOutput(ws, declared, asked, f, part)
+      const names = [asked].flat()
       const known = new Set(followers.flatMap(follower => follower.names))
       followers.push({ names, f })
-      for (const name of names) if (!known.has(name)) rt.subscribe(at(name), () => read(name))
+      for (const name of names) if (!known.has(name)) ws.subscribe(at(name), () => read(name))
       if (names.every(name => name in state)) f()
+      return () => {}
     },
   }
 }

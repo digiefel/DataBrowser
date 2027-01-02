@@ -9,7 +9,7 @@
 
 import { run } from './commands'
 import { phone } from './phone'
-import type { Runtime } from './runtime'
+import type { Workspace } from './runtime'
 
 /** One line of the screen. `given` is the value that "Reset" brings back, and `about` the text in Markdown. */
 type Setting = { name: string; title: string; value: unknown; given: unknown; about: string }
@@ -86,7 +86,7 @@ function line(first: Setting, write: (value: unknown) => Promise<string | undefi
 }
 
 /** Show the settings screen, or close it when it is open. */
-export function toggleSettings(rt: Runtime) {
+export function toggleSettings(ws: Workspace) {
   const open = document.querySelector<HTMLElement>('db-settings')
   if (open) return open.dispatchEvent(new Event('close'))
 
@@ -109,14 +109,14 @@ export function toggleSettings(rt: Runtime) {
   // Follow the table at `address`, with a line for each of its rows in the section of the same name.
   const follow = (address: string, setting: (row: any) => Setting, changed = (_: Setting[]) => {}) => {
     const lines = new Map<string, ReturnType<typeof line>>()
-    return rt.subscribe(address, async () => {
-      const reply = await rt.read(address).catch(() => null)
+    return ws.subscribe(address, async () => {
+      const reply = await ws.read(address).catch(() => null)
       if (reply?.kind !== 'table') return
       const settings = reply.table.toArray().map(setting)
       for (const one of settings) {
         const found = lines.get(one.name)
         if (found) found[1](one)
-        else lines.set(one.name, line(one, value => rt.write(`${address}/${one.name}`, value)))
+        else lines.set(one.name, line(one, value => ws.write(`${address}/${one.name}`, value)))
       }
       // The place of a line changes only when a line comes or goes, since moving an element takes the keyboard from it.
       const all = settings.map(({ name }) => lines.get(name)![0])

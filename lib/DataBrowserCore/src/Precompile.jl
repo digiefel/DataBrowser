@@ -71,8 +71,9 @@ function precompile_engine()::Nothing
                 ids = sort!(keys(workspace.items))
                 materialize_items(workspace, ids)
                 workspace.views["tree"] = TreeView()
-                workspace.views["metadata"] = MetadataTable(; selection=workspace["views/tree/output/selection"])
-                workspace["views/tree/output/selection"] = ids[1:2]
+                workspace.views["metadata"] = MetadataTable()
+                workspace["views/metadata/state/selection"] = DataBrowserAPI.Address("views/tree/state/selection")
+                workspace["views/tree/state/selection"] = ids[1:2]
                 wait_workspace_idle!(workspace)
                 close_workspace!(workspace)
                 ## Open it again: now the items come from the cache, and a window reads what it shows

@@ -7,6 +7,6 @@ using DataBrowserPlots: DataBrowserPlots, ItemPlot
 using DataBrowserRecipes: Project
 
 DataBrowserPlots.item_plots(project::Project, T::Type{<:DataBrowserAPI.AbstractDataItem}) =
-    ItemPlot[ItemPlot(r.label, r.setup, r.draw) for r in project.plots if r.kind === DataBrowserAPI.kind(T)]
+    ItemPlot[ItemPlot(r.label, r.setup, r.draw; made_at=r.registered) for r in project.plots if r.kind === DataBrowserAPI.kind(T)]
 
 end

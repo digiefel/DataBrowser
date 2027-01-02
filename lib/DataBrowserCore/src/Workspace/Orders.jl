@@ -121,6 +121,8 @@ end
 # The id of the view whose output is computed, whose order the workspace keeps: `outputs` sets it. It is empty
 # for a view that the workspace does not hold, as in `output(workspace, TreeView())`.
 const READ_VIEW = ScopedValue("")
+# The workspace that runs the code of a view, such as `output`, for code that needs more of it than the items.
+const RUN_IN = ScopedValue{Union{Nothing,Workspace}}(nothing)
 
 """
     page(workspace; range=nothing, sort="", filter="", shelf="tree", groupby=nothing, expanded=String[],

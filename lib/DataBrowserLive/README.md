@@ -31,7 +31,7 @@ its own. The design is in
 | `web/src/colors.css`, `web/colors/` | The color schemes |
 | `web/src/controls.css` | The controls that every view uses: a toolbar, and the fields, buttons, menus and chips in it |
 | `web/src/picker.ts` | The picker: a list that filters as the user types |
-| `web/src/runtime.ts` | The runtime client: `subscribe`, `read`, `write`, `request` and `open`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
+| `web/src/runtime.ts` | The workspace as renderers use it: `subscribe`, `read`, `write`, `request` and `open`, over a WebSocket to the Julia host, and the addresses under `terminal/` over a WebSocket to the desktop app |
 | `web/src/renderer.ts` | The renderers of this client, one for each kind of view |
 | `web/src/mods.ts` | The mods: renderers in the folder `mods` of the project and in Julia packages, loaded while the app runs, and the bridge of a mod that is an HTML page in a frame |
 | `web/src/metadata.ts` | The renderer of the kind `metadata`: the metadata of the items as one table |
@@ -429,7 +429,7 @@ project folder
 ├── databrowser.toml
 ├── views.jl              struct Counter <: AbstractView; count::Int end
 └── mods/
-    ├── note.js           a module:   export default { view: 'Note', state: { text: '' }, render(el, rt, view) }
+    ├── note.js           a module:   export default { view: 'Note', state: { text: '' }, render(el, view, ws) }
     ├── counter.html      a page:     <meta name="databrowser-view" content="Counter">
     └── typst/            a folder:   the page index.html, and the files that it loads
         ├── index.html                <meta name="databrowser-view" content="Typst"> <script src="editor.js">
@@ -440,8 +440,9 @@ A mod takes one of three forms.
 
 A *module* is a JavaScript file that exports one object, `{ view, state, render }`. `view` is the
 name of the type, such as `'Note'`, or for a Julia type also its full name, such as
-`'Main.Counter'`. `state`, which a mod for a Julia type leaves out, gives the starting value of each
-state. DataBrowserLive calls `render(el, rt, view)` to
+`'Main.Counter'`. `state` gives the starting value of each
+state. For a Julia type, it lists only the states that the struct lacks because just the drawing uses them, such as a color:
+Julia never gets them, so a change of the color draws the view again and computes nothing. If the struct has a field of that name, the mod does not load. DataBrowserLive calls `render(el, view, ws)` to
 draw a view in the element `el`, as it calls its own renderers, which [Add a renderer](#add-a-renderer)
 describes. The module runs inside the web client, so it can use its styles, such as `color: var(--accent)` for a color of
 `web/src/colors.css`, and the classes of `web/src/controls.css` for its controls:
@@ -465,11 +466,11 @@ scripts run:
 
 | Name | What it is or does |
 | --- | --- |
-| `databrowser.view` | the view: its `id`, and the addresses of its states, in `addresses`, and of its `inputs` and `outputs` |
-| `databrowser.view.state` | the values of the states that the page follows or has written, also after a change in another window |
+| `databrowser.view` | the view: its `id`, and the addresses of its states, in `addresses`, of its `inputs`, and of its `output` |
+| `databrowser.view.state` | the present value of each state, from the workspace, a moment after the page opens |
 | `databrowser.view.write(values)` | gives states new values, such as `{ count: 3 }`, here at once and in the workspace |
-| `databrowser.view.follow(names, f)` | calls `f()` once the states `names` are known, and after each change of one |
-| `databrowser.read(address, part)` | a promise of the value at `address`, as `rt.read` gives it, where each Arrow table is a list of rows |
+| `databrowser.view.follow(names, f)` | calls `f()` once the states `names` are known, and after each change of one. For the output, or a part of it such as `'output/counts'`, it calls `f(value)`, and `{ from, to }` as a third argument asks for these entries alone |
+| `databrowser.read(address, part)` | a promise of the value at `address`, as `ws.read` gives it, where each Arrow table is a list of rows |
 | `databrowser.write(address, value)` | writes `value` to `address` |
 | `databrowser.subscribe(address, f)` | calls `f(revision)` at each new revision of `address`, and returns the function that stops it |
 | `databrowser.open(view, receive, begin)` | gets the messages of the view with the id `view`: calls `receive({ type, fields })` for each, and returns an object whose `send(type, fields)` sends the view one. `begin`, which can be left out, is called at the start and after a lost connection |
@@ -522,7 +523,7 @@ changes the width of `Pulse(2, 0.8)` with two buttons:
 ```js
 export default {
   view: 'PulseView',
-  render(el, rt, view) {
+  render(el, view) {
     for (const factor of [0.5, 2]) {
       const button = el.appendChild(document.createElement('button'))
       button.textContent = `× ${factor}`
@@ -534,7 +535,7 @@ export default {
 
 `view.state` has the values from the code, and `view.write` changes the code. While a mouse button or a finger is down in the widget, a write is only tried: the
 plot follows, and the file changes when the user lets go. For a value that the user only looks at, such as the one under the mouse in a list, use
-`view.write({ … }, { trial: true })`, and write the value from before when the user looks away. The file stays as it is if Julia has loaded it. The file of a plot from the plot editor changes with each trial. `rt.read(view.output)` gives what the method of `output` returns.
+`view.write({ … }, { trial: true })`, and write the value from before when the user looks away. The file stays as it is if Julia has loaded it. The file of a plot from the plot editor changes with each trial. `ws.read(view.output)` gives what the method of `output` returns.
 
 The widgets of DataBrowser are mods too, in the file `web/widgets.js` of the package DataBrowserWidgets. The file exports a list of mods, one for each of
 its views: `NumberView`, `IntervalView`, `ColorView`, `DateView`, `ChoiceView` and `FailedView`. A mod of the project for the same view takes its place.
@@ -547,19 +548,16 @@ julia --project=bench --threads=auto -i examples/widgets/widgets.jl
 
 ## Add a renderer
 
-A renderer draws one kind of view into an element. `view.follow` and `view.write` keep the states of the view the
-same in all its windows, and `rt` reaches everything else in the workspace, such as an input:
+A renderer draws one kind of view into an element. `view.follow` gives it the output of the view, or a part of it, and `view.follow` and `view.write` keep the states of the view the
+same in all its windows. The third argument `ws`, which this renderer leaves out, reaches everything else in the workspace, such as another view:
 
 ```ts
 import { renderer } from './renderer'
-import { whole } from './runtime'
 
-export default renderer('text', (el, rt, view) => {
-  rt.subscribe(view.inputs.text, async () => {
-    el.textContent = String(whole(await rt.read(view.inputs.text)))
-  })
+export default renderer('text', (el, view) => {
+  view.follow('output/text', text => (el.textContent = text))
 })
 ```
 
 Import the file in `web/src/main.ts`, as `metadata.ts` is. A renderer may return a function, which
-the window calls when it draws the view again or closes, after it ended the subscriptions of `rt`.
+the window calls when it draws the view again or closes, after it ended the subscriptions of `ws`.

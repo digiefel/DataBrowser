@@ -109,22 +109,21 @@ end
         try
             wait_workspace_idle!(ws; timeout=20)
             @test [API.data(item).value for item in ws.items[["a", "b"]]] == [[2.0], [3.0]]
-            ws.views["tree"] = TreeView(; selection=API.Selection(["a", "b"]))
+            ws.views["tree"] = TreeView()
+            ws["views/tree/state/selection"] = ["a", "b"]
             tree = ws.views["tree"]
-            ## The selection is an item too, which no file gives.
-            from_files() = setdiff(items_of(ws), [API.id(selection(tree))])
 
             write(b, "c 16")
             changed()
-            @test from_files() == ["a", "c"]
+            @test items_of(ws) == ["a", "c"]
             @test API.data(ws.items["c"]).value == [4.0]
 
             rm(b)
             changed()
-            @test from_files() == ["a"]
+            @test items_of(ws) == ["a"]
             write(b, "b 25")
             changed()
-            @test from_files() == ["a", "b"]
+            @test items_of(ws) == ["a", "b"]
             # `b` stays selected while the file gives other items or none, and is shown again when
             # the file gives it again.
             @test API.members(selection(tree)) == ["a", "b"]

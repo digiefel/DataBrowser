@@ -52,17 +52,17 @@ function _precompile_browser(workspace, ids)::Nothing
         (Dict("op" => "read", "address" => address) for address in
             ("clients/DataBrowserLive/layout", "views", "status", "types", "views/tree/state/range", "views/tree/state/expanded",
              "views/tree/state/failed", "views/tree/output/selection", "views/metadata/state/range",
-             "views/data/state/views", "views/plot/state/plots",
-             "views/plot/state/plot"))...,
+             "views/data/state/views",
+             "views/plot/state/choice"))...,
         Dict("op" => "read", "address" => "timeline", "columns" => ["time", "reads"]),
         Dict("op" => "read", "address" => "errors", "range" => [0, 10], "columns" => ["id", "call", "summary"]),
         Dict("op" => "read", "address" => "failed", "range" => [0, 0]),
         Dict("op" => "read", "address" => "inbox", "range" => [0, 24]),
         Dict("op" => "read", "address" => "views/tree/output", "range" => [0, 99]),
         Dict("op" => "write", "address" => "views/tree/state/expanded", "value" => String[]),
-        Dict("op" => "write", "address" => "views/tree/output/selection", "value" => first_ids),
+        Dict("op" => "write", "address" => "views/tree/state/selection", "value" => first_ids),
         ## A part of the data of an item that the user selects, which the other windows highlight.
-        Dict("op" => "write", "address" => "views/data/output/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
+        Dict("op" => "write", "address" => "views/data/state/selection", "value" => Dict(first(filter(id -> endswith(id, ".csv"), ids)) => Any[[1, 2], ":"])),
         Dict("op" => "read", "address" => "views/tree/output", "range" => [0, 2], "columns" => ["id"]),
         Dict("op" => "read", "address" => "views/tree/output", "range" => [0, 20], "columns" => ["label"]),
         Dict("op" => "write", "address" => "views/tree/state/range", "value" => [0, 40]),
@@ -122,6 +122,7 @@ function _precompile_plot(workspace)::Nothing
         timedwait(() -> get(drawn, editor, (0, 0)) != before, 60) === :ok || error("The precompile workload got no message for the figure")
         sends(window, DataBrowserPlots.Drawn(drawn[editor]...))
     end
+    describe_view!(workspace, :grafico, [:limits => Dict{String,Any}(), :size => Int[]])
     for plot in (
         @plot(mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = binned(:filename)), begin
             visual(Lines)
@@ -132,7 +133,8 @@ function _precompile_plot(workspace)::Nothing
             visual(Scatter)
         end),
     )
-        workspace.views["plot"] = GraficoView(plot; items="views/tree/output/selection")
+        workspace.views["plot"] = GraficoView(plot)
+        workspace["views/plot/input/items"] = "views/tree/output/selection"
         state[] = "loading"
         empty!(drawn)
         workspace["views/plot/state/size"] = [600, 400]
@@ -157,7 +159,7 @@ function _precompile_plot(workspace)::Nothing
         ## The user drags a rectangle over the left half of a 2D plot, which selects rows of the items.
         for axis in filter(block -> block isa Axis, figure.content)
             (x, y), (width, height) = axis.finallimits[].origin, axis.finallimits[].widths
-            workspace["views/plot/state/rectangle"] = Dict(DataBrowserPlots.place(axis) => [x, y, x + width / 2, y + height])
+            workspace["views/plot/state/selection"] = Dict(DataBrowserPlots.place(axis) => [x, y, x + width / 2, y + height])
             timedwait(() -> !isempty(members(workspace["views/plot/output/selection"])), 60) === :ok || error("The rectangle of the precompile workload selects nothing")
         end
         close(window)
@@ -168,9 +170,11 @@ end
 # Show the code of the plot of the selected items, and the value of a variable in it, so that the first click on a variable
 # of a plot does not wait for the compiler.
 function _precompile_code(workspace)::Nothing
-    workspace.views["plot"] = MakieView(; items="views/tree/output/selection")
-    views = Dict{String,DataBrowserCore.AbstractDataView}("2/axis" => SmartView())
-    workspace.views["code"] = CodeView(; code="views/plot/code", views)
+    workspace.views["plot"] = MakieView()
+    workspace["views/plot/input/items"] = "views/tree/output/selection"
+    views = Dict{String,DataBrowserCore.AbstractView}("2/axis" => SmartView())
+    workspace.views["code"] = CodeView(; views)
+    workspace["views/code/input/code"] = "views/plot/code"
     read(workspace, "views/code/output")
     isempty(read(workspace, "views/code/output/shown/2%2Faxis").shown.type) && error("The precompile workload got no value of a variable")
     return nothing
@@ -196,7 +200,7 @@ function _precompile_engine()::Nothing
             ids = sort!(keys(workspace.items))
             workspace.items[ids]
             _precompile_browser(workspace, ids)
-            workspace["views/tree/output/selection"] = filter(endswith(".csv"), ids)[1:2]
+            workspace["views/tree/state/selection"] = filter(endswith(".csv"), ids)[1:2]
             _precompile_plot(workspace)
             _precompile_code(workspace)
             close_workspace!(workspace)

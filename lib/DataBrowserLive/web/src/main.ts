@@ -21,11 +21,12 @@ import './image'
 import './grid'
 import './data'
 import './terminal'
-import { at, connect, route, whole, type Runtime } from './runtime'
-import { renderers, type DeclaredView } from './renderer'
+import { at, connect, route, whole, type Workspace } from './runtime'
+import { drawingStates, renderers, type DeclaredView } from './renderer'
 import { withState } from './state'
 import { loadMods, RENDERER_CHANGED } from './mods'
 import { givePictures } from './pictures'
+import { choiceButton, ownMenus } from './choices'
 import { followTheme } from './theme'
 import { commands, followProject, keyOf, notice, run } from './commands'
 import { several } from './list'
@@ -69,7 +70,7 @@ const host = connect(
   window.databrowser ?? new URL('..', location.href).href.replace(/^http/, 'ws').replace(/\/$/, ''),
   now => document.body.classList.toggle('no-answer', !now),
 )
-const rt = window.databrowserTerminals ? route(host, connect(window.databrowserTerminals)) : host
+const ws = window.databrowserTerminals ? route(host, connect(window.databrowserTerminals)) : host
 // A window whose kind has a new renderer, such as a mod saved again, draws its view again.
 window.addEventListener(RENDERER_CHANGED, event => {
   const kind = (event as CustomEvent<string>).detail
@@ -103,7 +104,7 @@ const inputOf = (view: DeclaredView): string | undefined => (view.kind === 'code
 /** A window: one view on screen, under a thin title bar with the view's label and kind. */
 class DBWindow extends HTMLElement {
   stops: (() => void)[] = []
-  rt = rt
+  ws = ws
   // What the renderer returned: a promise, if it draws later.
   drawing: unknown
   declared = ''
@@ -164,7 +165,7 @@ class DBWindow extends HTMLElement {
     title.innerHTML =
       `<button class="view" data-command="window.${phone ? 'menu' : 'open-view'}"></button>${wired}<span class="kind"></span>` +
       buttons.map(([name, drawing]) => `<button data-command="${name}">${drawing}</button>`).join('')
-    if (!Object.values(view?.selects ?? {}).some(({ of }) => of === 'items')) title.querySelector('[data-command="select.several"]')?.remove()
+    if (view?.selects.of !== 'items') title.querySelector('[data-command="select.several"]')?.remove()
     title.querySelector('.kind')!.textContent = view?.kind ?? 'Missing'
     // The error that stopped the view.
     const notice = document.createElement('span')
@@ -179,9 +180,9 @@ class DBWindow extends HTMLElement {
       repeat.innerHTML = REPEAT
       notice.after(once, repeat)
       const address = `views/${view.id}/run`
-      this.stops.push(this.rt.subscribe(address, async () => {
+      this.stops.push(this.ws.subscribe(address, async () => {
         // The view can be gone before its answer comes, as when an undo removes it.
-        const reply = await this.rt.read(address).catch(() => undefined)
+        const reply = await this.ws.read(address).catch(() => undefined)
         if (reply?.kind !== 'run') return
         this.run = reply
         repeat.ariaPressed = String(reply.mode === 'continuous')
@@ -191,6 +192,8 @@ class DBWindow extends HTMLElement {
         once.innerHTML = `${reply.state === 'running' ? STOP : RUN}<span>${reply.state === 'running' ? 'Stop' : 'Run'}</span>`
       }))
     }
+    const menu = view && !ownMenus.has(view.kind) ? choiceButton(this.ws, view) : undefined
+    if (menu) this.stops.push(...menu.stops)
     // The last error by the address that the renderer followed, or '' for the renderer itself.
     const failures = new Map<string, string>()
     const failed = (address: string, message?: string) => {
@@ -199,7 +202,7 @@ class DBWindow extends HTMLElement {
       notice.textContent = notice.title = [...failures.values()][0] ?? ''
     }
     this.tabIndex = 0
-    this.replaceChildren(title, body)
+    this.replaceChildren(title, ...(menu ? [menu.button] : []), body)
     // A kind without a renderer shows its name.
     const draw = view && renderers.get(view.kind)
     if (!draw) {
@@ -212,7 +215,7 @@ class DBWindow extends HTMLElement {
     // since the view may be gone.
     let drawn = true
     this.stops.push(() => (drawn = false))
-    const subscribe: Runtime['subscribe'] = (address, f, refused = message => failed(address, message)) => {
+    const subscribe: Workspace['subscribe'] = (address, f, refused = message => failed(address, message)) => {
       if (!drawn) return () => {}
       const follow: typeof f = async revision => {
         try {
@@ -223,22 +226,22 @@ class DBWindow extends HTMLElement {
           throw error
         }
       }
-      const stop = this.rt.subscribe(address, follow, refused)
+      const stop = this.ws.subscribe(address, follow, refused)
       this.stops.push(stop)
       return stop
     }
-    const read: Runtime['read'] = (address, part) =>
-      new Promise((resolve, reject) => this.rt.read(address, part).then(reply => drawn && resolve(reply), error => drawn && reject(error)))
-    const open: Runtime['open'] = (...given) => {
-      const window = this.rt.open(...given)
+    const read: Workspace['read'] = (address, part) =>
+      new Promise((resolve, reject) => this.ws.read(address, part).then(reply => drawn && resolve(reply), error => drawn && reject(error)))
+    const open: Workspace['open'] = (...given) => {
+      const window = this.ws.open(...given)
       this.stops.push(window.close)
       if (!drawn) window.close()
       return window
     }
     // A renderer that fails leaves the other windows alone.
     try {
-      const reached = { subscribe, read, open, write: this.rt.write, request: this.rt.request }
-      this.drawing = draw(body, reached, withState(reached, view))
+      const reached = { subscribe, read, open, write: this.ws.write, request: this.ws.request }
+      this.drawing = draw(body, withState(reached, view), reached)
       if (typeof this.drawing === 'function') this.stops.push(this.drawing as () => void)
     } catch (error) {
       console.error(error)
@@ -269,11 +272,19 @@ class DBWindow extends HTMLElement {
 // keeps its own layout, and so does a phone, whose screen needs another arrangement.
 const LAYOUT = `clients/DataBrowserLive${phone ? 'Phone' : ''}/layout`
 
-// The views of the workspace, each with its label.
-async function readViews(rt: Runtime): Promise<{ view: DeclaredView; label: string }[]> {
-  const reply = await rt.read('views')
+// The views of the workspace, each with its label. The workspace learns the states that only a renderer uses here, before the first view of its kind is drawn. A new
+// Julia process learns them again.
+async function readViews(ws: Workspace, declared = false): Promise<{ view: DeclaredView; label: string }[]> {
+  const views = await declaredViews(ws)
+  const missing = [...drawingStates].filter(([kind, state]) => views.some(({ view }) => view.kind === kind && Object.keys(state).some(name => !(name in view.addresses))))
+  if (declared || !missing.length) return views
+  await Promise.all(missing.map(([kind, state]) => ws.request('viewtypes', 'viewtype.describe', { kind, state })))
+  return readViews(ws, true)
+}
+async function declaredViews(ws: Workspace): Promise<{ view: DeclaredView; label: string }[]> {
+  const reply = await ws.read('views')
   return (reply.kind === 'views' ? reply.table.toArray() : []).map(row => ({
-    view: { id: row.id, kind: row.kind, output: `views/${row.id}/output`, inputs: JSON.parse(row.inputs), outputs: JSON.parse(row.outputs), addresses: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects), runs: row.messages.includes('Start') && row.messages.includes('Stop') },
+    view: { id: row.id, kind: row.kind, output: `views/${row.id}/output`, inputs: JSON.parse(row.inputs), addresses: JSON.parse(row.state), follows: JSON.parse(row.follows), selects: JSON.parse(row.selects), runs: row.messages.includes('Start') && row.messages.includes('Stop') },
     label: row.label,
   }))
 }
@@ -345,19 +356,19 @@ class DBTiling extends HTMLElement {
     }).observe(this.screen)
 
     // A command of the project runs on the view of the focused window. The buttons show the keys.
-    followProject(rt, () => {
+    followProject(ws, () => {
       const view = this.layout && leaves(this.layout).find(leaf => leaf.id === this.focused)?.view
       return view && !terminal(view) ? view : undefined
     }, () => this.render())
 
     // Follow the views of the workspace.
-    rt.subscribe('views', () => this.list())
+    ws.subscribe('views', () => this.list())
 
     // Read the layout at start, and follow it: a script, or this client on another screen, may change it.
     // A workspace without a layout fails the read.
     const read = async () => {
       const written = this.written
-      const text = await rt.read(LAYOUT).then(whole, () => null)
+      const text = await ws.read(LAYOUT).then(whole, () => null)
       // A layout written here during the read is newer than the answer; its own revision follows.
       if (written !== this.written) return
       // The answer to this client's own write changes nothing; applying it would replace the tree under a drag.
@@ -370,7 +381,7 @@ class DBTiling extends HTMLElement {
       this.render()
     }
     read()
-    rt.subscribe(LAYOUT, read)
+    ws.subscribe(LAYOUT, read)
 
     // Follow the status of the workspace. The text and the bar change in place: an element replaced
     // between the press and the release of the mouse would lose the click.
@@ -382,19 +393,18 @@ class DBTiling extends HTMLElement {
     // The status window selects an item in the window used last among those that select items.
     const selectItem = (id: string) => {
       for (const view of this.used()) {
-        const found = Object.entries(view.selects).find(([, { of }]) => of === 'items')
-        if (found) return rt.write(view.outputs[found[0]], [id])
+        if (view.selects.of === 'items') return ws.write(view.addresses.selection, [id])
       }
     }
     // Whether computations failed, which the list of errors in the status window shows.
     let errors = false
-    this.work.onclick = () => toggleStatus(rt, selectItem, errors)
-    commands.set('status.open', { title: 'Status', run: () => toggleStatus(rt, selectItem) })
-    commands.set('settings.open', { title: 'Settings', run: () => toggleSettings(rt) })
+    this.work.onclick = () => toggleStatus(ws, selectItem, errors)
+    commands.set('status.open', { title: 'Status', run: () => toggleStatus(ws, selectItem) })
+    commands.set('settings.open', { title: 'Settings', run: () => toggleSettings(ws) })
     // A phone pairs no other device.
-    if (!phone) this.showPairing = followPairing(rt)
-    rt.subscribe('status', async () => {
-      const text = await rt.read('status').then(whole, () => null)
+    if (!phone) this.showPairing = followPairing(ws)
+    ws.subscribe('status', async () => {
+      const text = await ws.read('status').then(whole, () => null)
       if (typeof text !== 'string') return
       const s = JSON.parse(text)
       const failed = s.level === 'error'
@@ -457,12 +467,12 @@ class DBTiling extends HTMLElement {
       change(async (root, leaf) => {
         let view = `${leaf.view.split('/')[0]}/${fresh()}`
         if (!terminal(leaf.view)) {
-          const reply = await rt.read(`views/${leaf.view}`)
+          const reply = await ws.read(`views/${leaf.view}`)
           if (reply.kind !== 'view') return root
-          delete reply.view.output
-          const declared = reply.view.view as Record<string, unknown>
-          for (const [name, { id, of }] of Object.entries(this.views.get(leaf.view)!.selects)) declared[name] = of === 'items' ? id : ''
-          view = (await rt.request('views', 'view.add', { view: reply.view, id: this.newViewId(this.views.get(leaf.view)!.kind) })).id
+          const { id, of } = this.views.get(leaf.view)!.selects
+          const { selection: _, ...state } = (reply.view.state ?? {}) as Record<string, unknown>
+          reply.view.state = of === 'items' ? { ...state, selection: { address: id } } : state
+          view = (await ws.request('views', 'view.add', { view: reply.view, id: this.newViewId(this.views.get(leaf.view)!.kind) })).id
           await this.list()
         }
         const second = { id: fresh(), view }
@@ -492,11 +502,11 @@ class DBTiling extends HTMLElement {
     }
     commands.set('view.run', {
       title: 'Run view once',
-      run: running((view, { state }) => rt.write(`views/${view}/messages`, { type: state === 'running' ? 'Stop' : 'Run', fields: {} })),
+      run: running((view, { state }) => ws.write(`views/${view}/messages`, { type: state === 'running' ? 'Stop' : 'Run', fields: {} })),
     })
     commands.set('view.continuous', {
       title: 'Run view at each change',
-      run: running((view, { mode }) => rt.write(`views/${view}/messages`, { type: mode === 'single' ? 'Start' : 'Stop', fields: {} })),
+      run: running((view, { mode }) => ws.write(`views/${view}/messages`, { type: mode === 'single' ? 'Start' : 'Stop', fields: {} })),
     })
 
     // The other side of the split takes the place of the closed window, and the view of the window goes
@@ -560,7 +570,7 @@ class DBTiling extends HTMLElement {
     // or REPL by its own label.
     // A new view can be of each kind that a view type of the host declares and that a renderer of this client draws.
     const open = async (show: (make: () => string | Promise<string>) => void) => {
-      const types = await rt.read('viewtypes').then(reply => (reply.kind === 'table' ? reply.table.toArray() : []), () => [])
+      const types = await ws.read('viewtypes').then(reply => (reply.kind === 'table' ? reply.table.toArray() : []), () => [])
       // This client chooses the id of the new view. Two view types of one kind are told apart by the name of the type.
       const drawn = types.filter(({ kind }) => renderers.has(kind))
       const kinds = drawn.map(({ type, kind }) => ({
@@ -568,7 +578,7 @@ class DBTiling extends HTMLElement {
         label: kind,
         detail: drawn.filter(other => other.kind === kind).length > 1 ? type : '',
         value: async () => {
-          const { id } = await rt.request('views', 'view.add', { type, id: this.newViewId(kind), selection: this.selection() })
+          const { id } = await ws.request('views', 'view.add', { type, id: this.newViewId(kind), selection: this.selection() })
           await this.list()
           return id as string
         },
@@ -584,7 +594,7 @@ class DBTiling extends HTMLElement {
       // The REPL of the terminal where Julia started and the one where an agent runs code run also when no window shows them.
       const others = []
       for (const [view, label] of !window.databrowserTerminals ? [] : [['terminal/main', 'main REPL'], ['repl/agent', 'agent REPL']]) {
-        const running = await rt.read(`${view.replace('repl/', 'terminal/')}/status`).then(reply => whole(reply).state === 'running', () => false)
+        const running = await ws.read(`${view.replace('repl/', 'terminal/')}/status`).then(reply => whole(reply).state === 'running', () => false)
         if (running && !shown.some(leaf => leaf.view === view)) others.push({ group: 'Running', label, detail: 'REPL', value: () => view })
       }
       const choices: Choice<() => string | Promise<string>>[] = [
@@ -625,7 +635,7 @@ class DBTiling extends HTMLElement {
           if (!terminal(view)) {
             if (label) this.labels.set(view, label)
             this.render()
-            const written = rt.write(`views/${view}/label`, label)
+            const written = ws.write(`views/${view}/state/label`, label)
             this.renaming = written.catch(() => {})
             return written
           }
@@ -660,12 +670,12 @@ class DBTiling extends HTMLElement {
       const { kind, type: name, label, inputs } = (event as CustomEvent<{ kind: string; type?: string; label?: string; inputs: Record<string, string> }>).detail
       focus(id)
       change(async (root, leaf) => {
-        const types = await rt.read('viewtypes').then(reply => (reply.kind === 'table' ? reply.table.toArray() : []))
+        const types = await ws.read('viewtypes').then(reply => (reply.kind === 'table' ? reply.table.toArray() : []))
         const type = types.find(found => found.kind === kind && (!name || found.type.split('.').at(-1) === name))?.type
         if (!type) return root
-        const { id: view } = await rt.request('views', 'view.add', { view: { view: { type } }, id: this.newViewId(kind) })
-        for (const [name, address] of Object.entries(inputs)) await rt.write(`views/${view}/input/${name}`, address)
-        if (label) await rt.write(`views/${view}/label`, label)
+        const { id: view } = await ws.request('views', 'view.add', { view: { view: { type } }, id: this.newViewId(kind) })
+        for (const [name, address] of Object.entries(inputs)) await ws.write(`views/${view}/input/${name}`, address)
+        if (label) await ws.write(`views/${view}/state/label`, label)
         await this.list()
         const second = { id: fresh(), view }
         this.focused = second.id
@@ -678,7 +688,7 @@ class DBTiling extends HTMLElement {
     this.addEventListener('db-take-items', event => {
       const id = this.windows.get((event.target as HTMLElement).closest<DBWindow>('db-window')?.dataset.id ?? '')?.view?.id
       const selection = this.selection()
-      if (id && selection) rt.write(`views/${id}/input/items`, selection)
+      if (id && selection) ws.write(`views/${id}/input/items`, selection)
     })
 
     // A double click on a title bar, away from its buttons, renames the window. The title bar may have
@@ -893,10 +903,10 @@ class DBTiling extends HTMLElement {
       const show = choices.map(choice => ({ ...choice, group: 'Show', value: () => this.wire(id, choice.value) }))
       const run = [...this.views.values()].filter(view => this.selectionOf(view.id)).map(view => ({
         group: 'Run it on', label: `Selection of ${this.labels.get(view.id) ?? view.id}`, detail: view.kind,
-        hint: items && Object.values(view.selects).some(found => found.id === items) ? '✓' : '',
-        value: () => rt.write(`views/${id}/input/items`, this.selectionOf(view.id)),
+        hint: items && view.selects.id === items ? '✓' : '',
+        value: () => ws.write(`views/${id}/input/items`, this.selectionOf(view.id)),
       }))
-      const own = { group: 'Run it on', label: 'The items of its view', detail: '', hint: items ? '' : '✓', value: () => rt.write(`views/${id}/input/items`, null) }
+      const own = { group: 'Run it on', label: 'The items of its view', detail: '', hint: items ? '' : '✓', value: () => ws.write(`views/${id}/input/items`, null) }
       pick<() => unknown>('Code', [...show, own, ...run], choose => choose())
     })
     this.addEventListener('pointercancel', unwire)
@@ -1020,19 +1030,19 @@ class DBTiling extends HTMLElement {
     // The windows of a view show it once the list of views has it.
     const back = [...has].filter(id => !had.has(id) && !this.views.has(id) && this.removed.has(id))
     // With `replace`, the host takes a view whose selection other views still use.
-    for (const id of back) await rt.request('views', 'view.add', { view: this.removed.get(id), id, replace: true }).then(() => this.removed.delete(id), error => console.error(error))
+    for (const id of back) await ws.request('views', 'view.add', { view: this.removed.get(id), id, replace: true }).then(() => this.removed.delete(id), error => console.error(error))
     if (back.length) await this.list()
 
     const running = new Set(this.layout ? leaves(this.layout).map(leaf => leaf.view).filter(terminal) : [])
     this.layout = after && structuredClone(after)
     for (const leaf of after ? leaves(after) : []) running.delete(leaf.view)
-    for (const view of running) rt.request(view, `${view.split('/')[0]}.stop`, {}).catch(() => {})
+    for (const view of running) ws.request(view, `${view.split('/')[0]}.stop`, {}).catch(() => {})
     this.store()
     this.render()
 
     // A view that the host could not remove gets a window again.
     const gone = [...had].filter(id => !has.has(id) && this.views.has(id))
-    for (const id of gone) await rt.request(`views/${id}`, 'view.remove').then(view => this.removed.set(id, view), error => console.error(error))
+    for (const id of gone) await ws.request(`views/${id}`, 'view.remove').then(view => this.removed.set(id, view), error => console.error(error))
     if (gone.length) await this.list()
   }
 
@@ -1051,14 +1061,13 @@ class DBTiling extends HTMLElement {
     for (const view of this.used()) {
       const followed = Object.values(view.follows)[0]
       if (followed && this.selects(followed)) return followed
-      const items = Object.values(view.selects).find(({ of }) => of === 'items')
-      if (items && !(view.id === replaced && closing)) return items.id
+      if (view.selects.of === 'items' && !(view.id === replaced && closing)) return view.selects.id
     }
   }
 
   // Whether a view selects items in the selection with the id `id`.
   selects(id: string): boolean {
-    return [...this.views.values()].some(view => Object.values(view.selects).some(found => found.id === id && found.of === 'items'))
+    return [...this.views.values()].some(view => view.selects.id === id && view.selects.of === 'items')
   }
 
   // What the view `id` follows: the label of the view whose selection, output or code it follows, the
@@ -1067,7 +1076,7 @@ class DBTiling extends HTMLElement {
     const { kind, follows = {} } = this.views.get(id) ?? {}
     const followed = kind === 'code' ? follows.code : Object.values(follows)[0]
     if (followed === undefined) return kind === 'code' ? '' : 'fixed'
-    const views = [...this.views.values()].filter(view => Object.values(view.selects).some(found => found.id === followed && found.of === 'items'))
+    const views = [...this.views.values()].filter(view => view.selects.id === followed && view.selects.of === 'items')
     const owner = views.find(view => view.id === followed) ?? views[0] ?? this.views.get(/^views\/([^/]+)\//.exec(followed)?.[1] ?? '')
     return owner ? (this.labels.get(owner.id) ?? owner.id) : followed
   }
@@ -1075,8 +1084,7 @@ class DBTiling extends HTMLElement {
   // The address of the selection of items of the view `id`, or nothing when it selects no items.
   selectionOf(id: string): string | undefined {
     const view = this.views.get(id)
-    const name = Object.entries(view?.selects ?? {}).find(([, found]) => found.of === 'items')?.[0]
-    return name === undefined ? undefined : view!.outputs[name]
+    return view?.selects.of === 'items' ? `${view.output}/selection` : undefined
   }
 
   // The address in the view `target` that the wire of the view `id` can follow: its code for a code view, and
@@ -1093,10 +1101,10 @@ class DBTiling extends HTMLElement {
     const input = view && inputOf(view)
     if (!input) return
     if (source === undefined) {
-      const reply = await rt.read(input, { columns: ['id'] })
+      const reply = await ws.read(input, { columns: ['id'] })
       const ids: string[] = reply.kind === 'items' || reply.kind === 'table' ? reply.table.getChild('id')!.toArray() : []
-      await rt.write(input, ids.map(x => at('items', x)))
-    } else await rt.write(input, source)
+      await ws.write(input, ids.map(x => at('items', x)))
+    } else await ws.write(input, source)
     await this.list()
   }
 
@@ -1116,7 +1124,7 @@ class DBTiling extends HTMLElement {
   async list(): Promise<void> {
     const renaming = this.renaming
     await renaming
-    const views = await readViews(rt)
+    const views = await readViews(ws)
     if (renaming !== this.renaming) return this.list()
     this.views = new Map(views.map(({ view }) => [view.id, view]))
     this.labels = new Map(views.map(({ view, label }) => [view.id, label]))
@@ -1127,7 +1135,7 @@ class DBTiling extends HTMLElement {
   store() {
     this.written++
     this.echo = this.layout ? structuredClone(this.layout) : null
-    rt.write(LAYOUT, this.layout ?? null)
+    ws.write(LAYOUT, this.layout ?? null)
   }
 
   // Put every window and border of the layout in its place, and close the windows that left the layout.
@@ -1194,7 +1202,7 @@ class DBTiling extends HTMLElement {
         this.screen.append(window)
       }
       // A window shows a view of the workspace, or a terminal or a REPL, which the terminal renderer draws.
-      window.show(leaf.view, terminal(leaf.view) ? { id: leaf.view, kind: 'terminal', output: '', inputs: {}, outputs: {}, addresses: {}, follows: {}, selects: {} } : this.views.get(leaf.view))
+      window.show(leaf.view, terminal(leaf.view) ? { id: leaf.view, kind: 'terminal', output: '', inputs: {}, addresses: {}, follows: {}, selects: { id: '', of: 'parts' } } : this.views.get(leaf.view))
       window.name(this.label(leaf))
       if (!terminal(leaf.view)) window.source(this.source(leaf.view))
       const { x, y, w, h } = this.zoomed === leaf.id ? { x: 0, y: 0, w: 1, h: 1 } : this.rects.get(leaf.id)!
@@ -1276,15 +1284,15 @@ if (window.databrowserPictures) {
   // One window in the corner of the page shows each view. `style.css` hides its title bar.
   const window = document.createElement('db-window') as DBWindow
   document.body.append(window)
-  followTheme(rt)
-  givePictures(rt, async (rt, { view: id, width, height }) => {
+  followTheme(ws)
+  givePictures(ws, async (ws, { view: id, width, height }) => {
     Object.assign(window.style, { left: '0', top: '0', width: `${width}px`, height: `${height}px` })
-    window.rt = rt
-    window.show(id, (await readViews(rt)).find(({ view }) => view.id === id)?.view)
+    window.ws = ws
+    window.show(id, (await readViews(ws)).find(({ view }) => view.id === id)?.view)
     await window.drawing
   })
 } else {
-  loadMods(rt)
-  followTheme(rt)
+  loadMods(ws)
+  followTheme(ws)
   customElements.define('db-tiling', DBTiling)
 }

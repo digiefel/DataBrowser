@@ -14,7 +14,7 @@ struct SwitchView <: AbstractView
     on::Bool
 end
 DataBrowserCore.as_code(view::SwitchView) = string(view.on)
-DataBrowserAPI.output(_, view::SwitchView) = view.on
+DataBrowserAPI.output(view::SwitchView) = view.on
 click(view::SwitchView) = string(!view.on)
 widget(on::Bool) = SwitchView(on)
 

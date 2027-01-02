@@ -30,8 +30,10 @@ register_plot!(project, :filter; label="Response", setup=(data, metadata) -> Fig
 
 workspace = open_workspace(project)
 wait_workspace_idle!(workspace)
-workspace.views["plot"] = MakieView(; items=item_address.(filter(endswith(".txt"), keys(workspace.items))))
-workspace.views["code"] = CodeView(; code="views/plot/code")
+workspace.views["plot"] = MakieView()
+workspace["views/plot/input/items"] = item_address.(filter(endswith(".txt"), keys(workspace.items)))
+workspace.views["code"] = CodeView()
+workspace["views/code/input/code"] = "views/plot/code"
 workspace["clients/DataBrowserLive/layout"] = (; split="right", ratio=0.5, first=(; id="w-plot", view="plot"), second=(; id="w-code", view="code"))
 
 browser = open_browser(workspace)

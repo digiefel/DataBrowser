@@ -64,7 +64,7 @@ import DataBrowserAPI:
     items,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, AbstractDataView, ViewInput, kind, client_states, output, code, receive,
+import DataBrowserAPI: AbstractView, Address, ViewInput, kind, output, code, view_methods, receive,
     escape_word, unescape_word
 
 
@@ -433,8 +433,8 @@ struct Script
 end
 Script(path) = Script(path, nothing, Dict{String,Any}(), nothing)
 
-# The last run of a view: the view as it was then, with the items that its inputs held; a number for these items, their data and
-# the states; and the outputs of the view, by the values of the states that each was read with.
+# The last run of a view: the view as it was then, with the items that its inputs held; a number for these items and their
+# data; and the outputs of the view, by the values of the states that each was read with.
 struct LastRun
     view::AbstractView
     stamp::UInt
@@ -477,7 +477,7 @@ WatchedRuns() = WatchedRuns(Dict(), Set(), Dict())
 
 """
 The views of a workspace, by their ids and in the order in which they were added, with the
-values written to their outputs and states. The workspace saves them in the file `databrowser.toml` between sessions. See
+addresses that their inputs follow and the values written to their states. The workspace saves them in the file `databrowser.toml` between sessions. See
 [`Views.jl`](Workspace/Views.md).
 """
 mutable struct Views
@@ -537,6 +537,14 @@ mutable struct Views
     ## Under `lock`: what the host part of a view keeps for all windows of the view together, while one is open, such as the figure of a plot.
     const hosts::Dict{String,Any}
     const watched::WatchedRuns
+    ## Under `lock`: the address that each state with an `Address` follows, by the address of the state; and for each view with something
+    ## picked in it, the revision of its output for which the items that belong to it were found. See `follow!` and `pick!`.
+    const follows::Dict{String,String}
+    const picked_at::Dict{String,Int}
+    ## Under `lock`: the items that the code of a tree or a metadata table chose, by the id of the view, with what they were computed from (see `coded_ids`).
+    const coded::Dict{String,Any}
+    ## Under `lock`: for each kind of view, the states that only its renderer uses, each with its starting value; see `describe_view!`.
+    const drawing::Dict{Symbol,Vector{Pair{Symbol,Any}}}
     ## How many tasks of the views run now, for `wait_workspace_idle!`: the functions given to
     ## `subscribe` (see `call_subscribers!`), and the reads of the data of items (see `loaded`).
     @atomic tasks::Int
@@ -836,7 +844,7 @@ item = workspace.items["<item id>"]            # one item
 data(item)                                     # its data
 workspace["items/<item id>/data"]              # the same data, by its address
 workspace.views["<view id>"] = TreeView()      # adds a view
-workspace["views/<view id>/label"] = "Files"   # changes its label
+workspace["views/<view id>/state/label"] = "Files"   # changes its label
 delete!(workspace.views, "<view id>")          # removes it
 ```
 
@@ -929,7 +937,7 @@ Base.propertynames(::Workspace, private::Bool=false) = private ?
 # revisions, and the hooks for values of its own types in computations and in `databrowser.toml`.
 # These names are public, so their meaning is kept, and unexported, because a project script has no use for them.
 public saves, Readiness, CURRENT, WORKING, UNPROCESSED, OUTDATED, FAILED, items,
-    label, processed, current_view, shows!, revision, made_from, file_versions, shares_output, change_shown!, start_run!, RunStopped, stored, function_name, id, add_module!, add_renderers!
+    label, processed, current_view, view_to_run, input_ids, all_failed, readiness, RUN_IN, arguments, shows!, revision, made_from, file_versions, shares_output, change_shown!, start_run!, RunStopped, stored, function_name, id, add_module!, add_renderers!
 
 # Create the state of `project` in `folder` with its sources `opened` and its `config`, with the
 # computations that its catalog in `saved` has. The lock of the project, `locked`, is held already.
@@ -1017,7 +1025,7 @@ function finish_opening!(workspace::Workspace)::Nothing
     end
     isempty(left) || post!(() -> in_slices!(leave, workspace, 1, () -> length(catalog.ids), save_sources!), workspace)
     ## Each view saved in `databrowser.toml` follows its states.
-    foreach(id -> stated!(workspace, id, workspace.view_table.views[id]), workspace.view_table.order)
+    foreach(file -> follow_file(workspace, file), Iterators.flatten((Iterators.flatten(map(followed_files, values(workspace.view_table.views))), filter(startswith("files/"), collect(values(workspace.view_table.follows))))))
     restore_selections!(workspace)
     restore_outputs!(workspace)
     workspace.pending_sources = nothing
@@ -1123,9 +1131,11 @@ include("Workspace/Operations.jl")
 include("Workspace/Status.jl")
 include("Workspace/Values.jl")
 include("Workspace/Views.jl")
+include("Workspace/Selections.jl")
 include("Workspace/Addresses.jl")
 include("Workspace/Tags.jl")
 include("Workspace/DataViews.jl")
+include("Workspace/ViewCode.jl")
 include("Workspace/Files.jl")
 include("Workspace/Lists.jl")
 include("Workspace/Orders.jl")

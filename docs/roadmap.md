@@ -255,7 +255,7 @@ workloads, completed disk writes, cache reads and process memory measurements.
   something takes them, and a DBRecipes project keeps
   its results in one `DuckDBStore`. The cache file keeps the records of the calls and the metadata
   of their items in its table `item_metadata`, and no results.
-- [x] Read and change what is selected in a view at the address `views/<view id>/output/selection`.
+- [x] Change what is selected in a view at the address `views/<view id>/state/selection`, and read the items that belong to it at `views/<view id>/output/selection`.
 
 - [ ] StructUtils saves a `Measurement` as its text, such as `"1520.0 ± 83.0"`, so a query cannot
   compare `Rc < 10`. Save the estimate and the error as numbers.
@@ -530,10 +530,10 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 [the runtime interface](runtime-interface.md) describe what is built, and the
 [embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes the direction.
 
-- [x] Declare a view as a struct with inputs, outputs and state, and add it to a workspace by
+- [x] Declare a view as a struct with its state and a method of `output`, whose arguments are its input, and add it to a workspace by
   assigning it to an id, in `workspace.views`. An input takes the address of what the view shows, such as the selection of another view
   (`"views/<view id>/output/selection"`) or an item (`"items/<item id>"`), or a list of such addresses.
-- [x] Give each input, output and state an address and revisions, which a script reads and writes with
+- [x] Give the input, the state, the code and the output an address and revisions, which a script reads and writes with
   `workspace[<address>]`, and a client follows with `subscribe` and `read`. The workspace keeps the views and their values between
   sessions.
 - [x] The first kinds of view: the metadata table (`MetadataTable`), the tree (`TreeView`) and the plot

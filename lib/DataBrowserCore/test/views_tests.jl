@@ -61,22 +61,25 @@ DataBrowserAPI.kind(::Union{Type{Dots},Type{Rings}}) = :marks
 lots(wafers, picked) = (; lot=[DataBrowserAPI.metadata(w)[:lot] for w in wafers if DataBrowserAPI.id(w) in picked])
 
 # A view whose output runs code on the values of its inputs, for another view to follow.
-Base.@kwdef struct Lots <: AbstractView
-    wafers::ViewInput = ["items/w1", "items/w2"]
-    picked::ViewInput = "views/table/output/selection"
+struct Lots <: AbstractView end
+DataBrowserAPI.output(wafers, picked, ::Lots) = lots(wafers, id.(picked))
+# Add a view `Lots` that takes the items selected in the view `table`.
+function add_lots!(workspace; wafers=["items/w1", "items/w2"])
+    workspace.views["lots"] = Lots()
+    workspace["views/lots/input/wafers"] = wafers
+    workspace["views/lots/input/picked"] = "views/table/output/selection"
 end
-DataBrowserAPI.kind(::Type{Lots}) = :lots
-DataBrowserAPI.output(workspace::DBCore.Workspace, view::Lots) = lots(workspace[view.wafers], DBCore.items(workspace, view.picked))
 DataBrowserAPI.receive(workspace, ::Lots, window, ::DBCore.Run) = DBCore.start_run!(workspace, window.view_id)
 DataBrowserAPI.receive(workspace, ::Lots, window, ::DBCore.Start) = DBCore.write_mode!(workspace, window.view_id, "continuous")
 DataBrowserAPI.receive(workspace, ::Lots, window, ::DBCore.Stop) = DBCore.stop_run!(workspace, window.view_id)
 
 # A view whose code takes longer than the time between two changes of its input.
-Base.@kwdef struct SlowCount <: AbstractView
-    picked::ViewInput = "views/table/output/selection"
+struct SlowCount <: AbstractView end
+DataBrowserAPI.output(workspace::DBCore.Workspace, picked::ViewInput, ::SlowCount) = (sleep(0.3); (; count=[length(DBCore.items(workspace, picked))]))
+function add_slow_count!(workspace)
+    workspace.views["slow"] = SlowCount()
+    workspace["views/slow/input/picked"] = "views/table/output/selection"
 end
-DataBrowserAPI.kind(::Type{SlowCount}) = :count
-DataBrowserAPI.output(workspace::DBCore.Workspace, view::SlowCount) = (sleep(0.3); (; count=[length(DBCore.items(workspace, view.picked))]))
 
 # A view that keeps shapes, each a dictionary, and marks of a type of its own.
 struct Mark
@@ -124,7 +127,7 @@ DataBrowserAPI.sources(::NotesProject) = AbstractDataSource[]
 # that needs them of its own makes a temporary folder the active environment, then this one again.
 const ENVIRONMENT = Base.active_project()
 
-export Drawing, Mark, ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, ManyWafersProject, JSON, Lots, NotesProject, READ_WORKSPACE, ReadingView, SlowCount, DBCore, WafersProject, id
+export Drawing, Mark, ENVIRONMENT, FOLDER, DataBrowserAPI, FlakyProject, ManyWafersProject, JSON, Lots, add_lots!, add_slow_count!, NotesProject, READ_WORKSPACE, ReadingView, SlowCount, DBCore, WafersProject, id
 
 end
 
@@ -133,8 +136,10 @@ end
     try
         DBCore.wait_workspace_idle!(workspace; timeout=20)
         workspace.views["tree"] = DBCore.TreeView()
-        workspace.views["table"] = DBCore.MetadataTable(; items="views/tree/output/selection")
-        workspace.views["linked"] = DBCore.MetadataTable(; items="views/table/output/selection")
+        workspace.views["table"] = DBCore.MetadataTable()
+        workspace["views/table/input/items"] = "views/tree/output/selection"
+        workspace.views["linked"] = DBCore.MetadataTable()
+        workspace["views/linked/input/items"] = "views/table/output/selection"
         @test read(workspace, "views").table.id == ["tree", "table", "linked"]
 
         # A subscriber of the input gets a new revision when the selection changes.
@@ -142,7 +147,7 @@ end
         revisions = Channel{Int}(Inf)
         DBCore.subscribe(revision -> put!(revisions, revision), workspace, input)
         first = take!(revisions)
-        workspace["views/tree/output/selection"] = ["w2", "w1"]
+        workspace["views/tree/state/selection"] = ["w2", "w1"]
         @test take!(revisions) > first
         found = read(workspace, input; range=1:1, columns=[:id, :lot])
         @test DBCore.Tables.columntable(found.table) == (id=["w2"], lot=["Lw2"])
@@ -154,7 +159,7 @@ end
         first = take!(woken)
         # A view where nothing was selected yet adds no item.
         @test !("views/table/output/selection" in keys(workspace.items))
-        workspace["views/table/output/selection"] = ["w1"]
+        workspace["views/table/state/selection"] = ["w1"]
         @test take!(woken) > first
         @test read(workspace, "views/linked/input/items").table.id == ["w1"]
         @test read(workspace, "views/table/state/range").values == 1:100
@@ -170,19 +175,21 @@ end
         workspace["views/linked/input/items"] = ["views/table/output/selection", "items/w2"]
         @test read(workspace, "views/linked/input/items").table.id == ["w1", "w2"]
         workspace["views/linked/input/items"] = ["items/w2"]
-        workspace["views/tree/output/selection"] = ["w1"]
+        workspace["views/tree/state/selection"] = ["w1"]
         @test read(workspace, "views/linked/input/items").table.id == ["w2"]
         @test_throws ArgumentError workspace["views/linked/input/items"] = "views/nowhere/output"
         @test_throws ArgumentError workspace["views/linked/input/items"] = "status"
         @test_throws ArgumentError workspace["views/linked/input/items"] = ["w1"]
-        workspace["views/tree/output/selection"] = ["w2", "w1"]
+        workspace["views/tree/state/selection"] = ["w2", "w1"]
         workspace["views/linked/input/items"] = "views/table/output/selection"
         @test read(workspace, "views/linked/input/items").table.id == ["w1"]
 
         # A new result of `w2` gives a new revision to the input that holds `w2`, and none to the
         # input that holds `w1` alone.
-        workspace.views["one"] = DBCore.MetadataTable(; items=["items/w1"])
-        workspace.views["two"] = DBCore.MetadataTable(; items=["items/w2"])
+        workspace.views["one"] = DBCore.MetadataTable()
+        workspace["views/one/input/items"] = ["items/w1"]
+        workspace.views["two"] = DBCore.MetadataTable()
+        workspace["views/two/input/items"] = ["items/w2"]
         one, two = Channel{Int}(Inf), Channel{Int}(Inf)
         DBCore.subscribe(revision -> put!(one, revision), workspace, "views/one/input/items")
         DBCore.subscribe(revision -> put!(two, revision), workspace, "views/two/input/items")
@@ -193,7 +200,8 @@ end
         @test read(workspace, "views/two/output"; columns=["measured"]).output.cells.measured == [true]
 
         # A read with `sort`, a SQL ORDER BY, gives the items in its order.
-        workspace.views["sorted"] = DBCore.MetadataTable(; items=["items/w2", "items/w1"])
+        workspace.views["sorted"] = DBCore.MetadataTable()
+        workspace["views/sorted/input/items"] = ["items/w2", "items/w1"]
         sorted = workspace.views["sorted"]
         @test DataBrowserAPI.output(sorted; range=1:1, sort="lot").cells.id == ["w1"]
         @test DataBrowserAPI.output(sorted; sort="lot DESC").cells.id == ["w2", "w1"]
@@ -215,6 +223,7 @@ end
         @test reads("items/w1/metadata/lot", "Lw1")
         @test reads("views/linked/input/items/w1/metadata/lot", "Lw1")
         @test_throws Exception read(workspace, "items/w9")
+        DBCore.describe_view!(workspace, :metadata, [:widths => Dict{String,Any}(), :hidden => ["id", "readiness"]])
         # A subscriber of a piece wakes only when the piece changes, not at each revision of the value.
         workspace["views/table/state/widths"] = Dict("lot" => 200)
         pieces = Channel{Int}(Inf)
@@ -238,7 +247,7 @@ end
         @test !isready(outputs)
         # So does a new selection, which is a part of the output with a revision of its own.
         before = DBCore.revision(workspace, "views/table/output/selection")
-        workspace["views/table/output/selection"] = ["w2"]
+        workspace["views/table/state/selection"] = ["w2"]
         @test DBCore.revision(workspace, "views/table/output/selection") > before
         sleep(0.5)
         @test !isready(outputs)
@@ -329,7 +338,8 @@ end
         @test_throws Exception workspace["files/plots/outside/a.jl"] = ""
         @test_throws Exception read(workspace, "files/plots/outside/a.jl")
         @test isempty(readdir(outside))
-        workspace.views["code"] = DBCore.CodeView(; code="files/plots/a.jl")
+        workspace.views["code"] = DBCore.CodeView()
+        workspace["views/code/input/code"] = "files/plots/a.jl"
         # The output of the code view is the text of its file, and follows the changes of the file.
         piece = only(read(workspace, "views/code/output").output.pieces)
         @test (piece.file, piece.line, piece.text) == ("plots/a.jl", 1, "3 + 3\n")
@@ -346,17 +356,17 @@ end
         @test labels()["tree"] == "Tree" && labels()["code"] == "a.jl"
         workspace["views/code/input/code"] = "files/plots/b.jl"
         @test labels()["code"] == "b.jl"
-        workspace["views/code/label"] = "Fit code"
-        @test read(workspace, "views/code/label").text == "Fit code" == labels()["code"]
-        workspace["views/code/label"] = ""
-        @test read(workspace, "views/code/label").text == "b.jl"
+        workspace["views/code/state/label"] = "Fit code"
+        @test read(workspace, "views/code/state/label").text == "Fit code" == labels()["code"]
+        workspace["views/code/state/label"] = ""
+        @test read(workspace, "views/code/state/label").text == "b.jl"
 
         # The label of a view can read the workspace.
         READ_WORKSPACE[] = workspace
         workspace.views["reading"] = ReadingView("Reading a")
         @test labels()["reading"] == "Reading a"
         workspace["views/reading/state/name"] = "Reading b"
-        @test labels()["reading"] == "Reading b" && read(workspace, "views/reading/label").text == "Reading b"
+        @test labels()["reading"] == "Reading b" && read(workspace, "views/reading/state/label").text == "Reading b"
     finally
         DBCore.close_workspace!(workspace)
         rm(joinpath(FOLDER, "databrowser.toml"))
@@ -388,8 +398,8 @@ end
         x::Real
         y::Real
     end
-    DataBrowserAPI.output(::DBCore.Workspace, view::PointView) = view.x + view.y
-    DataBrowserAPI.selection(::DBCore.Workspace, view::PointView) = view.x
+    DataBrowserAPI.output(view::PointView) = view.x + view.y
+    DataBrowserAPI.selection(view::PointView) = view.x
     DataBrowserCore.as_code(view::PointView) = :(Point($(view.x), $(view.y)))
     # The extension finds each `Point(<number>, <number>)`.
     function DataBrowserCore.code_parts(::Val{:points}, text, mod)
@@ -409,7 +419,8 @@ end
     DataBrowserAPI.project_folder(::Points) = folder
     workspace = DBCore.open_workspace(Points())
     try
-        workspace.views["code"] = DBCore.CodeView(; code="files/points.jl")
+        workspace.views["code"] = DBCore.CodeView()
+        workspace["views/code/input/code"] = "files/points.jl"
         parts() = DBCore.brief(DataBrowserAPI.output(workspace.views["code"])).pieces[1].parts
         part = only(parts())
         old = "Point(1.5, #= up =# 2)"
@@ -462,8 +473,8 @@ end
     struct LoudProject <: DataBrowserAPI.AbstractProject end
     DataBrowserAPI.sources(::LoudProject) = []
     DataBrowserAPI.project_folder(::LoudProject) = folder
-    # Without the method of the module, a view of this type has no label.
-    label() = try Base.invokelatest(() -> DataBrowserAPI.label(Main.Loud.LoudView())) catch; "" end
+    # Without the method of the module, a view of this type has the name of its type as its label.
+    label() = Base.invokelatest(() -> DataBrowserAPI.label(Main.Loud.LoudView()))
     workspace = DBCore.open_workspace(LoudProject())
     try
         # An open view stays in the list of views while its module is off.
@@ -473,7 +484,7 @@ end
         @test workspace.modules["loud.jl"] && label() == "LOUD"
         for _ in 1:2
             workspace.modules["loud.jl"] = false
-            @test !workspace.modules["loud.jl"] && label() == "" && "LoudView" in kinds()
+            @test !workspace.modules["loud.jl"] && label() == "Loud" && "LoudView" in kinds()
             workspace.modules["loud.jl"] = true
             @test workspace.modules["loud.jl"] && label() == "LOUD" && "loud" in kinds()
         end
@@ -483,11 +494,11 @@ end
             write(path, replace(read(path, String), r"\"LOUD.*\"" => "\"$word\""))
             ## Revise finds the saved file within this time, or later, when the module is on again.
             sleep(1)
-            on || @test label() == ""
+            on || @test label() == "Loud"
             workspace.modules["loud.jl"] = true
             @test timedwait(() -> label() == word, 20) === :ok
             workspace.modules["loud.jl"] = false
-            @test label() == ""
+            @test label() == "Loud"
         end
         @test_throws "no module 'quiet'" workspace.modules["quiet"] = false
     finally
@@ -495,7 +506,7 @@ end
     end
     workspace = DBCore.open_workspace(LoudProject())
     try
-        @test !workspace.modules["loud.jl"] && label() == ""
+        @test !workspace.modules["loud.jl"] && label() == "Loud"
     finally
         DBCore.close_workspace!(workspace)
     end
@@ -527,6 +538,43 @@ end
         workspace.modules["first.jl"] = false
         save("third.jl", code("FreshThird", "four"))
         @test becomes(:FreshThird, "four") && label(:FreshFirst) == ""
+    finally
+        DBCore.close_workspace!(workspace)
+    end
+end
+
+@testitem "views: a view of a type in `mods` keeps its values after an edit of its struct, and in the next session" setup=[ViewTests] begin
+    folder = mktempdir()
+    struct ScaleProject <: DataBrowserAPI.AbstractProject end
+    DataBrowserAPI.sources(::ScaleProject) = []
+    DataBrowserAPI.project_folder(::ScaleProject) = folder
+    save(fields, result) = write(joinpath(mkpath(joinpath(folder, "mods")), "scale.jl"), """
+        module Scale
+        import DataBrowserAPI
+        Base.@kwdef struct ScaleView <: DataBrowserAPI.AbstractView
+            $fields
+        end
+        DataBrowserAPI.output(view::ScaleView) = $result
+        end
+        """)
+    save("factor::Int = 1", "view.factor")
+    workspace = DBCore.open_workspace(ScaleProject())
+    shows(value) = timedwait(() -> try workspace["views/scale/output"] == value catch; false end, 20) === :ok
+    try
+        Base.invokelatest(() -> workspace.views["scale"] = Main.Scale.ScaleView())
+        workspace["views/scale/state/factor"] = 3
+        @test shows(3)
+        save("factor::Int = 1; offset::Int = 10", "view.factor + view.offset")
+        @test shows(13)
+        # The first struct again: its views print as they did before the edit.
+        save("factor::Int = 1", "view.factor")
+        @test shows(3)
+    finally
+        DBCore.close_workspace!(workspace)
+    end
+    workspace = DBCore.open_workspace(ScaleProject())
+    try
+        @test shows(3)
     finally
         DBCore.close_workspace!(workspace)
     end
@@ -566,10 +614,10 @@ end
     try
         DBCore.wait_workspace_idle!(workspace; timeout=20)
         workspace.views["table"] = DBCore.MetadataTable()
-        workspace.views["lots"] = Lots()
+        add_lots!(workspace)
         workspace.views["data"] = DBCore.SmartView()
         workspace["views/data/input/items"] = "views/lots/output"
-        workspace["views/table/output/selection"] = ["w1"]
+        workspace["views/table/state/selection"] = ["w1"]
         @test timedwait(() -> read(workspace, "views/lots/output").output == (; lot=["Lw1"]), 20) === :ok
         @test read(workspace, "views").table.follows[3] == Dict("items" => "views/lots/output")
 
@@ -577,31 +625,31 @@ end
         listed = read(workspace, "views/data/output").output
         @test listed.total == 1 && [entry.id for entry in listed.items] == ["value"]
         @test read(workspace, "views/data/output/value/lot").values == ["Lw1"]
-        @test DBCore.items(workspace, DBCore.current_view(workspace, "data").items) == String[]
+        @test DBCore.items(workspace, DBCore.input(DBCore.current_view(workspace, "data"), :items)) == String[]
 
         # A change at the start of the chain reaches its end: each view after it gets a new revision.
         revisions = Channel{Int}(Inf)
         DBCore.subscribe(revision -> put!(revisions, revision), workspace, "views/data/output")
         first = take!(revisions)
-        workspace["views/table/output/selection"] = ["w1", "w2"]
+        workspace["views/table/state/selection"] = ["w1", "w2"]
         @test take!(revisions) > first
         @test read(workspace, "views/data/output/value/lot").values == ["Lw1", "Lw2"]
 
         # A view cannot follow its own output, directly or through other views.
         @test_throws ArgumentError workspace["views/data/input/items"] = "views/data/output"
-        @test_throws ArgumentError workspace.views["lots"] = Lots(; picked="views/data/output")
+        @test_throws ArgumentError workspace["views/lots/input/picked"] = "views/data/output"
         @test read(workspace, "views/data/output/value/lot").values == ["Lw1", "Lw2"]
 
         # While the input changes more often than the code of a view takes to run, results arrive,
         # and the last one follows the last change.
-        workspace.views["slow"] = SlowCount()
+        add_slow_count!(workspace)
         counts = Channel{Any}(Inf)
         DBCore.subscribe(workspace, "views/slow/output") do _
             put!(counts, read(workspace, "views/slow/output").output.count)
         end
         take!(counts)
         for n in 1:40
-            workspace["views/table/output/selection"] = fill("w1", n)
+            workspace["views/table/state/selection"] = fill("w1", n)
             sleep(0.05)
         end
         @test isready(counts)
@@ -630,19 +678,19 @@ end
         DBCore.wait_workspace_idle!(workspace)
         workspace.views["table"] = DBCore.MetadataTable()
         table = workspace.views["table"]
-        workspace.views["lots"] = Lots()
+        add_lots!(workspace)
         view = workspace.views["lots"]
         @test mode(workspace) == "continuous" && [found.type for found in DBCore.messages(view)] == [DBCore.Run, DBCore.Start, DBCore.Stop] && isempty(DBCore.messages(table))
-        workspace["views/table/output/selection"] = ["w1"]
+        workspace["views/table/state/selection"] = ["w1"]
         @test shown(view) == ["Lw1"]
 
         DBCore.send(view, DBCore.Stop())
         @test timedwait(() -> shown(view) == ["Lw1"] && state(workspace) == "current", 30) === :ok
-        workspace["views/table/output/selection"] = ["w1", "w2"]
+        workspace["views/table/state/selection"] = ["w1", "w2"]
         @test is(workspace, "behind")
         @test shown(view) == ["Lw1"]
         ## The earlier items again: the result is that of the present items.
-        workspace["views/table/output/selection"] = ["w1"]
+        workspace["views/table/state/selection"] = ["w1"]
         @test is(workspace, "current")
         ## New code.
         @eval ViewTests lots(wafers, picked) = (; lot=["new"])
@@ -682,7 +730,7 @@ end
         @test mode(workspace) == "single"
         @test shown(view) == ["newer"]
         DBCore.send(view, DBCore.Start())
-        workspace["views/table/output/selection"] = ["w1", "w2"]
+        workspace["views/table/state/selection"] = ["w1", "w2"]
         @eval ViewTests lots(wafers, picked) = (; lot=[picked...])
         @test timedwait(() -> shown(view) == ["w1", "w2"], 30) === :ok
     finally
@@ -698,7 +746,7 @@ end
     try
         DBCore.wait_workspace_idle!(workspace)
         workspace.views["table"] = DBCore.MetadataTable()
-        workspace.views["lots"] = Lots()
+        add_lots!(workspace)
         view = workspace.views["lots"]
         shown = Channel{Vector{String}}(Inf)
         window = subscribe(_ -> put!(shown, DBCore.output(view).lot), workspace, "views/lots/output")
@@ -718,15 +766,15 @@ end
         DBCore.wait_workspace_idle!(workspace; timeout=20)
         workspace.views["table"] = DBCore.MetadataTable()
         # The catalog of the project still has the selection of the test above.
-        workspace["views/table/output/selection"] = String[]
-        workspace.views["slow"] = SlowCount()
+        workspace["views/table/state/selection"] = String[]
+        add_slow_count!(workspace)
         reads = [Threads.@spawn read(workspace, "views/slow/output") for _ in 1:4]
         sleep(0.1)
         delete!(workspace.views, "slow")
         # Each read ends, with the output or an error, and the workspace goes on with other work.
         @test timedwait(() -> all(istaskdone, reads), 20) === :ok
         DBCore.wait_workspace_idle!(workspace; timeout=20)
-        workspace.views["slow"] = SlowCount()
+        add_slow_count!(workspace)
         @test read(workspace, "views/slow/output").output == (; count=[0])
     finally
         DBCore.close_workspace!(workspace)
@@ -746,7 +794,7 @@ end
         # A client follows the data of each selected item. At each of its frames it reads the data of the
         # items with a new revision, and waits for the next revision of an item while the reply says that a
         # later value is on its way.
-        workspace["views/tree/output/selection"] = wafers
+        workspace["views/tree/state/selection"] = wafers
         changed, shown = Channel{String}(Inf), Set{String}()
         subscriptions = map(wafers) do x
             put!(changed, x)
@@ -793,10 +841,12 @@ end
 @testitem "views: a workspace that opens again has its views and their values" setup=[ViewTests] begin
     workspace = DBCore.open_workspace(WafersProject())
     try
-        workspace.views["table"] = DBCore.MetadataTable(; items="items/w2")
-        workspace["views/table/output/selection"] = ["w1"]
+        workspace.views["table"] = DBCore.MetadataTable()
+        workspace["views/table/input/items"] = "items/w2"
+        workspace["views/table/state/selection"] = ["w1"]
         workspace["views/table/state/range"] = 120:219
-        workspace.views["lots"] = Lots(; wafers=["items/w1"])
+        add_lots!(workspace; wafers=["items/w1"])
+        DBCore.describe_view!(workspace, :metadata, [:widths => Dict{String,Any}(), :hidden => ["id", "readiness"]])
         workspace["views/table/state/widths"] = Dict("lot" => 200)
         # Each client has its own layout, which has a revision for each write.
         told = Channel{Int}(Inf)
@@ -812,12 +862,14 @@ end
     end
     workspace = DBCore.open_workspace(WafersProject())
     try
+        # The client that connects declares the states of its renderer again.
+        DBCore.describe_view!(workspace, :metadata, [:widths => Dict{String,Any}(), :hidden => ["id", "readiness"]])
         views = read(workspace, "views").table
         @test views.id == ["table", "lots"]
         @test views.inputs[1]["items"] == "views/table/input/items"
         @test read(workspace, "views/table/output/selection").values == ["w1"]
         @test read(workspace, "views/table/state/range").values == 120:219
-        @test only(read(workspace, "views/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Float64", value=200.0)
+        @test only(read(workspace, "views/table/state/widths").fields) == (name="lot", kind=:scalar, summary="Int64", value=200)
         @test read(workspace, "views/table/state/hidden").values == ["id", "readiness"]
         # TOML has no null, so the layout comes back without it.
         @test JSON.parse(read(workspace, "clients/DataBrowserLive/layout").text) == Dict("split" => "row", "windows" => ["table"])
@@ -836,22 +888,26 @@ end
 @testitem "views: an assigned view selects its own items, and the selection of the user stays when a script assigns only a missing view" setup=[ViewTests] begin
     using DataBrowserAPI: Selection, members
     selected(workspace) = members(workspace["views/table/output/selection"])
+    function add_table!()
+        workspace.views["table"] = DBCore.MetadataTable()
+        workspace["views/table/state/selection"] = ["w1"]
+    end
     workspace = DBCore.open_workspace(WafersProject())
     try
         DBCore.wait_workspace_idle!(workspace; timeout=20)
-        workspace.views["table"] = DBCore.MetadataTable(; selection=Selection(["w1"]))
+        add_table!()
         @test selected(workspace) == ["w1"]
-        workspace["views/table/output/selection"] = ["w2"]
-        haskey(workspace.views, "table") || (workspace.views["table"] = DBCore.MetadataTable(; selection=Selection(["w1"])))
+        workspace["views/table/state/selection"] = ["w2"]
+        haskey(workspace.views, "table") || add_table!()
         @test selected(workspace) == ["w2"]
     finally
         DBCore.close_workspace!(workspace)
     end
     workspace = DBCore.open_workspace(WafersProject())
     try
-        haskey(workspace.views, "table") || (workspace.views["table"] = DBCore.MetadataTable(; selection=Selection(["w1"])))
+        haskey(workspace.views, "table") || add_table!()
         @test selected(workspace) == ["w2"]
-        workspace.views["table"] = DBCore.MetadataTable(; selection=Selection(["w1"]))
+        add_table!()
         @test selected(workspace) == ["w1"]
     finally
         DBCore.close_workspace!(workspace)
@@ -860,25 +916,26 @@ end
 end
 
 @testitem "views: the workspace gives the selection of a view at its address, also before the first selection" setup=[ViewTests] begin
-    using DataBrowserAPI: Selection, SubItem, id, members
+    using DataBrowserAPI: Address, id, members
     workspace = DBCore.open_workspace(WafersProject())
     try
         DBCore.wait_workspace_idle!(workspace; timeout=20)
         workspace.views["whole"] = DBCore.MetadataTable()
         table = workspace.views["whole"]
         workspace.views["parts"] = DBCore.SmartView()
-        workspace.views["other"] = DBCore.MetadataTable(; selection=DBCore.selection(table))
+        workspace.views["other"] = DBCore.MetadataTable()
+        workspace["views/other/state/selection"] = Address("views/whole/state/selection")
         at(view) = workspace["views/$view/output/selection"]
         @test isempty(members(at("whole"))) && isempty(members(at("parts")))
-        @test at("parts") isa Selection{SubItem}
         @test haskey(workspace, "views/whole/output/selection") && !haskey(workspace, "views/none/output/selection")
-        workspace["views/whole/output/selection"] = ["w1"]
+        workspace["views/whole/state/selection"] = ["w1"]
         @test members(at("whole")) == members(at("other")) == ["w1"]
-        both = workspace.items[["w1", "views/whole/output/selection"]]
-        @test id.(both) == ["w1", "views/whole/output/selection"]
-        workspace["views/parts/output/selection"] = [view(workspace.items["w1"], 1:1)]
-        @test at("parts") isa Selection{SubItem}
+        @test !haskey(workspace.items, "views/whole/output/selection") && !any(startswith("views/"), keys(workspace.items))
+        workspace["views/parts/state/selection"] = [view(workspace.items["w1"], 1:1)]
         @test parent(only(workspace.items[members(at("parts"))])) == "w1"
+        ## A client clears the selected parts with an object without items.
+        workspace["views/parts/state/selection"] = Dict{String,Any}()
+        @test isempty(members(at("parts")))
     finally
         DBCore.close_workspace!(workspace)
         rm(joinpath(FOLDER, "databrowser.toml"); force=true)
@@ -886,19 +943,16 @@ end
 end
 
 @testitem "views: the selection has the name `selection`, which no other part of the output takes" setup=[ViewTests] begin
-    using DataBrowserAPI: AbstractDataItem, AbstractView, Selection
+    using DataBrowserAPI: AbstractView
     struct Renamed <: AbstractView
-        picked::Selection{AbstractDataItem}
+        selection::Vector{String}
     end
-    struct Doubled <: AbstractView
-        selection::Selection{AbstractDataItem}
-    end
-    DataBrowserAPI.kind(::Type{<:Union{Renamed,Doubled}}) = :test
-    DataBrowserAPI.output(workspace, ::Doubled) = (; selection=1)
+    struct Doubled <: AbstractView end
+    DataBrowserAPI.output(::Doubled) = (; selection=1)
     workspace = DBCore.open_workspace(WafersProject())
     try
-        @test_throws ArgumentError workspace.views["renamed"] = Renamed(Selection(String[]))
-        workspace.views["doubled"] = Doubled(Selection(String[]))
+        @test_throws ArgumentError workspace.views["renamed"] = Renamed(String[])
+        workspace.views["doubled"] = Doubled()
         doubled = workspace.views["doubled"]
         @test_throws ErrorException DataBrowserAPI.output(doubled)
     finally
@@ -930,7 +984,7 @@ end
         workspace.views["paper"] = DBCore.default_view(workspace, "Typst")
         listed = read(workspace, "views").table
         @test listed.kind == ["Typst"] && listed.label == ["Typst"]
-        @test listed.state[1] == Dict("file" => "views/paper/state/file", "zoom" => "views/paper/state/zoom")
+        @test issubset(["file" => "views/paper/state/file", "zoom" => "views/paper/state/zoom"], listed.state[1])
         @test read(workspace, "views/paper/state/file").text == ""
         workspace["views/paper/state/file"] = "paper.typ"
         @test read(workspace, "views/paper/state/file").text == "paper.typ"
@@ -968,7 +1022,7 @@ end
     try
         table = read(workspace, "views/drawing/state/shapes").table
         @test table.type == ["circle", "square"] && table.radius == [2.5, 4.0]
-        @test DBCore.address_value(workspace, "views/drawing/state/marks") == [Mark(2.0)]
+        @test workspace["views/drawing/state/marks"] == [Mark(2.0)]
     finally
         DBCore.close_workspace!(workspace)
     end
@@ -979,7 +1033,7 @@ end
     logs, workspace = Test.collect_test_logs(() -> DBCore.open_workspace(project))
     try
         @test any(log -> occursin("OldMark", string(log.kwargs)), logs)
-        @test isempty(DBCore.address_value(workspace, "views/drawing/state/marks"))
+        @test isempty(workspace["views/drawing/state/marks"])
     finally
         DBCore.close_workspace!(workspace)
     end

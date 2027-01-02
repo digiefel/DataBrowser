@@ -12,8 +12,14 @@ mutable struct Shown
     editor::Int
     count::Int
 end
+# Declare the states that only the renderer of a plot uses, as `plot.ts` does.
+function declare_states(workspace)
+    DataBrowserCore.describe_view!(workspace, :makie, [:limits => Dict{String,Any}(), :size => Int[], :plots => String[]])
+    DataBrowserCore.describe_view!(workspace, :grafico, [:limits => Dict{String,Any}(), :size => Int[]])
+end
 function open_window(workspace; size=[400, 300], each=(shown, message) -> nothing)
     shown = Shown(nothing, nothing, nothing, 0, 0, 0)
+    declare_states(workspace)
     shown.window = DataBrowserCore.subscribe(workspace, "views/plot/messages") do message
         take!(shown, message)
         each(shown, message)
@@ -41,6 +47,6 @@ blocks(shown::Shown) = shown.window.host.plot.figure.content
 # Run `command` on the plot of the window, as a control of the plot editor does.
 editor_command(shown::Shown, command) = @lock WgpuMakie.FIGURE_LOCK Grafico.editor(shown.window.host.plot.figure)(command)
 
-export blocks, editor_command, figure, open_window, state, tell
+export blocks, declare_states, editor_command, figure, open_window, state, tell
 
 end

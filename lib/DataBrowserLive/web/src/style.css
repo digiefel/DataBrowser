@@ -765,6 +765,7 @@ db-picker b {
   }
 }
 
+db-window > button.choose,
 .plot > button,
 .code > button {
   align-self: baseline;
@@ -795,6 +796,12 @@ button.choose::after {
 
 .plot > button[hidden] {
   display: none;
+}
+
+/* The row keeps its height until the plots of other items are known, so the figure keeps its size. */
+.plot > .choose[hidden] {
+  display: block !important;
+  visibility: hidden;
 }
 
 /* A code view: the button that chooses a file, above the pieces of code, each with the number of each line beside it. */
@@ -1057,6 +1064,7 @@ db-window:has(header .run.behind) .code .line-value.failed {
   background: var(--background);
 }
 
+db-window > button.choose:hover,
 .plot > button:hover {
   color: var(--text);
   background: var(--hover);

@@ -1,10 +1,10 @@
 """
-Plots of selected items, as views of a workspace. As for every view, `output(workspace, view)` gives
-what the view shows, here the Makie figure that `Figure(plot, workspace, ids)` makes from the plot of the view:
+Plots of selected items, as views of a workspace. As for every view, `workspace["views/<view id>/output"]` gives
+what the view shows, here the Makie figure that `Figure` makes from the plot of the view and its items:
 
 ```text
-MakieView    items ──▶ a plot that item_plots gives ──▶ Figure ──▶ Makie figure
-GraficoView  items ──▶ a plot made by @plot ──────────▶ Figure ──▶ Makie figure
+MakieView    items ──▶ the picked function of its code, such as a plot that item_plots gives ──▶ Makie figure
+GraficoView  items ──▶ a plot made by @plot ──▶ Figure ─────────────────────────────────────────▶ Makie figure
 ```
 
 A project gives plots for a type of item with [`item_plots`](@ref). A plot declaration of
@@ -16,10 +16,10 @@ module DataBrowserPlots
 import DataBrowserAPI
 import DataBrowserAPI: @timed_dbg
 import DataBrowserCore
-using DataBrowserCore: Computation, Workspace, item_address
+using DataBrowserCore: Computation, Workspace
 using DataBrowserCore.CodeRevisions: code_revision
 using DataBrowserAPI: AbstractDataItem, SubItem
-using Base.ScopedValues: ScopedValue, with
+using Base.ScopedValues: with
 import Grafico
 import Makie
 using Grafico: Analysis, ITEM, Path, Result, Graphic, category, column, grouping, parts, setting, taken
@@ -91,16 +91,13 @@ sample(value) = [value]
 Grafico.unnest_items(items::AbstractVector{<:AbstractDataItem}; columns...) =
     Grafico.unnest(; columns..., ITEM => collect(eachindex(items)))
 
-# The workspace whose items a plot draws, while `Figure(plot, workspace, ids)` draws it.
-const DRAWN_IN = ScopedValue{Union{Nothing,Workspace}}(nothing)
-
 # The result of the analysis in the workspace that draws the plot: one computation for each group of
 # the points, such as each chip, which the workspace computes again when an item of the group
 # changes. The workspace keeps its result under the code that gives it (`function_name` below), so a
 # change of the plot's visuals, palette or legend computes nothing again. Without a workspace, as for
 # `Figure(plot, items)`, the analysis runs on the points at once.
 function Grafico.evaluate_analysis(analysis::Analysis, columns, items::AbstractVector{<:AbstractDataItem})::Result
-    workspace = DRAWN_IN[]
+    workspace = RUN_IN[]
     workspace === nothing && return analysis(columns)
     table, positional, named = taken(analysis, columns)
     keys = group_keys(table, positional, named)
