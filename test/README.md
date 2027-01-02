@@ -33,11 +33,11 @@ Callback failures log a concise stacktrace at error level. Set
 
 A change needs the tests of the package it changes, and of each package that loads that package.
 For example, a change in `lib/DataBrowserCache` needs the tests of DataBrowserCache,
-DataBrowserCore, DataBrowserPlots, DataBrowserRecipes and DataBrowserWidgets. `scripts/packages_to_test.jl` lists
-them from the changed files:
+DataBrowserCore, DataBrowserPlots, DataBrowserRecipes and DataBrowserWidgets. `scripts/tests_to_run.jl` lists
+them, with the other tests whose code has changed since a commit:
 
 ```sh
-git diff --name-only main | julia scripts/packages_to_test.jl
+julia scripts/tests_to_run.jl main
 ```
 
 Each package tests the standard way:
@@ -93,22 +93,36 @@ data and analysis metadata update without a REPL command or an explicit call to 
 
 ## Tests on GitHub
 
-On every push, the workflow `.github/workflows/test.yml` runs on GitHub's Linux machines. It tests
-each package that the push changed and each package that loads one of them, in a job of its own,
-and runs the engine benchmark in another job. The run takes as long as its slowest job. The
+A pull request merges only when its check `all tests` passes. On every push, the workflow
+`.github/workflows/test.yml` runs each test whose code has changed since it last passed, and `all tests` fails if one of
+them fails. For example:
+
+| You push | What runs |
+|:---|:---|
+| a change of `test/README.md` | no test |
+| a change in `lib/DataBrowserPlots` | the tests of DataBrowserPlots, of the packages that load it, of the app and of the REPLs, and the benchmark |
+| a change of `test/README.md` after a failed test | the failed test, and each test whose code has changed since `all tests` last passed |
+
+Each package has a job of its own, and so does the engine benchmark. The run takes as long as its slowest job. The
 benchmark saves its results as git notes and publishes the page of every run, as the section
 below explains.
 
-The job `app` tests the whole app on every push: it runs the checks of DataBrowserLive's web client,
+The job `app in browser` tests the whole app: it runs the checks of DataBrowserLive's web client,
 which `npm --prefix lib/DataBrowserLive/web test` also runs on your computer. They open the app in
 Chromium and use it with the mouse and the keyboard. GitHub's machines have no GPU, so Chromium draws
 the plots on the processor. Drawing speed, and faults of a real GPU or of WebKit, the browser engine
 of the window on macOS and Linux, need a check on a computer.
 
-The workflow `.github/workflows/databrowserlive.yml` runs on macOS, Linux and Windows after a change
-to DataBrowserLive or to the code of the REPLs. Its test of the REPLs, `test/repls/runtests.jl`, starts
+The jobs under `desktop app`, in `.github/workflows/databrowserlive.yml`, run on macOS, Linux and Windows. They
+test the windows, the terminals, and the compiled desktop app with the REPLs. The test of the REPLs, `test/repls/runtests.jl`, starts
 Julia in a terminal, shares that REPL with the desktop app, and types into both. The top of the file
 says how to run it on your computer.
+
+### Merging
+
+If auto-merge is on for several pull requests, they merge one at a time. GitHub merges a branch only if it has the
+newest `main`, so after each merge the workflow `.github/workflows/update_pull_requests.yml` merges `main` into the
+branch of the next one. Of its tests, only those run again whose code both the branch and `main` changed.
 
 ## Measurements
 
@@ -124,7 +138,7 @@ the commit and the date of the run, the limit of each measurement that has one, 
 `FAILED` on each measurement above its limit. `bench/timeline.toml` holds the *timeline* of the run:
 when each of its workloads started and stopped.
 
-On GitHub, the workflow benchmarks each push and saves both files as git notes on the commit it
+On GitHub, the workflow benchmarks each push that changes code and saves both files as git notes on the commit it
 measured: notes that git keeps beside the commit without changing it, under
 `refs/notes/benchmarks` and `refs/notes/timelines`. `git fetch origin 'refs/notes/*:refs/notes/*'`
 brings them, and `git notes --ref=benchmarks show <commit>` prints the `status.txt` of a commit.

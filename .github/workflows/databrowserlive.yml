@@ -7,9 +7,12 @@
 name: DataBrowserLive
 
 on:
-  push:
-    paths: ["lib/DataBrowserLive/**", "lib/RuntimeTransport/**", "src/REPLs.jl", "src/SharedREPL.jl", "src/Browser.jl", "test/repls/**", ".github/workflows/databrowserlive.yml"]
-  workflow_dispatch:
+  # test.yml calls it with the list of `scripts/tests_to_run.jl`, which says which of the jobs are needed.
+  workflow_call:
+    inputs:
+      tests:
+        type: string
+        required: true
 
 # GitHub gives the account only a few macOS machines. A new push to a branch therefore cancels the
 # tests of the branch's previous commit. On `main`, each commit has a group of its own, so all of its
@@ -20,6 +23,8 @@ concurrency:
 
 jobs:
   test:
+    name: NativeWebViews (${{ matrix.runner }})
+    if: contains(inputs.tests, 'NativeWebViews')
     strategy:
       fail-fast: false
       matrix:
@@ -62,6 +67,8 @@ jobs:
           echo "$output" | grep -qx "hello 5"
 
   program:
+    name: DataBrowserLive and REPLs (${{ matrix.runner }})
+    if: contains(inputs.tests, 'REPLs')
     strategy:
       fail-fast: false
       matrix:
@@ -107,6 +114,8 @@ jobs:
           LIVE_BUNDLE="$bundle" julia --startup-file=no --project=test/repls test/repls/runtests.jl
 
   terminals:
+    name: TerminalServer (${{ matrix.runner }})
+    if: contains(inputs.tests, 'TerminalServer')
     strategy:
       fail-fast: false
       matrix:
