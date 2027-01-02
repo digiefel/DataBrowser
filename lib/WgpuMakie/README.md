@@ -311,7 +311,7 @@ socket.onmessage = ({ data }) => {
 
 #### Camera controls
 
-`rotate`, `translate`, and `zoom` run Makie's own camera math compiled to WebAssembly, so the same numbers behave identically in JavaScript and Julia (where `camera = cameracontrols(scene)`):
+`rotate`, `translate`, and `zoom` move the camera as Makie does, so the same numbers give the same view in JavaScript and Julia (where `camera = cameracontrols(scene)`):
 
 | JavaScript | Julia |
 |---|---|
@@ -345,9 +345,9 @@ In a cross-origin `iframe`, Safari throttles `requestAnimationFrame` to 30 FPS u
 If your web application keeps a Julia process running, a browser can act as a full interactive WgpuMakie screen where Makie updates axis ticks, layouts, and reactive `Observable`s in real time:
 
 - On the Julia side, create a screen with `screen = WgpuMakie.Screen(send; screen_config...)` and call `display(screen, fig)` (and `display(screen, next_fig)` to update or transition to another figure). Pass incoming client bytes to `WgpuMakie.receive!(screen, bytes)`, acknowledge applied messages with `WgpuMakie.confirm!(screen, count)`, and call `close(screen)` to stop updates.
-- On the browser side, import `openViewer` from `page.js` inside `WgpuMakie.web_viewer_folder()`.
+- On the browser side, import `openViewer` from `window.js` inside `WgpuMakie.web_viewer_folder()`.
 
-See the docstrings of `WgpuMakie.Screen`, `WgpuMakie.receive!`, `WgpuMakie.confirm!`, and [`web/page.js`](web/page.js) for the full contract.
+See the docstrings of `WgpuMakie.Screen`, `WgpuMakie.receive!`, `WgpuMakie.confirm!`, and [`web/window.js`](web/window.js) for the full contract.
 
 ## Desktop window controls
 
