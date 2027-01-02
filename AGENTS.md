@@ -233,7 +233,7 @@ Use [test/README.md](test/README.md) as the authority for package tests and the 
 editing, run the test file of the code you change in a Julia session that stays open, through the
 julia-mcp server: the first run compiles, and each run after an edit takes seconds. Before
 committing, run the tests of the package you changed and of each package that loads it;
-`scripts/packages_to_test.jl` lists them. The workflow on GitHub runs the same tests on each push.
+`scripts/tests_to_run.jl` lists them. The workflow on GitHub runs the same tests on each push.
 Skip execution for documentation-only changes.
 
 If any other check or measurement needs a workspace, ask the user where to run it, unless they
@@ -243,7 +243,7 @@ never the user's full data on all threads.
 
 ## Performance
 
-**The benchmark on GitHub is how we track optimizations.** The workflow benchmarks each push and
+**The benchmark on GitHub is how we track optimizations.** The workflow benchmarks each push that changes code and
 saves its `status.txt` as a git note on the commit, and https://digiefel.github.io/DataBrowser/
 shows every run, so each optimization shows its effect once it is pushed. Run
 `bench/run.jl` locally only to check a change before pushing, and use scratch scripts only to break
