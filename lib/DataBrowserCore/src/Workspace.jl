@@ -854,7 +854,7 @@ In an address each `/` starts a new word, so a `/` inside an id is written `%2F`
 | `workspace.modules` | The modules that can be switched off, by name, and whether each is on. |
 | `workspace.clients` | The settings of each client, such as its layout, by the name of the client. |
 | `workspace.status` | The work in progress, the number of items and the errors, a [`WorkspaceStatus`](@ref). |
-| `workspace.errors` | The errors, by the id of the item. |
+| `workspace.errors` | A list of the errors, each a pair of what failed, such as the id of an item, and the message. |
 | `workspace.commands` | The commands of the project. [`run_command`](@ref) runs one. |
 | `workspace.config` | The settings of the project, a [`ProjectConfig`](@ref). Assign to one to change it. |
 | `workspace.project` | The project, as `open_workspace` got it. |
