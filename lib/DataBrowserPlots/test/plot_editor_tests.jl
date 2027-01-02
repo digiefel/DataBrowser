@@ -269,7 +269,7 @@ end
 
 @testitem "a zoom counts from the moment the plot appears" setup=[PlotEditorTests, PlotWindows] begin
     workspace = open_workspace(EditorTestProject(EditorTestSource(EditorTestSweep[]), mktempdir(), false))
-    ## The client scrolls over the plot as soon as it has the first message of the figure, as `web/page.js` of WgpuMakie does: the kind of each event, then three numbers.
+    ## The client scrolls over the plot as soon as it has the first message of the figure, as `web/window.js` of WgpuMakie does: the kind of each event, then three numbers.
     move, scroll = (2, 0, 200, 150), (9, 0, 0, 1)
     function scroll_at_once(window, message)
         message isa DataBrowserPlots.Draw && window.count == 1 || return
