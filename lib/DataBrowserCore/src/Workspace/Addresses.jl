@@ -19,7 +19,7 @@
 # | `views/<view id>/input/<input>` | the items or the value that the input follows | the address to follow, or a list of addresses of items |
 # | `views/<view id>/state/<field>` | the state | a value of the type of the field, or an `Address` to follow |
 # | `views/<view id>/state/label` | its label | a text, or `""` for the label that its type gives |
-# | `views/<view id>/state/selection` | what the user picked | ids of items, parts that `view(item, indices...)` gives, what [`selected`](@ref DataBrowserAPI.selected) takes for the view, or the `Address` of the selection of another view |
+# | `views/<view id>/state/selection` | what the user picked | ids of items, parts that `view(item, indices...)` gives, what [`selection`](@ref DataBrowserAPI.selection) takes for the view, or the `Address` of the selection of another view |
 # | `views/<view id>/output` | what the view shows, as [`output`](@ref) computes it | |
 # | `views/<view id>/output/selection` | what belongs to the pick of the user, a [`Selection`](@ref) | |
 # | `views/<view id>/code` | the code that makes the output | the code of this view alone: a function, its text, the `Address` of a file, or a list of these; for a type with a field `code`, such as a `GraficoView`, a value of that field |

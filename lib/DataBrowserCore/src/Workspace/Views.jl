@@ -1009,7 +1009,7 @@ opens. The task sleeps until `views.event` wakes it, and then
 2. gives a new revision to each input that holds one of these items, and to each input whose value
    changed: other members of the selection that it follows, or a new revision of the value that it
    follows, such as the output of another view; and to the output of each view with such an input. A state that follows a value gets the new one, and
-   what the user picked in a view stands for the items that belong to it now (see [`selected`](@ref DataBrowserAPI.selected));
+   what the user picked in a view stands for the items that belong to it now (see [`selection`](@ref DataBrowserAPI.selection));
 3. reads the revision of each subscribed address, and calls each function that did not get that
    revision yet, unless a call of the function still runs. Each call runs in its own task, which
    wakes this task when it ends, so that a slow function delays no other and gets the latest

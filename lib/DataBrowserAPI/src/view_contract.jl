@@ -27,7 +27,7 @@ workspace["views/<view id>/state/bins"] = 40
 ```
 
 Each field needs a default, which `@kwdef` gives. The workspace gives every view an address for each input, by the name of the argument, a label, and a
-selection (see [`selected`](@ref)). It saves the view, and computes the output again when the input or the state changes.
+selection (see [`selection`](@ref)). It saves the view, and computes the output again when the input or the state changes.
 """
 abstract type AbstractView end
 
@@ -109,21 +109,6 @@ number of its windows, and the window that the user works in writes it. A window
 ```
 """
 function output end
-
-"""
-    selected(<input>..., view::AbstractView, picked)
-
-The items, or the parts of their data, that belong to what the user picked in `view`. The renderer of the view writes what the user picked to `views/<view id>/state/selection`, and
-other views follow the result at `views/<view id>/output/selection`.
-
-A view in which the user picks items or parts of their data needs no method. If the user picks something else, such as a bar of a histogram, the view defines a method,
-which takes the same input as [`output`](@ref):
-
-```julia
-DataBrowserAPI.selected(items, view::<view type>, bar) = <the parts `view(item, indices...)` of the items with a value in the bar>
-```
-"""
-function selected end
 
 """
     code(view::AbstractView) -> Vector

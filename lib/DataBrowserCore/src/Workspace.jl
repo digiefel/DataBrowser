@@ -64,7 +64,7 @@ import DataBrowserAPI:
     items,
     selection,
     watch_source
-import DataBrowserAPI: AbstractView, Address, ViewInput, kind, output, selected, code, view_methods, receive,
+import DataBrowserAPI: AbstractView, Address, ViewInput, kind, output, code, view_methods, receive,
     escape_word, unescape_word
 
 

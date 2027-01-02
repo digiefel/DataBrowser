@@ -144,14 +144,14 @@ function DataBrowserAPI.output(items, view::HistogramView)
 end
 
 # The rows that belong to the bar that the user picked, as parts of the items.
-function DataBrowserAPI.selected(items, view::HistogramView, picked::Integer)
+function DataBrowserAPI.selection(items, view::HistogramView, picked::Integer)
     at = edges(items, view)
     return [Base.view(item, findall(current -> bar(current, at) == picked, data(item).current), :) for item in measured(items)]
 end
 end
 ```
 
-Return only what the window draws, as numbers, texts, arrays, tables and named tuples of these. Leave out `selected` if the user picks nothing, or picks whole items: then write
+Return only what the window draws, as numbers, texts, arrays, tables and named tuples of these. Leave out `selection` if the user picks nothing, or picks whole items: then write
 their ids to `selection`. A view without an input has the method `output(view)`, and one with two inputs `output(items, reference, view)`.
 
 ### 3. Draw in JavaScript
@@ -222,7 +222,7 @@ using DataBrowser: DataBrowserAPI, data
 view, items = Histogram.HistogramView(), workspace["views/<view id>/input/items"]
 DataBrowserAPI.output(items, view)                        # what `render` gets
 DataBrowserAPI.output([], view)                           # the user selected nothing
-data.(DataBrowserAPI.selected(items, view, 3))            # the rows behind the third bar
+data.(DataBrowserAPI.selection(items, view, 3))            # the rows behind the third bar
 workspace["views/<view id>/state/bins"] = 5               # as if the user moved the slider
 workspace.views["<view id>"]                              # every address of the view, with its value
 ```

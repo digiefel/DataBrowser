@@ -7,7 +7,7 @@
 #     the user picks something in the view
 #         └─▶ views/<view id>/state/selection
 #                 ├── ids of items, or parts of their data ─────────────────────────────┬─▶ views/<view id>/output/selection ──▶ each input that follows it
-#                 └── anything else, such as a bar ── selected(<input>…, view, bar) ────┘
+#                 └── anything else, such as a bar ── selection(<input>…, view, bar) ───┘
 # ```
 #
 # The members of `output/selection` are in an item, a `Selection`, whose id is that address. A view that shares the selection of another view uses the item of that view.
@@ -140,7 +140,7 @@ function used_selections(views::Views)::Set{String}
     return used
 end
 
-# What the user picked in the view `x`, in the form that a client writes: ids, parts by the ids of their items, or anything else that the view has a method of `selected` for.
+# What the user picked in the view `x`, in the form that a client writes: ids, parts by the ids of their items, or anything else that the view has a method of `selection` for.
 # TODO: of two parts of one item, which only a script can select, the value holds one.
 function picked_value(workspace::Workspace, x::AbstractString)
     found = selection(workspace, own_selection(x))
@@ -312,14 +312,14 @@ end
 
 # ## What the user picks
 
-# The type of what the user picks in `view`, as the method `selected` of the view takes it, or `Union{}` if it has none.
+# The type of what the user picks in `view`, as the method of `selection` for the view takes it after the view, or `Union{}` if there is none.
 function pick_type(view::PlacedView)::Type
-    found = view_methods(selected, typeof(view.view))
-    isempty(found) && return Union{}
-    T = last(Base.unwrap_unionall(first(found).sig).parameters)
-    return T isa Type ? T : Any
+    types = Type[Base.rewrap_unionall(last(Base.unwrap_unionall(method.sig).parameters), method.sig) for method in view_methods(selection, typeof(view.view))]
+    ## A method that takes the view alone gives the value that a widget in the code holds.
+    at = findfirst(T -> !(T <: AbstractView), types)
+    return at === nothing ? Union{} : types[at]
 end
-# Whether `value`, given to the selection of `view`, is something that only the method `selected` of the view turns into items. Ids of items are none, unless the method takes texts.
+# Whether `value`, given to the selection of `view`, is something that only the method of `selection` for the view turns into items. Ids of items are none, unless the method takes texts.
 is_pick(view::PlacedView, value)::Bool = pick_type(view) !== Union{} && !(value isa Union{Nothing,Selection,AbstractVector{<:AbstractDataItem}}) &&
     !(value isa Union{AbstractVector,AbstractDict} && isempty(value)) &&
     !(value isa AbstractVector && all(x -> x isa AbstractString, value) && !(Vector{String} <: pick_type(view)))
@@ -377,7 +377,7 @@ function pick!(workspace::Workspace, x::String, value)::Nothing
 end
 # The items or the parts that belong to `value`, which the user picked in `view`, the view `x`.
 function items_picked(workspace::Workspace, x::String, view::PlacedView, value)
-    run() = Base.invokelatest(selected, arguments(selected, workspace, view)..., view.view, taken_state(pick_type(view), value))
+    run() = Base.invokelatest(selection, arguments(selection, workspace, view)..., view.view, taken_state(pick_type(view), value))
     return with(run, READ_VIEW => x, RUN_IN => workspace)
 end
 # Give the selection of the view `x` the items `value`, for what the user picked before, as the windows of a plot find them.

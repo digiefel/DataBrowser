@@ -34,7 +34,7 @@ Base.@kwdef struct Bars <: API.AbstractView
 end
 bar(item, view) = cld(API.data(item), view.width)
 API.output(items, view::Bars) = (; counts=[count(item -> bar(item, view) == n, items) for n in 1:maximum(item -> bar(item, view), items; init=0)])
-API.selected(items, view::Bars, picked::Int) = filter(item -> bar(item, view) == picked, items)
+API.selection(items, view::Bars, picked::Int) = filter(item -> bar(item, view) == picked, items)
 
 function in_workspace(f, folder=mktempdir())
     workspace = DBCore.open_workspace(NumbersProject(folder))
@@ -164,7 +164,7 @@ end
         width::Int = 2
     end
     API.output(items, view::LateView) = length(items)
-    API.selected(items, view::LateView, picked::Int) = items[picked:picked]
+    API.selection(items, view::LateView, picked::Int) = items[picked:picked]
     try
         workspace.views["late"] = LateView()
         workspace["views/late/input/items"] = ["items/a", "items/b"]

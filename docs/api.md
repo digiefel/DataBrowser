@@ -140,7 +140,7 @@ what it shows from its input and its state. [Views](views.md) explains how to de
 DataBrowserAPI.AbstractView
 DataBrowserAPI.kind
 DataBrowserAPI.output
-DataBrowserAPI.selected
+DataBrowserAPI.selection
 DataBrowserAPI.Address
 DataBrowserAPI.code
 DataBrowserAPI.ViewInput

@@ -254,7 +254,7 @@ DataBrowserCore.places_of(plot::ItemPlot) = [(; at=plot.made_at, text=repr(plot.
 DataBrowserCore.places_of(plot::Graphic) = [(; text=repr(plot))]
 
 # The data in the rectangle that the user drew. While a window shows the plot, the window finds it in its own figure.
-DataBrowserAPI.selected(items, view::AbstractPlotView, rectangle::Dict{String,Vector{Float64}}) = selected_in(DataBrowserAPI.output(items, view).figure, items, rectangle)
+DataBrowserAPI.selection(items, view::AbstractPlotView, rectangle::Dict{String,Vector{Float64}}) = selected_in(DataBrowserAPI.output(items, view).figure, items, rectangle)
 # The code of the view makes the figure, and the data in it belongs to the items of the input.
 function DataBrowserCore.items_picked(workspace::Workspace, x::String, view::DataBrowserCore.PlacedView{MakieView}, value)
     figure = with(() -> DataBrowserCore.shown_output(workspace, view), DataBrowserCore.READ_VIEW => x).figure

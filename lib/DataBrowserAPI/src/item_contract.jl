@@ -120,6 +120,18 @@ Base.hash(item::AbstractDataItem, h::UInt) = hash((typeof(item), data(item), met
 
 What is selected in `view`, a view of a workspace.
 
+    selection(<input>..., view::AbstractView, picked)
+
+The items, or the parts of their data, that belong to what the user picked in `view`. The renderer of the view writes what the user picked to `views/<view id>/state/selection`, and
+other views follow the result at `views/<view id>/output/selection`.
+
+A view in which the user picks items or parts of their data needs no method. If the user picks something else, such as a bar of a histogram, the view defines a method,
+which takes the same input as [`output`](@ref):
+
+```julia
+DataBrowserAPI.selection(items, view::<view type>, bar) = <the parts `view(item, indices...)` of the items with a value in the bar>
+```
+
     selection(view::AbstractView)
 
 The value that the user chose in `view`, one of those that its [`output`](@ref) gives. A view that opens below a value in

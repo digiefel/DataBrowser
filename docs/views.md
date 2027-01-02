@@ -781,10 +781,10 @@ its own state, `Address("views/<id of another view>/state/selection")`.
 ### Select something that is no item
 
 In a view type of your own, the user may pick something that is neither an item nor a part of its data, such as a bar of a histogram. The renderer writes what the user picked, for example the position of the
-bar, with `view.write({ selection: 3 })`. A method of `selected` then says which items, or which parts of their data, belong to it. It takes the same input as `output`:
+bar, with `view.write({ selection: 3 })`. A method of `selection` then says which items, or which parts of their data, belong to it. It takes the same input as `output`:
 
 ```julia
-function DataBrowserAPI.selected(items, view::HistogramView, bar::Integer)
+function DataBrowserAPI.selection(items, view::HistogramView, bar::Integer)
     return [Base.view(item, in_bar(data(item), bar, view.bins)) for item in items]    # the values of each item in this bar
 end
 ```
