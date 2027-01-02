@@ -38,7 +38,7 @@ workspace.views["<id of another view>"] = SmartView()    # shows the selected da
 workspace["views/<id of another view>/input/items"] = "views/<view id>/output/selection"
 ```
 
-The renderer adds two states that `output` does not get (see `describe_view!` of DataBrowserCore):
+The renderer adds three states that `output` does not get (see `describe_view!` of DataBrowserCore):
 
 - `limits` holds the limits of each axis that the user zoomed or panned, in the form of the selection. An axis
   without a key has its automatic limits, and a reset of its zoom removes its key. A new figure,
@@ -48,6 +48,8 @@ The renderer adds two states that `output` does not get (see `describe_view!` of
 - `size` holds the width and the height of the figure, in logical pixels. All windows of the view
   show one figure, for example on a phone and on a computer, and the window that the user works in
   writes its size here.
+- `plot_transition_s` holds the seconds that the figure takes to turn into the next one, such as that of other items. While it is `nothing`, as at first,
+  the setting `plot_transition_s` of the project gives this time (see [`ProjectConfig`](@ref DataBrowserAPI.ProjectConfig)).
 """
 Base.@kwdef struct MakieView <: AbstractPlotView
     choice::Dict{String,String} = Dict{String,String}()
@@ -82,7 +84,7 @@ The code of the view, at `views/<view id>/code`, is the plot itself, and an assi
 - A list of these. A button below the title bar of the window shows the picked one, and lists them after a click. The state `choice` holds its label, which for a file is the name of the file. The plot editor changes the picked one.
 - With `nothing`, the view draws an empty plot, for the user to build in the plot editor.
 
-The states `limits` and `size` of its renderer, and the selection, hold the limits of each axis, the size of the figure and what the user selected, as those of a `MakieView` do.
+The states `limits`, `size` and `plot_transition_s` of its renderer, and the selection, hold the limits of each axis, the size of the figure, the time that it takes to turn into the next one, and what the user selected, as those of a `MakieView` do.
 
 The plot below shows two columns of the data of each item, with a color
 for each value of a metadata key. A plot with data of its own, such as `data(table)`, draws

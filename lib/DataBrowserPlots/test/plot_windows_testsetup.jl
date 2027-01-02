@@ -14,8 +14,8 @@ mutable struct Shown
 end
 # Declare the states that only the renderer of a plot uses, as `plot.ts` does.
 function declare_states(workspace)
-    DataBrowserCore.describe_view!(workspace, :makie, [:limits => Dict{String,Any}(), :size => Int[], :plots => String[]])
-    DataBrowserCore.describe_view!(workspace, :grafico, [:limits => Dict{String,Any}(), :size => Int[]])
+    DataBrowserCore.describe_view!(workspace, :makie, [:limits => Dict{String,Any}(), :size => Int[], :plot_transition_s => nothing])
+    DataBrowserCore.describe_view!(workspace, :grafico, [:limits => Dict{String,Any}(), :size => Int[], :plot_transition_s => nothing])
 end
 function open_window(workspace; size=[400, 300], each=(shown, message) -> nothing)
     shown = Shown(nothing, nothing, nothing, 0, 0, 0)

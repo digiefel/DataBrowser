@@ -188,6 +188,12 @@ When you select another item, its plot does not appear at once: the lines and th
 workspace.config.plot_transition_s = 0
 ```
 
+To give one plot a time of its own, change the state with the same name of its view:
+
+```julia
+workspace["views/<view id>/state/plot_transition_s"] = 1
+```
+
 A plot also appears at once if it has other axes than the plot before, if you go through the items faster than the transition takes, or if
 your system is set to reduce motion.
 

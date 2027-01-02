@@ -122,7 +122,7 @@ function _precompile_plot(workspace)::Nothing
         timedwait(() -> get(drawn, editor, (0, 0)) != before, 60) === :ok || error("The precompile workload got no message for the figure")
         sends(window, DataBrowserPlots.Drawn(drawn[editor]...))
     end
-    describe_view!(workspace, :grafico, [:limits => Dict{String,Any}(), :size => Int[]])
+    describe_view!(workspace, :grafico, [:limits => Dict{String,Any}(), :size => Int[], :plot_transition_s => nothing])
     for plot in (
         @plot(mapping(:data.Current_A => "Current (A)", :data.VoltageHigh_V; color = binned(:filename)), begin
             visual(Lines)

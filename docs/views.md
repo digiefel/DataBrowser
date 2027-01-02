@@ -120,8 +120,8 @@ DataBrowser provides these view types:
 | --- | --- | --- | --- |
 | `MetadataTable` | `:metadata` | `items` | `range`, `columns`, `filter`, `sort`, and from the renderer `widths`, `order`, `hidden` |
 | `TreeView` | `:tree` | | `range`, `columns`, `group`, `groupby`, `expanded`, `collapsed`, `failed`, `filter`, `search`, `sort` |
-| `MakieView` | `:makie` | `items` | `choice`, and from the renderer `limits`, `size` |
-| `GraficoView` | `:grafico` | `items` | `choice`, and from the renderer `limits`, `size` |
+| `MakieView` | `:makie` | `items` | `choice`, and from the renderer `limits`, `size`, `plot_transition_s` |
+| `GraficoView` | `:grafico` | `items` | `choice`, and from the renderer `limits`, `size`, `plot_transition_s` |
 | `TableView` | `:data` | `items` | `range`, `choice` |
 | `ImageView`, `TextView`, `PageView` | `:data` | `items` | `range` |
 | `StructureView` | `:data` | `items` | `range`, `expanded` |
@@ -927,6 +927,14 @@ only gives the plot the size of that window. A script gets a figure of its own, 
 ```julia
 save("<file name>.png", workspace["views/<view id>/output/figure"])    # the plot, without the zoom of the windows
 workspace["views/<view id>/state/size"] = [900, 600]                   # another size, in all windows
+```
+
+When a plot gets other items, its lines and axes move to their new places. The setting `plot_transition_s` of the project says how many seconds this takes. To give one plot a time of its own, change
+its state with the same name:
+
+```julia
+workspace["views/<view id>/state/plot_transition_s"] = 1          # one second for this plot, and 0 shows the next figure at once
+workspace["views/<view id>/state/plot_transition_s"] = nothing    # the time of the project again
 ```
 
 If the output of your own view type has a size, such as an image that `output` draws, give the type a field `size::Vector{Int}`. The windows then share it in the same way

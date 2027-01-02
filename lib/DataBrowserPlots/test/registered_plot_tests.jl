@@ -319,7 +319,7 @@ end
     end
 end
 
-@testitem "a plot turns into that of another item, with the zoom of the user, unless the project turns this off" setup=[RegisteredPlotTests, PlotWindows] begin
+@testitem "a plot turns into that of another item, with the zoom of the user, unless the project or the view turns this off" setup=[RegisteredPlotTests, PlotWindows] begin
     using WgpuMakie
     workspace = open_workspace(PlotTestProject(PlotTestSource([PlotTestTrace(name, "D1", [1.0, 2.0]) for name in ("a", "b", "c")])))
     waits(f) = timedwait(f, 60; pollint=0.01) === :ok
@@ -343,6 +343,13 @@ end
         @test !show_next("b")
         workspace.config.plot_transition_s = 0.1
         ## A figure that showed for less than this time gives way to the next one at once.
+        sleep(0.2)
+        @test show_next("c")
+        ## The time of the view counts instead of the one of the project, until the view has none.
+        workspace["views/plot/state/plot_transition_s"] = 0
+        sleep(0.2)
+        @test !show_next("b")
+        workspace["views/plot/state/plot_transition_s"] = nothing
         sleep(0.2)
         @test show_next("c")
         @test workspace["views/plot/state/limits"] == limits

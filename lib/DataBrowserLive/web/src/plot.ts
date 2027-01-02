@@ -1,5 +1,5 @@
-// The declarations are in Julia: kind :makie, input items; kind :grafico, input items, code. Both views show a Makie figure, and the states limits
-// and size are of this renderer.
+// The declarations are in Julia: kind :makie, input items; kind :grafico, input items, code. Both views show a Makie figure, and the states limits,
+// size and plot_transition_s are of this renderer.
 //
 // A MakieView shows the figure of its picked code, such as a plot that the project gives for the type of its items. The button for the choices is the same as for every other view, here in the row above the
 // figure (see `choices.ts`).
@@ -72,9 +72,9 @@ function grafico(el: HTMLElement, ws: Workspace, view: View): HTMLElement {
 }
 for (const kind of ['makie', 'grafico']) ownMenus.add(kind)
 
-// The zoom of each axis and the size of the figure.
-renderer('makie', (el, view, ws) => draw(el, ws, view, choiceButton(ws, view).button), { limits: {}, size: [] })
-renderer('grafico', (el, view, ws) => draw(el, ws, view, grafico(el, ws, view), true), { limits: {}, size: [] })
+// The zoom of each axis, the size of the figure, and the seconds that it takes to turn into the next one, which are those of the project while this is null.
+renderer('makie', (el, view, ws) => draw(el, ws, view, choiceButton(ws, view).button), { limits: {}, size: [], plot_transition_s: null })
+renderer('grafico', (el, view, ws) => draw(el, ws, view, grafico(el, ws, view), true), { limits: {}, size: [], plot_transition_s: null })
 
 // Draw the figure of the view in `el`, below `button` and the status, with a spinner until it shows. If the
 // view is `editable`, the button Edit is there too.
