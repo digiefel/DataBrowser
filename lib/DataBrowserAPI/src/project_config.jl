@@ -29,6 +29,8 @@ ProjectConfig:
 julia> workspace.config.cache_memory_limit = "2 GB"
 ```
 
+`workspace.config["cache_memory_limit"]` is the same setting, for when its name is a text.
+
 The settings, whose defaults are
 `ProjectConfig(; save=true, cache_memory_limit="1 GB", store_write_interval_s=0.5, store_write_item_limit=10_000, store_write_memory_limit="64 MB", plot_transition_s=0.25)`:
 
@@ -79,6 +81,8 @@ function Base.setproperty!(config::ProjectConfig, name::Symbol, value)
     config.changed()
     return value
 end
+Base.getindex(config::ProjectConfig, name::AbstractString) = getproperty(config, Symbol(name))
+Base.setindex!(config::ProjectConfig, value, name::AbstractString) = (setproperty!(config, Symbol(name), value); config)
 
 function Base.show(io::IO, ::MIME"text/plain", config::ProjectConfig)
     print(io, "ProjectConfig:")

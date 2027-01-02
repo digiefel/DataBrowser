@@ -25,7 +25,7 @@
 # | `views/<view id>/code` | the code that makes the output | the code of this view alone: a function, its text, the `Address` of a file, or a list of these; for a type with a field `code`, such as a `GraficoView`, a value of that field |
 # | `items/<item id>` | the item | `view(item, indices...)` |
 # | `items/<item id>/data` | its data | |
-# | `items/<item id>/metadata`, `…/label`, `…/type`, `…/source`, `…/groups`, `…/readiness`, `…/failure`, `…/subitems` | what the workspace knows about it, without its data | |
+# | `items/<item id>/metadata`, `…/label`, `…/type`, `…/source`, `…/groups`, `…/readiness`, `…/error`, `…/subitems` | what the workspace knows about it, without its data | |
 # | `items/<item id>/tags` | the names of its tags | a list of names |
 # | `files/<path>` | the text of a file of the project, or the names in a folder | a text |
 # | `tags/<tag name>` | the [`Tag`](@ref) | a `Tag` |
@@ -33,7 +33,8 @@
 # | `clients/<client name>/<setting>` | a setting of a client, such as its layout | any value that JSON can hold |
 # | `modules/<module name>` | whether the module is on | `true` or `false` |
 # | `config/<setting>` | a setting of the [`ProjectConfig`](@ref) | a value of the setting |
-# | `status`, `errors`, `commands` | what `workspace.status`, `workspace.errors` and `workspace.commands` give | |
+# | `commands/<command name>` | a [`Command`](@ref) of the project | |
+# | `status`, `errors` | what `workspace.status` and `workspace.errors` give | |
 #
 # ## Each word is one step
 #
@@ -221,7 +222,7 @@ end
 item_of(walk::Walk, x::String) = waits(walk) ? Some((only(walk.workspace.items[[x]]), 0)) : loaded(walk.workspace, walk.base, x)
 
 # What the workspace knows about an item without its data, by the word that follows the address of the item.
-const ITEM_PARTS = (; metadata, label, type=valuetype, source=source_item_id, groups, readiness, failure, subitems=(_, x) -> SubitemsOf(x),
+const ITEM_PARTS = (; metadata, label, type=valuetype, source=source_item_id, groups, readiness, error=failure, subitems=(_, x) -> SubitemsOf(x),
     tags=(workspace, x) -> String[tag.name for tag in tags(tag_state(workspace), x)])
 # The subitems of an item, which need no data.
 struct SubitemsOf

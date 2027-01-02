@@ -21,7 +21,7 @@
 // plot editor of this client then has: its width in pixels beside the figure, and its share of the height below it.
 
 import { device } from '../../../WgpuMakie/web/host.js'
-import { openViewer } from '../../../WgpuMakie/web/page.js'
+import { openViewer } from '../../../WgpuMakie/web/window.js'
 import { choiceButton, followChoices, listed, ownMenus, type CodeChoice } from './choices'
 import { commands } from './commands'
 import { pick } from './picker'

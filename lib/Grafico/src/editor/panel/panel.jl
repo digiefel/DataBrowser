@@ -344,7 +344,8 @@ function fill_page!(panel::PlotEditor, page::Page, tab::Tab)
     return
 end
 
-# The lines, with each error below the line of the setting that caused it, or at the top if no line shows that setting.
+# The lines, with each error below the line of the setting that caused it. An error stands at the top if no line shows that setting,
+# or if no edit caused it, for example when a saved plot has a logarithmic scale and its new data has negative values.
 function with_failures(panel::PlotEditor, lines)
     (; state) = panel
     texts = Dict{Any, Vector{String}}(setting => [kept.error] for (setting, kept) in state["unfinished"])
@@ -355,8 +356,10 @@ function with_failures(panel::PlotEditor, lines)
     for line in lines
         push!(shown, line)
         inner = line isa Inside ? line.line : line
-        for text in pop!(texts, failing_setting(inner), String[])
-            note = Failure(text, failing_setting(inner))
+        setting = failing_setting(inner)
+        setting === nothing && continue
+        for text in pop!(texts, setting, String[])
+            note = Failure(text, setting)
             push!(shown, line isa Inside ? Inside(note, line.color) : note)
             push!(placed, text)
         end
