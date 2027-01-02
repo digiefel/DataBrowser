@@ -1,4 +1,4 @@
-# Run each test whose code has changed since it last passed, and the engine benchmark, in parallel jobs:
+# Run each test that has not passed yet with the same code, and the engine benchmark, in parallel jobs:
 #
 #                     ┌─▶ DataBrowserCore, DataBrowserPlots, …: `Pkg.test` of each package ─────────┐
 #                     ├─▶ DBLive, short for DataBrowserLive: databrowserlive.yml, on each system ───┤
@@ -9,15 +9,9 @@
 # `all tests` always runs. It fails if a job before it failed or was cancelled, and passes if the others passed or
 # were not needed. So it is the only check that the rules of the branch `main` require.
 #
-# `tests to run` compares the commit with two others, and `scripts/tests_to_run.jl` lists the tests whose code differs
-# from both:
-#
-#     the newest commit of the branch that passed
-#     the newest commit of `main` in the branch that passed, itself or as the pull request that it merged
-#
-# So a push of a document after a failed test runs that test again, and after a branch takes in a new `main`, only
-# the tests run that use both the changes of the branch and those of `main`. On `main`, the commit is compared with
-# the newest one on `main` that passed.
+# `tests to run` leaves out each test that has already passed with the same code, on any branch:
+# `scripts/tests_to_run.jl` explains how. So after a push, only these tests run: those that failed or were interrupted
+# before, and those whose code changed.
 #
 # Each job starts from the packages that the same job installed and compiled on `main`, and compiles
 # again only what changed:
@@ -57,7 +51,7 @@ jobs:
     permissions:
       contents: read
       checks: read
-      pull-requests: read
+      actions: read
     outputs:
       packages: ${{ steps.tests.outputs.packages }}
       others: ${{ steps.tests.outputs.others }}
@@ -73,31 +67,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Whether the check `all tests` of the commit $1 was successful.
-          passed() {
-            gh api "repos/$GITHUB_REPOSITORY/commits/$1/check-runs?check_name=all%20tests" --jq '.check_runs[].conclusion' | grep -qx success
-          }
-          # Whether the pull request that made the commit $1 of `main` passed with the same files, as it does unless someone
-          # merged it without waiting. Git gives the same files the same number, the *tree*.
-          passed_before_merge() {
-            head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$1/pulls" --jq ".[] | select(.merge_commit_sha == \"$1\") | .head.sha")
-            [ -n "$head" ] && passed "$head" &&
-              [ "$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$head" --jq .tree.sha)" = "$(git rev-parse "$1^{tree}")" ]
-          }
-          compared=""
-          if [ "$GITHUB_REF" != refs/heads/main ]; then
-            for commit in $(git rev-list --max-count=30 HEAD ^origin/main); do
-              if passed "$commit"; then compared=$commit; break; fi
-            done
-            for commit in $(git rev-list --first-parent --max-count=30 "$(git merge-base origin/main HEAD)"); do
-              if passed "$commit" || passed_before_merge "$commit"; then compared="$compared $commit"; break; fi
-            done
-          elif [ "$GITHUB_EVENT_NAME" = push ]; then
-            for commit in $(git rev-list --first-parent --max-count=30 HEAD); do
-              if passed "$commit"; then compared=$commit; break; fi
-            done
-          fi
-          echo "Compared with: $compared"
+          if [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then compared=""; else compared=--github; fi
           julia --startup-file=no scripts/tests_to_run.jl $compared | tee -a "$GITHUB_OUTPUT"
 
   packages:
@@ -134,7 +104,7 @@ jobs:
   live:
     name: DBLive
     needs: tests
-    if: contains(needs.tests.outputs.others, 'NativeWebViews') || contains(needs.tests.outputs.others, 'TerminalServer') || contains(needs.tests.outputs.others, 'REPLs')
+    if: contains(needs.tests.outputs.others, 'NativeWebViews') || contains(needs.tests.outputs.others, 'TerminalServer') || contains(needs.tests.outputs.others, 'test REPLs')
     uses: ./.github/workflows/databrowserlive.yml
     with:
       tests: ${{ needs.tests.outputs.others }}
