@@ -58,8 +58,8 @@ echo "$waiting" | while read -r number branch; do
             git merge --abort
             continue
         fi
-        # GitHub lets no job push a commit that changes a workflow. After such a change of `main`, the user presses
-        # "Update branch" on each waiting pull request.
+        # GitHub lets no job push a version of a workflow file that isn't in the repository yet. So if both the branch and
+        # `main` changed the same workflow file, the user presses "Update branch".
         if ! git push origin "HEAD:refs/heads/$branch"; then
             echo "::error::Press \"Update branch\" on pull request $number: GitHub refused the push"
             continue
