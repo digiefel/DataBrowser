@@ -94,14 +94,16 @@ data and analysis metadata update without a REPL command or an explicit call to 
 ## Tests on GitHub
 
 A pull request merges only when its check `all tests` passes. On every push, the workflow
-`.github/workflows/test.yml` runs each test whose code has changed since it last passed, and `all tests` fails if one of
+`.github/workflows/test.yml` runs each test that has not passed yet with the same code, on any branch, and `all tests` fails if one of
 them fails. For example:
 
 | You push | What runs |
 |:---|:---|
 | a change of `test/README.md` | no test |
 | a change in `lib/DataBrowserPlots` | the tests of DataBrowserPlots, of the packages that load it, of DBLive in Chromium and of the REPLs, and the benchmark |
-| a change of `test/README.md` after a failed test | the failed test, and each test whose code has changed since `all tests` last passed |
+| a change of `test/README.md` after a failed test | the failed test |
+| a branch on top of another pull request, or a rebased branch | the tests whose code has not passed yet on any branch |
+| `main` into a branch, after the pull request below it was merged | no test, if the branch had the same code before |
 
 Each package has a job of its own, and so does the engine benchmark. The run takes as long as its slowest job. The
 benchmark saves its results as git notes and publishes the page of every run, as the section
