@@ -529,22 +529,7 @@ Each dependency edge `(input -> reader)` carries `pending` (whether `reader` cur
 `input`) and `weak` (`true` on member edges of a `GROUP` call), and `catalog.waiting[reader]` counts
 its pending input edges. Whenever `want!` or `request!` raises a computation's priority, `demand!`
 pushes that priority up strong pending edges (`pending && !weak`) and adds computations with
-`waiting == 0` to `catalog.ready`. On every pass, one loop (`propagate!`) drains three worklists in
-strict order until all three are empty:
-
-1. **`marks`:** for each newly stale computation, every reader edge whose input may produce a new
-   result becomes `pending` (`mark_edge_pending!`, incrementing `waiting[reader]`) and marks its
-   reader dirty (`mark_dirty!`).
-2. **`settles`:** for each computation that just reached `COMPUTED` or `ERRORED` (`settle!`), its
-   reader edges clear `pending` (`clear_edge_pending!`, decrementing `waiting[reader]` and pushing
-   readers that reach `waiting == 0` onto `ready`). When the computation's result changed, its
-   readers also set `changed = true` and become dirty.
-3. **`ready`:** for each computation with `waiting == 0`, `decide!` first tries
-   `reuse_if_unchanged!`, then fails the computation if any input edge points to an `ERRORED`
-   input, and otherwise calls `enqueue!` to place it in `catalog.queue` at its priority.
-
-Because `marks` drain before `settles` and `ready`, every computation that enters `decide!` or
-`prepare_job!` already has all of its inputs settled.
+`waiting == 0` to `catalog.ready`.
 
 ### Revisions, `reuse_if_unchanged!`, `isequal` cutoff, and `description_revision`
 

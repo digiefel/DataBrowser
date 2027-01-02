@@ -1301,15 +1301,17 @@ none is left:
    [`sync_downstream!`](@ref)), the memberships of each id follow its latest value (see
    [`restate!`](@ref)), and the groups hold each value that they name, directly or through its
    source item, or no longer (see [`rejoin!`](@ref));
-2. *marks*: the readers of each computation that became stale wait for it, and become stale too;
-3. *settles*: the readers of each computation that is current or failed now wait for it no more,
+2. *settles*: the readers of each computation that is current or failed now wait for it no more,
    and when its result changed, they compute their revision before they run;
+3. *marks*: the readers of each computation that became stale wait for it, and become stale too;
 4. *asks*: each group process that a request reached asks for its members (see
    [`ask_members!`](@ref)), so that it waits for them before it is decided;
 5. *ready*: each computation that waits for no input is decided (see [`decide!`](@ref)).
 
-The marks come before the settles, so that a computation that waits for no input waits for none
-until the next pass. Return whether anything happened.
+The settles come before the marks, because one pass can apply both the end of a job and a change
+that makes the same computation stale again, as when a file changes at the moment its read ends. Its
+readers then wait for the next read. In the other order, they would stop waiting, and a group process
+would run once with the old result and once more with the new one. Return whether anything happened.
 """
 function propagate!(workspace::Workspace)::Bool
     catalog = workspace.catalog
@@ -1324,11 +1326,6 @@ function propagate!(workspace::Workspace)::Bool
             join!(workspace, pop!(catalog.moves)...)
         elseif !isempty(catalog.joins)
             rejoin!(workspace, pop!(catalog.joins))
-        elseif !isempty(catalog.marks)
-            c = pop!(catalog.marks)
-            for e in reader_edges(catalog, c)
-                mark_edge_pending!(catalog, e) && mark_dirty!(workspace, catalog.edge_reader[e])
-            end
         elseif !isempty(catalog.settles)
             c, change = pop!(catalog.settles)
             for e in reader_edges(catalog, c)
@@ -1338,6 +1335,11 @@ function propagate!(workspace::Workspace)::Bool
                 ## A reader that did not wait for `c`, as a group process for a member version that
                 ## got a priority after the group process became stale, runs once more.
                 mark_stale!(workspace, reader)
+            end
+        elseif !isempty(catalog.marks)
+            c = pop!(catalog.marks)
+            for e in reader_edges(catalog, c)
+                mark_edge_pending!(catalog, e) && mark_dirty!(workspace, catalog.edge_reader[e])
             end
         elseif !isempty(catalog.asks)
             ask_members!(workspace, pop!(catalog.asks))
