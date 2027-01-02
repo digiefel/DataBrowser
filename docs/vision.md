@@ -293,10 +293,14 @@ DataBrowserCache   → API : persistence (DuckDB where it fits); keyed by projec
 DataBrowserCore    → API, Annotations, Cache : the workspace and its commands
                    (open_workspace, query, …), reading and writing by address, the catalog,
                    the views with their values,
-                   background work, project save/load, provenance, REPL, and the runtime that
+                   background work, project save/load, provenance, and the runtime that
                    drives a project's callbacks through read → process; base support
                    for common data shapes such as tables, vectors, arrays, and image-like data; shapes
-                   needing heavy dependencies (audio, say) live in extension packages
+                   needing heavy dependencies (audio, say) live in extension packages.
+                   The basic views, such as the tree, the tables and the code view, are in a module
+                   of their own, which uses only the public functions of Core
+DataBrowserREPL    → Core : the Julia REPLs in which the user and agents run code beside the
+                   workspace, each in a terminal that any client can give it
 DataBrowserPlots   → API, Core, Grafico : plot registration, high-level plot APIs and the plot view.
                    Registering a plot needs no Makie backend
 DataBrowserWidgets → API, Core : views that change a value in the code, such as a slider or a color picker, built
@@ -319,6 +323,8 @@ DataBrowserLive    the desktop client, a web page in a NativeWebViews window: a 
 Views are declared in Julia and drawn by the renderers of each client: [Views](views.md) and
 [the runtime interface](runtime-interface.md) describe what is built, and the
 [embeddable visualization plan](plans/DataBrowser%20embeddable%20visualization%20plan.md) describes the direction.
+
+The module for the basic views, `DataBrowserREPL` and `DataBrowserCLI` are not built yet.
 
 The dependency graph stays acyclic with `DataBrowserAPI` at the bottom and clients or extensions
 at the top. Heavy dependencies live alongside their features, such as DuckDB in `DataBrowserCache`,
@@ -376,7 +382,9 @@ JuliaCall, while full cross-language registration of new Makie recipes is deferr
 
 The generic Makie plotter (`DataBrowserPlots`) is a near-term priority and the default set of plots:
 it makes DataBrowser useful before users write custom views while using the same view contract as
-external packages; Core supplies the views of Core shapes, such as the table. The plotter is designed around scientific questions: what data shape is present,
+external packages. Core supplies the basic views, such as the tree, the tables and the code view: they
+are so central to DataBrowser that every client should draw them. The plotter is designed around
+scientific questions: what data shape is present,
 what axes or dimensions exist, what metadata describes it, which natural views apply, and which
 comparisons matter.
 
@@ -567,7 +575,8 @@ The runtime is built toward the client-server split below. The other items are o
   the client and provider contracts and thin transport servers; drawing belongs solely to the renderers of each client.
   Multiple clients
   (desktop client, web client, terminal UI, agents, notebooks, and foreign-language bindings) share one
-  live runtime via the same third-party contracts, and while project code needs a full Julia
+  live runtime via the same third-party contracts. Each client works without the others, so the
+  workspace and its REPLs never depend on the desktop client. While project code needs a full Julia
   process with a compiler, every other component can live in another language.
 - **Lessons from Jupyter.** Each client satisfies one tested contract: every view either draws
   as specified or falls back cleanly. Settings, outputs, and selections are versioned, synchronized

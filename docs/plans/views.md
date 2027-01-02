@@ -804,6 +804,24 @@ without a restart.
 After that, each step replaces part of today's code: computations with addresses, then conditions in Julia and `search`, then `SmartView` and the data views with the
 signal, and finally plots and their results.
 
+### 8.4 A module for the views of Core
+
+The tree, the tables, the data views and the code view stay in the package DataBrowserCore, because they
+are so central to DataBrowser that every client should draw them. Inside the package, they move into a
+module of their own, which uses only the public functions of Core. Everything that these views need is
+then also available to the author of another view.
+
+Each group of views uses internal code of Core that the move has to replace:
+
+| Views | What they use | What replaces it |
+| --- | --- | --- |
+| `TreeView`, `MetadataTable` | `page`, which sorts the items once and, after a change, moves only the items that changed; functions that read the label, the readiness and the metadata of these items | the same functions, made public, with a name for `page` that says what it gives |
+| data views, such as `TableView` and `ImageView` | a few functions, such as `kindof`, which says whether a value is a table, an array or a text | the same functions, made public |
+| `CodeView` | code in the engine that checks for this type: when the view runs, which changes it follows, and the values of variables that Core records for it | functions that any type of view can add a method to |
+
+The code view takes the most work. Also, each function that becomes public is harder to change later,
+because the views of other authors call it.
+
 ## 9. Other models
 
 Each model was compared using the same seven views. The table says what its author would have to

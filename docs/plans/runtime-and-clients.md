@@ -161,6 +161,37 @@ description](https://viralinstruction.com/posts/cancellation/); Julia's source h
   already-running tasks keep the old code. The host reports detectable cases as warnings in
   `code changed`.
 
+## REPLs and clients without DataBrowserLive
+
+Every client has to work without DataBrowserLive. A client can already follow and show views through the
+server that `serve` starts. However, a REPL that a client opens gets its terminal from DataBrowserLive,
+and so does not start without it. The code behind this is in the package `DataBrowser`, in three parts
+that call each other:
+
+```mermaid
+flowchart LR
+    repls["<b>REPLs</b><br/>REPLs.jl, SharedREPL.jl,<br/>Completion.jl"]
+    server["<b>server</b><br/>RuntimeInterface.jl,<br/>AgentInterface.jl"]
+    app["<b>host side of DataBrowserLive</b><br/>Browser.jl, WebClient.jl,<br/>ViewPictures.jl, Pairing.jl"]
+    repls -->|"ask for a terminal"| app
+    app -->|"open_browser shares the REPL<br/>where Julia started"| repls
+    server -->|"starts and stops REPLs"| repls
+    repls -->|"evaluate the code of an agent"| server
+    server -->|"asks for pictures of views, the files<br/>of the web client, and pairing"| app
+    app -->|"open_browser and pairing<br/>start a server"| server
+```
+
+The REPLs move into a package of their own, `DataBrowserREPL`, which uses `DataBrowserCore` and neither of
+the other two parts. Two of the arrows above have to go for that:
+
+- **Ask for a terminal.** A client gives the REPL its terminal, whichever client it is. The
+  [open questions](#open-questions) say what is undecided.
+- **Evaluate the code of an agent.** The functions that run this code at the prompt of a REPL move from
+  `AgentInterface.jl` into the new package, and the server calls them.
+
+The tests of the REPLs then load neither the plots nor Makie, except the tests in which an agent runs
+code, which also need the server.
+
 ## Proposals
 
 - **Client-declared visible ids.** A client reports which ids it currently displays, letting DBCore
@@ -176,6 +207,22 @@ description](https://viralinstruction.com/posts/cancellation/); Julia's source h
 
 ## Open questions
 
+- **Where the server and the host side of DataBrowserLive go.** With a package for each, a user can install
+  a workspace with its server without downloading DataBrowserLive, and Julia refuses packages that
+  depend on each other in a circle. The cost is two more packages to test and release together. Also, the
+  server can then no longer call the host side of DataBrowserLive, which has to add its pictures, its web
+  client and the pairing to the server instead. If both stay in `DataBrowser`, there is less to move and
+  release, but every installation downloads DataBrowserLive, and only reviews keep the two parts separate.
+- **How a client gives a REPL its terminal.** In the terminal of each REPL runs a *relay*, a small process
+  that passes keys and text between the terminal and Julia. It is part of the program DataBrowserLive, so
+  another client needs it from elsewhere, such as a program that comes with `DataBrowserREPL` for each
+  operating system. A client could also pass keys and text to Julia without a terminal. That needs no
+  relay, but programs such as `vim`, which a user starts from the shell mode of the REPL, need a terminal.
+- **A minimal second client.** A small client that shows a table and a REPL would prove that clients work
+  without DataBrowserLive, at the cost of one more program to maintain. It could be a program for the
+  terminal, or a library in another language, such as Python, which would also test the runtime interface
+  outside Julia and TypeScript. To prove it with DataBrowserLive not installed, the host side of
+  DataBrowserLive has to be in a package of its own.
 - **Where Julia scripts and the REPL run.** Because scripts and the REPL inspect project-defined
   types directly, they need project code loaded: inside the Julia host they receive values by
   reference, whereas in a separate Julia process each value arrives as a copy.

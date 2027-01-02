@@ -30,7 +30,7 @@ their package, and Pkg installs them as artifacts, files that a package lists in
 ```mermaid
 flowchart TB
     live["<b>DataBrowserLive</b><br/>desktop client, a web page in a NativeWebViews window<br/>windows, commands, renderers"]
-    db["<b>DataBrowser</b><br/>install target<br/>re-exports the public API<br/>serve: the runtime interface"]
+    db["<b>DataBrowser</b><br/>install target<br/>re-exports the public API<br/>serve: the runtime interface<br/>REPLs, starts DataBrowserLive"]
     prof["<b>DataBrowserProfiling</b><br/>internal tooling"]
     grafico["<b>Grafico</b>, also a package of its own<br/>the grammar of @plot<br/>the plot editor"]
     wgpu["<b>WgpuMakie</b>, also a package of its own<br/>Makie backend drawn with wgpu<br/>viewer for windows and web pages"]
@@ -1040,7 +1040,9 @@ process run on terminals of the app too: the REPL of the terminal where Julia st
 terminal keeps showing, and each REPL that a window opens. In the terminal of each REPL runs a small
 process of the app, which passes the keys and the text between the terminal and Julia, so the REPLs work
 the same way on macOS, Linux and Windows. The REPLs evaluate in Julia, while the app keeps their screens,
-so a REPL window shows its old screen after Julia starts again. Its *shell*
+so a REPL window shows its old screen after Julia starts again. An agent gets pictures of views from
+the app too. So a client can show views with the Julia host alone, while the REPLs that it opens and
+the pictures for agents need the app. The *shell* of `DataBrowserLive`
 manages tiling *windows* (screen panes that each display one view), the *layout* (where the windows
 are, which the workspace saves with the settings of this client), commands, and key bindings, while
 each *renderer* draws one view kind (such as `:tree`, `:makie` or `:table`), or a terminal, which

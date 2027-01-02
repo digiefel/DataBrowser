@@ -574,6 +574,13 @@ Views are declared in Julia and drawn by the renderers of each client. [Views](v
 - [ ] Give two windows of one view their own scroll position.
 - [ ] Detach a window into an OS window, and show a layout inside a window.
 - [ ] Export a view, a layout or a workspace: compiled or frozen.
+- [ ] Move the tree, the tables, the data views and the code view into a module of their own in
+  `DataBrowserCore`, which uses only the public functions of the package
+  ([plans/views.md](plans/views.md)).
+- [ ] Move the REPLs into a package of their own, `DataBrowserREPL`, and let any client give a REPL its
+  terminal ([plans/runtime-and-clients.md](plans/runtime-and-clients.md)).
+- [ ] Let every client work without DataBrowserLive, and decide where the server and the code that
+  starts DataBrowserLive go ([plans/runtime-and-clients.md](plans/runtime-and-clients.md)).
 
 - [x] `@plot header begin ... end` declares one panel: a header that every layer shares, and one
   layer per line. Named layers, whose results later lines use, remain open.
