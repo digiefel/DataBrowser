@@ -607,19 +607,13 @@ end
 # Stop the evaluation of `backend`, the backend of the REPL of `relay`, after Ctrl+C. Julia can throw into a
 # task of another thread only while the task waits: a task that runs would be scheduled twice, and
 # Julia would hang. So the interrupt waits until the evaluation waits, or prints and stops itself.
-# FIXME: if the task wakes between the check and `schedule`, the queue of its wait changes under the lock
-# of the code that wakes it.
+# TODO: no test covers this, since Julia gives no safe way to stop a task. Replace it once Julia has one.
 function interrupt!(relay::Relay, backend::REPL.REPLBackend)
     interrupting = relay.interrupting
     (backend.in_eval && !Threads.atomic_xchg!(interrupting, true)) || return
     errormonitor(@async Base.disable_sigint(() -> begin
         while backend.in_eval && interrupting[]
-            task = backend.backend_task
-            ## An interrupt while the task sends a message would leave half of it.
-            if waits(task) && relay.lock.locked_by !== task
-                Threads.atomic_xchg!(interrupting, false) && schedule(task, InterruptException(); error=true)
-                return
-            end
+            stop_waiting(backend.backend_task, relay) && return
             sleep(0.05)
         end
         backend.in_eval || (interrupting[] = false)
@@ -627,10 +621,52 @@ function interrupt!(relay::Relay, backend::REPL.REPLBackend)
     return
 end
 
-# Whether `task` waits. A task without a queue runs or waits for the system, as in a write to a full pipe. On
-# the thread of the current task it can only wait, since one task at a time runs there.
-waits(task::Task) = task.queue isa Base.IntrusiveLinkedList{Task} ||
-    (task.queue === nothing && task !== current_task() && Threads.threadid(task) == Threads.threadid())
+# Throw an `InterruptException` into `task`, which evaluates for the REPL of `relay`, if it waits. Give whether it did.
+#
+# A task that waits stands in the list of the condition that it waits for. Once something wakes it, it stands in
+# the list of the tasks that its thread runs next. To throw into a task, Julia takes it out of its list. If another
+# thread used that list at the same moment, the list would break, and the REPL would freeze:
+#
+# ```text
+#   sleep(0.05) starts ──▶ ┌───────────────────┐ sleep(0.05) ends ──▶ ┌────────────────────┐ ──▶ the task runs
+#                          │ list of the timer │                      │ list of the thread │
+#                          └───────────────────┘                      └────────────────────┘
+#   throw into the task?    yes, while this thread                     only from the thread itself, which takes
+#                           holds Julia's I/O lock                     tasks from its list at any time
+# ```
+#
+# A task that prints may wait for a lock of the REPL, which any thread can free at this moment. Such a task gets no
+# exception, since it stops itself once it has printed.
+# FIXME: the list can still break if the task waits for other Julia code, as in `take!(channel)`, and wakes at this
+# very moment: the lock of such a condition is not reachable from the task.
+# TODO: the I/O lock, the lists of tasks and `cond_wait`, the tasks that wait for a lock, are internal to Julia.
+function stop_waiting(task::Task, relay::Relay)::Bool
+    Base.iolock_begin()
+    try
+        queue = task.queue  # read once, since the task may leave its list at any moment
+        prints = any(lock -> queue === lock.cond_wait.waitq, (relay.lock, relay.text.cond.lock))
+        ## An interrupt while the task sends a message would leave half of it.
+        (waits(task, queue) && !prints && relay.lock.locked_by !== task) || return false
+        Threads.atomic_xchg!(relay.interrupting, false) || return true
+        ## Other threads add tasks to the list of this thread, under its lock.
+        next = Base.workqueue_for(Threads.threadid())
+        queue === next.queue && Base.list_deletefirst!(next, task)
+        schedule(task, InterruptException(); error=true)
+        return true
+    finally
+        Base.iolock_end()
+    end
+end
+
+# Whether `task`, which stands in the list `queue`, waits, and this thread can throw into it. A task without a list runs
+# or waits for the system, as in a write to a full pipe. On the thread of the current task it can only wait, since one
+# task at a time runs there.
+function waits(task::Task, queue)::Bool
+    thread = Threads.threadid(task)
+    here = thread == Threads.threadid()
+    queue === nothing && return here && task !== current_task()
+    return here || thread == 0 || queue !== Base.workqueue_for(thread).queue
+end
 
 # Start the REPL `id` in a terminal of the desktop app, with `rows` and `columns`. A REPL with the id of
 # one from an earlier session prints below its old screen, which the desktop app saved.

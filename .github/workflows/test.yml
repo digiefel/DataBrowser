@@ -1,12 +1,23 @@
-# Run the tests of the packages that a push changed, the test of the app in a browser, and the engine
-# benchmark, on GitHub's Linux machines, in parallel jobs:
+# Run each test whose code has changed since it last passed, and the engine benchmark, in parallel jobs:
 #
-#     packages  ──▶ one job per package to test, all at once
-#     app       ──▶ DataBrowserLive in Chromium, used as a person would, with plots drawn without a GPU
-#     benchmark ──▶ status.txt of the commit as a git note ──▶ page: every run, on GitHub Pages
+#                     ┌─▶ DataBrowserCore, DataBrowserPlots, …: `Pkg.test` of each package ─────────┐
+#                     ├─▶ DBLive, short for DataBrowserLive: databrowserlive.yml, on each system ───┤
+#     tests to run ───┼─▶ DBLive in Chromium, used with the mouse and the keyboard ─────────────────┼─▶ all tests
+#                     └─▶ benchmark: status.txt of the commit as a git note ─┬──────────────────────┘
+#                                                                            └─▶ update benchmark webpage
 #
-# The job `packages` lists the packages that the push changed, and the packages that load them:
-# `scripts/packages_to_test.jl` explains which. Each test job runs `Pkg.test` for one package.
+# `all tests` always runs. It fails if a job before it failed or was cancelled, and passes if the others passed or
+# were not needed. So it is the only check that the rules of the branch `main` require.
+#
+# `tests to run` compares the commit with two others, and `scripts/tests_to_run.jl` lists the tests whose code differs
+# from both:
+#
+#     the newest commit of the branch that passed
+#     the newest commit of `main` in the branch that passed, itself or as the pull request that it merged
+#
+# So a push of a document after a failed test runs that test again, and after a branch takes in a new `main`, only
+# the tests run that use both the changes of the branch and those of `main`. On `main`, the commit is compared with
+# the newest one on `main` that passed.
 #
 # Each job starts from the packages that the same job installed and compiled on `main`, and compiles
 # again only what changed:
@@ -40,10 +51,16 @@ env:
     ~/.julia/scratchspaces
 
 jobs:
-  packages:
+  tests:
+    name: tests to run
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
     outputs:
-      packages: ${{ steps.packages.outputs.packages }}
+      packages: ${{ steps.tests.outputs.packages }}
+      others: ${{ steps.tests.outputs.others }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -51,25 +68,45 @@ jobs:
       - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ env.JULIA_VERSION }}
-      - id: packages
-        # A push compares with the commit that the branch had before it. A new branch, a forced push
-        # and a run started by hand test every package.
+      - id: tests
+        # A run on `main` that someone starts by hand runs every test.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          before=${{ github.event.before }}
-          if [ "${{ github.event_name }}" = push ] && git cat-file -e "$before^{commit}" 2>/dev/null; then
-            git diff --name-only "$before" HEAD
-          else
-            echo Project.toml
-          fi | tee /dev/stderr | julia --startup-file=no scripts/packages_to_test.jl > packages.json
-          echo "packages=$(cat packages.json)" >> "$GITHUB_OUTPUT"
+          # Whether the check `all tests` of the commit $1 was successful.
+          passed() {
+            gh api "repos/$GITHUB_REPOSITORY/commits/$1/check-runs?check_name=all%20tests" --jq '.check_runs[].conclusion' | grep -qx success
+          }
+          # Whether the pull request that made the commit $1 of `main` passed with the same files, as it does unless someone
+          # merged it without waiting. Git gives the same files the same number, the *tree*.
+          passed_before_merge() {
+            head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$1/pulls" --jq ".[] | select(.merge_commit_sha == \"$1\") | .head.sha")
+            [ -n "$head" ] && passed "$head" &&
+              [ "$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$head" --jq .tree.sha)" = "$(git rev-parse "$1^{tree}")" ]
+          }
+          compared=""
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            for commit in $(git rev-list --max-count=30 HEAD ^origin/main); do
+              if passed "$commit"; then compared=$commit; break; fi
+            done
+            for commit in $(git rev-list --first-parent --max-count=30 "$(git merge-base origin/main HEAD)"); do
+              if passed "$commit" || passed_before_merge "$commit"; then compared="$compared $commit"; break; fi
+            done
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            for commit in $(git rev-list --first-parent --max-count=30 HEAD); do
+              if passed "$commit"; then compared=$commit; break; fi
+            done
+          fi
+          echo "Compared with: $compared"
+          julia --startup-file=no scripts/tests_to_run.jl $compared | tee -a "$GITHUB_OUTPUT"
 
-  test:
-    needs: packages
-    if: needs.packages.outputs.packages != '[]'
+  packages:
+    needs: tests
+    if: needs.tests.outputs.packages != '[]'
     strategy:
       fail-fast: false
       matrix:
-        package: ${{ fromJSON(needs.packages.outputs.packages) }}
+        package: ${{ fromJSON(needs.tests.outputs.packages) }}
     name: ${{ matrix.package }}
     runs-on: ubuntu-24.04
     steps:
@@ -93,10 +130,22 @@ jobs:
           path: ${{ env.DEPOT }}
           key: ${{ env.JULIA_CPU_TARGET }}-${{ matrix.package }}-${{ hashFiles('Manifest.toml') }}
 
-  # The whole app: a Julia host serves a small project, and Playwright opens the web client in Chromium
+  # The windows, the terminals, and the compiled program with the REPLs.
+  live:
+    name: DBLive
+    needs: tests
+    if: contains(needs.tests.outputs.others, 'NativeWebViews') || contains(needs.tests.outputs.others, 'TerminalServer') || contains(needs.tests.outputs.others, 'REPLs')
+    uses: ./.github/workflows/databrowserlive.yml
+    with:
+      tests: ${{ needs.tests.outputs.others }}
+
+  # All of DataBrowserLive: a Julia host serves a small project, and Playwright opens the web client in Chromium
   # and uses it with the mouse and the keyboard. The machine has no GPU, so Chromium draws the plots
   # with SwiftShader, its own implementation of a GPU on the processor.
-  app:
+  chromium:
+    name: DBLive in Chromium
+    needs: tests
+    if: contains(needs.tests.outputs.others, 'DBLive in Chromium')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -143,10 +192,12 @@ jobs:
       - run: npm --prefix lib/DataBrowserLive/web test
         timeout-minutes: 15
 
-  # The engine benchmark of each commit. The job saves the `status.txt` and `timeline.toml` of the
+  # The engine benchmark of each commit that changes the code it measures. The job saves the `status.txt` and `timeline.toml` of the
   # run as git notes on the commit, under `refs/notes/benchmarks` and `refs/notes/timelines`, also
   # when a measurement is above its limit, and then fails.
   benchmark:
+    needs: tests
+    if: contains(needs.tests.outputs.others, 'benchmark')
     runs-on: ubuntu-24.04
     permissions:
       # The job pushes the notes.
@@ -192,8 +243,9 @@ jobs:
   # The page of every run: `bench/timeline.jl` builds it from the notes of all commits, and the job
   # publishes it with GitHub Pages at https://digiefel.github.io/DataBrowser/.
   page:
+    name: update benchmark webpage
     needs: benchmark
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.benchmark.result != 'skipped' }}
     runs-on: ubuntu-24.04
     permissions:
       pages: write
@@ -239,3 +291,13 @@ jobs:
           exit 1
       - id: deploy
         uses: actions/deploy-pages@v5
+
+  all:
+    name: all tests
+    needs: [tests, packages, live, chromium, benchmark]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fail if a job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
