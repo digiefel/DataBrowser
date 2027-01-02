@@ -22,7 +22,8 @@ end
     using DataBrowserCore
     workspace = open_workspace(CommandProject(false))
     try
-        @test [command.name for command in workspace.commands] == ["count", "fail"]
+        @test collect(keys(workspace.commands)) == ["count", "fail"]
+        @test workspace.commands["count"] == workspace["commands/count"]
         table = read(workspace, "commands").table
         @test table.name == ["count", "fail"]
         @test table.title == ["Count the selected items", "fail"]
