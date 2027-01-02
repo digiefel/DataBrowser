@@ -11,6 +11,7 @@
 //     ─── Inbox (1,480) ───       ← the source items not read yet, from the address `inbox`
 //       c.csv                ○
 
+import { html, render } from 'lit-html'
 import type { Table } from 'apache-arrow'
 import './tree.css'
 import { howOf, scrolledList } from './list'
@@ -162,29 +163,15 @@ export default renderer('tree', (el, rt, view) => {
   inbox.hidden = true
   inbox.innerHTML = '<div class="tree-separator"></div><div class="tree-inbox-list"><div class="tree-spacer"><div class="tree-lines"></div></div></div>'
   const inboxList = inbox.querySelector<HTMLElement>('.tree-inbox-list')!
-  // The header: the text filter, the Group by and Sort buttons, and the bar of the tags and the conditions.
+  // The toolbars: the text filter, the Group by and Sort buttons, then the tags and the conditions. `drawHeader` draws them.
   const header = document.createElement('div')
-  const field = document.createElement('input')
-  const groupButton = button('Group by: None', () => openGroup())
-  const sortButton = button('Sort: label', () => openSort())
-  const filters = document.createElement('div')
   const empty = document.createElement('div')
-  header.className = 'toolbar'
-  field.className = 'field'
-  field.placeholder = 'Filter'
-  field.spellcheck = false
-  field.title = 'Words separated by commas: run, -old'
-  sortButton.title = 'Sort'
-  filters.className = 'toolbar'
+  header.className = 'tree-header'
   empty.className = 'tree-empty'
   empty.textContent = 'No matches'
   empty.hidden = true
-  groupButton.title = 'Group by'
-  const buttons = Object.assign(document.createElement('div'), { className: 'buttons' })
-  buttons.append(groupButton, sortButton)
-  header.append(field, buttons)
   el.classList.add('tree')
-  el.append(header, filters, empty, main, bar, inbox)
+  el.append(header, empty, main, bar, inbox)
 
   // The states of the view that the tree follows: the ids of the expanded groups, and of the groups
   // collapsed while the filters open them; the order, as the text of a SQL ORDER BY, such as
@@ -218,7 +205,7 @@ export default renderer('tree', (el, rt, view) => {
       first = rows[0]
       shown = found.items?.toArray().map(toLine) ?? []
       empty.textContent = refused || 'No matches'
-      empty.hidden = found.total > 0 || !(refused || filter || field.value.trim())
+      empty.hidden = found.total > 0 || !(refused || filter || state.search?.trim())
       lines.style.top = `${first * LINE_HEIGHT}px`
       place(lines, shown, first).forEach((div, i) => {
         div.classList.toggle('selected', chosen.has(shown[i].id))
@@ -251,22 +238,21 @@ export default renderer('tree', (el, rt, view) => {
   const writeFilters = () => {
     filter = writeFilter({ tags, conditions }, keys)
     view.write({ filter, ...filtered() })
-    drawFilters()
+    drawHeader()
   }
   // The words of the text field reach the state search once the typing pauses.
   let pausing = 0
-  field.oninput = () => {
+  const search = (event: Event) => {
+    const { value } = event.target as HTMLInputElement
     clearTimeout(pausing)
-    pausing = window.setTimeout(() => view.write({ search: field.value, ...filtered() }), 150)
+    pausing = window.setTimeout(() => view.write({ search: value, ...filtered() }), 150)
   }
 
   // The Sort button shows the state sort. Its menu holds the text of the SQL ORDER BY, which Enter
   // writes, such as "pulse DESC, label"; the columns are id, label and the metadata keys.
-  const drawSort = () => {
-    sortButton.textContent = `Sort: ${state.sort || 'None'}`
-  }
   let closeSort = () => {}
-  const openSort = () => {
+  const openSort = (event: Event) => {
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
     closeSort()
     const text = Object.assign(document.createElement('input'), { className: 'field', value: state.sort ?? '', spellcheck: false })
     text.placeholder = 'ORDER BY, such as: pulse DESC, label'
@@ -276,7 +262,6 @@ export default renderer('tree', (el, rt, view) => {
       view.write({ sort: text.value.trim() })
       closeSort()
     }
-    const rect = sortButton.getBoundingClientRect()
     closeSort = menu(rect.left, rect.bottom + 2, [text])
     text.focus()
   }
@@ -285,20 +270,16 @@ export default renderer('tree', (el, rt, view) => {
   // each kind of the groups of the workspace, with a checkmark when the tree groups by it: as the
   // state groupby says, or else as the project says.
   const grouped = (k: { kind: string; groupby: boolean }) => state.groupby?.[k.kind] ?? k.groupby
-  const drawGroup = () => {
-    groupButton.textContent = `Group by: ${kinds.filter(grouped).map(k => k.label).join(', ') || 'None'}`
-  }
   let closeGroup = () => {}
-  const openGroup = () => {
+  const openGroup = (rect: DOMRect) => {
     closeGroup()
     const rows = kinds.map(k =>
       button(`${grouped(k) ? '✓' : '\u2003'} ${k.label}`, () => {
         view.write({ groupby: { ...state.groupby, [k.kind]: !grouped(k) } })
-        openGroup()
+        openGroup(rect)
       }),
     )
     const none = Object.assign(document.createElement('div'), { className: 'tree-menu-word', textContent: 'No groups' })
-    const rect = groupButton.getBoundingClientRect()
     closeGroup = menu(rect.left, rect.bottom + 2, rows.length ? rows : [none])
   }
 
@@ -306,35 +287,38 @@ export default renderer('tree', (el, rt, view) => {
   // click moves a button from shown to hidden ✕, to shown alone ✓, and back. A right click on a
   // condition opens its editor.
   let closeEditor = () => {}
-  const drawFilters = () => {
+  const drawHeader = () => {
     const mark = (show: string) => (show === 'hide' ? ' ✕' : show === 'only' ? ' ✓' : '')
-    const tagButtons = known.map(tag => {
-      const show = tags[tag.name] ?? 'show'
-      const b = button(tag.name + mark(show), () => {
-        const next = STEP[show]
-        if (next === 'show') delete tags[tag.name]
-        else tags[tag.name] = next
-        writeFilters()
-      }, `chip ${show}`)
-      b.style.setProperty('--chip', tag.color)
-      return b
-    })
-    const conditionButtons = conditions.map((c, i) => {
-      const b = button(conditionText(c) + mark(c.show), () => ((conditions[i] = { ...c, show: STEP[c.show] ?? 'show' }), writeFilters()), `chip ${c.show}`)
-      b.title = 'Right-click to change'
-      b.oncontextmenu = event => (event.preventDefault(), openEditor(i))
-      return b
-    })
-    const add = button('+ Filter', () =>
+    const turnTag = (name: string) => {
+      const next = STEP[tags[name] ?? 'show']
+      if (next === 'show') delete tags[name]
+      else tags[name] = next
+      writeFilters()
+    }
+    const turnCondition = (i: number) => {
+      conditions[i] = { ...conditions[i], show: STEP[conditions[i].show] ?? 'show' }
+      writeFilters()
+    }
+    const add = () =>
       pick('Filter by', keys.map(k => ({ label: k.key, value: k.key })), key => {
         conditions.push({ key, text: '', from: '', to: '', show: 'only' })
         writeFilters()
         openEditor(conditions.length - 1)
-      }),
-      'chip add',
-    )
-    add.title = 'Filter by a metadata key'
-    filters.replaceChildren(...tagButtons, ...conditionButtons, add)
+      })
+    render(html`
+      <div class="toolbar">
+        <input class="field" placeholder="Filter" spellcheck="false" title="Words separated by commas: run, -old" @input=${search}>
+        <div class="buttons">
+          <button class="button" title="Group by" @click=${(event: Event) => openGroup((event.currentTarget as HTMLElement).getBoundingClientRect())}>Group by: ${kinds.filter(grouped).map(k => k.label).join(', ') || 'None'}</button>
+          <button class="button" title="Sort" @click=${openSort}>Sort: ${state.sort || 'None'}</button>
+        </div>
+      </div>
+      <div class="toolbar">
+        ${known.map(({ name, color }) => html`<button class="chip ${tags[name] ?? 'show'}" style="--chip: ${color}" @click=${() => turnTag(name)}>${name}${mark(tags[name])}</button>`)}
+        ${conditions.map((c, i) => html`<button class="chip ${c.show}" title="Right-click to change" data-condition=${i} @click=${() => turnCondition(i)}
+          @contextmenu=${(event: Event) => (event.preventDefault(), openEditor(i))}>${conditionText(c)}${mark(c.show)}</button>`)}
+        <button class="chip add" title="Filter by a metadata key" @click=${add}>+ Filter</button>
+      </div>`, header)
   }
   // The editor of the condition `i`, below its button: a range for the values that Julia compares,
   // as numbers and dates, or else a text that the values contain; and Remove.
@@ -357,7 +341,7 @@ export default renderer('tree', (el, rt, view) => {
     const title = Object.assign(document.createElement('div'), { className: 'tree-menu-word', textContent: c.sql === undefined ? c.key : 'SQL condition' })
     const fields = c.sql !== undefined ? [input('sql', 'pulse >= 2')] : range ? [input('from', 'From'), input('to', 'To')] : [input('text', 'Contains')]
     const remove = button('Remove', () => (conditions.splice(i, 1), writeFilters(), closeEditor()))
-    const rect = filters.children[known.length + i].getBoundingClientRect()
+    const rect = header.querySelector(`[data-condition="${i}"]`)!.getBoundingClientRect()
     closeEditor = menu(rect.left, rect.bottom + 2, [title, ...fields, remove])
     fields[0].focus()
   }
@@ -474,12 +458,14 @@ export default renderer('tree', (el, rt, view) => {
 
   // The host makes the lines from these states, so the tree reads them again after each change of one.
   view.follow(['expanded', 'collapsed', 'sort', 'groupby', 'filter', 'search', 'failed'], draw)
-  view.follow(['sort'], drawSort)
-  view.follow(['groupby'], drawGroup)
+  // The states can come in any order, and the text field has to be there for the state `search`.
+  drawHeader()
+  view.follow(['sort'], drawHeader)
+  view.follow(['groupby'], drawHeader)
   rt.subscribe('grouptypes', async () => {
     const batch = await rt.read('grouptypes')
     kinds = batch.kind === 'table' ? batch.table.toArray().map(row => ({ kind: String(row.kind), label: String(row.label), groupby: Boolean(row.groupby) })) : []
-    drawGroup()
+    drawHeader()
   })
   view.follow(['filter'], () => {
     // The parts of a filter that this window wrote stay as the user edits them.
@@ -488,17 +474,18 @@ export default renderer('tree', (el, rt, view) => {
     const found = readFilter(filter)
     tags = found.tags
     conditions = [...found.conditions, ...conditions.filter(c => c.show === 'show')]
-    drawFilters()
+    drawHeader()
   })
   // The text field keeps what the user types while it has the keyboard.
   view.follow(['search'], () => {
+    const field = header.querySelector<HTMLInputElement>('.field')!
     if (document.activeElement !== field) field.value = state.search ?? ''
   })
   // The tags and the metadata keys of the workspace, which the filter bar and the Sort menu offer.
   rt.subscribe('tags', async () => {
     const batch = await rt.read('tags')
     known = batch.kind === 'table' ? batch.table.toArray().map(row => ({ name: String(row.name), color: String(row.color) })) : []
-    drawFilters()
+    drawHeader()
   })
   rt.subscribe('metadata', async () => {
     const batch = await rt.read('metadata')
