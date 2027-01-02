@@ -144,7 +144,7 @@ its `main` into DataBrowser:
 │ your branch: edit lib,  │────────────────▶│ pull request in WgpuMakie │
 │ and try it              │                 └─────────────┬─────────────┘
 └─────────────────────────┘                               │ merge
-┌─────────────────────────┐ git subtree pull┌─────────────▼─────────────┐
+┌─────────────────────────┐ copy the folder ┌─────────────▼─────────────┐
 │ pull request in         │◀────────────────│ main of WgpuMakie         │
 │ DataBrowser             │ (job on GitHub) └───────────────────────────┘
 └────────────┬────────────┘
@@ -156,36 +156,29 @@ its `main` into DataBrowser:
 ```
 
 Edit the package in `lib`, on a branch of DataBrowser, so that you can try the change with the code
-that uses it. Before you send the folder, bring in what `lib` lacks from the package's `main`. The pull
-request contains the whole folder, so it would undo those changes otherwise:
-
-```bash
-git subtree pull --squash --prefix=lib/WgpuMakie https://github.com/digiefel/WgpuMakie main
-```
-
-Commit your changes, and push the folder to a new branch of the other repository, as one commit on top
-of its `main`. `git subtree push` would send the history of DataBrowser too:
+that uses it. Commit your changes. Then push the folder to a new branch of the other repository, as one commit on
+top of the version that `lib` was copied from, so that the pull request has only your changes:
 
 ```bash
 git fetch https://github.com/digiefel/WgpuMakie main
+copy=$(git rev-parse $(git merge-base HEAD origin/main):lib/WgpuMakie)    # the folder before your changes
+version=$(git log --format='%H %T' FETCH_HEAD | grep "$copy" | head -1 | cut -d' ' -f1)    # the commit of WgpuMakie with the same folder
 git push https://github.com/digiefel/WgpuMakie \
-    $(git commit-tree HEAD:lib/WgpuMakie -p FETCH_HEAD -m "Describe the change"):refs/heads/my-change
+    $(git commit-tree HEAD:lib/WgpuMakie -p $version -m "Describe the change"):refs/heads/my-change
 ```
 
-After the merge in WgpuMakie, the workflow `.github/workflows/update_packages.yml` runs the same
-`git subtree pull` within about an hour, on the branch `update-packages`. It then opens a pull request in
+After the merge in WgpuMakie, the workflow `.github/workflows/update_packages.yml` copies its `main` into `lib`
+within about an hour, on the branch `update-packages`. It then opens a pull request in
 DataBrowser and starts the tests. To get the change at once, start the workflow yourself:
 
 ```bash
 gh workflow run update_packages.yml
 ```
 
-If the code of DataBrowser has to change too, push those commits to `update-packages`. When you merge the
-pull request, choose *Create a merge commit*, because the next pull needs the history that the command
-recorded. For the same reason, never rebase the branch. If the pull has conflicts, the workflow opens
-an issue that lists the files and the command to run by hand.
+If the code of DataBrowser has to change too, push those commits to `update-packages`. If `lib` has changes that
+the package's `main` lacks, a copy would undo them. Then the workflow opens an issue with the commands to run by hand.
 
-The tests of DataBrowser on GitHub see the change only after the pull, so run the tests of the packages
+The tests of DataBrowser on GitHub see the change only after the update, so run the tests of the packages
 that load WgpuMakie or Grafico before you open the pull request.
 
 Only the repository of WgpuMakie builds its released viewers, which people who install DataBrowser with

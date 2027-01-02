@@ -17,7 +17,8 @@
 #                                                         ignores, and the packages that it lists
 #     lib/WgpuMakie/gen/core, src/viewer                  native viewer, in lib/WgpuMakie/native
 #     and src/host
-#     lib/WgpuMakie/gen/core and src/viewer               web viewer, in lib/WgpuMakie/web/core.wasm
+#     lib/WgpuMakie/gen/core, src/viewer                  web viewer, in lib/WgpuMakie/web/core.wasm
+#     and src/camera.jl
 #     lib/DataBrowserLive, without web                    desktop app, in lib/DataBrowserLive/build
 #     lib/DataBrowserLive/web, and the web viewer         its page, in lib/DataBrowserLive/build/page
 #
@@ -67,7 +68,7 @@ build $wgpu/native/$library "julia --startup-file=no --project=$wgpu/gen/core -e
 # The same viewer for web pages, which draws the plots of DataBrowserLive.
 build $wgpu/web/core.wasm "julia --startup-file=no --project=$wgpu/gen/core -e '$install' &&
     julia --startup-file=no --project=$wgpu/gen/core $wgpu/gen/core/build.jl web" \
-    $wgpu/gen/core $wgpu/src/viewer
+    $wgpu/gen/core $wgpu/src/viewer $wgpu/src/camera.jl
 # The new app replaces the old one only when it is complete, and keeps its page.
 # macOS keeps the GPU programs that WebKit compiles, which takes seconds, in a folder named after the
 # identifier in the signature of the app. The same identifier for each build keeps them.
@@ -78,5 +79,5 @@ build $live/build "cd $live && rm -rf build.new && julia --startup-file=no --pro
     { [ ! -e build/page ] || mv build/page* build.new; } && rm -rf build && mv build.new build" \
     $live ":!$live/web"
 build $live/build/page "cd $live/web && npm install && npm run build && rm -rf ../build/page && cp -R dist ../build/page" \
-    $live/web $wgpu/web $wgpu/gen/core $wgpu/src/viewer
+    $live/web $wgpu/web $wgpu/gen/core $wgpu/src/viewer $wgpu/src/camera.jl
 exit 0    # git takes the exit status of `post-checkout` for its own
