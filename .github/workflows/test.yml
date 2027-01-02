@@ -271,3 +271,18 @@ jobs:
       - name: Fail if a job failed or was cancelled
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
+
+  # `update_pull_requests.yml` started this run for a pull request that waits for auto-merge. If its tests failed, or
+  # `main` changed meanwhile, that workflow has to go on. For the runs that a push starts, GitHub tells it itself.
+  # GitHub doesn't do so for the runs that a job started.
+  next:
+    name: continue with waiting pull requests
+    needs: all
+    if: always() && github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run update_pull_requests.yml --repo "$GITHUB_REPOSITORY" --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
