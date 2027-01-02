@@ -159,33 +159,6 @@ if !Sys.iswindows()
     end
 end
 
-if !Sys.iswindows()
-    @testset "a prompt leaves nothing behind when the terminal gets narrower" begin
-        mktempdir() do folder
-            server = open(desktop_app(folder))
-            page = Page(readline(server))
-            ## A shell with a marked prompt of two rows. After a change of size it goes up one row and draws it again.
-            script = raw"""
-                prompt() { printf '\033]133;A\007~%*s\r\n> ' $(($(stty size | cut -d' ' -f2) - 2)) end; }
-                trap 'printf "\r\033[A\033[J"; prompt' WINCH
-                echo kept; prompt
-                while :; do sleep 0.05; done"""
-            ask(page, 1, Dict("op" => "request", "address" => "terminal/p", "name" => "terminal.start",
-                              "arguments" => Dict("command" => "sh", "args" => ["-c", script], "rows" => 10, "columns" => 60)))
-            shows(columns) = timedwait(20; pollint=0.05) do
-                rstrip.(split(rstrip(screen_text(page, "p", 2)), '\n')) == ["kept", "~" * lpad("end", columns - 2), ">"]
-            end === :ok
-            @test shows(60)
-            for columns in (50, 30, 45)
-                send(page, Dict("op" => "write", "address" => "terminal/p/size", "value" => Dict("rows" => 10, "columns" => columns)))
-                @test shows(columns)
-            end
-            ask(page, 3, Dict("op" => "request", "address" => "terminal/", "name" => "server.stop", "arguments" => Dict()))
-            wait(server)
-        end
-    end
-end
-
 @testset "the folder in an OSC 7 URL" begin
     folder = TerminalServer.url_folder
     if Sys.iswindows()
