@@ -66,12 +66,10 @@ function share_repl!(app::DesktopApp)::Union{SharedTerminal,Nothing}
         return nothing
     end
     shared = SHARED[] = SharedTerminal(repl, (t.in_stream, t.out_stream, t.err_stream), relay, app, false)
-    relay.backend = Base.active_repl_backend
-    relay.evaluating = relay.backend.backend_task
-    relay.interrupt = () -> interrupt!(relay)
+    relay.evaluating = Base.active_repl_backend.backend_task
+    relay.interrupt = () -> interrupt!(relay, Base.active_repl_backend)
     DataBrowserCore.STOP_USER_CODE[] = relay.interrupt
     DataBrowserCore.pass_interrupts()
-    @static Sys.iswindows() && DataBrowserCore.take_ctrl_c()
     print_through!(relay)
     use_relay!(repl, relay)
     isempty(early) || write(relay.keys.in, early)

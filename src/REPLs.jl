@@ -54,17 +54,17 @@ const PRINTED_KEPT = 1 << 20
 """
     Relay
 
-The connection of a REPL to its relay. `repl` is the *frontend*, the part of Julia's REPL that reads the keys
-and draws the prompt, `backend` the part that evaluates its inputs, and `evaluating` the task that does so. The
-frontend reads the pipe `keys` and prints into `text`. In the REPL of the terminal where Julia started, it
-prints into the pipe `output` instead, which also takes what C libraries print. `size` holds the rows and
-columns of the terminal, and `raw` whether the relay sends each key as it comes, as the prompt needs, or whole
-lines. `process` is the number of the relay's process and `path` that of its terminal on macOS and Linux, which
-are known once `connected` is notified. The relay answers `granted` when a program can have the terminal,
-`programs` holds the programs that have it, and `interrupt` stops the evaluation after Ctrl+C. `interrupting` is
-true while a Ctrl+C waits to do so. While an agent runs code (`AgentInterface.jl`), `printed` also takes what
-the code prints, and `typed` holds the keys that the user types meanwhile, which the frontend gets once the code
-ends.
+The connection of a REPL to its relay. `repl` is the *frontend*, the part of Julia's REPL that reads the
+keys and draws the prompt, and `evaluating` the task that evaluates its inputs. The frontend reads
+the pipe `keys` and prints into `text`. In the REPL of the terminal where Julia started, it prints into
+the pipe `output` instead, which also takes what C libraries print. `size` holds the rows and columns of
+the terminal, and `raw` whether the relay sends each key as it comes, as the prompt needs, or whole lines.
+`process` is the number of the relay's process and `path` that of its terminal on macOS and Linux, which are
+known once `connected` is notified. The relay answers `granted` when a program can have the terminal,
+`programs` holds the programs that have it, and `interrupt` stops the evaluation after Ctrl+C.
+`interrupting` is true while a Ctrl+C waits to do so.
+While an agent runs code (`AgentInterface.jl`), `printed` also takes what the code prints, and
+`typed` holds the keys that the user types meanwhile, which the frontend gets once the code ends.
 """
 mutable struct Relay
     const id::String
@@ -77,7 +77,6 @@ mutable struct Relay
     const ended::Base.Event
     const programs::Vector{Base.Process}
     repl::Union{Nothing,REPL.LineEditREPL}
-    backend::Union{Nothing,REPL.REPLBackend}
     evaluating::Union{Nothing,Task}
     interrupt::Any
     const interrupting::Threads.Atomic{Bool}
@@ -93,7 +92,7 @@ end
 function Relay(id::String, size::Tuple{Int,Int})
     keys = Base.link_pipe!(Pipe(); reader_supports_async=true, writer_supports_async=true)
     return Relay(id, new_token(), keys, Base.BufferStream(), ReentrantLock(), Base.Event(), Base.Event(true), Base.Event(),
-        Base.Process[], nothing, nothing, nothing, () -> nothing, Threads.Atomic{Bool}(false), nothing, size, false, 0, "", nothing, nothing, nothing)
+        Base.Process[], nothing, nothing, () -> nothing, Threads.Atomic{Bool}(false), nothing, size, false, 0, "", nothing, nothing, nothing)
 end
 
 # Send the relay a message: the letter `kind`, then `bytes`. The messages arrive in the order in which
@@ -220,7 +219,7 @@ Base.in(pair::Pair, ::RelayStream) = pair == (:color => true)
 # Stop the evaluation of the REPL of `relay` when a Ctrl+C waits to do so and the current task evaluates.
 # A loop that prints seldom waits otherwise.
 function stop_if_interrupted(relay::Relay)
-    relay.evaluating === current_task() && relay.backend.in_eval && Threads.atomic_xchg!(relay.interrupting, false) && throw(InterruptException())
+    relay.evaluating === current_task() && Threads.atomic_xchg!(relay.interrupting, false) && throw(InterruptException())
     return
 end
 
@@ -447,7 +446,6 @@ end
             attached = @ccall "kernel32".AttachConsole((process % UInt32)::UInt32)::Cint
             ## A process that changes its console loses its handler of Ctrl+C, and Ctrl+C would then end it.
             @ccall jl_install_sigint_handler()::Cvoid
-            DataBrowserCore.take_ctrl_c()
             return attached != 0
         end
         @lock CONSOLE_LOCK begin
@@ -501,10 +499,9 @@ end
 before_repls(f, arguments...) = Base.invoke_in_world(WORLD_BEFORE[], f, arguments...)
 const WORLD_BEFORE = Ref{UInt}(0)
 
-# Let the standard streams, the displayed values and the programs of `run` belong to the REPL that runs the task.
+# Let the standard streams and the programs of `run` belong to the REPL that runs the task.
 # TODO: Pkg shows no progress bar for a download from here on, as it draws one only on a `TTY`.
 function route_streams!()
-    REPLsDisplay() in Base.Multimedia.displays || pushdisplay(REPLsDisplay())
     stdin isa REPLsStream || redirect_stdin(REPLsStream(stdin))
     stdout isa REPLsStream || redirect_stdout(REPLsStream(stdout))
     stderr isa REPLsStream || redirect_stderr(REPLsStream(stderr))
@@ -521,17 +518,12 @@ end
 
 # The display of the REPLs of the host, one for all of them in Julia's list of displays. It shows a
 # value in the REPL that runs the input. For other code it throws a `MethodError`, after which Julia
-# tries the next display of its list, such as the terminal where Julia started. After Ctrl+C, a loop that displays
-# values in that terminal stops here.
+# tries the next display of its list, such as the terminal where Julia started.
 struct REPLsDisplay <: AbstractDisplay end
 Base.display(d::REPLsDisplay, x) = display(d, MIME("text/plain"), x)
 function Base.display(d::REPLsDisplay, mime::MIME"text/plain", x)
     relay = EVALUATING[]
-    if relay === nothing
-        shared = shared_relay()
-        shared === nothing || stop_if_interrupted(shared)
-        throw(MethodError(display, (d, mime, x)))
-    end
+    relay === nothing && throw(MethodError(display, (d, mime, x)))
     display(REPL.REPLDisplay(relay.repl), mime, x)
     ## A loop that displays values goes no faster than its text is sent. Otherwise the text would pile up, and still
     ## show long after Ctrl+C.
@@ -612,23 +604,19 @@ function request(repls::REPLs, address::AbstractString, name::AbstractString, ar
     return nothing
 end
 
-# Stop the evaluation of the REPL of `relay` after Ctrl+C. Julia can throw into a task of another thread only while
-# the task waits: a task that runs would be scheduled twice, and Julia would hang. So the interrupt waits until
-# the evaluation waits, or prints and stops itself. The interrupt also waits for an evaluation that has not
-# started: from Enter until the next prompt, `relay.raw` is false, and Julia may first have to compile. At the
-# prompt there is nothing to stop.
-function interrupt!(relay::Relay)
-    backend, interrupting = relay.backend, relay.interrupting
-    evaluates() = backend.in_eval || !relay.raw
-    (evaluates() && !Threads.atomic_xchg!(interrupting, true)) || return
+# Stop the evaluation of `backend`, the backend of the REPL of `relay`, after Ctrl+C. Julia can throw into a
+# task of another thread only while the task waits: a task that runs would be scheduled twice, and
+# Julia would hang. So the interrupt waits until the evaluation waits, or prints and stops itself.
+# TODO: no test covers this, since Julia gives no safe way to stop a task. Replace it once Julia has one.
+function interrupt!(relay::Relay, backend::REPL.REPLBackend)
+    interrupting = relay.interrupting
+    (backend.in_eval && !Threads.atomic_xchg!(interrupting, true)) || return
     errormonitor(@async Base.disable_sigint(() -> begin
-        again = false
-        while evaluates() && interrupting[]
-            backend.in_eval && stop_waiting(backend.backend_task, relay, again) && return
+        while backend.in_eval && interrupting[]
+            stop_waiting(backend.backend_task, relay) && return
             sleep(0.05)
-            again = true
         end
-        evaluates() || (interrupting[] = false)
+        backend.in_eval || (interrupting[] = false)
     end))
     return
 end
@@ -636,8 +624,8 @@ end
 # Throw an `InterruptException` into `task`, which evaluates for the REPL of `relay`, if it waits. Give whether it did.
 #
 # A task that waits stands in the list of the condition that it waits for. Once something wakes it, it stands in
-# the list of the tasks that its thread runs next. To throw into a task, Julia takes it out of its list, and
-# no other thread may use that list meanwhile:
+# the list of the tasks that its thread runs next. To throw into a task, Julia takes it out of its list. If another
+# thread used that list at the same moment, the list would break, and the REPL would freeze:
 #
 # ```text
 #   sleep(0.05) starts ──▶ ┌───────────────────┐ sleep(0.05) ends ──▶ ┌────────────────────┐ ──▶ the task runs
@@ -647,27 +635,21 @@ end
 #                           holds Julia's I/O lock                     tasks from its list at any time
 # ```
 #
-# Julia wakes the tasks that wait for timers, files, programs and connections only while it holds its I/O lock.
 # A task that prints may wait for a lock of the REPL, which any thread can free at this moment. Such a task gets no
 # exception, since it stops itself once it has printed.
-# FIXME: the task may also wait for other Julia code, as in `take!(channel)`. The lock of such a condition is not
-# reachable from the task, so code that wakes it at this very moment can still change the list.
-#
-# A task that writes to a pipe waits without a list. If the write ended after `schedule` and before the task runs, Julia
-# would wake the task a second time, and its event loop would fail. So such a task gets the exception only if `again` is
-# true, when it has not stopped itself for 0.05 s: the write then most likely waits for a full pipe.
+# FIXME: the list can still break if the task waits for other Julia code, as in `take!(channel)`, and wakes at this
+# very moment: the lock of such a condition is not reachable from the task.
 # TODO: the I/O lock, the lists of tasks and `cond_wait`, the tasks that wait for a lock, are internal to Julia.
-function stop_waiting(task::Task, relay::Relay, again::Bool)::Bool
+function stop_waiting(task::Task, relay::Relay)::Bool
     Base.iolock_begin()
     try
-        ## The list is read once: the task may leave it at any moment.
-        queue = task.queue
+        queue = task.queue  # read once, since the task may leave its list at any moment
         prints = any(lock -> queue === lock.cond_wait.waitq, (relay.lock, relay.text.cond.lock))
         ## An interrupt while the task sends a message would leave half of it.
-        (waits(task, queue, again) && !prints && relay.lock.locked_by !== task) || return false
+        (waits(task, queue) && !prints && relay.lock.locked_by !== task) || return false
         Threads.atomic_xchg!(relay.interrupting, false) || return true
-        next = Base.workqueue_for(Threads.threadid())
         ## Other threads add tasks to the list of this thread, under its lock.
+        next = Base.workqueue_for(Threads.threadid())
         queue === next.queue && Base.list_deletefirst!(next, task)
         schedule(task, InterruptException(); error=true)
         return true
@@ -677,11 +659,12 @@ function stop_waiting(task::Task, relay::Relay, again::Bool)::Bool
 end
 
 # Whether `task`, which stands in the list `queue`, waits, and this thread can throw into it. A task without a list runs
-# or waits for the system. On the thread of the current task it can only wait, since one task at a time runs there.
-function waits(task::Task, queue, again::Bool)::Bool
+# or waits for the system, as in a write to a full pipe. On the thread of the current task it can only wait, since one
+# task at a time runs there.
+function waits(task::Task, queue)::Bool
     thread = Threads.threadid(task)
     here = thread == Threads.threadid()
-    queue === nothing && return again && here && task !== current_task()
+    queue === nothing && return here && task !== current_task()
     return here || thread == 0 || queue !== Base.workqueue_for(thread).queue
 end
 
@@ -694,11 +677,11 @@ function start!(repls::REPLs, id::String, rows::Int, columns::Int)::HostREPL
     frontend = REPL.LineEditREPL(REPL.Terminals.TTYTerminal("xterm-256color", devnull, devnull, devnull), true)
     use_relay!(frontend, relay)
     frontend.specialdisplay = ListedDisplays()
+    REPLsDisplay() in Base.Multimedia.displays || pushdisplay(REPLsDisplay())
     route_streams!()
     backend = REPL.REPLBackend()
     repl = HostREPL(frontend, backend, relay, Base.Event(), Ref{Any}(nothing))
-    relay.backend = backend
-    relay.interrupt = () -> (interrupt_programs(relay); interrupt!(relay))
+    relay.interrupt = () -> (interrupt_programs(relay); interrupt!(relay, backend))
     @lock REPLS_LOCK HOST_REPLS[id] = repl
 
     ## The backend evaluates on a thread of its own, so that the interactive thread keeps answering
