@@ -576,7 +576,7 @@ When a client disconnects, the host closes its windows, so a client that connect
 
 The host has one figure for all windows of a `MakieView` or a `GraficoView`, with the width and the height of the state `size`. A client writes the size of its window there when the window
 opens, when the user starts to work in it, and when it changes its size while the user works there. In a window of another size, the client scales the figure. WgpuMakie turns the figure into the
-messages `Draw` for each window, and the client gives their bytes to `openViewer` in `web/page.js` of WgpuMakie, which draws them on a canvas and turns the mouse, the keyboard and the fingers of the user
+messages `Draw` for each window, and the client gives their bytes to `openViewer` in `web/window.js` of WgpuMakie, which draws them on a canvas and turns the mouse, the keyboard and the fingers of the user
 into the bytes of `Input`. The API describes each message of a plot, from [`Open`](@ref DataBrowserPlots.Open), with which a window starts, to [`Status`](@ref DataBrowserPlots.Status).
 
 ## Writing a renderer

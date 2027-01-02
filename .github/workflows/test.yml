@@ -160,7 +160,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: lib/WgpuMakie/web/core.wasm
-          key: web-viewer-${{ hashFiles('lib/WgpuMakie/gen/core/**', 'lib/WgpuMakie/src/viewer/**') }}
+          key: web-viewer-${{ hashFiles('lib/WgpuMakie/gen/core/**', 'lib/WgpuMakie/src/viewer/**', 'lib/WgpuMakie/src/camera.jl') }}
       - if: steps.viewer.outputs.cache-hit != 'true'
         working-directory: lib/WgpuMakie
         run: |
