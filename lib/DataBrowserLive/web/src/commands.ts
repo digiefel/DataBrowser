@@ -19,8 +19,11 @@
 import { pick } from './picker'
 import { whole, type Runtime } from './runtime'
 
-/** A command: `title` is the text shown in the command palette. */
-export type Command = { title: string; run: () => void }
+/**
+ * A command: `title` is the text shown in the command palette. While the user types in a text field, a key runs only a command
+ * that is `whileTyping`. The text field gets all other keys, such as Alt+Left, which on a Mac moves the cursor by a word.
+ */
+export type Command = { title: string; run: () => void; whileTyping?: boolean }
 
 /** Every command of this client, by name, for example `window.split-right`. */
 export const commands = new Map<string, Command>()
@@ -189,7 +192,7 @@ const choices = () =>
   [...[...commands].map(([name, { title }]) => ({ name, title })), ...hosted.filter(({ name }) => !commands.has(name))]
     .map(({ name, title }) => ({ label: title, detail: name, hint: keyOf(name), value: name }))
 
-commands.set('palette.open', { title: 'Commands', run: () => pick('Command', choices(), run) })
+commands.set('palette.open', { title: 'Commands', run: () => pick('Command', choices(), run), whileTyping: true })
 commands.set('keys.change', { title: 'Change keys', run: () => pick('Command whose keys to change', choices(), change) })
 
 // The keys pressed together, such as `Ctrl+K`, each drawn as a key of the keyboard.
@@ -306,15 +309,23 @@ function take(event: KeyboardEvent) {
   if (!event.repeat || commands.has(keys.get(pressed) ?? '')) press(pressed)
 }
 
+// Whether the key belongs to the text field in which the user types. In a figure, WgpuMakie has a text field of the browser for this. A terminal
+// decides by itself which keys it takes.
+function types(event: KeyboardEvent): boolean {
+  if (!(event.target as HTMLElement).matches?.('input, textarea:not(.terminal > *)')) return false
+  const key = keyName(event)
+  return ![...keys].some(([pressed, name]) => (pressed === key || pressed.startsWith(`${key} `)) && commands.get(name)?.whileTyping)
+}
+
 // While a chord waits for its next key, that key goes to it before any window sees it. A click, or
 // another window of the system, ends the chord. A figure takes every key, so a key with a command runs it before
-// the figure sees the key. The plot editor keeps the keys without Alt, as a text field does.
+// the figure sees the key. The plot editor keeps the keys without Alt, such as Ctrl+Z, which takes back an edit there.
 document.addEventListener(
   'keydown',
   event => {
     if (modifier(event)) return
     const at = event.target as HTMLElement
-    const first = bound(event) && at.closest?.('.plot') && (event.altKey || !at.closest('.editor'))
+    const first = bound(event) && !types(event) && at.closest?.('.plot') && (event.altKey || !at.closest('.editor'))
     if (!begun && !first) return
     event.stopPropagation()
     if (!begun) return take(event)
@@ -327,10 +338,9 @@ document.addEventListener('pointerdown', cancel, true)
 window.addEventListener('blur', cancel)
 
 // Any other key with a command runs it. The picker takes every key while it is open, and a key
-// that a window took runs nothing, as Ctrl+Z in a terminal. A text field keeps the keys without
-// Alt, as Cmd+Z, which undoes typing there.
+// that a window took runs nothing, as Ctrl+Z in a terminal.
 document.addEventListener('keydown', event => {
   if (!bound(event) || document.querySelector('db-picker') || event.defaultPrevented) return
-  if (!event.altKey && (event.target as HTMLElement).closest?.('input')) return
+  if (types(event)) return
   take(event)
 })
