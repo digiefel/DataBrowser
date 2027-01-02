@@ -36,10 +36,7 @@ struct CopyText
     text::String
 end
 function act!(panel, copy::CopyText)
-    try
-        clipboard(copy.text)
-    catch
-        ## On Linux, Julia needs the program xclip, xsel or wl-clipboard for this.
+    if !copy_text(copy.text)
         after_event(() -> panel.state = merge(panel.state, Dict{String, Any}("error" => "Failed to copy: Julia found no program for the clipboard.")), panel)
     end
     return

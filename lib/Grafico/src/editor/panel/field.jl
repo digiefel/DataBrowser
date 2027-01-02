@@ -1,6 +1,6 @@
 """
 A field for one line of text that shows `hint` while it is empty. The user ends
-typing with Enter, Escape or a click beside the field, and `focused` is `true` until then. The text
+typing with Enter, Escape or a click beside the field, also in another window, and `focused` is `true` until then. The text
 moves to the left where the cursor would leave the field.
 
 Makie's `Textbox` finds its place only in a scene that starts at the corner of the window, and the
@@ -65,6 +65,10 @@ function Makie.initialize_block!(field::Field)
     ## The text puts the cursor where the user clicks, with priority 60, if the field has the focus by then.
     on(outer, Makie.events(outer).mousebutton; priority = 70) do event
         event.button == Mouse.left && event.action == Mouse.press && set!(field.focused, pointer(outer) in bbox[])
+        return Consume(false)
+    end
+    on(outer, Makie.events(outer).hasfocus) do has_keyboard
+        has_keyboard || set!(field.focused, false)
         return Consume(false)
     end
     on(outer, Makie.events(outer).keyboardbutton; priority = 70) do event

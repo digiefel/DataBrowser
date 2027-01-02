@@ -332,8 +332,17 @@ describe(terminal::Terminal) = map_value(
 
 Start a process for `terminal` on a new PTY, and save its output as it arrives.
 """
-launch(server::Server, terminal::Terminal) =
-    run!(server, terminal, spawn(terminal.command, terminal.args, terminal.folder, terminal.env, terminal.rows, terminal.columns))
+function launch(server::Server, terminal::Terminal)
+    process = spawn(terminal.command, terminal.args, terminal.folder, terminal.env, terminal.rows, terminal.columns)
+    show_output(terminal, codeunits(CLEAR_PROMPT_ON_RESIZE))
+    return run!(server, terminal, process)
+end
+
+# When a terminal gets narrower, a prompt that fills its row wraps, and a shell that draws it again leaves the top
+# of the old one on the screen. So the emulator empties the prompt first, as Ghostty does. libghostty-vt does that
+# only after this sequence, and only for a prompt that the shell or its theme marks with `ESC ] 133 ; A`, as fish
+# and powerlevel10k do. The second sequence says that no prompt has started yet.
+const CLEAR_PROMPT_ON_RESIZE = "\e]133;A;redraw=1\a\e]133;C\a"
 
 # Run `process` as the process of `terminal`: pass it the input, and keep its output.
 function run!(server::Server, terminal::Terminal, process::TerminalProcess)

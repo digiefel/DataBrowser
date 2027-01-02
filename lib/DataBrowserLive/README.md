@@ -369,7 +369,8 @@ terminal.
 Ctrl+C stops what the REPL runs. The main REPL stops any code, as Julia does in a terminal. Each
 further REPL evaluates on a thread of its own, so the REPLs run side by side. Code there stops when it
 waits, as in `sleep` or `readline`, or when it prints. Code that does neither runs to its end, such as a
-long computation or a loop that reads files, and so does a command of the package mode.
+long computation or a loop that reads files, and so does a command of the package mode. Julia has no reliable
+way to stop running code yet, so Ctrl+C can also fail now and then.
 
 ## Test
 

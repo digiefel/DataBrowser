@@ -220,10 +220,107 @@ end
     @test type_code(user, line(user, "color"), "log10(:a)")["error"] !== nothing
     @test only_a(EditorPanel.Field, line(user, "color")).text[] == "log10(:a)"
     @test type_code(user, line(user, "color"), "log10.(:a)")["error"] === nothing
-    ## Also in a line that has a value.
-    @test type_code(user, line(user, "color"), "log10(:b)")["error"] !== nothing
-    @test only_a(EditorPanel.Field, line(user, "color")).text[] == "log10(:b)"
+    ## Code that does not parse stays in its line too, and the plot keeps the value until × brings it back.
+    @test type_code(user, line(user, "color"), "log10(:b")["error"] !== nothing
+    @test only_a(EditorPanel.Field, line(user, "color")).text[] == "log10(:b"
+    click(user, button_of(line(user, "color"), "×"))
+    @test waits_for(() -> only_a(EditorPanel.Field, line(user, "color")).text[] == "log10.(:a)")
     @test occursin("color = log10.(:a)", code(user))
+end
+
+@testset "Code that gives no value stays with its layer and its argument" begin
+    user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b) * visual(Scatter; markersize = 9)))
+    fields(name) = [b.text[] for row in rows(user) if EditorPanelTests.name(row.line) == name for b in row.blocks if b isa EditorPanel.Field]
+    for name in ("markersize", "y")
+        click(user, button_of(line(user, name), "ƒ"))
+        @test waits_for(() -> any(b -> b isa EditorPanel.Field, line(user, name)))
+    end
+    type_code(user, line(user, "markersize"), "3 *")
+    type_code(user, line(user, "y"), "log10(:b")
+    @test fields("markersize") == ["3 *"] && fields("y") == ["log10(:b"]
+    ## The mapping of the only layer becomes the mapping of the plot once there is another layer.
+    click_word(user, "+ visual")
+    new_state(user)
+    @test fields("y") == ["log10(:b"]
+    start = center(first(line(user, "Scatter")))
+    drag(user, start, start .+ (0, -20), start .+ (0, -60))
+    new_state(user)
+    click(user, line(user, "Scatter")[2])
+    @test waits_for(() -> fields("markersize") == ["3 *"])
+    @test fields("y") == ["log10(:b"]
+end
+
+@testset "The list of columns puts the chosen column into bins" begin
+    user = PanelUser(Figure(@plot data(TABLE) * mapping(:a, :b => "Length") begin visual(Scatter) end))
+    list() = last(b for b in line(user, "y") if b isa Dropdown)
+    ## A place in the open list: `x` from its left side, in the given line. `b` is the second column.
+    place(x, line) = minimum(window_box(list())) .+ (x, -5 - 25 * (line - 0.5))
+    right_end = widths(window_box(list()))[1]
+    click(user, list())
+    drag(user, place(right_end - 25, 2))
+    @test has_code(user, "mapping(:a, binned(:b) => \"Length\")")
+    ## The slider in the line below sets the number of bins.
+    drag(user, place(60, 3), place(70, 3), place(80, 3))
+    @test has_code(user, r"mapping\(:a, binned\(:b, \d+\) => \"Length\"\)")
+    @test list().is_open[]
+    ## The user can also type the number, also one above the end of the slider.
+    drag(user, place(right_end - 25, 3))
+    foreach(digit -> events(user).unicode_input[] = digit, "1500")
+    events(user).keyboardbutton[] = Makie.KeyEvent(Keyboard.enter, Keyboard.press)
+    @test has_code(user, "mapping(:a, binned(:b, 1500) => \"Length\")")
+    @test list().is_open[]
+    drag(user, place(right_end - 25, 3))
+    foreach(digit -> events(user).unicode_input[] = digit, "12")
+    events(user).keyboardbutton[] = Makie.KeyEvent(Keyboard.left, Keyboard.press)
+    events(user).unicode_input[] = '3'
+    events(user).keyboardbutton[] = Makie.KeyEvent(Keyboard.enter, Keyboard.press)
+    @test has_code(user, "mapping(:a, binned(:b, 132) => \"Length\")")
+
+    ## Another column keeps the bins without the name.
+    count = list().bins[]
+    drag(user, place(20, 1))
+    @test has_code(user, "mapping(:a, binned(:a, $count))")
+    ## The left end of the slider makes a category of each value again, and a second click on the button removes the bins.
+    click(user, list())
+    drag(user, place(80, 2), place(40, 2), place(15, 2))
+    @test has_code(user, "mapping(:a, binned(:a))")
+    drag(user, place(right_end - 25, 1))
+    @test has_code(user, "mapping(:a, :a)")
+    ## A column of texts has no bins of numbers.
+    drag(user, place(20, 3))
+    @test has_code(user, "binned(:group)")
+    @test waits_for(() -> list().bins[] === nothing)
+end
+
+@testset "A setting that the figure can't draw stays, with an error below it that the user can select, until the user changes it" begin
+    user = PanelUser(Figure(@plot data((; a = 1:3, b = [-1, 2, 3])) * mapping(:a, :b) begin visual(Scatter) end))
+    resize!(user.panel.figure, 340, 1000)
+    errors() = [row for row in rows(user) if row.line isa EditorPanel.Note && row.line.setting !== nothing]
+    click(user, first(line(user, "Axes")))
+    @test waits_for(() -> any(b -> b isa Plate && b.label[] == "y", controls(user)))
+    before = rows(user)
+    click(user, button_of(controls(user), "y"))
+    @test waits_for(() -> rows(user) !== before)
+    click_word(user, "+ scale")
+    @test waits_for(() -> length(errors()) == 1)
+    i = findfirst(row -> name(row.line) == "scale", rows(user))
+    @test rows(user)[i + 1] === only(errors())
+    @test axis(user).yscale[] === identity
+
+    ## A drag from the start of the text to its last line selects all of it but the end of that line.
+    text = only_a(EditorPanel.SelectableText, only(errors()).blocks)
+    corners = extrema(window_box(text))
+    drag(user, (corners[1][1] + 1, corners[2][2] - 3), (corners[2][1], corners[2][2] - 3))
+    selected = EditorPanel.selected_text(text.text[], only(p for p in text.blockscene.plots if p isa Makie.EditableText).cursors[])
+    @test selected == first(split(text.text[], '\n'))
+
+    choose_scale(name) = click(user, button_of(line(user, "scale"), name))
+    choose_scale("linear")
+    @test waits_for(() -> isempty(errors()))
+    choose_scale("log10")
+    @test waits_for(() -> length(errors()) == 1)
+    click(user, user.panel.bar[:undo])
+    @test waits_for(() -> isempty(errors()))
 end
 
 @testset "The user edits the axes, the theme and the layout of a plot" begin
