@@ -65,9 +65,8 @@ end
 
 needed = isempty(ARGS) ? Set(keys(folders)) : mapreduce(changed_since, intersect, ARGS)
 others = first.(OTHERS)
-# The tests of WgpuMakie need a display and its built viewer, so they run in the repository of WgpuMakie. The tests of
-# REPLs and those in Chromium use DataBrowserLive.
-packages = [name for name in needed if !(name in others) && !(name in ("WgpuMakie", "DataBrowserLive")) && isfile(joinpath(ROOT, folders[name], "test", "runtests.jl"))]
+# Grafico and WgpuMakie run their tests in their own repositories. Those of DataBrowserLive are among the others.
+packages = [name for name in needed if !(name in others) && !(name in ("Grafico", "WgpuMakie", "DataBrowserLive")) && isfile(joinpath(ROOT, folders[name], "test", "runtests.jl"))]
 list(names) = "[" * join(repr.(sort!(names)), ",") * "]"
 println("packages=", list(packages))
 println("others=", list([name for name in needed if name in others]))
