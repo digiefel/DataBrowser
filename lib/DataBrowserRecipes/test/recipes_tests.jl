@@ -299,7 +299,7 @@ end
     try
         @test run_command(workspace, "greet") == "hello"
         register_command!(project, "greet"; title="Greet the view", run=(workspace, view) -> "hello $(id(view))")
-        @test only(workspace.commands).title == "Greet the view"
+        @test only(values(workspace.commands)).title == "Greet the view"
         workspace.views["tree"] = TreeView()
         @test run_command(workspace, "greet"; view=workspace.views["tree"]) == "hello tree"
     finally
