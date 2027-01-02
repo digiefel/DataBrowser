@@ -1,8 +1,8 @@
 # Run each test whose code has changed since it last passed, and the engine benchmark, in parallel jobs:
 #
 #                     ┌─▶ DataBrowserCore, DataBrowserPlots, …: `Pkg.test` of each package ─────────┐
-#                     ├─▶ desktop app: databrowserlive.yml, on macOS, Linux and Windows ────────────┤
-#     tests to run ───┼─▶ app in browser: DataBrowserLive in Chromium, used as a person would ──────┼─▶ all tests
+#                     ├─▶ DataBrowserLive: databrowserlive.yml, on macOS, Linux and Windows ────────┤
+#     tests to run ───┼─▶ DataBrowserLive in Chromium, used with the mouse and the keyboard ────────┼─▶ all tests
 #                     └─▶ benchmark: status.txt of the commit as a git note ─┬──────────────────────┘
 #                                                                            └─▶ update benchmark webpage
 #
@@ -118,22 +118,22 @@ jobs:
           path: ${{ env.DEPOT }}
           key: ${{ env.JULIA_CPU_TARGET }}-${{ matrix.package }}-${{ hashFiles('Manifest.toml') }}
 
-  # The windows, the terminals, and the compiled desktop app with the REPLs.
-  desktop:
-    name: desktop app
+  # The windows, the terminals, and the compiled program with the REPLs.
+  live:
+    name: DataBrowserLive
     needs: tests
     if: contains(needs.tests.outputs.others, 'NativeWebViews') || contains(needs.tests.outputs.others, 'TerminalServer') || contains(needs.tests.outputs.others, 'REPLs')
     uses: ./.github/workflows/databrowserlive.yml
     with:
       tests: ${{ needs.tests.outputs.others }}
 
-  # The whole app: a Julia host serves a small project, and Playwright opens the web client in Chromium
+  # All of DataBrowserLive: a Julia host serves a small project, and Playwright opens the web client in Chromium
   # and uses it with the mouse and the keyboard. The machine has no GPU, so Chromium draws the plots
   # with SwiftShader, its own implementation of a GPU on the processor.
-  app:
-    name: app in browser
+  chromium:
+    name: DataBrowserLive in Chromium
     needs: tests
-    if: contains(needs.tests.outputs.others, 'app in browser')
+    if: contains(needs.tests.outputs.others, 'DataBrowserLive in Chromium')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -282,7 +282,7 @@ jobs:
 
   all:
     name: all tests
-    needs: [tests, packages, desktop, app, benchmark]
+    needs: [tests, packages, live, chromium, benchmark]
     if: always()
     runs-on: ubuntu-24.04
     steps:

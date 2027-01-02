@@ -67,7 +67,7 @@ jobs:
           echo "$output" | grep -qx "hello 5"
 
   program:
-    name: DataBrowserLive and REPLs (${{ matrix.runner }})
+    name: compiled program and REPLs (${{ matrix.runner }})
     if: contains(inputs.tests, 'REPLs')
     strategy:
       fail-fast: false
