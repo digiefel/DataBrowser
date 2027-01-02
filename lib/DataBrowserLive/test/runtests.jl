@@ -1,13 +1,14 @@
 # Test the program DataBrowserLive with real windows. The test connects to it twice, as two Julia hosts do, and each
-# connection opens a window. When a connection closes, its window closes too, and after the last one the program ends:
+# connection opens a window. A window closes when its host asks for it or leaves, and after the last host the program ends:
 #
-#     host 1 opens window 1, host 2 opens window 2 ──▶ host 2 leaves: window 1 stays ──▶ host 1 leaves: the program ends
+#     host 1 opens window 1, host 2 opens window 2 ──▶ host 2 leaves: only window 1 is open
+#         ──▶ host 1 closes window 1: no window is open ──▶ host 1 leaves: the program ends
 #
 # The windows need a display, so run the test under `xvfb-run` on Linux without one.
 using Test
 include("../TerminalServer/test/page.jl")
 
-@testset "windows close with their host" begin
+@testset "windows open and close" begin
     mktempdir() do parent
         content = mkpath(joinpath(parent, "content"))
         write(joinpath(content, "index.html"), "<!DOCTYPE html>")
@@ -23,6 +24,8 @@ include("../TerminalServer/test/page.jl")
         @test windows(host) == [window, other_window]
         close(other.socket)
         @test timedwait(() -> windows(host) == [window], 30) == :ok
+        ask(host, 3, Dict("op" => "request", "address" => "window/", "name" => "window.close", "arguments" => Dict("window" => window)))
+        @test timedwait(() -> isempty(windows(host)), 30) == :ok
         close(host.socket)
         @test timedwait(() -> process_exited(program), 30) == :ok
         @test success(program)
