@@ -1,8 +1,8 @@
 # Test DataBrowserLive and its parts on macOS, Linux and Windows. First NativeWebViews: open a window
 # with the system's web view, and compile the program with `juliac --trim=safe`, which fails if any
 # function call is dynamic. Then compile the program DataBrowserLive, which holds the windows and the
-# terminals, the same way, start it without a display, and test the terminals and the REPLs of
-# DataBrowser with it. Last, test how messages travel (RuntimeTransport), and the terminals with
+# terminals, the same way, start it without a display, and test the terminals, the windows and the
+# REPLs of DataBrowser with it. Last, test how messages travel (RuntimeTransport), and the terminals with
 # DataBrowserLive run from its source.
 name: DataBrowserLive
 
@@ -79,6 +79,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+      - name: Install WebKitGTK and a virtual display on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb
       - uses: julia-actions/setup-julia@v3
         with:
           version: "1.13"
@@ -103,6 +108,13 @@ jobs:
           program="$PWD/bundle/bin/databrowser-live"
           if [ "$RUNNER_OS" = Windows ]; then program="$(cygpath -w "$program.exe")"; fi
           DATABROWSER_LIVE_PROGRAM="$program" julia --startup-file=no --project=lib/DataBrowserLive/TerminalServer/test lib/DataBrowserLive/TerminalServer/test/runtests.jl
+      - name: Test the windows with the compiled program
+        run: |
+          program="$PWD/bundle/bin/databrowser-live"
+          if [ "$RUNNER_OS" = Windows ]; then program="$(cygpath -w "$program.exe")"; fi
+          export DATABROWSER_LIVE_PROGRAM="$program"
+          command="julia --startup-file=no --project=lib/DataBrowserLive/TerminalServer/test lib/DataBrowserLive/test/runtests.jl"
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a $command; else $command; fi
       - name: Test the REPLs with the compiled program
         env:
           JULIA_PKG_PRECOMPILE_AUTO: "0"
