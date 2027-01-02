@@ -64,7 +64,9 @@ db-window {
   height: calc(var(--h) - var(--gap));
   display: flex;
   flex-direction: column;
-  background: var(--background);
+  box-sizing: border-box;
+  padding: var(--frame);
+  background: var(--window-background);
   border-radius: var(--window-radius);
   box-shadow: var(--window-shadow);
   overflow: hidden;
@@ -109,9 +111,10 @@ db-window > header {
   display: flex;
   align-items: center;
   flex: none;
-  height: 28px;
+  height: var(--title-height);
   padding: 0 4px 0 var(--inset);
   gap: 6px;
+  --dim: var(--title-dim);
   color: var(--dim);
   background: var(--title-background);
   box-shadow: var(--title-shadow);
@@ -120,6 +123,7 @@ db-window > header {
 }
 
 db-window.focused > header {
+  --dim: var(--focus-title-dim);
   background: var(--focus-title-background);
   box-shadow: var(--focus-title-shadow);
 }
@@ -204,11 +208,18 @@ db-window > header .kind {
 db-window > header button:not(.view):not(.wire) {
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: var(--title-button-width);
+  height: var(--title-button-height);
   margin-left: -4px;
   border-radius: var(--radius);
+  color: var(--title-button-text);
+  background: var(--title-button-background);
+  box-shadow: var(--title-button-shadow);
   opacity: 0;
+}
+
+db-window.focused > header button:not(.view):not(.wire) {
+  color: var(--focus-title-button-text);
 }
 
 db-window.focused > header button:not(.view):not(.wire),
@@ -217,6 +228,7 @@ db-window > header:hover button:not(.view):not(.wire) {
 }
 
 db-window > header button:hover,
+db-window > header button:not(.view):not(.wire):hover,
 footer button:hover {
   color: var(--text);
   background: var(--hover);
@@ -248,6 +260,9 @@ db-window > header button[aria-pressed='true'] {
 db-window > div {
   flex: 1;
   min-height: 0;
+  margin: var(--content-margin);
+  background: var(--background);
+  box-shadow: var(--content-shadow);
   overflow: auto;
   contain: paint;
 }
@@ -322,11 +337,14 @@ footer {
   display: flex;
   justify-content: space-between;
   flex: none;
-  height: 22px;
+  height: var(--status-height);
+  box-sizing: border-box;
+  box-shadow: var(--status-shadow);
   /* The text lies below that of the windows. The buttons add 6px. */
-  padding: 0 calc(var(--edge) + var(--inset) - 6px);
+  padding: var(--status-space) calc(var(--edge) + var(--inset) - 6px);
+  gap: var(--status-space);
   background: var(--status-background);
-  color: var(--dim);
+  color: var(--status-text);
   font-size: calc(var(--size) - 1px);
 }
 
@@ -335,6 +353,12 @@ footer button {
   align-items: center;
   gap: 6px;
   padding: 0 6px;
+  background: var(--status-button-background);
+  box-shadow: var(--status-button-shadow);
+}
+
+footer kbd {
+  color: inherit;
 }
 
 /* "Pair device", while the workspace is paired. */
@@ -351,7 +375,7 @@ footer .work {
 }
 
 footer .work.failed {
-  color: var(--failed);
+  color: var(--status-failed);
 }
 
 /* What the keys do: the start of a chord, the command that runs, or why one failed. */
@@ -366,7 +390,7 @@ footer .notice {
 }
 
 footer .notice.failed {
-  color: var(--failed);
+  color: var(--status-failed);
 }
 
 footer .work progress {
@@ -392,8 +416,8 @@ db-picker.clear {
 
 db-picker > div {
   width: min(560px, 90vw);
-  background: var(--bar);
-  border: 1px solid var(--line);
+  background: var(--control-background);
+  border: var(--panel-border);
   border-radius: var(--panel-radius);
   box-shadow: var(--panel-shadow);
   overflow: hidden;
@@ -406,6 +430,8 @@ db-picker label {
   gap: 6px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--line);
+  background: var(--panel-field-background);
+  box-shadow: var(--field-shadow);
 }
 
 db-picker .crumb {
@@ -466,13 +492,15 @@ db-picker li.group ~ li.group {
   border-radius: 0;
 }
 
-db-picker li:not(.group).current,
-db-picker li:not(.group):hover {
+db-picker li:not(.group, .current):hover {
   background: var(--hover);
 }
 
 db-picker li.current {
   background: var(--selected);
+  color: var(--on-selected);
+  --dim: var(--on-selected-dim);
+  --accent: var(--on-selected-accent);
 }
 
 /* The panel that asks for the keys of a command. */
@@ -1073,8 +1101,8 @@ db-settings {
   flex-direction: column;
   width: min(620px, calc(100vw - 16px));
   max-height: calc(100vh - 60px);
-  background: var(--bar);
-  border: 1px solid var(--line);
+  background: var(--control-background);
+  border: var(--panel-border);
   border-radius: var(--panel-radius);
   box-shadow: var(--panel-shadow);
   outline: none;
@@ -1238,6 +1266,9 @@ db-status .status-line:hover {
 
 db-status .status-line.cursor {
   background: var(--selected);
+  color: var(--on-selected);
+  --dim: var(--on-selected-dim);
+  --accent: var(--on-selected-accent);
 }
 
 db-status .twisty {
@@ -1287,7 +1318,11 @@ db-window > header .notice {
   overflow: hidden;
   margin-right: 8px;
   text-overflow: ellipsis;
-  color: var(--failed);
+  color: var(--title-failed);
+}
+
+db-window.focused > header .notice {
+  color: var(--focus-title-failed);
 }
 
 /* While Julia does not answer, the windows show what was there before. The terminals run in the desktop app, and go on. */
