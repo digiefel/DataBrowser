@@ -68,7 +68,7 @@ jobs:
 
   program:
     name: compile DBLive, test REPLs (${{ matrix.runner }})
-    if: contains(inputs.tests, 'REPLs')
+    if: contains(inputs.tests, 'test REPLs')
     strategy:
       fail-fast: false
       matrix:
