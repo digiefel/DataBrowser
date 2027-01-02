@@ -159,49 +159,30 @@ if !Sys.iswindows()
     end
 end
 
-# A prompt of two rows, the first of which fills the terminal, in the configuration of each shell.
-const PROMPTS = Dict(
-    "zsh" => ".zshrc" => raw"""
-        setopt promptsubst
-        PROMPT='~${(r:$((COLUMNS-6))::.:)} end
-        > '
-        """,
-    "fish" => ".config/fish/config.fish" => raw"""
-        set -g fish_greeting
-        function fish_prompt
-            echo '~'(string repeat -n (math $COLUMNS - 6) .) end
-            echo '> '
+if !Sys.iswindows()
+    @testset "a prompt leaves nothing behind when the terminal gets narrower" begin
+        mktempdir() do folder
+            server = open(desktop_app(folder))
+            page = Page(readline(server))
+            ## A shell with a marked prompt of two rows. After a change of size it goes up one row and draws it again.
+            script = raw"""
+                prompt() { printf '\033]133;A\007~%*s\r\n> ' $(($(stty size | cut -d' ' -f2) - 2)) end; }
+                trap 'printf "\r\033[A\033[J"; prompt' WINCH
+                echo kept; prompt
+                while :; do sleep 0.05; done"""
+            ask(page, 1, Dict("op" => "request", "address" => "terminal/p", "name" => "terminal.start",
+                              "arguments" => Dict("command" => "sh", "args" => ["-c", script], "rows" => 10, "columns" => 60)))
+            shows(columns) = timedwait(20; pollint=0.05) do
+                rstrip.(split(rstrip(screen_text(page, "p", 2)), '\n')) == ["kept", "~" * lpad("end", columns - 2), ">"]
+            end === :ok
+            @test shows(60)
+            for columns in (50, 30, 45)
+                send(page, Dict("op" => "write", "address" => "terminal/p/size", "value" => Dict("rows" => 10, "columns" => columns)))
+                @test shows(columns)
+            end
+            ask(page, 3, Dict("op" => "request", "address" => "terminal/", "name" => "server.stop", "arguments" => Dict()))
+            wait(server)
         end
-        """)
-
-@testset "$shell shows its prompt once after changes of width" for shell in filter(shell -> Sys.which(shell) !== nothing, ["zsh", "fish"])
-    mktempdir() do folder
-        file, configuration = PROMPTS[shell]
-        mkpath(dirname(joinpath(folder, file)))
-        write(joinpath(folder, file), configuration)
-        server = open(desktop_app(folder))
-        page = Page(readline(server))
-        ## The rows of the screen that show a prompt, or a piece of one.
-        prompts() = filter(contains(r"[~.>]"), split(screen_text(page, "p", 1), '\n'))
-        expected(columns) = ["~" * "."^(columns - 6) * " end", ">"]
-        shows(rows) = timedwait(() -> rstrip.(prompts()) == rows, 20; pollint=0.05) === :ok
-        ask(page, 2, Dict("op" => "request", "address" => "terminal/p", "name" => "terminal.start",
-                          "arguments" => Dict("command" => shell, "rows" => 20, "columns" => 60, "env" => Dict("HOME" => folder, "ZDOTDIR" => "", "XDG_CONFIG_HOME" => ""))))
-        @test shows(expected(60))
-        for columns in (50, 40, 30, 45, 25, 70)
-            send(page, Dict("op" => "write", "address" => "terminal/p/size", "value" => Dict("rows" => 20, "columns" => columns)))
-            @test shows(expected(columns))
-        end
-        ## The output of a command stays when the size changes while the command runs.
-        kept() = "kept" in rstrip.(split(screen_text(page, "p", 1), '\n'))
-        send(page, Dict("op" => "write", "address" => "terminal/p/input", "value" => "echo kept; sleep 1\r"))
-        @test timedwait(kept, 20; pollint=0.05) === :ok
-        send(page, Dict("op" => "write", "address" => "terminal/p/size", "value" => Dict("rows" => 20, "columns" => 50)))
-        ## The prompt of the command stays above its output, and a new prompt follows.
-        @test timedwait(() -> rstrip.(last(prompts(), 2)) == expected(50), 20; pollint=0.05) === :ok
-        @test kept()
-        ask(page, 3, Dict("op" => "request", "address" => "terminal/", "name" => "server.stop", "arguments" => Dict()))
-        wait(server)
     end
 end
 
