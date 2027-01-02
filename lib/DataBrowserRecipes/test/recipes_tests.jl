@@ -219,15 +219,11 @@ end
         empty, full = C("wafer:W1/device:A", "A", "wafer:W1"), C("wafer:W1/device:B", "B", "wafer:W1")
         full.data["a.dat"], full.data["b.dat"] = [1, 2], (x=[3.0],)
         full.member_metadata["a.dat"] = Dict{Symbol,Any}(:count => 2, :name => "a")
-        ## The store saves every value without Julia's Serialization, so it warns of nothing.
-        logs, _ = Test.collect_test_logs() do
-            store = DataBrowserCache.DuckDBStore(joinpath(root, "values.duckdb"))
-            write(store, 1, empty)
-            write(store, 2, full)
-            write(store, 3, item)
-            close(store)
-        end
-        @test all(log -> log._module !== DataBrowserCache, logs)
+        store = DataBrowserCache.DuckDBStore(joinpath(root, "values.duckdb"))
+        write(store, 1, empty)
+        write(store, 2, full)
+        write(store, 3, item)
+        close(store)
         store = DataBrowserCache.DuckDBStore(joinpath(root, "values.duckdb"))
         try
             a, b = read(store, C, [1, 2])
@@ -304,5 +300,39 @@ end
         @test run_command(workspace, "greet"; view=workspace.views["tree"]) == "hello tree"
     finally
         close_workspace!(workspace)
+    end
+end
+
+@testitem "only registrations with store=true keep their data when a workspace opens again" setup=[RecipeTests] begin
+    mktempdir() do root
+        folder = mkpath(joinpath(root, "files"))
+        foreach(name -> write(joinpath(folder, name), "1"), ("a.fast", "a.slow", "b.slow", "a.raw", "a.lot", "b.lot"))
+        runs = Channel{String}(Inf)
+        ran(call, value) = (put!(runs, call); value)
+        type(extension) = file -> endswith(file.filename, extension)
+        project = define_project("stored"; sources=[DirectorySource(folder; name="files")])
+        project.folder = root
+        register_item!(project, :fast; detect=type(".fast"), read=_ -> ran("read fast", 1), process=(x, _) -> ran("process fast", [x 2]))
+        register_item!(project, :slow; detect=type(".slow"), read=_ -> ran("read slow", 1), process=(x, _) -> ran("process slow", [x 2]), store=true)
+        register_item!(project, :raw; detect=type(".raw"), read=_ -> ran("read raw", [1 2]), store=true)
+        register_item!(project, :part; detect=type(".lot"), read=_ -> ran("read part", 1), collection=(_, _) -> (lot="L",), eager=true)
+        register_collection!(project, :lot; process=(xs, _) -> ran("process lot", [[x 2] for x in xs]), eager=true, store=true)
+        # What the first request for the data of `file` runs in a new opening of the workspace.
+        function runs_for(file)
+            workspace = open_workspace(project)
+            wait_workspace_idle!(workspace; timeout=60)
+            while isready(runs); take!(runs); end
+            @test data(only(workspace.items[["files/$file"]])) == [1 2]
+            wait_workspace_idle!(workspace; timeout=60)
+            close_workspace!(workspace)
+            return sort!([take!(runs) for _ in 1:Base.n_avail(runs)])
+        end
+        files = ("a.fast", "a.slow", "a.raw", "a.lot")
+        foreach(runs_for, files)
+        @test runs_for("a.fast") == ["process fast", "read fast"]
+        @test runs_for("a.slow") == []
+        @test runs_for("a.raw") == []
+        ## The results of a collection are kept for all its items.
+        @test !("process lot" in runs_for("b.lot"))
     end
 end

@@ -13,7 +13,6 @@ using OrderedCollections: OrderedDict
 using DBInterface
 using DataFrames: DataFrame
 import Tables
-using Serialization
 using Dates
 import StructUtils
 

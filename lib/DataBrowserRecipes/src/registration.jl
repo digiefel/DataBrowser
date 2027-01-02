@@ -17,6 +17,7 @@ function Base.show(io::IO, ::MIME"text/plain", project::Project)
              ("analyze", recipe.analyze), ("label", recipe.label),
              ("collection", recipe.collection), ("id", recipe.id))
             if f !== nothing]
+        recipe.store && push!(optional, "store")
         steps = isempty(optional) ? "" : " · " * join(optional, " · ")
         print(io, "\n    ", rstrip(rpad(string(recipe.kind), pad) * steps))
     end
@@ -25,6 +26,7 @@ function Base.show(io::IO, ::MIME"text/plain", project::Project)
     isempty(project.collections) || print(io, ":")
     for recipe in project.collections
         callbacks = [name for (name, f) in (("process", recipe.process), ("analyze", recipe.analyze)) if f !== nothing]
+        recipe.store && push!(callbacks, "store")
         members = recipe.members === nothing ? "" : " ($(recipe.members))"
         print(io, "\n    ", recipe.level, members, " · ", join(callbacks, " · "))
     end
@@ -48,9 +50,10 @@ The saved data of the project stays in the folder of the Julia environment that 
 project is defined, whichever environment is active later. Each project of that folder has a name of
 its own.
 
-The values of the project are kept there in the file `<name>.values.duckdb`, so they stay available
-when the workspace opens again. An item that `read` gives is not kept, unless the `process` or `analyze` of an `eager`
-registration takes it: a view that needs it reads its source item again.
+The workspace saves the metadata of the items there, so the items appear at once when it opens again.
+Their data is not saved: when a view or a script needs the data of an item, the workspace runs `read`
+and `process` again. To save the results of a slow callback too, give its registration `store=true`.
+They go to the file `<name>.values.duckdb` in the same folder.
 
 With `config=ProjectConfig(save=false)`, the project saves nothing: each opening starts from the views
 and the tags in the folder, and the changes last until the workspace closes. [`ProjectConfig`](@ref)
@@ -82,7 +85,7 @@ end
 const UNNAMED_ITEM_REGISTRATION = Symbol("#unnamed")
 
 """
-    register_item!(project, [kind]; read, detect, expand, process, analyze, label, id, collection, eager=false) -> project
+    register_item!(project, [kind]; read, detect, expand, process, analyze, label, id, collection, eager=false, store=false) -> project
 
 Register or replace one item pipeline: the callbacks that make the items of `kind` from source
 items, such as files. `read` is the only required callback. The callbacks after `read` receive the
@@ -118,6 +121,17 @@ With `eager=true`, the `process` and `analyze` callbacks run as soon as the item
 items take the results of their collections at once. Otherwise they run when the browser shows an
 item or a script asks for it.
 
+With `store=true`, the workspace saves the processed items in a file, so a slow `process` doesn't run
+again when the workspace opens again:
+
+```julia
+register_item!(project, :map; read=read_map, process=slow_fit, store=true)
+```
+
+Without `process` and `analyze`, the workspace saves the items that `read` gives. An item whose data
+can't be saved, such as an open file, shows an error. A changed `store` takes effect when the
+workspace opens again.
+
 Returned metadata may be a dictionary, named tuple, single pair, or any iterable accepted
 by `Dict`. Keys are converted to symbols and values must be supported metadata values.
 
@@ -136,10 +150,11 @@ function register_item!(
     id=nothing,
     collection=nothing,
     eager::Bool=false,
+    store::Bool=false,
 )::Project
     mod, line = caller()
     recipe = ItemRecipe(
-        kind, detect, read, expand, process, analyze, label, collection, id, eager, mod, line)
+        kind, detect, read, expand, process, analyze, label, collection, id, eager, store, mod, line)
     index = findfirst(r -> r.kind === kind, project.recipes)
     index === nothing ? push!(project.recipes, recipe) : (project.recipes[index] = recipe)
     define!(project, recipe)
@@ -152,7 +167,7 @@ function register_item!(project::Project; kwargs...)::Project
 end
 
 """
-    register_collection!(project, level; members=nothing, process=nothing, analyze=nothing, eager=false) -> project
+    register_collection!(project, level; members=nothing, process=nothing, analyze=nothing, eager=false, store=false) -> project
 
 Register the callbacks that run in every collection of one level, such as `:device`: a level that
 the `collection` callback of [`register_item!`](@ref) names.
@@ -172,6 +187,10 @@ With `eager=true`, the callbacks run as soon as the items below the collection a
 the collections of the level as soon as the collection above has its results. Otherwise they run
 when the browser shows the collection or an item below it, or a script asks for it.
 
+With `store=true`, the workspace saves the results of the callbacks for the items below each
+collection. Without it, when the workspace opens again and a view or a script asks for one of these
+items, the callbacks run again, and they need the data of every item below the collection.
+
 Each collection is a group whose members are the collections and the items directly below it. Its id
 names its levels from the top down: `wafer:W1/device:A` for `(wafer = "W1", device = "A")`.
 """
@@ -182,9 +201,10 @@ function register_collection!(
     process=nothing,
     analyze=nothing,
     eager::Bool=false,
+    store::Bool=false,
 )::Project
     mod, line = caller()
-    recipe = CollectionRecipe(level, members, process, analyze, eager)
+    recipe = CollectionRecipe(level, members, process, analyze, eager, store)
     index = findfirst(r -> r.level === level && r.members === members, project.collections)
     index === nothing ? push!(project.collections, recipe) : (project.collections[index] = recipe)
     define!(project, mod, line)

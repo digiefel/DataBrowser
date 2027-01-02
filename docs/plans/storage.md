@@ -13,18 +13,15 @@ file store tracking the files referenced by a value without forcing one universa
 Memory-mapped arrays and tables are candidates too, though no benchmark yet shows they speed up a
 workspace.
 
-Today, a `DataBrowserRecipes` project keeps everything that `process` gives in one `DuckDBStore`. It is meant to choose
-an appropriate store per value automatically, and that selection rule remains open.
-
 ## Queries over the data of values
 
 Finding items by metadata differs from querying the rows of tables stored inside those values. The
 workspace's own metadata copy handles item filtering, while stores could answer table queries when
 they support that capability; no universal data-query protocol is settled yet.
 
-`DataBrowserRecipes` exposes operations on data and picks the store itself, so its users never check
-store capabilities to query or process a value. Instead, `DataBrowserRecipes` and Core choose the
-store and route supported operations to it; how they route those calls remains open.
+`DataBrowserRecipes` exposes operations on data, so its users never check store capabilities to query
+or process a value. Instead, `DataBrowserRecipes` and Core route supported operations to the store of
+the value; how they route those calls remains open.
 
 Store capabilities belong to the technical contract used by Core and by type-API developers who
 choose or write stores. Three questions remain open:
@@ -55,12 +52,11 @@ those annotations; how annotations and layouts persist remains open.
 
 ## Open work
 
-1. Let `DataBrowserRecipes` pick the store for each value automatically.
-2. Handle replacement, invalidation, missing values, errors, and interrupted work across Core and
+1. Handle replacement, invalidation, missing values, errors, and interrupted work across Core and
    stores.
-3. Define how long callers may use held values and how groups access their members after replacement
+2. Define how long callers may use held values and how groups access their members after replacement
    or close.
-4. Give concrete names and signatures to the non-repeatable source requirements listed in the
+3. Give concrete names and signatures to the non-repeatable source requirements listed in the
    vision.
-5. Cover default data shapes with supplied stores, measured on real tables, arrays, and domain
+4. Cover default data shapes with supplied stores, measured on real tables, arrays, and domain
    values.

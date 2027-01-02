@@ -489,7 +489,8 @@ code changes, and missing retained input blocks recomputation instead of request
 measurement.
 
 DataBrowser provides default storage (using DuckDB where tabular encoding fits) without forcing all
-scientific data into tables, so `DataBrowserRecipes` authors never write caching code. Type-API
+scientific data into tables, so `DataBrowserRecipes` authors never write caching code: they only say
+which slow functions keep their results. Type-API
 projects can select stores per item type with a built-in default for undeclared types. Stores own
 native values and their metadata while Core keeps a rebuildable metadata copy for browsing and
 queries, requesting reads, writes, and deletions as sources or code change. The storage protocol and
