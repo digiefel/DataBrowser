@@ -144,7 +144,7 @@ function _precompile_plot(workspace)::Nothing
         sends(window, DataBrowserPlots.ShowEditor(true))
         sends(window, DataBrowserPlots.ResizeEditor(300, 400))
         receive(window, true)
-        ## The user moves the pointer over the figure and turns the wheel: see `web/page.js` of WgpuMakie.
+        ## The user moves the pointer over the figure and turns the wheel: see `web/window.js` of WgpuMakie.
         for event in ([2, 0, 300, 200], [9, 0, 0, 1])
             sends(window, DataBrowserPlots.Input(first(drawn[false]), collect(reinterpret(UInt8, Float64.(event)))))
         end
