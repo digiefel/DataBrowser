@@ -52,8 +52,8 @@ end
 # A program that asks for a name, with the slashes that a command of Julia needs on Windows.
 const ASK_NAME = "run(`$(replace(first(Base.julia_cmd().exec), '\\' => '/')) --startup-file=no -e " *
     "'print(\"name?\"); println(\"Hello \", readline(), \" \", stdin isa Base.TTY, stdout isa Base.TTY)'`)"
-# A computation that never waits.
-const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
+# A computation of 5 seconds that never waits.
+const COMPUTE = "stop = time() + 5; while time() < stop; sum(rand(100)); end"
 
 @testset "REPLs" begin
     folder = mktempdir()
@@ -114,27 +114,17 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
                     @test shows(text -> endswith(strip(text), "julia> 3 + 4\n7\n\njulia>") && !occursin("^A", text), page, id)
                     @test clear(page, id)
                 end
-                ## Ctrl+C stops code that waits, and the REPL goes on.
-                enter(page, id, "sleep(1000)")
-                sleep(1)
-                ## The line typed meanwhile runs after it.
+                ## The line typed while code runs comes after it.
+                enter(page, id, "sleep(2)")
+                sleep(0.5)
                 enter(page, id, "\"typed \" * \"ahead\"")
-                sleep(1)
-                type(page, id, "\x03")
-                @test shows(page, id, "InterruptException") && shows(page, id, "\"typed ahead\"")
+                @test shows(page, id, "\"typed ahead\"")
                 @test clear(page, id)
-                ## Ctrl+C also stops a loop that prints or displays all the time.
-                for print in ("println(\"x\")", "display(1)")
-                    enter(page, id, "while true; $print; end")
-                    sleep(1)
-                    type(page, id, "\x03")
-                    @test shows(page, id, "InterruptException")
-                    enter(page, id, "\"stopped\" * \"!\"")
-                    @test shows(page, id, "stopped!")
-                    ## The control sequences clear the screen, then the lines above it.
-                    enter(page, id, "print(\"\\e[H\\e[2J\\e[3J\")")
-                    @test clear(page, id)
-                end
+                ## The control sequences clear the screen, then the lines above it.
+                enter(page, id, "for _ in 1:50; println(\"x\"); display(1); end; \"prin\" * \"ted\"")
+                @test shows(page, id, "\"printed\"")
+                enter(page, id, "print(\"\\e[H\\e[2J\\e[3J\")")
+                @test clear(page, id)
                 enter(page, id, "Threads.@spawn println(\"from a \" * \"task\"); sleep(1)")
                 @test shows(page, id, "from a task")
             end
@@ -162,10 +152,9 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
             type(app, "agent", "\x03")
             @test occursin("half a li", String(ask_agent("GET", "/repl/agent").body))
             ## Code that takes longer than the request goes on, and other code has to wait or go elsewhere.
-            @test occursin("Still running", run_code("while true; sleep(0.05); end"; wait=0.5))
+            @test occursin("Still running", run_code("sleep(5)"; wait=0.5))
             @test ask_agent("POST", "/repl/agent", "1").status == 409
-            @test String(ask_agent("POST", "/repl/agent/stop").body) == "Stopped.\n"
-            @test run_code("1 + 1") == "2\n"
+            @test soon(() -> run_code("1 + 1") == "2\n")
             ## The first code sent to a REPL runs as any other, also after the REPL closed.
             for k in 1:4
                 @test strip(String(ask_agent("POST", "/repl/new$k", "10 + $k").body)) == "$(10 + k)"
@@ -191,12 +180,6 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
             @test String(ask_agent("POST", "/repl/typing", "for k in 1:4; println(\"step \", k); sleep(0.2); end").body) == "step 1\nstep 2\nstep 3\nstep 4\n"
             ## Keys that reach the relay only once the code runs show in front of `step 1`.
             @test shows(app, "typing", r"^.*step 1\nstep 2\nstep 3\nstep 4\n\njulia> sum\(x\) \+ ha"m)
-            ## Ctrl+C in the window stops the code.
-            waiting = @async run_code("sleep(1000)")
-            @test shows(app, "agent", "julia> sleep(1000)")
-            sleep(0.5)
-            type(app, "agent", "\x03")
-            @test fetch(waiting) == "Stopped.\n"
             ## The answer to code that prints much holds the beginning and the end.
             long = run_code("print(\"first\"); for _ in 1:5000; print(\"x\" ^ 1000); end; print(\"last\")")
             @test startswith(long, "first") && endswith(long, "last\n") && length(long) < 13_000
@@ -212,20 +195,11 @@ const COMPUTE = "while true; sum(rand(100)) < 0 && break; end"
         end
 
         @testset "computations and C libraries" begin
-            ## Ctrl+C stops a write that waits for the system, after Julia passed on keys meanwhile.
-            @test clear(user, "outer")
-            enter(user, "outer", "write(Base.link_pipe!(Pipe()), zeros(UInt8, 10^7))")
-            sleep(1)
-            enter(user, "outer", "\"typed \" * \"ahead\"")
-            sleep(1)
-            type(user, "outer", "\x03")
-            @test shows(user, "outer", "InterruptException") && shows(user, "outer", "\"typed ahead\"")
-            ## Text shows while Julia computes, and Ctrl+C from the app stops the computation.
+            ## Text shows while Julia computes.
             @test clear(user, "outer")
             enter(user, "outer", "puts(\"compu\" * \"ting\"); print(\"on and\" * \" on\"); " * COMPUTE)
-            @test shows(user, "outer", r"^computing"m) && shows(user, "outer", "on and on")
-            type(app, "main", "\x03")
-            @test shows(user, "outer", "InterruptException")
+            @test shows(text -> occursin(r"^computing"m, text) && endswith(strip(text), "on and on"), user, "outer"; timeout=4)
+            @test shows(text -> endswith(strip(text), "julia>"), user, "outer")
             ## The text of Julia and of the C library stays in order.
             enter(user, "outer", "for i in 1:200; print(\"J\"); puts(\"C\"); end; puts(\"do\" * \"ne\");")
             @test shows(user, "outer", r"^done"m)

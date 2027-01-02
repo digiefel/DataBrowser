@@ -369,7 +369,8 @@ terminal.
 Ctrl+C stops what the REPL runs. The main REPL stops any code, as Julia does in a terminal. Each
 further REPL evaluates on a thread of its own, so the REPLs run side by side. Code there stops when it
 waits, as in `sleep` or `readline`, or when it prints. Code that does neither runs to its end, such as a
-long computation or a loop that reads files, and so does a command of the package mode.
+long computation or a loop that reads files, and so does a command of the package mode. Julia has no reliable
+way to stop running code yet, so Ctrl+C can also fail now and then.
 
 ## Test
 
@@ -398,7 +399,7 @@ the desktop app DataBrowserLive, which `web/test/desktop.mjs` starts without a w
 50 MB of output and a web client that loads again.
 The plots need the web viewer of WgpuMakie, which `sh scripts/build.sh` in the repository builds.
 The first run needs the browser of Playwright: `npx playwright install chromium`.
-The workflow `.github/workflows/test.yml` runs `npm test` on GitHub on each push.
+The workflow `.github/workflows/test.yml` runs `npm test` on GitHub after each change of the code that DataBrowserLive uses.
 
 ## Mods
 
