@@ -1,8 +1,8 @@
 # Run each test whose code has changed since it last passed, and the engine benchmark, in parallel jobs:
 #
 #                     ┌─▶ DataBrowserCore, DataBrowserPlots, …: `Pkg.test` of each package ─────────┐
-#                     ├─▶ DataBrowserLive: databrowserlive.yml, on macOS, Linux and Windows ────────┤
-#     tests to run ───┼─▶ DataBrowserLive in Chromium, used with the mouse and the keyboard ────────┼─▶ all tests
+#                     ├─▶ DBLive, short for DataBrowserLive: databrowserlive.yml, on each system ───┤
+#     tests to run ───┼─▶ DBLive in Chromium, used with the mouse and the keyboard ─────────────────┼─▶ all tests
 #                     └─▶ benchmark: status.txt of the commit as a git note ─┬──────────────────────┘
 #                                                                            └─▶ update benchmark webpage
 #
@@ -120,7 +120,7 @@ jobs:
 
   # The windows, the terminals, and the compiled program with the REPLs.
   live:
-    name: DataBrowserLive
+    name: DBLive
     needs: tests
     if: contains(needs.tests.outputs.others, 'NativeWebViews') || contains(needs.tests.outputs.others, 'TerminalServer') || contains(needs.tests.outputs.others, 'REPLs')
     uses: ./.github/workflows/databrowserlive.yml
@@ -131,9 +131,9 @@ jobs:
   # and uses it with the mouse and the keyboard. The machine has no GPU, so Chromium draws the plots
   # with SwiftShader, its own implementation of a GPU on the processor.
   chromium:
-    name: DataBrowserLive in Chromium
+    name: DBLive in Chromium
     needs: tests
-    if: contains(needs.tests.outputs.others, 'DataBrowserLive in Chromium')
+    if: contains(needs.tests.outputs.others, 'DBLive in Chromium')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7

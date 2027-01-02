@@ -67,7 +67,7 @@ jobs:
           echo "$output" | grep -qx "hello 5"
 
   program:
-    name: compiled program and REPLs (${{ matrix.runner }})
+    name: compile DBLive, test REPLs (${{ matrix.runner }})
     if: contains(inputs.tests, 'REPLs')
     strategy:
       fail-fast: false

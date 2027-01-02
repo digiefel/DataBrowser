@@ -100,20 +100,20 @@ them fails. For example:
 | You push | What runs |
 |:---|:---|
 | a change of `test/README.md` | no test |
-| a change in `lib/DataBrowserPlots` | the tests of DataBrowserPlots, of the packages that load it, of DataBrowserLive in Chromium and of the REPLs, and the benchmark |
+| a change in `lib/DataBrowserPlots` | the tests of DataBrowserPlots, of the packages that load it, of DBLive in Chromium and of the REPLs, and the benchmark |
 | a change of `test/README.md` after a failed test | the failed test, and each test whose code has changed since `all tests` last passed |
 
 Each package has a job of its own, and so does the engine benchmark. The run takes as long as its slowest job. The
 benchmark saves its results as git notes and publishes the page of every run, as the section
 below explains.
 
-The job `DataBrowserLive in Chromium` runs the checks of DataBrowserLive's web client,
+The job `DBLive in Chromium` runs the checks of DataBrowserLive's web client,
 which `npm --prefix lib/DataBrowserLive/web test` also runs on your computer. They open it in
 Chromium and use it with the mouse and the keyboard. GitHub's machines have no GPU, so Chromium draws
 the plots on the processor. Drawing speed, and faults of a real GPU or of WebKit, the browser engine
 of the window on macOS and Linux, need a check on a computer.
 
-The jobs under `DataBrowserLive /`, in `.github/workflows/databrowserlive.yml`, run on macOS, Linux and Windows. They
+The jobs under `DBLive /`, in `.github/workflows/databrowserlive.yml`, run on macOS, Linux and Windows. They
 test the windows, the terminals, and the compiled program with the REPLs. The test of the REPLs, `test/repls/runtests.jl`, starts
 Julia in a terminal, shares that REPL with the desktop app, and types into both. The top of the file
 says how to run it on your computer.

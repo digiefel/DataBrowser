@@ -2,7 +2,7 @@
 #
 #     julia scripts/tests_to_run.jl main
 #     packages=["DataBrowser","DataBrowserPlots"]                      the packages to test with `Pkg.test`
-#     others=["DataBrowserLive in Chromium","REPLs","benchmark"]       the other jobs of the test workflow
+#     others=["DBLive in Chromium","REPLs","benchmark"]                the other jobs of the test workflow
 #
 # A test runs if the code that it tests has changed since the commit that the command names: a file of its own
 # folder, or of a package that it loads, directly or through other packages:
@@ -18,7 +18,7 @@ const ROOT = dirname(@__DIR__)
 # A change of one of these files needs every test.
 const SHARED = ("Project.toml", ".github/workflows/test.yml", ".github/workflows/databrowserlive.yml", "scripts/tests_to_run.jl")
 # The tests that have a job of their own in the workflow, each with its folder.
-const OTHERS = ["DataBrowserLive in Chromium" => "examples", "benchmark" => "bench", "REPLs" => "test/repls",
+const OTHERS = ["DBLive in Chromium" => "examples", "benchmark" => "bench", "REPLs" => "test/repls",
     "NativeWebViews" => "lib/DataBrowserLive/NativeWebViews", "TerminalServer" => "lib/DataBrowserLive/TerminalServer"]
 
 # The names of the packages that the code or the tests in `folder` load.
@@ -40,7 +40,7 @@ for folder in [".", "lib/Grafico", "lib/WgpuMakie", "lib/DataBrowserLive", TOML.
 end
 loads = Dict(name => loaded(folder) for (name, folder) in folders)
 # These tests start DataBrowserLive from its source, so no `Project.toml` names it.
-for name in ("DataBrowserLive in Chromium", "REPLs", "TerminalServer")
+for name in ("DBLive in Chromium", "REPLs", "TerminalServer")
     push!(loads[name], "DataBrowserLive")
 end
 
