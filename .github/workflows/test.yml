@@ -12,8 +12,8 @@
 # `tests to run` compares the commit with two others, and `scripts/tests_to_run.jl` lists the tests whose code differs
 # from both:
 #
-#     the commit where the branch left `main`             the code on `main` has passed already
-#     the newest commit of the branch that passed         `all tests` of that commit was successful
+#     the newest commit of the branch that passed
+#     the newest commit of `main` in the branch that passed, itself or as the pull request that it merged
 #
 # So a push of a document after a failed test runs that test again, and after a branch takes in a new `main`, only
 # the tests run that use both the changes of the branch and those of `main`. On `main`, the commit is compared with
@@ -57,6 +57,7 @@ jobs:
     permissions:
       contents: read
       checks: read
+      pull-requests: read
     outputs:
       packages: ${{ steps.tests.outputs.packages }}
       others: ${{ steps.tests.outputs.others }}
@@ -72,18 +73,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The newest of the given commits whose check `all tests` was successful.
+          # Whether the check `all tests` of the commit $1 was successful.
           passed() {
-            for commit in $(git rev-list --max-count=50 "$@"); do
-              gh api "repos/$GITHUB_REPOSITORY/commits/$commit/check-runs?check_name=all%20tests" \
-                --jq '.check_runs[] | select(.conclusion == "success") | .head_sha' | grep -m 1 . && return
-            done
-            return 0
+            gh api "repos/$GITHUB_REPOSITORY/commits/$1/check-runs?check_name=all%20tests" --jq '.check_runs[].conclusion' | grep -qx success
           }
+          # Whether the pull request that made the commit $1 of `main` passed with the same files, as it does unless someone
+          # merged it without waiting. Git gives the same files the same number, the *tree*.
+          passed_before_merge() {
+            head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$1/pulls" --jq ".[] | select(.merge_commit_sha == \"$1\") | .head.sha")
+            [ -n "$head" ] && passed "$head" &&
+              [ "$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$head" --jq .tree.sha)" = "$(git rev-parse "$1^{tree}")" ]
+          }
+          compared=""
           if [ "$GITHUB_REF" != refs/heads/main ]; then
-            compared="origin/main $(passed HEAD ^origin/main)"
+            for commit in $(git rev-list --max-count=30 HEAD ^origin/main); do
+              if passed "$commit"; then compared=$commit; break; fi
+            done
+            for commit in $(git rev-list --first-parent --max-count=30 "$(git merge-base origin/main HEAD)"); do
+              if passed "$commit" || passed_before_merge "$commit"; then compared="$compared $commit"; break; fi
+            done
           elif [ "$GITHUB_EVENT_NAME" = push ]; then
-            compared=$(passed --first-parent HEAD)
+            for commit in $(git rev-list --first-parent --max-count=30 HEAD); do
+              if passed "$commit"; then compared=$commit; break; fi
+            done
           fi
           echo "Compared with: $compared"
           julia --startup-file=no scripts/tests_to_run.jl $compared | tee -a "$GITHUB_OUTPUT"
