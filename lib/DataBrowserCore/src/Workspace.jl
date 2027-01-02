@@ -855,7 +855,7 @@ In an address each `/` starts a new word, so a `/` inside an id is written `%2F`
 | `workspace.clients` | The settings of each client, such as its layout, by the name of the client. |
 | `workspace.status` | The work in progress, the number of items and the errors, a [`WorkspaceStatus`](@ref). |
 | `workspace.errors` | A list of the errors, each a pair of what failed, such as the id of an item, and the message. |
-| `workspace.commands` | The commands of the project. [`run_command`](@ref) runs one. |
+| `workspace.commands` | The commands of the project, by name. [`run_command`](@ref) runs one. |
 | `workspace.config` | The settings of the project, a [`ProjectConfig`](@ref). Assign to one to change it. |
 | `workspace.project` | The project, as `open_workspace` got it. |
 
@@ -890,7 +890,7 @@ end
     Contents{name}
 
 What a workspace holds under one name, as a dictionary: `workspace.items` is a `Contents{:items}`, and its keys are the ids of the
-items. The other names are `views`, `files`, `tags`, `modules` and `clients`. See [`Addresses.jl`](Workspace/Addresses.md).
+items. The other names are `views`, `files`, `tags`, `modules`, `clients` and `commands`. See [`Addresses.jl`](Workspace/Addresses.md).
 """
 struct Contents{name} <: AbstractDict{String,Any}
     workspace::Workspace
@@ -902,9 +902,8 @@ own_field(name::Symbol)::Bool =
 
 @inline Base.getproperty(workspace::Workspace, name::Symbol) =
     own_field(name) ? getfield(workspace, name) :
-    name in (:views, :items, :files, :tags, :modules, :clients) ? Contents{name}(workspace) :
+    name in (:views, :items, :files, :tags, :modules, :clients, :commands) ? Contents{name}(workspace) :
     name === :status ? WorkspaceStatus(workspace) : name === :errors ? WorkspaceStatus(workspace).errors :
-    name === :commands ? Base.invokelatest(commands, workspace.project) :
     getfield(getfield(workspace, :engine, :acquire), name)
 @inline Base.getproperty(workspace::Workspace, name::Symbol, order::Symbol) =
     own_field(name) ? getfield(workspace, name, order) : getfield(getfield(workspace, :engine, :acquire), name, order)
