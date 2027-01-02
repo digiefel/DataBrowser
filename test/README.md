@@ -33,11 +33,11 @@ Callback failures log a concise stacktrace at error level. Set
 
 A change needs the tests of the package it changes, and of each package that loads that package.
 For example, a change in `lib/DataBrowserCache` needs the tests of DataBrowserCache,
-DataBrowserCore, DataBrowserPlots, DataBrowserRecipes and DataBrowserWidgets. `scripts/packages_to_test.jl` lists
-them from the changed files:
+DataBrowserCore, DataBrowserPlots, DataBrowserRecipes and DataBrowserWidgets. `scripts/tests_to_run.jl` lists
+them, with the other tests whose code has changed since a commit:
 
 ```sh
-git diff --name-only main | julia scripts/packages_to_test.jl
+julia scripts/tests_to_run.jl main
 ```
 
 Each package tests the standard way:
@@ -72,7 +72,7 @@ Run the same line again after each edit. To run one test, give its name:
 | `Sources` | `directory_tests.jl`: discovery, exclusions, recursion and change fingerprints. |
 | `Recipes` | `recipes_tests.jl`: registration as methods of `read` and `process`, CSV loading, and collection callbacks that give the items of a workspace new data and metadata; a registered command, which runs on a view, and its replacement. |
 | `Cache` | `native_storage_tests.jl`: the store in memory, which saves an item under its type and key, the order in which it drops values, and the DuckDB store, which keeps tables and other values after closing, and saves later what it could not write. |
-| `Core` | `computations_tests.jl`: input traversal, native-value evaluation, per-item storage policy, computation caching, complete native fields, strict store types, a store that refuses a result until the next opening, copied cache results and uncached materialization across reopening, and execution information for successful and failed calls, pipeline calls reused as computation inputs, and a store that saves slowly, which holds back the reads. `workspace_tests.jl`: reconstruction, reopening, code changes, an edited or failing `label` method, metadata of two types under one name, failure recovery, a value whose source item neither its store nor its source can give again, a source replaced, removed or added again between two sessions, tags and status during on-demand processing, and a failed write of `catalog.duckdb`, after which the workspace writes the labels and metadata later, and holds background work back while they fill their memory, or reads the item again in the next session. `groups_tests.jl`: groups read from source items with members, the group of the source, group and member `process` results that follow file changes, a failing member and its repair, a file that gives one id twice, two calls that give versions of one item at one depth, one read that gives the data of all the items of a group, a group process that takes the results of its member processes, reopening without running, and a code change that makes group results stale. `cache_tests.jl`: data without a store, which stays in the cache until the `process` that takes it ran or the view that shows it closed; and the setting `cache_memory_limit` of the project config, which the cache follows at once and `databrowser.toml` keeps. It also checks that a script does not wait for background calls, and that dropped data is made again once for several scripts. `interrupt_tests.jl`: Ctrl+C, which stops the code of the user while the workspace goes on. `commands_tests.jl`: the commands of a project, listed and run by name, a command that comes while a client listens, and the keys of a client after a reopen. `saving_tests.jl`: a project that saves nothing leaves its folder as it is and starts from what is there, the setting `save` changes while the workspace is open, and a write of the catalog fails, after which the workspace saves the changes later, or closes, and a write of `databrowser.toml` fails, after which the workspace writes it later. `addresses_tests.jl`: `workspace[address]` and the dictionaries such as `workspace.views`, which read, assign and delete the same values, also for an id with a `/`, and unknown addresses, which throw. `selection_tests.jl`: `workspace.items[ids]`, which gives the items with their own types, and `query`, which finds items by metadata and tags and shows the tags written just before. `source_updates_tests.jl`: actual directory-file edits, removal/recreation, recovery from reader/processor failures, two files that give the same id, which both show the conflict, and the reason that a client reads when a source, `tags.txt` or the engine failed. `views_tests.jl`: views that follow a selection, a link or a computation, with their subscriptions, reads and writes; the files of the project and the code view; the labels of views, also a label that reads the workspace; the work by type and the errors; the views and their values, and the settings of each client, after a reopen. `tree_tests.jl`: the lines, counts and selection of the tree, the groups that its state `groupby` chooses, the same items after a reopen, source items that come late, the inbox, the failed reads and the place of an item. `memberships_tests.jl`: groups whose members come from reads on both sides, values with one id that conflict, a mark without members, the process of a group with its members, and a reopen without calls. `values_tests.jl`: scans of a part of a data frame, a 3-D array, a text, a struct with an array field, an image-like matrix, a dictionary and a function, alone and as the data of items; the time of a scan of a part of a huge value. |
+| `Core` | `computations_tests.jl`: input traversal, native-value evaluation, per-item storage policy, computation caching, complete native fields, strict store types, a store that refuses a result until the next opening, copied cache results and uncached materialization across reopening, and execution information for successful and failed calls, pipeline calls reused as computation inputs, and a store that saves slowly, which holds back the reads. `workspace_tests.jl`: reconstruction, reopening, code changes, an edited or failing `label` method, metadata of two types under one name, failure recovery, a value whose source item neither its store nor its source can give again, a source replaced, removed or added again between two sessions, tags and status during on-demand processing, and a failed write of `catalog.duckdb`, after which the workspace writes the labels and metadata later, and holds background work back while they fill their memory, or reads the item again in the next session. `groups_tests.jl`: groups read from source items with members, the group of the source, group and member `process` results that follow file changes, a failing member and its repair, a file that gives one id twice, two calls that give versions of one item at one depth, one read that gives the data of all the items of a group, a group process that takes the results of its member processes, reopening without running, and a code change that makes group results stale. `cache_tests.jl`: data without a store, which stays in the cache until the `process` that takes it ran or the view that shows it closed; and the setting `cache_memory_limit` of the project config, which the cache follows at once and `databrowser.toml` keeps. It also checks that a script does not wait for background calls, and that dropped data is made again once for several scripts. `commands_tests.jl`: the commands of a project, listed and run by name, a command that comes while a client listens, and the keys of a client after a reopen. `saving_tests.jl`: a project that saves nothing leaves its folder as it is and starts from what is there, the setting `save` changes while the workspace is open, and a write of the catalog fails, after which the workspace saves the changes later, or closes, and a write of `databrowser.toml` fails, after which the workspace writes it later. `addresses_tests.jl`: `workspace[address]` and the dictionaries such as `workspace.views`, which read, assign and delete the same values, also for an id with a `/`, and unknown addresses, which throw. `selection_tests.jl`: `workspace.items[ids]`, which gives the items with their own types, and `query`, which finds items by metadata and tags and shows the tags written just before. `source_updates_tests.jl`: actual directory-file edits, removal/recreation, recovery from reader/processor failures, two files that give the same id, which both show the conflict, and the reason that a client reads when a source, `tags.txt` or the engine failed. `views_tests.jl`: views that follow a selection, a link or a computation, with their subscriptions, reads and writes; the files of the project and the code view; the labels of views, also a label that reads the workspace; the work by type and the errors; the views and their values, and the settings of each client, after a reopen. `tree_tests.jl`: the lines, counts and selection of the tree, the groups that its state `groupby` chooses, the same items after a reopen, source items that come late, the inbox, the failed reads and the place of an item. `memberships_tests.jl`: groups whose members come from reads on both sides, values with one id that conflict, a mark without members, the process of a group with its members, and a reopen without calls. `values_tests.jl`: scans of a part of a data frame, a 3-D array, a text, a struct with an array field, an image-like matrix, a dictionary and a function, alone and as the data of items; the time of a scan of a part of a huge value. |
 | `Plots` | `declaration_tests.jl`, `fitting_tests.jl`, `legend_tests.jl`: ordinary plot declarations, plotted values, grouped fits and legend content. `secondary_axis_tests.jl`: second y axes, each with settings of its own, and several columns on one axis. `registered_plot_tests.jl`: a plot of `register_plot!` drawn with the data and the metadata of its items, and the message of a view that has no figure. `plot_editor_tests.jl`: a new plot in a plot window, built with commands of the plot editor, which lists the paths of the items and writes each edit to the file of the plot; a change of that file draws the plot again, and the view draws it again after the workspace opens again; a closed workspace takes the plots of its files out of memory. |
 | `DataBrowser` | `runtime_interface_tests.jl`: the tables that a client reads, written as Arrow streams: their types, the cells written as JSON, the error for text that is not valid UTF-8, and one buffer for several tables; a read that waits, while the client gets the answers to its later messages; a command of the project that waits, in the same way. |
 | `Profiling` | `timings_tests.jl`: concurrent instrumentation, snapshots and lifecycle. |
@@ -93,22 +93,38 @@ data and analysis metadata update without a REPL command or an explicit call to 
 
 ## Tests on GitHub
 
-On every push, the workflow `.github/workflows/test.yml` runs on GitHub's Linux machines. It tests
-each package that the push changed and each package that loads one of them, in a job of its own,
-and runs the engine benchmark in another job. The run takes as long as its slowest job. The
+A pull request merges only when its check `all tests` passes. On every push, the workflow
+`.github/workflows/test.yml` runs each test that has not passed yet with the same code, on any branch, and `all tests` fails if one of
+them fails. For example:
+
+| You push | What runs |
+|:---|:---|
+| a change of `test/README.md` | no test |
+| a change in `lib/DataBrowserPlots` | the tests of DataBrowserPlots, of the packages that load it, of DBLive in Chromium and of the REPLs, and the benchmark |
+| a change of `test/README.md` after a failed test | the failed test |
+| a branch on top of another pull request, or a rebased branch | the tests whose code has not passed yet on any branch |
+| `main` into a branch, after the pull request below it was merged | no test, if the branch had the same code before |
+
+Each package has a job of its own, and so does the engine benchmark. The run takes as long as its slowest job. The
 benchmark saves its results as git notes and publishes the page of every run, as the section
 below explains.
 
-The job `app` tests the whole app on every push: it runs the checks of DataBrowserLive's web client,
-which `npm --prefix lib/DataBrowserLive/web test` also runs on your computer. They open the app in
+The job `DBLive in Chromium` runs the checks of DataBrowserLive's web client,
+which `npm --prefix lib/DataBrowserLive/web test` also runs on your computer. They open it in
 Chromium and use it with the mouse and the keyboard. GitHub's machines have no GPU, so Chromium draws
 the plots on the processor. Drawing speed, and faults of a real GPU or of WebKit, the browser engine
 of the window on macOS and Linux, need a check on a computer.
 
-The workflow `.github/workflows/databrowserlive.yml` runs on macOS, Linux and Windows after a change
-to DataBrowserLive or to the code of the REPLs. Its test of the REPLs, `test/repls/runtests.jl`, starts
+The jobs under `DBLive /`, in `.github/workflows/databrowserlive.yml`, run on macOS, Linux and Windows. They
+test the windows, the terminals, and the compiled program with the REPLs. The test of the REPLs, `test/repls/runtests.jl`, starts
 Julia in a terminal, shares that REPL with the desktop app, and types into both. The top of the file
 says how to run it on your computer.
+
+### Merging
+
+If auto-merge is on for several pull requests, they merge one at a time. GitHub merges a branch only if it has the
+newest `main`, so after each merge the workflow `.github/workflows/update_pull_requests.yml` merges `main` into the
+branch of the next one. Of its tests, only those run again whose code both the branch and `main` changed.
 
 ## Measurements
 
@@ -124,7 +140,7 @@ the commit and the date of the run, the limit of each measurement that has one, 
 `FAILED` on each measurement above its limit. `bench/timeline.toml` holds the *timeline* of the run:
 when each of its workloads started and stopped.
 
-On GitHub, the workflow benchmarks each push and saves both files as git notes on the commit it
+On GitHub, the workflow benchmarks each push that changes code and saves both files as git notes on the commit it
 measured: notes that git keeps beside the commit without changing it, under
 `refs/notes/benchmarks` and `refs/notes/timelines`. `git fetch origin 'refs/notes/*:refs/notes/*'`
 brings them, and `git notes --ref=benchmarks show <commit>` prints the `status.txt` of a commit.

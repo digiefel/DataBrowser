@@ -57,7 +57,7 @@ assignment changes it:
 ```julia
 workspace["views/<view id>/output/selection"]                     # what is selected in a view
 workspace["views/<view id>/output/selection"] = ["<item id>"]     # select one item there
-workspace["items/<item id>/failure"]                              # why one item failed
+workspace["items/<item id>/error"]                                # why one item failed
 ```
 
 In an address, each `/` starts a new word, so a `/` inside an id is written `%2F`: `items/lab%2Frun 1` for the item `lab/run 1`.

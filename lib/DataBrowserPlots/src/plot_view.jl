@@ -301,7 +301,7 @@ end
 # Why the item `x` failed, in one line. The first line of its error says which call failed, such as
 # `Failed to process a.csv`, the second one why, and the others are the stack trace.
 function item_error(workspace, x)::String
-    lines = split(workspace[item_address(x) * "/failure"], '\n')
+    lines = split(workspace[item_address(x) * "/error"], '\n')
     return lines[min(2, end)]
 end
 

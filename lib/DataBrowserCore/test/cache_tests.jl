@@ -187,6 +187,9 @@ end
                 # A client changes it at an address.
                 workspace["config/cache_memory_limit"] = "1 MB"
                 @test workspace.config.cache_memory_limit == "1 MB"
+                # A script can also name the setting with a text.
+                workspace.config["cache_memory_limit"] = "3 MB"
+                @test workspace.config["cache_memory_limit"] == "3 MB"
                 # After a rebuild, a change of the config still reaches the clients and the file.
                 DBCore.rebuild_cache!(workspace)
                 before = DBCore.revision(workspace, "config")

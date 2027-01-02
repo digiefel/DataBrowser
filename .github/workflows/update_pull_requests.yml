@@ -1,0 +1,46 @@
+# Keep the pull requests that wait for auto-merge moving. The rules of `main` merge a pull request only if its branch
+# has the newest `main`. So this workflow merges `main` into the branch of one of them at a time, the oldest first,
+# and starts its tests:
+#
+#     pull request 12 is merged ──▶ `main` changes ──▶ `main` into the branch of 15 ──▶ tests of 15
+#                                        ▲                                                  │ pass
+#                                        └──────────────────── GitHub merges 15 ◀───────────┘
+#
+# It leaves out a pull request whose tests failed, or that conflicts with `main`, until the user pushes a repair.
+name: update pull requests
+
+on:
+  push:
+    branches: [main]
+  # The user turns on auto-merge.
+  pull_request:
+    types: [auto_merge_enabled]
+  # The tests of a pull request ended. If they failed, the next one has its turn, and if `main` changed meanwhile, they
+  # have to run again with it.
+  workflow_run:
+    workflows: [test]
+    types: [completed]
+  # The same, for the tests that this workflow started: see the last job of `test.yml`.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: read
+  checks: read
+  # The job starts the tests.
+  actions: write
+
+concurrency: update-pull-requests
+
+jobs:
+  update:
+    name: update next pull request
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - run: sh scripts/update_pull_requests.sh
