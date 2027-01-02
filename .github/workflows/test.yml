@@ -13,12 +13,12 @@
 # `scripts/tests_to_run.jl` explains how. So after a push, only these tests run: those that failed or were interrupted
 # before, and those whose code changed.
 #
-# Each job starts from the packages that the same job installed and compiled on `main`, and compiles
+# Each job starts from the packages that the last run on `main` installed and compiled, and compiles
 # again only what changed:
 #
 #     run on main ──▶ saves its packages in the Actions cache ──▶ next runs, on every branch, restore them
 #
-# Only runs on `main` save, because the packages of one run take about 3 GB, and GitHub deletes the
+# Only runs on `main` save, because the packages of one run take about 5 GB, and GitHub deletes the
 # caches used least recently when those of the repository pass 10 GB.
 name: test
 
@@ -36,6 +36,9 @@ env:
   # otherwise compile for the processor of the machine alone, and GitHub's machines have several
   # models, so most runs would compile again all the packages that they restore.
   JULIA_CPU_TARGET: x86-64-v3
+  # How many compiled versions of a package Julia keeps. With its default of 10, the saved packages would grow with each
+  # run on `main`.
+  JULIA_MAX_NUM_PRECOMPILE_FILES: "4"
   # What each job keeps in the Actions cache: the installed packages and their compiled code.
   DEPOT: |
     ~/.julia/artifacts
@@ -90,15 +93,17 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.DEPOT }}
-          key: ${{ env.JULIA_CPU_TARGET }}-${{ matrix.package }}-${{ hashFiles('Manifest.toml') }}
-          restore-keys: ${{ env.JULIA_CPU_TARGET }}-${{ matrix.package }}-
+          key: ${{ env.JULIA_CPU_TARGET }}-packages-${{ hashFiles('Manifest.toml', 'lib/Grafico/**/*.jl', 'lib/WgpuMakie/**/*.jl') }}
+          restore-keys: ${{ env.JULIA_CPU_TARGET }}-packages-
       # The package DataBrowser is the root of the repository.
       - run: julia --startup-file=no --project=${{ matrix.package == 'DataBrowser' && '.' || format('lib/{0}', matrix.package) }} -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
-      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+      # DataBrowser loads the other packages, so its job saves the compiled packages for all these jobs. One copy for each
+      # job would fill the 10 GB that GitHub gives.
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && matrix.package == 'DataBrowser' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ env.DEPOT }}
-          key: ${{ env.JULIA_CPU_TARGET }}-${{ matrix.package }}-${{ hashFiles('Manifest.toml') }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # The windows, the terminals, and the compiled program with the REPLs.
   live:
@@ -144,7 +149,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.DEPOT }}
-          key: ${{ env.JULIA_CPU_TARGET }}-app-${{ hashFiles('examples/Manifest.toml', 'lib/DataBrowserLive/Manifest.toml') }}
+          key: ${{ env.JULIA_CPU_TARGET }}-app-${{ hashFiles('examples/Manifest.toml', 'lib/DataBrowserLive/Manifest.toml', 'lib/Grafico/**/*.jl', 'lib/WgpuMakie/**/*.jl') }}
           restore-keys: ${{ env.JULIA_CPU_TARGET }}-app-
       - run: |
           for environment in examples lib/DataBrowserLive; do
@@ -154,7 +159,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ${{ env.DEPOT }}
-          key: ${{ env.JULIA_CPU_TARGET }}-app-${{ hashFiles('examples/Manifest.toml', 'lib/DataBrowserLive/Manifest.toml') }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - working-directory: lib/DataBrowserLive/web
         run: |
           npm ci
@@ -185,14 +190,14 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.DEPOT }}
-          key: ${{ env.JULIA_CPU_TARGET }}-benchmark-${{ hashFiles('Manifest.toml') }}
+          key: ${{ env.JULIA_CPU_TARGET }}-benchmark-${{ hashFiles('Manifest.toml', 'lib/Grafico/**/*.jl', 'lib/WgpuMakie/**/*.jl') }}
           restore-keys: ${{ env.JULIA_CPU_TARGET }}-benchmark-
       - run: julia --startup-file=no --project=bench -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ env.DEPOT }}
-          key: ${{ env.JULIA_CPU_TARGET }}-benchmark-${{ hashFiles('Manifest.toml') }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - run: julia --startup-file=no --project=bench bench/run.jl
       - name: Save the results as git notes
         # The benchmark writes status.txt only when it ran to the end. When another run pushes notes
@@ -271,3 +276,18 @@ jobs:
       - name: Fail if a job failed or was cancelled
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
+
+  # `update_pull_requests.yml` started this run for a pull request that waits for auto-merge. If its tests failed, or
+  # `main` changed meanwhile, that workflow has to go on. For the runs that a push starts, GitHub tells it itself.
+  # GitHub doesn't do so for the runs that a job started.
+  next:
+    name: continue with waiting pull requests
+    needs: all
+    if: always() && github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run update_pull_requests.yml --repo "$GITHUB_REPOSITORY" --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}

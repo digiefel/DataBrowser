@@ -15,10 +15,13 @@ on:
   # The user turns on auto-merge.
   pull_request:
     types: [auto_merge_enabled]
-  # The tests of a pull request failed, so the next one has its turn.
+  # The tests of a pull request ended. If they failed, the next one has its turn, and if `main` changed meanwhile, they
+  # have to run again with it.
   workflow_run:
     workflows: [test]
     types: [completed]
+  # The same, for the tests that this workflow started: see the last job of `test.yml`.
+  workflow_dispatch:
 
 permissions:
   contents: write
