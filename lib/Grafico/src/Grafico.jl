@@ -74,7 +74,7 @@ include("motion/values.jl")
 include("motion/definitions.jl")
 include("motion/timeline.jl")
 include("editor/FigureEditing.jl")
-using .FigureEditing: FigureEditor, editor, timeline
+using .FigureEditing: FigureEditor, editable_figure, editor, timeline
 include("editor/panel/EditorPanel.jl")
 using .EditorPanel: PlotEditor, plot_editor
 include("graphics/plotmarks.jl")

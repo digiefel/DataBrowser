@@ -144,6 +144,29 @@ end
     end
 end
 
+@testitem "a script gets the data that the collections give an item, whatever is eager" setup=[RecipeTests] begin
+    mktempdir() do root
+        foreach(n -> write(joinpath(root, "$n.dat"), "$n"), 1:3)
+        for items in (false, true), devices in (false, true), wafers in (false, true)
+            project = define_project("eager $items $devices $wafers"; sources=[DirectorySource(root; name="files")], config=DataBrowserAPI.ProjectConfig(save=false))
+            register_item!(project, :trace; read=file -> parse(Int, read(file.filepath, String)), process=(x, _) -> 10x,
+                collection=(x, _) -> (wafer="W", device=isodd(x) ? "odd" : "even"), eager=items)
+            register_collection!(project, :device; process=(xs, _) -> [(x, device=sum(xs)) for x in xs], eager=devices)
+            register_collection!(project, :wafer; analyze=(xs, _) -> [Dict(:wafer => sum(xs)) for _ in xs], eager=wafers)
+            workspace = open_workspace(project)
+            try
+                wait_workspace_idle!(workspace; timeout=60)
+                item = only(workspace.items[["files/1.dat"]])
+                @test data(item) == (x=10, device=40)
+                @test metadata(item)[:wafer] == 60
+                @test isempty(workspace.errors)
+            finally
+                close_workspace!(workspace)
+            end
+        end
+    end
+end
+
 @testitem "items below a level without a registration get the values of the collections above" setup=[RecipeTests] begin
     mktempdir() do root
         write(joinpath(root, "a.dat"), "1 2")

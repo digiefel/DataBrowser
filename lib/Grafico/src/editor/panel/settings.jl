@@ -11,10 +11,42 @@ function change end
 "The command that removes the setting, or `nothing` if it always has a value."
 removal(::Setting) = nothing
 
+"""
+The command `change(setting, code)` with what the editor needs to keep the code if it gives no value: `for_setting` is the
+setting of the line where the user typed it. Code that doesn't parse can already fail in `change`.
+"""
+function typed_change(setting, code, for_setting = setting)
+    made = try
+        change(setting, code)
+    catch err
+        command("keep_text"; error = error_text(err))
+    end
+    return merge(made, Dict{String, Any}("setting" => name(for_setting), "typed" => code))
+end
+
 "What distinguishes the setting from the others of the figure, whatever its value."
 name(setting::Setting) = setting
 
 title(setting::Setting) = setting.key
+
+# The names of the settings of a layer after an edit that changes the numbers of the layers.
+function FigureEditing.renumbered(setting::S, layer, argument) where {S <: Setting}
+    place = findfirst(in((:layer, :id)), fieldnames(S))
+    place === nothing && return setting
+    id = layer(getfield(setting, place))
+    return id === nothing ? nothing : S((i == place ? id : getfield(setting, i) for i in 1:fieldcount(S))...)
+end
+function FigureEditing.renumbered(setting::Tuple, layer, argument)
+    kind, id = setting
+    if kind === :mapping
+        new = argument(id, setting[3])
+        return new === nothing ? nothing : (:mapping, new...)
+    elseif kind === :annotation
+        new = layer(id)
+        return new === nothing ? nothing : (:annotation, new, setting[3])
+    end
+    return setting
+end
 
 ## Settings of a Grafico plot. `layer` is the id of a layer, or `nothing` for the header.
 

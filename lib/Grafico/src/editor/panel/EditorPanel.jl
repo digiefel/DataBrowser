@@ -17,7 +17,7 @@ the edits:
 | `window.jl` | what the panel asks of the window of a figure |
 | `scroll_area.jl` | the area whose contents the user scrolls |
 | `letters.jl` | letters that Julia draws when it precompiles Grafico |
-| `blocks.jl`, `dropdown.jl`, `field.jl`, `color_picker.jl`, `icons.jl` | the blocks that Makie lacks, and the drawings of the buttons |
+| `blocks.jl`, `dropdown.jl`, `field.jl`, `selectable_text.jl`, `color_picker.jl`, `icons.jl` | the blocks that Makie lacks, and the drawings of the buttons |
 | `settings.jl` | what the user can set, and the command for each setting |
 | `panel.jl` | the panel: its lines and its bar |
 | `controls.jl`, `lines.jl` | the controls of a setting, and the kinds of lines |
@@ -34,7 +34,7 @@ using Makie
 using Makie: Fixed, Keyboard, Mouse, Outside, campixel!, make_block_docstring
 using Makie.Observables
 using ..Grafico: Grafico
-using ..FigureEditing: FigureEditor, _active_gridlayout, _numbers, add_waiting!, evaluate_attribute, read_state, run_waiting!, written_value
+using ..FigureEditing: FigureEditing, FigureEditor, _active_gridlayout, _numbers, add_waiting!, error_text, evaluate_attribute, read_state, run_waiting!, written_value
 
 export plot_editor
 
@@ -44,6 +44,7 @@ include("blocks.jl")
 include("dropdown.jl")
 include("letters.jl")
 include("field.jl")
+include("selectable_text.jl")
 include("color_picker.jl")
 include("icons.jl")
 include("settings.jl")

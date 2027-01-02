@@ -24,6 +24,16 @@ is_red(color) = Makie.red(color) > 0.9 && Makie.green(color) < 0.1 && Makie.blue
 @testset "The screen" begin
     WgpuMakie.activate!()
 
+    @testset "A figure can be saved with smooth and with hard edges" begin
+        fig = Figure(size = (100, 100))
+        mesh!(Scene(fig.scene; viewport = Rect2i(0, 0, 100, 100), camera = campixel!), [Point2f(10, 10), Point2f(90, 23), Point2f(30, 90)], [1 2 3]; color = :black)
+        colors(; options...) = (save(file, fig; options...); length(unique(Makie.FileIO.load(file))))
+        file = tempname() * ".png"
+        @test colors() > 2
+        @test colors(; fxaa = false) == 2
+        @test colors() > 2
+    end
+
     @testset "`save` writes the picture of a figure" begin
         fig = Figure(size = (200, 100))
         ax = Axis(fig[1, 1])
@@ -297,6 +307,13 @@ is_red(color) = Makie.red(color) > 0.9 && Makie.green(color) < 0.1 && Makie.blue
         @testset "the window rests until something changes" begin
             waits() = screen.description.plots[objectid(plot)].changed
             rested() = eventually(() -> screen.window.rests && screen.window.is_drawn)
+            @test rested()
+            ## The figure has no textures now. `pick` and a picture make them again, so the window has to rest once more.
+            @test Makie.pick(fig, place(ax, 1, 3))[1] === plot
+            @test !screen.window.rests
+            @test rested()
+            @test Makie.colorbuffer(fig) == Makie.colorbuffer(fig)
+            @test !screen.window.rests
             @test rested()
             plot.color = :green
             @test !screen.window.rests
